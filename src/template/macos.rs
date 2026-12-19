@@ -1231,6 +1231,7 @@ pub(crate) mod tests {
             uuid: [5; 16],
             volumes: vec![system],
             time: 1_700_000_000_000_000_000,
+            crypto_sw: false,
         })
         .unwrap();
         let (disk, _) = gpt::compose(
@@ -1372,6 +1373,7 @@ pub(crate) mod tests {
                 ..VolumeSpec::new("made-up cryptex", 0, [9; 16])
             }],
             time: 1_700_000_000_000_000_000,
+            crypto_sw: false,
         })
         .unwrap();
         let mut bytes = vec![0; container.size() as usize];

@@ -30,6 +30,8 @@ pub const NX_INCOMPAT_VERSION2: u64 = 0x2;
 pub const NX_INCOMPAT_FUSION: u64 = 0x100;
 pub const NX_SUPPORTED_INCOMPAT_MASK: u64 = NX_INCOMPAT_VERSION2 | NX_INCOMPAT_FUSION;
 pub const NX_CRYPTO_SW: u64 = 0x4;
+/// Where `nx_flags` is in the container superblock (page 27).
+pub const NX_FLAGS_AT: usize = 1264;
 
 /// `CHECKPOINT_MAP_LAST` (page 42).
 pub const CHECKPOINT_MAP_LAST: u32 = 1;
@@ -122,7 +124,7 @@ impl Superblock {
             fs_oid: (0..NX_MAX_FILE_SYSTEMS)
                 .map(|i| u64_at(block, 184 + 8 * i))
                 .collect(),
-            flags: u64_at(block, 1264),
+            flags: u64_at(block, NX_FLAGS_AT),
             efi_jumpstart: u64_at(block, 1272),
             ephemeral_info: [
                 u64_at(block, 1312),

@@ -512,6 +512,7 @@ fn place(
             let mut v = vec![0u8; super::super::volume::FILE_EXTENT_VAL_LEN];
             put64(&mut v, 0, n * bs);
             put64(&mut v, 8, first + done);
+            put64(&mut v, 16, a.crypto_id);
             records.push((k, v));
             logical += n * bs;
             done += n;
@@ -533,7 +534,7 @@ pub(crate) fn write(
     let (mut records, streams) = match &v.records {
         Some(r) => (r.clone(), Vec::new()),
         None => {
-            let l = files::layout(&v.files, naming, time, a.block_size)
+            let l = files::layout(&v.files, naming, time, a.block_size, a.crypto_id)
                 .map_err(|e| format!("volume {}: {e}", v.name))?;
             (l.records, l.streams)
         }

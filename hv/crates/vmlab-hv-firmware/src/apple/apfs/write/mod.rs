@@ -111,7 +111,8 @@ use std::collections::BTreeMap;
 use super::Source;
 use super::check::{fail, rules};
 use super::container::{
-    CHECKPOINT_MAP_LAST, MAPPING_LEN, MAPPINGS_AT, NX_INCOMPAT_VERSION2, NX_MAGIC,
+    CHECKPOINT_MAP_LAST, MAPPING_LEN, MAPPINGS_AT, NX_CRYPTO_SW, NX_FLAGS_AT, NX_INCOMPAT_VERSION2,
+    NX_MAGIC,
     NX_MAX_FILE_SYSTEMS, NX_MAXIMUM_BLOCK_SIZE, NX_MINIMUM_BLOCK_SIZE, NX_MINIMUM_CONTAINER_SIZE,
     OMAP_MANUALLY_MANAGED,
 };
@@ -121,6 +122,7 @@ use super::object::{
     OBJECT_TYPE_SPACEMAN, OID_NX_SUPERBLOCK, OID_RESERVED_COUNT, Storage,
 };
 use super::snapshot::{OMAP_SNAPSHOT_KEY_LEN, OMAP_SNAPSHOT_LEN};
+use super::volume::CRYPTO_SW_ID;
 use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
 
 pub use volume::VolumeSpec;
@@ -151,6 +153,13 @@ pub struct ContainerSpec {
     /// The time of every timestamp the writer sets, in nanoseconds since
     /// 1970 (page 89), so that the same inputs give the same container.
     pub time: u64,
+    /// NX_CRYPTO_SW (page 37): the container uses software cryptography,
+    /// the kind of storage with no hardware encryption (page 135). Every
+    /// file extent the writer makes then has the crypto identifier
+    /// CRYPTO_SW_ID (page 37), and every data stream names it as its
+    /// default (page 107). A container with no volume never has the flag
+    /// (page 37), so the writer sets it only when it writes a volume.
+    pub crypto_sw: bool,
 }
 
 /// A container or a disk as the writer makes it: the blocks it wrote, and
@@ -267,6 +276,10 @@ pub(crate) struct Alloc {
     /// The blocks given out, and how many.
     pub used: Blocks,
     pub allocated: u64,
+    /// The crypto identifier of every file extent and data stream the
+    /// writer makes: CRYPTO_SW_ID in a container of software cryptography
+    /// ([`ContainerSpec::crypto_sw`]), else zero.
+    pub crypto_id: u64,
 }
 
 impl Alloc {
@@ -445,6 +458,15 @@ pub(crate) fn write_around(
     if let Some(k) = kept {
         k.fits(bs, spec.block_count, max_fs)?;
     }
+    // NX_CRYPTO_SW (page 37): never on a container with no volume, and
+    // not around a kept volume, whose file extents are the source's.
+    if spec.crypto_sw && kept.is_some() {
+        return Err(fail(
+            &rules::NX_CRYPTO_SW,
+            "software cryptography around a kept volume, whose file extents the writer does not make".to_string(),
+        ));
+    }
+    let crypto_sw = spec.crypto_sw && count > 0;
     volume::check_groups(
         &spec.volumes,
         kept.and_then(|k| k.group.map(|g| (k.role, g))),
@@ -507,6 +529,7 @@ pub(crate) fn write_around(
         image: Image::new(spec.block_count * u64::from(bs)),
         reserved: reserved.clone(),
         used: Blocks::new(),
+        crypto_id: if crypto_sw { CRYPTO_SW_ID } else { 0 },
         allocated: 0,
     };
 
@@ -625,6 +648,9 @@ pub(crate) fn write_around(
     put32(&mut sb, 36, bs);
     put64(&mut sb, 40, spec.block_count);
     put64(&mut sb, 64, NX_INCOMPAT_VERSION2);
+    if crypto_sw {
+        put64(&mut sb, NX_FLAGS_AT, NX_CRYPTO_SW);
+    }
     sb[72..88].copy_from_slice(&spec.uuid);
     put64(&mut sb, 88, a.next_oid);
     put64(&mut sb, 96, cp_xid + 1);

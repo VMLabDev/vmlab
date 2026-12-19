@@ -248,11 +248,18 @@ fn with_nul(name: &str) -> Vec<u8> {
 }
 
 /// The `j_dstream_t` of a stream of `size` bytes in blocks of `bs`
-/// (page 106, O48).
+/// (page 106, O48), with no default crypto identifier.
 pub fn dstream(size: u64, bs: u32) -> Vec<u8> {
+    dstream_of(size, bs, 0)
+}
+
+/// [`dstream`] with `default_crypto_id` (page 107): CRYPTO_SW_ID in a
+/// container of software cryptography, else zero.
+pub fn dstream_of(size: u64, bs: u32, crypto_id: u64) -> Vec<u8> {
     let mut d = vec![0u8; DSTREAM_LEN];
     put64(&mut d, 0, size);
     put64(&mut d, 8, size.next_multiple_of(u64::from(bs)));
+    put64(&mut d, 16, crypto_id);
     put64(&mut d, 24, size);
     d
 }
@@ -352,7 +359,7 @@ fn compared(name: &str, naming: Naming) -> Vec<u32> {
 /// stream, with the root and the private directory, every timestamp
 /// `time`. The records are in no order.
 pub fn records(files: &[FileSpec], naming: Naming, time: u64) -> Result<Records, String> {
-    let l = layout(files, naming, time, 4096)?;
+    let l = layout(files, naming, time, 4096, 0)?;
     if !l.streams.is_empty() {
         return Err("files with data need the volume writer to place them".into());
     }
@@ -362,12 +369,14 @@ pub fn records(files: &[FileSpec], naming: Naming, time: u64) -> Result<Records,
 /// The records of a volume holding `files` in blocks of `block_size`, and
 /// the streams of their data, with the root and the private directory,
 /// every timestamp `time`. The records are in no order and hold no file
-/// extent.
+/// extent. Each data stream names `crypto_id` as its default
+/// ([`dstream_of`]).
 pub fn layout(
     files: &[FileSpec],
     naming: Naming,
     time: u64,
     block_size: u32,
+    crypto_id: u64,
 ) -> Result<Layout, String> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<u64, usize> = HashMap::new();
@@ -580,7 +589,7 @@ pub fn layout(
             fields.push((
                 INO_EXT_TYPE_DSTREAM,
                 XF_SYSTEM_FIELD,
-                dstream(n.data.len() as u64, block_size),
+                dstream_of(n.data.len() as u64, block_size, crypto_id),
             ));
             out.push((
                 jkey(n.id, APFS_TYPE_DSTREAM_ID),
@@ -610,7 +619,7 @@ pub fn layout(
                 v.extend(XATTR_DATA_STREAM.to_le_bytes());
                 v.extend((super::super::volume::XATTR_DSTREAM_LEN as u16).to_le_bytes());
                 v.extend(id.to_le_bytes());
-                v.extend(dstream(x.value.len() as u64, block_size));
+                v.extend(dstream_of(x.value.len() as u64, block_size, crypto_id));
                 streams.push(Stream {
                     id,
                     data: x.value.clone(),

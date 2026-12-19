@@ -54,6 +54,7 @@ fn spec(v: VolumeSpec) -> ContainerSpec {
         uuid: *b"made-up-by-tests",
         volumes: vec![v],
         time: TIME,
+        crypto_sw: false,
     }
 }
 
@@ -539,4 +540,60 @@ fn directory_stats_count_the_sizes_of_files() {
         true
     });
     refused_by(&img, &rules::DIR_STATS);
+}
+
+/// Card MC12j (#2831, stop S23): a container of software cryptography
+/// has NX_CRYPTO_SW, every file extent names CRYPTO_SW_ID (page 37) and
+/// every data stream names it as its default (page 107); the checker,
+/// which holds the rule of page 37, accepts it and the files read back.
+/// Without the flag the three are zero, and a container with no volume
+/// never has the flag.
+#[test]
+fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
+    use super::super::container::NX_CRYPTO_SW;
+    for (crypto_sw, flags, id) in [(true, NX_CRYPTO_SW, rvolume::CRYPTO_SW_ID), (false, 0, 0)] {
+        let mut v = volume(NAMINGS[2]);
+        v.files = tree();
+        let img = write(&ContainerSpec {
+            crypto_sw,
+            ..spec(v)
+        })
+        .unwrap();
+        accepted(&img);
+        let (c, v) = open(&img);
+        assert_eq!(c.sb.flags, flags);
+        assert_eq!(c.zero.flags, flags);
+        assert_eq!(v.sb.fs_flags, rvolume::APFS_FS_UNENCRYPTED);
+        let mut extents = 0;
+        for r in v.records(&c, &|_| Ordering::Equal).unwrap() {
+            let value = r.value.as_ref().unwrap();
+            match r.id().1 {
+                APFS_TYPE_FILE_EXTENT => {
+                    assert_eq!(u64_at(value, 16), id);
+                    extents += 1;
+                }
+                APFS_TYPE_XATTR => {
+                    // An attribute in a stream: the identifier, then the
+                    // `j_dstream_t` (page 83).
+                    if u16_at(value, 0) == rvolume::XATTR_DATA_STREAM {
+                        assert_eq!(u64_at(value, 4 + 8 + 16), id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(extents > 4);
+        for f in tree().iter().filter(|f| f.kind == super::files::FileKind::File) {
+            let at = v.lookup(&c, &f.path).unwrap();
+            assert_eq!(v.read_file(&c, at).unwrap(), f.data, "{}", f.path);
+            let inode = v.inode(&c, at).unwrap();
+            assert_eq!(inode.default_crypto_id, inode.dstream.map(|_| id), "{}", f.path);
+        }
+    }
+    let mut empty = spec(volume(NAMINGS[0]));
+    empty.volumes.clear();
+    empty.crypto_sw = true;
+    let img = write(&empty).unwrap();
+    accepted(&img);
+    assert_eq!(Container::open(&img).unwrap().sb.flags, 0);
 }

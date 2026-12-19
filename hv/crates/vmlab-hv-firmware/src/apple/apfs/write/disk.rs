@@ -519,6 +519,7 @@ pub fn isc_container(
             VolumeSpec::new(ISC_HARDWARE_NAME, APFS_VOL_ROLE_HARDWARE, uuids.hardware),
         ],
         time,
+        crypto_sw: false,
     })
 }
 
@@ -609,6 +610,13 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         uuid: inputs.uuids.container,
         volumes: vec![remade.volume, data, preboot, vm],
         time: inputs.time,
+        // The container uses software cryptography (NX_CRYPTO_SW, page
+        // 37): the composer writes no volume with hardware encryption, the
+        // kind the internal storage of a Mac has (page 135), whose keys a
+        // SEP holds (BD5). The 13.5 driver refuses the unencrypted data
+        // volume of a container without the flag (card MC12j, #2831, stop
+        // S23, measured by boots: with the flag alone it mounts it).
+        crypto_sw: true,
     };
     // The container, and the file data of the system volume read from the
     // user's container at the same addresses.

@@ -191,6 +191,7 @@ fn os_image_with(extra: Vec<FileSpec>) -> Image {
         uuid: *b"made-up-users-os",
         volumes: vec![system],
         time: TIME,
+        crypto_sw: false,
     })
     .unwrap();
     name_attributes(&mut container);
@@ -308,6 +309,34 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
             "role {role:#x}"
         );
     }
+
+    // Stop S23 of MC12j: the container says that it uses software
+    // cryptography (NX_CRYPTO_SW, page 37), every volume is unencrypted
+    // (page 62), and every file extent record names the placeholder
+    // crypto state CRYPTO_SW_ID (pages 37 and 144). The system volume is
+    // sealed: its extents are in the file extent tree, which has no such
+    // field (page 154).
+    assert_eq!(c.sb.flags, super::super::container::NX_CRYPTO_SW);
+    for v in &vols {
+        assert_eq!(v.sb.fs_flags, rvolume::APFS_FS_UNENCRYPTED, "{}", v.sb.volname);
+    }
+    let mut extent_records = 0;
+    for role in [APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM] {
+        for r in by_role(&vols, role)
+            .records(&c, &|_| std::cmp::Ordering::Equal)
+            .unwrap()
+        {
+            if r.id().1 == rvolume::APFS_TYPE_FILE_EXTENT {
+                let value = r.value.as_ref().unwrap();
+                assert_eq!(
+                    u64::from_le_bytes(value[16..24].try_into().unwrap()),
+                    rvolume::CRYPTO_SW_ID
+                );
+                extent_records += 1;
+            }
+        }
+    }
+    assert!(extent_records >= 2, "the agent and a boot object have data");
 
     // The data volume: the firmlink targets, the agent and its launch
     // description.
@@ -721,6 +750,7 @@ fn a_container_without_one_system_volume_is_refused() {
             uuid: [5; 16],
             volumes: vols,
             time: TIME,
+            crypto_sw: false,
         })
         .unwrap();
         let user = user_container(&img).unwrap();
@@ -967,6 +997,7 @@ fn cryptex_image_with(files: &[(&str, Vec<u8>)], packed: &[(&str, Vec<u8>)]) -> 
             ..VolumeSpec::new("made-up cryptex", 0, [9; 16])
         }],
         time: TIME,
+        crypto_sw: false,
     })
     .unwrap();
     name_attributes(&mut container);
@@ -1119,6 +1150,7 @@ fn a_cryptex_the_composer_cannot_take_the_cache_from_is_refused_by_name() {
             VolumeSpec::new("two", 0, [10; 16]),
         ],
         time: TIME,
+        crypto_sw: false,
     })
     .unwrap();
     let err = try_with(&user, &two);
