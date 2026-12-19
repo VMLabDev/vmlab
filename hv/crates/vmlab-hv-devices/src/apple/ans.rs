@@ -40,8 +40,12 @@
 //! - **Linear submission** (0x24908 bit 0): a write of a tag to the admin
 //!   (0x2490c) or the I/O (0x24910) doorbell runs the entry at that tag of
 //!   the queue, with the opcode and the PRPs of the TCB at that tag of the
-//!   queue's TCB array (0x28108, 0x28110). A tag above `NUM_TCBS` (0x28100)
-//!   or a TCB array at 0 is refused by the NVMMU ([`Nvme::linear_submit`]).
+//!   queue's TCB array (0x28108, 0x28110). A TCB array at 0 is refused by
+//!   the NVMMU ([`Nvme::linear_submit`]). `NUM_TCBS` (0x28100) is kept and
+//!   read back and bounds no tag: Apple's driver writes 63 there, makes an
+//!   I/O queue of 257 entries and submits tags above 63 on it (card #2782,
+//!   stop S8, seen on our model), so the bound that the model had there
+//!   was not the machine's. A tag is bounded by the size of its queue.
 //!   The TCB's opcode is not compared with the command's: m1n1's driver
 //!   writes 0 there for every command (W2 `src/nvme.c`, card Z16), and runs
 //!   on the M1. While the chicken bit 11 of 0x24008 is set,
@@ -310,7 +314,7 @@ impl Ans {
     /// The TCB at `tag` of queue `qid`'s array, as the NVMMU reads it.
     fn tcb(&self, qid: usize, tag: u32) -> Option<Tcb> {
         let base = self.registers.tcb_base[qid];
-        if base == 0 || tag > self.registers.num_tcbs {
+        if base == 0 {
             return None;
         }
         let mut bytes = [0u8; TCB_SIZE as usize];

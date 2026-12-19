@@ -720,11 +720,18 @@ fn the_nvmmu_refuses_a_tag_without_its_tcb_and_a_null_prp_under_the_chicken_bit(
     );
     assert_eq!(rig.complete(1, 64), Some((4, 0)), "the second ran");
     assert_eq!(rig.get(DATA, 512), rig.disk.0.lock().unwrap()[..512]);
-    // A tag above NUM_TCBS.
+    // A tag above NUM_TCBS runs (card #2782, stop S8): the driver of
+    // macOS writes 63 there and submits tags above it.
     rig.set(NVMMU_NUM_TCBS, 3);
     rig.submit(1, 5, 0x00, 1, (DATA, DATA), [0; 6]);
-    assert_eq!(rig.complete(1, 64), Some((5, 0x06)));
+    assert_eq!(rig.complete(1, 64), Some((5, 0)));
+    assert_eq!(rig.reg(NVMMU_NUM_TCBS), 3, "kept and read back");
     rig.set(NVMMU_NUM_TCBS, 63);
+    // A queue whose TCB array is at 0 has no TCB: Internal Error.
+    rig.set64(NVMMU_IOSQ_TCB_BASE, 0);
+    rig.submit(1, 8, 0x00, 1, (DATA, DATA), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((8, 0x06)));
+    rig.set64(NVMMU_IOSQ_TCB_BASE, IOTCB);
     // The chicken bit set again: a PRP of zero is refused.
     let ctrl = rig.reg(UNKNOWN_CTRL);
     rig.set(UNKNOWN_CTRL, ctrl | PRP_NULL_CHECK);
