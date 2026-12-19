@@ -857,6 +857,7 @@ pub fn prepare(
         &image,
         &BOOT_SET,
         OS_MEMBER,
+        Some(OS_CRYPTEX_MEMBER),
         &agent.bytes,
         def.disk.unwrap_or(DEFAULT_DISK),
         work,

@@ -61,7 +61,7 @@ use super::{ContainerSpec, Image, VolumeSpec, reseal};
 /// The sector of the composed disk: the ANS2's namespace has 4096 bytes
 /// (FB13).
 pub const SECTOR: u32 = 4096;
-/// The name of the disk's one partition (FB13).
+/// The name of the disk's APFS partition (FB13).
 pub const PARTITION_NAME: &str = "Container";
 /// The names of the volumes the composer writes (FB13, *from memory*): the
 /// data volume is named after the system volume.
