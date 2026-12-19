@@ -219,10 +219,24 @@ impl Rig {
         self.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
         assert_eq!(
             self.poll(),
-            [(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110 | EPMAP_LAST))],
-            "the service endpoints and no application endpoint"
+            [(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110))],
+            "the service endpoints"
         );
-        self.mgmt(MGMT_EPMAP, EPMAP_LAST);
+        self.mgmt(MGMT_EPMAP, EPMAP_MORE);
+        // MC12c, stop S4: the second group of 32 has the one application
+        // endpoint, which Linux never starts.
+        assert_eq!(
+            self.poll(),
+            [(
+                EP_MGMT,
+                with_kind(
+                    MGMT_EPMAP,
+                    1 << (ENDPOINT % 32) | u64::from(ENDPOINT / 32) << 32 | EPMAP_LAST
+                )
+            )],
+            "the application endpoint that the kernel of macOS waits for"
+        );
+        self.mgmt(MGMT_EPMAP, u64::from(ENDPOINT / 32) << 32 | EPMAP_LAST);
         for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
             self.mgmt(MGMT_STARTEP, u64::from(ep) << 32 | STARTEP_FLAG);
         }
@@ -607,6 +621,43 @@ fn cc_en_before_the_boot_is_dropped() {
     assert_eq!(rig.reg(0x1c) & 1, 0, "CSTS.RDY stays clear");
 }
 
+/// Card #2782, stop S5: what Apple's driver of the ANS2 asks before it
+/// reads the disk, in the order that it sent them to our model. The count
+/// of namespaces fits one byte, the namespaces after the first identify
+/// as zeros, and its vendor commands complete: the tunnel command 0xd8
+/// (with it the driver sends the time), 0xc2, and set features 0xc3.
+#[test]
+fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    let admin = |rig: &mut Rig, opcode: u8, nsid: u32, cdw: [u32; 6]| {
+        rig.put(DATA, &[0xa5; 4096]);
+        rig.submit(0, 0, opcode, nsid, (DATA, 0), cdw);
+        rig.complete(0, 2).map(|(_, status)| status)
+    };
+    assert_eq!(admin(&mut rig, 0x06, 0, [1, 0, 0, 0, 0, 0]), Some(0));
+    let count = u32::from_le_bytes(rig.get(DATA + 516, 4).try_into().unwrap());
+    assert_eq!(count, NAMESPACES);
+    assert!(count <= 0xff, "256 reads as no namespace");
+    assert_eq!(admin(&mut rig, 0x06, 1, [0; 6]), Some(0));
+    assert_ne!(rig.get(DATA, 8), [0; 8], "namespace 1 has a size");
+    for nsid in 2..=NAMESPACES {
+        assert_eq!(admin(&mut rig, 0x06, nsid, [0; 6]), Some(0));
+        assert_eq!(rig.get(DATA, 4096), [0; 4096], "namespace {nsid}");
+    }
+    assert_ne!(admin(&mut rig, 0x06, NAMESPACES + 1, [0; 6]), Some(0));
+    for opcode in crate::nvme::APPLE_ADMIN {
+        assert_eq!(admin(&mut rig, opcode, 0, [1, 0, 8, 0, 0, 0]), Some(0));
+        assert_eq!(rig.get(DATA, 4096), [0xa5; 4096], "{opcode:#x} writes none");
+    }
+    let feature = crate::nvme::APPLE_FEATURE;
+    assert_eq!(admin(&mut rig, 0x09, 0, [feature, 0, 0, 0, 0, 0]), Some(0));
+    // Another vendor opcode and another vendor feature stay refused.
+    assert_ne!(admin(&mut rig, 0xc3, 0, [0; 6]), Some(0));
+    assert_ne!(admin(&mut rig, 0x09, 0, [0xc4, 0, 0, 0, 0, 0]), Some(0));
+}
+
 #[test]
 fn linux_identifies_the_controller_and_reads_and_writes_through_the_linear_queues() {
     let mut rig = Rig::new();
@@ -669,11 +720,18 @@ fn the_nvmmu_refuses_a_tag_without_its_tcb_and_a_null_prp_under_the_chicken_bit(
     );
     assert_eq!(rig.complete(1, 64), Some((4, 0)), "the second ran");
     assert_eq!(rig.get(DATA, 512), rig.disk.0.lock().unwrap()[..512]);
-    // A tag above NUM_TCBS.
+    // A tag above NUM_TCBS runs (card #2782, stop S8): the driver of
+    // macOS writes 63 there and submits tags above it.
     rig.set(NVMMU_NUM_TCBS, 3);
     rig.submit(1, 5, 0x00, 1, (DATA, DATA), [0; 6]);
-    assert_eq!(rig.complete(1, 64), Some((5, 0x06)));
+    assert_eq!(rig.complete(1, 64), Some((5, 0)));
+    assert_eq!(rig.reg(NVMMU_NUM_TCBS), 3, "kept and read back");
     rig.set(NVMMU_NUM_TCBS, 63);
+    // A queue whose TCB array is at 0 has no TCB: Internal Error.
+    rig.set64(NVMMU_IOSQ_TCB_BASE, 0);
+    rig.submit(1, 8, 0x00, 1, (DATA, DATA), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((8, 0x06)));
+    rig.set64(NVMMU_IOSQ_TCB_BASE, IOTCB);
     // The chicken bit set again: a PRP of zero is refused.
     let ctrl = rig.reg(UNKNOWN_CTRL);
     rig.set(UNKNOWN_CTRL, ctrl | PRP_NULL_CHECK);

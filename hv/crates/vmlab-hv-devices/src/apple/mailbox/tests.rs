@@ -244,3 +244,75 @@ fn a_section_from_before_the_words_restores() {
     assert_eq!(mailbox.iop_receive(), Some(Message { msg0: 5, msg1: 3 }));
     assert_eq!(mailbox.ap_receive(), Some(Message { msg0: 7, msg1: 2 }));
 }
+
+/// Phase macos-m1 MC12c, stop S3: the mailbox of an ASC has the fill of its
+/// queues in its registers (m1n1's `R_MBOX_CTRL` and `R_OUTBOX1`). The
+/// kernel of macOS reads the I2A control in its interrupt and then takes
+/// messages for as long as the second half's count of I2A says.
+#[test]
+fn with_the_fill_the_controls_and_a_received_second_half_count_the_messages() {
+    let mut mailbox = Mailbox::new().with_fill();
+    let field = |value: u32, shift: u32| value >> shift & 0xf;
+    assert_eq!(mailbox.read_word(I2A_CONTROL), CONTROL_EMPTY);
+    // Bit 0 of the I2A control is kept, and nothing else of a write.
+    mailbox.write_word(I2A_CONTROL, CONTROL_ENABLE | CONTROL_EMPTY | 0x8000);
+    assert_eq!(
+        mailbox.read_word(I2A_CONTROL),
+        CONTROL_ENABLE | CONTROL_EMPTY
+    );
+    for n in 0..3u64 {
+        assert!(mailbox.iop_send(Message {
+            msg0: n,
+            msg1: 0x20
+        }));
+    }
+    mailbox.write(A2I_SEND0, 7);
+    mailbox.write(A2I_SEND1, 0);
+    let i2a = mailbox.read_word(I2A_CONTROL);
+    assert_eq!(
+        i2a & (CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL),
+        CONTROL_ENABLE
+    );
+    assert_eq!(field(i2a, CONTROL_COUNT_SHIFT), 3);
+    assert_eq!(field(i2a, CONTROL_WPTR_SHIFT), 3);
+    assert_eq!(field(i2a, CONTROL_RPTR_SHIFT), 0);
+    let a2i = mailbox.read_word(A2I_CONTROL);
+    assert_eq!(field(a2i, CONTROL_COUNT_SHIFT), 1);
+    // Each second half counts I2A before its message leaves: 3, 2, 1.
+    for left in [3, 2, 1] {
+        let second = mailbox.read(I2A_RECV1);
+        assert_eq!(second as u32, 0x20);
+        let high = (second >> 32) as u32;
+        assert_eq!(field(high, RECV1_OUTCNT_SHIFT), left);
+        assert_eq!(field(high, RECV1_INCNT_SHIFT), 1);
+        assert_eq!(field(high, RECV1_OUTPTR_SHIFT), 3 - left);
+        assert_eq!(field(high, RECV1_INPTR_SHIFT), 1);
+    }
+    let i2a = mailbox.read_word(I2A_CONTROL);
+    assert_eq!(field(i2a, CONTROL_COUNT_SHIFT), 0);
+    assert_eq!(field(i2a, CONTROL_RPTR_SHIFT), 3);
+    assert_ne!(i2a & CONTROL_EMPTY, 0);
+    // An empty queue reads no endpoint and a count of 0.
+    let second = mailbox.read(I2A_RECV1);
+    assert_eq!(second as u32, 0);
+    assert_eq!(field((second >> 32) as u32, RECV1_OUTCNT_SHIFT), 0);
+    // The count stops at 15 where the queue holds DEPTH, and the pointers
+    // wrap at 16.
+    for n in 0..DEPTH as u64 {
+        assert!(mailbox.iop_send(Message { msg0: n, msg1: 0 }));
+    }
+    let i2a = mailbox.read_word(I2A_CONTROL);
+    assert_eq!(field(i2a, CONTROL_COUNT_SHIFT), 15);
+    assert_eq!(field(i2a, CONTROL_WPTR_SHIFT), (3 + DEPTH as u32) & 0xf);
+    assert_ne!(i2a & CONTROL_FULL, 0);
+}
+
+/// Without the fill, the SEP's mailbox, the registers are as before MC12c.
+#[test]
+fn without_the_fill_the_registers_have_no_count() {
+    let mut mailbox = Mailbox::new();
+    mailbox.iop_send(Message { msg0: 1, msg1: 2 });
+    mailbox.write_word(I2A_CONTROL, CONTROL_ENABLE);
+    assert_eq!(mailbox.read_word(I2A_CONTROL), 0);
+    assert_eq!(mailbox.read(I2A_RECV1), 2);
+}

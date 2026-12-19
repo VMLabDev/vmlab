@@ -19,7 +19,8 @@ use super::content::{
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, compose, user_container,
+    BootVolume, DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, boot_volume,
+    compose, user_container,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -276,6 +277,27 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     d.write_to(&file).unwrap();
     assert_eq!(file.metadata().unwrap().len(), DISK);
     reads_back(&file, &d, &user, &agent);
+
+    // The volume a boot stage names as the root: the user's system volume,
+    // under the identifier it came with, in no group; the same from the
+    // disk and from its container alone.
+    let boot = BootVolume {
+        uuid: [1; 16],
+        group: None,
+    };
+    assert_eq!(boot_volume(&file).unwrap(), boot);
+    assert_eq!(boot_volume(&part).unwrap(), boot);
+}
+
+/// A disk with no container, as a new empty disk, has no boot volume, and
+/// the refusal names what was looked for.
+#[test]
+fn a_disk_without_a_container_has_no_boot_volume() {
+    let err = boot_volume(&vec![0u8; 1 << 20]).unwrap_err();
+    assert!(
+        err.contains("neither an APFS container nor a disk"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -295,6 +317,7 @@ fn a_sealed_system_volume_in_a_group_keeps_its_seal_and_its_group() {
     i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
     let d = compose(&i, &mut read).unwrap();
     assert_eq!((d.data_group, d.preboot_group), (Some(GROUP), GROUP));
+    assert_eq!(boot_volume(&d).unwrap().group, Some(GROUP));
     reads_back(&d, &d, &user, &agent);
 
     let part = partition(&d, d.offset);

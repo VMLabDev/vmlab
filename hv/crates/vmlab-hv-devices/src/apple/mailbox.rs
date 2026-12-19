@@ -22,8 +22,15 @@
 //!   A read of an empty queue reads 0, a write to a full queue is lost.
 //! - The control of each queue has `FULL` (bit 16) and `EMPTY` (bit 17).
 //! - The second half keeps its low 32 bits, which is all that Linux writes
-//!   and reads (`APPLE_MBOX_MSG1_MSG`). The count and pointer fields that
-//!   Linux names above them read 0 (mark D: no guest reads them).
+//!   and reads (`APPLE_MBOX_MSG1_MSG`). Above them a received second half
+//!   reads 0, or under [`Mailbox::with_fill`] the count and pointer fields (phase macos-m1 MC12c, stop S3; T2,
+//!   m1n1's `R_OUTBOX1`): the messages of I2A in bits 56 to 52 and of A2I
+//!   in bits 51 to 48, counted before the read takes its message off, and
+//!   the read pointer of I2A and the write pointer of A2I in bits 47 to 44
+//!   and 43 to 40. The kernel of macOS 13.5 takes messages for as long as
+//!   the count of I2A says, and with 0 there it read eight halves for one
+//!   message and took the seven empty ones for messages (mark TR: which
+//!   count ends its loop is in no text).
 //! - The four interrupts are levels: A2I empty (`send-empty`), A2I not
 //!   empty (`send-not-empty`), I2A empty (`recv-empty`) and I2A not empty
 //!   (`recv-not-empty`). The ASC variant has no mask of its own: Linux
@@ -41,8 +48,17 @@
 //!   low first.
 //! - The A2I control keeps its bit 0 ([`CONTROL_ENABLE`], "enable" in
 //!   m1n1's client), which the kernel of macOS sets before its first
-//!   message (MC6g X1). It changes nothing else (mark TR: no text says
-//!   what it enables).
+//!   message (MC6g X1), and under [`Mailbox::with_fill`] the I2A control
+//!   does too: RTBuddy sets it before it starts a coprocessor (MC12c, stop
+//!   S3). It changes nothing else (mark TR: no text says what it enables).
+//! - Under [`Mailbox::with_fill`], the mailbox of an ASC, each control has
+//!   the fill of its queue (MC12c, stop S3; T2, m1n1's
+//!   `R_MBOX_CTRL`): the messages in bits 23 to 20, the read pointer in
+//!   bits 15 to 12 and the write pointer in bits 11 to 8. The kernel of
+//!   macOS reads the I2A control in its interrupt and takes no message
+//!   while these read 0. The pointers count the messages taken off and
+//!   put in, modulo 16; the count stops at 15, the most its four bits
+//!   hold, where the queue holds [`DEPTH`] (mark D).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -67,6 +83,20 @@ pub const I2A_RECV1: u64 = 0x838;
 pub const CONTROL_ENABLE: u32 = 1 << 0;
 pub const CONTROL_FULL: u32 = 1 << 16;
 pub const CONTROL_EMPTY: u32 = 1 << 17;
+/// The fill of a queue in its control (T2, `R_MBOX_CTRL`): the write
+/// pointer, the read pointer and the count of messages, four bits each.
+pub const CONTROL_WPTR_SHIFT: u32 = 8;
+pub const CONTROL_RPTR_SHIFT: u32 = 12;
+pub const CONTROL_COUNT_SHIFT: u32 = 20;
+/// The fields above the low 32 bits of a received second half (T2,
+/// `R_OUTBOX1`), as bits of its high word: the write pointer of A2I, the
+/// read pointer of I2A, the messages of A2I and the messages of I2A.
+pub const RECV1_INPTR_SHIFT: u32 = 40 - 32;
+pub const RECV1_OUTPTR_SHIFT: u32 = 44 - 32;
+pub const RECV1_INCNT_SHIFT: u32 = 48 - 32;
+pub const RECV1_OUTCNT_SHIFT: u32 = 52 - 32;
+/// The most a count field of four bits holds.
+const COUNT_MAX: usize = 15;
 
 /// The messages each queue holds: vmlab-hv's own number (mark D).
 pub const DEPTH: usize = 16;
@@ -98,6 +128,12 @@ struct Queue {
     /// The bits of the control that are kept as written.
     #[serde(default)]
     control: u32,
+    /// The messages put in and taken off since the start, modulo 16: the
+    /// write and the read pointer (MC12c). A section from before has none.
+    #[serde(default)]
+    put: u8,
+    #[serde(default)]
+    taken: u8,
 }
 
 impl Queue {
@@ -112,12 +148,31 @@ impl Queue {
         control
     }
 
+    /// The fill of the queue as its control has it.
+    fn fill(&self) -> u32 {
+        self.count() << CONTROL_COUNT_SHIFT
+            | u32::from(self.taken) << CONTROL_RPTR_SHIFT
+            | u32::from(self.put) << CONTROL_WPTR_SHIFT
+    }
+
+    /// The messages in the queue, as a field of four bits holds them.
+    fn count(&self) -> u32 {
+        self.messages.len().min(COUNT_MAX) as u32
+    }
+
     fn push(&mut self, message: Message) -> bool {
         if self.messages.len() >= DEPTH {
             return false;
         }
         self.messages.push_back(message);
+        self.put = (self.put + 1) & 0xf;
         true
+    }
+
+    fn pop(&mut self) -> Option<Message> {
+        let message = self.messages.pop_front()?;
+        self.taken = (self.taken + 1) & 0xf;
+        Some(message)
     }
 }
 
@@ -134,11 +189,25 @@ pub struct Mailbox {
     state: MailboxState,
     irqs: Vec<Arc<dyn IrqLine>>,
     levels: [bool; 4],
+    /// Whether the registers have the fill of the queues
+    /// ([`Mailbox::with_fill`]).
+    fill: bool,
 }
 
 impl Mailbox {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The mailbox with the fill of its queues in its registers (phase
+    /// macos-m1 MC12c, stop S3): the count and the two pointers in each
+    /// control, the counts and pointers above the low 32 bits of a
+    /// received second half, and bit 0 of the I2A control kept as written.
+    /// The mailbox of an ASC has them. The SEP's stays as the trace of
+    /// MC6g left it, which shows the kernel going on without them.
+    pub fn with_fill(mut self) -> Self {
+        self.fill = true;
+        self
     }
 
     /// Wire the four interrupts, in the order of the Linux node.
@@ -183,7 +252,7 @@ impl Mailbox {
 
     /// The IOP takes the oldest message of A2I.
     pub fn iop_receive(&mut self) -> Option<Message> {
-        let message = self.state.a2i.messages.pop_front();
+        let message = self.state.a2i.pop();
         self.update();
         message
     }
@@ -197,7 +266,7 @@ impl Mailbox {
 
     /// The AP takes the oldest message of I2A.
     pub fn ap_receive(&mut self) -> Option<Message> {
-        let message = self.state.i2a.messages.pop_front();
+        let message = self.state.i2a.pop();
         self.update();
         message
     }
@@ -259,20 +328,34 @@ impl Mailbox {
             }
         };
         match offset & !4 {
-            _ if offset == A2I_CONTROL => self.state.a2i.control(),
-            _ if offset == I2A_CONTROL => self.state.i2a.control(),
+            _ if offset == A2I_CONTROL || offset == I2A_CONTROL => {
+                let queue = if offset == A2I_CONTROL {
+                    &self.state.a2i
+                } else {
+                    &self.state.i2a
+                };
+                queue.control() | if self.fill { queue.fill() } else { 0 }
+            }
             A2I_RECV0 => half(self.state.a2i.messages.front().map_or(0, |m| m.msg0)),
             I2A_RECV0 => half(self.state.i2a.messages.front().map_or(0, |m| m.msg0)),
             A2I_RECV1 if !high => self.state.a2i.messages.front().map_or(0, |m| m.msg1),
             I2A_RECV1 if !high => self.state.i2a.messages.front().map_or(0, |m| m.msg1),
-            // The high 32 bits of a second half read 0 (mark D).
+            // The high 32 bits of the IOP's second half read 0 (mark D:
+            // no guest is on that side).
             A2I_RECV1 => {
                 self.iop_receive();
                 0
             }
+            // The AP's have the fill of both queues as it is before the
+            // message leaves (MC12c, stop S3).
             I2A_RECV1 => {
+                let (a2i, i2a) = (&self.state.a2i, &self.state.i2a);
+                let fill = i2a.count() << RECV1_OUTCNT_SHIFT
+                    | a2i.count() << RECV1_INCNT_SHIFT
+                    | u32::from(i2a.taken) << RECV1_OUTPTR_SHIFT
+                    | u32::from(a2i.put) << RECV1_INPTR_SHIFT;
                 self.ap_receive();
-                0
+                if self.fill { fill } else { 0 }
             }
             _ => 0,
         }
@@ -291,8 +374,13 @@ impl Mailbox {
         };
         match offset & !4 {
             _ if offset == A2I_CONTROL => self.state.a2i.control = value & CONTROL_ENABLE,
-            // No trace shows a write of the I2A control: dropped.
-            _ if offset == I2A_CONTROL => {}
+            // Without the fill no trace shows a write of the I2A control:
+            // dropped.
+            _ if offset == I2A_CONTROL => {
+                if self.fill {
+                    self.state.i2a.control = value & CONTROL_ENABLE;
+                }
+            }
             A2I_SEND0 => self.state.a2i.msg0 = merge(self.state.a2i.msg0),
             I2A_SEND0 => self.state.i2a.msg0 = merge(self.state.i2a.msg0),
             A2I_SEND1 if !high => self.state.a2i.msg1 = value,

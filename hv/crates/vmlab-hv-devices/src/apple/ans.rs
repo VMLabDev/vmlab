@@ -19,20 +19,33 @@
 //! What the model does:
 //!
 //! - **The coprocessor** is an [`Asc`] whose RTKit has the three service
-//!   endpoints and no application endpoint. It writes its system log into
+//!   endpoints and one application endpoint, [`ENDPOINT`] (phase macos-m1
+//!   MC12c, stop S4), with no function: the kernel of macOS publishes a
+//!   service for each endpoint of the map, and Apple's NVMe driver waits
+//!   for the service of the first application endpoint before it touches
+//!   the NVMe block. Linux starts the three service endpoints only, and a
+//!   message to the endpoint would be echoed, as on the test coprocessor
+//!   (mark TR: the boot of 13.5 sends it none). It writes its system log into
 //!   the buffer the AP gave it only where the SART allows the range: no
 //!   other DMA of the coprocessor's own exists in the model.
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
 //!   (the IOP power state `ON`), and 0 otherwise.
 //! - **The controller** is the NVMe core with one namespace on the disk.
+//!   Identify controller counts [`NAMESPACES`], the others inactive, and
+//!   the vendor commands of Apple's driver complete and do nothing
+//!   ([`Nvme::with_apple_vendor_commands`]; card #2782, stop S5).
 //!   It enables only while the coprocessor is on: a write of CC.EN before
 //!   is dropped, and CSTS.RDY stays clear (mark D). A stop of the
 //!   coprocessor's CPU disables it (mark D).
 //! - **Linear submission** (0x24908 bit 0): a write of a tag to the admin
 //!   (0x2490c) or the I/O (0x24910) doorbell runs the entry at that tag of
 //!   the queue, with the opcode and the PRPs of the TCB at that tag of the
-//!   queue's TCB array (0x28108, 0x28110). A tag above `NUM_TCBS` (0x28100)
-//!   or a TCB array at 0 is refused by the NVMMU ([`Nvme::linear_submit`]).
+//!   queue's TCB array (0x28108, 0x28110). A TCB array at 0 is refused by
+//!   the NVMMU ([`Nvme::linear_submit`]). `NUM_TCBS` (0x28100) is kept and
+//!   read back and bounds no tag: Apple's driver writes 63 there, makes an
+//!   I/O queue of 257 entries and submits tags above 63 on it (card #2782,
+//!   stop S8, seen on our model), so the bound that the model had there
+//!   was not the machine's. A tag is bounded by the size of its queue.
 //!   The TCB's opcode is not compared with the command's: m1n1's driver
 //!   writes 0 there for every command (W2 `src/nvme.c`, card Z16), and runs
 //!   on the M1. While the chicken bit 11 of 0x24008 is set,
@@ -104,6 +117,15 @@ const CORE_END: u64 = 0x1100;
 /// vmlab-hv's own model (mark D, no Apple data).
 pub const VENDOR: u16 = 0x106b;
 pub const MODEL: &str = "vmlab-hv ANS2";
+/// NN of identify controller (card #2782, stop S5). Apple's driver takes
+/// the 256 of the NVMe core as none. 3 is ours: the count that the boot
+/// was run with, and Linux and m1n1 use namespace 1 whatever the count.
+pub const NAMESPACES: u32 = 3;
+
+/// The application endpoint of the coprocessor's endpoint map (MC12c, stop
+/// S4): the first number that RTKit gives an application (T2, m1n1's
+/// `proxyclient/m1n1/fw/asc`, where the endpoints of a service end at 0x1f).
+pub const ENDPOINT: u8 = 0x20;
 
 /// What the system log calls the coprocessor.
 pub const LABEL: &str = "the NVMe coprocessor";
@@ -175,7 +197,7 @@ impl Ans {
                 memory.write_slice(bytes, GuestAddress(address)).is_ok()
             })
         };
-        let rtkit = Rtkit::new(format!("{id}/rtkit"), &[], dma).labelled(LABEL);
+        let rtkit = Rtkit::new(format!("{id}/rtkit"), &[ENDPOINT], dma).labelled(LABEL);
         let nvme = Nvme::new(
             format!("{id}/nvme"),
             memory.clone(),
@@ -186,6 +208,8 @@ impl Ans {
         )?
         .with_identity(VENDOR, MODEL)
         .without_event_notices()
+        .with_namespace_count(NAMESPACES)
+        .with_apple_vendor_commands()
         .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
@@ -290,7 +314,7 @@ impl Ans {
     /// The TCB at `tag` of queue `qid`'s array, as the NVMMU reads it.
     fn tcb(&self, qid: usize, tag: u32) -> Option<Tcb> {
         let base = self.registers.tcb_base[qid];
-        if base == 0 || tag > self.registers.num_tcbs {
+        if base == 0 {
             return None;
         }
         let mut bytes = [0u8; TCB_SIZE as usize];
