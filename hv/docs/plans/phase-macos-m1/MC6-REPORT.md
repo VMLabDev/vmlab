@@ -9481,7 +9481,8 @@ or PCIe device of helios was claimed: the devices are the model's.
   of 8 boots under the conditions of #2806 took the data abort (run
   `g5`, 15.8 s). The address of the fault is the kernel's mapping of the
   BAR of the xHCI plus 0x80c0. The tree names the controller of a real
-  J274 in `compatible` of `pcie-xhci` (`usb-xhci,FL1100`), and the
+  J274, an FL1100, in `compatible` of `pcie-xhci` and in a property
+  name of that node, and the
   driver goes by that name, not by the PCI IDs of the model: before it
   starts the controller it reads and writes three words of the BAR, at
   0x8094, 0x80c0 and 0x80ec. The model's BAR was qemu-xhci's 16 KiB, so
@@ -9564,8 +9565,7 @@ The console of these runs has no kernel time.
   J274. Its node has 20 properties and 4 children, one property with
   the part's name in it (`usb-fl1100-gpe-index`). The three offsets are
   no register of the xHCI specification. What they do in the real part
-  is in no open text that was read: Linux drives the part with its
-  plain xHCI driver.
+  is in no open text that was read.
 - **The fix.** `XhciController::set_bar_size`: BAR 0 takes a larger
   power of two, the registers stay where they are, and the bytes after
   them read 0 and take no write. No state is added, so a snapshot is as
@@ -9725,7 +9725,8 @@ after the last run. No `vmlab-hv` of the work folder runs.
 What left helios: vmlab-hv's own log lines, counts, times, offsets,
 the `reg` entries of `/arm-io/pmp` and `/arm-io/apcie` (addresses and
 sizes of the public map), the property names and sizes of the nodes
-`apcie`, `pci-bridge0`, `pci-bridge1` and `pcie-xhci`, the names of
+`apcie`, `pci-bridge0`, `pci-bridge1` and `pcie-xhci` with the
+`compatible` strings of three of them, the names of
 nine kernel extensions in a backtrace, and physical addresses of device
 pages. Slips, none in a commit:
 
@@ -9741,9 +9742,8 @@ pages. Slips, none in a commit:
 `MC6-REPORT.md` (MC6y, MC7d, MC7e), `MS6-REPORT.md` (YC7) and
 `MS7-REPORT.md` (GPU YC4) of this repo, `usb/xhci.rs`, `usb/tests.rs`,
 `apple.rs`, `apple/pcie.rs`, `apple/dart.rs`, `apple/macos_tree.rs`.
-The xHCI specification (5.3 and 5.4 for the registers, 4.6.1 for the
-command ring, 6.4.3 for the command types by number) and the PCI Local
-Bus specification (the sizing of a BAR). Linux v6.18
-`drivers/iommu/apple-dart.c` for the names of the DART registers of the
-t8103. Our model's logs, the guest's page tables and the guest's
-console, on helios. Nothing was copied.
+The registers of the xHCI, the command types and the registers of the
+DART are named from the constants and comments of those files, which
+give their own sources. No new outside text was read. Our model's
+logs, the guest's page tables and the guest's console, on helios.
+Nothing was copied.

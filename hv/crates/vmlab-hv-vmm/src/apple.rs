@@ -3543,8 +3543,9 @@ pub const PCIE_XHCI: PciIdentity = PciIdentity {
 /// The size of the BAR of the xHCI behind port 1 of the PCIe host under a
 /// macOS kernel collection (phase macos-m1, MC7f, stop G4): 64 KiB in
 /// place of qemu-xhci's 16 KiB. The tree of the J274 names the part of a
-/// real machine in `compatible` of `pcie-xhci` (`usb-xhci,FL1100`), and
-/// the driver of macOS 13.5 goes by that name, not by the PCI IDs: before
+/// real machine, an FL1100, in `compatible` of `pcie-xhci` and in the
+/// property name `usb-fl1100-gpe-index`, and the driver of macOS 13.5
+/// goes by that name, not by the PCI IDs: before
 /// it starts the controller it reads and writes three words of the BAR
 /// from 0x8094 to 0x80ec ([`PCIE_XHCI_VENDOR_END`]), which are no xHCI
 /// registers. Behind a BAR of 16 KiB they are two 16 KiB pages past the
