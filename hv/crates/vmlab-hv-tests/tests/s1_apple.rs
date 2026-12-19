@@ -1182,7 +1182,7 @@ fn m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers() {
     // with the host. Port 0 has no host and so no attempt.
     for line in [
         "vmlab: hpm1 SWUF res 0",
-        "vmlab: usb0 has no USB 2.0 data connection, no attempt",
+        "vmlab: usb0 has no USB 2.0 device connection, no attempt",
         "vmlab: usb1 A0 m1n1: no host, 0 events",
         "vmlab: usb1 A1 linux: host,",
         "USB1: initialized",
@@ -1236,6 +1236,80 @@ fn m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers() {
         gated < powered && powered < link && link < at(enumerated),
         "the order of the PHY and the link\n{hv}"
     );
+    machine.quit();
+}
+
+/// Phase macos-m1 MC6q (card #2840): the setup without visits. A stage 1
+/// m1n1 with `CHAINLOADING=1` and `chainload=<uuid>;m1n1/boot.bin` loads
+/// the path build of the test above from a FAT32 partition of the
+/// machine's NVMe disk and runs it, as the J293 would after the one-time
+/// steps of `M1N1-SETUP.md`, MC6q. `hv/scripts/m1n1-usb-path/
+/// chain-model.sh` writes the directory that
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_CHAIN` names: `stage1.macho` and
+/// `disk.img`, with a partition UUID of ours.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the chain of m1n1 (hv/scripts/m1n1-usb-path/chain-model.sh)"
+)]
+fn m1n1_stage_1_loads_the_path_build_from_a_fat_partition_of_the_disk() {
+    let Some(chain) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_CHAIN") else {
+        eprintln!(
+            "skipping S1 apple m1n1 chain: set VMLAB_HV_TEST_APPLE_M1N1_USB_CHAIN \
+             (hv/scripts/m1n1-usb-path/chain-model.sh)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-chain-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let disk = dir.path().join("disk.img");
+    std::fs::copy(chain.join("disk.img"), &disk).unwrap();
+    let disks = serde_json::json!([
+        {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": false,
+         "vmstate": false, "bus": "apple_nvme"}
+    ]);
+    let none = serde_json::json!([]);
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &chain.join("stage1.macho"),
+        &console,
+        1,
+        &disks,
+        &none,
+        None,
+        &serde_json::json!({"apple_typec_host": 1, "apple_usb2_phy_gate": true}),
+        Some("warn,vmlab_hv_devices::usb::dwc3=info"),
+    );
+    let log = machine.wait_for("Running proxy...");
+    eprintln!("== m1n1 ==\n{log}");
+    let at = |line: &str| {
+        log.find(line)
+            .unwrap_or_else(|| panic!("the log lacks {line:?}\n{}", machine.diagnostics()))
+    };
+    // The stage 1 reads the file and hands over; the stage 2 runs the page.
+    let found = at("Chainloading 0b284000-2840-4284-8284-000000002840;m1n1/boot.bin");
+    let read = at("File read successfully");
+    let page = at("vmlab MC6q path page, chip 8103");
+    let host = at("usb1 path  : ds 00000091 host at A1 linux");
+    assert!(found < read && read < page && page < host, "{log}");
+    let enumerated = "apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1, \
+                      configuration 1 with 4 interfaces";
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains(enumerated) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && !hv.contains("the host gave the device up"),
+            "the host did not enumerate the proxy of the stage 2\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     machine.quit();
 }
 

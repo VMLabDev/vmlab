@@ -13,7 +13,7 @@ powers it off and on in a fixed order, releases that reset, powers the ATC
 core up, sets the device role in the signal register and clamps the DWC3
 meanwhile, and its DWC3 glue sets SUSPHY. With `VMLAB_USB_PATH=1` m1n1
 tries those differences one at a time, cumulatively, on each port whose HPM
-reports a USB 2.0 data connection, between the role step and
+reports a USB 2.0 connection in the device role, between the role step and
 `usb_iodev_init()`, and stops at the first that a host answers:
 
   A0 m1n1    nothing changed;
@@ -25,6 +25,10 @@ reports a USB 2.0 data connection, between the role step and
 
 Each attempt starts the port's DWC3, watches it 3 s for an event or a
 moving start-of-frame number, and stops it.
+
+With `VMLAB_REBOOT_S=<n>` as well, m1n1 restarts the Mac n seconds after
+the page when no attempt found a host (the setup without visits of
+M1N1-SETUP.md, MC6q). Without it, it stays at the page and the proxy.
 
 Sources: `drivers/phy/apple/atc.c` (atcphy_usb2_power_off,
 atcphy_usb2_power_on, atcphy_power_on, atcphy_usb2_set_mode,
@@ -50,19 +54,23 @@ Apply and build, in a tree of the tag:
 
 ---
 diff --git a/Makefile b/Makefile
-index 6544d1c..4572209 100644
+index 6544d1c..f1b5b31 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -90,4 +90,8 @@ CFG += VMLAB_USB_ROLE
+@@ -90,4 +90,12 @@ CFG += VMLAB_USB_ROLE
  endif
  
 +ifeq ($(VMLAB_USB_PATH),1)
 +CFG += VMLAB_USB_PATH
 +endif
 +
++ifneq ($(VMLAB_REBOOT_S),)
++CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
++endif
++
  ifeq ($(CHAINLOADING),1)
  CFG += CHAINLOADING
-@@ -195,5 +199,5 @@ OBJECTS := \
+@@ -195,5 +203,5 @@ OBJECTS := \
  	uartproxy.o \
  	usb.o usb_dwc3.o \
 -	vmlab_screen.o vmlab_usb_role.o \
@@ -70,7 +78,7 @@ index 6544d1c..4572209 100644
  	utils.o utils_asm.o \
  	vsprintf.o \
 diff --git a/src/main.c b/src/main.c
-index f96369d..4c7298d 100644
+index f96369d..f5f2d7a 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -30,4 +30,5 @@
@@ -94,6 +102,14 @@ index f96369d..4c7298d 100644
 +        vmlab_usb_path();
  #endif
          usb_iodev_init();
+@@ -144,4 +151,7 @@ void run_actions(void)
+     vmlab_screen_page();
+ #endif
++#ifdef VMLAB_USB_PATH
++    vmlab_usb_path_end();
++#endif
+ #endif
+ 
 diff --git a/src/usb.h b/src/usb.h
 index 913d62f..cc0e3ea 100644
 --- a/src/usb.h
@@ -158,10 +174,10 @@ index ce18738..d57093e 100644
      printf("vmlab MC6p role page, chip %x, %d columns. hpm: mode pwr status powerstatus "
 diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
 new file mode 100644
-index 0000000..dcf9040
+index 0000000..77e5097
 --- /dev/null
 +++ b/src/vmlab_usb_path.c
-@@ -0,0 +1,507 @@
+@@ -0,0 +1,528 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * vmlab (card #2840, phase macos-m1 MC6q). Not part of m1n1.
@@ -184,8 +200,8 @@ index 0000000..dcf9040
 + * register for the device role, and clamps the DWC3 while it does so; and
 + * drivers/usb/dwc3/dwc3-apple.c sets SUSPHY in GUSB2PHYCFG before the gadget
 + * starts. This file tries those differences one at a time, cumulatively, on
-+ * each port whose HPM reports a USB 2.0 data connection, and stops at the
-+ * first that a host answers:
++ * each port whose HPM reports a USB 2.0 connection in the device role, and
++ * stops at the first that a host answers:
 + *
 + *  A0 m1n1    the state of usb_init() and the role step, unchanged;
 + *  A1 linux   the Linux order for the USB 2.0 PHY: DWC3 clamped, PHY off,
@@ -207,6 +223,11 @@ index 0000000..dcf9040
 + *
 + * The page prints no tune register: only whether iBoot's equals m1n1's
 + * constant.
++ *
++ * Built with VMLAB_REBOOT_S=<n>, m1n1 restarts the Mac n seconds after the
++ * page when no attempt found a host, so that a Mac whose next start alone
++ * was the stub's goes back to its startup disk with no hand at it. With a
++ * host it stays in the proxy, which can restart it.
 + */
 +
 +#include "../build/build_cfg.h"
@@ -268,6 +289,8 @@ index 0000000..dcf9040
 +#define HPM_REG_DATA_STATUS 0x5f
 +#define DS_CONNECTION       BIT(0)
 +#define DS_USB2             BIT(4)
++#define DS_DEVICE           BIT(7)
++#define DS_USB2_DEVICE      (DS_CONNECTION | DS_USB2 | DS_DEVICE)
 +
 +/* DSTS fields (dwc3/core.h). */
 +#define DSTS_SOFFN(d)    (((d) >> 3) & 0x3fff)
@@ -418,7 +441,7 @@ index 0000000..dcf9040
 +    struct port *p = &ports[idx];
 +    p->hpm_seen = true;
 +    p->n_ds = tps6598x_read(tps, HPM_REG_DATA_STATUS, p->ds, 4);
-+    p->usb2 = p->n_ds == 4 && (le32(p->ds) & (DS_CONNECTION | DS_USB2)) == (DS_CONNECTION | DS_USB2);
++    p->usb2 = p->n_ds == 4 && (le32(p->ds) & DS_USB2_DEVICE) == DS_USB2_DEVICE;
 +    return HPM_ACTION_CONTINUE;
 +}
 +
@@ -563,7 +586,7 @@ index 0000000..dcf9040
 +
 +        p->host_at = -1;
 +        if (!p->usb2 || !port_find(idx, p)) {
-+            printf("vmlab: usb%d has no USB 2.0 data connection, no attempt\n", idx);
++            printf("vmlab: usb%d has no USB 2.0 device connection, no attempt\n", idx);
 +            continue;
 +        }
 +
@@ -615,9 +638,9 @@ index 0000000..dcf9040
 +        struct port *p = &ports[idx];
 +        struct before *b = &p->before;
 +
-+        printf("usb%d iboot : ", idx);
++        printf("usb%d iboot :", idx);
 +        if (!b->done) {
-+            printf("not found\n");
++            printf(" not found\n");
 +        } else {
 +            print_word("usbctl", b->ok_phy, b->usbctl);
 +            print_word("ctl", b->ok_phy, b->ctl);
@@ -643,7 +666,7 @@ index 0000000..dcf9040
 +        else
 +            printf(" ds --------");
 +        if (!p->usb2) {
-+            printf(" no USB 2.0 data connection, no attempt\n");
++            printf(" no USB 2.0 device connection, no attempt\n");
 +            continue;
 +        }
 +        if (p->host_at >= 0)
@@ -669,12 +692,26 @@ index 0000000..dcf9040
 +        }
 +    }
 +}
++
++/* After the page. */
++void vmlab_usb_path_end(void)
++{
++#ifdef VMLAB_REBOOT_S
++    for (int idx = 0; idx < PORTS; idx++)
++        if (ports[idx].host_at >= 0)
++            return;
++    printf("vmlab: no host in any attempt, restart in %d s\n", VMLAB_REBOOT_S);
++    for (int s = 0; s < VMLAB_REBOOT_S; s++)
++        mdelay(1000);
++    reboot();
++#endif
++}
 diff --git a/src/vmlab_usb_path.h b/src/vmlab_usb_path.h
 new file mode 100644
-index 0000000..a12de89
+index 0000000..1c5c0c9
 --- /dev/null
 +++ b/src/vmlab_usb_path.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +/* SPDX-License-Identifier: MIT */
 +/* vmlab (card #2840): the USB 2.0 path of the USB-C ports. See vmlab_usb_path.c. */
 +
@@ -687,5 +724,6 @@ index 0000000..a12de89
 +void vmlab_usb_path(void);
 +void vmlab_usb_path_dwc3(uintptr_t regs);
 +void vmlab_usb_path_print(void);
++void vmlab_usb_path_end(void);
 +
 +#endif

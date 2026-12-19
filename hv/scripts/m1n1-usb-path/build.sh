@@ -77,7 +77,10 @@ if [ "$mode" = page ]; then
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-screen/vmlab-screen-page.patch" >&2
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-usb-role/vmlab-usb-role.patch" >&2
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-path.patch" >&2
-	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1
+	reboot=${M1N1_REBOOT_S:-}
+	[ -z "$reboot" ] || [[ "$reboot" =~ ^[1-9][0-9]*$ ]] ||
+		{ echo "m1n1-usb-path: M1N1_REBOOT_S is a count of seconds" >&2; exit 1; }
+	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 ${reboot:+VMLAB_REBOOT_S=$reboot}
 else
 	build CHAINLOADING=1
 	# The variable as m1n1 reads one after its image: a line of text, then
