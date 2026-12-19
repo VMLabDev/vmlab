@@ -170,14 +170,16 @@ fn a_pipe_handler_handed_over_by_the_boot_stage_is_on_the_dummy_phy() {
 /// the device role after Linux's order (`atcphy_usb2_power_on`, then
 /// `atcphy_usb2_set_mode`), and not after m1n1 v1.9.9's five writes of
 /// `usb_phy_bringup`, which leave the APB reset of `CTL` asserted. The
-/// values are the bits of `atc.c` and the two constants of m1n1's
-/// `src/usb.c` (W2), not values of a Mac.
+/// values are the bits of `atc.c` (W4) and m1n1's order (W2): the signal
+/// register with the four VBUS overrides alone stands for m1n1's
+/// constant, and its tune register is left out (the flag does not read
+/// it). No value of a Mac.
 #[test]
 fn the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only() {
     let mut phy = Usb2Phy::named("apple/usb2phy0");
     let powered = phy.powered();
     // m1n1 v1.9.9.
-    write(&mut phy, USB2PHY_SIG, 0x01c1_000f);
+    write(&mut phy, USB2PHY_SIG, USB2PHY_SIG_VBUS_FORCE);
     write(
         &mut phy,
         USB2PHY_CTL,
@@ -185,7 +187,6 @@ fn the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only() {
     );
     write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET);
     write(&mut phy, USB2PHY_CTL, 0);
-    write(&mut phy, 0x1c, 0x008c_0813);
     write(&mut phy, USB2PHY_USBCTL, USB2PHY_USBCTL_RUN);
     assert!(
         !powered.load(Ordering::SeqCst),

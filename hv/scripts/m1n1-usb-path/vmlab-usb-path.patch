@@ -174,10 +174,10 @@ index ce18738..d57093e 100644
      printf("vmlab MC6p role page, chip %x, %d columns. hpm: mode pwr status powerstatus "
 diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
 new file mode 100644
-index 0000000..77e5097
+index 0000000..a9f4a9c
 --- /dev/null
 +++ b/src/vmlab_usb_path.c
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,529 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * vmlab (card #2840, phase macos-m1 MC6q). Not part of m1n1.
@@ -221,8 +221,8 @@ index 0000000..77e5097
 + * named above and of t8103.dtsi (the ATC core is 0x570000 above the USB 2.0
 + * PHY block on both ports); facts only, nothing copied.
 + *
-+ * The page prints no tune register: only whether iBoot's equals m1n1's
-+ * constant.
++ * The page prints no tune register: only whether iBoot's equals what
++ * m1n1's usb_init() wrote there.
 + *
 + * Built with VMLAB_REBOOT_S=<n>, m1n1 restarts the Mac n seconds after the
 + * page when no attempt found a host, so that a Mac whose next start alone
@@ -264,10 +264,6 @@ index 0000000..77e5097
 +#define P_MISCTUNE_APBCLK   BIT(29)
 +#define P_MISCTUNE_REFCLK   BIT(30)
 +
-+/* What m1n1 v1.9.9 writes (src/usb.c, usb_phy_bringup). */
-+#define M1N1_SIG      0x01c1000f
-+#define M1N1_MISCTUNE 0x008c0813
-+
 +/* The ATC core (atc.c; its place from t8103.dtsi). */
 +#define CORE_FROM_USB2PHY 0x570000UL
 +#define C_POWER_CTRL      0x20000
@@ -308,6 +304,8 @@ index 0000000..77e5097
 +    u32 usbctl, ctl, sig, misctune;
 +    u32 core_power, core_stat, core_misc;
 +    u32 aon, mux;
++    bool ok_m1n1;
++    u32 m1n1_misctune; /* what usb_init() left, m1n1's constant */
 +};
 +
 +struct attempt {
@@ -585,6 +583,9 @@ index 0000000..77e5097
 +        struct port *p = &ports[idx];
 +
 +        p->host_at = -1;
++        if (p->before.done)
++            p->before.ok_m1n1 =
++                guarded_read32(p->usb2phy + P_MISCTUNE, &p->before.m1n1_misctune);
 +        if (!p->usb2 || !port_find(idx, p)) {
 +            printf("vmlab: usb%d has no USB 2.0 device connection, no attempt\n", idx);
 +            continue;
@@ -645,9 +646,9 @@ index 0000000..77e5097
 +            print_word("usbctl", b->ok_phy, b->usbctl);
 +            print_word("ctl", b->ok_phy, b->ctl);
 +            print_word("sig", b->ok_phy, b->sig);
-+            printf(" tune %s", !b->ok_phy                  ? "--fault-"
-+                               : b->misctune == M1N1_MISCTUNE ? "same"
-+                                                              : "differs");
++            printf(" tune %s", !(b->ok_phy && b->ok_m1n1)         ? "--fault-"
++                               : b->misctune == b->m1n1_misctune ? "same"
++                                                                 : "differs");
 +            print_word("core pwr", b->ok_core, b->core_power);
 +            print_word("st", b->ok_core, b->core_stat);
 +            print_word("misc", b->ok_core, b->core_misc);
