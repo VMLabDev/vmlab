@@ -89,13 +89,23 @@ pub const RING_SIZE: u64 = 0x4000;
 pub const TX_RING: u64 = 0;
 /// Where the DCP's ring to the AP is in the buffer.
 pub const RX_RING: u64 = RING_SIZE;
-/// The ring header: the size of the data at +0, the read pointer at
-/// +0x40, the write pointer at +0x80.
+/// The ring header: the size of the data at +0, [`RING_FORMAT`] at +4, the
+/// read pointer at +0x40, the write pointer at +0x80.
 pub const RING_HEADER: u64 = 0xc0;
 pub const RING_RPTR: u64 = 0x40;
 pub const RING_WPTR: u64 = 0x80;
 /// The size of a ring's data.
 pub const RING_DATA: u32 = (RING_SIZE - RING_HEADER) as u32;
+/// The second word of the ring header, at +4, which the open drivers name
+/// `unk` and never read. The two halves are those of the header that
+/// m1n1's `fw/afk/rbep.py` prints in its description of the layout (T2 of
+/// phase macos-m1): 6 below, 7 above. The reader of the 13.5 kernel takes
+/// the first word of a queue entry for its magic only when the upper half
+/// is that one, and for a length otherwise, on which it aborts the ring
+/// (card #2812, stop D7; found by tries, mark TR). The lower half as the
+/// open text has it: 0 and 1 pass the same tries.
+pub const RING_FORMAT: u32 = (7 << 16) | 6;
+pub const RING_FORMAT_AT: usize = 4;
 
 /// The queue entry: magic, size, channel, type.
 pub const QE_MAGIC: u32 = 0x2050_4f49;
@@ -432,6 +442,7 @@ impl Afk {
         self.state.buffer = Some(iova);
         let mut header = vec![0; RING_HEADER as usize];
         header[..4].copy_from_slice(&RING_DATA.to_le_bytes());
+        header[RING_FORMAT_AT..RING_FORMAT_AT + 4].copy_from_slice(&RING_FORMAT.to_le_bytes());
         if !(self.write_at(TX_RING, &header) && self.write_at(RX_RING, &header)) {
             self.state.buffer = None;
             return;

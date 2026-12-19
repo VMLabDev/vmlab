@@ -167,6 +167,9 @@ struct Ap {
     script: Vec<String>,
     /// Messages of the DCP that [`Ap::next`] polled and has not given yet.
     inbox: VecDeque<u64>,
+    /// The calls that wait for their ack, innermost last: the context, and
+    /// where the AP wrote the packet in the shared memory.
+    calls: Vec<(u8, u64)>,
 }
 
 impl Ap {
@@ -194,6 +197,7 @@ impl Ap {
             channels: BTreeMap::new(),
             script: Vec::new(),
             inbox: VecDeque::new(),
+            calls: Vec::new(),
         }
     }
 
@@ -257,6 +261,8 @@ impl Ap {
         packet.extend_from_slice(&out_len.to_le_bytes());
         packet.extend_from_slice(input);
         self.poke(tx_offset(context).unwrap() + offset, &packet);
+        self.calls
+            .push((context, tx_offset(context).unwrap() + offset));
         self.script.push(tag.to_owned());
         send(
             &mut self.asc,
@@ -265,16 +271,20 @@ impl Ap {
         );
     }
 
-    /// `dcpep_handle_ack`: the output of the call that the DCP acked, from
-    /// where the ack says, which has to be the call's tag.
+    /// The ack of the innermost call, which has to be `tag`: its output,
+    /// read where the AP wrote the call (m1n1's `DCPCallChannel.call`).
+    /// The ack names the context and nothing else (card #2812, stop D8):
+    /// Linux's `dcpep_handle_ack` then reads at offset 0 of the context's
+    /// region, which is this place for a call in the command context.
     fn ack_of(&mut self, message: u64, tag: &str) -> Vec<u8> {
         assert_eq!(message & 0xf, TYPE_MSG);
         assert!(message & MSG_ACK != 0, "an ack of {tag}: {message:#x}");
         let context = ((message >> 8) & 0xf) as u8;
-        let offset = (message >> 16) & 0xffff;
+        assert_eq!(message >> 16, 0, "an ack with an offset or a length");
+        let (called, at) = self.calls.pop().expect("an ack with no call open");
+        assert_eq!(context, called, "the ack's context");
         let ch = self.channels.get_mut(&context).unwrap();
         ch.depth -= 1;
-        let at = channel_offset(context).unwrap() + offset;
         let header = self.peek(at, HEADER as usize);
         assert_eq!(tag_of(header[..4].try_into().unwrap()), tag);
         let in_len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as u64;
@@ -598,34 +608,43 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
     assert_eq!(long[2].input[CHUNK..], [0x00, 0x10, 0, 0, 0x88, 0x03, 0, 0]);
 }
 
-/// The ack of a call made inside a callback carries the packet from where
-/// the AP wrote it (`dcp_tx_offset`) to the callback region, where the AP
-/// reads it (`dcp_channel_offset`), at the same offset, after the open
-/// callback.
+/// Card #2812, stop D8. The ack of a call names its context and nothing
+/// else, also for a call made inside a callback: the 13.5 driver takes
+/// the bits above the context for the status of its call and fails on any
+/// that is set. The output is where the AP wrote the call
+/// (`dcp_tx_offset`), and the callback region keeps the open callback
+/// alone. The call here is at an offset that is no multiple of 64, as
+/// that driver packs its packets; the offsets and the output are made up.
 #[test]
-fn a_call_inside_a_callback_is_acked_into_the_callback_region() {
+fn the_ack_of_a_call_names_its_context_and_nothing_else() {
     let mut ap = Ap::new();
     ap.set_shmem();
     ap.push("A401", &[], 4);
     let message = ap.answer();
     let d120 = ap.callback(message);
+    let region = ap.peek(0x60000, 0x100);
+    // `A000` inside `D120`, in the callback context, right after the 16
+    // bytes of `A401`.
     let one = 1u32.to_le_bytes();
+    let mut packet = wire_tag("A000").to_vec();
+    packet.extend_from_slice(&4u32.to_le_bytes());
+    packet.extend_from_slice(&4u32.to_le_bytes());
+    packet.extend_from_slice(&one);
+    packet.extend_from_slice(&[0xee; 4]);
+    ap.poke(0x10, &packet);
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CB, 20, 0x10, false));
+    let message = ap.answer();
+    assert_eq!(message, ack(CONTEXT_CB));
+    assert_eq!(message >> 16, 0, "no offset and no length");
+    assert_eq!(ap.peek(0x10, 16), packet[..16], "the call as it was");
+    assert_eq!(ap.peek(0x20, 4), [0; 4], "the output after the input");
+    assert_eq!(ap.peek(0x60000, 0x100), region, "nothing in the region");
+    // The same from Linux's side, which aligns its packets.
     ap.push("A000", &one, 4);
     let message = ap.answer();
-    let offset = (message >> 16) & 0xffff;
-    assert_eq!(offset, align(HEADER + 1), "after D120's packet");
-    assert_eq!((message >> 8) & 0xf, u64::from(CONTEXT_CB));
-    assert_eq!(
-        &ap.peek(offset, 4),
-        &wire_tag("A000"),
-        "written at the start"
-    );
-    assert_eq!(
-        &ap.peek(0x60000 + offset, 4),
-        &wire_tag("A000"),
-        "acked into the region"
-    );
+    assert_eq!(message, ack(CONTEXT_CB));
     assert_eq!(ap.ack_of(message, "A000"), vec![0; 4]);
+    assert_eq!(ap.peek(0x60000, 0x100), region);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "A401 stays open");
     // An ack with no callback waiting, and an unknown type, are dropped.
     send(&mut ap.asc, ENDPOINT, msg(CONTEXT_CMD, 0, 0, true));
