@@ -22,8 +22,12 @@ struct Bus {
 
 impl Bus {
     fn new() -> Self {
+        Self::with(Cd321x::new("apple/hpm0"))
+    }
+
+    fn with(hpm: Cd321x) -> Self {
         let mut i2c = I2cController::new("apple/i2c0");
-        let hpm = Arc::new(Mutex::new(Cd321x::new("apple/hpm0")));
+        let hpm = Arc::new(Mutex::new(hpm));
         i2c.attach(ADDRESS as u8, hpm.clone());
         Self { i2c, hpm }
     }
@@ -355,4 +359,71 @@ fn a_port_made_empty_says_no_plug_and_no_data_connection_until_a_plug() {
     let mut events = [0; IRQ_WIDTH];
     events[..8].copy_from_slice(&EVENTS_OF_PLUG.to_le_bytes());
     assert_eq!(hpm.register(INT_EVENT1), Some(events.to_vec()));
+}
+
+/// Card #2813 (MC6p): a port with a USB host on its cable is the data host
+/// until `SWUF`, W4's swap to the device role. The command log has what the
+/// controller was sent, in order.
+#[test]
+fn a_port_that_faces_a_host_becomes_the_data_device_by_swuf_and_logs_its_commands() {
+    use std::sync::atomic::Ordering;
+
+    let mut bus = Bus::with(Cd321x::facing_host("apple/hpm0"));
+    let link = bus.hpm.lock().device_link();
+    let pin = Arc::new(Pin::default());
+    bus.hpm.lock().set_irq(pin.clone());
+    assert_eq!(bus.linux_read32(STATUS), ATTACHED_STATUS);
+    assert_eq!(
+        bus.linux_read32(DATA_STATUS),
+        DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION
+    );
+    assert!(!link.load(Ordering::SeqCst), "no device link as the host");
+
+    assert_eq!(bus.linux_command(b"SSPS", &[0]), Ok(0));
+    bus.linux_write(INT_CLEAR1, &[0xff; IRQ_WIDTH]);
+    bus.linux_write(INT_MASK1, &[0xff; IRQ_WIDTH]);
+    assert!(!pin.high());
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Ok(0));
+    assert_eq!(
+        bus.linux_read32(STATUS),
+        ATTACHED_STATUS & !STATUS_DATAROLE_HOST
+    );
+    assert_eq!(
+        bus.linux_read32(DATA_STATUS),
+        DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION | DATA_STATUS_USB_DATA_ROLE
+    );
+    assert!(link.load(Ordering::SeqCst), "the device link");
+    assert!(pin.high(), "the status updates raise the interrupt");
+    let events = u64::from_le_bytes(
+        bus.hpm.lock().register(INT_EVENT1).unwrap()[..8]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(events, EVENT_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE);
+    assert_eq!(bus.hpm.lock().commands(), [*b"SSPS", *b"SWUF"]);
+
+    // A snapshot keeps the role, and so does the link of the restored
+    // controller; a reset brings the data host back and keeps the host on
+    // the cable.
+    let saved = bus.hpm.lock().save_state().unwrap();
+    let mut other = Cd321x::new("apple/hpm0");
+    other.restore_state(&saved).unwrap();
+    assert!(other.device_link().load(Ordering::SeqCst));
+    other.reset().unwrap();
+    assert!(!other.device_link().load(Ordering::SeqCst));
+    assert_eq!(
+        other.register(STATUS),
+        Some(ATTACHED_STATUS.to_le_bytes().to_vec())
+    );
+
+    // The swap back, and an unplug that ends the link.
+    assert_eq!(bus.linux_command(b"SWDF", &[]), Ok(0));
+    assert!(!link.load(Ordering::SeqCst));
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Ok(0));
+    bus.hpm.lock().set_attached(false);
+    assert!(!link.load(Ordering::SeqCst));
+    assert_eq!(bus.linux_read32(DATA_STATUS), 0);
+    // With no plug the port faces nothing, and the swap is unknown as on
+    // every port without a host.
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Err(INVALID_CMD));
 }

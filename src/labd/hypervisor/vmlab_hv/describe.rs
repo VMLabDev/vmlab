@@ -221,6 +221,7 @@ pub(crate) fn container(
         floppy: None,
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
     })
 }
 
@@ -897,6 +898,7 @@ pub(crate) fn vm(
         floppy: paths.floppy.clone(),
         balloon,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
     })
 }
 
@@ -1153,6 +1155,7 @@ fn virt(
         floppy: None,
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
     })
 }
 
@@ -1360,6 +1363,7 @@ fn riscv_virt(
         floppy: None,
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
     })
 }
 
@@ -1654,6 +1658,7 @@ fn board_machine(
         floppy: None,
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
     })
 }
 
