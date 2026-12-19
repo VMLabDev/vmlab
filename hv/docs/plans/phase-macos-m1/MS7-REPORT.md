@@ -386,3 +386,120 @@ scratch hooks of the measurements (a log of the ring, properties from an
 environment variable) lived in an ignored work folder on helios and are
 in no commit. No VM of the card runs after the report, and the RAM dumps
 and logs are removed from `b2806`.
+
+## GPU YC4b. G7, the 20 s wait of the GPU's coprocessor (card #2829)
+
+The source of the card is Q3 of MC12i (#2825): on `next`, a boot of the
+13.5 kernel that lives 29 s of host time panics in a 20 s wait of the
+GPU's coprocessor. All runs on helios in `b2829`, as the account vmlab:
+8 vCPUs, 8 GiB, `-v serial=3`. Times are host seconds from the start of
+vmlab-hv. The console has no time stamps, so no kernel time is given.
+
+### G7, measured
+
+| Stop | Where, when | Cause | Fix |
+|---|---|---|---|
+| G7 | The panic of `RTBuddy(GFX)::_setManagedStateGated`, "No response received in 20s, GFX not started?", at 30.6 s (run r1) and 31.3 s (run r2), 20.0 s after the kernel's first accesses to `gfx-asc` | The machine had the GPU's `sgx` and coprocessor only with `gpu = "agx"` in the description. The tree had both nodes in every boot, and the fills of V3w, V3x, V3ad and V3ae wrote the regions, the operating points and `pre-loaded` on the nub without a look at the description. So RTBuddy started a coprocessor that no device stood for | `has_gpu_coprocessor`: every machine under a kernel collection has `sgx` and the GPU's ASC with the firmware model. Without `gpu = "agx"` the firmware has the renderer that draws nothing and opens no host device |
+
+- **Which wait.** RTBuddy's, not the GPU driver's and not the firmware
+  model's. RTBuddy starts the coprocessor's CPU and waits for its first
+  message, the `HELLO` of RTKit. In run r2 the kernel reads `sgx` at
+  11.29 s, touches two offsets of `gfx-asc` at 11.32 s (0x44, the CPU
+  control, and 0x8114, in the mailbox), and panics at 31.33 s. Both
+  addresses are logged as "in the tree's node" (HM2), which is the line
+  of an address with no device.
+- **Why the boots of #2806 did not meet it.** Not because of the root or
+  of what user space does. The boots of #2806 declared `gpu = "agx"`. The
+  boots of the MC12 cards declare no GPU. The RAM disk root without a
+  declared GPU meets G7 too (runs r1 and r2), and with a declared GPU it
+  does not (run g1, 140 s). The card's assumption that a client or a
+  power change of user space brings the wait is wrong.
+- **Since when.** Since G1 of GPU YC3 (#2802). Before it the GPU driver
+  slept in the power manager and never started its coprocessor. The 20 s
+  count from the PMP's `Configure`, after which `ps_gfx` goes on.
+
+### The runs
+
+| Run | Tree and root | GPU declared | Result |
+|---|---|---|---|
+| r1, r2 | `next` at `a68049453`, RAM disk | no | G7 at 30.6 s and 31.3 s |
+| g1 | the same | `agx`, software Vulkan | 140 s, no panic. `Initialize` at 12.1 s, the six 0x1f at 71.9 s |
+| c1 | the same, the composed disk of that commit | `agx` | no GPU panic. The boot ends at 33.5 s in S22 of MC12 |
+| f1 | the fix with `next` at `f47158d3b`, RAM disk | no | **150 s, no panic.** The GPU's CPU starts at 11.1 s, `Initialize` at 12.5 s, the six 0x1f at 72.4 s |
+| d1 | the fix with `next` at `f47158d3b`, the disk composed at that tree | no | the boot ends at 18.7 s in S23 of MC12i: the APFS driver refuses an unencrypted data volume. `Initialize` at 10.2 s |
+| k1 | d1 on a scratch copy of the disk with the keybags of #2825 (its scratch tool, in no commit), no tree edit | no | **the 20 s wait is passed.** The GPU's CPU starts at 9.8 s, `Initialize` at 10.4 s, the six 0x1f at 70.4 s. The boot ends at 84.7 s in S24 of MC12i: the SEP's system failed to boot at stage 1 |
+
+`next` at `f47158d3b` has #2825, which merged after the workspace of
+this card was made. The runs f1, d1 and k1 used a scratch merge of the
+branch with it on helios. The merge is in no commit of this branch.
+
+### The chain, and why it ends here
+
+No further stop of the GPU path was met. After `Initialize` the driver
+sends only the six messages of its 60 s timer, as in GPU YC4, in every
+run above. No client opens the GPU before the boot ends:
+
+- The composed disk ends at S23 (18.7 s), and with the scratch keybags
+  at S24 (84.7 s). Both are stops of MC12 (the composer and the SEP
+  model), which this card must not touch.
+- **"A boot of the composed disk lives past 120 s" is not reached**, and
+  cannot be inside this card: S23 ends the boot before the 20 s wait
+  could end, and S24 ends it at 84.7 s. What is shown: the RAM disk
+  lives 150 s (f1), and the composed disk passes the 29 s of G7 and
+  runs to S24 with no GPU panic (k1).
+- The next GPU stop needs a boot that reaches a client of the GPU (the
+  window server), so it waits for MS5.
+
+### What was built
+
+- `has_gpu_coprocessor` in `apple.rs`. The machine's map (V4) expects
+  `/arm-io/sgx` and `/arm-io/gfx-asc` under every kernel collection, and
+  the assembly places `sgx` and the GPU's ASC there. The Vulkan renderer
+  and its page watch are made only with `gpu = "agx"`. The m1n1 path is
+  as before: no GPU without `gpu = "agx"`.
+- The test
+  `the_gpus_coprocessor_is_in_the_map_of_a_kernel_collection_without_a_declared_gpu`
+  (`kernel_collection/tests.rs`): no display in the description, the two
+  nodes in the map, the model's ID register on `sgx`, the CPU stopped
+  until the kernel's word, and the `HELLO` on the line of a received
+  message. The m1n1 path without `gpu` has neither node in the map.
+- The seam test of GPU YC2 changes with the fix:
+  `a_user_tree_with_the_gpu_moved_is_refused_with_and_without_a_declared_gpu`.
+  A user's tree with `sgx` at another address was refused only with
+  `gpu = "agx"`. It is refused in both cases now, because the device is
+  there in both.
+- The row V3ae of `DESIGN.md` says so.
+- `pmp.rs` and `agx.rs` are not changed. The card named them as the place
+  of the fix, but G7 is in neither conversation: the coprocessor was
+  absent, not silent.
+
+### Seen beside the task
+
+- At a panic the kernel sends the GPU's coprocessor one message of type
+  0x22 on the crash log endpoint and then management messages of type
+  0xf without end (some 40,000 to 88,000 warnings of RTKit's model in a
+  run that stops 8 s after the panic). The warning is not limited to one
+  line for each type. It costs log size only.
+- The registers of `sgx` at 0xd14000 and 0xd08000 to 0xd08024 are still
+  not decoded (YU3), with or without a declared GPU.
+
+### Questions for the operator
+
+- Q1. S23 and S24 of MC12i end every boot of the composed disk before a
+  client of the GPU runs. The GPU chain (YC5: a client, queues, the
+  first job) can go on only after them. No decision is needed for G7.
+
+### F5 steps 2 and 6, and three slips
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `a68049453`), and both are checked again on
+the last commit. No file was taken out of the boot set, and the disks
+were copy-on-write copies in `b2829`. **Three slips**, all in the
+worker's session and in no file of the repo, no commit and no report:
+a result file of #2825 that the worker read for its run setup held three
+console lines of the guest, a counting tool of an earlier card printed
+one console line, and the panic line of S23 was printed with the name
+and line of a source file of the APFS driver. The tools of this card
+print the panic line only, with paths masked, since then. No VM of the
+card runs after the report, and the disks and logs are removed from
+`b2829`.
