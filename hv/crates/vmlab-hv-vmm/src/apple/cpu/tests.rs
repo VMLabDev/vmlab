@@ -1175,9 +1175,9 @@ mod p2 {
         /// the permissions of EL2 written, the lock bits set from EL2, GXF
         /// on, and then the permissions written again in GL2. A flat image
         /// of our own at EL2 with the MMU off, on each core type, under the
-        /// stop mode. The write from EL2 after the locks is dropped, the
-        /// one from GL2 is kept, and GL2 and EL2 read it. The values are
-        /// made up.
+        /// stop mode. The write from EL2 after the locks changes the open
+        /// field alone (`config::OPEN_EL1`, card #2780), the one from GL2 is
+        /// kept whole, and GL2 and EL2 read it. The values are made up.
         #[test]
         fn the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks() {
             use vmlab_hv_tcg_aarch64::gxf::{
@@ -1193,7 +1193,7 @@ mod p2 {
                 msr(SPRR_CONFIG_EL1.into(), 6),
                 msr(GXF_CONFIG_EL1.into(), 4),
                 msr(GXF_ENTER_EL1.into(), 5),
-                // Locked for EL2: this write is dropped.
+                // Locked for EL2: this write changes the open field only.
                 msr(SPRR_PERM_EL1.into(), 7),
                 CLEAR,
                 mrs(1, SPRR_PERM_EL1.into()),
@@ -1248,9 +1248,11 @@ mod p2 {
                         u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap())
                     })
                     .collect();
-                // The first value after the dropped write of EL2, the
+                // The first value after the locked write of EL2, the
                 // second in GL2 and again at EL2 after `gexit`.
-                assert_eq!(results, [PATTERN, SECOND, SECOND], "core {id}");
+                let locked = PATTERN & !config::OPEN_EL1 | SECOND & config::OPEN_EL1;
+                assert_ne!(locked, PATTERN);
+                assert_eq!(results, [locked, SECOND, SECOND], "core {id}");
                 assert_eq!((cpu.gxf_entries, cpu.gxf_exits), (1, 1), "core {id}");
                 assert_eq!(cpu.state.context.el, 2, "core {id}");
                 let seen = lines.lock().clone();

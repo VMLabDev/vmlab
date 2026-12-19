@@ -29,11 +29,11 @@ load_init_program: attempting to load /sbin/launchd
 ```
 
 then two `shared_region` lines of the kernel that name `1(launchd)`,
-launchd's own lines for its boot tasks (26 tasks, each "Skipping
-boot-task"), `shared_region` lines that name `3(xpcproxy)`, `3(syslogd)` and
+launchd's own lines for its boot tasks (26 tasks, each with a line
+that launchd skips it), `shared_region` lines that name `3(xpcproxy)`, `3(syslogd)` and
 `4(restored_externa)`, and the lines of the restore daemon `restored_external`: it sets sysctls, runs
-`/sbin/mount_tmpfs` and a firewall helper as children ("child exited",
-"exit status: 0", two times), and opens two listening sockets. No panic
+`/sbin/mount_tmpfs` and a firewall helper as children (a line for each that the child
+ended, with the status 0), and opens two listening sockets. No panic
 and no reset to 299.6 s of the kernel's time.
 
 ## The run (F5 step 5)
@@ -63,7 +63,7 @@ and no reset to 299.6 s of the kernel's time.
 ## What MS4 answers
 
 - **MU21: no.** The installer system of B6a attaches no shared library
-  image. The RAM disk holds 2,288 files and no shared library cache;
+  image. The RAM disk holds about 2,300 files and no shared library cache;
   the libraries are single files, and the loader runs without a shared
   region. So this boot does not measure B4 or MU17 (BR1).
 - **MU13, as far as a boot shows.** The kernel runs six programs of
