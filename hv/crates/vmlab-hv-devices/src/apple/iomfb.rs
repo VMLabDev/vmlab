@@ -1111,7 +1111,11 @@ impl Iomfb {
                 log::debug!(
                     "{}: from the AP: {} on context {context} at {offset:#x}, {length:#x} bytes",
                     self.name,
-                    if message & MSG_ACK != 0 { "ack" } else { "call" }
+                    if message & MSG_ACK != 0 {
+                        "ack"
+                    } else {
+                        "call"
+                    }
                 );
                 if message & MSG_ACK != 0 {
                     self.acked(rtkit, context);

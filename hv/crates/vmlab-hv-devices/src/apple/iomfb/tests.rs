@@ -261,7 +261,8 @@ impl Ap {
         packet.extend_from_slice(&out_len.to_le_bytes());
         packet.extend_from_slice(input);
         self.poke(tx_offset(context).unwrap() + offset, &packet);
-        self.calls.push((context, tx_offset(context).unwrap() + offset));
+        self.calls
+            .push((context, tx_offset(context).unwrap() + offset));
         self.script.push(tag.to_owned());
         send(
             &mut self.asc,

@@ -354,7 +354,11 @@ fn the_dictionary_of_a_property_callback_is_in_letters() {
         assert_eq!(dictionary[0], dict::LETTER_DICTIONARY, "{}", packet.tag);
         assert_eq!(&dictionary[..letters.len()], letters, "{}", packet.tag);
         assert!(dictionary[letters.len()..].iter().all(|b| *b == 0));
-        assert_eq!(packet.input[at + lead::DICTIONARY], 0, "the pointer is given");
+        assert_eq!(
+            packet.input[at + lead::DICTIONARY],
+            0,
+            "the pointer is given"
+        );
     }
 }
 
