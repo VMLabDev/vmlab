@@ -361,7 +361,9 @@ fn u64_le(b: &[u8], at: usize) -> u64 {
 /// name (page 71), for a hashed directory entry the hash and then the name
 /// (O27, as apfsck compares them), for a file extent its logical address
 /// (O14), for a sibling link its sibling identifier as a number (apfsck
-/// `read_sibling_link_key`), and for any other type the rest of the key's
+/// `read_sibling_link_key`), for a file data hash its logical address as
+/// a number (card MC12d: as bytes, a hash at 64 KiB came before the one at
+/// 16 KiB, and the checker refused the real image's volume), and for any other type the rest of the key's
 /// bytes.
 pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
     let ka = u64_le(a, 0);
@@ -374,7 +376,9 @@ pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
             (u32_le(a, 8) >> 10, a.get(12..)).cmp(&(u32_le(b, 8) >> 10, b.get(12..)))
         }
         APFS_TYPE_DIR_REC => a.get(10..).cmp(&b.get(10..)),
-        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK => u64_le(a, 8).cmp(&u64_le(b, 8)),
+        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK | APFS_TYPE_FILE_INFO => {
+            u64_le(a, 8).cmp(&u64_le(b, 8))
+        }
         _ => a.get(8..).cmp(&b.get(8..)),
     })
 }

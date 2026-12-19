@@ -41,9 +41,11 @@ fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
     }
 }
 
-/// Nine blocks and a few bytes: three hashes, of 4, 4 and 2 blocks.
+/// Eighteen blocks and a few bytes: five hashes, of 4 blocks and 3, the last
+/// past 64 KiB, where the order of the keys as bytes and as numbers
+/// differs (card MC12d, on the real image).
 fn big() -> Vec<u8> {
-    (0..9 * BS + 5).map(|i| (i * 7 + 3) as u8).collect()
+    (0..18 * BS + 5).map(|i| (i * 7 + 3) as u8).collect()
 }
 
 /// An attribute too large to embed: a stream of two blocks.
@@ -277,7 +279,10 @@ fn a_sealed_volume_with_a_snapshot_is_accepted_and_reads_back() {
             )
         })
         .collect();
-    assert_eq!(want.iter().map(|w| w.1).collect::<Vec<_>>(), [4, 4, 2]);
+    assert_eq!(
+        want.iter().map(|w| w.1).collect::<Vec<_>>(),
+        [4, 4, 4, 4, 3]
+    );
     assert_eq!(hashes(&c, &v, big_id), want);
     assert!(v.extents(&c, big_id).unwrap().len() >= 3);
     // A small file has one, and a file of no data none.
@@ -289,9 +294,9 @@ fn a_sealed_volume_with_a_snapshot_is_accepted_and_reads_back() {
     let empty = v.lookup(&c, "d/empty").unwrap();
     assert!(hashes(&c, &v, empty).is_empty());
     // The attribute's stream has its hash too, as every stream of the file
-    // extent tree has: three of the big file, one of each other file with
+    // extent tree has: five of the big file, one of each other file with
     // data, one of the attribute's two blocks.
-    assert_eq!(hashes_in_tree, 3 + 1 + 300 + 1);
+    assert_eq!(hashes_in_tree, 5 + 1 + 300 + 1);
 }
 
 #[test]

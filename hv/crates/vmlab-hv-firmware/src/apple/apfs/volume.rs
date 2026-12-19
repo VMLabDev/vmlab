@@ -374,8 +374,9 @@ pub fn xattr_name(key: &[u8]) -> Result<&[u8], String> {
     Ok(&key[10..])
 }
 
-/// The order of file-system record keys (page 71): identifier, type, and
-/// for extended attributes and directory entries the name. A hashed
+/// The order of file-system record keys (page 71): identifier, type, for
+/// extended attributes and directory entries the name, and for file
+/// extents, sibling links and file data hashes the second word. A hashed
 /// directory entry key orders by its hash and then its name, as apfsck
 /// compares them (`keycmp`, MQ13; O5).
 fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
@@ -389,6 +390,13 @@ fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
             (Ok(x), Ok(y)) => x.hash.cmp(&y.hash).then_with(|| x.name.cmp(&y.name)),
             _ => Ordering::Equal,
         },
+        // A file extent and a file data hash by the logical address, a
+        // sibling link by its identifier: the second word as a number.
+        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK | APFS_TYPE_FILE_INFO
+            if a.len() >= 16 && b.len() >= 16 =>
+        {
+            u64_at(a, 8).cmp(&u64_at(b, 8))
+        }
         _ => Ordering::Equal,
     })
 }
