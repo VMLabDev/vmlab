@@ -634,7 +634,11 @@ fn set_display_refresh_properties_answers_true() {
     let message = ap.answer();
     let _d120 = ap.callback(message);
     let answer = ap.call("A463", &[], 4);
-    assert_eq!(answer, 1u32.to_le_bytes(), "setDisplayRefreshProperties: true");
+    assert_eq!(
+        answer,
+        1u32.to_le_bytes(),
+        "setDisplayRefreshProperties: true"
+    );
 }
 
 /// Card #2812, stop D8. The ack of a call names its context and nothing
