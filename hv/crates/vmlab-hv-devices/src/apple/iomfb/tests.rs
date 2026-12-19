@@ -1229,6 +1229,43 @@ fn shows_the_surface(ap: &Ap, memory: &Memory) -> bool {
     pixels[at..at + 3] == [0x80; 3]
 }
 
+/// Stop D17 of card #2828: the close of a client of Apple's driver, as the
+/// restore tool of 13.5 makes it when it ends: `A467`, `A468` and `A457`
+/// with no swap that clears the surfaces and no `A472`. Each is answered,
+/// `A468` with the client as it came and a return of 0 (the lengths are
+/// T2's: the 16 bytes of the client and 4 of the return), none is noted as
+/// a call without an answer, and the picture of the last swap stays on the
+/// display.
+#[test]
+fn the_picture_stays_when_the_client_closes() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    assert!(shows_the_surface(&ap, &memory));
+    let mut client = [0u8; 20];
+    client[..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    for tag in ["A467", "A468"] {
+        let out = t2_call(&mut ap, tag, &client);
+        assert_eq!(out[..16], client[..16], "{tag}: the client as it came");
+        assert_eq!(out[16..], [0; 4], "{tag}: a return of 0");
+    }
+    t2_call(&mut ap, "A457", &[0; 4]);
+    assert_eq!(ap.asc.iomfb().unwrap().noted().count(), 0);
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+    assert!(ap.asc.iomfb().unwrap().powered());
+    assert!(shows_the_surface(&ap, &memory));
+
+    // YC9: a snapshot taken after the picture, with the client gone,
+    // restores the picture, and a reset takes it off the display.
+    let saved = ap.asc.save_state().unwrap();
+    let mut fresh = dcp(&ap.memory);
+    assert!(fresh.scanout().unwrap().lock().is_none());
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert!(shows_the_surface(&ap, &memory));
+    crate::Resettable::reset(&mut ap.asc).unwrap();
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
+}
+
 /// DPMS off and on (card Z27, I7). `A472` with 0 makes the display black
 /// at the mode's size and keeps the scene, which `A472` with 1 shows
 /// again. Then the driver's `iomfb_poweroff`: its clear swap, `A467`,
@@ -1702,6 +1739,25 @@ fn the_digital_out_state_follows_the_power() {
     assert_eq!(state(&mut ap), 0);
     set_power_state(&mut ap, true);
     assert_eq!(state(&mut ap), 1);
+}
+
+/// Card #2828 (macos-m1 YC8): with no display connected the digital out is
+/// off, before any `A472` and after one with 1. The restore tool of 13.5
+/// reads `A413` of both displays and takes the first that says 1: with 1
+/// from the second DCP it took that one in about half of the boots (the
+/// one whose answer came first), and then sent no swap.
+#[test]
+fn the_digital_out_of_a_dcp_with_no_display_is_off() {
+    let mut ap = Ap::without_display();
+    ap.set_shmem();
+    let state = |ap: &mut Ap| {
+        let out = t2_call(ap, "A413", &[0; 8]);
+        assert_eq!(le32(&out, 4), 0, "A413's return");
+        le32(&out, 0)
+    };
+    assert_eq!(state(&mut ap), 0);
+    set_power_state(&mut ap, true);
+    assert_eq!(state(&mut ap), 0);
 }
 
 /// The return codes of T2's experiment for an external display: `A410`
