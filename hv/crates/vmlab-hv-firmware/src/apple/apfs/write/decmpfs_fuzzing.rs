@@ -93,6 +93,9 @@ pub fn seeds() -> &'static [Seed] {
         let lzvn_bytes = lzfse::lzvn(lzvn, raw).unwrap();
         let big = big();
         let (head, tail) = big.split_at(DECMPFS_CHUNK);
+        // A file of two chunks that LZBITMAP packs smaller than stored.
+        let repeated: Vec<u8> = LIST.iter().copied().cycle().take(big.len()).collect();
+        let (r_head, r_tail) = repeated.split_at(DECMPFS_CHUNK);
         let stored = |marker: u8, bytes: &[u8]| [&[marker][..], bytes].concat();
         let inline = |kind: u32, data: &[u8], bytes: &[u8]| Seed {
             attr: attribute(kind, bytes.len(), data),
@@ -122,8 +125,8 @@ pub fn seeds() -> &'static [Seed] {
             inline(13, &lzbitmap(LIST), LIST),
             inline(13, &stored(0x0f, LIST), LIST),
             forked(14, &[lzbitmap(LIST)], LIST),
-            forked(14, &[lzbitmap(head), stored(0x0f, tail)], &big),
-            forked(14, &[stored(0x0f, head), lzbitmap(tail)], &big),
+            forked(14, &[lzbitmap(r_head), stored(0x0f, r_tail)], &repeated),
+            forked(14, &[stored(0x0f, r_head), lzbitmap(r_tail)], &repeated),
         ]
     })
 }
