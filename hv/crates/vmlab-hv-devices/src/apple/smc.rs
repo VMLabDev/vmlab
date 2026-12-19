@@ -36,6 +36,21 @@
 //! GPIOs' count and state, the name of `zVML`, the error code of a refused message (0x84,
 //! which Linux only tests for 0), and that `MBSE` acts as the write
 //! arrives.
+//!
+//! **Under the 13.5 kernel of macOS** (MC7c, card #2789, a trace of that
+//! kernel on this model): its client boots RTKit in another order than
+//! Linux (the system endpoints start before the first page of the
+//! endpoint map is answered), sends `INITIALIZE`, and asks for the info of
+//! about 60 keys, most of them keys of a battery, a charger and a lid.
+//! This SMC is a Mac mini's and lacks them: each gets the error answer
+//! (K2 of the design, KX1) and a line at the debug level with the key's
+//! name. The PMU driver below the SMC's nub asks for the info of `MBSE`
+//! and registers the kernel's restart routine, which writes `rest` and
+//! then `phra`. Of the GPIO commands the client also sends command 0 with
+//! a field in bits 23:16 (`CMD_ACTION` of gpio-macsmc.c, which no open
+//! driver sends), the read of the interrupt mode (command 6) and the
+//! interrupt enable (command 4): the SMC acts on none of them, each is
+//! refused with a warning (KX1's third answer).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -94,6 +109,33 @@ pub enum Action {
 /// `SMC_KEY` makes it.
 pub fn key(name: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*name)
+}
+
+/// Why the SMC refuses a message. Each gets [`RESULT_ERROR`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The SMC has no key of this name or at this index.
+    NoKey,
+    /// The key is not readable, or not writable.
+    Access,
+    /// The size of the data is not the key's.
+    Size,
+    /// A command of a GPIO key that the SMC does not know, or a
+    /// write and read in one message on a key that is no GPIO.
+    Command,
+    /// A kind of message that the SMC does not know.
+    Message,
+}
+
+/// The name of a key number for a log line: its four characters, or the
+/// number where one is not printable.
+fn key_name(number: u32) -> String {
+    let bytes = number.to_be_bytes();
+    if bytes.iter().all(|byte| byte.is_ascii_graphic()) {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        format!("{number:#x}")
+    }
 }
 
 /// What a key's value is.
@@ -429,21 +471,20 @@ impl Smc {
             rtkit.send_app(ENDPOINT, self.sram_base + SHMEM);
             return;
         }
+        let written = match kind {
+            MSG_WRITE_KEY => self.sram.read(SHMEM, size),
+            MSG_RW_KEY => self.sram.read(SHMEM, wsize),
+            _ => Vec::new(),
+        };
         let answer = match kind {
             MSG_READ_KEY => self.read_key(data, size),
-            MSG_WRITE_KEY => {
-                let bytes = self.sram.read(SHMEM, size);
-                self.write_key(data, &bytes).map(|()| (size, 0))
-            }
-            MSG_RW_KEY => {
-                let bytes = self.sram.read(SHMEM, wsize);
-                self.rw_key(data, &bytes, size)
-            }
+            MSG_WRITE_KEY => self.write_key(data, &written).map(|()| (size, 0)),
+            MSG_RW_KEY => self.rw_key(data, &written, size),
             MSG_GET_KEY_BY_INDEX => self
                 .keys
                 .get(data as usize)
                 .map(|def| (0, u32::from_le_bytes(def.name)))
-                .ok_or(()),
+                .ok_or(Refusal::NoKey),
             MSG_GET_KEY_INFO => self
                 .find(data)
                 .map(|def| {
@@ -453,13 +494,29 @@ impl Smc {
                     self.sram.write(SHMEM, &info);
                     (0, 0)
                 })
-                .ok_or(()),
-            _ => Err(()),
+                .ok_or(Refusal::NoKey),
+            _ => Err(Refusal::Message),
+        };
+        // The key of a message by index is a number, not a name.
+        let name = match kind {
+            MSG_GET_KEY_BY_INDEX => format!("index {data}"),
+            _ => key_name(data),
         };
         let reply = match answer {
-            Ok((size, data)) => (id << 12) | ((size as u64 & 0xff) << 16) | (u64::from(data) << 32),
-            Err(()) => {
-                log::warn!("smc: message {msg:#x} refused");
+            Ok((size, data)) => {
+                log::trace!("smc: message {kind:#x} of {name}: {written:x?} answered");
+                (id << 12) | ((size as u64 & 0xff) << 16) | (u64::from(data) << 32)
+            }
+            // A key that the SMC lacks: the answer that Apple's driver
+            // gets for most of what it asks (K2), so not a warning.
+            Err(Refusal::NoKey) => {
+                log::debug!("smc: message {kind:#x} of {name}: no such key");
+                (id << 12) | u64::from(RESULT_ERROR)
+            }
+            Err(refusal) => {
+                log::warn!(
+                    "smc: message {msg:#x} of {name} refused ({refusal:?}): {written:x?}"
+                );
                 (id << 12) | u64::from(RESULT_ERROR)
             }
         };
@@ -488,10 +545,10 @@ impl Smc {
 
     /// A read of `size` bytes: up to four in the answer, more in the
     /// shared buffer. The answer's size is the key's.
-    fn read_key(&self, number: u32, size: usize) -> Result<(usize, u32), ()> {
-        let def = self.find(number).ok_or(())?;
+    fn read_key(&self, number: u32, size: usize) -> Result<(usize, u32), Refusal> {
+        let def = self.find(number).ok_or(Refusal::NoKey)?;
         if def.flags & READABLE == 0 {
-            return Err(());
+            return Err(Refusal::Access);
         }
         let mut value = self.value(&def);
         value.resize(size.max(value.len()), 0);
@@ -509,16 +566,19 @@ impl Smc {
         }
     }
 
-    fn write_key(&mut self, number: u32, bytes: &[u8]) -> Result<(), ()> {
-        let def = self.find(number).ok_or(())?;
-        if def.flags & WRITABLE == 0 || bytes.len() != usize::from(def.size) {
-            return Err(());
+    fn write_key(&mut self, number: u32, bytes: &[u8]) -> Result<(), Refusal> {
+        let def = self.find(number).ok_or(Refusal::NoKey)?;
+        if def.flags & WRITABLE == 0 {
+            return Err(Refusal::Access);
+        }
+        if bytes.len() != usize::from(def.size) {
+            return Err(Refusal::Size);
         }
         match def.value {
             Value::Gpio(n) => {
-                let word = u32::from_le_bytes(bytes.try_into().map_err(|_| ())?);
+                let word = u32::from_le_bytes(bytes.try_into().map_err(|_| Refusal::Size)?);
                 if word & 0xff00_0000 != GPIO_CMD_OUTPUT {
-                    return Err(());
+                    return Err(Refusal::Command);
                 }
                 self.state.gpios.insert(
                     n,
@@ -537,7 +597,7 @@ impl Smc {
                     self.mbse(bytes);
                 }
             }
-            Value::Count | Value::Clock => return Err(()),
+            Value::Count | Value::Clock => return Err(Refusal::Access),
         }
         Ok(())
     }
@@ -563,12 +623,17 @@ impl Smc {
     }
 
     /// A write and a read in one message: the GPIOs' commands.
-    fn rw_key(&mut self, number: u32, bytes: &[u8], size: usize) -> Result<(usize, u32), ()> {
-        let def = self.find(number).ok_or(())?;
+    fn rw_key(
+        &mut self,
+        number: u32,
+        bytes: &[u8],
+        size: usize,
+    ) -> Result<(usize, u32), Refusal> {
+        let def = self.find(number).ok_or(Refusal::NoKey)?;
         let Value::Gpio(n) = def.value else {
-            return Err(());
+            return Err(Refusal::Command);
         };
-        let word = u32::from_le_bytes(bytes.try_into().map_err(|_| ())?);
+        let word = u32::from_le_bytes(bytes.try_into().map_err(|_| Refusal::Size)?);
         let gpio = self.state.gpios.get(&n).copied().unwrap_or_default();
         let value = match word & 0xff00_0000 {
             GPIO_CMD_PINMODE => {
@@ -576,10 +641,10 @@ impl Smc {
                     | (u32::from(gpio.level) * GPIO_MODE_VALUE_1)
             }
             GPIO_CMD_OUTPUT | GPIO_CMD_INPUT => u32::from(gpio.level),
-            _ => return Err(()),
+            _ => return Err(Refusal::Command),
         };
         if size != 4 {
-            return Err(());
+            return Err(Refusal::Size);
         }
         Ok((4, value))
     }
