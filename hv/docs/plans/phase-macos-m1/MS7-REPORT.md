@@ -273,8 +273,8 @@ the times move by about a second from run to run.
 
 | Stop | Where | What it was | The fix |
 |---|---|---|---|
-| G2 | the panic of `AGXFirmware::setupConfig`, after `ps_gfx` goes on | the driver reads four names of `sgx` (the list below) and loads the table of operating points. The file of 13.5 holds a count of states that is smaller than the base state that the driver takes when the tree names none | V3ac: our own operating points and their three counts on `sgx` |
-| G3 | the panic of `AGXFirmwareKextG13GRTBuddy`, about 12 s | the driver asks the nub of the coprocessor whether iBoot loaded the firmware. With the flag alone, RTBuddy panics in its own load of the firmware, because the nub names no segments | V3ad: `pre-loaded` and the two segment properties on `iop-gfx-nub`, from the model's own regions |
+| G2 | the panic of `AGXFirmware::setupConfig`, after `ps_gfx` goes on | the driver reads four names of `sgx` (the list below) and loads the table of operating points. The file of 13.5 holds a count of states that is smaller than the base state that the driver takes when the tree names none | V3ad: our own operating points and their three counts on `sgx` |
+| G3 | the panic of `AGXFirmwareKextG13GRTBuddy`, about 12 s | the driver asks the nub of the coprocessor whether iBoot loaded the firmware. With the flag alone, RTBuddy panics in its own load of the firmware, because the nub names no segments | V3ae: `pre-loaded` and the two segment properties on `iop-gfx-nub`, from the model's own regions |
 | G4 | a data abort of the kernel in `ml_io_write32`, about 11 s, not in every run | not the GPU driver: see "Other work" | none in this card |
 | G5 | no panic: `Initialize` is taken 60 s after the init message | the driver puts `Initialize` into the device control ring before it sends the init message and rings no doorbell for it. The model read the ring on the doorbell only | the model reads the ring when it takes the init message |
 | G6 | one warning of the model: a device control message that "the driver does not send" | a timer of the driver, 60 s after its start, sends six messages of type 0x1f, each with the doorbell 0x11 | the type is a row of its own, taken with no effect |
@@ -334,7 +334,7 @@ No panic follows in 200 s, and the boot goes on to launchd as before.
 
 ### What was built
 
-- V3ac and V3ad in `macos_tree.rs` with their rows in `DESIGN.md` and a
+- V3ad and V3ae in `macos_tree.rs` with their rows in `DESIGN.md` and a
   test each, and the table's tests for the two classes and for a machine
   without the GPU.
 - In `agx.rs`: the ring is read with the init message, and the row for

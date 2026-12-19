@@ -33,6 +33,7 @@ pub mod boot_args;
 pub mod boot_set;
 pub mod fuzzing;
 pub mod im4p;
+pub mod lzbitmap;
 pub mod lzfse;
 pub mod macho;
 pub mod testing;

@@ -8425,6 +8425,212 @@ host with a load of 19. MC12d measured 201 s.
 - Our own code: `src/agent_asset.rs`, `guest/build-agent.sh`,
   `src/template/bootstrap/macos-install.sh`.
 
+# MC12e: the OS cryptex (S13) passed by the shared cache on the sealed system volume (O3), launchd runs from the composed root, and the chain to S16: the data protection of the SEP (card #2793)
+
+Card #2793, 2026-12-19. Base: `next` at `b05f2dcae` (MC12d and MC14a
+merged). Work folder on helios: `b2793`. Two workers: the first measured
+S13, built S13a, D3 and S14 and found S15; the second built D4 (S15),
+measured S16 and wrote this section. By V6 and MD10 this section holds
+names, counts, sizes, roles and offsets only. The console has no kernel
+time on these lines, so the times are host seconds from the start of a
+run. No Apple binary was read or patched, and no setting turns a check
+of the guest off (ST5).
+
+## The result in short
+
+- **S13 is passed on the real build, by O3** (run c0): the composer puts
+  the dyld shared cache files of the OS cryptex into
+  `System/Library/dyld` of the system volume it seals again (design D3).
+  The loader of the first process finds them there, and **launchd runs
+  from the composed root**. No ST3: on this path nothing asks for a
+  manifest signed for the machine.
+- S13a (the Preboot directory not found), S14 (the boot task fsck fails)
+  and S15 (no xART volume) are fixed, one commit and a test each.
+- **The chain stops at S16**: the boot task of data protection fails
+  because the SEP holds the state it needs. That is the SEP (B5, EM4,
+  DP2), not an Apple signature. The model has no SEP service (Q14 = O1),
+  and E4 leaves EO1 and EO2 to the operator. Q1 below.
+- The agent (MS5) was not reached: launchd panics at S16 before the
+  launch daemons.
+
+## Measured for S13
+
+- **The open sources (T3: XNU 8796.141.3, dyld 1066.10).** The open
+  kernel grafts no cryptex at boot. The dynamic loader of the first
+  process asks for it: in pid 1 it calls `ignite()` of libignition
+  (closed, linked into dyld), which returns a cache directory and the
+  cryptex root. The kernel side is the `graftdmg` call, then
+  `FSIOC_GRAFT_FS` of the APFS driver with a manifest and a payload file
+  (`vfs_syscalls.c`). When `ignite()` returns no cache and an error that
+  does not halt, dyld goes on to the system cache directory
+  `/System/Library/dyld/` (`DyldProcessConfig.cpp`). The kernel maps a
+  cache file there when its code directory hash is in a trust cache of
+  the static or boot cryptex kind, or else when root owns it and it has
+  the restricted flag (`vm_unix.c`).
+- **The boot (run m0, the build of MC12d).** libignition mounts the
+  Preboot volume itself and fails to open the directory of the group
+  with error 2. The name it asks for is the identifier of the system
+  volume (equality only). That was S13a. With S13a (run g0) the next
+  stage of libignition looks for the cryptex files in that directory,
+  ends with error 8, and dyld disables ignition and goes on to the
+  system cache directory: the non-halting path of the source.
+- **The OS cryptex member (names, sizes, flags).** A raw APFS container
+  of 4,431,282,176 bytes (no UDIF, no GPT), with one sealed volume,
+  case-insensitive. Its cache directory holds 14 files, 10,832,939,686
+  bytes decoded. Each is compressed (decmpfs kind 14, LZBITMAP, its data
+  in the resource fork), owner 0, group 80, with the restricted flag.
+  So an Apple-sealed volume holds compressed files, which D2 of MC12d
+  had assumed it did not.
+
+## The options weighed (S13)
+
+| Code | Option | What was measured | Outcome |
+|---|---|---|---|
+| O1 | the cryptex composed by us with its own root hash and trust cache | the graft is asked for from user space, by a closed library, with a manifest whose check is not in the open source | not built: O3 needs neither the graft nor a manifest |
+| O2 | a Permissive policy signed by the SEP stand-in (Q38 = O1) | the graft is never reached: libignition stops on the missing files before any policy is read | not built |
+| O3 | the cache where dyld also looks | the path exists in dyld 1066.10 and the kernel maps a root-owned, restricted file there | **built (D3), S13 passed** |
+
+## The designs
+
+- **D3 (S13).** The composer reads the cache directory of the OS cryptex
+  (`disk::Inputs::cryptex`), decodes each file through our LZBITMAP
+  decoder (`apple::lzbitmap`, decmpfs kinds 13 and 14), and writes it as
+  plain data into `System/Library/dyld` of the system volume it seals,
+  with the owner, group, mode and flags of the cryptex's file less the
+  compressed flag. The seal covers the new files. The template build
+  takes the cryptex member out of the restore image into the work
+  directory and removes it after the compose. The disk's default size is
+  40 GiB (`template::macos::DEFAULT_DISK`).
+- **D4 (S15).** The composer adds a second GPT partition after the main
+  one, of the iSC type, named `iBootSystemContainer`, 1 GiB and 1 MiB,
+  with an APFS container of three empty volumes: `iSCPreboot` (Preboot
+  role), `xART` (role 0x100) and `Hardware` (role 0x140), as on the disk
+  of an Apple silicon Mac (the Asahi Linux documentation of the
+  partition layout). The boot stage still takes the one partition of
+  the APFS type.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S13a | libignition does not find the Preboot directory of the group | user space, the loader of pid 1 (run m0) | not read | **fixed**: with no group, the directory is named by the system volume's identifier |
+| S13 | the system library is not loaded, the init process fails | the loader of pid 1 (runs m0, g0) | about 14 s | **passed** by D3 (run c0) |
+| S14 | the boot task fsck (pid 2) exits 3, the kernel panics | launchd's first boot task (run c0) | 16.7 s | **fixed**: every volume gets the first document identifier as its next one (run c1) |
+| S15 | the boot task mount-phase-1 exits 74: no iSC container with an xART volume | launchd (run c1) | 51.5 s | **fixed** by D4 (run d0) |
+| S16 | the boot task data-protection (`seputil`, pid 5) exits 2: no gigalocker file on the xART volume | launchd (runs d0, d1) | 17.7 s | **open**: Q1 |
+
+- **S16, measured.** After D4 the mount task mounts the three volumes of
+  the iSC container, `xART` at `/System/Volumes/xarts`. Then the boot
+  task of data protection looks for a gigalocker file there, named by a
+  UUID with the suffix `.gl`, does not find it, and exits 2. The kernel
+  panics on the failed boot task.
+- The UUID (equality and structure only): the same in two boots (d0,
+  d1); a version-5 UUID (name-based); equal to no partition GUID,
+  container UUID, volume UUID or group UUID of the disk; absent from the
+  disk in every form (text, raw, UTF-16) and from every file of the boot
+  set and the run. So the guest derives it from inputs that do not
+  change between boots, and the composer cannot take it from the image.
+- **A scratch run (e1, not committed).** The iSC container with a file
+  of that name, 4096 zero bytes, put into a copy of the disk: the task
+  finds the file, an assertion in it fails, and it exits 17. In both
+  cases the SEP device logged no message but the boot ROM's one (the
+  HMAC invalidation): the task fails before it reaches the mailbox. The
+  console shows the SEP key store driver started, the SEP manager
+  registered, and the class of the SEP's anti-replay service not found.
+  The gigalocker is the SEP's own state for anti-replay. A real Mac's
+  installer makes it with the SEP. The model runs no SEP firmware (KX2),
+  so nothing can make it or read it.
+- Seen and left, not fatal: the kernel notes that the allocation count
+  of the empty volumes (the VM volume and the three of the iSC
+  container) differs from its own count, and that a checkpoint of the
+  iSC container and of the main one has more data blocks than it
+  expects (4 against 2).
+
+## The tests
+
+- `lzbitmap` tests: a stream written by hand decodes, the encoder's
+  streams decode to their input, a new period is read from the first
+  area, and a broken stream never panics.
+- `disk_tests`: the system volume gains the shared cache of the cryptex
+  (D3), a cryptex the composer cannot take the cache from is refused by
+  name, the Preboot directory is named by the system volume's identifier
+  with no group (S13a), every volume's next document identifier is at
+  least the first one (S14), and the disk has the iSC container with its
+  three volumes of the right roles, which the checker accepts (S15).
+- `tests` (the writer): the next document identifier of a written
+  volume is the first one (S14).
+- `template::macos::tests`: the build puts the shared cache of the
+  cryptex member on the system volume, and a missing member is refused
+  by name.
+- On the real image (helios, `VMLAB_MACOS_COMPOSE_WORK`, the agent built
+  by `guest/build-agent.sh macos-aarch64`): the disk with D3 and D4
+  composes in 368 s, 14 cache files, and the checker accepts it with 0
+  violations. The agent on the disk is 704,272 bytes, mode 0755,
+  root:wheel.
+
+## The runs
+
+| Run | Disk | End |
+|---|---|---|
+| m0 | the committed build of MC12d | S13a, then S13 |
+| g0 | m0 with S13a | ignition disabled (error 8), S13 |
+| c0 | S13a and D3 | **launchd runs from the composed root**, S14 |
+| c1 | c0 with S14 | the boot tasks fsck and the first mounts pass, S15 |
+| d0, d1 | c1 with D4 and the built agent (compose-d) | the iSC volumes mount, S16 at 17.7 s |
+| e0 | scratch: d0 with a gigalocker file | invalid: the scratch container was written at a wrong offset |
+| e1 | scratch: the same, at the right offset | the file is found, the task exits 17, S16 |
+
+## Questions for the operator (MC12e)
+
+- **Q1 (S16, the SEP, DP2).** The boot task of data protection needs
+  the SEP's anti-replay state, a gigalocker that the SEP makes and
+  reads. The model has the SEP device of Q14 = O1, which answers one
+  boot ROM request and nothing else. The options:
+  - **O1.** EO2 of the design: a SEP model that serves the key store and
+    the anti-replay service. Its protocol is in no open text. It could
+    be learned only from a trace of a real SEP (MQ9, MD4) or a
+    disassembly (MD3: no). Size XL, and the outcome is uncertain.
+  - **O2.** Decide that the model is a machine with no SEP (EO1) and say
+    what changes in the tree for it (E5 keeps the node today). Whether
+    13.5 then skips data protection or fails earlier is not measured.
+  - **O3.** Stop the macOS M1 chain at S16, with launchd running from
+    the composed root as its result.
+
+  Recommendation: O2 as a measurement first, one card, because it is
+  cheap and tells whether 13.5 has a path with no SEP at all. O1 only
+  if O2 fails and a trace of a real SEP is allowed.
+- **Q2.** The disk is 40 GiB by default now (the cache needs about 11
+  GB more on the system volume). Confirm the size, or name another.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 (run by the first
+  worker). After: see the card's result.
+- The composed disks, the OS cryptex image, the boot set and the runs
+  stayed in `b2793` on helios. The cryptex image is removed after each
+  compose. No byte, hash or value of an Apple file is in a commit: the
+  tests use made-up containers and caches, and the UUID that names the
+  gigalocker file was compared on helios and never printed.
+- Slips, none in a commit: the second worker printed into the session a
+  window of the panic log of run d0 (about 120 lines) that held the
+  kernel's version lines and the list of loaded kernel extensions with
+  their versions, and one line of the SEP key store driver with its
+  build date. Narrower windows were used after.
+
+## Sources read (MC12e)
+
+- XNU 8796.141.3 (APSL, published): `bsd/vfs/vfs_syscalls.c` (the graft
+  call), `bsd/vm/vm_unix.c` (the shared region's check of a cache file).
+- dyld 1066.10 (APSL, published): `DyldProcessConfig.cpp` (the cache
+  directory, the handling of the `ignite()` errors).
+- linux-apfs-rw `compress.c` (GPL, read for the framing of decmpfs kinds
+  13 and 14 only, nothing copied).
+- The Asahi Linux documentation: the partition layout of an Apple
+  silicon disk (the iSC container, its volumes and its type).
+- Apple File System Reference (published): volume roles, the document
+  identifier.
+- Our model's logs and the guest's console.
+
 # MC7d: the USB hang of the restart (Y17) is fixed, the counter starts at 0 at a machine reset (Q46), and USB under Apple's driver (K4) is carried to the enumeration of the hub, the keyboard and the tablet. The open stop is Y21: no HID driver takes the two input devices
 
 Card #2792. Base: `next` at `0c33fbcb7` (with #2789). Card #2787 and
@@ -8739,3 +8945,228 @@ target of a TRB) and the USB 2.0 specification (chapters 9 and 11).
 The tree of the boot set as the model fills it: names of nodes and
 properties, lengths, AIC line numbers, and the two structural values
 above. Nothing was copied.
+
+# MC12f: EO1 measured: no form of the machine with no SEP service passes S16; two forms skip the gigalocker, and the same boot task then stops at the load of the SEP firmware (S17). The operator question (card #2808)
+
+Card #2808, 2026-12-19. Base: `next` at `2f32432cd`. Work folder on
+helios: `b2808`. This card changes no code: no form passed S16, so by its
+step 4 nothing was built. By V6 and MD10 this section holds names, counts,
+sizes and offsets only. The console has no kernel time on these lines, so
+the times are host seconds from the start of a run. No Apple binary was
+read or patched. Every form was a change of the tree in memory for one
+boot, made by a scratch patch of the boot stage that is in no commit.
+
+## The result in short
+
+- **No form of EO1 passes S16.** Seven boots: the build as it is, five
+  forms of the tree, and one scratch disk.
+- Two forms fail **earlier** than S16: the tree with no SEP node (F-a)
+  panics in the start of AppleImage4 at 3.9 s, and the tree that says the
+  SEP firmware is not loaded at boot (F-b) panics in AMFI at 9.1 s.
+- One form changes nothing (F-c).
+- Two forms **skip the gigalocker** (F-d, F-e), and the same boot task
+  then fails at its next step with exit 5: it opens the SEP firmware file
+  on the `iSCPreboot` volume to load it into the SEP. That is stop **S17**.
+  With a file of that name on a scratch disk (F-f) the task fails one step
+  later with exit 1, and nothing reaches the SEP's mailbox.
+- So the boot task of data protection needs a SEP that takes its firmware
+  and then serves the key store. EO1 ends here. Q1 below asks the
+  operator to choose between a SEP model (O1) and the end of the chain
+  (O3).
+
+## Measured for EO1: what decides the steps (names and counts only)
+
+- **The open texts.** T3 (XNU 8796.141.3) has no code of data protection:
+  launchd, `seputil`, the SEP manager and the key store are closed. An
+  older published XNU (tag `xnu-8019.41.5`, `tests/data_protection.c`,
+  not in the 13.5 tag) reads `/defaults` `content-protect` of the device
+  tree as "content protection is supported". T1 (the Asahi pages "SEP",
+  "Stock SSD Partition Layout", "Introduction to Apple Silicon"): the
+  SEP's xART manager endpoint owns the gigalocker and the key store
+  cannot start without it, the xART volume holds one `.gl` file that is
+  the SEP's storage, and the SEP firmware is kept on the iSC container
+  and is loaded by iBoot and again by the OS. Published restore logs of
+  third parties show the tool that makes the gigalocker
+  (`seputil --gigalocker-init`) running against a live SEP. No text says
+  what makes the boot task skip a step: that was measured.
+- **The tree of the boot set, as the model fills it** (names, sizes, and
+  whether a value is zero):
+  - `/arm-io/sep`: 17 properties and 1 child, `iop-sep-nub`, which has 5
+    properties and 3 children: `Ocelot`, `xART` and `InvalidateHmac`.
+  - `/chosen`: `sepfw-load-at-boot` (4 bytes, 1), `protected-data-access`
+    (4 bytes, 1), `enable-sep-rm`, `effective-production-status-sep` and
+    `effective-security-mode-sep` (4 bytes each, zero).
+  - `/defaults`: `content-protect`, `no-effaceable-storage` and
+    `ean-storage-present`, each of size 0.
+  - `/osenvironments`: 6 children. Two of their entry names are
+    `no-sepfw-load-at-boot` and `no-protected-data-access`, each with a
+    `property_name` and a `value`: the tree itself describes
+    environments in which those two `/chosen` properties are replaced.
+    The values were not read.
+  - No property of the tree has `xart` in its name. The only node that
+    names xART is the child of the SEP's nub.
+- **What decides, measured:** the gigalocker step runs when the SEP's nub
+  has the `xART` child and `protected-data-access` is not zero. The load
+  of the SEP firmware runs in every form that reaches the task. The key
+  store answers requests at kernel start only when `sepfw-load-at-boot`
+  is not zero.
+
+## The forms
+
+Each is one boot of the disk of MC12e (compose-d, with the built agent)
+on the build of `next` with the scratch patch.
+
+| Form | The tree | End | Host time | Against S16 |
+|---|---|---|---|---|
+| r0 | as built | S16 as in MC12e: the gigalocker file is not found, the task exits 2 | 17.7 s (38.8 s with a second run beside it) | the baseline |
+| F-a | no `/arm-io/sep` (form (a) of the card) | the kernel panics in the start of AppleImage4: a REQUIRE on its device tree entry (`ih_config_init`), console line 38 of 136 | 3.9 s | fails earlier, before the root mount |
+| F-b | `/chosen` `sepfw-load-at-boot` = 0 (form (b): the SEP node kept, the firmware said not to be loaded at boot) | the key store says that the SEP is not booted and does not process the request. AMFI panics: it gets no local signing public key. Console line 360 | 9.1 s | fails earlier, before the root mount |
+| F-c | no `/defaults` `content-protect` | no change: the gigalocker file is not found, exit 2 | 22 s (two runs) | S16 unchanged |
+| F-d | `/chosen` `protected-data-access` = 0 | the task skips the gigalocker without a line, then cannot open `SFR/current/sep-firmware.img4` on `iSCPreboot` and exits 5 | 18.7 s | the gigalocker passed, the task fails: S17 |
+| F-e | the SEP's nub without its `xART` child | the task says that xART is not supported on the platform and skips the gigalocker, then the same open fails, exit 5 | 17.7 s | the gigalocker passed, the task fails: S17 |
+| F-f | F-e, on a scratch disk whose `iSCPreboot` has a file of that name (the bytes of the boot set's SEP firmware member, which is not the personalized form) | the task finds the file, an assertion three source lines after the one of F-e fails, exit 1 | 16.8 s | S17 unchanged |
+
+- In every run the SEP device logged one message, the boot ROM's HMAC
+  invalidation (E5). In F-f too: the load of the firmware fails before
+  anything is written to the mailbox.
+- The kernel panics on the failed boot task in r0, F-c, F-d, F-e and
+  F-f, as in MC12e.
+
+## Which rule each form meets
+
+| Form | ST5 | Other rules |
+|---|---|---|
+| F-a | Close to ST5, as MC6g said of its O3: a node is removed so that drivers do not start. It is also true of the machine (no SEP runs) | It needs MQ4, which is not answered. Measured only, by the card's step 2 |
+| F-b | Not ST5 by purpose: it says what the boot stage did, which loaded no SEP firmware into a SEP. The tree names this replacement itself | V3e (the security state of a production machine) is not touched: the property is not a security mode |
+| F-c | Not ST5: the open text gives its meaning, "the machine supports content protection". False of a machine with no SEP | none |
+| F-d | **ST5.** The property is part of the security state of `/chosen` (V3e), and its only effect measured is that a step of the guest does not run. Not allowed without the operator. Measured only | V3e |
+| F-e | Not ST5 by purpose: it says that the SEP of this machine has no xART service, which is true of E5's device (no service). It removes a node of the tree in memory | It needs MQ4. Measured only |
+| F-f | none: a file of made-up standing on a scratch disk | C2: the file stayed on helios and was removed |
+
+Q38 = O1 (the Permissive setting with authenticated root off, the
+LocalPolicy signed by the SEP stand-in) is not used by any form: no form
+reads or writes a policy.
+
+## S17: the load of the SEP firmware (open)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S16 | the gigalocker of the xART volume | the boot task data-protection (`init_data_protection`, pid 5) | 17.7 s | skipped in F-d and F-e only. On the committed build it stands |
+| S17 | the same task opens `SFR/current/sep-firmware.img4` on `iSCPreboot` and loads it into the SEP | the same task, its next step | 17.7 s (F-e) | **open**: it needs a SEP that takes firmware |
+
+- On a real Mac that file is the SEP firmware in its personalized form,
+  with a manifest that Apple signed for the machine (T1, B4). The
+  restore image has only the member without a manifest. The SEP checks
+  that manifest, not the kernel (T1), so on our model the signature is
+  the SEP model's question and not ST3 of the guest.
+- After the load, by T1, the SEP runs its system and the key store
+  endpoint starts. F-b shows that the kernel's AMFI asks the key store
+  for a key, so a SEP with no key store does not carry the boot either.
+- So the smallest thing that passes the task is a SEP model that
+  (1) answers the boot conversation and takes the firmware, (2) answers
+  the endpoint discovery, and (3) serves the key store requests of the
+  boot: the local signing key of AMFI, the keybag, the keys of the data
+  volume. With F-e it needs no xART service and no gigalocker. That is
+  EO2 without its anti-replay store.
+
+## Questions for the operator (MC12f)
+
+- **Q1 (S16 and S17, the SEP, DP2).** EO1 cannot pass the boot task of
+  data protection. What was tried and what each did is in "The forms".
+  The options:
+  - **O1. A SEP model (EO2).** A device model at E5's place that takes
+    the firmware (the boot conversation), answers the discovery and
+    serves the key store, with keys of our own (MQ6, as `swtpm`). It
+    would need:
+    1. the operator's answers to MQ6 (a SEP with a secret of its own)
+       and to MQ4 for F-e (the nub without `xART`), or else the xART
+       service and the gigalocker as well.
+    2. the protocol of the boot conversation and of the key store
+       endpoint. T1 has the boot flow and message types of the xART
+       fetch, and guesses for 15 endpoints. It has no format of a key
+       store request. The only sources are a trace of a real SEP under
+       the m1n1 hypervisor's SEP tracer (T2, MQ9, MD4: a reference M1)
+       or a disassembly (MD3: no).
+    3. a reply that says the SEP accepted its firmware. No firmware
+       runs (KX2), so that reply is the model's own statement (MC6g O2).
+    4. the firmware file on `iSCPreboot`, in a form the model accepts:
+       the member of the restore image, put there by the composer, with
+       no Apple manifest.
+    Size XL. The outcome is uncertain: each key store request that the
+    boot makes after the first is unknown until the one before it is
+    answered.
+  - **O3. Stop the macOS M1 chain at S16**, with launchd running from
+    the composed root (MC12e) as its result. MS5 is not reached.
+
+  **Recommendation: O3 now, and O1 only if a trace of a real SEP is
+  allowed and at hand** (MQ9, a reference M1 under m1n1). Without a
+  trace O1 has no source for the key store's messages, and the work
+  would be guesses against a closed client. If the operator chooses O1,
+  the first card is a measurement: the trace of the boot conversation
+  and of the key store endpoint during one boot of 13.5 on the
+  reference machine, names and counts only, and from it the list of
+  requests the model must answer. F-e is the form to build with it.
+- **Q2.** F-e and F-a need MQ4 (may the boot stage remove from the tree
+  in memory a node whose device the model lacks). MQ4 is still open.
+  It matters only under O1.
+
+## What was built
+
+Nothing. The scratch patch (an environment variable of the boot stage
+that removed a node, removed a property or set one to zero for one
+boot) and the scratch test that wrote the `iSCPreboot` file were used on
+helios only and are in no commit. The model, the tree filler and the
+composer are as on `next`.
+
+## The runs
+
+| Run | Form | End |
+|---|---|---|
+| r0 | the build as it is | S16, exit 2 |
+| fa | F-a | panic at 3.9 s, AppleImage4 |
+| fb, fb2 | F-b (fb2 with a longer wait for the panic line) | panic at 9.1 s, AMFI |
+| fc | F-c | S16, exit 2 |
+| fd | F-d | S17, exit 5 |
+| fe | F-e | S17, exit 5 |
+| ff | F-f | S17, exit 1 |
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `2f32432cd`. After:
+  see the card's result.
+- The disk and the boot set were copy-on-write copies of those of
+  `b2793` in `b2808`, and were removed at the end with the scratch disk.
+  The logs of the runs stay in `b2808` on helios. No VM and no daemon of
+  this card is left.
+- No byte, hash or value of an Apple file is in a commit: this card
+  commits this section only.
+- Slips, none in a commit. (1) In the reading of run fe a filter that
+  was too wide printed about 40 console lines into the session, masked
+  for addresses, UUIDs, dates and versions: lines of drivers and of the
+  file system, among them the name of the update snapshot of the image.
+  (2) A window of 14 lines of run fb held three lines of coprocessor
+  drivers with the time of day of a build stamp (the date was masked).
+  (3) The names of the entries under `/osenvironments` (about 40 lines, names
+  only) were printed where two were wanted. Narrower filters were used
+  after each.
+
+## Sources read (MC12f)
+
+- T1, the Asahi Linux documentation: "SEP" (the boot flow, the
+  endpoints, the xART manager), "Stock SSD Partition Layout" (the iSC
+  container and the `.gl` file), "Introduction to Apple Silicon" (where
+  the SEP firmware is kept and who loads it).
+- T2, m1n1 v1.9.9: `src/kboot.c` (`dt_set_sep`) and
+  `proxyclient/m1n1/hv/__init__.py` (the copy of the `SEPFW` region).
+- T3, XNU 8796.141.3: searched for data protection, nothing found. XNU
+  `xnu-8019.41.5`, `tests/data_protection.c` (APSL): the property
+  `content-protect` of `/defaults`, for the fact only.
+- Published notes of third parties, for names only and not relied on
+  for a rule: restore logs that show `seputil --gigalocker-init` and
+  its lines, and a published text of the device tree of Apple's macOS
+  virtual machine, which has no SEP node under `arm-io` and no
+  `content-protect`. It is another machine with another kernel
+  configuration, so it says nothing certain about the J274.
+- `DESIGN.md` (E1 to E5, ST1 to ST6, MQ4 to MQ6) and `MC6-REPORT.md`
+  (MC6g, MC12e) of this repo.
+- Our model's logs and the guest's console, on helios.

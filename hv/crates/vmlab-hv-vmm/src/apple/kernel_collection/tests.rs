@@ -496,7 +496,7 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq) =
+    let (images, names, irq, _) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
@@ -667,7 +667,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
     write(&tree::made_up_tree());
     let mut set = files(dir.path());
     set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
-    let (images, names, _) =
+    let (images, names, ..) =
         super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     assert_eq!(node_of(&names, tree::ABSENT), Some("/arm-io/made-up0"));
 
@@ -724,8 +724,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .set("chip-id", vec![0; 4]);
     write(&blank);
-    let (images, _, _) =
-        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (images, ..) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
@@ -835,6 +834,15 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
     for ((address, size), pages) in [ans.code, ans.data, ans.region].into_iter().zip([1, 2, 4]) {
         assert_eq!((address, size), (at, pages * PAGE));
         at += size;
+    }
+    // The two segments of the DCP's firmware and then of the second
+    // DCP's (V3ac, card #2804): 1 and 2 pages of ours each, and no region.
+    for dcp in iboot.dcp_firmware {
+        for ((address, size), pages) in [dcp.code, dcp.data].into_iter().zip([1, 2]) {
+            assert_eq!((address, size), (at, pages * PAGE));
+            at += size;
+        }
+        assert_eq!(dcp.region, (0, 0));
     }
     assert!(
         iboot
@@ -985,21 +993,53 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
             "TTBR 0 is the address of l2-tt"
         );
         assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
-        // The first table points at the second for bus address 0, and
-        // every other entry of the region is 0.
+        // The first table points at the second for bus address 0. On the
+        // stream of a DCP the second maps the three pages of its firmware
+        // from bus address 0 (V3ac, card #2804). Every other entry of the
+        // region is 0.
         assert_eq!(ram64(*start), dart::pte(start + PAGE));
+        let firmware = match (*base, *stream) {
+            (map::DCP_DART, 0) => Some(iboot.dcp_firmware[0]),
+            (map::DCPEXT_DART, 0) => Some(iboot.dcp_firmware[1]),
+            _ => None,
+        };
         let mut region = vec![0u8; (pages * PAGE) as usize];
         assembled
             .ram
             .device_mem
             .read_slice(&mut region, GuestAddress(*start))
             .unwrap();
-        assert!(region[8..].iter().all(|byte| *byte == 0));
+        let mapped = if let Some(firmware) = firmware {
+            let pages = [firmware.code.0, firmware.data.0, firmware.data.0 + PAGE];
+            for (index, page) in pages.into_iter().enumerate() {
+                assert_eq!(ram64(start + PAGE + 8 * index as u64), dart::pte(page));
+            }
+            3
+        } else {
+            0
+        };
+        let second = PAGE as usize;
+        assert!(region[8..second].iter().all(|byte| *byte == 0));
+        assert!(region[second + 8 * mapped..].iter().all(|byte| *byte == 0));
         assert_eq!(*end, start + pages * PAGE);
-        // A device behind the stream reaches nothing yet.
+        // A device behind the stream reaches the firmware of its DCP and
+        // nothing else yet.
         let mut probe = dart::Dart::new("probe", assembled.ram.device_mem.clone(), true);
         probe.set_boot_streams(&[(*stream, dart::ttbr(*start))]);
-        assert_eq!(probe.translate(*stream, 0, false), Err(dart::Fault::NoPte));
+        match firmware {
+            Some(firmware) => {
+                assert_eq!(probe.translate(*stream, 0, false), Ok(firmware.code.0));
+                assert_eq!(
+                    probe.translate(*stream, 2 * PAGE + 8, false),
+                    Ok(firmware.data.0 + PAGE + 8)
+                );
+                assert_eq!(
+                    probe.translate(*stream, 3 * PAGE, false),
+                    Err(dart::Fault::NoPte)
+                );
+            }
+            None => assert_eq!(probe.translate(*stream, 0, false), Err(dart::Fault::NoPte)),
+        }
         assert_eq!(
             probe.translate(*stream, 64 << 20, false),
             Err(dart::Fault::NoPmd)
@@ -1228,6 +1268,178 @@ fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described
         )
     };
     assert_eq!(link_and_id(&desc), (true, tg3::VENDOR_DEVICE));
+}
+
+/// Card #2804 (YC7 of MC16): the stream that `remap` of a display DART's
+/// node names is mapped to stream 0 in the REMAP registers of that DART
+/// from the power-on, as the 13.5 kernel checks it. The number comes from
+/// the user's tree (here a made-up one); a DART whose node has none, or a
+/// number past the streams, keeps the reset values.
+#[test]
+fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
+    use super::super::macos_tree::testing as tree;
+    use super::super::{TABLE_REGIONS, dart_remaps};
+    use vmlab_hv_devices::apple::dart;
+    let mut foreign = tree::made_up_tree();
+    let arm_io = foreign.root.at_mut("/arm-io").unwrap();
+    if !arm_io
+        .children
+        .iter()
+        .any(|node| node.name() == Some("dart-dcpext"))
+    {
+        arm_io
+            .children
+            .push(tree::device("dart-dcpext", map::DCPEXT_DART, &[]));
+    }
+    for node in arm_io.children.iter_mut() {
+        let remap: u32 = match node.name() {
+            Some("dart-dcp") => 6,
+            Some("dart-dcpext") => 9,
+            Some("dart-disp0") => 99,
+            _ => continue,
+        };
+        node.set("remap", remap.to_le_bytes().to_vec());
+    }
+    assert_eq!(
+        dart_remaps(&foreign.root),
+        vec![(map::DCP_DART, 6), (map::DCPEXT_DART, 9)]
+    );
+    assert!(
+        TABLE_REGIONS
+            .iter()
+            .any(|(base, ..)| *base == map::DCPEXT_DART)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let path = dir.path().join("device-tree");
+    let bytes = adt::encode_foreign(&foreign).unwrap();
+    std::fs::write(&path, testing::im4p("dtre", &bytes, None)).unwrap();
+    if let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot {
+        *device_tree = Some(path);
+    }
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let remap = |base: u64, n: u64| read32(base + dart::reg::REMAP + 4 * n);
+    assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "stream 6 to 0");
+    assert_eq!(remap(map::DCPEXT_DART, 2), 0x0b0a_0008, "stream 9 to 0");
+    for n in 0..4 {
+        assert_eq!(remap(map::DISP0_DART, n), dart::remap_reset(n as usize));
+        assert_eq!(remap(map::DISPEXT0_DART, n), dart::remap_reset(n as usize));
+    }
+    assembled.reset().unwrap();
+    assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
+}
+
+/// Card #2804 (YC7 of MC16): under a macOS kernel collection the DCP runs
+/// when the boot hands over, and it reaches memory through the tables of
+/// its DART as they are at each access. The 13.5 kernel maps RTKit's
+/// buffers and invalidates nothing: here a page is mapped in the boot
+/// table of the DCP's stream after the machine is built, with no
+/// invalidation, and the DCP's system log entry lands in it.
+#[test]
+fn the_dcp_runs_at_the_handover_and_writes_through_the_tables_as_they_are() {
+    use super::super::{IbootMemory, TABLE_REGIONS};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::apple::asc::{self, CPU_CTRL, CPU_CTRL_START};
+    use vmlab_hv_devices::apple::rtkit::*;
+    use vmlab_hv_devices::apple::{dart, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let read64 = |address: u64| {
+        let mut word = [0u8; 8];
+        bus.read(address, &mut word);
+        u64::from_le_bytes(word)
+    };
+    let base = map::DCP + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(base + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(base + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(base + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let msg0 = read64(base + mailbox::I2A_RECV0);
+            let msg1 = read64(base + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    assert_eq!(read32(map::DCP + CPU_CTRL), CPU_CTRL_START);
+    assert_eq!(read32(map::DCPEXT + CPU_CTRL), CPU_CTRL_START);
+    assert!(poll().is_empty(), "parked until the wake");
+
+    // A page of RAM mapped at bus address 3 pages, after the firmware's
+    // three, in the second table of `dart-dcp`'s stream 0.
+    let iboot = IbootMemory::of(RAM).unwrap();
+    let n = TABLE_REGIONS
+        .iter()
+        .position(|(dart, _, stream, _)| *dart == map::DCP_DART && *stream == 0)
+        .unwrap();
+    let second = iboot.regions[n].0 + PAGE;
+    let page = map::RAM + 0x100_0000;
+    assembled
+        .ram
+        .device_mem
+        .write_obj(dart::pte(page), GuestAddress(second + 3 * 8))
+        .unwrap();
+
+    // RTBuddy's resume, as a trace of the 13.5 kernel shows it.
+    send(
+        EP_MGMT,
+        with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+    );
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    poll();
+    for ep in SERVICES {
+        // The crash log and the I/O report in pages of the firmware.
+        let iova = match ep {
+            EP_SYSLOG => 3 * PAGE,
+            EP_CRASHLOG => PAGE,
+            _ => 2 * PAGE,
+        };
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    poll();
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    poll();
+    let mut entry = [0u8; 0x40];
+    assembled
+        .ram
+        .device_mem
+        .read_slice(&mut entry, GuestAddress(page))
+        .unwrap();
+    assert!(
+        entry[0x20..].starts_with(b"the DCP is on (1)"),
+        "{entry:x?}"
+    );
+    assert_eq!(read32(map::DCP_DART + dart::reg::ERROR), 0, "no fault");
 }
 
 /// Card #2802 (GPU YC3, stop G1): under a kernel collection the power

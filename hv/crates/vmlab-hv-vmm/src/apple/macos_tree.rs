@@ -62,12 +62,12 @@
 //! which region is which entry are read on the J293, and every address is
 //! our machine's. No Apple firmware runs (KX2): the segments name memory
 //! of zeros.
-//! The rows of V3ac (GPU YC4, card #2806, stop G2) are the GPU's operating
+//! The rows of V3ad (GPU YC4, card #2806, stop G2) are the GPU's operating
 //! points on `/arm-io/sgx`, which iBoot writes: the 13.5 file holds a
 //! table of zeros and a count that is too small for the driver's base
 //! state ([`GPU_STATE_COUNT_NAME`]). The points are the machine's own
 //! (`super::GPU_PERF_STATES`), in the form read on the J293.
-//! The rows of V3ad (GPU YC4, card #2806, stop G3) mark the nub of the
+//! The rows of V3ae (GPU YC4, card #2806, stop G3) mark the nub of the
 //! GPU's coprocessor ([`GPU_NUB`]) as iBoot leaves it: `pre-loaded` and
 //! the two segments of V3x again, on the nub. No Apple firmware runs
 //! (KX2): the coprocessor that RTBuddy then starts is the machine's model.
@@ -260,27 +260,27 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
-    /// V3ad: 1 as a 32-bit integer, where the machine has the GPU and so
+    /// V3ae: 1 as a 32-bit integer, where the machine has the GPU and so
     /// the segments of V3x.
     GpuLoaded,
-    /// V3ac: the GPU's operating points, [`gpu_perf_states`], where the
+    /// V3ad: the GPU's operating points, [`gpu_perf_states`], where the
     /// machine has the GPU.
     GpuPerfStates,
-    /// V3ac: a count of those points, a 32-bit integer: all of them
+    /// V3ad: a count of those points, a 32-bit integer: all of them
     /// (`false`), or those above the first, which is the GPU off
     /// (`true`). Where the machine has the GPU.
     GpuPerfStateCount(bool),
-    /// V3ac: 1 as a 32-bit integer, the count of tables of those points,
+    /// V3ad: 1 as a 32-bit integer, the count of tables of those points,
     /// where the machine has the GPU.
     GpuPerfStateTables,
-    /// V3z: 1 as a 32-bit integer, where the machine has the coprocessor
-    /// ([`Inputs::ans_firmware`]).
-    Loaded,
-    /// V3z: [`SEGMENT_NAMES`], where the machine has the coprocessor.
-    LoadedSegmentNames,
-    /// V3z: the two entries of `segment-ranges` of the coprocessor's
+    /// V3z, V3ac: 1 as a 32-bit integer, where the machine has the
+    /// coprocessor ([`Inputs::loaded`]).
+    Loaded(Iop),
+    /// V3z, V3ac: [`SEGMENT_NAMES`], where the machine has the coprocessor.
+    LoadedSegmentNames(Iop),
+    /// V3z, V3ac: the two entries of `segment-ranges` of the coprocessor's
     /// segments, from address 0 of its own space.
-    LoadedSegmentRanges,
+    LoadedSegmentRanges(Iop),
     /// V3z: the base (`false`) or the size (`true`) of the nub's region,
     /// a 64-bit integer: 0 where the machine has no coprocessor, as a
     /// template that no row names.
@@ -863,7 +863,7 @@ pub const FILLS: &[Fill] = &[
     // address of `gpu-region` in 16K pages, 4 bytes; T1 "AGX" names the
     // property beside a register of the coprocessor).
     gpu(CONTEXT_TABLE_PAGE_NAME, Source::ContextTablePage),
-    // V3ac: the GPU's operating points on `/arm-io/sgx` (GPU YC4, card
+    // V3ad: the GPU's operating points on `/arm-io/sgx` (GPU YC4, card
     // #2806, stop G2). A trace of the 13.5 kernel: Apple's GPU driver
     // asks `sgx` for `gpu-num-perf-states`, `perf-state-table-count`,
     // `perf-states` and `perf-states-sram`, in that order, loads one
@@ -879,27 +879,27 @@ pub const FILLS: &[Fill] = &[
     // `perf-states-sram` nor `gpu-perf-base-pstate`. The points are ours
     // (`super::GPU_PERF_STATES`), measured on no chip.
     row(
-        "V3ac",
+        "V3ad",
         SGX,
         "perf-state-count",
         Always,
         Source::GpuPerfStateCount(false),
     ),
     row(
-        "V3ac",
+        "V3ad",
         SGX,
         "perf-state-table-count",
         Always,
         Source::GpuPerfStateTables,
     ),
     row(
-        "V3ac",
+        "V3ad",
         SGX,
         GPU_STATE_COUNT_NAME,
         Always,
         Source::GpuPerfStateCount(true),
     ),
-    row("V3ac", SGX, "perf-states", Always, Source::GpuPerfStates),
+    row("V3ad", SGX, "perf-states", Always, Source::GpuPerfStates),
     // V3x: the segments of the GPU coprocessor's firmware on
     // `/arm-io/gfx-asc` (GPU YC2, card #2765). The 13.5 file has the
     // node with neither name: iBoot adds them when it loads the firmware.
@@ -923,7 +923,7 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::SegmentRanges,
     ),
-    // V3ad: the nub of the GPU's coprocessor as iBoot leaves it (GPU YC4,
+    // V3ae: the nub of the GPU's coprocessor as iBoot leaves it (GPU YC4,
     // card #2806, stop G3). The file of the J274 has the nub with none of
     // the three names, and Apple's firmware kext for the GPU panics at its
     // start: the firmware "was not loaded by iBoot". With `pre-loaded`
@@ -932,16 +932,16 @@ pub const FILLS: &[Fill] = &[
     // machine's model. **Read on the J293**: the nub has `pre-loaded`, 4
     // bytes with the value 1, `segment-names` and `segment-ranges` of 64
     // bytes, and no `running`. The values are those of V3x.
-    row("V3ad", GPU_NUB, "pre-loaded", Always, Source::GpuLoaded),
+    row("V3ae", GPU_NUB, "pre-loaded", Always, Source::GpuLoaded),
     row(
-        "V3ad",
+        "V3ae",
         GPU_NUB,
         SEGMENT_NAMES_NAME,
         Always,
         Source::SegmentNames,
     ),
     row(
-        "V3ad",
+        "V3ae",
         GPU_NUB,
         SEGMENT_RANGES_NAME,
         Always,
@@ -956,21 +956,27 @@ pub const FILLS: &[Fill] = &[
     // `region-base` and `region-size` as templates. The trace of the
     // 13.5 kernel shows RTBuddy asking the nub for these names at its
     // start. The addresses and the sizes are ours ([`Inputs::ans_firmware`]).
-    row("V3z", ANS_NUB, "pre-loaded", Always, Source::Loaded),
-    row("V3z", ANS_NUB, "running", Always, Source::Loaded),
+    row(
+        "V3z",
+        ANS_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Ans),
+    ),
+    row("V3z", ANS_NUB, "running", Always, Source::Loaded(Iop::Ans)),
     row(
         "V3z",
         ANS_NUB,
         SEGMENT_NAMES_NAME,
         Always,
-        Source::LoadedSegmentNames,
+        Source::LoadedSegmentNames(Iop::Ans),
     ),
     row(
         "V3z",
         ANS_NUB,
         SEGMENT_RANGES_NAME,
         Always,
-        Source::LoadedSegmentRanges,
+        Source::LoadedSegmentRanges(Iop::Ans),
     ),
     row(
         "V3z",
@@ -1003,6 +1009,66 @@ pub const FILLS: &[Fill] = &[
     // `running` as well it waits for a message of the coprocessor that no
     // text names, and panics. Ours, marked TR: the J293 was not read.
     row("V3ab", PMP_NUB, "pre-loaded", Always, Source::Running),
+    // V3ac: the nubs of the two display coprocessors as iBoot leaves
+    // them (card #2804, YC7 of MC16). iBoot loads the DCP's firmware as it
+    // loads the NVMe coprocessor's (T2: m1n1 reserves the DCP's firmware
+    // from `segment-ranges` of the nub, YB6 of MS6-REPORT.md), so the nub
+    // says so with the names of V3z. The 13.5 file of the J274 has none of
+    // them, and RTBuddy of the 13.5 kernel then starts the coprocessor's
+    // driver and never its mailbox (a trace). With `pre-loaded` alone it
+    // panics where it takes the firmware over (a trace). Marked TR: the
+    // names rest on the J293's nub of the ANS2, the sizes and every
+    // address are ours ([`Inputs::dcp_firmware`]).
+    row(
+        "V3ac",
+        DCP_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Dcp),
+    ),
+    row("V3ac", DCP_NUB, "running", Always, Source::Loaded(Iop::Dcp)),
+    row(
+        "V3ac",
+        DCP_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Dcp),
+    ),
+    row(
+        "V3ac",
+        DCP_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Dcp),
+    ),
+    row(
+        "V3ac",
+        DCPEXT_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Dcpext),
+    ),
+    row(
+        "V3ac",
+        DCPEXT_NUB,
+        "running",
+        Always,
+        Source::Loaded(Iop::Dcpext),
+    ),
+    row(
+        "V3ac",
+        DCPEXT_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Dcpext),
+    ),
+    row(
+        "V3ac",
+        DCPEXT_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Dcpext),
+    ),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -1063,10 +1129,10 @@ pub const SGX: &str = "/arm-io/sgx";
 pub const GPU_ASC: &str = "/arm-io/gfx-asc";
 
 /// The count of the GPU's operating points above the first, the GPU off
-/// (V3ac): what Apple's driver takes for the count of its states.
+/// (V3ad): what Apple's driver takes for the count of its states.
 pub const GPU_STATE_COUNT_NAME: &str = "gpu-num-perf-states";
 
-/// `perf-states` of `/arm-io/sgx` (V3ac): each point of the machine
+/// `perf-states` of `/arm-io/sgx` (V3ad): each point of the machine
 /// (`super::GPU_PERF_STATES`) as its frequency in Hz and its voltage in
 /// mV, two 32-bit integers (T2's `struct perf_state`).
 pub fn gpu_perf_states() -> Vec<u8> {
@@ -1076,7 +1142,7 @@ pub fn gpu_perf_states() -> Vec<u8> {
         .collect()
 }
 
-/// The nub of the GPU's coprocessor (V3ad).
+/// The nub of the GPU's coprocessor (V3ae).
 pub const GPU_NUB: &str = "/arm-io/gfx-asc/iop-gfx-nub";
 
 /// A row of V3w on `/arm-io/sgx`.
@@ -1130,8 +1196,26 @@ pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
 /// The nub of the power manager's coprocessor (V3ab, card #2802).
 pub const PMP_NUB: &str = "/arm-io/pmp/iop-pmp-nub";
 
+/// The node of the DCP's nub (V3ac).
+pub const DCP_NUB: &str = "/arm-io/dcp/iop-dcp-nub";
+
+/// The node of the second DCP's nub (V3ac).
+pub const DCPEXT_NUB: &str = "/arm-io/dcpext/iop-dcpext-nub";
+
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
+
+/// A coprocessor whose nub says that iBoot loaded its firmware (V3z,
+/// V3ac).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Iop {
+    /// The NVMe coprocessor (V3z).
+    Ans,
+    /// The DCP (V3ac).
+    Dcp,
+    /// The second DCP, `dcpext` (V3ac).
+    Dcpext,
+}
 
 /// The memory that the boot stage keeps for a coprocessor that iBoot
 /// loads (V3z): the code segment, the data segment and the region of the
@@ -1526,6 +1610,9 @@ pub struct Inputs<'a> {
     /// The memory of the NVMe coprocessor's firmware, where the machine
     /// has the ANS2 (V3z).
     pub ans_firmware: Option<LoadedFirmware>,
+    /// The memory of the firmware of the DCP and of the second DCP, in
+    /// that order (V3ac); `None` where the machine has none.
+    pub dcp_firmware: Option<[LoadedFirmware; 2]>,
     /// The identifier of the system volume on the machine's `apple_nvme`
     /// disk, read from the disk at each start and kept nowhere; `None`
     /// where the machine has no such disk or the disk has no container
@@ -1538,6 +1625,17 @@ pub struct Inputs<'a> {
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
+}
+
+impl Inputs<'_> {
+    /// The memory of the firmware of `iop`, where the machine has it.
+    pub fn loaded(&self, iop: Iop) -> Option<LoadedFirmware> {
+        match iop {
+            Iop::Ans => self.ans_firmware,
+            Iop::Dcp => self.dcp_firmware.map(|[dcp, _]| dcp),
+            Iop::Dcpext => self.dcp_firmware.map(|[_, dcpext]| dcpext),
+        }
+    }
 }
 
 /// The tree after the fills, and what they did.
@@ -1810,16 +1908,16 @@ fn value(
         Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
         Source::RootSnapshot => cstring(inputs.root_auth?.snapshot),
         Source::RootHash => inputs.root_auth?.blob.to_vec(),
-        Source::Loaded => {
-            inputs.ans_firmware?;
+        Source::Loaded(iop) => {
+            inputs.loaded(iop)?;
             1u32.to_le_bytes().to_vec()
         }
-        Source::LoadedSegmentNames => {
-            inputs.ans_firmware?;
+        Source::LoadedSegmentNames(iop) => {
+            inputs.loaded(iop)?;
             cstring(SEGMENT_NAMES)
         }
-        Source::LoadedSegmentRanges => {
-            let firmware = inputs.ans_firmware?;
+        Source::LoadedSegmentRanges(iop) => {
+            let firmware = inputs.loaded(iop)?;
             segment_ranges_from(0, firmware.code, firmware.data)?
         }
         Source::LoadedRegion(size) => {

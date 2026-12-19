@@ -1380,3 +1380,24 @@ fn the_second_dcp_announces_its_services_and_reports_no_display() {
     }
     assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
+
+/// Card #2804 (YC7 of MC16): the `INIT` of Apple's driver names a protocol
+/// version below the type, and the `INIT_ACK` names the same one. Linux's
+/// `INIT` names none and gets none, as before. The version here is made
+/// up.
+#[test]
+fn init_ack_names_the_protocol_version_of_the_init() {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x40_0000]));
+    let mut asc = dcp(&memory);
+    boot_rtkit(&mut asc);
+    for (ep, version) in [(SYSTEM_ENDPOINT, 0x5a), (DPAV_ENDPOINT, 0)] {
+        send(&mut asc, ep, (INIT << 48) | version);
+        let answers = poll(&mut asc);
+        assert_eq!(
+            answers.first(),
+            Some(&(ep, (INIT_ACK << 48) | version)),
+            "{answers:x?}"
+        );
+        assert_eq!(answers.get(1).map(|(_, msg)| msg >> 48), Some(GETBUF));
+    }
+}

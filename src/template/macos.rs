@@ -504,8 +504,18 @@ pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) ->
 /// in the zip (`MC2-REPORT.md`, "The boot set" and MU18).
 pub const OS_MEMBER: &str = "096-63007-081.dmg";
 
+/// The member of the restore image that holds the OS cryptex: the build
+/// identity's `Cryptex1,SystemOS`, an APFS container with one sealed volume
+/// and no partition table, deflated in the zip.
+/// The dyld shared cache of macOS 13 is in it and not on the system
+/// volume, and the composer puts it on the system volume (card MC12e,
+/// #2793, stop S13; names and sizes in MC12e of `MC6-REPORT.md`).
+pub const OS_CRYPTEX_MEMBER: &str = "096-62994-081.dmg";
+
 /// The size of a macOS template's disk when the definition names none.
-pub const DEFAULT_DISK: u64 = 20 << 30;
+/// The system volume with the dyld shared cache of the OS cryptex on it
+/// does not fit a disk of 20 GiB (card MC12e, measured on the build).
+pub const DEFAULT_DISK: u64 = 40 << 30;
 
 /// What the steps of a macOS build up to the seal leave in the work
 /// directory: the boot set, and the composed disk, a raw image.
@@ -515,6 +525,22 @@ pub struct Prepared {
     pub disk: PathBuf,
     /// The Preboot volume's directory of the volume group (FB7, FB12).
     pub preboot_dir: String,
+    /// The files of the dyld shared cache on the system volume, by name
+    /// and size.
+    pub cache: Vec<(String, u64)>,
+}
+
+/// What [`compose_disk`] made beside the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composed {
+    /// The Preboot volume's directory of the volume group.
+    pub preboot_dir: String,
+    /// The files of the dyld shared cache on the system volume, each by
+    /// its name and its size in bytes; empty without an OS cryptex.
+    pub cache: Vec<(String, u64)>,
+    /// The files of the cryptex's cache directory left out, each by its
+    /// name and the reason.
+    pub cache_left_out: Vec<String>,
 }
 
 /// The inputs of [`compose_disk`] that are not the restore image.
@@ -524,6 +550,9 @@ pub struct DiskPlan<'a> {
     pub boot_dir: &'a Path,
     /// The member of the image that holds the system volume.
     pub os_member: &'a str,
+    /// The member that holds the OS cryptex, whose dyld shared cache the
+    /// system volume gains; `None` for an image without one.
+    pub cryptex_member: Option<&'a str>,
     /// The agent binary for `aarch64-apple-darwin` (MC13).
     pub agent: &'a [u8],
     /// The disk's size in bytes.
@@ -584,7 +613,13 @@ fn fresh_uuids() -> disk::Uuids {
         data: rand::random(),
         preboot: rand::random(),
         vm: rand::random(),
-        group: rand::random(),
+        isc: disk::IscUuids {
+            partition: rand::random(),
+            container: rand::random(),
+            preboot: rand::random(),
+            xart: rand::random(),
+            hardware: rand::random(),
+        },
     }
 }
 
@@ -594,8 +629,9 @@ fn fresh_uuids() -> disk::Uuids {
 /// the Preboot volume, the agent on the data volume. A stored member is
 /// read where it lies in the image; a deflated one is taken out into the
 /// work directory first. What the composer cannot read or refuses it names.
-/// Returns the Preboot volume's directory of the volume group.
-pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<String> {
+/// With `plan.cryptex_member`, that member is taken out into the work
+/// directory and the system volume gains its dyld shared cache.
+pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Composed> {
     let mut file = File::open(ipsw)
         .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
     let size = file.metadata()?.len();
@@ -640,11 +676,42 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
     };
     let container =
         disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", m.name))?;
+    // The OS cryptex, taken out into the work directory: the composer
+    // reads the dyld shared cache from it while it writes the disk.
+    let cryptex_path = plan.work.join("os-cryptex.img");
+    let cryptex_file = match plan.cryptex_member {
+        None => None,
+        Some(name) => {
+            let m = dir.iter().find(|m| m.name == name).with_context(|| {
+                format!(
+                    "the restore image has no {name} (the OS cryptex), which holds the dyld shared cache"
+                )
+            })?;
+            let mut again = File::open(ipsw)
+                .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+            extract(&mut again, m, &cryptex_path)?;
+            Some((
+                name,
+                File::open(&cryptex_path)
+                    .with_context(|| format!("reading {}", cryptex_path.display()))?,
+            ))
+        }
+    };
+    let cryptex = match &cryptex_file {
+        None => None,
+        Some((name, file)) => Some(
+            disk::user_container(file)
+                .map_err(|e| anyhow::anyhow!("{name} (the OS cryptex): {e}"))?,
+        ),
+    };
     let inputs = disk::Inputs {
         container: &container,
         firmlinks: None,
         boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
+        cryptex: cryptex
+            .as_ref()
+            .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
         size: plan.size,
         uuids: fresh_uuids(),
         time: std::time::SystemTime::now()
@@ -672,17 +739,26 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
         .write_to(&out_file)
         .map_err(|e| anyhow::anyhow!("writing the composed disk {}: {e}", out.display()))?;
     out_file.sync_all()?;
-    Ok(content::group_dir(composed.preboot_group))
+    if cryptex_file.is_some() {
+        std::fs::remove_file(&cryptex_path).ok();
+    }
+    Ok(Composed {
+        preboot_dir: content::group_dir(composed.preboot_group),
+        cache: composed.system.cache.clone(),
+        cache_left_out: composed.system.cache_left_out.clone(),
+    })
 }
 
 /// The steps of a macOS template build up to the seal, on the restore image
 /// `image`: the boot set of `set` into `work`, then the disk composed into
 /// `work`. The build's own check of the image against the manifest comes
 /// before ([`prepare`]); the made-up machine of the tests starts here.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_from(
     image: &Path,
     set: &[BootFile],
     os_member: &str,
+    cryptex_member: Option<&str>,
     agent: &[u8],
     size: u64,
     work: &Path,
@@ -702,22 +778,37 @@ pub fn prepare_from(
         "macos-m1: composing the disk ({size} bytes) into {}\n",
         disk.display()
     ));
-    let preboot_dir = compose_disk(
+    let composed = compose_disk(
         image,
         &DiskPlan {
             set,
             boot_dir: &dest,
             os_member,
+            cryptex_member,
             agent,
             size,
             work,
         },
         &disk,
     )?;
+    if !composed.cache.is_empty() {
+        log(format!(
+            "macos-m1: the system volume holds the dyld shared cache of the OS cryptex: {} files, {} bytes\n",
+            composed.cache.len(),
+            composed.cache.iter().map(|f| f.1).sum::<u64>()
+        ));
+    }
+    if !composed.cache_left_out.is_empty() {
+        log(format!(
+            "macos-m1: files of the OS cryptex's dyld shared cache directory left out: {}\n",
+            composed.cache_left_out.join(", ")
+        ));
+    }
     Ok(Prepared {
         boot: BootSet::in_dir(&dest),
         disk,
-        preboot_dir,
+        preboot_dir: composed.preboot_dir,
+        cache: composed.cache,
     })
 }
 
@@ -767,6 +858,7 @@ pub fn prepare(
         &image,
         &BOOT_SET,
         OS_MEMBER,
+        Some(OS_CRYPTEX_MEMBER),
         &agent.bytes,
         def.disk.unwrap_or(DEFAULT_DISK),
         work,
@@ -1202,6 +1294,18 @@ pub(crate) mod tests {
         os: &[u8],
         deflate: bool,
     ) -> Vec<u8> {
+        made_up_ipsw_with(bodies, set, os, deflate, &[])
+    }
+
+    /// [`made_up_ipsw`] with the members `extra` behind the others, each
+    /// deflated.
+    fn made_up_ipsw_with(
+        bodies: &[Vec<u8>; 4],
+        set: &[BootFile; 4],
+        os: &[u8],
+        deflate: bool,
+        extra: &[(&str, &[u8])],
+    ) -> Vec<u8> {
         let mut entries: Vec<Entry<'_>> = set
             .iter()
             .zip(bodies)
@@ -1226,7 +1330,134 @@ pub(crate) mod tests {
             deflate: true,
             zip64: false,
         });
+        for (name, data) in extra {
+            entries.push(Entry {
+                name,
+                data,
+                deflate: true,
+                zip64: false,
+            });
+        }
         zip(&entries)
+    }
+
+    /// A made-up OS cryptex: a container of one volume whose
+    /// `System/Library/dyld` holds one made-up file.
+    fn cryptex_image(cache: &[u8]) -> Vec<u8> {
+        use vmlab_hv_firmware::apple::apfs::Source;
+        use vmlab_hv_firmware::apple::apfs::write::{
+            ContainerSpec, VolumeSpec, files::FileSpec, write,
+        };
+        let container = write(&ContainerSpec {
+            block_size: 4096,
+            block_count: (8 << 20) / 4096,
+            uuid: [6; 16],
+            volumes: vec![VolumeSpec {
+                files: vec![
+                    FileSpec::dir("System"),
+                    FileSpec::dir("System/Library"),
+                    FileSpec::dir("System/Library/dyld"),
+                    FileSpec::with_data("System/Library/dyld/made-up_cache", cache),
+                ],
+                ..VolumeSpec::new("made-up cryptex", 0, [9; 16])
+            }],
+            time: 1_700_000_000_000_000_000,
+        })
+        .unwrap();
+        let mut bytes = vec![0; container.size() as usize];
+        container.read_at(0, &mut bytes).unwrap();
+        bytes
+    }
+
+    /// Stop S13 (card MC12e): with a cryptex member the build puts its
+    /// dyld shared cache into `System/Library/dyld` of the system volume,
+    /// says so by count and bytes, and leaves no copy of the member in the
+    /// work directory; an image without the member it was told to take is
+    /// refused by the member's name.
+    #[test]
+    fn the_build_puts_the_shared_cache_of_the_cryptex_member_on_the_system_volume() {
+        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
+
+        const CRYPTEX: &str = "made-up-cryptex.dmg";
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let cache: Vec<u8> = (0..70_000u32).map(|n| (n * 7 + 3) as u8).collect();
+        let cryptex = cryptex_image(&cache);
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        std::fs::write(
+            &ipsw,
+            made_up_ipsw_with(&bodies, &set, &os_image(), true, &[(CRYPTEX, &cryptex)]),
+        )
+        .unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let lines = std::cell::RefCell::new(Vec::new());
+        let prepared = prepare_from(
+            &ipsw,
+            &set,
+            OS_MEMBER,
+            Some(CRYPTEX),
+            b"agent",
+            3 << 30,
+            &work,
+            &|line| lines.borrow_mut().push(line),
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.cache,
+            vec![("made-up_cache".to_string(), cache.len() as u64)]
+        );
+        assert!(
+            lines
+                .borrow()
+                .iter()
+                .any(|l| l.contains("1 files, 70000 bytes")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert!(!work.join("os-cryptex.img").exists());
+
+        let file = File::open(&prepared.disk).unwrap();
+        let parts = gpt::partitions(&file, 4096).unwrap();
+        let part = Window {
+            inner: &file,
+            offset: parts[0].offset(4096),
+            len: parts[0].len(4096),
+        };
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
+        let c = Container::open(&part).unwrap();
+        let system = rvolume::volumes(&c)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_SYSTEM)
+            .unwrap();
+        let id = system
+            .lookup(&c, "System/Library/dyld/made-up_cache")
+            .unwrap();
+        assert!(system.read_file(&c, id).unwrap() == cache);
+
+        // The member the build was told to take is not in the image.
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            OS_MEMBER,
+            Some("no-such-cryptex.dmg"),
+            b"agent",
+            3 << 30,
+            &work,
+            &|_| {},
+        )
+        .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("no-such-cryptex.dmg") && err.contains("OS cryptex"),
+            "{err}"
+        );
     }
 
     /// The MC14 build of a made-up machine runs through the composer: the
@@ -1256,9 +1487,9 @@ pub(crate) mod tests {
             std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, os, deflate)).unwrap();
             let work = dir.path().join("work");
             std::fs::create_dir_all(&work).unwrap();
-            let size = (2 << 30) + (1 << 20);
+            let size = (3 << 30) + (2 << 20);
             let prepared =
-                prepare_from(&ipsw, &set, OS_MEMBER, &agent, size, &work, &|_| {}).unwrap();
+                prepare_from(&ipsw, &set, OS_MEMBER, None, &agent, size, &work, &|_| {}).unwrap();
 
             // F4: the boot set is beside the disk, and the seal keeps it.
             let staging = work.join("staging");
@@ -1271,7 +1502,7 @@ pub(crate) mod tests {
             let file = File::open(&prepared.disk).unwrap();
             assert_eq!(file.metadata().unwrap().len(), size);
             let parts = gpt::partitions(&file, 4096).unwrap();
-            assert_eq!(parts.len(), 1);
+            assert_eq!(parts.len(), 2);
             let part = Window {
                 inner: &file,
                 offset: parts[0].offset(4096),
@@ -1351,6 +1582,7 @@ pub(crate) mod tests {
             &ipsw,
             &set,
             OS_MEMBER,
+            None,
             b"agent",
             3 << 30,
             dir.path(),
@@ -1372,6 +1604,7 @@ pub(crate) mod tests {
             &ipsw,
             &set,
             "no-such.dmg",
+            None,
             b"agent",
             3 << 30,
             dir.path(),
@@ -1469,7 +1702,7 @@ pub(crate) mod tests {
     /// and the checker of MC12a judges the disk's container. It prints
     /// names, counts, sizes and the checker's result only (V6, MD10).
     /// Without either the test skips, naming what it lacks: it writes a
-    /// disk of 20 GiB. The agent is the one the build takes ([`agent_in`]):
+    /// disk of [`DEFAULT_DISK`]. The agent is the one the build takes ([`agent_in`]):
     /// with the image and the work folder there and no agent the test
     /// fails with the build's refusal, and never composes with bytes of
     /// its own (card MC14a). On the build host the agent of the gate is
@@ -1546,6 +1779,7 @@ pub(crate) mod tests {
             &image,
             &BOOT_SET,
             OS_MEMBER,
+            Some(OS_CRYPTEX_MEMBER),
             &agent,
             DEFAULT_DISK,
             &work,
@@ -1553,11 +1787,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         println!("composed in {} s", started.elapsed().as_secs());
+        for (name, size) in &prepared.cache {
+            println!("  cache file {name}: {size} bytes");
+        }
 
         let disk = File::open(&prepared.disk).unwrap();
         println!("composed disk: {} bytes", disk.metadata().unwrap().len());
         let parts = gpt::partitions(&disk, 4096).unwrap();
-        assert_eq!(parts.len(), 1);
+        assert_eq!(parts.len(), 2);
         let part = Window {
             inner: &disk,
             offset: parts[0].offset(4096),
