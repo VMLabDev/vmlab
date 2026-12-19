@@ -473,10 +473,11 @@ pub struct Disk<'s> {
     pub isc_offset: u64,
     /// The system volume as it is made again.
     pub system: System,
-    /// The group the data volume is in, `None` when the system volume names
-    /// none (O53), and the group the Preboot volume's directory is named by.
-    pub data_group: Option<[u8; 16]>,
-    pub preboot_group: [u8; 16],
+    /// The volume group of the system and the data volume, which the
+    /// Preboot volume's directory is named by: the one the user's system
+    /// volume names, or the system volume's identifier when it names none
+    /// (stop S22).
+    pub group: [u8; 16],
     /// The firmlinks the data volume was made from.
     pub firmlinks: Vec<Firmlink>,
 }
@@ -565,25 +566,28 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     };
     let remade = reseal::remake(&c, system, room / u64::from(bs), gains.as_ref())?;
 
-    // The data volume joins the group the user's superblock names, and no
-    // other (O53); the Preboot volume's directory is named by that group,
-    // or by the system volume's own identifier when there is none: that
-    // is the name the loader of the first process opens (FB12; card
-    // MC12e, stop S13a, measured by a boot).
-    let data_group = remade.volume.group;
-    let preboot_group = data_group.unwrap_or(remade.volume.uuid);
-    let mut data = data_volume(
+    // The system and the data volume are one volume group (page 59): the
+    // one the user's superblock names, and where it names none, as the
+    // restore image's does, a group of the composer's, named by the system
+    // volume's own identifier (card MC12i, #2825, stop S22: a root in no
+    // group is no read-only system volume to the guest, whose second
+    // mount phase then remounts the sealed root for writing and fails).
+    // The identifier keeps the Preboot volume's directory at the name the
+    // loader of the first process opens (FB12; card MC12e, stop S13a).
+    let mut remade = remade;
+    let group = remade.volume.group.unwrap_or(remade.volume.uuid);
+    remade.volume.group = Some(group);
+    let data = data_volume(
         &format!("{}{DATA_SUFFIX}", remade.volume.name),
         inputs.uuids.data,
-        preboot_group,
+        group,
         &firmlinks,
         inputs.agent,
     )?;
-    data.group = data_group;
     let preboot = preboot_volume(
         PREBOOT_NAME,
         inputs.uuids.preboot,
-        preboot_group,
+        group,
         &inputs.boot_objects,
         &mut *read,
     )?;
@@ -656,8 +660,7 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         container,
         isc_offset,
         system,
-        data_group,
-        preboot_group,
+        group,
         firmlinks,
     })
 }

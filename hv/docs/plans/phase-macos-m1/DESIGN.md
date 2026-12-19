@@ -1690,7 +1690,10 @@ not sealed and with no snapshot added, since either changes a kept block
 (MU14, MU19, AW8); a system volume in no group leaves the data volume in
 none (O53) and names the Preboot directory by a group of the composer's
 own (MU17); the volumes' names and order and the one partition with no
-second container (MU22). No open implementation was read for this card.
+second container (MU22). Card MC12i (#2825, stop S22) reversed the group
+choice: the composer puts the system and the data volume into one group,
+named by the system volume's identifier where the user's volume names
+none (FB12, MC12i of `MC6-REPORT.md`). No open implementation was read for this card.
 The proof is a disk composed from a made-up `OS` image (a GPT disk of a
 lone, unsealed system volume with its firmlink list) and from the sealed
 made-up container of MC12a in a group, each accepted by the checker with
