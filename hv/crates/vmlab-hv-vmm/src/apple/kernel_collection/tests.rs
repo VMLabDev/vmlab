@@ -496,7 +496,7 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq) =
+    let (images, names, irq, _) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
@@ -667,7 +667,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
     write(&tree::made_up_tree());
     let mut set = files(dir.path());
     set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
-    let (images, names, _) =
+    let (images, names, ..) =
         super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     assert_eq!(node_of(&names, tree::ABSENT), Some("/arm-io/made-up0"));
 
@@ -724,7 +724,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .set("chip-id", vec![0; 4]);
     write(&blank);
-    let (images, _, _) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (images, ..) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
@@ -1236,4 +1236,70 @@ fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described
         )
     };
     assert_eq!(link_and_id(&desc), (true, tg3::VENDOR_DEVICE));
+}
+
+/// Card #2804 (YC7 of MC16): the stream that `remap` of a display DART's
+/// node names is mapped to stream 0 in the REMAP registers of that DART
+/// from the power-on, as the 13.5 kernel checks it. The number comes from
+/// the user's tree (here a made-up one); a DART whose node has none, or a
+/// number past the streams, keeps the reset values.
+#[test]
+fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
+    use super::super::macos_tree::testing as tree;
+    use super::super::{TABLE_REGIONS, dart_remaps};
+    use vmlab_hv_devices::apple::dart;
+    let mut foreign = tree::made_up_tree();
+    let arm_io = foreign.root.at_mut("/arm-io").unwrap();
+    if !arm_io
+        .children
+        .iter()
+        .any(|node| node.name() == Some("dart-dcpext"))
+    {
+        arm_io
+            .children
+            .push(tree::device("dart-dcpext", map::DCPEXT_DART, &[]));
+    }
+    for node in arm_io.children.iter_mut() {
+        let remap: u32 = match node.name() {
+            Some("dart-dcp") => 6,
+            Some("dart-dcpext") => 9,
+            Some("dart-disp0") => 99,
+            _ => continue,
+        };
+        node.set("remap", remap.to_le_bytes().to_vec());
+    }
+    assert_eq!(
+        dart_remaps(&foreign.root),
+        vec![(map::DCP_DART, 6), (map::DCPEXT_DART, 9)]
+    );
+    assert!(
+        TABLE_REGIONS
+            .iter()
+            .any(|(base, ..)| *base == map::DCPEXT_DART)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let path = dir.path().join("device-tree");
+    let bytes = adt::encode_foreign(&foreign).unwrap();
+    std::fs::write(&path, testing::im4p("dtre", &bytes, None)).unwrap();
+    if let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot {
+        *device_tree = Some(path);
+    }
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let remap = |base: u64, n: u64| read32(base + dart::reg::REMAP + 4 * n);
+    assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "stream 6 to 0");
+    assert_eq!(remap(map::DCPEXT_DART, 2), 0x0b0a_0008, "stream 9 to 0");
+    for n in 0..4 {
+        assert_eq!(remap(map::DISP0_DART, n), dart::remap_reset(n as usize));
+        assert_eq!(remap(map::DISPEXT0_DART, n), dart::remap_reset(n as usize));
+    }
+    assembled.reset().unwrap();
+    assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
 }

@@ -1079,6 +1079,30 @@ pub const TABLE_REGIONS: [(u64, &str, usize, u64); 6] = [
     (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 4, 2),
 ];
 
+/// The streams that iBoot leaves mapped to stream 0 on the display's
+/// DARTs, as a macOS kernel finds them in `tree` (card #2804, YC7 of
+/// MC16): for each DART of [`TABLE_REGIONS`] whose node has `remap`, the
+/// DART and the stream that the property names, a 32-bit integer. The
+/// 13.5 kernel compares the REMAP register of the DART with it and panics
+/// when they differ (a trace, mark TR). The numbers are the user's tree's.
+pub fn dart_remaps(tree: &Node) -> Vec<(u64, usize)> {
+    let mut remaps = Vec::new();
+    for (base, path, ..) in TABLE_REGIONS {
+        let stream = tree
+            .at(path)
+            .and_then(|node| node.property("remap"))
+            .and_then(|bytes| bytes.first_chunk::<4>())
+            .map(|word| u32::from_le_bytes(*word) as usize)
+            .filter(|stream| *stream < dart::STREAMS);
+        if let Some(stream) = stream {
+            if !remaps.contains(&(base, stream)) {
+                remaps.push((base, stream));
+            }
+        }
+    }
+    remaps
+}
+
 /// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
 pub const SMKD_PAGES: u64 = 16;
 
@@ -2626,7 +2650,14 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 }
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
-type Staged = (Images, Vec<(u64, u64, String)>, Option<usize>);
+/// The images, the address names of the tree, the dock channel's
+/// interrupt and the boot remaps of the display's DARTs ([`dart_remaps`]).
+type Staged = (
+    Images,
+    Vec<(u64, u64, String)>,
+    Option<usize>,
+    Vec<(u64, usize)>,
+);
 
 fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     match &desc.boot {
@@ -2659,6 +2690,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 },
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
         }
         Boot::AppleKernelCollection {
@@ -2969,6 +3001,7 @@ fn kernel_collection_images(
                 .ok_or_else(|| invalid("device_tree: invalid dockchannel-uart interrupt"))
         })
         .transpose()?;
+    let remaps = dart_remaps(&adt);
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -3010,6 +3043,7 @@ fn kernel_collection_images(
         },
         node_names,
         dock_irq,
+        remaps,
     ))
 }
 
@@ -3197,6 +3231,7 @@ fn display_parts(
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
     iboot: Option<&IbootMemory>,
+    remaps: &[(u64, usize)],
     lead: &Lead,
     unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
@@ -3236,6 +3271,15 @@ fn display_parts(
                     .collect(),
             };
             dart.set_boot_streams(&streams);
+            // What iBoot leaves in the REMAP registers (card #2804).
+            let remapped: Vec<(usize, usize)> = remaps
+                .iter()
+                .filter(|(dart, _)| *dart == base)
+                .map(|(_, stream)| (*stream, 0))
+                .collect();
+            if !remapped.is_empty() {
+                dart.set_boot_remaps(&remapped);
+            }
             dart
         })
         .collect::<Vec<_>>();
@@ -3816,7 +3860,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq) = images(desc)?;
+    let (images, node_names, dock_irq, remaps) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4163,6 +4207,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &aic,
         ram_size,
         iboot.as_ref(),
+        &remaps,
         &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &desc.apple_dcp_endpoints,
         &mut place,
