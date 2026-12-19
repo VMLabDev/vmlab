@@ -991,8 +991,8 @@ time.
 The guest console names the cause, in user space. The restore tool draws
 the logo and the progress bar once (swap 1). Its next step is the USB
 side of a restore: it waits four times for the IOKit service
-`AppleUSBDeviceMux`, reports that it cannot find it, fails the step
-`enable_usb`, and exits. The exit of the process closes its framebuffer
+`AppleUSBDeviceMux`, reports that it cannot find it, fails that step,
+and exits. The exit of the process closes its framebuffer
 client, and that close is `A467` abort_swaps, `A468` remove_gain_maps and
 `A457` last_client_close within 10 ms.
 
