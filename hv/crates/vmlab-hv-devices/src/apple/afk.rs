@@ -163,9 +163,11 @@ pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
 /// property of the service and end their start without it, so that the
 /// service stays a nub with no driver and no command ever comes (card
 /// #2821, stop D13; a guest trace of the start, mark TR). The value is a
-/// word of ours (mark D): the proxies start with it, so the 13.5 kernel
-/// asks for the key and not for one value. Linux skips the key
-/// (`parse_epic_service_init`).
+/// word of ours (mark D): the proxies start with it. The value decides
+/// the `Location` that a proxy publishes, and with this word it is not
+/// the one that the restore tool waits for (stop D15 of the same card,
+/// open for a decision: `MS6-REPORT.md`, section YC7c). Linux skips the
+/// key (`parse_epic_service_init`).
 pub const EPIC_LOCATION: &str = "vmlab-hv";
 
 fn kind(msg: u64) -> u64 {
