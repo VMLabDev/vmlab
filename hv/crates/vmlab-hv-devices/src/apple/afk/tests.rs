@@ -1453,3 +1453,49 @@ fn an_announce_with_properties_names_the_location_of_its_service() {
     // The DP-AV service and the five of m1n1's tracer.
     assert_eq!(with, 6);
 }
+
+/// Card #2821, stop D14: the AV controller's proxy of the 13.5 kernel
+/// asks first whether the controller takes part in power management, and
+/// with a refusal or with zeros it registers outside the power plane. The
+/// request here is made up after what a boot showed: 32 bytes of zeros in
+/// buffers of 0x60 bytes.
+#[test]
+fn the_av_controller_says_that_it_takes_part_in_power_management() {
+    let mut ap = Ap::listed(&AppleDcpEndpoint::ALL);
+    let mut e = ap.start(AppleDcpEndpoint::Dpavctrl.number());
+    let (group, command) = PARTICIPATES_IN_POWER;
+    let call = service_call(group, command, 32);
+    let (retcode, _) = ap.command_reply(&mut e, SUBTYPE_STD_SERVICE, &call, 0x60);
+    assert_eq!(retcode, 0);
+    let answer = rd(&ap.memory, RXBUF, 0x60);
+    assert_eq!(&answer[..SERVICE_CALL], &call[..SERVICE_CALL], "the header");
+    let data = &answer[SERVICE_CALL..];
+    assert_eq!(u32_at(data, CALL_VALUE_AT), 1);
+    assert!(data[..CALL_VALUE_AT].iter().all(|b| *b == 0));
+    assert!(data[CALL_VALUE_AT + 4..].iter().all(|b| *b == 0));
+
+    // A request too short for the value, and an answer that does not fit
+    // the AP's buffer, are refused, and nothing is written.
+    let short = service_call(group, command, 8);
+    assert_eq!(
+        ap.command(&mut e, SUBTYPE_STD_SERVICE, &short, 0x60),
+        UNSUPPORTED
+    );
+    assert_eq!(
+        ap.command(&mut e, SUBTYPE_STD_SERVICE, &call, 0x40),
+        UNSUPPORTED
+    );
+    // The next command of the controller, and the same call on another
+    // endpoint, have no answer of ours.
+    let next = service_call(group, command + 1, 32);
+    assert_eq!(
+        ap.command(&mut e, SUBTYPE_STD_SERVICE, &next, 0x60),
+        UNSUPPORTED
+    );
+    assert_eq!(rd(&ap.memory, RXBUF, 0x60), vec![0; 0x60]);
+    let mut dpdev = ap.start(AppleDcpEndpoint::Dpdev.number());
+    assert_eq!(
+        ap.command(&mut dpdev, SUBTYPE_STD_SERVICE, &call, 0x60),
+        UNSUPPORTED
+    );
+}
