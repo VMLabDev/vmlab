@@ -1203,3 +1203,149 @@ types and the EPIC types, none of them 0xa4, 0x87 or 7). Asahi Linux
 `drivers/gpu/drm/apple/afk.h`. XNU: `IOPlatformExpert.cpp` for the
 timeout of a halt or a restart. Read for facts, nothing copied. The parts
 marked TR come from tries and from the log of `vmlab-hv`'s own model.
+
+## YC9: stop Y9-1, and the acceptance of MS6 (card #2833)
+
+The machine of YC8 on helios, under the work folder `b2833`: the 13.5
+kernel on the RAM disk of MS4, 8 vCPUs, the 36 callbacks, the 11 endpoints
+and the GPU model, with a blank qcow2 as the namespace of the ANS2, marked
+`vmstate`. Times are host time. What follows holds names, counts, sizes,
+bit numbers and times only.
+
+**Y9-1 is closed, and it was no coprocessor.** The card's assumption was
+that the restore leaves out state of a coprocessor model. It does not. A
+saved CPU lost one bit of PSTATE.
+
+### Y9-1: what was measured
+
+| Question of the card | Answer | How |
+|----------------------|--------|-----|
+| Which core takes the Undefined Instruction | A core of the AP (vCPU 2 in run h1, vCPU 3 in the load of h5 on the build without the fix), not a coprocessor's CPU: the coprocessor models have no CPU that runs code. The instruction is the trap of the kernel's own debugger entry, which a panic runs. It is an effect of the panic | `vmlab-hv`'s log names the word, the same in every run |
+| Why the AP sends 0x22 on endpoint 1, and type 0xf | The panic path. A panicking kernel sends one message to endpoint 1 of each coprocessor (the GPU's, `dcpext`, the PMP, `dcp`, 1 s apart) and then management messages of type 0xf. The models answer neither | The order and the times of run h1, and the same order in the control run c2, which panics for another reason and was never restored |
+| What the panic is | A check of the open XNU where a thread hands its stack over (`pcb.c`): PSTATE.PAN must be set, and it was clear | The panic region, read 4.25 s after the resume: 12832 bytes that are not zero. YC8 read it 0.4, 1.5 and 2.5 s after the resume, before the kernel had written it, and found it empty |
+| What the restore left out | PSTATE.PAN and PSTATE.UAO of every CPU. `SavedCpu` of `vmlab-hv-vmm/src/virt/snapshot.rs` kept the level, SP, DAIF, IL, bit 13, DIT, SSBS, BTYPE and NZCV, and no PAN and no UAO, so each CPU came back with both clear | The code, and the comparison below |
+
+The comparison of the card, before the save against after the load (run
+h5): the registers of the 8 vCPUs, read through the debug port at the
+pause before `snapshot_save` and again after `snapshot_load` in a new
+paused process. 315 fields a vCPU, every field that `read_registers`
+gives, 2520 in all.
+
+| Build | Fields that differ | Which |
+|-------|--------------------|-------|
+| Without the fix | 16 of 2520 | PSTATE on 8 of 8 vCPUs, in bit 22 (PAN) alone; the count of instructions on 8 of 8, which is the process's and no state of the guest |
+| With the fix | 8 of 2520 | The count of instructions alone |
+
+No device model was changed: with the PAN bit back the restored machine
+runs on. The ASC mailboxes and their fill, RTKit, the DART streams, the
+AIC, the PMP and the GPU's coprocessor model were each already a section
+of the snapshot with a snapshot test of their own (in the tests of
+`mailbox`, `rtkit`, `asc`, `dart`, `aic`, `pmp`, `agx`, `iomfb`, `afk`,
+`smc` and `sep`), the timers and the counter are in the CPU's and the
+clock's sections, and no stop of this card came from one of them. So the
+card's "a test per model" adds one test, at the place of the fault.
+
+The 20 s snapshot of YC8's run g3 failed the same way: PAN is set by
+then. No Linux guest was seen to fail on it. By the architecture a CPU
+whose SCTLR_EL1.SPAN is clear sets PAN at each exception entry to EL1, so
+a kernel without such a check gets the bit back by itself. Not measured
+here.
+
+### The fix
+
+| Stop | What stopped, and where | Host time | Cause and fix | Mark | Test |
+|------|-------------------------|-----------|---------------|------|------|
+| Y9-1 | The restored 13.5 kernel panics at a switch of stacks | 23 ms after the resume (the first message of the panic path), the panic text complete after 4.1 s, the watchdog reset after 4.4 s (run h1) | `SavedCpu` keeps `pan` and `uao`, each restored where the CPU model has the extension. A snapshot from before has neither field and restores as it did, with both clear | E (the architecture's PSTATE) | `a_saved_cpu_keeps_pan_and_uao` |
+
+The fix is in the snapshot of every emulated aarch64 machine, not of the
+Apple machine alone.
+
+### The restored machine runs on
+
+| Run | Snapshot taken | After the load | Result |
+|-----|----------------|----------------|--------|
+| h3 | 20.3 s, before any swap; the frame is the boot framebuffer, 1024 by 768 | `A410` 11.8 s after the resume, swap 1 complete at 12.5 s, the close at 24.3 s | 75 s after the resume: the picture, 1280 by 720, 4722 pixels not black, 198 colours. No panic, no watchdog reset, no failed read of a surface |
+| h6 | 20.4 s, as h3 | `A410` at 18.0 s, swap 1 complete at 19.3 s, the close at 33.3 s | 75 s after the resume: the same picture. No panic, no watchdog reset, no failed read |
+| h5 | 53.9 s, 5 s after the close of the client, the picture on the display | The frame of the paused machine is the picture | 20 s after the resume: the picture. No panic, no watchdog reset, no failed read |
+| h2 | 51.9 s, as h5 | The picture, then the guest's own restart (below) 28.5 s after the resume | A panic of the restart 57.4 s after the resume, the watchdog reset at 61.8 s, then the boot framebuffer |
+
+The picture of h3 and h6, which the restored machine drew, is byte for
+byte the picture of h2 and h5, which a machine that was never restored
+drew: one SHA-256 over nine frames of the four runs. So the acceptance line of the card
+holds: a 13.5 machine restored from a snapshot runs on with no reset for
+60 s (75 s, twice), and a snapshot taken before the picture is followed by
+the mode set, the swap and the picture in the restored machine.
+
+**A later swap** cannot come from this guest: its one client swaps once
+and closes (D17 of YC8). It is proven at the model, where a test can make
+the second swap: `a_snapshot_after_the_picture_restores_it_and_a_later_swap_still_comes`
+saves a DCP with the picture and its swap still owed, restores it into a
+new one, takes the `D589` of the owed swap, makes a second swap, finds the
+next swap ID, the new surface on the display and its `D589`, and then
+finds no scene after a reset.
+
+**The reset.** `vmlab-hv`'s control protocol has no reset command: a
+reset of this machine is the guest's or the watchdog's. After the
+watchdog reset of run h2 the frame protocol shows the boot framebuffer,
+1024 by 768 in 2 colours, as after the one of YC8's run g2. The model's
+test above checks the same at the DCP.
+
+### Y9-2, not of the restore: the restart of the RAM disk's system
+
+In run h2 the guest restarts itself 28.5 s after the resume: its
+processes are ended, its volumes unmounted, and the kernel writes `rest`
+to the SMC's key `MBSE`. That is 80 s after the machine's start. The
+control run c2, the same machine with the same blank disk and no
+snapshot, does it at 78.3 s. The control run c1, with no disk on the
+ANS2, does not do it in 150 s and waits for the storage service instead.
+So the restart is the decision of the restore system once the machine has
+storage, and no effect of the restore.
+
+The restart does not complete, with or without a snapshot: 29 s after
+`rest` the kernel panics with a timeout of its halt and restart path
+(`IOPlatformExpert.cpp` of the open XNU), 107.4 s in c2, and the watchdog
+resets the machine. The write of `phra`, at which the SMC model resets
+the machine, never comes. What the kernel waits for in those 29 s is not
+measured. It is a stop of the machine's restart under the 13.5 kernel,
+the same in a machine that was never restored, and work for a card of its
+own.
+
+### vmlab: the manual, PRD §22.9 and the profile
+
+- **The refusal.** A `display` on a `macos-m1` VM, template or variant is
+  refused by name (`macos_display_refusal` of `src/config/validate.rs`,
+  with tests in the two macOS tests of that file). The board has one
+  display, its boot framebuffer, and the profile does not reach a picture
+  of Apple's driver: that needs the two opt-in lists, the GPU model and
+  the RAM disk of a restore image, none of which the profile sets.
+- **The texts.** The profile's comment and description, the two profile
+  tables and the paragraphs on macOS of the manual
+  (`guide/profiles.wcl`, `guide/templates.wcl`,
+  `reference/profiles.wcl`) and a new item of PRD §22.9 say what the
+  screen of a macOS machine is (the boot framebuffer with the kernel's
+  console), what MS6 reaches and where, and what a snapshot and a reset do
+  to the picture.
+- **Not changed: the refusal of an online snapshot (A7).** Its reason,
+  "until the state of every coprocessor model is in the snapshot", is met
+  as far as this card can measure: the restore of the 13.5 machine runs
+  on. The measurement is of the RAM disk's system at `vmlab-hv`'s control
+  socket, not of a machine that booted from its template's disk through
+  vmlab (MS5 is not reached). To lift A7 is an operator decision.
+
+### Where MS6 stands
+
+MS6 is reached and accepted as far as the chain rule allows: the pass
+line of YR3 (YC8), the snapshot and the reset of the new state, the
+texts. Open: Y9-2 (the restart of the RAM disk's system), the lift of A7,
+a display for the `macos-m1` profile (which lists become its default),
+the calls 0/6, 0/7 and 0/13 of dpavctrl and the type 7 entries of dpdev
+(YC8), and what a second swap of the restore tool needs (B6c, ST3).
+
+### Sources read (YC9)
+
+The open XNU for the two panic sites by name (`osfmk/arm64/pcb.c`,
+`iokit/Kernel/IOPlatformExpert.cpp`). Nothing copied. The panic region
+and the guest console were read on helios with hex, numbers and paths
+masked, and the register dumps of the comparison stay in `b2833` on
+helios (mode 600) until the end of the card. The parts marked TR are none:
+the fix follows from the architecture.

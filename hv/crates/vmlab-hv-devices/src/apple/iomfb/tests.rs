@@ -1266,6 +1266,68 @@ fn the_picture_stays_when_the_client_closes() {
     assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
 
+/// YC9 of MS6 (card #2833), the acceptance at the model: a snapshot taken
+/// after the picture, with its swap still owed a `D589`, restores into a
+/// new DCP that shows the picture, completes that swap at the next blank,
+/// and takes a later swap as the first DCP would have: the next swap ID,
+/// the new surface on the display and its own `D589` after the ack of the
+/// first. A reset then takes the scene off the display.
+#[test]
+fn a_snapshot_after_the_picture_restores_it_and_a_later_swap_still_comes() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    assert!(shows_the_surface(&ap, &memory));
+    ap.asc.tick(FRAME / 3);
+    let saved = ap.asc.save_state().unwrap();
+
+    let mut fresh = dcp(&ap.memory);
+    assert!(fresh.scanout().unwrap().lock().is_none());
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert!(shows_the_surface(&ap, &memory), "the picture is back");
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    assert!(ap.asc.iomfb().unwrap().powered());
+    ap.asc.tick(FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    let first = u32::from_le_bytes(input[..4].try_into().unwrap());
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+
+    // The later swap: the surface moves to (300, 200).
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 300, 200));
+    let later = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: 1,
+            background: 0,
+            layers,
+            clear: false,
+        },
+    );
+    assert_eq!(later, first + 1, "swap IDs count on over the restore");
+    assert!(!shows_the_surface(&ap, &memory), "no longer at (100, 50)");
+    let scene = ap.asc.scanout().unwrap().lock().clone().unwrap();
+    let pixels = scanout::compose(&scene, &surfaces(&memory), &mut |w| panic!("{w}"));
+    let at = (200 * 1280 + 300) * 4;
+    assert_eq!(pixels[at..at + 3], [0x80; 3], "the later swap is shown");
+    ap.asc.tick(3 * FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), later);
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+
+    crate::Resettable::reset(&mut ap.asc).unwrap();
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+}
+
 /// DPMS off and on (card Z27, I7). `A472` with 0 makes the display black
 /// at the mode's size and keeps the scene, which `A472` with 1 shows
 /// again. Then the driver's `iomfb_poweroff`: its clear swap, `A467`,

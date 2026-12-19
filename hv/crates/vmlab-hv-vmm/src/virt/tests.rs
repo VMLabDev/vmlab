@@ -1066,6 +1066,47 @@ fn a_cpu_saved_before_the_lor_rows_restores_and_dit_and_ssbs_are_kept() {
     assert!(older(&saved).state(&V8_5).is_err());
 }
 
+/// PSTATE.PAN and PSTATE.UAO are part of a saved CPU (phase macos-m1, card
+/// #2833, stop Y9-1): a CPU saved with either set has it set after the
+/// restore, in the PSTATE that the guest reads and in the context that
+/// compiled code runs under. A save from before the card has neither field
+/// and restores with both clear, and a model without PAN keeps none.
+#[test]
+fn a_saved_cpu_keeps_pan_and_uao() {
+    use super::snapshot::SavedCpu;
+    use vmlab_hv_tcg_aarch64::State;
+    use vmlab_hv_tcg_aarch64::sysreg::{V8_0, V8_5};
+    const PAN: u32 = 1 << 22;
+    const UAO: u32 = 1 << 23;
+    for bits in [0, PAN, UAO, PAN | UAO] {
+        let mut state = State::reset_as(0x4000_0000, &V8_5);
+        assert!(state.set_cpsr(state.cpsr() | bits));
+        let saved = SavedCpu::of(&state);
+        let saved: SavedCpu = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let restored = saved.state(&V8_5).unwrap();
+        assert_eq!(restored.cpsr() & (PAN | UAO), bits);
+        assert_eq!(restored.context, state.context, "{bits:#x}");
+        assert_eq!(restored, state, "{bits:#x}");
+    }
+
+    // Before the card: no field, and both clear after the restore.
+    let mut state = State::reset_as(0x4000_0000, &V8_5);
+    assert!(state.set_cpsr(state.cpsr() | PAN | UAO));
+    let mut value = serde_json::to_value(SavedCpu::of(&state)).unwrap();
+    let object = value.as_object_mut().unwrap();
+    assert!(object.remove("pan").is_some() && object.remove("uao").is_some());
+    let older = serde_json::from_value::<SavedCpu>(value).unwrap();
+    assert_eq!(older.state(&V8_5).unwrap().cpsr() & (PAN | UAO), 0);
+
+    // A model with neither extension takes neither bit.
+    let state = State::reset_as(0x4000_0000, &V8_0);
+    let mut value = serde_json::to_value(SavedCpu::of(&state)).unwrap();
+    value["pan"] = true.into();
+    value["uao"] = true.into();
+    let saved = serde_json::from_value::<SavedCpu>(value).unwrap();
+    assert_eq!(saved.state(&V8_0).unwrap().cpsr() & (PAN | UAO), 0);
+}
+
 /// The counter that the CPUs take from the machine's clock is one function
 /// of host time for all of them (phase macos-m1, MC7d, stop Y18): while
 /// the clock runs every caller gets the same anchor, whenever it asks, so
