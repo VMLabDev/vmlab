@@ -10878,9 +10878,10 @@ discovery, one a second or one every two seconds.
     so nothing uses it yet. A card that serves the shared memory needs
     it.
   - The names `cntl`, `scrd` and `hdcp` and the sizes of type 1 (F8):
-    they do not move a stop, the sizes are in no text for an endpoint,
-    and the type 1 is from the source of Q3 of MC12j, which is not
-    answered.
+    they do not move a stop, and the sizes are in no open text for an
+    endpoint. The type 1 is from the source of Q3 of MC12j, which the
+    operator allowed (O1, MQ8a of `DESIGN.md`) after this card measured
+    it. That source was not used.
   - The answer to the type 0x11 and the status in the second answer
     to boot TZ0 (F7, F9): no stop asks for them.
 
