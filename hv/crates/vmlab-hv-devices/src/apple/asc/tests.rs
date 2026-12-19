@@ -332,3 +332,53 @@ fn the_dcp_announces_its_endpoints_boots_and_answers_nothing_on_them() {
     let saved = asc.save_state().unwrap();
     asc.restore_state(&saved).unwrap();
 }
+
+/// Card #2804 (YC7 of MC16): a DCP that runs when the boot hands over has
+/// its CPU started and says nothing until the AP's wake, which it answers
+/// with `HELLO` and then its endpoint map, as RTBuddy of the 13.5 kernel
+/// resumes a coprocessor that iBoot loaded. A reset parks it again, and
+/// the second DCP takes the same.
+#[test]
+fn a_dcp_that_runs_at_the_handover_answers_the_wake_with_hello() {
+    let dma = Arc::new(|_, _: &[u8]| true);
+    let read = Arc::new(|_, _: &mut [u8]| false);
+    for mut asc in [
+        Asc::dcp("apple/dcp", dma.clone(), read.clone()).running_at_handover(),
+        Asc::dcp_without_display("apple/dcpext", dma.clone(), read.clone()).running_at_handover(),
+    ] {
+        for round in 0..2 {
+            assert!(asc.running(), "round {round}");
+            assert_eq!(read32(&mut asc, CPU_CTRL), CPU_CTRL_START);
+            assert_eq!(
+                read32(&mut asc, CPU_STATUS) & CPU_STATUS_STOPPED,
+                0,
+                "round {round}"
+            );
+            assert!(poll(&mut asc).is_empty(), "a parked DCP says nothing");
+            send(
+                &mut asc,
+                EP_MGMT,
+                with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+            );
+            assert_eq!(
+                poll(&mut asc),
+                vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+            );
+            send(
+                &mut asc,
+                EP_MGMT,
+                with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+            );
+            let services = (1 << EP_CRASHLOG) | (1 << EP_SYSLOG) | (1 << EP_IOREPORT);
+            assert_eq!(
+                poll(&mut asc),
+                vec![(EP_MGMT, with_kind(MGMT_EPMAP, services))]
+            );
+            asc.reset().unwrap();
+        }
+    }
+    // A DCP of the m1n1 path still waits for the driver's start.
+    let mut asc = Asc::dcp("apple/dcp", dma, read);
+    asc.reset().unwrap();
+    assert!(!asc.running());
+}

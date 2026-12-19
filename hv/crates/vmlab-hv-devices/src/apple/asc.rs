@@ -138,6 +138,10 @@ pub struct Asc {
     /// RTKit's epoch that the function's conversation belongs to (card
     /// Z27).
     epoch: u64,
+    /// Whether the coprocessor runs when the boot hands over, parked as
+    /// the SMC is, at the start of the machine and after every reset
+    /// (card #2804: a DCP under a macOS kernel collection).
+    handover: bool,
     id: String,
 }
 
@@ -161,6 +165,7 @@ impl Asc {
             function: Function::Test,
             afk: Vec::new(),
             epoch: 0,
+            handover: false,
             id: id.into(),
         }
     }
@@ -178,6 +183,7 @@ impl Asc {
             function: Function::Smc(smc),
             afk: Vec::new(),
             epoch: 0,
+            handover: false,
             id,
         };
         asc.rtkit.park();
@@ -211,6 +217,7 @@ impl Asc {
             function: Function::Agx(Box::new(firmware)),
             afk: Vec::new(),
             epoch: 0,
+            handover: false,
             id,
         }
     }
@@ -294,6 +301,23 @@ impl Asc {
             afk,
             ..Self::new(id, rtkit)
         }
+    }
+
+    /// The coprocessor runs when the boot hands over (card #2804, YC7 of
+    /// MC16): its CPU is started and RTKit parked in `QUIESCED`, as the
+    /// SMC's, at the start of the machine and after every reset. Under a
+    /// macOS kernel collection iBoot leaves the DCP's firmware loaded and
+    /// running, and the nub says so (V3ac); RTBuddy of the 13.5 kernel
+    /// then starts no CPU, sends the wake and waits for the answer (a
+    /// trace: a panic after 20 s with no answer). For a DCP only.
+    pub fn running_at_handover(mut self) -> Self {
+        if matches!(self.function, Function::Dcp(_)) {
+            self.handover = true;
+            self.cpu_ctrl = CPU_CTRL_START;
+            self.rtkit.park();
+            self.epoch = self.rtkit.epoch();
+        }
+        self
     }
 
     /// The AFK endpoint of `service`, on the DCP.
@@ -549,8 +573,8 @@ impl BusDevice for Asc {
     }
 }
 
-/// The test coprocessor, the DCP and the PMP stop, the DCP forgetting IOMFB and AFK. The SMC starts again, parked, as
-/// at the start of the machine.
+/// The test coprocessor, the DCP and the PMP stop, the DCP forgetting IOMFB and AFK. The SMC, and a DCP that runs
+/// when the boot hands over, start again, parked, as at the start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
@@ -559,6 +583,11 @@ impl Resettable for Asc {
             Function::Test => {
                 self.cpu_ctrl = 0;
                 self.rtkit.stop();
+            }
+            Function::Dcp(iomfb) if self.handover => {
+                self.cpu_ctrl = CPU_CTRL_START;
+                iomfb.reset();
+                self.rtkit.park();
             }
             Function::Dcp(iomfb) => {
                 self.cpu_ctrl = 0;
