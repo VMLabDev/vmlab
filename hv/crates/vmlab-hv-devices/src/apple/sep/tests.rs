@@ -5,13 +5,30 @@
 //! no text names.
 
 use super::*;
+use std::sync::Mutex;
 
 const M: u64 = MAILBOX;
+
+#[derive(Default)]
+struct Line(Mutex<bool>);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        *self.0.lock().unwrap() = high;
+    }
+}
 
 fn read32(sep: &mut Sep, offset: u64) -> u32 {
     let mut data = [0; 4];
     sep.read(offset, &mut data);
     u32::from_le_bytes(data)
+}
+
+/// The flags of a control of the mailbox, without the fill of its queue
+/// (MC12c; card #2814, stop S19).
+fn flags(sep: &mut Sep, control: u64) -> u32 {
+    read32(sep, M + control)
+        & (mailbox::CONTROL_ENABLE | mailbox::CONTROL_FULL | mailbox::CONTROL_EMPTY)
 }
 
 fn read64(sep: &mut Sep, offset: u64) -> u64 {
@@ -41,8 +58,10 @@ fn receive_words(sep: &mut Sep) -> Option<(u64, u64)> {
     let low = u64::from(read32(sep, M + mailbox::I2A_RECV0));
     let high = u64::from(read32(sep, M + mailbox::I2A_RECV0 + 4));
     let low1 = u64::from(read32(sep, M + mailbox::I2A_RECV1));
-    let high1 = u64::from(read32(sep, M + mailbox::I2A_RECV1 + 4));
-    Some((low | high << 32, low1 | high1 << 32))
+    // The high word has the fill of the queues, and its read takes the
+    // message.
+    read32(sep, M + mailbox::I2A_RECV1 + 4);
+    Some((low | high << 32, low1))
 }
 
 fn message(endpoint: u8, tag: u8, kind: u8, param: u8, data: u32) -> SepMessage {
@@ -66,11 +85,11 @@ fn the_fields_of_a_message_are_those_of_the_open_format() {
 fn at_reset_both_queues_say_empty_and_the_enable_bit_is_clear() {
     let mut sep = Sep::new("apple/sep");
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(receive_words(&mut sep), None);
@@ -89,7 +108,7 @@ fn the_kernel_sets_bit_0_of_the_a2i_control_and_reads_it_back() {
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY,
     );
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
     // The bit sends nothing and answers nothing.
@@ -98,7 +117,7 @@ fn the_kernel_sets_bit_0_of_the_a2i_control_and_reads_it_back() {
     // A write of the other bits changes nothing.
     write32(&mut sep, M + mailbox::A2I_CONTROL, mailbox::CONTROL_FULL);
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
 }
@@ -120,10 +139,10 @@ fn the_hmac_request_as_four_words_gets_the_one_reply_in_the_same_write() {
     write32(&mut sep, M + mailbox::A2I_SEND1 + 4, 0);
     // The SEP took it: A2I is empty again, and I2A is not.
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), 0);
     let (msg0, msg1) = receive_words(&mut sep).unwrap();
     assert_eq!(
         SepMessage::decode(msg0),
@@ -158,19 +177,20 @@ fn the_request_as_two_registers_of_64_bits_gets_the_same_reply() {
     let request = message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC, 0, 0);
     sep.write(M + mailbox::A2I_SEND0, &request.encode().to_le_bytes());
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     sep.write(M + mailbox::A2I_SEND1, &0u64.to_le_bytes());
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), 0);
     // And read as two registers: the second takes it.
     assert_eq!(
         SepMessage::decode(read64(&mut sep, M + mailbox::I2A_RECV0)),
         message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC_DONE, 0, 0)
     );
-    assert_eq!(read64(&mut sep, M + mailbox::I2A_RECV1), 0);
+    // The low word of the second half is 0. The high word has the fill.
+    assert_eq!(read64(&mut sep, M + mailbox::I2A_RECV1) as u32, 0);
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
 }
@@ -206,7 +226,7 @@ fn a_message_that_no_text_explains_is_logged_and_gets_no_reply() {
         assert_eq!(sep.boot(), Boot::default());
         // The SEP took it: A2I never fills with what it does not answer.
         assert_eq!(
-            read32(&mut sep, M + mailbox::A2I_CONTROL),
+            flags(&mut sep, mailbox::A2I_CONTROL),
             mailbox::CONTROL_EMPTY
         );
     }
@@ -449,7 +469,7 @@ fn a_snapshot_keeps_a_reply_that_waits_and_a_half_sent_message() {
     assert_eq!(other.state_id(), "apple/sep");
     other.restore_state(&saved).unwrap();
     assert_eq!(
-        read32(&mut other, M + mailbox::A2I_CONTROL),
+        flags(&mut other, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
     let (msg0, _) = receive_words(&mut other).unwrap();
@@ -471,7 +491,7 @@ fn a_reset_empties_both_queues_and_clears_the_enable_bit() {
     );
     sep.reset().unwrap();
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(receive_words(&mut sep), None);
@@ -485,10 +505,7 @@ fn replies_that_find_i2a_full_wait_and_follow_as_the_guest_reads() {
     for tag in 0..sent {
         send_words(&mut sep, request(tag as u8), 0);
     }
-    assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
-        mailbox::CONTROL_FULL
-    );
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), mailbox::CONTROL_FULL);
     assert_eq!(sep.counts(), (sent as u64, 0));
     // The guest reads what I2A held and what waited, in order. The three
     // replies past the waiting room are lost.
@@ -553,4 +570,89 @@ fn a_reset_puts_the_model_back_into_its_boot_rom() {
     assert_eq!(receive_words(&mut sep), None);
     // And it boots again.
     assert_eq!(boot(&mut sep).len(), 1 + discovery().len());
+}
+
+/// Card #2814, stop S19 (a trace of the 13.5 kernel on the model): in
+/// the boot conversation the kernel sets bit 0 of the I2A control, then
+/// polls that control and takes the answer only when the control has the
+/// count of the queue. The SEP's mailbox has the fill of its queues, as
+/// the mailbox of every ASC has (MC12c, stop S3).
+#[test]
+fn the_i2a_control_keeps_bit_0_and_has_the_count_of_the_replies() {
+    let mut sep = Sep::new("apple/sep");
+    let empty = read32(&mut sep, M + mailbox::I2A_CONTROL);
+    assert_eq!(empty, mailbox::CONTROL_EMPTY);
+    write32(
+        &mut sep,
+        M + mailbox::I2A_CONTROL,
+        empty | mailbox::CONTROL_ENABLE,
+    );
+    assert_eq!(
+        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_EMPTY | mailbox::CONTROL_ENABLE
+    );
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 1, ROM_BOOT_TZ0, 0, 0).encode(),
+        0,
+    );
+    // Two replies wait: the count is 2, the write pointer 2, and bit 0
+    // stays.
+    let count = |control: u32| control >> mailbox::CONTROL_COUNT_SHIFT & 0xf;
+    let control = read32(&mut sep, M + mailbox::I2A_CONTROL);
+    assert_eq!(count(control), 2);
+    assert_eq!(control >> mailbox::CONTROL_WPTR_SHIFT & 0xf, 2);
+    assert_eq!(control & mailbox::CONTROL_ENABLE, mailbox::CONTROL_ENABLE);
+    assert_eq!(control & mailbox::CONTROL_EMPTY, 0);
+    // The high word of the second half has the count before the read.
+    read64(&mut sep, M + mailbox::I2A_RECV0);
+    let second = read64(&mut sep, M + mailbox::I2A_RECV1);
+    assert_eq!(second as u32, 0);
+    assert_eq!(
+        (second >> 32) as u32 >> mailbox::RECV1_OUTCNT_SHIFT & 0xf,
+        2
+    );
+    assert_eq!(count(read32(&mut sep, M + mailbox::I2A_CONTROL)), 1);
+}
+
+/// Card #2814: the node has four interrupts, and the model drives them as
+/// the mailbox's four. The line of "I2A not empty" is high while a reply
+/// waits for the guest, and the line of "I2A empty" is its opposite.
+#[test]
+fn a_reply_raises_the_line_of_i2a_not_empty_until_the_guest_reads_it() {
+    let mut sep = Sep::new("apple/sep");
+    let lines: [Arc<Line>; 4] = Default::default();
+    sep.set_irqs(lines.clone().map(|line| line as Arc<dyn IrqLine>));
+    let levels = || lines.each_ref().map(|line| *line.0.lock().unwrap());
+    // Both queues empty.
+    assert_eq!(levels(), [true, false, true, false]);
+    // A message with no answer raises nothing.
+    send_words(&mut sep, message(0x12, 0, 0, 0, 0).encode(), 0);
+    assert_eq!(levels(), [true, false, true, false]);
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 1, ROM_GET_STATUS, 0, 0).encode(),
+        0,
+    );
+    assert_eq!(levels(), [true, false, false, true]);
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, true, false]);
+    // Two replies: the line stays high until the second is read.
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 2, ROM_BOOT_TZ0, 0, 0).encode(),
+        0,
+    );
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, false, true]);
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, true, false]);
+    // A reset lowers it.
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 3, ROM_GET_STATUS, 0, 0).encode(),
+        0,
+    );
+    sep.reset().unwrap();
+    assert_eq!(levels(), [true, false, true, false]);
 }

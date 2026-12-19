@@ -75,8 +75,19 @@
 //!   of the boot conversation in a stage that no text shows it in.
 //! - Replies that find I2A full wait in the device and follow as the
 //!   guest reads.
-//! - No interrupt line: the kernel polls at the HMAC invalidation, and no
-//!   trace shows it waiting for one.
+//! - **The fill of the queues (TR).** In the boot conversation the 13.5
+//!   kernel sets bit 0 of the I2A control and polls that control. It
+//!   takes an answer only when the control has the count of the queue:
+//!   without it the kernel reads no answer to its first get status and
+//!   panics on the timeout (card #2814, stop S19, a trace). So the
+//!   mailbox has the fill that the mailbox of every ASC has
+//!   (`Mailbox::with_fill`, MC12c). The node's `compatible` names the
+//!   same wrapper as theirs.
+//! - **The four interrupts of the mailbox (D).** The node has four
+//!   interrupts, and the model drives them as the mailbox's four in the
+//!   order of every other ASC ([`Sep::set_irqs`]). No trace shows the
+//!   kernel waiting for one: it polls at the HMAC invalidation and in
+//!   the boot conversation.
 //! - Every other offset of the block, the ASC's own registers among them,
 //!   reads 0 and drops a write, and its first access is logged: the trace
 //!   shows no access outside the mailbox.
@@ -85,9 +96,10 @@
 //!   its boot ROM.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
-use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the block: the first `reg` range of `/arm-io/sep` in the
 /// tree of the J274 (MC6g, "The node in the filled tree").
@@ -411,7 +423,7 @@ impl Sep {
     /// The block, with the key `id` for its snapshot section.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
-            mailbox: Mailbox::new(),
+            mailbox: Mailbox::new().with_fill(),
             boot: Boot::default(),
             waiting: VecDeque::new(),
             unknown: BTreeSet::new(),
@@ -420,6 +432,12 @@ impl Sep {
             last_unanswered: None,
             id: id.into(),
         }
+    }
+
+    /// Wire the mailbox's four interrupts, in the order of the node's
+    /// `interrupts` (mark D, the module's text).
+    pub fn set_irqs(&mut self, irqs: [Arc<dyn IrqLine>; 4]) {
+        self.mailbox.set_irqs(irqs);
     }
 
     /// How many messages of the AP got an answer, and how many got none.
@@ -536,6 +554,7 @@ impl Sep {
         match offset.checked_sub(MAILBOX) {
             Some(register) if ap_register(register) => {
                 let word = self.mailbox.read_word(register);
+                log::debug!("{}: read of +{offset:#x}: {word:#x}", self.id);
                 // A read that took a message off I2A makes room.
                 self.flush();
                 word
@@ -550,6 +569,7 @@ impl Sep {
     fn write_word(&mut self, offset: u64, value: u32) {
         match offset.checked_sub(MAILBOX) {
             Some(register) if ap_register(register) => {
+                log::debug!("{}: write of +{offset:#x}: {value:#x}", self.id);
                 self.mailbox.write_word(register, value);
                 self.pump();
             }
