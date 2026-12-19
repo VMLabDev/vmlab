@@ -1547,3 +1547,66 @@ fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word()
             .all(|expect| expect.path != "/arm-io/pmp")
     );
 }
+
+/// Card #2829 (GPU YC4b, stop G7): under a kernel collection the machine
+/// has the GPU's `sgx` and the coprocessor behind `gfx-asc` without `gpu =
+/// "agx"` in the description. The tree of such a machine names both, and
+/// RTBuddy of the 13.5 kernel waits 20 s for the coprocessor's first
+/// message and then panics (measured). V4 checks the two nodes, the CPU
+/// waits for the kernel's start, and its HELLO raises the line of a
+/// received message. The m1n1 path without `gpu` has neither, as before.
+#[test]
+fn the_gpus_coprocessor_is_in_the_map_of_a_kernel_collection_without_a_declared_gpu() {
+    use vmlab_hv_devices::apple::{agx, aic, asc, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    assert!(desc.display.is_none(), "no GPU is declared");
+    assert!(!super::super::has_agx(&desc));
+    assert!(super::super::has_gpu_coprocessor(&desc));
+    let map_of = |desc: &MachineDescription, path: &str| {
+        super::super::model_map(desc)
+            .into_iter()
+            .find(|expect| expect.path == path)
+    };
+    let sgx = map_of(&desc, "/arm-io/sgx").expect("V4 checks sgx");
+    assert_eq!(sgx.regs, [(0, map::SGX)]);
+    let nub = map_of(&desc, "/arm-io/gfx-asc").expect("V4 checks gfx-asc");
+    assert_eq!(nub.regs, [(0, map::GPU_ASC)]);
+    let lines: Vec<u32> = (map::GPU_MBOX_IRQ..map::GPU_MBOX_IRQ + 4)
+        .map(|irq| irq as u32)
+        .collect();
+    assert_eq!(nub.among, lines);
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    // The ID register of the model's own value: `sgx` is the device.
+    assert_eq!(read32(map::SGX + agx::regs::ID_VERSION), agx::ID_VERSION);
+    assert_eq!(
+        read32(map::GPU_ASC + asc::CPU_CTRL),
+        0,
+        "stopped until the kernel starts it"
+    );
+    let recv = map::GPU_MBOX_IRQ + mailbox::IRQ_RECV_NOT_EMPTY;
+    assert_eq!(hw(recv), 0);
+    bus.write(
+        map::GPU_ASC + asc::CPU_CTRL,
+        &asc::CPU_CTRL_START.to_le_bytes(),
+    );
+    assert_eq!(hw(recv), 1, "the HELLO waits in I2A");
+
+    // The m1n1 path with no `gpu`: no GPU in the map.
+    let mut linux = desc.clone();
+    linux.boot = serde_json::from_value(serde_json::json!({
+        "kind": "kernel", "kernel": dir.path().join("kernelcache"), "initrd": null, "cmdline": ""
+    }))
+    .unwrap();
+    assert!(!super::super::has_gpu_coprocessor(&linux));
+    assert!(map_of(&linux, "/arm-io/sgx").is_none());
+    assert!(map_of(&linux, "/arm-io/gfx-asc").is_none());
+}

@@ -684,7 +684,9 @@ fn every_row_of_the_table_is_a_class_of_v3() {
 
 #[test]
 fn the_made_up_tree_agrees_with_the_machine() {
-    let tree = made_up_tree();
+    // With the GPU's two nodes: the machine has the GPU under every kernel
+    // collection (card #2829, stop G7), so the map names them.
+    let tree = with_gpu(made_up_tree());
     let missing = check(
         &tree.root,
         &crate::apple::model_map(&description(false)),
@@ -1018,11 +1020,12 @@ fn the_map_has_every_modelled_device_at_a_fixed_address() {
     ] {
         assert!(plain.iter().any(|p| p == path), "{path} in {plain:?}");
     }
-    assert!(
-        !plain
-            .iter()
-            .any(|p| p == "/arm-io/ans" || p == "/arm-io/sgx")
-    );
+    assert!(!plain.iter().any(|p| p == "/arm-io/ans"));
+    // The GPU's `sgx` and coprocessor without `gpu = "agx"` (card #2829,
+    // stop G7): the tree names them to Apple's driver in every boot.
+    for path in ["/arm-io/sgx", "/arm-io/gfx-asc"] {
+        assert!(plain.iter().any(|p| p == path), "{path} in {plain:?}");
+    }
     // The ANS2 with its mailbox and NVMe interrupts, with an NVMe disk.
     let map = crate::apple::model_map(&description(true));
     let ans = map.iter().find(|e| e.path == "/arm-io/ans").unwrap();
@@ -1914,9 +1917,10 @@ fn the_nub_of_the_gpus_coprocessor_says_that_its_firmware_is_loaded() {
 /// V4 on the macOS path with `gpu = "agx"`: the map holds the GPU's two
 /// nodes, a tree that has them at the machine's addresses passes, and
 /// one that moves the GPU or lacks an interrupt of its mailbox is refused
-/// by name. Without the GPU in the description neither is checked.
+/// by name. Without `gpu = "agx"` in the description both are checked the
+/// same way (card #2829, stop G7): the device is there in both cases.
 #[test]
-fn the_gpus_nodes_are_checked_against_the_map_where_the_machine_has_the_gpu() {
+fn the_gpus_nodes_are_checked_against_the_map_with_and_without_a_declared_gpu() {
     let desc = description_with_agx();
     assert!(crate::apple::has_agx(&desc));
     let map_with = crate::apple::model_map(&desc);
@@ -1958,14 +1962,14 @@ fn the_gpus_nodes_are_checked_against_the_map_where_the_machine_has_the_gpu() {
         "{error}"
     );
 
-    // Without the GPU the machine has no device there, and V4 does not
-    // look.
-    check(
-        &moved.root,
-        &crate::apple::model_map(&description(false)),
-        &machine(),
-    )
-    .unwrap();
+    // Without `gpu = "agx"` the machine has the device all the same, and
+    // V4 refuses the same tree with the same words.
+    let plain = description(false);
+    assert!(!crate::apple::has_agx(&plain));
+    assert_eq!(
+        check(&moved.root, &crate::apple::model_map(&plain), &machine()).unwrap_err(),
+        error
+    );
 }
 
 /// V3y: the count of stream ids of the DARTs of the two PCIe controllers
