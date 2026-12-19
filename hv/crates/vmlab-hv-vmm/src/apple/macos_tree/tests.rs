@@ -1892,7 +1892,13 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
 #[test]
 fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
     let tree = made_up_tree();
-    assert!(tree.root.at("/chosen").unwrap().property("boot-uuid").is_none());
+    assert!(
+        tree.root
+            .at("/chosen")
+            .unwrap()
+            .property("boot-uuid")
+            .is_none()
+    );
     let without = fill(&tree, &inputs()).unwrap();
     let chosen = without.tree.at("/chosen").unwrap();
     assert!(chosen.property("boot-uuid").is_none());

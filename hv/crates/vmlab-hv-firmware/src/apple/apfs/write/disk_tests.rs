@@ -294,7 +294,10 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
 #[test]
 fn a_disk_without_a_container_has_no_boot_volume() {
     let err = boot_volume(&vec![0u8; 1 << 20]).unwrap_err();
-    assert!(err.contains("neither an APFS container nor a disk"), "{err}");
+    assert!(
+        err.contains("neither an APFS container nor a disk"),
+        "{err}"
+    );
 }
 
 #[test]
