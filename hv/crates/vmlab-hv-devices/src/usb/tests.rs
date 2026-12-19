@@ -2329,3 +2329,103 @@ fn a_type_c_host_has_one_usb2_root_port_and_one_usb3_root_port() {
     assert!(!d.hc.port_free(super::TYPE_C_USB2_PORT));
     assert!(d.hc.port_free(2));
 }
+
+/// A level line that keeps what it was last set to.
+#[derive(Default)]
+struct Level(std::sync::atomic::AtomicBool);
+impl crate::IrqLine for Level {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl Level {
+    fn high(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A controller whose secondary interrupters have lines of their own
+/// (phase macos-m1, MC7d): the host of a DWC3 has one interrupt output
+/// for each interrupter, the four interrupts of `usb-drd<n>` in the
+/// J293's tree. The structural parameters report the interrupters with a
+/// line, the event of a TD whose interrupter target is 1 (xHCI 4.11.2:
+/// the target field of the TRB) raises the second line and not the first,
+/// the line falls when the driver has taken the event, and a reset of the
+/// controller lowers it.
+#[test]
+fn an_event_for_a_secondary_interrupter_raises_the_line_of_that_interrupter() {
+    use crate::Resettable;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x100000)]).unwrap();
+    let lines: Vec<Arc<Level>> = (0..3).map(|_| Arc::new(Level::default())).collect();
+    let mut hc = XhciController::new(
+        "xhci0",
+        mem.clone(),
+        Arc::new(Interrupts::default()),
+        Some(lines[0].clone()),
+    );
+    hc.set_interrupter_lines(vec![lines[1].clone(), lines[2].clone()]);
+    let mut d = Driver::with_memory(mem);
+    d.hc = hc;
+    assert_eq!((d.read(4) >> 8) & 0x7ff, 3, "the interrupters with a line");
+    // The driver's start with no MSI-X: the event ring of interrupter 0
+    // at 0x3000 and the one of interrupter 1 at 0xb000.
+    d.hc.config_write(1, 0, &6u16.to_le_bytes());
+    d.write(0x40, 2);
+    d.mem64(0x2000, 0x3000);
+    d.mem32(0x2008, 256);
+    d.mem64(0x2100, 0xb000);
+    d.mem32(0x2108, 16);
+    for (bank, table, ring) in [(0x1020, 0x2000, 0x3000), (0x1040, 0x2100, 0xb000)] {
+        d.write(bank + 8, 1);
+        d.write(bank + 0x10, table);
+        d.write(bank + 0x18, ring);
+        d.write(bank, 2);
+    }
+    d.write(0x58, 0x1001);
+    d.write(0x70, 0x4000);
+    d.write(0x78, 64);
+    d.write(0x40, 5);
+    // The tablet of root port 5 gets a slot and an address, with every
+    // event on interrupter 0.
+    d.write(0x480, 0x210);
+    assert_eq!(d.event(34).parameter, 5 << 24);
+    let t = d.command(9, 0, 0);
+    d.slot = t.control >> 24;
+    d.mem64(0x4000 + u64::from(d.slot) * 8, 0x5000);
+    d.mem32(0x6004, 3);
+    d.mem32(0x6020, (3 << 20) | (1 << 27));
+    d.mem32(0x6024, 5 << 16);
+    d.mem32(0x6044, (4 << 3) | (64 << 16));
+    d.mem64(0x6048, 0x7001);
+    assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 1);
+    assert!(!lines[0].high(), "interrupter 0 has no event left");
+    assert!(!lines[1].high());
+
+    // GET_DESCRIPTOR(device), the status stage with interrupter target 1.
+    let queue = |d: &mut Driver, at: u64| {
+        d.trb(
+            at,
+            u64::from_le_bytes([0x80, 6, 0, 1, 0, 0, 18, 0]),
+            8,
+            (2 << 10) | 64 | (3 << 16),
+        );
+        d.trb(at + 16, 0x9000, 18, (3 << 10) | (1 << 16));
+        d.trb(at + 32, 0, 1 << 22, (4 << 10) | 32);
+        d.write(0x2000 + u64::from(d.slot) * 4, 1);
+    };
+    queue(&mut d, 0x7000);
+    let event = Trb::read(&d.mem, 0xb000).unwrap();
+    assert_eq!(event.kind(), 32, "a transfer event in the second ring");
+    assert_eq!(event.status >> 24, 1);
+    assert!(lines[1].high(), "the line of interrupter 1");
+    assert!(!lines[0].high(), "not the one of interrupter 0");
+    assert!(!lines[2].high());
+    // The driver takes the event: the dequeue pointer with the busy bit.
+    d.write(0x1058, 0xb010 | 8);
+    assert!(!lines[1].high(), "taken");
+
+    queue(&mut d, 0x7030);
+    assert!(lines[1].high());
+    d.hc.reset().unwrap();
+    assert!(!lines[1].high(), "a reset lowers every line");
+}

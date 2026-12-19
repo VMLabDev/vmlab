@@ -431,6 +431,10 @@ pub mod map {
     pub const DWC3_APPLE: u64 = 0xcd00;
     pub const DWC3_APPLE_SIZE: u64 = 0x3200;
     pub const DWC3_IRQ: [usize; 2] = [777, 857];
+    /// The interrupters of each controller with a line: the node
+    /// `usb-drd<n>` of the J293's tree has four interrupts, the lines
+    /// from `DWC3_IRQ[n]` on. Mainline's node names the first alone.
+    pub const DWC3_INTERRUPTERS: usize = 4;
     /// The two DARTs of each controller, `dwc3_<n>_dart_0` and
     /// `dwc3_<n>_dart_1`, which share one AIC interrupt. The ADT names the
     /// first for m1n1 (Z13).
@@ -3645,6 +3649,14 @@ fn usb_port(
         // the USB 2 port, and root port 2, the USB 3 port, and the 13.5
         // kernel looks at these two alone (MC7d, Y19).
         xhci.as_type_c_host().map_err(unavailable("xhci"))?;
+        // The tree's node has four interrupts, one for each interrupter,
+        // and the kernel sends the events of transfers to a secondary
+        // one (MC7d, Y20).
+        xhci.set_interrupter_lines(
+            (1..map::DWC3_INTERRUPTERS)
+                .map(|n| Aic::irq_line(aic, map::DWC3_IRQ[port] + n))
+                .collect(),
+        );
         xhci.set_bus(Arc::new(DartBus {
             dart: darts[1].clone(),
             stream: DWC3_MACOS_STREAM,

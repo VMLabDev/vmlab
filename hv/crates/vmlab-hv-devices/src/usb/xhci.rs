@@ -155,6 +155,9 @@ pub struct XhciController {
     mem: Dma,
     msi: Arc<dyn MsiSink>,
     intx: Option<Arc<dyn IrqLine>>,
+    /// The level line of each interrupter after the primary one, in order
+    /// ([`XhciController::set_interrupter_lines`]).
+    lines: Vec<Arc<dyn IrqLine>>,
     devices: Vec<Option<Box<dyn UsbDevice>>>,
     state: ControllerState,
     clock: Instant,
@@ -211,6 +214,7 @@ impl XhciController {
             },
             msi,
             intx,
+            lines: Vec::new(),
             devices,
             state: Self::initial_state(),
             clock: Instant::now(),
@@ -254,6 +258,36 @@ impl XhciController {
         self.type_c = true;
         self.reset_ports();
         Ok(())
+    }
+
+    /// Give each interrupter after the primary one a level line of its
+    /// own, in order, and report these interrupters and the primary one
+    /// as all that the controller has, from now on and across a reset. A
+    /// DWC3 has one interrupt output for each interrupter of its host
+    /// (the tree's four interrupts of `usb-drd<n>`), and a driver that
+    /// sends the events of transfers to a secondary interrupter waits for
+    /// that one's line (phase macos-m1, MC7d). Without this call a
+    /// secondary interrupter signals through MSI-X alone.
+    pub fn set_interrupter_lines(&mut self, lines: Vec<Arc<dyn IrqLine>>) {
+        assert!(lines.len() < INTERRUPTERS);
+        self.lines = lines;
+    }
+
+    /// The level line of interrupter `n`.
+    fn line(&self, n: usize) -> Option<&Arc<dyn IrqLine>> {
+        match n {
+            0 => self.intx.as_ref(),
+            n => self.lines.get(n - 1),
+        }
+    }
+
+    /// The count of interrupters that the structural parameters report.
+    fn interrupters(&self) -> usize {
+        if self.lines.is_empty() {
+            INTERRUPTERS
+        } else {
+            self.lines.len() + 1
+        }
     }
 
     /// The count of root ports.
@@ -683,14 +717,10 @@ impl XhciController {
         let active = self.get(IMAN) & 3 == 3 && self.get(CMD) & 4 != 0;
         let msix = self.pci16(0x92);
         let ready = self.moderation_counter() == 0;
-        let intx_enabled =
-            msix & 0x8000 == 0 && self.pci16(4) & 0x400 == 0 && self.interrupter == 0;
-        if active
-            && intx_enabled
-            && self.intx.is_some()
-            && ready
-            && !self.state.interrupters[self.interrupter].ehb
-        {
+        let intx_enabled = msix & 0x8000 == 0
+            && self.pci16(4) & 0x400 == 0
+            && self.line(self.interrupter).is_some();
+        if active && intx_enabled && ready && !self.state.interrupters[self.interrupter].ehb {
             log::trace!(
                 target: "vmlab_hv_devices::usb::xhci::irq",
                 "{}: assert INTx, ERDP {:#x}, used {}",
@@ -709,6 +739,16 @@ impl XhciController {
                     && msix & 0x8000 == 0
                     && self.pci16(4) & 0x400 == 0
                     && self.state.interrupters[0].interrupt_sent,
+            );
+        }
+        if self.interrupter != 0
+            && let Some(irq) = self.line(self.interrupter)
+        {
+            irq.set_level(
+                active
+                    && msix & 0x8000 == 0
+                    && self.pci16(4) & 0x400 == 0
+                    && self.state.interrupters[self.interrupter].interrupt_sent,
             );
         }
         if !active {
@@ -734,6 +774,18 @@ impl XhciController {
                 self.start_moderation();
             }
         }
+    }
+    /// As `update_interrupt`, and for each secondary interrupter with a
+    /// line of its own too: what changes the state of them all (the
+    /// command register, a reset) moves every line.
+    fn update_interrupts(&mut self) {
+        self.update_interrupt();
+        let previous = self.interrupter;
+        for index in 1..=self.lines.len() {
+            self.interrupter = index;
+            self.update_interrupt();
+        }
+        self.interrupter = previous;
     }
     fn moderation_counter(&self) -> u32 {
         self.state.interrupters[self.interrupter]
@@ -1480,7 +1532,7 @@ impl XhciController {
     fn read_reg(&self, off: usize) -> u32 {
         match off {
             0 => 0x01000040,
-            4 => ((self.ports() as u32) << 24) | ((INTERRUPTERS as u32) << 8) | SLOTS as u32,
+            4 => ((self.ports() as u32) << 24) | ((self.interrupters() as u32) << 8) | SLOTS as u32,
             8 => 0x4f,
             // Streams are optional and are not advertised by this controller.
             0x10 => 0x00080001,
@@ -1556,7 +1608,7 @@ impl XhciController {
                     self.reset_ports();
                     self.clock = Instant::now();
                     self.state.interrupters[self.interrupter].moderation_clock = Instant::now();
-                    self.update_interrupt();
+                    self.update_interrupts();
                     return;
                 }
                 let mf = self.microframe();
@@ -1568,7 +1620,7 @@ impl XhciController {
                     self.state.command_running = false;
                 }
                 self.poll();
-                self.update_interrupt();
+                self.update_interrupts();
             }
             STS => {
                 self.set(STS, self.get(STS) & !(v & 0x41c));
@@ -2003,7 +2055,7 @@ impl crate::Resettable for XhciController {
         self.interrupter = 0;
         self.reset_ports();
         self.clock = Instant::now();
-        self.update_interrupt();
+        self.update_interrupts();
         Ok(())
     }
 }

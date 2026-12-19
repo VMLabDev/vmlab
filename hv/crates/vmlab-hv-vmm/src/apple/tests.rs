@@ -1885,6 +1885,11 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
     assert_eq!(RootPorts::of(true), RootPorts { adapter: 1, hub: 1 });
     let macos = port(nic, both, true);
     assert_eq!(read(&macos, 4) >> 24, 2, "two root ports");
+    assert_eq!(
+        (read(&macos, 4) >> 8) & 0x7ff,
+        map::DWC3_INTERRUPTERS as u32,
+        "an interrupter for each interrupt of the tree's node"
+    );
     assert_eq!(connected(&macos, 1), 1, "the hub");
     assert_eq!(connected(&macos, 2), 0, "no SuperSpeed device");
     assert_eq!(
