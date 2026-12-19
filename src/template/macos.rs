@@ -17,10 +17,12 @@
 //!    (`Boot::AppleKernelCollection`);
 //! 3. composes the disk with the disk composer of B6b (MN20, card MC12;
 //!    `vmlab_hv_firmware::apple::apfs::write::disk`): the user's system
-//!    volume in place, taken from the image's `OS` member ([`OS_MEMBER`]),
-//!    the data volume with the firmlink targets and the agent of MC13 with
-//!    its launch description, the Preboot volume with the four files of the
-//!    boot set (FB9), and an empty VM volume, behind a GPT. The parts of the
+//!    volume from the image's `OS` member ([`OS_MEMBER`]), made again
+//!    sealed and with a snapshot, its file data in place (card MC12d,
+//!    #2787), the data volume with the firmlink targets and the agent of
+//!    MC13 with its launch description, the Preboot volume with the four
+//!    files of the boot set and the root hash file of the `OS` member
+//!    (FB9), and an empty VM volume, behind a GPT. The parts of the
 //!    composer are a list here ([`COMPOSER`]); while one is missing the
 //!    build refuses, naming it and its card. The `OS` member of the restore
 //!    image is a UDIF disk image (MU18), which the composer reads through
@@ -530,11 +532,47 @@ pub struct DiskPlan<'a> {
     pub work: &'a Path,
 }
 
-/// The boot objects of the Preboot volume: the files of the boot set, each
-/// at its path in the restore image under `restore/` (FB8, FB9; N1 of the
-/// review of #2214).
-pub fn boot_objects(set: &[BootFile]) -> Vec<content::BootObject> {
-    content::restore_objects(set.iter().map(|f| f.member))
+/// The boot objects of the Preboot volume: the files of the boot set and
+/// the root hash file of the image `os_member`, each at its path in the
+/// restore image under `restore/` (FB8, FB9; N1 of the review of #2214).
+/// The boot stage reads the root hash file's header from there at each
+/// start (card MC12d, #2787, stop S9).
+pub fn boot_objects(set: &[BootFile], os_member: &str) -> Vec<content::BootObject> {
+    let root_hash = disk::root_hash_member(os_member);
+    content::restore_objects(
+        set.iter()
+            .map(|f| f.member)
+            .chain(std::iter::once(root_hash.as_str())),
+    )
+}
+
+/// The most bytes the build reads of a root hash file: the user's has a
+/// few hundred.
+const MAX_ROOT_HASH: u64 = 1 << 16;
+
+/// The root hash file of the image `os_member`, read from the restore
+/// image through the work directory; a restore image without it is refused
+/// by the file's name.
+fn root_hash_file(
+    file: &mut File,
+    dir: &[Member],
+    os_member: &str,
+    work: &Path,
+) -> Result<(String, Vec<u8>)> {
+    let name = disk::root_hash_member(os_member);
+    let m = dir.iter().find(|m| m.name == name).with_context(|| {
+        format!("the restore image has no {name}, the root hash file of the system volume")
+    })?;
+    ensure!(
+        m.size <= MAX_ROOT_HASH,
+        "{name} has {} bytes, more than a root hash file ({MAX_ROOT_HASH})",
+        m.size
+    );
+    let to = work.join("root-hash.im4p");
+    extract(file, m, &to)?;
+    let bytes = std::fs::read(&to).with_context(|| format!("reading {}", to.display()))?;
+    std::fs::remove_file(&to).ok();
+    Ok((name, bytes))
 }
 
 /// Fresh identifiers for a composed disk.
@@ -567,8 +605,9 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
             ipsw.display()
         )
     })?;
-    let m = members(&dir)?
-        .into_iter()
+    let dir = members(&dir)?;
+    let m = dir
+        .iter()
         .find(|m| m.name == plan.os_member)
         .with_context(|| {
             format!(
@@ -576,6 +615,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
                 plan.os_member
             )
         })?;
+    let root_hash = root_hash_file(&mut file, &dir, plan.os_member, plan.work)?;
     let taken;
     let (source, offset, len): (&File, u64, u64) = if m.method == 0 {
         ensure!(
@@ -603,7 +643,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
     let inputs = disk::Inputs {
         container: &container,
         firmlinks: None,
-        boot_objects: boot_objects(plan.set),
+        boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
         size: plan.size,
         uuids: fresh_uuids(),
@@ -612,6 +652,9 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
             .map_or(0, |d| d.as_nanos() as u64),
     };
     let mut read = |name: &str| -> std::result::Result<Option<Vec<u8>>, String> {
+        if name == root_hash.0 {
+            return Ok(Some(root_hash.1.clone()));
+        }
         let Some(f) = plan.set.iter().find(|f| f.member == name) else {
             return Ok(None);
         };
@@ -1049,8 +1092,19 @@ pub(crate) mod tests {
         (set, bodies)
     }
 
+    /// A made-up root hash file: a header and three slots (the sizes of
+    /// `disk::BLOB_HEADER` and `disk::BLOB_SLOT`), in the wrapping of a
+    /// boot file.
+    fn root_hash() -> Vec<u8> {
+        let payload: Vec<u8> = (0..disk::BLOB_HEADER + 3 * disk::BLOB_SLOT)
+            .map(|n| (n * 5 + 1) as u8)
+            .collect();
+        vmlab_hv_firmware::apple::testing::im4p("isys", &payload, None)
+    }
+
     /// The made-up restore image of a made-up machine: the boot set's
-    /// members and the `OS` member, stored or deflated.
+    /// members, the `OS` member, stored or deflated, and its root hash
+    /// file.
     fn made_up_ipsw(
         bodies: &[Vec<u8>; 4],
         set: &[BootFile; 4],
@@ -1071,6 +1125,14 @@ pub(crate) mod tests {
             name: OS_MEMBER,
             data: os,
             deflate,
+            zip64: false,
+        });
+        let name = disk::root_hash_member(OS_MEMBER);
+        let root_hash = root_hash();
+        entries.push(Entry {
+            name: &name,
+            data: &root_hash,
+            deflate: true,
             zip64: false,
         });
         zip(&entries)
@@ -1150,6 +1212,29 @@ pub(crate) mod tests {
                 assert_eq!(&pre.read_file(&c, id).unwrap(), body, "{}", f.member);
             }
             assert!(vols.iter().any(|v| v.sb.role == APFS_VOL_ROLE_VM));
+
+            // Card MC12d (stop S9): the system volume is sealed and has a
+            // snapshot, the root hash file is on the Preboot volume
+            // unchanged, and the disk gives a boot stage the made-up
+            // file's header with the root hash of the volume behind it.
+            let system = role(APFS_VOL_ROLE_SYSTEM);
+            assert!(system.sb.sealed());
+            let id = pre
+                .lookup(
+                    &c,
+                    &format!(
+                        "{}/restore/{}",
+                        prepared.preboot_dir,
+                        disk::root_hash_member(OS_MEMBER)
+                    ),
+                )
+                .unwrap();
+            assert_eq!(pre.read_file(&c, id).unwrap(), root_hash());
+            let auth = disk::boot_volume(&file).unwrap().auth.unwrap();
+            assert_eq!(auth.snapshot, system.snapshots(&c).unwrap()[0].name);
+            let hash = system.integrity(&c).unwrap().root_hash.unwrap();
+            assert_eq!(auth.blob[disk::BLOB_HEADER..][..hash.len()], hash);
+            assert!(!work.join("root-hash.im4p").exists());
         }
     }
 
@@ -1205,16 +1290,19 @@ pub(crate) mod tests {
         assert!(format!("{err:#}").contains("no-such.dmg"), "{err:#}");
     }
 
-    /// The Preboot volume's list is the four files of the boot set, each at
+    /// The Preboot volume's list is the four files of the boot set and the
+    /// root hash file of the image that holds the system volume, each at
     /// its path in the restore image under `restore/` (FB9).
     #[test]
-    fn the_boot_objects_are_the_four_files_of_the_boot_set() {
-        let objects = boot_objects(&BOOT_SET);
-        assert_eq!(objects.len(), 4);
+    fn the_boot_objects_are_the_boot_set_and_the_root_hash_file() {
+        let objects = boot_objects(&BOOT_SET, OS_MEMBER);
+        assert_eq!(objects.len(), 5);
         for (o, f) in objects.iter().zip(BOOT_SET) {
             assert_eq!(o.source, f.member);
             assert_eq!(o.path, format!("restore/{}", f.member));
         }
+        assert_eq!(objects[4].source, format!("Firmware/{OS_MEMBER}.root_hash"));
+        assert_eq!(objects[4].path, format!("restore/{}", objects[4].source));
     }
 
     /// F4 of the review of MC14: the seal step copies the four files of
