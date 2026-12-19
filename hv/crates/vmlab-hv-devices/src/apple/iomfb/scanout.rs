@@ -37,6 +37,14 @@ pub const START_SIZE: usize = 24;
 pub const START_RET: usize = 20;
 /// The size of the input of `D589`, `dc_swap_complete_resp` of 13.5.
 pub const COMPLETE_SIZE: usize = 0x6d7;
+/// Where the input of `D589` has its bool, after the swap ID (`unkbool`
+/// of Linux's `dc_swap_complete_resp`, `unkBool` of m1n1's `fw/dcp/ipc.py`).
+/// The model sets it (phase macos-m1, card #2821, stop D16): with 0 the
+/// 13.5 kernel takes the page entries of the swap's surfaces out of
+/// `dart-disp0` two seconds after the callback, while the display still
+/// shows them, and with 1 it leaves them mapped (found by tries, mark TR).
+/// Linux reads no field of the record but the swap ID.
+pub const COMPLETE_SHOWN: usize = 4;
 
 // `dcp_swap`, at the start of the request.
 const SWAP_ID: usize = 0x50;
