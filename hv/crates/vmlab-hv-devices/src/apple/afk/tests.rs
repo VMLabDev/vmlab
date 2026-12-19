@@ -1503,3 +1503,20 @@ fn the_av_controller_says_that_it_takes_part_in_power_management() {
         UNSUPPORTED
     );
 }
+
+/// `STOP` (card #2838, Y9-2) is acknowledged with `STOP_ACK`, after which
+/// the endpoint is not started and keeps its buffer: `START` takes the
+/// rings up again with no `INIT` and no buffer (a trace of the 13.5
+/// kernel, mark TR).
+#[test]
+fn stop_is_acknowledged_and_start_takes_the_rings_up_again() {
+    let mut ap = Ap::new();
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    send(&mut ap.asc, DPAV_ENDPOINT, STOP << 48);
+    assert_eq!(poll(&mut ap.asc), vec![(DPAV_ENDPOINT, STOP_ACK << 48)]);
+    assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
+    send(&mut ap.asc, DPAV_ENDPOINT, START << 48);
+    ap.work(&mut dpav);
+    assert!(dpav.started, "START_ACK");
+    assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
+}
