@@ -768,7 +768,12 @@ fn the_message_after_initialize_is_taken_with_no_effect() {
             .iter()
             .any(|line| line.starts_with("device control 0x1f is taken"))
     );
-    assert!(!firmware.logged.iter().any(|line| line.contains("does not send")));
+    assert!(
+        !firmware
+            .logged
+            .iter()
+            .any(|line| line.contains("does not send"))
+    );
 }
 
 /// The table of offsets against the sizes the driver asserts and the
