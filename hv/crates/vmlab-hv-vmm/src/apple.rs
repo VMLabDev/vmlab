@@ -694,6 +694,12 @@ pub const DWC3_STREAM: usize = 0;
 /// 1 of the second alike, so the m1n1 path's [`DWC3_STREAM`] holds there.
 pub const DWC3_MACOS_STREAM: usize = 1;
 
+/// How long a root port of a type C port's xHCI drives a reset under a
+/// macOS kernel collection (phase macos-m1, MC7e): TDRSTR of a root port,
+/// USB 2.0 7.1.7.5. The m1n1 path keeps a reset that completes inside the
+/// write.
+pub const ROOT_PORT_RESET: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The DMA of an xHCI core through a DART that the macOS kernel sets up:
 /// the tables are walked at each access, because that kernel maps a
 /// buffer and invalidates nothing (MC6y, Y2). A page that does not
@@ -1093,6 +1099,16 @@ pub const TABLE_REGIONS: [(u64, &str, usize, u64); 6] = [
     (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 0, 10),
     (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 4, 2),
 ];
+
+/// The DARTs of the display whose PARAMS2 says the lock of CONFIG (phase
+/// macos-m1, card #2812, stop D10): `dart-disp0` and `dart-dispext0`, and
+/// not the DART of either DCP. Found by tries on the 13.5 kernel (mark
+/// TR): its DART driver starts `dart-disp0` when the DCP calls back `D574`
+/// (powerUpDART), reads PARAMS1 and PARAMS2, and panics on the lock
+/// configuration without the bit; with the bit on `dart-dcpext` too it
+/// panics there, on an instance that is not locked. The lock itself stays
+/// the software's to set: CONFIG reads 0 at power-on, as before.
+pub const DISPLAY_DARTS_WITH_LOCK: [u64; 2] = [map::DISP0_DART, map::DISPEXT0_DART];
 
 /// The streams that iBoot leaves mapped to stream 0 on the display's
 /// DARTs, as a macOS kernel finds them in `tree` (card #2804, YC7 of
@@ -3380,6 +3396,11 @@ fn display_parts(
             if !remapped.is_empty() {
                 dart.set_boot_remaps(&remapped);
             }
+            // The DART of each display subsystem says the lock of CONFIG
+            // (card #2812, stop D10).
+            if DISPLAY_DARTS_WITH_LOCK.contains(&base) {
+                dart.set_lock();
+            }
             dart
         })
         .collect::<Vec<_>>();
@@ -3839,6 +3860,9 @@ fn usb_port(
             dart: darts[1].clone(),
             stream: DWC3_MACOS_STREAM,
         }));
+        // The 13.5 kernel resets a root port again when the reset change
+        // comes before a root port's reset time has passed (MC7e, Y22).
+        xhci.set_port_reset_time(ROOT_PORT_RESET);
     }
     let roots = RootPorts::of(macos);
     // Under a macOS kernel the controller has one USB 2 root port: an

@@ -551,3 +551,25 @@ fn a_label_names_the_coprocessor_in_its_system_log() {
     run(&mut rtkit, &script);
     assert_eq!(syslog_entry(&memory, 0).1, "the NVMe coprocessor is on (1)");
 }
+
+/// Card #2812, stop D9. A ping of the AP on the management endpoint is
+/// answered with a pong that carries what the ping carried, and changes
+/// nothing else: the coprocessor stays on and its endpoint goes on. The
+/// value below the type is made up; m1n1's ping carries none.
+#[test]
+fn a_ping_is_answered_with_a_pong_of_the_same_value() {
+    let (mut rtkit, _) = coprocessor();
+    rtkit.start();
+    let mut script = vec![hello()];
+    script.extend(boot_after_hello(0));
+    run(&mut rtkit, &script);
+    for value in [0, 0x5a_1234_5678] {
+        run(
+            &mut rtkit,
+            &[mgmt(MGMT_PING, value), mgmt_out(MGMT_PONG, value)],
+        );
+    }
+    assert_eq!(rtkit.phase(), Phase::Running);
+    assert_eq!((rtkit.iop_power(), rtkit.ap_power()), (PWR_ON, PWR_ON));
+    started_and_echoes(&mut rtkit);
+}
