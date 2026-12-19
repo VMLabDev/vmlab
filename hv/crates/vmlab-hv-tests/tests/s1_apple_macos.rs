@@ -406,9 +406,9 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     // The SEP's nub with the child of the removal table (MQ4 = O1, card
     // #2814): a made-up property and nothing else.
     let sep = tree.root.at_mut("/arm-io/sep").unwrap();
-    *sep = sep.clone().with(
-        adt::Node::new("iop-sep-nub").with(adt::Node::new("xART").u32("made-up", 1)),
-    );
+    *sep = sep
+        .clone()
+        .with(adt::Node::new("iop-sep-nub").with(adt::Node::new("xART").u32("made-up", 1)));
     let boot = boot_with_tree(dir.path(), &tree, false);
     let mut machine = Running::start(dir.path(), boot, "apple-m1");
     let log = machine.wait_for_any(&[
