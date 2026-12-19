@@ -35,7 +35,9 @@
 //!   [`ROM_GET_STATUS`] is answered with [`ROM_STATUS_OK`], and
 //!   [`ROM_BOOT_TZ0`] with [`ROM_BOOT_TZ0_DONE`] and then
 //!   [`ROM_BOOT_TZ0_DONE_2`]: the second stage. There the status is
-//!   answered the same way, and the model takes [`ROM_BOOT_IMG4`], whose
+//!   answered the same way. The data of the status is the stage
+//!   ([`STATUS_ROM`], [`STATUS_TZ0`]; mark TR: the kernel reads it, and
+//!   no text has it). In the second stage the model takes [`ROM_BOOT_IMG4`], whose
 //!   data is the page of the firmware, and [`SHMEM_SET`] on
 //!   [`SHMEM_ENDPOINT`], whose data is the page of the shared memory, in
 //!   either order. When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
@@ -126,6 +128,14 @@ pub const ROM_STATUS_OK: u8 = 0x66;
 pub const ROM_BOOT_TZ0_DONE: u8 = 0x69;
 pub const ROM_BOOT_TZ0_DONE_2: u8 = 0xd2;
 pub const ROM_BOOT_IMG4_DONE: u8 = 0x6a;
+/// The data of [`ROM_STATUS_OK`]: the stage that the boot ROM is in (mark
+/// TR, card #2814, stop S20). No text has them: T2 and T4 read the type
+/// only. The 13.5 kernel reads the data and panics on a value it does
+/// not expect. By boots with each value in turn, before boot TZ0 it
+/// takes 1 of the 12 values tried (0 to 8, 0x10, 0x20, 0x40), and after
+/// boot TZ0 it takes 2 of the 8 values tried (1 to 8).
+pub const STATUS_ROM: u32 = 1;
+pub const STATUS_TZ0: u32 = 2;
 /// The type of a discovery message that names an endpoint (T2, T4).
 pub const DISCOVERY_ADVERTISE: u8 = 0;
 /// The type of the request that the 13.5 kernel sends the ROM at its SIO
@@ -335,7 +345,14 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
     };
     match (message.endpoint, message.kind, boot.stage) {
         (ROM_ENDPOINT, ROM_INVALIDATE_HMAC, _) => Some(vec![rom(ROM_INVALIDATE_HMAC_DONE)]),
-        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Rom | Stage::Tz0) => Some(vec![rom(ROM_STATUS_OK)]),
+        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Rom) => Some(vec![SepMessage {
+            data: STATUS_ROM,
+            ..rom(ROM_STATUS_OK)
+        }]),
+        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Tz0) => Some(vec![SepMessage {
+            data: STATUS_TZ0,
+            ..rom(ROM_STATUS_OK)
+        }]),
         (ROM_ENDPOINT, ROM_BOOT_TZ0, Stage::Rom) => {
             boot.stage = Stage::Tz0;
             Some(vec![rom(ROM_BOOT_TZ0_DONE), rom(ROM_BOOT_TZ0_DONE_2)])

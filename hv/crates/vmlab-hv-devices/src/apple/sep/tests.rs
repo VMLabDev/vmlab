@@ -255,9 +255,10 @@ fn exchange(sep: &mut Sep, request: SepMessage) -> Vec<SepMessage> {
 /// made-up pages. Returns what followed the last request.
 fn boot(sep: &mut Sep) -> Vec<SepMessage> {
     let rom = |kind, data| message(ROM_ENDPOINT, 0, kind, 0, data);
+    // The status has the stage as its data (stop S20).
     assert_eq!(
         exchange(sep, rom(ROM_GET_STATUS, 0)),
-        [rom(ROM_STATUS_OK, 0)]
+        [rom(ROM_STATUS_OK, STATUS_ROM)]
     );
     assert_eq!(
         exchange(sep, rom(ROM_BOOT_TZ0, 0)),
@@ -266,8 +267,9 @@ fn boot(sep: &mut Sep) -> Vec<SepMessage> {
     assert_eq!(sep.boot().stage, Stage::Tz0);
     assert_eq!(
         exchange(sep, rom(ROM_GET_STATUS, 0)),
-        [rom(ROM_STATUS_OK, 0)]
+        [rom(ROM_STATUS_OK, STATUS_TZ0)]
     );
+    assert_eq!((STATUS_ROM, STATUS_TZ0), (1, 2));
     // The firmware's page alone: taken, and nothing said yet.
     assert_eq!(exchange(sep, rom(ROM_BOOT_IMG4, 0xd_ead0)), []);
     assert_eq!(sep.boot().stage, Stage::Tz0);
