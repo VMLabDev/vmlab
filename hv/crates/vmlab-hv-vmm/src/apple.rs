@@ -3540,6 +3540,26 @@ pub const PCIE_XHCI: PciIdentity = PciIdentity {
     endpoint: true,
 };
 
+/// The size of the BAR of the xHCI behind port 1 of the PCIe host under a
+/// macOS kernel collection (phase macos-m1, MC7f, stop G4): 64 KiB in
+/// place of qemu-xhci's 16 KiB. The tree of the J274 names the part of a
+/// real machine in `compatible` of `pcie-xhci` (`usb-xhci,FL1100`), and
+/// the driver of macOS 13.5 goes by that name, not by the PCI IDs: before
+/// it starts the controller it reads and writes three words of the BAR
+/// from 0x8094 to 0x80ec ([`PCIE_XHCI_VENDOR_END`]), which are no xHCI
+/// registers. Behind a BAR of 16 KiB they are two 16 KiB pages past the
+/// kernel's mapping of the BAR, in whatever the kernel mapped there: a
+/// write into another device, or, where that mapping is read-only (the
+/// third `reg` of `/arm-io/pmp` in the runs of #2806), a data abort of the
+/// kernel. The model has no register there: the bytes read 0 and take no
+/// write, and the driver goes on to start the controller (mark TR, run
+/// `f1`). The size is ours (mark D): the smallest power of two that holds
+/// the offsets and is a whole number of the kernel's pages.
+pub const PCIE_XHCI_BAR: u64 = 0x1_0000;
+/// The end of the last word that the driver of macOS 13.5 touched past
+/// the xHCI registers (run `f1` of MC7f, our model's log of the offsets).
+pub const PCIE_XHCI_VENDOR_END: u64 = 0x80ec + 4;
+
 /// The PCIe host of card Z21 on the bus: its ECAM, core and port blocks,
 /// its two windows, the AXI block m1n1 names, a DART in front of each port
 /// (stream [`pcie::FUNCTION_SID`] of port 2's is the Broadcom function's
@@ -3553,16 +3573,18 @@ pub const PCIE_XHCI: PciIdentity = PciIdentity {
 /// machine polls it, and a snapshot from before this card has no section
 /// of it.
 ///
-/// With `unplugged_ethernet` and no NIC in the description, the Broadcom
-/// function is behind port 2 all the same, with no cable (the same card):
-/// the ADT of a J274 names it (`lan-1gb`), and the kernel of macOS panics
-/// when the link of that port does not come up, as for port 1. A Linux
-/// guest finds its port empty as before.
+/// With `macos` (a macOS kernel collection boots) and no NIC in the
+/// description, the Broadcom function is behind port 2 all the same, with
+/// no cable (the same card): the ADT of a J274 names it (`lan-1gb`), and
+/// the kernel of macOS panics when the link of that port does not come up,
+/// as for port 1. A Linux guest finds its port empty as before. With
+/// `macos` the xHCI has the BAR of [`PCIE_XHCI_BAR`] (MC7f); the m1n1 path
+/// keeps qemu-xhci's.
 fn apcie_host(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     ethernet: Option<&Nic>,
-    unplugged_ethernet: bool,
+    macos: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<Arc<Mutex<XhciController>>, VmmError> {
@@ -3609,7 +3631,7 @@ fn apcie_host(
             };
             Some((nic.mac.clone(), Some(socket.clone())))
         }
-        None if unplugged_ethernet => Some((UNPLUGGED_ETHERNET_MAC.to_string(), None)),
+        None if macos => Some((UNPLUGGED_ETHERNET_MAC.to_string(), None)),
         None => None,
     };
     if let Some((mac, socket)) = ethernet {
@@ -3660,6 +3682,9 @@ fn apcie_host(
             Some(irqs[port].intx(0)),
         );
         xhci.present_as(PCIE_XHCI);
+        if macos {
+            xhci.set_bar_size(PCIE_XHCI_BAR).map_err(unavailable)?;
+        }
         // No device: the tablet and the keyboard of the machine are on the
         // type C ports.
         xhci.detach(TABLET_PORT).map_err(unavailable)?;
@@ -4270,13 +4295,14 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let ethernet = ethernet_nic(desc);
     let mut pcie_files = Vec::new();
     // Under a macOS kernel collection the Broadcom function is there with
-    // or without a NIC of the description (card #2778, MC6z).
-    let unplugged_ethernet = matches!(desc.boot, Boot::AppleKernelCollection { .. });
+    // or without a NIC of the description (card #2778, MC6z), and the
+    // xHCI has the larger BAR (MC7f).
+    let macos = matches!(desc.boot, Boot::AppleKernelCollection { .. });
     let pcie_xhci = apcie_host(
         &ram,
         &aic,
         ethernet,
-        unplugged_ethernet,
+        macos,
         &mut place,
         &mut pcie_files,
     )?;

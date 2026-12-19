@@ -2110,6 +2110,126 @@ fn an_xhci_is_behind_port_1_of_the_pcie_host_and_an_idle_port_has_an_empty_trace
     );
 }
 
+/// MC7f, stop G4: under a macOS kernel collection the BAR of the xHCI
+/// behind port 1 of the PCIe host holds every offset that the driver of
+/// macOS 13.5 touches, so that no access of it leaves the BAR. The driver
+/// goes by the part that the tree names (`compatible` of `pcie-xhci`) and
+/// touches three words from 0x8094 to 0x80ec; `PCIE_XHCI_VENDOR_END` is
+/// from our model's log of run `f1`. The check is made as a guest makes
+/// it: the BAR is sized and placed through the ECAM, and the words are
+/// read through the window. With the larger BAR the function decodes them
+/// (0, and no write is kept). On the m1n1 path the BAR is qemu-xhci's, the
+/// same address is past it, and nothing decodes it: a master abort, all
+/// ones. A real kernel has another device's mapping there.
+#[test]
+fn the_bar_of_the_pcie_xhci_under_macos_holds_the_words_its_driver_touches() {
+    type Placed = Vec<(u64, u64, Arc<Mutex<dyn BusDevice>>)>;
+    const BUS: u64 = 5;
+    // A made-up place for the BAR in the 32-bit window.
+    const BAR_PCI: u64 = map::APCIE_MMIO32_PCI + 0x10_0000;
+    const BAR_CPU: u64 = map::APCIE_MMIO32 + 0x10_0000;
+    const VENDOR: [u64; 3] = [0x8094, 0x80c0, 0x80ec];
+    assert!(VENDOR.iter().all(|&at| at + 4 <= PCIE_XHCI_VENDOR_END));
+    assert!(PCIE_XHCI_VENDOR_END <= PCIE_XHCI_BAR, "inside the BAR");
+    assert_eq!(PCIE_XHCI_BAR % PAGE, 0, "whole pages of the kernel");
+    assert!(PCIE_XHCI_VENDOR_END > vmlab_hv_devices::usb::BAR_SIZE);
+
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let host = |macos: bool| -> (Placed, u64) {
+        let mut placed = Placed::new();
+        let mut files = Vec::new();
+        let xhci = apcie_host(
+            &assembled.ram,
+            &apple.aic,
+            None,
+            macos,
+            &mut |base, size, device| {
+                placed.push((base, size, device));
+                Ok(())
+            },
+            &mut files,
+        )
+        .unwrap();
+        let size = vmlab_hv_devices::PciDevice::bars(&*xhci.lock())[0].size;
+        (placed, size)
+    };
+    let at = |placed: &Placed, address: u64| {
+        let (base, _, device) = placed
+            .iter()
+            .find(|(base, size, _)| (*base..*base + *size).contains(&address))
+            .unwrap_or_else(|| panic!("nothing is placed at {address:#x}"));
+        (device.clone(), address - base)
+    };
+    let read32 = |placed: &Placed, address: u64| {
+        let (device, offset) = at(placed, address);
+        let mut word = [0u8; 4];
+        device.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |placed: &Placed, address: u64, value: u32| {
+        let (device, offset) = at(placed, address);
+        device.lock().write(offset, &value.to_le_bytes());
+    };
+    let ecam = |bus: u64, reg: u64| map::APCIE_CONFIG + (bus << 20) + reg;
+    // The link of port 1, a bus number behind its root port, then the BAR
+    // sized, placed and turned on, as a guest does it.
+    let bring_up = |placed: &Placed| -> u64 {
+        let port = map::APCIE_PORT[map::APCIE_XHCI_PORT];
+        write32(
+            placed,
+            port + pcie::reg::PORT_APPCLK as u64,
+            pcie::reg::PORT_APPCLK_EN,
+        );
+        write32(
+            placed,
+            port + pcie::reg::PORT_PERST as u64,
+            pcie::reg::PORT_PERST_OFF,
+        );
+        write32(
+            placed,
+            port + pcie::reg::PORT_LTSSMCTL as u64,
+            pcie::reg::PORT_LTSSMCTL_START,
+        );
+        write32(
+            placed,
+            ecam(0, ((map::APCIE_XHCI_PORT as u64) << 15) + 0x18),
+            (BUS as u32) << 16 | (BUS as u32) << 8,
+        );
+        assert_eq!(read32(placed, ecam(BUS, 0)), PCIE_XHCI.id);
+        write32(placed, ecam(BUS, 0x10), u32::MAX);
+        let sized = u64::from(!(read32(placed, ecam(BUS, 0x10)) & !0xf)) + 1;
+        write32(placed, ecam(BUS, 0x10), BAR_PCI as u32);
+        write32(placed, ecam(BUS, 0x14), (BAR_PCI >> 32) as u32);
+        write32(placed, ecam(BUS, 4), 2);
+        assert_eq!(read32(placed, BAR_CPU) & 0xff, 0x40, "CAPLENGTH");
+        sized
+    };
+
+    let (placed, size) = host(true);
+    assert_eq!(size, PCIE_XHCI_BAR);
+    assert_eq!(bring_up(&placed), PCIE_XHCI_BAR, "the guest sizes it so");
+    for offset in VENDOR {
+        assert_eq!(read32(&placed, BAR_CPU + offset), 0, "{offset:#x}");
+        write32(&placed, BAR_CPU + offset, u32::MAX);
+        assert_eq!(read32(&placed, BAR_CPU + offset), 0, "{offset:#x}");
+    }
+    assert_eq!(
+        read32(&placed, BAR_CPU + PCIE_XHCI_BAR),
+        u32::MAX,
+        "the BAR ends there"
+    );
+
+    let (placed, size) = host(false);
+    assert_eq!(size, vmlab_hv_devices::usb::BAR_SIZE, "the m1n1 path");
+    assert_eq!(bring_up(&placed), vmlab_hv_devices::usb::BAR_SIZE);
+    for offset in VENDOR {
+        assert_eq!(read32(&placed, BAR_CPU + offset), u32::MAX, "{offset:#x}");
+    }
+}
+
 /// Card Z11: a description with the ANS2's disk.
 fn with_ans(dir: &Path) -> MachineDescription {
     let mut desc = description(dir);

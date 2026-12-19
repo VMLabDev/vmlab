@@ -2482,3 +2482,48 @@ fn a_root_port_with_a_reset_time_holds_its_reset_and_reports_one_change() {
         "and nothing completes later"
     );
 }
+/// A controller with a larger BAR (phase macos-m1, MC7f, stop G4) decodes
+/// the whole of it: its own registers where they were, and after them
+/// bytes that read 0 and take no write. The driver of macOS 13.5 takes
+/// the xHCI behind the PCIe host of a J274 for the part that the tree
+/// names, and reads and writes three words of it from 0x8094 to 0x80ec
+/// before it starts the controller (run `f1`: the offsets are from our
+/// model's log of that run). With the 16 KiB BAR those accesses left the
+/// kernel's mapping of the BAR, two pages on, into whatever the kernel
+/// mapped there.
+#[test]
+fn a_controller_with_a_larger_bar_decodes_all_of_it_and_keeps_nothing_past_its_registers() {
+    use super::BAR_SIZE;
+    const VENDOR: [u64; 3] = [0x8094, 0x80c0, 0x80ec];
+    const SIZE: u64 = 0x1_0000;
+    let mut d = Driver::new();
+    assert_eq!(d.hc.bars()[0].size, BAR_SIZE, "qemu-xhci's size");
+    for refused in [0, BAR_SIZE / 2, SIZE + 0x4000] {
+        assert!(d.hc.set_bar_size(refused).is_err(), "{refused:#x}");
+    }
+    assert_eq!(d.hc.bars()[0].size, BAR_SIZE);
+    d.hc.set_bar_size(SIZE).unwrap();
+    assert_eq!(d.hc.bars()[0].size, SIZE);
+    for offset in VENDOR {
+        assert!(offset + 4 <= SIZE && offset >= BAR_SIZE, "{offset:#x}");
+    }
+    let before = d.hc.save_state().unwrap();
+    // The capability registers are where they were.
+    assert_eq!(d.read(0) & 0xff, 0x40, "CAPLENGTH");
+    for offset in VENDOR.into_iter().chain([BAR_SIZE, SIZE - 4]) {
+        let mut word = [0xa5u8; 4];
+        d.hc.bar_read(0, offset, &mut word);
+        assert_eq!(word, [0; 4], "{offset:#x} reads 0");
+        d.hc.bar_write(0, offset, &[0xff; 4]);
+        d.hc.bar_read(0, offset, &mut word);
+        assert_eq!(word, [0; 4], "{offset:#x} keeps nothing");
+    }
+    // An access that crosses the end of the registers stops there.
+    let mut tail = [0xa5u8; 8];
+    d.hc.bar_read(0, BAR_SIZE - 4, &mut tail);
+    assert_eq!(tail[4..], [0; 4]);
+    assert_eq!(d.hc.save_state().unwrap(), before, "no state past the registers");
+    // The size is the machine's choice, not state: a reset keeps it.
+    d.write(0x40, 2);
+    assert_eq!(d.hc.bars()[0].size, SIZE);
+}
