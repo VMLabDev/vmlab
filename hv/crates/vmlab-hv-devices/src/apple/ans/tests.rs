@@ -219,10 +219,24 @@ impl Rig {
         self.mgmt(MGMT_HELLO_REPLY, 12 | 12 << 16);
         assert_eq!(
             self.poll(),
-            [(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110 | EPMAP_LAST))],
-            "the service endpoints and no application endpoint"
+            [(EP_MGMT, with_kind(MGMT_EPMAP, 0b1_0110))],
+            "the service endpoints"
         );
-        self.mgmt(MGMT_EPMAP, EPMAP_LAST);
+        self.mgmt(MGMT_EPMAP, EPMAP_MORE);
+        // MC12c, stop S4: the second group of 32 has the one application
+        // endpoint, which Linux never starts.
+        assert_eq!(
+            self.poll(),
+            [(
+                EP_MGMT,
+                with_kind(
+                    MGMT_EPMAP,
+                    1 << (ENDPOINT % 32) | u64::from(ENDPOINT / 32) << 32 | EPMAP_LAST
+                )
+            )],
+            "the application endpoint that the kernel of macOS waits for"
+        );
+        self.mgmt(MGMT_EPMAP, u64::from(ENDPOINT / 32) << 32 | EPMAP_LAST);
         for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
             self.mgmt(MGMT_STARTEP, u64::from(ep) << 32 | STARTEP_FLAG);
         }

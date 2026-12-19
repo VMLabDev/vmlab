@@ -19,7 +19,13 @@
 //! What the model does:
 //!
 //! - **The coprocessor** is an [`Asc`] whose RTKit has the three service
-//!   endpoints and no application endpoint. It writes its system log into
+//!   endpoints and one application endpoint, [`ENDPOINT`] (phase macos-m1
+//!   MC12c, stop S4), with no function: the kernel of macOS publishes a
+//!   service for each endpoint of the map, and Apple's NVMe driver waits
+//!   for the service of the first application endpoint before it touches
+//!   the NVMe block. Linux starts the three service endpoints only, and a
+//!   message to the endpoint would be echoed, as on the test coprocessor
+//!   (mark TR: the boot of 13.5 sends it none). It writes its system log into
 //!   the buffer the AP gave it only where the SART allows the range: no
 //!   other DMA of the coprocessor's own exists in the model.
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
@@ -105,6 +111,11 @@ const CORE_END: u64 = 0x1100;
 pub const VENDOR: u16 = 0x106b;
 pub const MODEL: &str = "vmlab-hv ANS2";
 
+/// The application endpoint of the coprocessor's endpoint map (MC12c, stop
+/// S4): the first number that RTKit gives an application (T2, m1n1's
+/// `proxyclient/m1n1/fw/asc`, where the endpoints of a service end at 0x1f).
+pub const ENDPOINT: u8 = 0x20;
+
 /// What the system log calls the coprocessor.
 pub const LABEL: &str = "the NVMe coprocessor";
 
@@ -175,7 +186,7 @@ impl Ans {
                 memory.write_slice(bytes, GuestAddress(address)).is_ok()
             })
         };
-        let rtkit = Rtkit::new(format!("{id}/rtkit"), &[], dma).labelled(LABEL);
+        let rtkit = Rtkit::new(format!("{id}/rtkit"), &[ENDPOINT], dma).labelled(LABEL);
         let nvme = Nvme::new(
             format!("{id}/nvme"),
             memory.clone(),
