@@ -1215,9 +1215,9 @@ driver uses for the CD321x) and `dwc3/core.h`.
   Mac itself. For the setup without visits (J, G).
 - **N4. The build.** `hv/scripts/m1n1-usb-path/build.sh <directory>`
   (the page build) and `build.sh <directory> stage1 <uuid>` (N5).
-  Built on helios in `/home/vmlab/src/stc/b2840/page/m1n1-1.9.9`:
-  `build/m1n1.bin`, 3,866,624 bytes. The SHA-256 of the build of the
-  last commit is in the card's result.
+  Built on helios in `/home/vmlab/src/stc/b2840/chain/page/m1n1-1.9.9`:
+  `build/m1n1.bin`, 3,866,624 bytes, SHA-256 beginning `820d44f0`. The
+  copy of J3 is checked against it.
 - **N5. The stage 1** is m1n1 v1.9.9 as it is, built with
   `CHAINLOADING=1`, with the line `chainload=<uuid>;m1n1/boot.bin` and
   zero bytes after it. m1n1 reads such a line after its image

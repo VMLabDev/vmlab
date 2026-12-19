@@ -10787,9 +10787,10 @@ helios on 2026-12-19 and 20, as the account vmlab, in the work folder
   each watched 3 s for a bus reset or a frame, stopping at the first a
   host answers; the page names the attempt. `VMLAB_REBOOT_S=<n>` adds
   a restart after a page with no host.
-- **F5. Built on helios** (N4): `/home/vmlab/src/stc/b2840/page/
-  m1n1-1.9.9/build/m1n1.bin`, 3,866,624 bytes, SHA-256 `56a3641a`, the
-  same from two builds. The stage 1 (N5) builds with `CHAINLOADING=1`.
+- **F5. Built on helios** (N4): `/home/vmlab/src/stc/b2840/chain/page/
+  m1n1-1.9.9/build/m1n1.bin`, 3,866,624 bytes, SHA-256 `820d44f0`; two
+  builds of one commit gave one hash. The stage 1 (N5) builds with
+  `CHAINLOADING=1`.
 - **F6. Tested in the model** (X1 to X3): with a machine whose USB 2.0
   wires need Linux's power-on (`apple_usb2_phy_gate`), A0 gets no host,
   A1 does, and the host of the model enumerates 1209:316d. A stage 1
