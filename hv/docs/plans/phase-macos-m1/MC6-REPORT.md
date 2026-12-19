@@ -9571,7 +9571,8 @@ in the repo, the card or the session.
   and installs 13.7.8, 413 GB of the container are free, the volume
   `vmlab-ventura` is made, FileVault is off. A USB stick of 31 GB is
   in the Mac, and a `createinstallmedia` that this card did not start
-  was running onto it. The card left it alone and ran none of its own.
+  ran onto it and ended: the stick holds the installer app, 13 GB in
+  all. The card left that run alone and ran none of its own.
 - **F10. The steps are written:** `M1N1-SETUP.md`, "The install of
   macOS 13.7.8 (I)", I1 to I9, with the order of the whole visit at
   the top of "The steps of the visit (W)". Path 1 starts the installer
@@ -9589,8 +9590,7 @@ in the repo, the card or the session.
 
 None is open from this card. The operator's answers MQ9, MQ11 and MQ-T
 are in `DESIGN.md`. One thing for the leader to confirm with the
-operator: who started the `createinstallmedia` that F9 saw, and whether
-it ended well (I3 has the check).
+operator: who started the `createinstallmedia` that F9 saw.
 
 ## Sources read (MC6p, card #2813)
 

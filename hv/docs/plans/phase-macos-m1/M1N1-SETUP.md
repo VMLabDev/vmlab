@@ -943,11 +943,12 @@ anything inside the Mac at this visit.**
 
   It erases the stick, takes some tens of minutes, and names the
   stick `Install macOS Ventura`. It is done when the command ends
-  and the stick holds `Install macOS Ventura.app`. *Measured
-  2026-12-19:* a stick of 31 GB is in the Mac and a
-  `createinstallmedia` runs onto it. This card did not start it and
-  left it alone. Whether it ended well is the first check of the
-  visit: `ls "/Volumes/Install macOS Ventura"` shows the app.
+  and the stick holds `Install macOS Ventura.app`. **Done, *measured*
+  2026-12-19:** a stick of 31 GB is in a port of the Mac, a
+  `createinstallmedia` that this card did not start ran onto it and
+  ended, and the stick's volume `Install macOS Ventura` holds the
+  app, 13 GB in all. The card left that run alone. Whether the stick
+  starts is known at I4.
 - **I4. Path 1: start the installer of the stick.** Apple menu, Shut
   Down. Wait 25 seconds after the screen goes dark. The stick in a
   port of the Mac itself. Press the power button and hold it until
