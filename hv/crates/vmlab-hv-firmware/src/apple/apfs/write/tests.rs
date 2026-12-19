@@ -36,6 +36,7 @@ fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
         uuid: *b"made-up-by-tests",
         volumes,
         time: TIME,
+        crypto_sw: false,
     }
 }
 
@@ -214,6 +215,128 @@ fn a_file_system_tree_of_several_levels_reads_back() {
 #[test]
 fn hashed_directory_entries_of_several_levels_read_back() {
     several_levels(true);
+}
+
+/// Card MC12j (#2831, stop S26): every node of a tree a driver writes to
+/// has the room Apple's implementation counts on. A tree of variable
+/// sizes: the table of contents in increments of eight entries (page
+/// 131), one at least, and free bytes for one more entry of the longest
+/// key of page 134 with one more increment, unless the node holds one
+/// record. A tree of fixed sizes: a table for every entry a node can hold
+/// (page 125), and three quarters of them at most. The free space the
+/// node names is the space between its keys and its values. The hashed
+/// tree of a sealed volume stays as full as it gets.
+#[test]
+fn a_node_keeps_the_room_a_driver_inserts_into() {
+    use super::super::btree::{DATA_START, INFO_LEN};
+    use super::btree::{TOC_ENTRY_INCREMENT, key_max_size};
+    assert_eq!(key_max_size(4096), (4096 - 56 - 40 - 8 * 8) / 4 - 8);
+    let variable: Vec<(Vec<u8>, Vec<u8>)> = (0..3000u64)
+        .map(|i| {
+            let mut k = i.to_be_bytes().to_vec();
+            k.extend(std::iter::repeat_n(b'k', (i % 200) as usize));
+            // Every 500th value is one that leaves no room for a second
+            // record: such a node holds it alone.
+            let v = vec![
+                b'v';
+                if i % 500 == 7 {
+                    3000
+                } else {
+                    (i % 90) as usize
+                }
+            ];
+            (k, v)
+        })
+        .collect();
+    let fixed: Vec<(Vec<u8>, Vec<u8>)> = (0..3000u64)
+        .map(|i| (i.to_be_bytes().repeat(2), (i * 3).to_le_bytes().repeat(2)))
+        .collect();
+    let mut singles = 0;
+    for (sizes, records) in [(None, &variable), (Some((16, 16)), &fixed)] {
+        let spec = TreeSpec {
+            node_size: BS as usize,
+            storage: Storage::Physical,
+            subtype: OBJECT_TYPE_OMAP,
+            fixed: sizes,
+            xid: XID,
+            hashed: None,
+        };
+        let mut next = 100u64;
+        let tree = btree::write(&spec, records, &mut || {
+            next += 1;
+            Ok((next, next))
+        })
+        .unwrap();
+        assert!(tree.root_level >= 1);
+        for n in &tree.nodes {
+            let node = reader::Node::parse(n.bytes.clone()).unwrap();
+            let (table, free) = (usize::from(node.table.len), usize::from(node.free.len));
+            let nkeys = node.nkeys as usize;
+            assert_eq!(node.table.off, 0);
+            // The free space is what lies between the keys and the values.
+            let keys_end = node.key_start() + usize::from(node.free.off);
+            assert!(keys_end + free <= node.value_end());
+            match sizes {
+                None => {
+                    assert_eq!(table % (TOC_ENTRY_INCREMENT * 8), 0);
+                    assert!(table >= TOC_ENTRY_INCREMENT * 8 && table >= nkeys * 8);
+                    assert!(table < (nkeys + TOC_ENTRY_INCREMENT) * 8);
+                    let reserve = TOC_ENTRY_INCREMENT * 8 + key_max_size(BS as usize) + 8;
+                    if nkeys == 1 {
+                        singles += 1;
+                    } else {
+                        assert!(free >= reserve, "{free} free bytes in a node of {nkeys}");
+                    }
+                }
+                Some((k, v)) => {
+                    let slots = (BS as usize - DATA_START) / (k + v + 4);
+                    assert_eq!(table, slots * 4);
+                    let fit = (BS as usize - DATA_START - INFO_LEN - table) / (k + v);
+                    assert!(nkeys <= fit * 3 / 4, "{nkeys} of {fit}");
+                    assert!(nkeys >= 1);
+                }
+            }
+        }
+    }
+    assert!(singles >= 6);
+    // An empty tree of fixed sizes, as a free queue is written: the whole
+    // table, and no entry.
+    let spec = TreeSpec {
+        node_size: BS as usize,
+        storage: Storage::Ephemeral,
+        subtype: OBJECT_TYPE_OMAP,
+        fixed: Some((16, 8)),
+        xid: XID,
+        hashed: None,
+    };
+    let tree = btree::write(&spec, &[], &mut || Ok((1, 1))).unwrap();
+    let node = reader::Node::parse(tree.nodes[0].bytes.clone()).unwrap();
+    assert_eq!(
+        usize::from(node.table.len),
+        (BS as usize - DATA_START) / 28 * 4
+    );
+    assert_eq!(node.nkeys, 0);
+    // The hashed tree of a sealed volume: packed.
+    let spec = TreeSpec {
+        node_size: BS as usize,
+        storage: Storage::Virtual,
+        subtype: OBJECT_TYPE_OMAP,
+        fixed: None,
+        xid: XID,
+        hashed: Some(btree::Hashed {
+            root_oid: 50,
+            hash: rvolume::HashType::Sha256,
+        }),
+    };
+    let mut next = 100u64;
+    let tree = btree::write(&spec, &variable[..400], &mut || {
+        next += 1;
+        Ok((next, next))
+    })
+    .unwrap();
+    let first = reader::Node::parse(tree.nodes[0].bytes.clone()).unwrap();
+    assert_eq!(usize::from(first.table.len), first.nkeys as usize * 8);
+    assert!(usize::from(first.free.len) < 300);
 }
 
 /// The B-tree writer alone, against the reader's walk: one node, no

@@ -593,8 +593,12 @@ pub struct Inode {
     pub owner: u32,
     pub group: u32,
     pub mode: u16,
+    /// `bsd_flags` of `j_inode_val_t` (page 74): the flags of chflags(2).
+    pub bsd_flags: u32,
     /// `j_dstream_t.size` and `alloced_size` of INO_EXT_TYPE_DSTREAM.
     pub dstream: Option<(u64, u64)>,
+    /// `j_dstream_t.default_crypto_id` of the same field (page 107).
+    pub default_crypto_id: Option<u64>,
     /// INO_EXT_TYPE_NAME, its null character included.
     pub name: Option<Vec<u8>>,
     /// The identifier INO_EXT_TYPE_DIR_STATS_KEY holds.
@@ -618,7 +622,7 @@ impl Inode {
                         d.len()
                     ))
                 } else {
-                    Ok((u64_at(d, 0), u64_at(d, 8)))
+                    Ok((u64_at(d, 0), u64_at(d, 8), u64_at(d, 16)))
                 }
             })
             .transpose()?;
@@ -645,7 +649,9 @@ impl Inode {
             owner: u32_at(value, 72),
             group: u32_at(value, 76),
             mode: u16_at(value, 80),
-            dstream,
+            bsd_flags: u32_at(value, 68),
+            dstream: dstream.map(|d| (d.0, d.1)),
+            default_crypto_id: dstream.map(|d| d.2),
             name,
             dir_stats,
         })

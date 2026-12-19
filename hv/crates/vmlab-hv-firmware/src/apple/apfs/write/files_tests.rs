@@ -55,6 +55,7 @@ fn spec(v: VolumeSpec) -> ContainerSpec {
         uuid: *b"made-up-by-tests",
         volumes: vec![v],
         time: TIME,
+        crypto_sw: false,
     }
 }
 

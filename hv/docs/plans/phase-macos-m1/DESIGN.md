@@ -1032,6 +1032,10 @@ as one L, the sum to MS5 is about 66.
   has no encryption. MC10 on paper, MC12 by a boot. On paper: BD5 and
   BD6. Not answered: the format allows it, and no text says what Apple's
   driver does with it on internal storage.
+  Answered by boots (card MC12j, #2831, stop S23): the 13.5 driver
+  mounts it in a container that says it uses software cryptography
+  (`NX_CRYPTO_SW`), and refuses it in a container without the flag
+  (FB15 of `content::FIRST_BOOT`, section MC12j of `MC6-REPORT.md`).
 - **MU16.** What a headless system does without the window server. MC15.
 - **MU17.** Whether 13.5 attaches the shared library image without a
   manifest for the machine (B4). MC10 on paper, MC11 by a boot. On paper:

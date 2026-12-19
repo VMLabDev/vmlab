@@ -3,11 +3,35 @@
 //! values, and the `btree_info_t` at the end of its root.
 //!
 //! The tree is built from the leaves up. The records are packed into
-//! leaves in their order, each leaf as full as its storage area allows;
-//! the first key of each node and its identifier become a record of the
-//! level above, until one node holds them all and becomes the root. A
-//! root keeps `btree_info_t` in its last bytes (page 126), so it holds
-//! less than another node.
+//! leaves in their order; the first key of each node and its identifier
+//! become a record of the level above, until one node holds them all and
+//! becomes the root. A root keeps `btree_info_t` in its last bytes (page
+//! 126), so it holds less than another node.
+//!
+//! **A node a driver can insert into** (card MC12j, #2831, stop S26,
+//! measured by a boot: the 13.5 driver could not insert a directory entry
+//! into a tree whose nodes this writer had filled to the last byte, with
+//! a table of contents of exactly its entries; "unable allocate space
+//! that should be there", error 28). Apple's implementation splits a node
+//! before it descends past it (page 134, the note on
+//! BTREE_NODE_MIN_ENTRY_COUNT) and grows the table of contents by
+//! BTREE_TOC_ENTRY_INCREMENT entries at a time (page 131), so it counts
+//! on room that a node of its own always has. The writer leaves that
+//! room ([`Slack`]):
+//!
+//! - the table of contents of a node of variable sizes has room for its
+//!   entries rounded up to [`TOC_ENTRY_INCREMENT`], and one increment at
+//!   least (linux-apfs-rw `apfs_node_min_table_size`, `apfs_copy_record_range`);
+//! - the table of a node of fixed sizes has room for every entry the node
+//!   can hold (page 125, the note; mkapfs `min_table_size`), and the node
+//!   is filled to three quarters of them;
+//! - a node of variable sizes keeps free the bytes of one more entry of
+//!   the longest key a tree of its node size may hold
+//!   ([`key_max_size`], page 134) with one more increment of the table,
+//!   unless one record alone takes more.
+//!
+//! The hashed tree of a sealed volume is not written to by a driver, and
+//! its nodes stay as full as their storage area allows.
 //!
 //! A node's layout is the one page 124 draws: the table of contents at the
 //! start of the storage area (`kvoff_t` in a node with
@@ -107,10 +131,86 @@ fn storage_flag(s: Storage) -> u32 {
     }
 }
 
-/// The bytes an entry takes in a node: its table entry, its key and its
-/// value, each of the last two padded to eight bytes.
-fn cost(toc_entry: usize, key: &[u8], value: &[u8]) -> usize {
-    toc_entry + key.len().next_multiple_of(8) + value.len().next_multiple_of(8)
+/// The bytes a record's key and value take in a node, each padded to
+/// eight bytes.
+fn kv_cost(key: &[u8], value: &[u8]) -> usize {
+    key.len().next_multiple_of(8) + value.len().next_multiple_of(8)
+}
+
+/// `BTREE_TOC_ENTRY_INCREMENT` (page 131): the entries the table of
+/// contents grows and shrinks by.
+pub const TOC_ENTRY_INCREMENT: usize = 8;
+/// `BTREE_NODE_MIN_ENTRY_COUNT` (page 133).
+pub const NODE_MIN_ENTRY_COUNT: usize = 4;
+
+/// `btree_key_max_size` of page 134: the longest key of a tree whose
+/// nodes are `node_size` bytes.
+pub fn key_max_size(node_size: usize) -> usize {
+    let dataspace = node_size - DATA_START - INFO_LEN;
+    let kvspace = dataspace - TOC_ENTRY_INCREMENT * 8;
+    kvspace / NODE_MIN_ENTRY_COUNT - 8
+}
+
+/// How the writer lays a tree's nodes out (the module's text).
+#[derive(Clone, Copy, Debug)]
+enum Slack {
+    /// The hashed tree of a sealed volume: a table of exactly the node's
+    /// entries, the node as full as it gets.
+    Packed,
+    /// A tree of variable sizes: the table in increments, and `reserve`
+    /// bytes kept free.
+    Variable { reserve: usize },
+    /// A tree of fixed sizes: a table of `slots` entries in every node,
+    /// which holds `fill` of them at most.
+    Fixed { slots: usize, fill: usize },
+}
+
+impl Slack {
+    fn of(spec: &TreeSpec) -> Slack {
+        match (spec.hashed, spec.fixed) {
+            (Some(_), _) => Slack::Packed,
+            (None, None) => Slack::Variable {
+                reserve: TOC_ENTRY_INCREMENT * 8 + key_max_size(spec.node_size) + 8,
+            },
+            (None, Some((k, v))) => {
+                // Every entry a node can hold (mkapfs `min_table_size`,
+                // which does not count the root's `btree_info_t`), and
+                // those that fit a root beside that table.
+                let entry = k.next_multiple_of(8) + v.next_multiple_of(8);
+                let slots = (spec.node_size - DATA_START) / (entry + 4);
+                let fit = (spec.node_size - DATA_START - INFO_LEN - slots * 4) / entry;
+                Slack::Fixed {
+                    slots,
+                    fill: (fit.min(slots) * 3 / 4).max(1),
+                }
+            }
+        }
+    }
+
+    /// The bytes of the table of contents of a node of `n` entries, each
+    /// of `toc_entry` bytes.
+    fn table(self, n: usize, toc_entry: usize) -> usize {
+        match self {
+            Slack::Packed => n * toc_entry,
+            Slack::Variable { .. } => n.max(1).next_multiple_of(TOC_ENTRY_INCREMENT) * toc_entry,
+            Slack::Fixed { slots, .. } => slots.max(n) * toc_entry,
+        }
+    }
+
+    /// Whether a node with a storage area of `area` bytes takes `n`
+    /// entries whose keys and values are `kv` bytes. One entry is taken
+    /// whenever it fits the area at all.
+    fn takes(self, area: usize, n: usize, kv: usize, toc_entry: usize) -> bool {
+        let used = self.table(n, toc_entry) + kv;
+        if used > area {
+            return false;
+        }
+        match self {
+            Slack::Packed => true,
+            Slack::Variable { reserve } => n <= 1 || used + reserve <= area,
+            Slack::Fixed { fill, .. } => n <= fill,
+        }
+    }
 }
 
 /// Write the tree of `records`, which the caller gives in the tree's key
@@ -143,15 +243,17 @@ pub fn write(
         (k.max(key.len()), v.max(value.len()))
     });
 
+    let slack = Slack::of(spec);
     let mut nodes: Vec<WrittenNode> = Vec::new();
     let mut level: u16 = 0;
     let mut items: Vec<(Vec<u8>, Vec<u8>)> = records.to_vec();
     loop {
-        let total: usize = items.iter().map(|(k, v)| cost(toc_entry, k, v)).sum();
-        if total <= root_area {
+        let total: usize = items.iter().map(|(k, v)| kv_cost(k, v)).sum();
+        if items.is_empty() || slack.takes(root_area, items.len(), total, toc_entry) {
             let (oid, addr) = place()?;
             let oid = spec.hashed.map_or(oid, |h| h.root_oid);
-            let mut bytes = node_bytes(spec, level, true, &items);
+            let table = slack.table(items.len(), toc_entry);
+            let mut bytes = node_bytes(spec, level, true, &items, table);
             let at = spec.node_size - INFO_LEN;
             let mut flags = match spec.storage {
                 Storage::Physical => BTREE_PHYSICAL,
@@ -187,8 +289,8 @@ pub fn write(
         let mut start = 0;
         let mut used = 0;
         for (i, (k, v)) in items.iter().enumerate() {
-            let c = cost(toc_entry, k, v);
-            if c > node_area {
+            let c = kv_cost(k, v);
+            if !slack.takes(node_area, 1, c, toc_entry) {
                 return Err(format!(
                     "a record of a {}-byte key and a {}-byte value does not fit a node of {} bytes",
                     k.len(),
@@ -196,7 +298,7 @@ pub fn write(
                     spec.node_size
                 ));
             }
-            if used + c > node_area {
+            if !slack.takes(node_area, i - start + 1, used + c, toc_entry) {
                 groups.push(start..i);
                 start = i;
                 used = 0;
@@ -207,7 +309,8 @@ pub fn write(
         let mut parents = Vec::with_capacity(groups.len());
         for g in groups {
             let (oid, addr) = place()?;
-            let mut bytes = node_bytes(spec, level, false, &items[g.clone()]);
+            let table = slack.table(g.len(), toc_entry);
+            let mut bytes = node_bytes(spec, level, false, &items[g.clone()], table);
             seal(spec, &mut bytes, oid, OBJECT_TYPE_BTREE_NODE);
             let value = match spec.hashed {
                 None => oid.to_le_bytes().to_vec(),
@@ -235,12 +338,17 @@ pub fn write(
 }
 
 /// A node's bytes without its header: the node fields, the table of
-/// contents, the keys and the values.
-fn node_bytes(spec: &TreeSpec, level: u16, root: bool, items: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+/// contents in `toc_len` bytes, the keys and the values.
+fn node_bytes(
+    spec: &TreeSpec,
+    level: u16,
+    root: bool,
+    items: &[(Vec<u8>, Vec<u8>)],
+    toc_len: usize,
+) -> Vec<u8> {
     let mut b = vec![0u8; spec.node_size];
     let fixed = spec.fixed.is_some();
     let toc_entry = if fixed { 4 } else { 8 };
-    let toc_len = items.len() * toc_entry;
     let key_start = DATA_START + toc_len;
     let value_end = if root {
         spec.node_size - INFO_LEN
