@@ -63,6 +63,9 @@ pub const DPAV_ENDPOINT: u8 = 0x28;
 /// The message types, in bits 63 to 48.
 pub const INIT: u64 = 0x80;
 pub const INIT_ACK: u64 = 0xa0;
+/// The bits of `INIT` and `INIT_ACK` below the type: the protocol version
+/// (card #2804).
+pub const INIT_VERSION: u64 = (1 << 48) - 1;
 pub const GETBUF: u64 = 0x89;
 pub const GETBUF_ACK: u64 = 0xa1;
 pub const INIT_TX: u64 = 0x8a;
@@ -365,9 +368,15 @@ impl Afk {
     pub fn receive(&mut self, rtkit: &mut Rtkit, msg: u64, iomfb: Option<&mut Iomfb>) {
         match kind(msg) {
             INIT => {
-                log::debug!("{}: INIT", self.name);
+                // The INIT of Apple's driver names its protocol version in
+                // the rest of the message, and the driver panics when the
+                // INIT_ACK names another ("Incompatible protocol version",
+                // a trace of the 13.5 kernel; card #2804, mark TR). The DCP
+                // names the AP's: Linux and m1n1 send 0, as before.
+                let version = msg & INIT_VERSION;
+                log::debug!("{}: INIT, version {version:#x}", self.name);
                 self.state = AfkState::default();
-                self.send(rtkit, INIT_ACK, 0);
+                self.send(rtkit, INIT_ACK, version);
                 self.send(rtkit, GETBUF, ((BUFFER_SIZE / BLOCK) << 16) | BUFFER_TAG);
             }
             GETBUF_ACK => self.buffer(rtkit, msg & 0xffff_ffff_ffff),
