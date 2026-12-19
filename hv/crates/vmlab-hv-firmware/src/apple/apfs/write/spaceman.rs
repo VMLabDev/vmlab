@@ -362,6 +362,7 @@ pub fn free_queue(bs: u32, oid: u64, xid: u64) -> Result<Vec<u8>, String> {
         subtype: OBJECT_TYPE_SPACEMAN_FREE_QUEUE,
         fixed: Some((FQ_KEY_LEN as usize, FQ_VAL_LEN as usize)),
         xid,
+        hashed: None,
     };
     let mut tree = btree::write(&spec, &[], &mut || Ok((oid, 0)))?;
     let mut root = tree.nodes.pop().map(|n| n.bytes).unwrap_or_default();

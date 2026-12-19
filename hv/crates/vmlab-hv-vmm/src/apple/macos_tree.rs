@@ -167,6 +167,13 @@ pub enum Source {
     /// The identifier of the system volume of the machine's disk, as text
     /// ([`Inputs::boot_uuid`]); nothing where the disk has none.
     BootUuid,
+    /// The name of the snapshot that the kernel roots from, as text
+    /// ([`RootAuth::snapshot`]); nothing where the disk gives none.
+    RootSnapshot,
+    /// The root hash of the system volume on the machine's disk in the
+    /// form of the user's root hash file ([`RootAuth::blob`]); nothing
+    /// where the disk gives none.
+    RootHash,
     /// `running` for the boot CPU, `waiting` for the others.
     CpuState,
     /// The serial number of the m1n1 path, from the machine's identity.
@@ -418,6 +425,34 @@ pub const FILLS: &[Fill] = &[
         "apfs-preboot-uuid",
         Always,
         Source::BootUuid,
+    ),
+    // The root's authentication (card MC12d, #2787, stop S9; measured by
+    // boots of the 13.5 kernel). The kernel mounts its root only when the
+    // APFS driver has authenticated it: the driver takes the root hash
+    // from `system-volume-auth-blob` of `/chosen/secure-boot-hashes` and
+    // the snapshot to root from by `root-snapshot-name` of `/chosen`, and
+    // compares the hash with the seal of that snapshot. On a Mac iBoot
+    // writes both after it checked the root hash file against the
+    // machine's manifest (B3). Here both come from the machine's disk at
+    // each start ([`Inputs::root_auth`]): the hash is the one of the
+    // volume on the disk, so the driver's check runs as on a Mac and
+    // fails on a volume that does not match its seal (ST5: no check is
+    // turned off). It is the one row under `secure-boot-hashes`; no row
+    // writes a property of the manifest or of the local policy but
+    // `BNCH` (Q8 = O2), and a test holds the table to that.
+    row(
+        "V3f",
+        SECURE_BOOT_HASHES,
+        ROOT_HASH_NAME,
+        Always,
+        Source::RootHash,
+    ),
+    row(
+        "V3f",
+        "/chosen",
+        "root-snapshot-name",
+        Always,
+        Source::RootSnapshot,
     ),
     row(
         "V3f",
@@ -1294,6 +1329,23 @@ pub const MANIFEST_PROPERTIES: &str = "/chosen/manifest-properties";
 /// The manifest tag of the boot nonce hash (T3,
 /// `EXTERNAL_HEADERS/img4/nonce.h`).
 pub const BOOT_NONCE_HASH_NAME: &str = "BNCH";
+
+/// The node and the property that hand the 13.5 kernel the root hash of
+/// the system volume (card MC12d, stop S9: the names the driver asks the
+/// tree for, by a trace of names).
+pub const SECURE_BOOT_HASHES: &str = "/chosen/secure-boot-hashes";
+pub const ROOT_HASH_NAME: &str = "system-volume-auth-blob";
+
+/// What authenticates the root: read from the machine's disk at each start
+/// (`vmlab_hv_firmware::apple::apfs::write::disk::RootAuth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootAuth<'a> {
+    /// The name of the system volume's snapshot.
+    pub snapshot: &'a str,
+    /// The root hash of the volume on the disk, in the form of the user's
+    /// root hash file.
+    pub blob: &'a [u8],
+}
 /// The size of the boot nonce hash on this chip: a SHA-384 digest, the size
 /// of `/chosen` `boot-manifest-hash` in the tree.
 pub const BOOT_NONCE_HASH_SIZE: usize = 48;
@@ -1368,6 +1420,10 @@ pub struct Inputs<'a> {
     /// where the machine has no such disk or the disk has no container
     /// with one system volume.
     pub boot_uuid: Option<[u8; 16]>,
+    /// What authenticates the root volume, read from the same disk at each
+    /// start and kept nowhere; `None` where the disk has no sealed system
+    /// volume with a snapshot or no root hash file on its Preboot volume.
+    pub root_auth: Option<RootAuth<'a>>,
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1624,6 +1680,8 @@ fn value(
         }
         Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
         Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
+        Source::RootSnapshot => cstring(inputs.root_auth?.snapshot),
+        Source::RootHash => inputs.root_auth?.blob.to_vec(),
         Source::Loaded => {
             inputs.ans_firmware?;
             1u32.to_le_bytes().to_vec()

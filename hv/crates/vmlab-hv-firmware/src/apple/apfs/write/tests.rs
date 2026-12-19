@@ -247,6 +247,7 @@ fn the_btree_writer_round_trips() {
             subtype: OBJECT_TYPE_OMAP,
             fixed,
             xid: XID,
+            hashed: None,
         };
         let mut next = 100u64;
         let tree = btree::write(&spec, &records, &mut || {

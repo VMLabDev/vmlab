@@ -3002,6 +3002,25 @@ fn user_tree(
         .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
     let (pt_regions, io_ranges) = (iboot.pt_regions(), iboot.io_ranges());
     let gpu_regions = iboot.gpu_regions();
+    let boot = boot_volume(desc);
+    // What authenticates the root (card MC12d, stop S9): the line says
+    // whether the disk gave it, and why not, with no value of it (V6).
+    let root_auth = boot.as_ref().and_then(|volume| match &volume.auth {
+        Ok(auth) => {
+            log::info!(
+                "apple: `/chosen` hands the kernel the root hash of the system volume ({} bytes) and the name of its snapshot",
+                auth.blob.len()
+            );
+            Some(macos_tree::RootAuth {
+                snapshot: &auth.snapshot,
+                blob: &auth.blob,
+            })
+        }
+        Err(e) => {
+            log::info!("apple: `/chosen` hands the kernel no root hash: {e}");
+            None
+        }
+    });
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -3021,7 +3040,8 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
-        boot_uuid: boot_volume(desc).map(|volume| volume.uuid),
+        boot_uuid: boot.as_ref().map(|volume| volume.uuid),
+        root_auth,
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;

@@ -38,6 +38,7 @@ fn inputs() -> Inputs<'static> {
         gpu_firmware: GPU_FIRMWARE,
         ans_firmware: None,
         boot_uuid: None,
+        root_auth: None,
         seed,
     }
 }
@@ -580,12 +581,19 @@ fn the_table_names_no_policy_property_and_one_manifest_property() {
     let manifest = |node: &str| {
         node.contains("manifest") || node.contains("secure-boot-hashes") || node.contains("asmb")
     };
-    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| manifest(fill.node)).collect();
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    // And one row under `secure-boot-hashes`: the root hash of the volume
+    // on the machine's disk (card MC12d, stop S9), which is no property of
+    // a manifest or of the policy.
+    let mut rows: Vec<&Fill> = FILLS.iter().filter(|fill| manifest(fill.node)).collect();
+    rows.sort_by_key(|fill| fill.node);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].node, MANIFEST_PROPERTIES);
     assert_eq!(rows[0].property, "BNCH");
     assert_eq!(rows[0].code, "V3q");
     assert_eq!(rows[0].source, Source::BootNonceHash);
+    assert_eq!(rows[1].node, SECURE_BOOT_HASHES);
+    assert_eq!(rows[1].property, ROOT_HASH_NAME);
+    assert_eq!(rows[1].source, Source::RootHash);
     for fill in FILLS {
         assert!(!fill.property.starts_with("lp-"), "{fill:?}");
         assert!(!NEVER_WRITTEN.contains(&fill.property), "{fill:?}");
@@ -1945,6 +1953,66 @@ fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
         .set("boot-uuid", vec![PLACEHOLDER; 16]);
     let filled = fill(&tree, &with).unwrap();
     assert_eq!(property(&filled.tree, "/chosen", "boot-uuid").len(), 37);
+}
+
+/// Card MC12d (#2787), stop S9: where the machine's disk gives what
+/// authenticates the root, `/chosen` names the snapshot to root from as a
+/// C string and `/chosen/secure-boot-hashes` holds the root hash blob as
+/// the disk gave it, whether the file has the properties or not; a disk
+/// that gives none leaves both away. Every value is made up.
+#[test]
+fn chosen_hands_the_kernel_the_root_hash_and_the_snapshot_of_the_disk() {
+    let mut tree = made_up_tree();
+    let chosen = tree.root.at_mut("/chosen").unwrap();
+    *chosen = chosen.clone().with(Node::new("secure-boot-hashes"));
+    let without = fill(&tree, &inputs()).unwrap();
+    assert!(
+        without
+            .tree
+            .at("/chosen")
+            .unwrap()
+            .property("root-snapshot-name")
+            .is_none()
+    );
+    assert!(
+        without
+            .tree
+            .at(SECURE_BOOT_HASHES)
+            .unwrap()
+            .property(ROOT_HASH_NAME)
+            .is_none()
+    );
+
+    let blob: Vec<u8> = (0..208u32).map(|n| (n * 7 + 3) as u8).collect();
+    let with = Inputs {
+        root_auth: Some(RootAuth {
+            snapshot: "made-up-snapshot",
+            blob: &blob,
+        }),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "root-snapshot-name"),
+        b"made-up-snapshot\0"
+    );
+    assert_eq!(
+        property(&filled.tree, SECURE_BOOT_HASHES, ROOT_HASH_NAME),
+        blob
+    );
+    for name in ["root-snapshot-name", ROOT_HASH_NAME] {
+        assert!(
+            filled
+                .written
+                .iter()
+                .any(|(_, written, code)| written == name && *code == "V3f"),
+            "{name}"
+        );
+    }
+    // A tree without the node gets the name and no blob: the fills make
+    // no node.
+    let filled = fill(&made_up_tree(), &with).unwrap();
+    assert!(filled.tree.at(SECURE_BOOT_HASHES).is_none());
 }
 
 /// MC7c (card #2789), V3aa: the nub of the SMC says that the coprocessor

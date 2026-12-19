@@ -21,28 +21,36 @@
 //!
 //! What [`compose`] writes ([`Disk`]): a GPT with one APFS partition
 //! ([`super::gpt`]) that the container fills; the container with its space
-//! manager, object maps and reaper ([`super`]); the user's system volume in
-//! place, every block at its own address with its own bytes
-//! ([`super::inplace`]), with the snapshots it brings; the data volume with
+//! manager, object maps and reaper ([`super`]); the user's system volume
+//! made again, sealed and with one snapshot, its records the user's and
+//! every block of its file data at its own address with its own bytes,
+//! but a compressed file written as plain data
+//! ([`super::reseal`]; card MC12d, #2787, stops S9 and S11); the data volume with
 //! the firmlink targets, the agent and its launch description, the Preboot
 //! volume with the boot objects, and the empty VM volume
 //! ([`super::content`]).
+//!
+//! What the boot stage reads back from the disk at each start
+//! ([`boot_volume`]): the system volume's identifier, and what the kernel
+//! needs to authenticate the root ([`RootAuth`]).
 //!
 //! What a first boot expects of a disk that no installer made is in no text
 //! (B6b). Each choice the composer makes is a line of
 //! [`super::content::FIRST_BOOT`]: FB11 to FB13 here, open until a boot
 //! answers MU14, MU17, MU20 and MU22.
 
+use super::super::super::im4p;
 use super::super::super::udif::{self, Udif};
 use super::super::container::{Container, NX_MAGIC};
-use super::super::volume::{self as rvolume, APFS_VOL_ROLE_SYSTEM};
+use super::super::volume::{self as rvolume, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, Volume};
 use super::super::{Source, Window};
 use super::content::{
-    BootObject, Firmlink, ReadObject, data_volume, preboot_volume, read_firmlinks, vm_volume,
+    BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume, preboot_volume, read_firmlinks,
+    vm_volume,
 };
 use super::gpt::{self, APFS_TYPE, DiskSpec};
-use super::inplace::{self, Composed, InPlace};
-use super::{ContainerSpec, Image};
+use super::inplace::Composed;
+use super::{ContainerSpec, Image, reseal};
 
 /// The sector of the composed disk: the ANS2's namespace has 4096 bytes
 /// (FB13).
@@ -194,12 +202,120 @@ fn locate(src: &dyn Source) -> Result<(u64, u64), String> {
 
 /// The volume a boot stage names as the root in `/chosen` (`boot-uuid`),
 /// as [`boot_volume`] finds it on a disk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BootVolume {
     /// `apfs_vol_uuid` of the system volume (page 52 of the reference).
     pub uuid: [u8; 16],
     /// The group the system volume names, `None` when it names none.
     pub group: Option<[u8; 16]>,
+    /// What the kernel authenticates the root with, or why the disk gives
+    /// none.
+    pub auth: Result<RootAuth, String>,
+}
+
+/// What a boot stage hands the kernel so that it authenticates the root
+/// (card MC12d, #2787, stop S9; measured by boots of the 13.5 kernel, see
+/// MC12d of `MC6-REPORT.md`): the two properties without which the kernel
+/// mounts no root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootAuth {
+    /// `root-snapshot-name` of `/chosen`: the snapshot the kernel roots
+    /// from, the newest of the system volume.
+    pub snapshot: String,
+    /// `system-volume-auth-blob` of `/chosen/secure-boot-hashes`: the
+    /// payload of the restore image's root hash file with the root hash of
+    /// the volume on this disk in its first slot ([`auth_blob`]).
+    pub blob: Vec<u8>,
+}
+
+/// The directory of the restore image that holds the root hash files, and
+/// the end of their names (names of the restore image's listing).
+pub const ROOT_HASH_DIR: &str = "Firmware";
+pub const ROOT_HASH_SUFFIX: &str = ".root_hash";
+
+/// The path in the restore image of the root hash file of the image
+/// `os_member`, which holds the system volume.
+pub fn root_hash_member(os_member: &str) -> String {
+    format!("{ROOT_HASH_DIR}/{os_member}{ROOT_HASH_SUFFIX}")
+}
+
+/// The layout of a root hash file's payload, measured on the user's
+/// restore image by card MC12d (sizes and offsets only): a header of 16
+/// bytes, then slots of 64 bytes, each a hash from its start. The kernel's
+/// driver checks the header and compares the first slot with the root hash
+/// of the volume.
+pub const BLOB_HEADER: usize = 16;
+pub const BLOB_SLOT: usize = 64;
+
+/// The blob of [`RootAuth`]: `payload`, the payload of the root hash file
+/// of the user's image, with its header kept, `root_hash` in the first
+/// slot and zeros behind it. The header is the user's file's, read at each
+/// start: no byte of it is in this repository (C2).
+pub fn auth_blob(payload: &[u8], root_hash: &[u8]) -> Result<Vec<u8>, String> {
+    if root_hash.is_empty() || root_hash.len() > BLOB_SLOT {
+        return Err(format!(
+            "a root hash of {} bytes does not fit a slot of {BLOB_SLOT}",
+            root_hash.len()
+        ));
+    }
+    if payload.len() < BLOB_HEADER + BLOB_SLOT {
+        return Err(format!(
+            "the payload of the root hash file has {} bytes, fewer than a header and one slot ({})",
+            payload.len(),
+            BLOB_HEADER + BLOB_SLOT
+        ));
+    }
+    let mut blob = vec![0; payload.len()];
+    blob[..BLOB_HEADER].copy_from_slice(&payload[..BLOB_HEADER]);
+    blob[BLOB_HEADER..BLOB_HEADER + root_hash.len()].copy_from_slice(root_hash);
+    Ok(blob)
+}
+
+/// [`RootAuth`] of the system volume `system` among `volumes` of `c`: the
+/// volume is sealed and has a snapshot, and the Preboot volume holds one
+/// root hash file of the restore image under [`RESTORE_DIR`] of one of its
+/// directories. Anything else is refused by name.
+fn root_auth(c: &Container<'_>, system: &Volume, volumes: &[Volume]) -> Result<RootAuth, String> {
+    if !system.sb.sealed() {
+        return Err("the system volume is not sealed".into());
+    }
+    let root_hash = system
+        .integrity(c)?
+        .root_hash
+        .ok_or("the integrity metadata of the system volume holds no root hash")?;
+    let snapshot = system
+        .snapshots(c)?
+        .pop()
+        .ok_or("the system volume has no snapshot")?
+        .name;
+    let mut files = Vec::new();
+    for pre in volumes
+        .iter()
+        .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+    {
+        for (top, _) in pre.entries(c, pre.root_dir(c))? {
+            let dir = format!("{top}/{RESTORE_DIR}/{ROOT_HASH_DIR}");
+            let Ok(dir) = pre.lookup(c, &dir) else {
+                continue;
+            };
+            for (name, id) in pre.entries(c, dir)? {
+                if name.ends_with(ROOT_HASH_SUFFIX) {
+                    files.push(pre.read_file(c, id)?);
+                }
+            }
+        }
+    }
+    let [file] = files.as_slice() else {
+        return Err(format!(
+            "the Preboot volume holds {} root hash files, and the boot stage takes the header of one",
+            files.len()
+        ));
+    };
+    let parsed = im4p::parse(file).map_err(|e| format!("the root hash file: {e}"))?;
+    Ok(RootAuth {
+        snapshot,
+        blob: auth_blob(parsed.payload, &root_hash)?,
+    })
 }
 
 /// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and
@@ -218,13 +334,14 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
         len,
     };
     let c = Container::open(&part)?;
-    let mut systems = Vec::new();
+    let mut all = Vec::new();
     for v in rvolume::volumes(&c)? {
-        let v = v?;
-        if v.sb.role == APFS_VOL_ROLE_SYSTEM {
-            systems.push(v);
-        }
+        all.push(v?);
     }
+    let systems: Vec<&Volume> = all
+        .iter()
+        .filter(|v| v.sb.role == APFS_VOL_ROLE_SYSTEM)
+        .collect();
     let [system] = systems.as_slice() else {
         return Err(format!(
             "the container has {} volumes of the system role, and a boot names one",
@@ -240,7 +357,20 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
     Ok(BootVolume {
         uuid,
         group: (group != [0; 16]).then_some(group),
+        auth: root_auth(&c, system, &all),
     })
+}
+
+/// The system volume of a composed disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    pub name: String,
+    pub uuid: [u8; 16],
+    /// The name of its one snapshot, which the kernel roots from.
+    pub snapshot: String,
+    /// The blocks of its file data, at the addresses the user's container
+    /// has them: (first block, count), sorted.
+    pub kept: Vec<(u64, u64)>,
 }
 
 /// The composed disk: the GPT, and the container in its partition.
@@ -249,8 +379,8 @@ pub struct Disk<'s> {
     /// The byte offset of the container.
     pub offset: u64,
     pub container: Composed<'s>,
-    /// The system volume as it is kept.
-    pub system: InPlace,
+    /// The system volume as it is made again.
+    pub system: System,
     /// The group the data volume is in, `None` when the system volume names
     /// none (O53), and the group the Preboot volume's directory is named by.
     pub data_group: Option<[u8; 16]>,
@@ -287,15 +417,19 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         Some(list) => list.clone(),
         None => read_firmlinks(&c, system)?,
     };
-    let kept = inplace::find(&c, system)?;
+    // The system volume made again, sealed and with a snapshot (S9), its
+    // compressed files as plain data (S11).
+    let bs = c.block_size;
+    let room = gpt::room(SECTOR, inputs.size, bs)?;
+    let remade = reseal::remake(&c, system, room / u64::from(bs))?;
 
-    // The data volume joins the group the kept superblock names, and no
+    // The data volume joins the group the user's superblock names, and no
     // other (O53); the Preboot volume's directory is named by that group,
     // or by the composer's own when there is none (FB12).
-    let data_group = kept.group;
-    let preboot_group = kept.group.unwrap_or(inputs.uuids.group);
+    let data_group = remade.volume.group;
+    let preboot_group = data_group.unwrap_or(inputs.uuids.group);
     let mut data = data_volume(
-        &format!("{}{DATA_SUFFIX}", kept.name),
+        &format!("{}{DATA_SUFFIX}", remade.volume.name),
         inputs.uuids.data,
         preboot_group,
         &firmlinks,
@@ -311,16 +445,31 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     )?;
     let vm = vm_volume(VM_NAME, inputs.uuids.vm);
 
-    let bs = kept.block_size;
-    let room = gpt::room(SECTOR, inputs.size, bs)?;
+    let system = System {
+        name: remade.volume.name.clone(),
+        uuid: remade.volume.uuid,
+        snapshot: remade.snapshot,
+        kept: remade.kept,
+    };
     let spec = ContainerSpec {
         block_size: bs,
         block_count: room / u64::from(bs),
         uuid: inputs.uuids.container,
-        volumes: vec![data, preboot, vm],
+        volumes: vec![remade.volume, data, preboot, vm],
         time: inputs.time,
     };
-    let container = inplace::compose(&spec, inputs.container, &kept)?;
+    // The container, and the file data of the system volume read from the
+    // user's container at the same addresses.
+    let container = Composed {
+        image: super::write(&spec)?,
+        source: inputs.container,
+        kept: system.kept.clone(),
+        block_size: bs,
+        made: Some(Box::new(reseal::Decoded::new(
+            inputs.container,
+            remade.made,
+        )?)),
+    };
     let (gpt, offset) = gpt::compose(
         &DiskSpec {
             sector: SECTOR,
@@ -336,7 +485,7 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         gpt,
         offset,
         container,
-        system: kept,
+        system,
         data_group,
         preboot_group,
         firmlinks,
