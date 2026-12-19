@@ -4337,12 +4337,18 @@ fn a_type_c_port_with_a_usb_host_on_its_cable_has_the_gadget_nodes_and_a_device_
     crate::builder::validate(&with(1)).unwrap();
     let error = validate(&with(2)).unwrap_err().to_string();
     assert!(error.contains("apple_typec_host is 0 or 1"), "{error}");
-    let mut keyboard = with(0);
-    keyboard.usb_keyboard = true;
-    let error = validate(&keyboard).unwrap_err().to_string();
+    // One USB network adapter is in port 0: the host is refused there and
+    // taken on port 1.
+    let mut adapter = with(0);
+    adapter.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("a.sock")}}
+    ]))
+    .unwrap();
+    let error = validate(&adapter).unwrap_err().to_string();
     assert!(error.contains("holds no device"), "{error}");
-    keyboard.apple_typec_host = Some(1);
-    validate(&keyboard).unwrap();
+    adapter.apple_typec_host = Some(1);
+    validate(&adapter).unwrap();
     let mut other = with(1);
     other.machine = vmlab_hv_proto::machine::Machine::Virt;
     let error = crate::builder::validate(&other).unwrap_err().to_string();
