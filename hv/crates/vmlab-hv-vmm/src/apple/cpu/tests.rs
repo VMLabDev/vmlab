@@ -1175,16 +1175,20 @@ mod p2 {
         /// the permissions of EL2 written, the lock bits set from EL2, GXF
         /// on, and then the permissions written again in GL2. A flat image
         /// of our own at EL2 with the MMU off, on each core type, under the
-        /// stop mode. The write from EL2 after the locks changes the open
-        /// field alone (`config::OPEN_EL1`, card #2780), the one from GL2 is
-        /// kept whole, and GL2 and EL2 read it. The values are made up.
+        /// stop mode. The write from EL2 after the locks changes the bits
+        /// alone that the mask register `SPRR_PMPRR_EL1` opens
+        /// (`gxf::open`, card #2784), the one from GL2 is kept whole, and
+        /// GL2 and EL2 read it. The values are made up.
         #[test]
         fn the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks() {
             use vmlab_hv_tcg_aarch64::gxf::{
                 GENTER, GEXIT, GXF_CONFIG_EL1, GXF_ENTER_EL1, SPRR_CONFIG_EL1, SPRR_PERM_EL1,
-                config,
+                SPRR_PMPRR_EL1, config, open,
             };
             const SECOND: u64 = 0xfedc_ba98_7654_3210;
+            // The mask: both bits of the pair of the index 9, one of the
+            // pair of the index 2.
+            const MASK: u64 = 3 << 18 | 1 << 4;
             #[rustfmt::skip]
             let program = [
                 0xd280_0024, // movz x4, #1
@@ -1193,7 +1197,9 @@ mod p2 {
                 msr(SPRR_CONFIG_EL1.into(), 6),
                 msr(GXF_CONFIG_EL1.into(), 4),
                 msr(GXF_ENTER_EL1.into(), 5),
-                // Locked for EL2: this write changes the open field only.
+                // Locked for EL2: this write changes the bits that the
+                // mask opens only.
+                msr(SPRR_PMPRR_EL1.into(), 8),
                 msr(SPRR_PERM_EL1.into(), 7),
                 CLEAR,
                 mrs(1, SPRR_PERM_EL1.into()),
@@ -1211,8 +1217,8 @@ mod p2 {
                 STORE,
                 GEXIT,
             ];
-            let end = PROGRAM + 4 * 14;
-            let entry = PROGRAM + 4 * 15;
+            let end = PROGRAM + 4 * 15;
+            let entry = PROGRAM + 4 * 16;
             for id in [0, 4] {
                 let f = m1_cores();
                 let (lines, stop) = recorder();
@@ -1227,6 +1233,7 @@ mod p2 {
                 state.set_x(5, entry);
                 state.set_x(6, config::MASK);
                 state.set_x(7, SECOND);
+                state.set_x(8, MASK);
                 state.set_x(10, OUT);
                 let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
                 let cores = f.clone();
@@ -1250,7 +1257,7 @@ mod p2 {
                     .collect();
                 // The first value after the locked write of EL2, the
                 // second in GL2 and again at EL2 after `gexit`.
-                let locked = PATTERN & !config::OPEN_EL1 | SECOND & config::OPEN_EL1;
+                let locked = PATTERN & !open(MASK) | SECOND & open(MASK);
                 assert_ne!(locked, PATTERN);
                 assert_eq!(results, [locked, SECOND, SECOND], "core {id}");
                 assert_eq!((cpu.gxf_entries, cpu.gxf_exits), (1, 1), "core {id}");

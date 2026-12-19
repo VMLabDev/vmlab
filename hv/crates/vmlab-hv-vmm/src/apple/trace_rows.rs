@@ -57,12 +57,10 @@ pub static TRACE_ROWS: &[AppleRow] = &[
     tr("S3_4_C15_C10_1", 4, 15, 10, 1, Access::Rw),
     tr("S3_4_C15_C10_2", 4, 15, 10, 2, Access::Rw),
     tr("S3_4_C15_C10_3", 4, 15, 10, 3, Access::Rw),
-    // Two SPRR registers that m1n1's `apple_regs.json` names and no text
-    // gives a rule for. `SPRR_PMPRR_EL1` is written at EL2 after the MMU
-    // is on (MS1, stop 3); `SPRR_UMPRR_EL1` is read there before any
-    // write (stop 4, [`READ_FIRST`]).
-    tr("SPRR_UMPRR_EL1", 6, 15, 3, 0, Access::Rw),
-    tr("SPRR_PMPRR_EL1", 6, 15, 3, 1, Access::Rw),
+    // The two SPRR registers that m1n1's `apple_regs.json` names,
+    // `SPRR_UMPRR_EL1` and `SPRR_PMPRR_EL1` (MS1, stops 3 and 4), were
+    // rows here until card #2784: they are the mask registers of the
+    // core's SPRR model now (`vmlab_hv_tcg_aarch64::gxf`).
 ];
 
 /// The rows of [`TRACE_ROWS`] that the kernel read before it wrote them,
@@ -70,9 +68,10 @@ pub static TRACE_ROWS: &[AppleRow] = &[
 /// mode stops at the first read of any other row of the table that comes
 /// before a write. If a later stop turns out to depend on one of these
 /// values, that is ST1.
-pub static READ_FIRST: &[u16] = &[
-    encoding(3, 6, 15, 3, 0), // SPRR_UMPRR_EL1, MS1 stop 4
-];
+///
+/// None now: the one row that was here, `SPRR_UMPRR_EL1` (MS1 stop 4), is
+/// the core's since card #2784, where it reads 0 before a write too.
+pub static READ_FIRST: &[u16] = &[];
 
 /// Whether `encoding` is a row of [`TRACE_ROWS`].
 pub fn traced(encoding: u16) -> bool {
