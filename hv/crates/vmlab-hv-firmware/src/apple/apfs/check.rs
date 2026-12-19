@@ -1362,7 +1362,10 @@ impl Checker<'_, '_> {
             subtype: Some(object::OBJECT_TYPE_FEXT_TREE),
             key_size: None,
             val_size: None,
-            order: None,
+            // The stream and the logical address, each as a number: the
+            // order of Apple's sealed volume, and the one the 13.5 driver
+            // finds an extent by (card MC12d, stop S12).
+            order: Some(volume::fext_key_order),
             strict: false,
             hash: None,
             load: &*load,

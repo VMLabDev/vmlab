@@ -574,7 +574,10 @@ pub(crate) fn write(
             fext.push((key, val[..16].to_vec()));
         }
         records.retain(|(k, _)| !is_extent(k));
-        fext.sort();
+        // By the stream and the address as numbers. As bytes, stream 256
+        // came before stream 17: the 13.5 driver then found no extent of
+        // a file (card MC12d, stop S12).
+        fext.sort_by_key(|(k, _)| (u64_le(k, 0), u64_le(k, 8)));
     }
     if let Some((k, _)) = records.iter().find(|(k, _)| {
         u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_DIR_REC)

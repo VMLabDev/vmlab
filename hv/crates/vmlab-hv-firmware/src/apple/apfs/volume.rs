@@ -401,6 +401,13 @@ fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
     })
 }
 
+/// The order of the keys of the file extent tree (page 154): the stream's
+/// identifier, then the logical address, each as a number.
+pub fn fext_key_order(a: &[u8], b: &[u8]) -> Ordering {
+    let words = |k: &[u8]| (k.len() >= 16).then(|| (u64_at(k, 0), u64_at(k, 8)));
+    words(a).cmp(&words(b))
+}
+
 /// The order of the records of a volume with plain directory entry keys.
 pub fn fs_key_order_plain(a: &[u8], b: &[u8]) -> Ordering {
     fs_key_order_by(a, b, false)
