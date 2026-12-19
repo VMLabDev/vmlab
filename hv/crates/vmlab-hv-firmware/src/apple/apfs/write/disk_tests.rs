@@ -22,8 +22,7 @@ use super::content::{
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
     ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR, Uuids,
-    VM_NAME,
-    auth_blob, boot_volume, compose, root_hash_member, user_container,
+    VM_NAME, auth_blob, boot_volume, compose, root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -400,9 +399,6 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     authenticates(&part, &d);
 }
 
-/// A disk whose Preboot volume holds no root hash file gives a boot stage
-/// the root volume and no authentication, and says which part is missing;
-/// so does a payload too short for a header and a slot.
 /// Card MC12e, stop S15: the guest's mount task at its start mounts the
 /// xART volume of the iSC container and ends the start without it. The
 /// disk has the iSC partition after the main one, and the checker accepts
@@ -454,6 +450,9 @@ fn the_disk_has_an_isc_container_with_its_three_volumes() {
     boot_volume(&d).unwrap();
 }
 
+/// A disk whose Preboot volume holds no root hash file gives a boot stage
+/// the root volume and no authentication, and says which part is missing;
+/// so does a payload too short for a header and a slot.
 #[test]
 fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() {
     let os = os_image();
