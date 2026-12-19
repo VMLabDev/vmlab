@@ -19,17 +19,27 @@
 //! identifier, `oid_t` (page 125), also in a tree of fixed sizes, whose
 //! value size is that of its leaves (page 126).
 //!
-//! What this writer does not write: a tree without headers or with hashes
-//! (BTREE_NOHEADER, BTREE_HASHED), which only the sealed volume of MC12c
-//! needs, and ghosts.
+//! The file-system tree of a sealed volume ([`TreeSpec::hashed`], card
+//! MC12d, #2787; pages 127, 130 and 131) is hashed and has no headers: each
+//! node starts with 32 zero bytes where the object header would be
+//! (BTREE_NOHEADER, BTNODE_NOHEADER), and a nonleaf node's value is a
+//! `btn_index_node_val_t`: the child's identifier and the hash of the whole
+//! child node (BTREE_HASHED, BTNODE_HASHED). The identifier there is the
+//! child's less the root's (O21), so the root's is given before the tree
+//! is built and every other node's lies above it. Every node of such a
+//! tree carries BTNODE_HASHED, the leaves too, as the sealed volumes of the
+//! restore image do (MC12d, measured: counts of node flags).
+//!
+//! What this writer does not write: ghosts.
 
 use super::super::btree::{
-    BTNODE_FIXED_KV_SIZE, BTNODE_LEAF, BTNODE_ROOT, BTOFF_INVALID, BTREE_EPHEMERAL, BTREE_PHYSICAL,
-    DATA_START, INFO_LEN, MAX_LEVEL,
+    BTNODE_FIXED_KV_SIZE, BTNODE_HASHED, BTNODE_LEAF, BTNODE_NOHEADER, BTNODE_ROOT, BTOFF_INVALID,
+    BTREE_EPHEMERAL, BTREE_HASHED, BTREE_NOHEADER, BTREE_PHYSICAL, DATA_START, INFO_LEN, MAX_LEVEL,
 };
 use super::super::object::{
     self, OBJ_EPHEMERAL, OBJ_PHYSICAL, OBJECT_TYPE_BTREE, OBJECT_TYPE_BTREE_NODE, Storage,
 };
+use super::super::volume::HashType;
 use super::{put16, put32, put64};
 
 /// What a tree is.
@@ -47,6 +57,20 @@ pub struct TreeSpec {
     pub fixed: Option<(usize, usize)>,
     /// The transaction of every node.
     pub xid: u64,
+    /// A hashed tree without headers, the file-system tree of a sealed
+    /// volume; `None` for every other tree.
+    pub hashed: Option<Hashed>,
+}
+
+/// What a hashed tree without headers needs before it is built.
+#[derive(Clone, Copy, Debug)]
+pub struct Hashed {
+    /// The identifier of the root node, which the caller reserved: a
+    /// parent names a child by the child's identifier less this one (O21),
+    /// so every identifier that `place` gives must lie above it.
+    pub root_oid: u64,
+    /// The hash of the volume's integrity metadata (page 152).
+    pub hash: HashType,
 }
 
 /// A node as written: its identifier, its block, its bytes with their
@@ -70,7 +94,8 @@ pub struct Tree {
 }
 
 /// Where a node goes: an identifier and a block. For a physical tree the
-/// two are the same (page 12).
+/// two are the same (page 12). For the root of a hashed tree the
+/// identifier is [`Hashed::root_oid`], and `place` gives its block only.
 pub type Place<'a> = dyn FnMut() -> Result<(u64, u64), String> + 'a;
 
 /// The storage flags of a node's `o_type` (page 20).
@@ -125,13 +150,17 @@ pub fn write(
         let total: usize = items.iter().map(|(k, v)| cost(toc_entry, k, v)).sum();
         if total <= root_area {
             let (oid, addr) = place()?;
+            let oid = spec.hashed.map_or(oid, |h| h.root_oid);
             let mut bytes = node_bytes(spec, level, true, &items);
             let at = spec.node_size - INFO_LEN;
-            let flags = match spec.storage {
+            let mut flags = match spec.storage {
                 Storage::Physical => BTREE_PHYSICAL,
                 Storage::Ephemeral => BTREE_EPHEMERAL,
                 Storage::Virtual => 0,
             };
+            if spec.hashed.is_some() {
+                flags |= BTREE_HASHED | BTREE_NOHEADER;
+            }
             let (key_size, val_size) = spec.fixed.unwrap_or((0, 0));
             put32(&mut bytes, at, flags);
             put32(&mut bytes, at + 4, spec.node_size as u32);
@@ -180,8 +209,25 @@ pub fn write(
             let (oid, addr) = place()?;
             let mut bytes = node_bytes(spec, level, false, &items[g.clone()]);
             seal(spec, &mut bytes, oid, OBJECT_TYPE_BTREE_NODE);
+            let value = match spec.hashed {
+                None => oid.to_le_bytes().to_vec(),
+                Some(h) => {
+                    let offset =
+                        oid.checked_sub(h.root_oid)
+                            .filter(|o| *o > 0)
+                            .ok_or_else(|| {
+                                format!(
+                                    "node {oid} of a hashed tree does not lie above its root, {}",
+                                    h.root_oid
+                                )
+                            })?;
+                    let mut v = offset.to_le_bytes().to_vec();
+                    v.extend(h.hash.digest(&bytes));
+                    v
+                }
+            };
             nodes.push(WrittenNode { oid, addr, bytes });
-            parents.push((items[g.start].0.clone(), oid.to_le_bytes().to_vec()));
+            parents.push((items[g.start].0.clone(), value));
         }
         items = parents;
         level += 1;
@@ -230,6 +276,9 @@ fn node_bytes(spec: &TreeSpec, level: u16, root: bool, items: &[(Vec<u8>, Vec<u8
     if fixed {
         flags |= BTNODE_FIXED_KV_SIZE;
     }
+    if spec.hashed.is_some() {
+        flags |= BTNODE_HASHED | BTNODE_NOHEADER;
+    }
     put16(&mut b, 32, flags);
     put16(&mut b, 34, level);
     put32(&mut b, 36, items.len() as u32);
@@ -245,8 +294,12 @@ fn node_bytes(spec: &TreeSpec, level: u16, root: bool, items: &[(Vec<u8>, Vec<u8
     b
 }
 
-/// The node's header and checksum.
+/// The node's header and checksum; a node without a header keeps the 32
+/// zero bytes there (page 131).
 fn seal(spec: &TreeSpec, b: &mut [u8], oid: u64, kind: u32) {
+    if spec.hashed.is_some() {
+        return;
+    }
     put64(b, 8, oid);
     put64(b, 16, spec.xid);
     put32(b, 24, storage_flag(spec.storage) | kind);

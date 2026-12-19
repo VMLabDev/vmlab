@@ -36,17 +36,19 @@
 //!   links to, the agent with its launch description, an empty VM volume,
 //!   the Preboot volume with the boot objects given at build time, and the
 //!   choices of [`content::FIRST_BOOT`].
-//! - [`inplace`]: a volume of the user's container, its sealed system
-//!   volume, kept at the same block addresses byte for byte, with this
-//!   writer's space manager and object map around it (AW7's writer part,
-//!   card MC12c-w4; O52, O53).
+//! - [`inplace`]: a volume of the user's container kept at the same block
+//!   addresses byte for byte, with this writer's space manager and object
+//!   map around it (AW7's writer part, card MC12c-w4; O52, O53).
 //! - [`disk`]: the disk composer of B6b (MN20; card MC12c-c), one call
 //!   from the user's container, the firmlinks, the boot objects and the
 //!   agent to the whole disk: the GPT, the container around the system
 //!   volume in place, the data, Preboot and VM volumes.
 //!
-//! What the writer does not write: a sealed volume (it keeps one in place,
-//! [`inplace`]), a clone, a sparse file,
+//! A sealed volume ([`volume::Seal`], card MC12d): the hashed file-system
+//! tree without headers, the file extent tree, the file data hashes and the
+//! integrity metadata (pages 150 to 158).
+//!
+//! What the writer does not write: a clone, a sparse file,
 //! encryption (AW10: every volume has APFS_FS_UNENCRYPTED). The file
 //! extents a caller puts in a volume's records name blocks the caller
 //! fills; the writer places nothing there and marks them in use. The data
@@ -63,7 +65,9 @@
 //! | then, per volume | the data of its files and attribute streams; its file-system tree; with a snapshot, the snapshot's extent-reference tree and the object map's snapshot tree; its object map's tree, its object map, its extent-reference tree; with a snapshot, the snapshot's superblock; its snapshot metadata tree, its superblock |
 //! | then | the container's object map's tree, then the object map |
 //!
-//! A block that a caller's file extent names is skipped by the placement.
+//! A block that a caller's file extent names is skipped by the placement,
+//! and the ring and the internal pool move past the extents that lie where
+//! they would go.
 //! Everything else reads as zeros: the writer's [`Image`] holds the
 //! written blocks only.
 
@@ -89,6 +93,8 @@ mod disk_tests;
 mod files_tests;
 #[cfg(test)]
 mod inplace_tests;
+#[cfg(test)]
+mod seal_tests;
 #[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
@@ -310,6 +316,7 @@ impl Alloc {
             subtype,
             fixed,
             xid: XID,
+            hashed: None,
         };
         let tree = btree::write(&spec, records, &mut || {
             let b = self.block()?;
@@ -322,24 +329,26 @@ impl Alloc {
     }
 
     /// Write an object map (pages 44 to 47) of `maps`, (identifier,
-    /// block) at [`XID`], each one block: its tree, then the object. Its
-    /// block. `snapshots`, the transactions of a volume's snapshots, gives
-    /// it a snapshot tree before its tree (N4).
-    pub fn omap(
-        &mut self,
-        maps: &[(u64, u64)],
-        flags: u32,
-        snapshots: &[u64],
-    ) -> Result<u64, String> {
-        let maps: Vec<(u64, u64, u64)> = maps.iter().map(|(o, p)| (*o, XID, *p)).collect();
-        self.omap_at(&maps, flags, snapshots)
-    }
-
-    /// [`Alloc::omap`] of (identifier, transaction, block) entries: a
-    /// volume kept in place keeps its transaction ([`inplace`]).
+    /// transaction, block) entries, each one block: its tree, then the
+    /// object. Its block. `snapshots`, the transactions of a volume's
+    /// snapshots, gives it a snapshot tree before its tree (N4). A volume
+    /// kept in place keeps its transaction ([`inplace`]).
     pub fn omap_at(
         &mut self,
         maps: &[(u64, u64, u64)],
+        flags: u32,
+        snapshots: &[u64],
+    ) -> Result<u64, String> {
+        let maps: Vec<(u64, u64, u64, u32)> =
+            maps.iter().map(|(o, x, p)| (*o, *x, *p, 0)).collect();
+        self.omap_of(&maps, flags, snapshots)
+    }
+
+    /// [`Alloc::omap_at`] of (identifier, transaction, block, `ov_flags`)
+    /// entries: a node without a header has OMAP_VAL_NOHEADER (page 47).
+    pub fn omap_of(
+        &mut self,
+        maps: &[(u64, u64, u64, u32)],
         flags: u32,
         snapshots: &[u64],
     ) -> Result<u64, String> {
@@ -363,11 +372,12 @@ impl Alloc {
         maps.sort();
         let records: Vec<(Vec<u8>, Vec<u8>)> = maps
             .iter()
-            .map(|(oid, xid, paddr)| {
+            .map(|(oid, xid, paddr, ov_flags)| {
                 let mut k = vec![0; 16];
                 put64(&mut k, 0, *oid);
                 put64(&mut k, 8, *xid);
                 let mut v = vec![0; 16];
+                put32(&mut v, 0, *ov_flags);
                 put32(&mut v, 4, self.block_size);
                 put64(&mut v, 8, *paddr);
                 (k, v)
@@ -452,30 +462,23 @@ pub(crate) fn write_around(
     let data_blocks = DATA_BLOCKS.max(eph_blocks);
     let data_end = data_base + u64::from(data_blocks);
     let mut kept_blocks = kept.map(|k| k.blocks.clone()).unwrap_or_default();
-    // The ring and the internal pool go right after the checkpoint areas, or
-    // after the kept blocks that lie there (AW7).
-    let plan = match kept {
-        Some(k) => {
-            k.outside_fixed(data_end)?;
-            inplace::place_plan(bs, spec.block_count, data_end, &mut kept_blocks)?
-        }
-        None => spaceman::Plan::new(bs, spec.block_count, data_end)?,
-    };
-
+    if let Some(k) = kept {
+        k.outside_fixed(data_end)?;
+    }
+    // The blocks the callers' file extents name: outside block zero and the
+    // checkpoint areas, inside the container, and not a kept block.
     let mut reserved = Blocks::new();
     for v in &spec.volumes {
         for (first, count) in volume::file_extents(v.records.as_deref().unwrap_or(&[]), bs)? {
             if let Some(k) = kept {
                 k.outside_extent(&mut kept_blocks, &v.name, first, count)?;
             }
-            if first < plan.end() || first.saturating_add(count) > spec.block_count {
+            if first < data_end || first.saturating_add(count) > spec.block_count {
                 return Err(fail(
                     &rules::FILE_EXTENT,
                     format!(
-                        "volume {}: an extent of {count} blocks at block {first}, outside blocks {} to {} the writer leaves to file data",
-                        v.name,
-                        plan.end(),
-                        spec.block_count
+                        "volume {}: an extent of {count} blocks at block {first}, outside blocks {data_end} to {} the writer leaves to file data",
+                        v.name, spec.block_count
                     ),
                 ));
             }
@@ -485,6 +488,11 @@ pub(crate) fn write_around(
     for &(first, count) in kept_blocks.ranges() {
         reserved.add(first, count);
     }
+    // The ring and the internal pool go right after the checkpoint areas, or
+    // past the kept blocks (AW7) and the callers' file extents that lie
+    // there: the data of a volume the composer makes again stays where the
+    // user's image has it (MC12d).
+    let plan = inplace::place_plan(bs, spec.block_count, data_end, &mut reserved.clone())?;
     let mut a = Alloc {
         block_size: bs,
         block_count: spec.block_count,
