@@ -4393,7 +4393,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             vcpu.set_shootdown(shootdown.clone());
         }
         let counter = clock.clone();
-        vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
+        vcpu.set_counter(Arc::new(move || counter.anchor()), COUNTER_FREQUENCY);
         let lines = vcpu.lines();
         let _ = irq.0.set(lines.irq);
         // The timers bypass the AIC: their outputs are sources of the FIQ

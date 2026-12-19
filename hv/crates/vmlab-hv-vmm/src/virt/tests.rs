@@ -1065,3 +1065,52 @@ fn a_cpu_saved_before_the_lor_rows_restores_and_dit_and_ssbs_are_kept() {
     // another register file.
     assert!(older(&saved).state(&V8_5).is_err());
 }
+
+/// The counter that the CPUs take from the machine's clock is one function
+/// of host time for all of them (phase macos-m1, MC7d, stop Y18): while
+/// the clock runs every caller gets the same anchor, whenever it asks, so
+/// no CPU counts behind another by the time its thread lost between two
+/// reads; a CPU's count from the anchor is the machine's count, to one
+/// count of rounding; and a start or a new time gives a new anchor from
+/// which the count goes on. A clock that stands still gives its count.
+#[test]
+fn every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs() {
+    use vmlab_hv_tcg_aarch64::timer::Clock;
+    const FREQUENCY: u64 = 24_000_000;
+    let clock = super::MachineClock::new(FREQUENCY);
+    let cpu = |(base, origin): (u64, std::time::Instant)| Clock::Host {
+        origin,
+        base,
+        frequency: FREQUENCY,
+    };
+    // 7 s on a clock that stands still.
+    clock.set_now_ns(7_000_000_000);
+    let (stopped, _) = clock.anchor();
+    assert_eq!(stopped, 7 * FREQUENCY);
+    assert_eq!(clock.count(), stopped);
+
+    clock.set_running(true);
+    let first = clock.anchor();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    let second = clock.anchor();
+    assert_eq!(first, second, "one anchor for every CPU, whenever it asks");
+    assert_eq!(first.0, 7 * FREQUENCY);
+    // The count of a CPU lies between two counts of the machine around it.
+    let before = clock.count();
+    let count = cpu(second).count();
+    let after = clock.count();
+    assert!(before <= count + 1 && count <= after + 1, "{before} {count} {after}");
+    assert!(count >= 7 * FREQUENCY + 3 * FREQUENCY / 1000);
+
+    // A pause and a start: the count goes on from where it stood.
+    clock.set_running(false);
+    let paused = clock.count();
+    clock.set_running(true);
+    let third = clock.anchor();
+    assert_ne!(third.1, first.1);
+    assert!(third.0 == paused || third.0 + 1 == paused, "{} {paused}", third.0);
+    // A reset of an apple machine: the anchor is 0 at that instant.
+    clock.set_now_ns(0);
+    assert_eq!(clock.anchor().0, 0);
+    assert!(cpu(clock.anchor()).count() < FREQUENCY);
+}
