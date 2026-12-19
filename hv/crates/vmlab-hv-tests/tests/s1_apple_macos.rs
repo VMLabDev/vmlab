@@ -491,15 +491,20 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     assert_eq!(values["amcc_lower"], 0x111);
     assert_eq!(values["amcc_lock"], 1);
     assert_eq!(values["amcc_cache"], 0x1f);
-    // Card #2723 (Q14 = O1): the SEP's block. The A2I control keeps bit 0
-    // beside "empty" (bit 17), the request of type 0x1b to the boot ROM is
-    // answered in the write that sends it (the I2A control has no "empty"
-    // bit) from endpoint 0xff with type 0x7f, and a request of type 2 gets
-    // no reply: the I2A control reads "empty" again.
-    assert_eq!(values["sep_a2i"], 0x2_0001);
-    assert_eq!(values["sep_i2a"], 0);
+    // Cards #2723 (Q14 = O1) and #2814 (EO2): the SEP's block. The A2I
+    // control keeps bit 0 beside "empty" (bit 17) and has the pointers of
+    // the one message sent and taken (bits 8 and 12). The request of type
+    // 0x1b to the boot ROM is answered in the write that sends it: the I2A
+    // control has no "empty" bit, a count of 1 (bit 20) and the write
+    // pointer 1, and the reply is from endpoint 0xff with type 0x7f. The
+    // test kernel's second request has the type 2, get status, which the
+    // model answers since card #2814: the label `sep_silent` is from
+    // before. The I2A control has a count of 1 again, with the write
+    // pointer 2 and the read pointer 1.
+    assert_eq!(values["sep_a2i"], 0x2_1101);
+    assert_eq!(values["sep_i2a"], 0x10_0100);
     assert_eq!(values["sep_reply"], 0x7f_00ff);
-    assert_eq!(values["sep_silent"], 0x2_0000);
+    assert_eq!(values["sep_silent"], 0x10_1200);
     // HM2.
     let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
     assert!(
@@ -508,13 +513,15 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     );
     assert!(hv_log.contains("written by V3"), "{hv_log}");
     assert!(
-        hv_log.contains("apple/sep: the boot ROM is asked to invalidate the HMAC"),
+        hv_log.contains(
+            "apple/sep: the boot ROM: invalidate the HMAC (endpoint 0xff, tag 0x0, type 0x1b"
+        ),
         "{hv_log}"
     );
     assert!(
         hv_log.contains(
-            "apple/sep: a message with no answer of ours (Q14 = O1): endpoint 0xff, tag 0x0, \
-             type 0x2, parameter 0x0, data 0x0"
+            "apple/sep: the boot ROM: get status (endpoint 0xff, tag 0x0, type 0x2, parameter \
+             0x0, data 0x0; the stage is Rom): answered with the type 0x66"
         ),
         "{hv_log}"
     );

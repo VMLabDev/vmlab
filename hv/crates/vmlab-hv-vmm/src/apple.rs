@@ -200,6 +200,8 @@
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks
 //! the user's tree against its address. Our own tree does not name it.
+//! Card #2814 (MC12g) wires the node's four interrupts to the mailbox and
+//! loads the SEP firmware into the `SEPFW` region as a whole Image4.
 
 pub mod cpu;
 pub mod kernel_collection;
