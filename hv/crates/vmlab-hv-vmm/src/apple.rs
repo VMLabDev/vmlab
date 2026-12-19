@@ -1329,7 +1329,8 @@ impl IbootMemory {
     /// The memory as the boot stage writes it at every power-on: zeros
     /// from the base to the panic region, and in the first table of each
     /// region the entry of bus address 0, which points at the region's
-    /// second table.
+    /// second table. In the second table of the stream of each DCP the
+    /// pages of its firmware ([`IbootMemory::dcp_mappings`]).
     pub fn loads(&self, ram: u64) -> Vec<(u64, Vec<u8>)> {
         let end = panic_base(ram).expect("the layout has a panic region");
         let mut bytes = vec![0u8; (end - self.base) as usize];
@@ -1337,7 +1338,44 @@ impl IbootMemory {
             let table = (start - self.base) as usize;
             bytes[table..table + 8].copy_from_slice(&dart::pte(start + PAGE).to_le_bytes());
         }
+        for (entry, page) in self.dcp_mappings() {
+            let at = (entry - self.base) as usize;
+            bytes[at..at + 8].copy_from_slice(&dart::pte(page).to_le_bytes());
+        }
         vec![(self.base, bytes)]
+    }
+
+    /// The entries of the second table of the stream 0 of `dart-dcp` and
+    /// of `dart-dcpext` that map the firmware of their DCP (card #2804,
+    /// YC7 of MC16): each page of the code segment and then of the data
+    /// segment from bus address 0 on, where `segment-ranges` of V3ab puts
+    /// them in the coprocessor's space. Each is the address of the entry
+    /// and the page that it maps. iBoot maps a firmware that it loaded in
+    /// the coprocessor's DART (T2: m1n1 gives the DCP's segments to Linux
+    /// at their bus addresses), and the 13.5 kernel allocates bus
+    /// addresses around what the tables map: with empty tables it hands
+    /// RTBuddy bus address 0, which RTBuddy refuses (a trace; mark TR).
+    pub fn dcp_mappings(&self) -> Vec<(u64, u64)> {
+        let mut entries = Vec::new();
+        for (dart, firmware) in [map::DCP_DART, map::DCPEXT_DART]
+            .into_iter()
+            .zip(self.dcp_firmware)
+        {
+            let Some(n) = TABLE_REGIONS
+                .iter()
+                .position(|(base, _, stream, _)| *base == dart && *stream == 0)
+            else {
+                continue;
+            };
+            let second = self.regions[n].0 + PAGE;
+            let pages = [firmware.code, firmware.data]
+                .into_iter()
+                .flat_map(|(address, size)| (0..size / PAGE).map(move |k| address + k * PAGE));
+            for (index, page) in pages.enumerate() {
+                entries.push((second + 8 * index as u64, page));
+            }
+        }
+        entries
     }
 }
 

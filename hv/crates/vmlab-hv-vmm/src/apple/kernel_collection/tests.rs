@@ -993,21 +993,53 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
             "TTBR 0 is the address of l2-tt"
         );
         assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
-        // The first table points at the second for bus address 0, and
-        // every other entry of the region is 0.
+        // The first table points at the second for bus address 0. On the
+        // stream of a DCP the second maps the three pages of its firmware
+        // from bus address 0 (V3ab, card #2804). Every other entry of the
+        // region is 0.
         assert_eq!(ram64(*start), dart::pte(start + PAGE));
+        let firmware = match (*base, *stream) {
+            (map::DCP_DART, 0) => Some(iboot.dcp_firmware[0]),
+            (map::DCPEXT_DART, 0) => Some(iboot.dcp_firmware[1]),
+            _ => None,
+        };
         let mut region = vec![0u8; (pages * PAGE) as usize];
         assembled
             .ram
             .device_mem
             .read_slice(&mut region, GuestAddress(*start))
             .unwrap();
-        assert!(region[8..].iter().all(|byte| *byte == 0));
+        let mapped = if let Some(firmware) = firmware {
+            let pages = [firmware.code.0, firmware.data.0, firmware.data.0 + PAGE];
+            for (index, page) in pages.into_iter().enumerate() {
+                assert_eq!(ram64(start + PAGE + 8 * index as u64), dart::pte(page));
+            }
+            3
+        } else {
+            0
+        };
+        let second = PAGE as usize;
+        assert!(region[8..second].iter().all(|byte| *byte == 0));
+        assert!(region[second + 8 * mapped..].iter().all(|byte| *byte == 0));
         assert_eq!(*end, start + pages * PAGE);
-        // A device behind the stream reaches nothing yet.
+        // A device behind the stream reaches the firmware of its DCP and
+        // nothing else yet.
         let mut probe = dart::Dart::new("probe", assembled.ram.device_mem.clone(), true);
         probe.set_boot_streams(&[(*stream, dart::ttbr(*start))]);
-        assert_eq!(probe.translate(*stream, 0, false), Err(dart::Fault::NoPte));
+        match firmware {
+            Some(firmware) => {
+                assert_eq!(probe.translate(*stream, 0, false), Ok(firmware.code.0));
+                assert_eq!(
+                    probe.translate(*stream, 2 * PAGE + 8, false),
+                    Ok(firmware.data.0 + PAGE + 8)
+                );
+                assert_eq!(
+                    probe.translate(*stream, 3 * PAGE, false),
+                    Err(dart::Fault::NoPte)
+                );
+            }
+            None => assert_eq!(probe.translate(*stream, 0, false), Err(dart::Fault::NoPte)),
+        }
         assert_eq!(
             probe.translate(*stream, 64 << 20, false),
             Err(dart::Fault::NoPmd)
