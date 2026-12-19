@@ -2438,6 +2438,7 @@ mod tests {
             balloon: None,
             apple_dcp_endpoints: Vec::new(),
             apple_typec_host: None,
+            apple_usb2_phy_gate: false,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,

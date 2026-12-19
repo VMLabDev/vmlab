@@ -1133,6 +1133,109 @@ fn m1n1_with_the_role_patch_asks_for_the_device_role_and_a_host_enumerates_its_p
     machine.quit();
 }
 
+/// Phase macos-m1 MC6q (card #2840): m1n1 v1.9.9 with the path patch
+/// (`hv/scripts/m1n1-usb-path`, `VMLAB_SCREEN=1 VMLAB_USB_ROLE=1
+/// VMLAB_USB_PATH=1`) on a machine whose second type C port has a USB host
+/// on its cable and whose USB 2.0 wires there need the PHY powered on as
+/// Linux's driver leaves it (`apple_usb2_phy_gate`). m1n1's own bring-up
+/// (A0) gets no host, the Linux order (A1) does, the page says so, and the
+/// host enumerates the proxy that m1n1 then starts on that state.
+/// `hv/scripts/m1n1-usb-path/build.sh` builds the Mach-O that
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_PATH` names. The host is a fake inside
+/// vmlab-hv: no USB device of the test machine is opened.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the path build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_PATH") else {
+        eprintln!(
+            "skipping S1 apple m1n1 path: set VMLAB_HV_TEST_APPLE_M1N1_USB_PATH \
+             (hv/scripts/m1n1-usb-path/build.sh)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-path-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &m1n1,
+        &console,
+        1,
+        &none,
+        &none,
+        None,
+        &serde_json::json!({"apple_typec_host": 1, "apple_usb2_phy_gate": true}),
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::cd321x=info,\
+             vmlab_hv_devices::apple::atcphy=info,vmlab_hv_devices::usb::dwc3=info",
+        ),
+    );
+    let log = machine.wait_for("Running proxy...");
+    eprintln!("== m1n1 ==\n{log}");
+    // What m1n1 printed as it tried, and the lines of its page for the port
+    // with the host. Port 0 has no host and so no attempt.
+    for line in [
+        "vmlab: hpm1 SWUF res 0",
+        "vmlab: usb0 has no USB 2.0 data connection, no attempt",
+        "vmlab: usb1 A0 m1n1: no host, 0 events",
+        "vmlab: usb1 A1 linux: host,",
+        "USB1: initialized",
+        "vmlab MC6q path page, chip 8103",
+        "usb1 path  : ds 00000091 host at A1 linux",
+        "end of page",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let attempt = |name: &str| {
+        log.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("the page lacks {name:?}\n{log}"))
+            .to_string()
+    };
+    assert!(attempt("usb1 A0 m1n1  :").ends_with(" none"), "{log}");
+    assert!(attempt("usb1 A1 linux :").ends_with(" HOST"), "{log}");
+    assert!(!log.contains("usb1 A2 "), "no attempt after the one a host answers\n{log}");
+    // The host of the model, which m1n1 serves from its proxy loop.
+    let enumerated = "apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1, \
+                      configuration 1 with 4 interfaces";
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let hv = loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains(enumerated) {
+            break hv;
+        }
+        assert!(
+            Instant::now() < deadline && !hv.contains("the host gave the device up"),
+            "the host did not enumerate the proxy\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    eprintln!("== vmlab-hv ==\n{hv}");
+    let at = |line: &str| {
+        hv.find(line)
+            .unwrap_or_else(|| panic!("the log of vmlab-hv lacks {line:?}\n{hv}"))
+    };
+    let gated = at("apple: the USB 2.0 wires of type C port 1 are gated on its PHY");
+    let powered = at("apple/regs@502a90000: the USB 2.0 PHY is powered on for the device role");
+    let link = at("apple/usb1: a host is on the USB 2.0 wires, it resets the bus");
+    assert!(
+        gated < powered && powered < link && link < at(enumerated),
+        "the order of the PHY and the link\n{hv}"
+    );
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (

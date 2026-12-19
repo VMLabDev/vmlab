@@ -165,3 +165,43 @@ fn a_pipe_handler_handed_over_by_the_boot_stage_is_on_the_dummy_phy() {
     block.restore_state(&saved).unwrap();
     assert_eq!(read(&mut block, PIPEHANDLER_MUX_CTRL), usb3);
 }
+
+/// Phase macos-m1 MC6q (card #2840): the USB 2.0 PHY is powered on for
+/// the device role after Linux's order (`atcphy_usb2_power_on`, then
+/// `atcphy_usb2_set_mode`), and not after m1n1 v1.9.9's five writes of
+/// `usb_phy_bringup`, which leave the APB reset of `CTL` asserted. The
+/// values are the bits of `atc.c` and the two constants of m1n1's
+/// `src/usb.c` (W2), not values of a Mac.
+#[test]
+fn the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only() {
+    let mut phy = Usb2Phy::named("apple/usb2phy0");
+    let powered = phy.powered();
+    // m1n1 v1.9.9.
+    write(&mut phy, USB2PHY_SIG, 0x01c1_000f);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_RESET | USB2PHY_CTL_PORT_RESET);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET);
+    write(&mut phy, USB2PHY_CTL, 0);
+    write(&mut phy, 0x1c, 0x008c_0813);
+    write(&mut phy, USB2PHY_USBCTL, USB2PHY_USBCTL_RUN);
+    assert!(!powered.load(Ordering::SeqCst), "m1n1 leaves the APB reset asserted");
+    // Linux: power off, then on, then the device role.
+    write(&mut phy, USB2PHY_USBCTL, 4);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_SIDDQ | USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET);
+    let sig = read(&mut phy, USB2PHY_SIG);
+    write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET);
+    write(&mut phy, USB2PHY_CTL, 0);
+    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_APB_RESET_N);
+    write(&mut phy, USB2PHY_USBCTL, USB2PHY_USBCTL_RUN);
+    assert!(powered.load(Ordering::SeqCst), "Linux's order powers it on");
+    // The host role is not the device role.
+    write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE | USB2PHY_SIG_HOST);
+    assert!(!powered.load(Ordering::SeqCst));
+    write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE);
+    assert!(powered.load(Ordering::SeqCst));
+    // A restore of a powered-off block says so.
+    let state = Usb2Phy::named("apple/usb2phy0").save_state().unwrap();
+    phy.restore_state(&state).unwrap();
+    assert!(!powered.load(Ordering::SeqCst));
+}

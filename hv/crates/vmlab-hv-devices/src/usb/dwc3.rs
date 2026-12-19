@@ -127,6 +127,16 @@ impl Dwc3 {
         self
     }
 
+    /// Gate the device half's link on the USB 2.0 PHY's flag as well
+    /// (phase macos-m1 MC6q, card #2840,
+    /// [`crate::apple::atcphy::Usb2Phy::powered`]). Nothing on a front end
+    /// without a device half.
+    pub fn gate_on_phy(&mut self, phy: Arc<AtomicBool>) {
+        if let Some(device) = self.device.as_mut() {
+            device.gate_on_phy(phy);
+        }
+    }
+
     /// What the host on the cable found, or `None` on a port without one.
     pub fn enumeration(&self) -> Option<&Enumeration> {
         self.device.as_ref().map(DeviceSide::enumeration)
