@@ -2141,6 +2141,236 @@ fn an_xhci_is_behind_port_1_of_the_pcie_host_and_an_idle_port_has_an_empty_trace
     );
 }
 
+/// What `apcie_host` places on the bus: the base, the size and the device.
+type Placed = (u64, u64, Arc<Mutex<dyn BusDevice>>);
+
+/// The PCIe host of MC7f's tests, made by `apcie_host` for a macOS kernel
+/// collection or for the m1n1 path, with what it placed on the bus.
+struct PcieParts {
+    placed: Vec<Placed>,
+    xhci: Arc<Mutex<XhciController>>,
+}
+
+impl PcieParts {
+    /// A made-up bus number behind root port 1, and a made-up place for
+    /// the BAR of the xHCI in the 32-bit window.
+    const BUS: u64 = 5;
+    const BAR_PCI: u64 = map::APCIE_MMIO32_PCI + 0x10_0000;
+    const BAR_CPU: u64 = map::APCIE_MMIO32 + 0x10_0000;
+
+    fn new(assembled: &crate::virt::Assembled, macos: bool) -> Self {
+        let virt = assembled.shared.virt.get().unwrap();
+        let apple = virt.apple.as_ref().unwrap();
+        let mut placed = Vec::new();
+        let mut files = Vec::new();
+        let xhci = apcie_host(
+            &assembled.ram,
+            &apple.aic,
+            None,
+            macos,
+            &mut |base, size, device| {
+                placed.push((base, size, device));
+                Ok(())
+            },
+            &mut files,
+        )
+        .unwrap();
+        Self { placed, xhci }
+    }
+
+    fn at(&self, address: u64) -> (Arc<Mutex<dyn BusDevice>>, u64) {
+        let (base, _, device) = self
+            .placed
+            .iter()
+            .find(|(base, size, _)| (*base..*base + *size).contains(&address))
+            .unwrap_or_else(|| panic!("nothing is placed at {address:#x}"));
+        (device.clone(), address - base)
+    }
+
+    fn read32(&self, address: u64) -> u32 {
+        let (device, offset) = self.at(address);
+        let mut word = [0u8; 4];
+        device.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    }
+
+    fn write32(&self, address: u64, value: u32) {
+        let (device, offset) = self.at(address);
+        device.lock().write(offset, &value.to_le_bytes());
+    }
+
+    fn ecam(bus: u64, reg: u64) -> u64 {
+        map::APCIE_CONFIG + (bus << 20) + reg
+    }
+
+    /// The link of port 1, a bus number behind its root port, then the
+    /// BAR of the xHCI sized, placed and turned on with bus mastering, as
+    /// a guest does it. The size that the guest finds.
+    fn bring_up(&self) -> u64 {
+        let port = map::APCIE_PORT[map::APCIE_XHCI_PORT];
+        self.write32(
+            port + pcie::reg::PORT_APPCLK as u64,
+            pcie::reg::PORT_APPCLK_EN,
+        );
+        self.write32(
+            port + pcie::reg::PORT_PERST as u64,
+            pcie::reg::PORT_PERST_OFF,
+        );
+        self.write32(
+            port + pcie::reg::PORT_LTSSMCTL as u64,
+            pcie::reg::PORT_LTSSMCTL_START,
+        );
+        self.write32(
+            Self::ecam(0, ((map::APCIE_XHCI_PORT as u64) << 15) + 0x18),
+            (Self::BUS as u32) << 16 | (Self::BUS as u32) << 8,
+        );
+        let function = |reg: u64| Self::ecam(Self::BUS, reg);
+        assert_eq!(self.read32(function(0)), PCIE_XHCI.id);
+        self.write32(function(0x10), u32::MAX);
+        let sized = u64::from(!(self.read32(function(0x10)) & !0xf)) + 1;
+        self.write32(function(0x10), Self::BAR_PCI as u32);
+        self.write32(function(0x14), (Self::BAR_PCI >> 32) as u32);
+        self.write32(function(4), 6);
+        assert_eq!(self.read32(Self::BAR_CPU) & 0xff, 0x40, "CAPLENGTH");
+        sized
+    }
+}
+
+/// MC7f, stop G4: under a macOS kernel collection the BAR of the xHCI
+/// behind port 1 of the PCIe host holds every offset that the driver of
+/// macOS 13.5 touches, so that no access of it leaves the BAR. The driver
+/// goes by the part that the tree names (`compatible` of `pcie-xhci`) and
+/// touches three words from 0x8094 to 0x80ec; `PCIE_XHCI_VENDOR_END` is
+/// from our model's log of run `f1`. The check is made as a guest makes
+/// it: the BAR is sized and placed through the ECAM, and the words are
+/// read through the window. With the larger BAR the function decodes them
+/// (0, and no write is kept). On the m1n1 path the BAR is qemu-xhci's, the
+/// same address is past it, and nothing decodes it: a master abort, all
+/// ones. A real kernel has another device's mapping there.
+#[test]
+fn the_bar_of_the_pcie_xhci_under_macos_holds_the_words_its_driver_touches() {
+    const VENDOR: [u64; 3] = [0x8094, 0x80c0, 0x80ec];
+    const BAR: u64 = PcieParts::BAR_CPU;
+    assert!(VENDOR.iter().all(|&at| at + 4 <= PCIE_XHCI_VENDOR_END));
+    // Inside the larger BAR, past qemu-xhci's, in whole pages of the kernel.
+    const {
+        assert!(PCIE_XHCI_VENDOR_END <= PCIE_XHCI_BAR);
+        assert!(PCIE_XHCI_VENDOR_END > vmlab_hv_devices::usb::BAR_SIZE);
+        assert!(PCIE_XHCI_BAR.is_multiple_of(PAGE));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let bar = |parts: &PcieParts| vmlab_hv_devices::PciDevice::bars(&*parts.xhci.lock())[0].size;
+
+    let macos = PcieParts::new(&assembled, true);
+    assert_eq!(bar(&macos), PCIE_XHCI_BAR);
+    assert_eq!(macos.bring_up(), PCIE_XHCI_BAR, "the guest sizes it so");
+    for offset in VENDOR {
+        assert_eq!(macos.read32(BAR + offset), 0, "{offset:#x}");
+        macos.write32(BAR + offset, u32::MAX);
+        assert_eq!(macos.read32(BAR + offset), 0, "{offset:#x}");
+    }
+    assert_eq!(
+        macos.read32(BAR + PCIE_XHCI_BAR),
+        u32::MAX,
+        "the BAR ends there"
+    );
+
+    let m1n1 = PcieParts::new(&assembled, false);
+    assert_eq!(bar(&m1n1), vmlab_hv_devices::usb::BAR_SIZE);
+    assert_eq!(m1n1.bring_up(), vmlab_hv_devices::usb::BAR_SIZE);
+    for offset in VENDOR {
+        assert_eq!(m1n1.read32(BAR + offset), u32::MAX, "{offset:#x}");
+    }
+}
+
+/// MC7f, stop Y24: the xHCI behind port 1 of the PCIe host under a macOS
+/// kernel collection does its DMA through the stream of the function
+/// (`pcie::FUNCTION_SID`) of the port's DART, through the tables as they
+/// are at each access. The kernel's order is the one of MC6y's Y2 (run
+/// `j5`: translate in the TCR of the stream, then a TTBR, then the
+/// mapping, with no write of STREAMS_ENABLE and no invalidation), so the
+/// stream is enabled at power-on. Before that the model took no command:
+/// the driver rang the command doorbell, waited 2 s, aborted the command
+/// ring and turned the port off (run `j3`). On the m1n1 path the DART
+/// has no stream enabled at power-on, as before.
+#[test]
+fn the_pcie_xhci_under_macos_takes_a_command_through_the_tables_of_its_ports_dart() {
+    use vm_memory::GuestAddress;
+    const BAR: u64 = PcieParts::BAR_CPU;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let ram = &assembled.ram.mem;
+    let dart = map::APCIE_DART[map::APCIE_XHCI_PORT];
+    let stream = u64::from(pcie::FUNCTION_SID);
+
+    let m1n1 = PcieParts::new(&assembled, false);
+    assert_eq!(m1n1.read32(dart + dart::reg::STREAMS_ENABLE), 0);
+
+    let macos = PcieParts::new(&assembled, true);
+    assert_eq!(
+        macos.read32(dart + dart::reg::STREAMS_ENABLE),
+        1 << stream,
+        "the kernel never writes it"
+    );
+    macos.bring_up();
+    // Bus page 1 is a page of RAM: the segment table of the event ring at
+    // its start, the event ring and the command ring behind it.
+    let (l1, l2, page) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    let (erst, events, commands) = (0x4000u64, 0x4100u64, 0x4800u64);
+    ram.write_slice(&events.to_le_bytes(), GuestAddress(page))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(page + 8))
+        .unwrap();
+    // A No Op command (type 23) with its cycle bit.
+    ram.write_slice(
+        &((23u32 << 10) | 1).to_le_bytes(),
+        GuestAddress(page + 0x800 + 12),
+    )
+    .unwrap();
+    let event = || {
+        let mut trb = [0u8; 16];
+        ram.read_slice(&mut trb, GuestAddress(page + 0x100))
+            .unwrap();
+        let word = |n: usize| u32::from_le_bytes(trb[n * 4..n * 4 + 4].try_into().unwrap());
+        (word(2), word(3))
+    };
+    let start_and_ring = || {
+        macos.write32(BAR + 0x40, 2);
+        macos.write32(BAR + 0x1028, 1);
+        macos.write32(BAR + 0x1030, erst as u32);
+        macos.write32(BAR + 0x1038, events as u32);
+        macos.write32(BAR + 0x58, commands as u32 | 1);
+        macos.write32(BAR + 0x78, 1);
+        macos.write32(BAR + 0x40, 1);
+        macos.write32(BAR + 0x2000, 0);
+    };
+    // Nothing translates yet: the controller halts on its first access.
+    start_and_ring();
+    assert_eq!(event(), (0, 0));
+    assert_eq!(macos.read32(BAR + 0x44) & 0x1001, 0x1001);
+    // The kernel's order: translate, a TTBR, then the mapping.
+    macos.write32(dart + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+    macos.write32(
+        dart + dart::reg::TTBR + 16 * stream,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = page | dart::PTE_VALID | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    start_and_ring();
+    let (status, control) = event();
+    assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
+    assert_eq!(status >> 24, 1, "{status:#x}");
+    assert_eq!(macos.read32(BAR + 0x44) & 0x1001, 0, "the controller runs");
+}
+
 /// Card Z11: a description with the ANS2's disk.
 fn with_ans(dir: &Path) -> MachineDescription {
     let mut desc = description(dir);

@@ -9917,3 +9917,299 @@ calls the composer's `isc_container`.
   (MC6g, MC6i, MC12c, MC12e, MC12f), `MS6-REPORT.md` (YC7) and
   `MS7-REPORT.md` (GPU YC4) of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC7f: G4 is an access past the BAR of the xHCI behind the PCIe host: the driver takes the controller for the part that the tree names and touches three words above 0x8000, and the model's BAR ended at 16 KiB. Fixed, and the next stop with it: the model took no command of that controller (Y24)
+
+Card #2818, 2026-12-19. Base: `next` at `300ca8789` (with MC7e, the GPU
+work of #2806 and the display work of #2804). Work folder on helios:
+`b2818`. The composer, the APFS writer, the SEP device, the boot tasks,
+the m1n1 patch, the DCP, IOMFB and AFK models and the PMP model are not
+touched.
+
+By V6 and MD10 this section holds names, counts, sizes, reg numbers,
+offsets and times. No Apple binary was disassembled or changed (MD2,
+MD3). What the driver does is read from our models' own logs, from the
+guest's page tables and from the kernel's console, and described in our
+own words. No setting turns a check of the guest off (ST5). No real USB
+or PCIe device of helios was claimed: the devices are the model's.
+
+## The result in short
+
+- **J1. G4 cannot be seen on `next` as it is.** Every boot of `next`
+  takes the panic of D7 (MS6-REPORT.md, YC7: the ring check of the
+  display driver, open) at 10.4 to 13.2 s, 13 of 13 boots, with the GPU
+  on or off and with four log filters. The links of the PCIe host come
+  up at 10.1 to 11.6 s and the first access to the BAR of the xHCI at
+  10.7 to 12.4 s, so D7 ends the boot before or just as the driver of
+  that xHCI starts. G4 was measured with a scratch build that leaves the
+  two display nubs as they were before #2804 (no commit).
+- **J2. G4 came, and its cause is named.** With that scratch build, 1
+  of 8 boots under the conditions of #2806 took the data abort (run
+  `g5`, 15.8 s). The address of the fault is the kernel's mapping of the
+  BAR of the xHCI plus 0x80c0. The tree names the controller of a real
+  J274, an FL1100, in `compatible` of `pcie-xhci` and in a property
+  name of that node, and the
+  driver goes by that name, not by the PCI IDs of the model: before it
+  starts the controller it reads and writes three words of the BAR, at
+  0x8094, 0x80c0 and 0x80ec. The model's BAR was qemu-xhci's 16 KiB, so
+  these words were two 16 KiB pages past the kernel's mapping of the
+  BAR, in whatever the kernel had mapped there. See "G4".
+- **J3. No range, BAR or `reg` of the model overlaps another.** The
+  write left the BAR on the guest's side. The third `reg` of
+  `/arm-io/pmp` took it in the runs of #2806 because the kernel maps
+  that range read-only and, in those runs, right behind the BAR.
+- **J4. G4 is fixed** (`fc00050f9`): under a macOS kernel collection
+  the BAR of that xHCI is 64 KiB, and the bytes past the xHCI registers
+  read 0 and take no write. After: 24 of 24 boots under the conditions
+  of #2806 with no abort and the three words inside the BAR.
+- **J5. The next stop, Y24, is fixed** (`8b1d8e4df`): the model took no
+  command of that controller, the driver gave up after 2.0 s and turned
+  the port off. The kernel never enables the stream of the port's DART
+  and invalidates nothing, as MC6y found for a type C port. With the
+  stream on at power-on and the DMA through a walk of the tables, the
+  command completes in 24 of 24 boots.
+- **J6. The chain ends with no stop left on this path.** The controller
+  has no device. Its driver starts it, powers the eight root ports,
+  finds nothing connected, and 2.0 s later saves the registers, stops
+  the controller in order and takes PERST# of the port. With a device
+  on it (a scratch run, `k1`) the driver enumerates the device to its
+  address and stops where the type C ports stop, at Y21.
+
+## The stops
+
+Times are host times of vmlab-hv, with one to eight runs on the host.
+The console of these runs has no kernel time.
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| G4 | 15.8 s (run `g5`, eight runs on the host). About 11.1 s in #2806 | a data abort of the kernel, a write permission fault at level 3, in 1 of 8 boots. In the other 7 the same write goes somewhere else and nothing reports it | the driver touches three words above 0x8000 of a BAR that ends at 0x4000 | `fc00050f9` |
+| Y24 | the doorbell at 11.70 s, the port off at 14.35 s (run `j3`, alone) | the driver rings the command doorbell, no command completes, 2.0 s later it aborts the command ring, halts the controller, turns MSI-X off and takes PERST# | the stream of the function in `dart-apcie1` was off, and the model's window of it never saw the pages | `8b1d8e4df` |
+
+## G4: three words past the BAR
+
+- **Measured on `next` (task 1).** Runs `a1` to `a6`, `b1` to `b3`,
+  `c1` to `c4`: the RAM disk root, 8 vCPUs, 8 GiB, the GPU on and off,
+  the log filter of #2806 and three others, six of the runs side by
+  side. All 13 take the trap of a panic at 10.4 to 13.2 s. The panic
+  text has no data abort. Its backtrace names `IOSlaveProcessor`,
+  `AppleFirmwareKit`, `AppleA7IOP` and `RTBuddy`, and the model's log
+  has the message of the DCP that YC7 describes for D7. So this is D7,
+  and it is in every boot.
+- **The scratch build.** Two environment switches in an ignored
+  checkout: the tree fill leaves out V3ac and the two DCPs do not run
+  at the handover, which is the machine before #2804. One line of the
+  CPU core's log for each write fault of the kernel, and one for each
+  access of the PCIe xHCI (the offset, no value). None is in a commit.
+- **The kernel's mappings.** A walk of the kernel's page tables of a
+  paused run (run `e1`; T1SZ 17, 16 KiB pages, 356 tables, 93262 leaves
+  that map a device). The first page of the third `reg` of `/arm-io/pmp`
+  (`reg` 2, 0x23b500000, 0x80000 bytes) is mapped once, read-only. The
+  BAR (0x6c0100000, one page) is mapped once, read and write, among the
+  mappings of other devices. What follows it differs from run to run:
+  in eight runs the page two after the BAR was unmapped in five, and a
+  page of another device in three (`nb.py`, runs `g1` to `g8`).
+- **The accesses.** With a BAR of 64 KiB in the scratch build (run
+  `f1`) the model's log shows, after the MSI-X table and the capability
+  registers: two words of the configuration space at 0xf4 and 0xf8
+  written, then 0x80c0 read, written and read, 0x80ec read, written and
+  read twice, and 0x8094 read, written and read. Then the driver reads
+  USBSTS and starts the controller. With every one of these words
+  reading 0 and keeping nothing, it goes on.
+- **The abort itself.** Run `g5` (the 16 KiB BAR again, eight runs side
+  by side): the panic text names a data abort, the last write fault of
+  the kernel is a permission fault at level 3, its address has the page
+  offset 0xc0, and the page two before it translates to 0x6c01000c0,
+  the BAR. That is the write of 0x80c0. A read of the same address
+  passes on a read-only page, which is what #2806 saw.
+- **Why the PMP.** #2806 found the address in the third `reg` of the
+  PMP. That range is the one read-only device mapping near the BAR. In
+  run `g5` the page behind the BAR was another read-only page. In the
+  runs with no abort the write went to a writable page or to none
+  seen: 7 of 8 here, 9 of 12 in #2806. A write into another device's
+  register with no report is the worse half of the fault.
+- **The part.** `compatible` of `pcie-xhci` names the part of a real
+  J274. Its node has 20 properties and 4 children, one property with
+  the part's name in it (`usb-fl1100-gpe-index`). The three offsets are
+  no register of the xHCI specification. What they do in the real part
+  is in no open text that was read.
+- **The fix.** `XhciController::set_bar_size`: BAR 0 takes a larger
+  power of two, the registers stay where they are, and the bytes after
+  them read 0 and take no write. No state is added, so a snapshot is as
+  before. `apple::PCIE_XHCI_BAR` is 64 KiB, the smallest power of two
+  that holds 0x80ec and is whole pages of the kernel. Only under a
+  macOS kernel collection: the m1n1 path keeps qemu-xhci's BAR, which
+  Linux sizes and drives as before.
+
+## Y24: the stream of the function in the port's DART
+
+- **The trace (runs `j3`, `j5`).** After the fix of G4 the driver sets
+  up the three interrupters, writes the command ring pointer, runs the
+  controller and rings the command doorbell. The model logs the
+  doorbell and no command. 2.0 s later the driver writes Command Abort,
+  halts, and turns the port off. The log of `dart-apcie1` shows the
+  kernel's order: the TTBR of streams 1 to 15 cleared and translate
+  set in their TCRs, later a TTBR for stream 1, and no write of
+  STREAMS_ENABLE. A trial with the DMA through a walk of the tables
+  alone (run `j4`) gave a DART fault ("no TTBR" for stream 1) and a
+  panic 2 ms after the doorbell: the stream was off in the model.
+- **The cause** is the one of MC6y's Y2 and MC7d's K4 for the type C
+  ports, on the other DART: the 13.5 kernel never writes STREAMS_ENABLE
+  of a DART that it sets up, and it maps a buffer and invalidates
+  nothing. The PCIe xHCI still read its rings through a window of the
+  DART that learns of a page at an invalidation.
+- **The fix.** Under a macOS kernel collection stream 1
+  (`pcie::FUNCTION_SID`) of `dart-apcie1` is enabled at power-on, and
+  the xHCI reads and writes through `DartBus`, the walk at each access.
+  The m1n1 path keeps the window and a DART with no stream enabled.
+- **After it (runs `j6`, `m1` to `o8`).** The No Op command completes
+  at once. The driver reads the two protocol capabilities, writes the
+  status registers of the eight root ports, takes its events, and
+  2.0 s after the start saves the registers of the controller, stops
+  the command ring (the model answers with the event for it), halts,
+  turns MSI-X off and takes PERST# of port 1. The link stays down for
+  the rest of the boot (run `pc1`, 135 s). An orderly end: no abort of
+  the command ring, and no error of the DART.
+- **With a device (run `k1`, scratch).** The model's tablet left on
+  root port 5 of this controller: Enable Slot, Address Device, Evaluate
+  Context, Stop Endpoint and Set TR Dequeue Pointer complete, 56 event
+  ring updates, no Configure Endpoint, and the port stays on for the 45
+  s of the run. That is where the type C ports stop (Y21: the match of
+  a HID interface waits for user space). The machine has no description
+  key for a device on these ports, and none is added.
+
+## The tests
+
+- `usb::tests::a_controller_with_a_larger_bar_decodes_all_of_it_and_keeps_nothing_past_its_registers`
+  (`vmlab-hv-devices`): the sizes that are refused, the size in the
+  BAR, the capability registers in place, 0 and no kept write at the
+  three offsets and at both ends of the new part, the same snapshot
+  bytes after it, and the size after a reset of the controller.
+- `apple::tests::the_bar_of_the_pcie_xhci_under_macos_holds_the_words_its_driver_touches`
+  (`vmlab-hv-vmm`): the check for no access outside the BAR, made as a
+  guest makes it. The BAR is sized and placed through the ECAM and read
+  through the window. Under macOS the three offsets are decoded by the
+  function and the first byte after the BAR is a master abort. On the
+  m1n1 path the three offsets are a master abort. The three offsets and
+  `PCIE_XHCI_VENDOR_END` are from our model's log of run `f1`.
+- `apple::tests::the_pcie_xhci_under_macos_takes_a_command_through_the_tables_of_its_ports_dart`
+  (`vmlab-hv-vmm`): STREAMS_ENABLE of the port's DART at power-on under
+  macOS and on the m1n1 path, the halt of the controller while nothing
+  translates, and a No Op command that completes after the kernel's
+  order of writes, with no invalidation.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| A BAR of 64 KiB for the xHCI behind port 1 under a macOS kernel | TR (runs `f1`, `g5`), D for the size | a driver that touches an offset past 0x10000. The real part's BAR size was not read |
+| The words past the xHCI registers read 0 and keep nothing | TR (the driver goes on, 24 boots) | a later macOS that checks what it wrote there |
+| Stream 1 of `dart-apcie1` enabled at power-on, DMA by a walk | TR (runs `j5`, `j6`), as MC6y's Y2 | a kernel that writes STREAMS_ENABLE itself: the write then decides |
+
+## Seen beside the task
+
+- **F3. D7 ends every boot of `next` at about 11 s** (J1). It is the
+  open stop of the display chain, and it hides every stop after it: the
+  PCIe xHCI, the GPU's firmware conversation, and the USB input that
+  MC7e measured. The measurements of this card needed a scratch build
+  for that reason.
+- **F4. The Broadcom function behind port 2 has the same two faults
+  as Y24.** Its DMA is a window of stream 1 of `dart-apcie2`, and that
+  DART has no stream enabled at power-on. No driver was seen using it:
+  the kernel sets the port up and nothing more follows in these boots.
+  Not changed here.
+- **F1 of MC7e is still there**: the restart of the RAM disk system
+  ends in a panic at 135 s in run `pc1`.
+- **The composed disk** (runs `pa1`, `pa2`, a copy-on-write copy of the
+  disk of `b2793/compose-d`, with the scratch build): the PCIe xHCI
+  runs the same way (the three words, the command, the port off), and
+  the boot then stops at 33.9 s with eight runs on the host, the place
+  of S16.
+
+## Risks
+
+- **R1.** Until D7 is passed, `next` does not reach the code that these
+  two fixes serve. They are proven by the three tests and by the boots
+  of the scratch build, not by a boot of `next` alone.
+- **R2.** The three words are unknown registers. A driver that waits
+  for a bit of them would stop there. The 13.5 driver does not.
+- **R3.** A snapshot of a macOS machine from before this card restores
+  with a BAR of the new size at the old address. 0x6c0100000, where the
+  kernel puts it, is a multiple of 64 KiB.
+
+## The runs
+
+All on helios, in `b2818`, the 13.5 boot set read in place from
+`b2756/set`, 8 GiB, 8 vCPUs, no NIC, a blank disk of 16 GiB on the
+ANS2, `gpu = "agx"` unless said. "Loud" is the log filter of #2806 (the
+device pages, the GPU, the ASCs, RTKit, the power manager). "Scratch"
+is the build described under "G4".
+
+| Run | Build and conditions | Result |
+|---|---|---|
+| `a1` to `a6` | `next`, loud, six side by side, 30 s asked | D7 at 10.8 to 13.2 s, 6 of 6 |
+| `b1` to `b3`, `c1` to `c4` | `next`, the GPU on and off, with and without the input devices, four log filters | D7 at 10.6 to 12.3 s, 7 of 7 |
+| `d1` to `d8` | scratch, loud, eight side by side, 50 s | no trap, 8 of 8. 201 write permission faults of the kernel in each, all on RAM |
+| `e1` | scratch, 22 s, the walk of the page tables | the mappings of "G4" |
+| `f1` | scratch with a BAR of 64 KiB | the three words, then the controller starts |
+| `g1` to `g8` | scratch, the 16 KiB BAR, loud, eight side by side, 28 s, the walk | `g5`: G4 at 15.8 s. 7 with no trap |
+| `h1` to `h8`, `i1` to `i8` | the fix of G4, scratch, loud, eight side by side | no trap, the three words inside the BAR, 16 of 16 |
+| `j1` to `j3` | the same, alone | Y24: the doorbell, 2.0 s, the port off |
+| `j4`, `j5` | a trial: the walk without the stream enabled | a DART fault and a panic 2 ms after the doorbell |
+| `j6` | both fixes, scratch, alone, 40 s | the command completes, the port off after 2.0 s, in order |
+| `k1` | both fixes, scratch, the model's tablet on the controller | enumerated to its address, then Y21 |
+| `m1` to `m8`, `n1` to `n8`, `o1` to `o8` | both fixes, scratch, loud, the GPU's coprocessor on, eight side by side, 35 s | 24 of 24: no trap, no data abort, the three words inside the BAR, the command completed, the port turned off |
+| `pa1`, `pa2` | the same, the composed disk | the same on the PCIe xHCI, then the stop at 33.9 s |
+| `pb1`, `pb2` | the same, with the USB keyboard and the tablet | no trap in 45 s |
+| `pc1` | the same, 140 s | the port stays off, F1 at 135 s |
+| `pd1` to `pd3` | both fixes, the display nubs as on `next` | D7 at 13.3 to 16.6 s, before the driver reaches the three words |
+
+## Questions for the operator (MC7f)
+
+- **Q54. D7 before the stops behind it.** Every card that measures a
+  boot of 13.5 past 11 s now needs a scratch build. Recommended: the
+  cards that chain on the GPU, USB or PCIe wait for the fix of D7
+  (#2812 and its follow-up), or state the scratch build in their task.
+- **Q55. F4, the Broadcom function.** O1: a card that gives it the
+  walk and the enabled stream, with a test, before a driver is seen
+  using it. O2: wait for a boot that uses the network. Recommended: O1,
+  it is the same two lines and one test.
+- **Q56. A device on the USB-A ports.** The path works to Y21 with the
+  model's tablet (run `k1`). A description key for it is a feature that
+  nobody asked for. Recommended: none until USB input under macOS is
+  decided (Q51).
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `300ca8789`. Both
+are checked again after the last commit, with the result in the card's
+report. No file was taken out of the boot set. The composed disk was a
+copy-on-write copy of the one of `b2793`, removed after its runs. The
+runs, the blank disks, the page table lists and the builds are removed
+after the last run. No `vmlab-hv` of the work folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, offsets,
+the `reg` entries of `/arm-io/pmp` and `/arm-io/apcie` (addresses and
+sizes of the public map), the property names and sizes of the nodes
+`apcie`, `pci-bridge0`, `pci-bridge1` and `pcie-xhci` with the
+`compatible` strings of three of them, the names of
+nine kernel extensions in a backtrace, and physical addresses of device
+pages. Slips, none in a commit:
+
+- **S4.** The scratch log of the configuration writes of the PCIe xHCI
+  printed the bytes that the driver wrote into three configuration
+  words (0xf4, 0xf8 and 0x710) into the session. The later reads print
+  the offset only.
+- **S5.** One summary line printed the value of a register of the
+  kernel at a fault (a pointer of the running kernel).
+
+## Sources read (MC7f)
+
+`MC6-REPORT.md` (MC6y, MC7d, MC7e), `MS6-REPORT.md` (YC7) and
+`MS7-REPORT.md` (GPU YC4) of this repo, `usb/xhci.rs`, `usb/tests.rs`,
+`apple.rs`, `apple/pcie.rs`, `apple/dart.rs`, `apple/macos_tree.rs`.
+The registers of the xHCI, the command types and the registers of the
+DART are named from the constants and comments of those files, which
+give their own sources. No new outside text was read. Our model's
+logs, the guest's page tables and the guest's console, on helios.
+Nothing was copied.

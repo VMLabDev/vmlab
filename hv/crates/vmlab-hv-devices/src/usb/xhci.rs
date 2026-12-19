@@ -190,6 +190,10 @@ pub struct XhciController {
     /// has Port Reset set. Runtime only: a port restored with the bit set
     /// completes its reset at the next poll.
     port_resets: [Option<Instant>; PORTS],
+    /// The size of BAR 0 ([`XhciController::set_bar_size`]), kept across a
+    /// reset. The registers end at [`BAR_SIZE`]; the rest of a larger BAR
+    /// reads 0 and takes no write.
+    bar_size: u64,
 }
 
 /// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
@@ -238,6 +242,7 @@ impl XhciController {
             type_c: false,
             port_reset_time: Duration::ZERO,
             port_resets: [None; PORTS],
+            bar_size: BAR_SIZE,
         };
         this.reset_ports();
         this
@@ -299,6 +304,26 @@ impl XhciController {
     /// qemu-xhci's does.
     pub fn set_port_reset_time(&mut self, time: Duration) {
         self.port_reset_time = time;
+    }
+
+    /// Give BAR 0 the size `size` in place of [`BAR_SIZE`]: a power of two
+    /// that is not smaller. The registers of the controller stay where
+    /// they are, and the bytes after them read 0 and take no write: the
+    /// place of the vendor registers of a part with a larger BAR, with no
+    /// register in it. A driver that takes the controller for such a part
+    /// (by a name of its platform's device tree, not by the PCI IDs) reads
+    /// and writes there. With a BAR that ends before those offsets the
+    /// accesses leave the guest's mapping of the BAR and land in whatever
+    /// the guest mapped after it (phase macos-m1, MC7f, stop G4).
+    pub fn set_bar_size(&mut self, size: u64) -> Result<(), DeviceError> {
+        if !size.is_power_of_two() || size < BAR_SIZE {
+            return Err(DeviceError::Other(format!(
+                "{}: a BAR of {size:#x} bytes: a power of two from {BAR_SIZE:#x} up",
+                self.id
+            )));
+        }
+        self.bar_size = size;
+        Ok(())
     }
 
     /// End the reset of each root port whose time has passed: the port is
@@ -1899,7 +1924,7 @@ impl PciDevice for XhciController {
     fn bars(&self) -> Vec<BarInfo> {
         vec![BarInfo {
             index: 0,
-            size: BAR_SIZE,
+            size: self.bar_size,
             kind: BarKind::Mmio64 {
                 prefetchable: false,
             },
