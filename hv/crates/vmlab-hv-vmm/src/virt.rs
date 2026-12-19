@@ -165,6 +165,17 @@ impl MachineClock {
     pub(crate) fn count(&self) -> u64 {
         (u128::from(self.now_ns()) * u128::from(self.frequency) / 1_000_000_000) as u64
     }
+
+    /// The system counter as an anchor for the CPUs
+    /// (`vcpu::emulated::Counter`): its count at an instant of host time.
+    /// While the clock runs that is the instant it last started at, the
+    /// same for every caller, so that all CPUs count alike. A clock that
+    /// stands still gives its count now: no CPU runs then.
+    pub(crate) fn anchor(&self) -> (u64, Instant) {
+        let (running, base, origin) = *self.state.lock();
+        let count = (u128::from(base) * u128::from(self.frequency) / 1_000_000_000) as u64;
+        (count, if running { origin } else { Instant::now() })
+    }
 }
 
 impl pl031::Clock for MachineClock {
@@ -1431,7 +1442,7 @@ pub fn assemble(
             vcpu.set_shootdown(shootdown.clone());
         }
         let counter = clock.clone();
-        vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
+        vcpu.set_counter(Arc::new(move || counter.anchor()), COUNTER_FREQUENCY);
         vcpu.set_timer_lines(TimerLines {
             physical: gic.ppi_line(id, map::TIMER_PHYSICAL_INTID),
             virtual_: gic.ppi_line(id, map::TIMER_VIRTUAL_INTID),
