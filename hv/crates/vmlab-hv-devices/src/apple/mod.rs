@@ -52,6 +52,7 @@ pub mod mailbox;
 pub mod pinctrl;
 pub mod pmgr;
 pub mod pmic;
+pub mod pmp;
 pub mod regfile;
 pub mod rtkit;
 pub mod sart;

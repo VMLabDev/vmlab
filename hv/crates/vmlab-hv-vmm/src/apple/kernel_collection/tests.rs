@@ -1229,3 +1229,52 @@ fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described
     };
     assert_eq!(link_and_id(&desc), (true, tg3::VENDOR_DEVICE));
 }
+
+/// Card #2802 (GPU YC3, stop G1): under a kernel collection the power
+/// manager's coprocessor is at the first `reg` of `/arm-io/pmp`, V4 checks
+/// the node with the four lines of its mailbox, its CPU waits for the
+/// kernel's start and its HELLO raises the line of a received message,
+/// the fourth of the four from the lowest (`mailbox::IRQ_RECV_NOT_EMPTY`).
+/// The m1n1 path has no PMP.
+#[test]
+fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word() {
+    use vmlab_hv_devices::apple::{aic, asc, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let expect = super::super::model_map(&desc)
+        .into_iter()
+        .find(|expect| expect.path == "/arm-io/pmp")
+        .expect("V4 checks the node");
+    assert_eq!(expect.regs, [(0, map::PMP)]);
+    assert_eq!(expect.among, [511, 512, 513, 514]);
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    assert_eq!(
+        read32(map::PMP + asc::CPU_CTRL),
+        0,
+        "stopped until the kernel starts it"
+    );
+    let recv = map::PMP_MBOX_IRQ + mailbox::IRQ_RECV_NOT_EMPTY;
+    assert_eq!(hw(recv), 0);
+    bus.write(map::PMP + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
+    assert_eq!(hw(recv), 1, "the HELLO waits in I2A");
+
+    // The m1n1 path: no PMP in the map.
+    let mut linux = desc.clone();
+    linux.boot = serde_json::from_value(serde_json::json!({
+        "kind": "kernel", "kernel": dir.path().join("kernelcache"), "initrd": null, "cmdline": ""
+    }))
+    .unwrap();
+    assert!(
+        super::super::model_map(&linux)
+            .iter()
+            .all(|expect| expect.path != "/arm-io/pmp")
+    );
+}
