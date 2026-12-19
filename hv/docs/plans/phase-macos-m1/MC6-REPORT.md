@@ -7294,3 +7294,187 @@ published dyld (`dyld-1066.8`): `dyld/dyldMain.cpp`,
 libpthread (`src/pthread.c`, the set-up of the first thread). T2, m1n1
 v1.9.9: `src/cpu_regs.h`. T1, the Asahi page "SPRR and GXF". Sven
 Peter's post named in D1. Nothing was copied.
+
+# MC12c: the first boot of the 13.5 image from a composed disk: Apple's NVMe driver reads the disk of the ANS2 model after five fixes (S1, S3, S4, S5, S8), the kernel takes the composed system volume as its boot device after two more (S6, S7), and the boot stops at the authentication of the root volume (S9: B3 with the manifest of B4, the operator question)
+
+Card #2782, 2026-12-19. Base: `next` with the branch `card-2780` (MS4
+fixes) merged. Work folder on helios: `b2782`.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, register
+and field numbers, command numbers, and what the guest's own output says,
+in our words. No Apple binary was disassembled or changed (MD2, MD3).
+What the drivers do is read from our model's own log (register accesses,
+NVMe commands, mailbox messages), from the guest's console, and from one
+trace of the names that a driver reads. No setting turns a check of the
+guest off (ST5).
+
+## The result in short
+
+- **H1. The disk composes.** The steps of the MC14 build up to the seal,
+  on the 13.5 restore image: `OS` member 7,481,685,376 bytes, a disk of
+  19,050,563 sectors in 7 tables (8,113 LZFSE chunks, 167 raw, 4
+  ignored). The composed disk has 21,474,836,480 bytes (8.6 GiB used),
+  made in 81 s. The checker of MC12a accepts it: 0 violations, 0 notes.
+  Four volumes: system (role 0x1), data (0x40), Preboot (0x10), VM (0x8).
+  The agent of MC13 for `macos-aarch64` is not built on helios, so the
+  disk holds the made-up agent of the test.
+- **H2. K3 and B7 pass.** Apple's NVMe driver starts on the ANS2 model,
+  identifies the namespace and reads the composed disk. It took five
+  fixes of our model (S1, S3, S4, S5, S8).
+- **H3. The kernel takes the composed system volume as the root.** With
+  `boot-uuid` and `apfs-preboot-uuid` in `/chosen` (S6, S7) the published
+  `IOFindBSDRoot` gets its boot device: the system volume of the composed
+  container.
+- **H4. Apple's APFS driver mounts the composed container** (MU20, as far
+  as the root mount asks): it finds the checkpoint, on the partition and
+  again on the container's own disk at the root mount.
+- **H5. The stop is the authentication of the root volume (S9).** The
+  driver finds no `root-snapshot-name` and no `system-volume-auth-blob`
+  in the device tree, mounts the system volume without a snapshot, says
+  that the root volume needs root hash authentication, and the published
+  kernel panics after the root mount: the root is not authenticated
+  (`bsd/kern/bsd_init.c`). No process runs. The Preboot objects, the
+  cryptex (B4, MU17) and the data volume (B5, MU15, MU22) are not
+  reached.
+- **H6. MU14 is answered in its second half.** On this chip the driver
+  takes the value from the device tree: the properties
+  `system-volume-auth-blob` and `root-snapshot-name` of `/chosen`, which
+  iBoot fills. The file of the restore image has neither filled.
+- **H7. The system volume of the restore image has no seal.** Measured
+  with the reader on the composed disk: not sealed, no integrity object,
+  0 snapshots, no volume group. So B3's sentence "with an unmodified
+  system image and the matching value of the restore image the check
+  holds by itself" does not hold as it is: there is no hash tree on the
+  volume to compare a value with. Apple's installer makes the seal and
+  the snapshot after it restores the image.
+
+## The stops
+
+The console of this kernel has no time stamps. S1 to S5 are at about 8 to
+9 s of kernel time by the earlier runs of the phase (the start of the
+storage drivers). S6 to S9 follow at once: the root mount.
+
+| Stop | What | Cause | Fix |
+|---|---|---|---|
+| S1 | No panic to 60 s. Apple's NVMe driver probes and its start waits for an IOKit service named after the coprocessor's first application endpoint. The kernel touches no register of the NVMe coprocessor | The driver of the coprocessor (RTBuddy) reads `pre-loaded`, `running`, `segment-names`, `segment-ranges`, `region-base` and `region-size` of the nub `iop-ans-nub`. iBoot writes them for a coprocessor that it loaded. The file of the restore image has none, so the driver waits for a firmware service of user space. With the two flags alone it panics in its firmware load | `801f2742d` (V3z): the six fills, with segments and a region of zeros of ours, 1, 2 and 4 pages below `mem_size`. `d0851d759` corrects the page count of the S1 test |
+| S2 | (none) | A wrong reading of mine: that the kernel reads an ASC mailbox in words of 32 bits. It reads 64 bits | `7709326ca` reverted by `c43836cb7` |
+| S3 | After the start of the coprocessor's CPU the kernel takes the mailbox interrupt without end and panics after 20 s: no response | The kernel takes no message while the count and the pointers of the control register of the receive side read 0, and it reads messages for as long as the count in the second half of a received message says | `095582b4c`: the mailbox of an ASC has the fill fields of m1n1's `R_MBOX_CTRL` and `R_OUTBOX1`, and keeps the enable bit. The SEP's mailbox is unchanged |
+| S4 | RTKit boots. The NVMe driver still waits for the endpoint's service | The kernel publishes a service for each endpoint of the map. The model announced the system endpoints only | `6f7b3a1db`: the ANS model announces the application endpoint 0x20 |
+| S5 | The driver says that the drive is initialised and that it found 0 namespaces. No I/O | (a) The driver takes the count of namespaces of identify controller in a narrow field: the 256 of the NVMe core reads as 0. (b) Its vendor admin command 0xd8 (its tunnel command, here to send the time) is refused, and then it fails the start of the controller and repeats. Also refused: vendor admin 0xc2 and set features 0xc3 | `8ad8f8d8d`: the ANS2 counts 3 namespaces (2 and 3 inactive) and completes 0xc2, 0xd8 and feature 0xc3 with success and no effect (mark D: no public source says what they carry) |
+| S6 | The driver reads the disk (42 reads). The kernel waits for an HFS volume | `/chosen` has no `boot-uuid` | `0e73b2fd0`: the boot stage reads the one system volume of the `apple_nvme` disk at each start (`apfs::write::disk::boot_volume`) and writes its identifier as text |
+| S7 | The kernel roots by `boot-uuid` and waits for the boot media | The driver that publishes the boot media says that it uses `apfs-preboot-uuid`. With the Preboot volume's identifier there it publishes the Preboot volume, and the root mount fails. With the system volume's it publishes the system volume. The system volume of the image names no volume group | `e80972be2`: `apfs-preboot-uuid` names the system volume, as `boot-uuid` |
+| S8 | At the root mount every read fails with a device error, and the driver finds no valid checkpoint | Ours: the NVMMU model refused a tag above `NUM_TCBS`. The driver of macOS writes 63 there and submits tags from 64 up on its I/O queue of 257 entries | `1a06d1fe1`: `NUM_TCBS` is kept and bounds no tag |
+| S9 | The kernel panics after the root mount: the root is not authenticated | H5 to H7: the root volume needs root hash authentication, the tree has no `system-volume-auth-blob` and no `root-snapshot-name`, and the volume has no seal and no snapshot | open: Q1 |
+
+## The design
+
+- **V3z.** The six properties of `iop-ans-nub` are written where the
+  machine has the ANS2. The memory is ours and holds zeros: no Apple
+  firmware runs (KX2). `ANS_FIRMWARE_PAGES` (1, 2, 4) is our choice.
+- **The mailbox fill** is on the mailboxes of the ASC model only
+  (`Mailbox::with_fill`). Source: m1n1 `proxyclient/m1n1/hw/asc.py`
+  (MIT), the field layout only.
+- **The count of namespaces** is 3 because that is the count the boot was
+  run with. Linux and m1n1 use namespace 1 whatever the count. Whether 1
+  works for Apple's driver was not run.
+- **The vendor commands** are completed, not modelled. The time that the
+  tunnel command carries is dropped. If a later stop needs an answer of
+  the tunnel, that is new work with no public source.
+- **`boot-uuid` and `apfs-preboot-uuid`** come from the disk at each
+  start, through a read-only open that ends before the ANS2 opens the
+  disk. No value of the disk is kept or logged (V6). A disk with no
+  container or no single system volume, as a new empty one, gets neither
+  property. The published kernel also has a getter for
+  `apfs-preboot-uuid` (`IOGetApfsPrebootUUID`). Its callers were not
+  read, so whether the folder of the Preboot volume must carry this name
+  is open (FB12: the composer names it by its own group when the system
+  volume names none).
+- **Shared interface changed:** none of `vmlab-hv-proto`. New public
+  items: `Nvme::with_namespace_count`, `Nvme::with_apple_vendor_commands`,
+  `Mailbox::with_fill`, `apfs::write::disk::boot_volume`,
+  `macos_tree::Inputs::{ans_firmware, boot_uuid}`.
+
+## The tests
+
+- `mailbox/tests.rs`: the fill fields with and without `with_fill`.
+- `ans/tests.rs`: the endpoint map with the application endpoint, the
+  commands of Apple's driver in order (S5), a tag above `NUM_TCBS` runs
+  and a TCB array at 0 is refused (S8).
+- `macos_tree/tests.rs`: the nub's six properties (S1), `boot-uuid` and
+  `apfs-preboot-uuid` (S6, S7).
+- `apfs/write/disk_tests.rs`: `boot_volume` on a composed disk, on its
+  container alone, in a group, and on a disk with no container.
+- `kernel_collection/tests.rs` and `s1_apple_macos.rs`: the layout below
+  `mem_size` with the 7 pages of V3z.
+
+## The runs
+
+All on helios in `b2782`, 8 vCPUs, 8 GiB, no NIC, the composed disk on
+the ANS2, no RAM disk root.
+
+| Run | Build | Result |
+|---|---|---|
+| k1 to k4 | the branch at the base | S1 |
+| s1 to s10, t1 to t4, u1 to u4 | scratch (hooks that set tree properties and log our model's events), with traces | S1, S3, S4 found and their fixes tried |
+| s11 to s15 | scratch, a log of the NVMe commands | S5 |
+| k5 | the branch with S1 to S6 | S7 |
+| k6 to k8 | scratch: three choices of `apfs-preboot-uuid` | S7 settled, S8 |
+| k10 to k13 | scratch, a log of refused I/O | S8 cause |
+| k14 | the branch with S1 to S8, no hook | S9, the panic, then the machine resets and repeats |
+| k15 | scratch: the seal state of the system volume | H7 |
+
+## Measured for Q1
+
+- The composed system volume: not sealed, no integrity object, 0
+  snapshots, no group (H7).
+- On the J293 (`m1`), `/chosen` has `system-volume-auth-blob` of 208
+  bytes, `root-snapshot-name` as text of 84 characters,
+  `boot-manifest-hash` of 48 bytes and `boot-objects-path` as text of 139
+  characters. That machine's `boot-uuid` and `apfs-preboot-uuid` are the
+  same volume.
+- What the 208 bytes are is in no public text that I know. By the names
+  in the driver's lines it is a root hash with a manifest.
+
+## Questions for the operator (MC12c)
+
+- **Q1. How to go past S9.** The kernel of 13.5 wants an authenticated
+  root on this path. Options:
+  - **O1. Seal the volume ourselves and hand our own value over.** The
+    composer builds the hash tree and the integrity object over the
+    system volume and a snapshot (a seal writer, size L), and the boot
+    stage fills `system-volume-auth-blob` and `root-snapshot-name`. Open:
+    the format of the blob is not public, and if the driver checks a
+    signature of Apple in it, this ends at ST3.
+  - **O2. First measure what the driver does with a blob.** A boot with
+    the root hash file of the restore image (BD1) as the blob, on the
+    unsealed volume, and a trace of what the driver reads of it. Size S.
+    It tells whether O1 can work before the seal writer is built.
+  - **O3. Take the stop as ST3** and keep the RAM disk route (MS4) as the
+    end of the phase.
+  My recommendation: O2, then decide O1 or O3 on its result.
+- **Q2.** The count of namespaces (3) and the completed vendor commands
+  are choices with no public source (mark D). Accept, or ask for a run
+  with 1 namespace.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0, `git status
+  --porcelain` empty. After: see the card's result.
+- The composed disk and every file taken from the restore image stayed
+  in `b2782` on helios and are removed at the end of the card.
+- Slips, none in a commit: (a) one line of the console with a build date
+  came into the session through a trace tool, which now drops such
+  lines. (b) Console lines were printed more widely than a question
+  needed several times (driver lines with function names, audio lines).
+  (c) The registry of the J293 was read for the nub: property names and
+  sizes, two flag values of 1, the text of `segment-names` and three
+  sizes of the firmware of that machine's macOS. (d) The first byte of
+  two properties of the J293's `/chosen` was printed with their sizes.
+
+## Sources read (MC12c)
+
+- m1n1 `proxyclient/m1n1/hw/asc.py` (MIT): the mailbox registers.
+- XNU `iokit/bsddev/IOKitBSDInit.cpp` (APSL, published): `IOFindBSDRoot`,
+  `boot-uuid`, the getters of `apfs-preboot-uuid` and its neighbours.
+- The registry of the J293 through `ioreg`: names and sizes.
+- Our model's logs and the guest's console.

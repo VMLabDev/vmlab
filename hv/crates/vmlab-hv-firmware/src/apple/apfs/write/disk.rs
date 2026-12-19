@@ -192,6 +192,57 @@ fn locate(src: &dyn Source) -> Result<(u64, u64), String> {
     ))
 }
 
+/// The volume a boot stage names as the root in `/chosen` (`boot-uuid`),
+/// as [`boot_volume`] finds it on a disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootVolume {
+    /// `apfs_vol_uuid` of the system volume (page 52 of the reference).
+    pub uuid: [u8; 16],
+    /// The group the system volume names, `None` when it names none.
+    pub group: Option<[u8; 16]>,
+}
+
+/// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and
+/// 52 of the reference).
+const VOL_UUID: std::ops::Range<usize> = 240..256;
+
+/// The system volume of the disk in `src`, a raw container or a disk with
+/// one APFS partition: the one volume of the system role, as the composer
+/// keeps one. A disk with no container, or with none or several volumes
+/// of that role, is refused by name.
+pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
+    let (offset, len) = locate(src)?;
+    let part = Window {
+        inner: src,
+        offset,
+        len,
+    };
+    let c = Container::open(&part)?;
+    let mut systems = Vec::new();
+    for v in rvolume::volumes(&c)? {
+        let v = v?;
+        if v.sb.role == APFS_VOL_ROLE_SYSTEM {
+            systems.push(v);
+        }
+    }
+    let [system] = systems.as_slice() else {
+        return Err(format!(
+            "the container has {} volumes of the system role, and a boot names one",
+            systems.len()
+        ));
+    };
+    let block = c.block(system.addr)?;
+    let uuid = block
+        .get(VOL_UUID)
+        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+        .ok_or("the superblock of the system volume is short")?;
+    let group = system.sb.volume_group_id;
+    Ok(BootVolume {
+        uuid,
+        group: (group != [0; 16]).then_some(group),
+    })
+}
+
 /// The composed disk: the GPT, and the container in its partition.
 pub struct Disk<'s> {
     pub gpt: Image,

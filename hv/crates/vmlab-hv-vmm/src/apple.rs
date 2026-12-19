@@ -1045,6 +1045,12 @@ pub const SMKD_PAGES: u64 = 16;
 /// reserved and zeros.
 pub const GPU_FIRMWARE_PAGES: u64 = 19;
 
+/// The pages of the code segment, the data segment and the nub's region of
+/// the NVMe coprocessor that the fills of V3z name (MC12c, card #2782):
+/// numbers of ours. No Apple firmware runs (KX2), so each is reserved and
+/// zeros, and the kernel of macOS 13.5 starts the coprocessor with them.
+pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
+
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
 /// kernel by name (card #2757, MC6v): a value (ADR-0003). From its base
@@ -1061,7 +1067,9 @@ pub const GPU_FIRMWARE_PAGES: u64 = 19;
 /// - the five regions of the entries `GUAT`, zeros: the GPU's regions
 ///   that the fills of V3w name on `/arm-io/sgx` (GPU YC2, card #2765);
 /// - the region of the first segment of the GPU coprocessor's firmware
-///   (V3x), zeros and in no entry of `pmap-io-ranges`, as on the J293.
+///   (V3x), zeros and in no entry of `pmap-io-ranges`, as on the J293;
+/// - the two segments and the nub's region of the NVMe coprocessor (V3z),
+///   zeros and in no entry of `pmap-io-ranges`.
 ///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
@@ -1079,6 +1087,8 @@ pub struct IbootMemory {
     /// The first segment of the GPU coprocessor's firmware: its address
     /// and its size (V3x).
     pub gpu_firmware: (u64, u64),
+    /// The memory of the NVMe coprocessor's firmware (V3z).
+    pub ans_firmware: macos_tree::LoadedFirmware,
 }
 
 impl IbootMemory {
@@ -1095,7 +1105,8 @@ impl IbootMemory {
         let pages = SMKD_PAGES
             + table_pages
             + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>()
-            + GPU_FIRMWARE_PAGES;
+            + GPU_FIRMWARE_PAGES
+            + ANS_FIRMWARE_PAGES.iter().sum::<u64>();
         let base = panic_base(ram)?.checked_sub(pages * PAGE)?;
         if base < map::RAM {
             return None;
@@ -1116,12 +1127,14 @@ impl IbootMemory {
             .map(|(pages, wimg)| (take(pages), pages * PAGE, wimg))
             .collect();
         let gpu_firmware = (take(GPU_FIRMWARE_PAGES), GPU_FIRMWARE_PAGES * PAGE);
+        let [code, data, region] = ANS_FIRMWARE_PAGES.map(|pages| (take(pages), pages * PAGE));
         Some(Self {
             base,
             smkd,
             regions,
             gpu,
             gpu_firmware,
+            ans_firmware: macos_tree::LoadedFirmware { code, data, region },
         })
     }
 
@@ -2896,6 +2909,61 @@ fn kernel_collection_images(
     ))
 }
 
+/// A disk image as the APFS reader's source.
+struct ImageSource(crate::factory::SharedImage);
+
+impl vmlab_hv_firmware::apple::apfs::Source for ImageSource {
+    fn size(&self) -> u64 {
+        self.0.lock().size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.0
+            .lock()
+            .read_at(offset, buf)
+            .map_err(|e| format!("reading {} bytes at {offset}: {e}", buf.len()))
+    }
+}
+
+/// The system volume on the machine's `apple_nvme` disk, for `boot-uuid`
+/// and `apfs-preboot-uuid` of `/chosen` (card #2782, stops S6 and S7):
+/// read from the disk
+/// at this start through a read-only open that ends before the ANS2 opens
+/// the disk. A disk with no container or no single system volume, as a new
+/// empty one, gives none, and the line says why with no value of the disk
+/// (V6).
+fn boot_volume(
+    desc: &MachineDescription,
+) -> Option<vmlab_hv_firmware::apple::apfs::write::disk::BootVolume> {
+    let disk = desc
+        .disks
+        .iter()
+        .find(|disk| disk.bus == DiskBus::AppleNvme)?;
+    let mut reader = disk.clone();
+    reader.read_only = true;
+    let found = crate::factory::open_image(&reader)
+        .map_err(|e| e.reason)
+        .and_then(|image| {
+            vmlab_hv_firmware::apple::apfs::write::disk::boot_volume(&ImageSource(image))
+        });
+    match found {
+        Ok(volume) => {
+            log::info!(
+                "apple: the disk `{}` has a system volume, and `/chosen` names it as the root",
+                disk.id
+            );
+            Some(volume)
+        }
+        Err(e) => {
+            log::info!(
+                "apple: `/chosen` names no root volume: the disk `{}` has no system volume of APFS ({e})",
+                disk.id
+            );
+            None
+        }
+    }
+}
+
 /// The user's tree at `path`, read (V1), filled (V3) and then checked
 /// against the machine (V4): the check sees what the fills wrote, as a
 /// `chip-id` of zeros that iBoot fills (MC2, D1). What the fills did is logged by names and counts: no
@@ -2929,6 +2997,14 @@ fn user_tree(
         io_ranges: &io_ranges,
         gpu_regions: &gpu_regions,
         gpu_firmware: iboot.gpu_firmware,
+        // The coprocessor is the ANS2's, which the machine has with its
+        // `apple_nvme` disk.
+        ans_firmware: desc
+            .disks
+            .iter()
+            .any(|disk| disk.bus == DiskBus::AppleNvme)
+            .then_some(iboot.ans_firmware),
+        boot_uuid: boot_volume(desc).map(|volume| volume.uuid),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;

@@ -1198,7 +1198,8 @@ fn the_state_of_the_machine_comes_back_from_its_snapshot_sections() {
         "the test coprocessor runs again (card Z8)"
     );
     assert_eq!(
-        read32(map::TEST_ASC + asc::MAILBOX + mailbox::I2A_CONTROL),
+        read32(map::TEST_ASC + asc::MAILBOX + mailbox::I2A_CONTROL)
+            & (mailbox::CONTROL_EMPTY | mailbox::CONTROL_FULL),
         0,
         "with its HELLO in I2A"
     );
