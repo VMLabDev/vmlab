@@ -314,10 +314,21 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     let data = by_role(&vols, APFS_VOL_ROLE_DATA);
     assert_eq!(data.sb.volname, format!("{}{DATA_SUFFIX}", sys.sb.volname));
     assert_eq!(
-        data.sb.volume_group_id,
-        d.data_group.unwrap_or([0; 16]),
-        "the group the system volume names, or none (O53)"
+        data.sb.volume_group_id, d.group,
+        "the data volume is in the group"
     );
+    // Stop S22 of MC12i: the system and the data volume are one group,
+    // each with the flag of page 59, and no other volume is in it.
+    assert_eq!(sys.sb.volume_group_id, d.group);
+    for v in [sys, data] {
+        assert_ne!(
+            v.sb.features & rvolume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE,
+            0
+        );
+    }
+    for role in [APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM] {
+        assert_eq!(by_role(&vols, role).sb.volume_group_id, [0; 16]);
+    }
     for f in &d.firmlinks {
         let id = data.lookup(&c, &f.data).unwrap();
         assert_eq!(
@@ -345,7 +356,7 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     assert_eq!(pre.sb.volname, PREBOOT_NAME);
     let files = files();
     for (name, len) in BOOT {
-        let path = format!("{}/restore/{name}", group_dir(d.preboot_group));
+        let path = format!("{}/restore/{name}", group_dir(d.group));
         let id = pre.lookup(&c, &path).unwrap();
         let got = pre.read_file(&c, id).unwrap();
         assert_eq!(got.len(), len, "{path}");
@@ -368,13 +379,13 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     let mut read = |n: &str| Ok(files.get(n).cloned());
     let d = compose(&inputs(&user, &agent), &mut read).unwrap();
     assert_eq!(d.size(), DISK);
-    // The system volume names no group: the data volume is in none, and the
-    // Preboot directory is named by the system volume's identifier, which
-    // the boot stage names in `apfs-preboot-uuid` (FB12; card MC12e, stop
-    // S13a).
-    assert_eq!(d.data_group, None);
-    assert_eq!(d.preboot_group, [1; 16]);
-    assert_eq!(d.preboot_group, d.system.uuid);
+    // The system volume names no group: the composer makes the group of
+    // the system and the data volume, named by the system volume's
+    // identifier (FB12; card MC12i, stop S22). So the Preboot directory
+    // keeps the name the boot stage hands the kernel in
+    // `apfs-preboot-uuid` (card MC12e, stop S13a).
+    assert_eq!(d.group, [1; 16]);
+    assert_eq!(d.group, d.system.uuid);
     assert_eq!(d.firmlinks, parse_firmlinks(FIRMLINKS).unwrap());
     reads_back(&d, &d, &user, &agent);
 
@@ -393,10 +404,10 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     reads_back(&file, &d, &user, &agent);
 
     // The volume a boot stage names as the root: the user's system volume,
-    // under the identifier it came with, in no group; the same from the
-    // disk and from its container alone.
+    // under the identifier it came with, in the composer's group (S22);
+    // the same from the disk and from its container alone.
     let boot = boot_volume(&file).unwrap();
-    assert_eq!((boot.uuid, boot.group), ([1; 16], None));
+    assert_eq!((boot.uuid, boot.group), ([1; 16], Some([1; 16])));
     assert_eq!(boot_volume(&part).unwrap(), boot);
     // And what the kernel authenticates that root with (S9).
     authenticates(&part, &d);
@@ -581,7 +592,7 @@ fn a_sealed_system_volume_in_a_group_is_sealed_again_and_keeps_its_group() {
     // The made-up sealed volume holds no firmlink list: it is given.
     i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
     let d = compose(&i, &mut read).unwrap();
-    assert_eq!((d.data_group, d.preboot_group), (Some(GROUP), GROUP));
+    assert_eq!(d.group, GROUP);
     assert_eq!(boot_volume(&d).unwrap().group, Some(GROUP));
     reads_back(&d, &d, &user, &agent);
 
