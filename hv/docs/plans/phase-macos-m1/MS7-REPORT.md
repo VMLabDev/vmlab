@@ -260,3 +260,129 @@ of an Apple kext; it went into no file of the repo, no log that left
 helios and no report. The tools of the card mask paths since then. No VM
 of the card runs after the report, and the RAM dumps are removed from
 `b2802`.
+
+## GPU YC4. From the panic of G2 to `Initialize` (card #2806)
+
+The machine is the one of GPU YC3: the kernel collection of 13.5 with the
+RAM disk root, `gpu = "agx"`, 8 vCPUs, 8 GiB, on helios. Times are host
+seconds from the start of the process. The console of this boot carries no
+time stamps, so no kernel time is given. A count of a run is of that run:
+the times move by about a second from run to run.
+
+### The stops
+
+| Stop | Where | What it was | The fix |
+|---|---|---|---|
+| G2 | the panic of `AGXFirmware::setupConfig`, after `ps_gfx` goes on | the driver reads four names of `sgx` (the list below) and loads the table of operating points. The file of 13.5 holds a count of states that is smaller than the base state that the driver takes when the tree names none | V3ac: our own operating points and their three counts on `sgx` |
+| G3 | the panic of `AGXFirmwareKextG13GRTBuddy`, about 12 s | the driver asks the nub of the coprocessor whether iBoot loaded the firmware. With the flag alone, RTBuddy panics in its own load of the firmware, because the nub names no segments | V3ad: `pre-loaded` and the two segment properties on `iop-gfx-nub`, from the model's own regions |
+| G4 | a data abort of the kernel in `ml_io_write32`, about 11 s, not in every run | not the GPU driver: see "Other work" | none in this card |
+| G5 | no panic: `Initialize` is taken 60 s after the init message | the driver puts `Initialize` into the device control ring before it sends the init message and rings no doorbell for it. The model read the ring on the doorbell only | the model reads the ring when it takes the init message |
+| G6 | one warning of the model: a device control message that "the driver does not send" | a timer of the driver, 60 s after its start, sends six messages of type 0x1f, each with the doorbell 0x11 | the type is a row of its own, taken with no effect |
+
+**G2, measured.** The load trace of the driver's start (the `read`
+trigger on the names, MD2) shows four names read of `sgx`:
+`gpu-num-perf-states`, `perf-state-table-count`, `perf-states` and
+`perf-states-sram`. `perf-state-count` is not a name in the collection.
+`gpu-perf-base-pstate` is not in the tree, so the base state is the
+default that T2 gives. On a J293 with 13.x the node has
+`gpu-num-perf-states`, `perf-state-count`, `perf-state-table-count` and
+`perf-states`, and has neither `gpu-perf-base-pstate` nor
+`perf-states-sram` (names, counts and sizes were read, no value was
+kept). The fill writes seven points of our own (`GPU_PERF_STATES`, 8
+bytes each, the first is off), the count 7, the table count 1 and the
+count of states without the off state, 6.
+
+**G3, measured.** The nub of the J293 has `pre-loaded` (4 bytes),
+`segment-names` and `segment-ranges` (64 bytes), and no `running`. With
+`pre-loaded` alone the panic moves to RTBuddy's `_attemptFirmwareLoad`.
+With the three, RTBuddy prints that it resumes the coprocessor, starts the
+model's CPU, the model writes its magic number into the handoff, RTKit
+boots, and the kernel prints the model's syslog line.
+
+**G5, measured.** A block trace of the three GPU kexts (run k1) shows
+that in the 60 s the driver runs only a poll of 64 blocks once a second,
+which goes on afterwards, and that the code that sends the messages is
+entered once, from the timeout of an `IOTimerEventSource`. A scratch log
+of the ring (run m2) shows the write pointer at 1 when the init message
+comes, and no doorbell before the timer. So `Initialize` waited in the
+ring. With the fix (run m3) the model takes it with the init message,
+0.8 s after the CPU of the coprocessor starts. The timer still fires
+60 s later with its six messages, so it is no wait for the firmware.
+
+**G6.** Type 0x1f is past the 27 types that the driver's size check
+names. T2 has a message with no name one below it for the firmware
+before 13.3, where `Initialize` is one lower too, and its client waits
+for nothing but the read pointer. The model consumes it. What the real
+firmware does with it is in no text (KX1's third answer: one log line).
+
+### The trace by kind and count (run m3, 200 s, after the fixes)
+
+| Kind | Count | What |
+|---|---|---|
+| `sgx` offsets read that the model does not decode | 2 | 0xd14000 and 0xd08000, as in YC3 |
+| `sgx` offsets written that the model does not decode | 11 | 0xd14000 and the ten words 0xd08000 to 0xd08024 |
+| start of the coprocessor's CPU | 1 | 3.1 s, then the magic number in the handoff |
+| init message (type 0x81, endpoint 0x20) | 1 | 3.9 s, the init data is read and accepted |
+| device control `Initialize` (0x1a) | 1 | 3.9 s, with the init message, no doorbell |
+| device control 0x1f | 6 | 63.8 s, in 7 ms |
+| doorbell 0x11 (device control) | 6 | one for each message 0x1f |
+| other doorbells, firmware control, kick | 0 | |
+| messages that the model does not know | 0 | |
+| translations made by `IOUnifiedAddressTranslator::doMap` | 37 | run g7, all before the init message |
+
+No panic follows in 200 s, and the boot goes on to launchd as before.
+
+### What was built
+
+- V3ac and V3ad in `macos_tree.rs` with their rows in `DESIGN.md` and a
+  test each, and the table's tests for the two classes and for a machine
+  without the GPU.
+- In `agx.rs`: the ring is read with the init message, and the row for
+  type 0x1f. Tests with made-up rings (P3):
+  `initialize_in_the_ring_before_the_init_message_is_taken_without_a_doorbell`
+  and `the_message_after_initialize_is_taken_with_no_effect`. The test of
+  T2's order (ring empty at the init message, then the doorbell) stays.
+- The PMP model is not changed: its conversation is the one of YC3
+  (`Startup`, `Configure`), and G2 did not come from it.
+
+### Other work, not of this card
+
+- **G4.** In some runs with loud logging of the device pages the kernel
+  takes a data abort (a write permission fault at level 3) in
+  `ml_io_write32`, called from the xHCI driver behind the PCIe host, and
+  the machine resets and boots again. By the guest's own tables the
+  address is in the third range of `/arm-io/pmp`, and a read of the same
+  address just before went through. It was seen in 3 runs and not in 9
+  others, and not with the GPU off. The cause is open. It belongs to the
+  USB or PCIe work.
+- T2's client of the PMP (`fw/pmp.py`) may carry another licence line
+  than `pmp.rs` says for its source. Not checked in this card.
+
+### What is open for YC5
+
+- **The driver's entry in the guest's registry.** Not shown. The boot
+  has no user program that reads the registry, and the console prints no
+  line of the GPU driver after the firmware line. A trace of
+  `IOService::registerService` by the class of its caller would show it.
+- **A client.** After `Initialize` the driver sends nothing but the six
+  messages of its timer. No user client opens the GPU on the RAM disk
+  root, so no queue, no pipe doorbell and no kick was seen (YU4, YU5 are
+  still not reached). The next stop needs a boot that reaches
+  WindowServer, or a test client.
+- **What type 0x1f carries.** Its fields were not read. Six messages and
+  six states without the off state may be the same number by chance.
+- **The 1 Hz poll** of the driver (64 blocks, 15 equal steps) reads no
+  device page of the model. What it looks at is not named.
+- **The registers of `sgx` at 0xd14000 and 0xd08000 to 0xd08024** are
+  still not decoded (YU3).
+
+### F5 steps 2 and 6
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `ff5fab02c`), and both are checked again on the
+last commit. The J293 was read with `ioreg` for names, counts and sizes.
+No value of it is in a commit: the operating points are our own. The
+scratch hooks of the measurements (a log of the ring, properties from an
+environment variable) lived in an ignored work folder on helios and are
+in no commit. No VM of the card runs after the report, and the RAM dumps
+and logs are removed from `b2806`.
