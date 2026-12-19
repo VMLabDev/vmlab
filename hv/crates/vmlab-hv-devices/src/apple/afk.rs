@@ -157,6 +157,16 @@ pub const SYSTEM_NAME: &str = "system";
 pub const DPAV_NAME: &str = "dcpav-service-epic";
 pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
 
+/// The `EPICLocation` of an announce with properties. The proxy drivers
+/// of the 13.5 kernel (the DP-AV family and the DPTX port) read this
+/// property of the service and end their start without it, so that the
+/// service stays a nub with no driver and no command ever comes (card
+/// #2821, stop D13; a guest trace of the start, mark TR). The value is the
+/// one that the kernel's own personality of an AV service names for its
+/// location: the display of ours is an external one. Linux skips the key
+/// (`parse_epic_service_init`).
+pub const EPIC_LOCATION: &str = "External";
+
 fn kind(msg: u64) -> u64 {
     msg >> 48
 }
@@ -252,7 +262,7 @@ impl Service {
     /// `disp0-service` by the name when no properties come (mark D: no
     /// properties). An endpoint the model does not serve (card YC4)
     /// announces the service m1n1's tracer looks for there, with the
-    /// properties it finds it by, at unit 0; where the tracer names no
+    /// properties it finds it by and [`EPIC_LOCATION`], at unit 0; where the tracer names no
     /// service, the name is the endpoint's and no properties come (mark
     /// D: what the firmware announces there is in no text).
     pub fn announce(self) -> Vec<u8> {
@@ -271,6 +281,7 @@ impl Service {
             payload.extend(dict::serialize(&Value::dict([
                 ("EPICName", Value::String(name.to_owned())),
                 ("EPICProviderClass", Value::String(class)),
+                ("EPICLocation", Value::String(EPIC_LOCATION.to_owned())),
                 ("EPICUnit", Value::Int(0)),
             ])));
         }

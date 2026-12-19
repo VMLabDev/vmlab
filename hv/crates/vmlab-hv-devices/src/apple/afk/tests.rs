@@ -1422,3 +1422,34 @@ fn each_ring_header_names_the_format_of_its_entries() {
     assert_eq!(rd32(&ap.memory, e.rx.data()), QE_MAGIC);
     assert_ne!(rd32(&ap.memory, e.rx.header + RING_WPTR), 0);
 }
+
+/// Stop D13 of card #2821: an announce with properties names the location
+/// of its service, which the proxy drivers of the 13.5 kernel read before
+/// they start. An announce without properties has none.
+#[test]
+fn an_announce_with_properties_names_the_location_of_its_service() {
+    let mut services = vec![Service::System, Service::DpAv, Service::Disp0];
+    services.extend(AppleDcpEndpoint::ALL.map(Service::Unserved));
+    let mut with = 0;
+    for service in services {
+        let announce = service.announce();
+        let props = &announce[32..];
+        if props.is_empty() {
+            continue;
+        }
+        with += 1;
+        let fields = parse_flat_dict(props);
+        let location: Vec<String> = fields
+            .iter()
+            .filter(|(k, _)| k == "EPICLocation")
+            .map(|(_, v)| v.clone().unwrap_left())
+            .collect();
+        assert_eq!(location, [EPIC_LOCATION], "{service:?}");
+        // The three that Linux needs stay.
+        for key in ["EPICName", "EPICProviderClass", "EPICUnit"] {
+            assert!(fields.iter().any(|(k, _)| k == key), "{service:?}: {key}");
+        }
+    }
+    // The DP-AV service and the five of m1n1's tracer.
+    assert_eq!(with, 6);
+}
