@@ -87,7 +87,9 @@
 //! The model keeps the power of the last `A472`: while it is off the
 //! display shows black at the mode's size (mark D: no signal), and the
 //! scene comes back as it was when it is on again. `A467` drops the swaps
-//! still owed a `D589` (mark D: the driver waits for none of them). The
+//! still owed a `D589` (mark D: the driver waits for none of them). A
+//! client of Apple's driver that closes sends `A468` remove_gain_maps
+//! between `A467` and `A457` (card #2828): the scene stays. The
 //! power, the mode and the scene are the display's and outlive the
 //! conversation: when RTKit loses its context, as at the `HELLO` that a
 //! driver bound again gets ([`Iomfb::forget_conversation`]), the calls in
@@ -280,6 +282,7 @@ pub enum Call {
     SetDisplayRefreshProperties,
     FlushSupportsPower,
     AbortSwapsDcp,
+    RemoveGainMaps,
     SetPowerState,
     /// The getters that Linux does not call (card YC1 of macos-m1).
     GetDfbInfo,
@@ -414,6 +417,7 @@ pub const V13_5: Table = Table {
         ("A463", Call::SetDisplayRefreshProperties),
         ("A466", Call::FlushSupportsPower),
         ("A467", Call::AbortSwapsDcp),
+        ("A468", Call::RemoveGainMaps),
         ("A472", Call::SetPowerState),
         ("A473", Call::IsKeepOnScreen),
     ],
@@ -1395,6 +1399,18 @@ impl Iomfb {
                     log::debug!("{}: {} swaps aborted", self.name, self.state.owed.len());
                 }
                 self.state.owed.clear();
+                let client = input.len().min(out_len).min(ABORT_CLIENT);
+                output[..client].copy_from_slice(&input[..client]);
+            }
+            // The second call of a client that closes (card #2828, stop
+            // D17): the restore tool of 13.5 ends 12 s after its one swap,
+            // and its exit closes the framebuffer with `A467`, `A468` and
+            // `A457` within 10 ms. T2 types the call as `A467`: the client
+            // in and out, and a return. The model has no gain map, so the
+            // answer is the client as it came and a return of 0 (mark D),
+            // and the scene stays: the picture of the last swap is on the
+            // display after the client is gone.
+            Call::RemoveGainMaps => {
                 let client = input.len().min(out_len).min(ABORT_CLIENT);
                 output[..client].copy_from_slice(&input[..client]);
             }

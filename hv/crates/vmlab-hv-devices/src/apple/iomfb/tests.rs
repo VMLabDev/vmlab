@@ -1229,6 +1229,32 @@ fn shows_the_surface(ap: &Ap, memory: &Memory) -> bool {
     pixels[at..at + 3] == [0x80; 3]
 }
 
+/// Stop D17 of card #2828: the close of a client of Apple's driver, as the
+/// restore tool of 13.5 makes it when it ends: `A467`, `A468` and `A457`
+/// with no swap that clears the surfaces and no `A472`. Each is answered,
+/// `A468` with the client as it came and a return of 0 (the lengths are
+/// T2's: the 16 bytes of the client and 4 of the return), none is noted as
+/// a call without an answer, and the picture of the last swap stays on the
+/// display.
+#[test]
+fn the_picture_stays_when_the_client_closes() {
+    let mut ap = Ap::new();
+    let memory = picture(&mut ap);
+    assert!(shows_the_surface(&ap, &memory));
+    let mut client = [0u8; 20];
+    client[..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    for tag in ["A467", "A468"] {
+        let out = t2_call(&mut ap, tag, &client);
+        assert_eq!(out[..16], client[..16], "{tag}: the client as it came");
+        assert_eq!(out[16..], [0; 4], "{tag}: a return of 0");
+    }
+    t2_call(&mut ap, "A457", &[0; 4]);
+    assert_eq!(ap.asc.iomfb().unwrap().noted().count(), 0);
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+    assert!(ap.asc.iomfb().unwrap().powered());
+    assert!(shows_the_surface(&ap, &memory));
+}
+
 /// DPMS off and on (card Z27, I7). `A472` with 0 makes the display black
 /// at the mode's size and keeps the scene, which `A472` with 1 shows
 /// again. Then the driver's `iomfb_poweroff`: its clear swap, `A467`,
