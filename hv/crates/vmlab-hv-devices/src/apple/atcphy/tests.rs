@@ -128,3 +128,40 @@ fn a_tunable_entry_has_the_adt_form() {
     assert_eq!(&entry[8..], &5u32.to_le_bytes());
     assert_eq!(adt_tunable_value(), adt_tunable(0, 0, 0).to_vec());
 }
+
+/// The pipe handler that a boot stage hands to a kernel (MC7d, Y17): the
+/// mux control reads the dummy PHY for the data and for the clock, the
+/// value of m1n1's `PIPEHANDLER_MUX_CTRL_DUMMY` (W2, `src/usb.c`), a
+/// driver that moves the mux for a USB3 link reads what it wrote, a reset
+/// brings the dummy PHY back, and a snapshot keeps what the driver wrote.
+/// The block of the m1n1 path reads 0 until m1n1 writes it.
+#[test]
+fn a_pipe_handler_handed_over_by_the_boot_stage_is_on_the_dummy_phy() {
+    assert_eq!(PIPEHANDLER_MUX_CTRL_DUMMY, 0x22);
+    let mut plain = Pipehandler::named("apple/pipehandler0");
+    assert_eq!(read(&mut plain, PIPEHANDLER_MUX_CTRL), 0);
+    plain.reset().unwrap();
+    assert_eq!(read(&mut plain, PIPEHANDLER_MUX_CTRL), 0);
+
+    let mut block = Pipehandler::on_dummy_phy("apple/pipehandler0");
+    assert_eq!(
+        read(&mut block, PIPEHANDLER_MUX_CTRL),
+        PIPEHANDLER_MUX_CTRL_DUMMY
+    );
+    // Linux's `atcphy_pipehandler_set_mux` for the USB3 PHY: the clock
+    // off, the data, then the clock (1 in bits 5:3).
+    let usb3 = 1 << 3;
+    write(&mut block, PIPEHANDLER_MUX_CTRL, 2);
+    write(&mut block, PIPEHANDLER_MUX_CTRL, 0);
+    write(&mut block, PIPEHANDLER_MUX_CTRL, usb3);
+    assert_eq!(read(&mut block, PIPEHANDLER_MUX_CTRL), usb3);
+    let saved = block.save_state().unwrap();
+    block.reset().unwrap();
+    assert_eq!(
+        read(&mut block, PIPEHANDLER_MUX_CTRL),
+        PIPEHANDLER_MUX_CTRL_DUMMY
+    );
+    assert_eq!(read(&mut block, PIPEHANDLER_LOCK_ACK), 0);
+    block.restore_state(&saved).unwrap();
+    assert_eq!(read(&mut block, PIPEHANDLER_MUX_CTRL), usb3);
+}

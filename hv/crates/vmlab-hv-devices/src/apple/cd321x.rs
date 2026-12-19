@@ -32,8 +32,10 @@
 //! - The system power state is 3 at power-on (mark D for the value): the
 //!   controller comes up in a low-power state, and the boot loader takes it
 //!   to 0 (the `SSPS` of m1n1 and of Linux's probe, W4).
-//! - A device is attached to each port at power-on, until the machine
-//!   unplugs it ([`Cd321x::set_attached`], card #1555): while attached the
+//! - A device is attached to each port at power-on ([`Cd321x::new`]; a
+//!   port that the machine makes with [`Cd321x::empty`] has none, MC7d),
+//!   until the machine unplugs it ([`Cd321x::set_attached`], card #1555):
+//!   while attached the
 //!   status has the
 //!   plug, the connection without Ra, the port as the power source and the
 //!   data host; the power status has the connection on type C current;
@@ -189,6 +191,16 @@ impl Cd321x {
             state: State::power_on(true),
             id: id.into(),
             irq: None,
+        }
+    }
+
+    /// The controller of a port with no device in it at power-on (phase
+    /// macos-m1, MC7d): no plug, no connection, no data role and no event,
+    /// until the machine plugs a device in ([`Cd321x::set_attached`]).
+    pub fn empty(id: impl Into<String>) -> Self {
+        Self {
+            state: State::power_on(false),
+            ..Self::new(id)
         }
     }
 

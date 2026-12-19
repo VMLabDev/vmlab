@@ -246,7 +246,7 @@ use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
 use vmlab_hv_devices::usb::{
-    Hub, Keyboard, PciIdentity, TABLET_PORT, Tablet, UsbDevice, XhciController,
+    Hub, Keyboard, PciIdentity, TABLET_PORT, TYPE_C_USB2_PORT, Tablet, UsbDevice, XhciController,
 };
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
@@ -431,6 +431,10 @@ pub mod map {
     pub const DWC3_APPLE: u64 = 0xcd00;
     pub const DWC3_APPLE_SIZE: u64 = 0x3200;
     pub const DWC3_IRQ: [usize; 2] = [777, 857];
+    /// The interrupters of each controller with a line: the node
+    /// `usb-drd<n>` of the J293's tree has four interrupts, the lines
+    /// from `DWC3_IRQ[n]` on. Mainline's node names the first alone.
+    pub const DWC3_INTERRUPTERS: usize = 4;
     /// The two DARTs of each controller, `dwc3_<n>_dart_0` and
     /// `dwc3_<n>_dart_1`, which share one AIC interrupt. The ADT names the
     /// first for m1n1 (Z13).
@@ -665,6 +669,34 @@ pub const TEST_STREAM: usize = 0;
 /// tree. The second DART's stream 1 has no device behind it (mark D: no
 /// open text says what reaches RAM through it).
 pub const DWC3_STREAM: usize = 0;
+/// The stream of a DWC3's second DART that its xHCI core does DMA through
+/// under a macOS kernel collection (phase macos-m1, MC7d): the `reg` of
+/// the one mapper below the tree's `dart-usb<n>`, which `usb-drd<n>` names
+/// as its `iommu-parent` (a structural number of the user's tree, the
+/// same that m1n1's `src/usb.c` reads there, W2), on the second of the
+/// node's two DARTs, which m1n1 takes for its own USB (`dart_init_adt`
+/// with instance 1). Linux programs stream 0 of the first DART and stream
+/// 1 of the second alike, so the m1n1 path's [`DWC3_STREAM`] holds there.
+pub const DWC3_MACOS_STREAM: usize = 1;
+
+/// The DMA of an xHCI core through a DART that the macOS kernel sets up:
+/// the tables are walked at each access, because that kernel maps a
+/// buffer and invalidates nothing (MC6y, Y2). A page that does not
+/// translate is in the DART's error register.
+struct DartBus {
+    dart: Arc<Mutex<Dart>>,
+    stream: usize,
+}
+
+impl vmlab_hv_devices::usb::BusMemory for DartBus {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.dart.lock().dma_read(self.stream, address, bytes)
+    }
+
+    fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.dart.lock().dma_write(self.stream, address, bytes)
+    }
+}
 /// The size of the test device's disk.
 pub const TEST_DISK_SIZE: usize = 1 << 20;
 
@@ -1273,6 +1305,10 @@ impl IbootMemory {
 pub const INPUT_HUB_ROOT_PORT: u8 = TABLET_PORT + 1;
 pub const KEYBOARD_HUB_PORT: u8 = 1;
 pub const TABLET_HUB_PORT: u8 = 2;
+/// The hub's port of a USB network adapter that shares the one USB 2 root
+/// port of a type C port under a macOS kernel with the input devices
+/// (MC7d, Y19). Such an adapter stays in: `device_del` does not find it.
+pub const ADAPTER_HUB_PORT: u8 = 3;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -1385,8 +1421,9 @@ pub struct Peripherals {
 pub(crate) struct TypecPort {
     hpm: Arc<Mutex<Cd321x>>,
     xhci: Arc<Mutex<XhciController>>,
-    /// Whether the description put an adapter into this port.
-    adapter: bool,
+    /// The root port of the adapter that the description put into this
+    /// port, when it has a root port of its own.
+    adapter: Option<u8>,
     /// The adapter while it is out of the port.
     parked: Mutex<Option<Box<dyn UsbDevice>>>,
 }
@@ -1418,11 +1455,12 @@ impl Peripherals {
     /// raises its interrupt, so that the guest's type C driver follows. A
     /// reset of the machine keeps the adapter where it is.
     pub(crate) fn typec_plug(&self, id: &str, plugged: bool) -> Result<(), (ErrorCode, String)> {
-        let Some((index, port)) = self
+        let Some((index, port, root)) = self
             .typec
             .iter()
             .enumerate()
-            .find(|(index, port)| port.adapter && typec_id(*index) == id)
+            .filter(|(index, _)| typec_id(*index) == id)
+            .find_map(|(index, port)| Some((index, port, port.adapter?)))
         else {
             return Err((
                 ErrorCode::DeviceNotFound,
@@ -1449,12 +1487,12 @@ impl Peripherals {
             let mut xhci = port.xhci.lock();
             if plugged {
                 let device = parked.take().expect("a parked adapter");
-                if let Err(e) = xhci.attach(TABLET_PORT, device) {
+                if let Err(e) = xhci.attach(root, device) {
                     return Err((ErrorCode::Internal, format!("type C port {index}: {e}")));
                 }
             } else {
                 let device = xhci
-                    .detach(TABLET_PORT)
+                    .detach(root)
                     .map_err(|e| (ErrorCode::Internal, format!("type C port {index}: {e}")))?;
                 *parked = Some(device);
             }
@@ -1473,6 +1511,12 @@ impl Peripherals {
 
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
+        // The machine's counter starts at 0 again, as the system counter of
+        // an M1 does at a reset of the SoC (MC7d, Q46), before each device
+        // that counts on it takes its reset: the watchdog's three sets
+        // count from this 0, and the CPUs take the count when the machine
+        // powers them on after the devices.
+        self.clock.set_now_ns(0);
         self.uart.lock().reset().map_err(device)?;
         if let Some((uart, _)) = &self.agent {
             uart.lock().reset().map_err(device)?;
@@ -1848,6 +1892,28 @@ fn virtio_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
 /// when the description has one.
 fn ethernet_nic(desc: &MachineDescription) -> Option<&Nic> {
     desc.nics.iter().find(|nic| nic.model == NicModel::Bcm57762)
+}
+
+/// Whether the port controller of type C port `port` says at power-on that
+/// a device is in the port.
+///
+/// On the m1n1 path it does for both ports, with or without a device
+/// behind the port's xHCI core: the seam of card Z13 (Linux reports a
+/// partner in each port), mark D there.
+///
+/// Under a macOS kernel collection it says what the port holds (phase
+/// macos-m1, MC7d): the USB network adapter of the description or, on
+/// port 0, the hub of the USB keyboard and the tablet. The type C driver
+/// of macOS takes a connection that the controller reports as a USB
+/// device to wait for, and gives the wait up 10 seconds later when none
+/// arrives at a root port. A real controller reports no plug for an empty
+/// port.
+fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
+    if !matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        return true;
+    }
+    usb_nics(desc).nth(port).is_some()
+        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some()))
 }
 
 /// The USB network adapter in each type C port (card Z14): the first USB
@@ -3266,6 +3332,38 @@ struct UsbPort {
     dwc3: Arc<Mutex<Dwc3>>,
     xhci: Arc<Mutex<XhciController>>,
     darts: [Arc<Mutex<Dart>>; 2],
+    /// The root port of the USB network adapter, when the port has one in
+    /// a root port of its own.
+    adapter_root_port: Option<u8>,
+}
+
+/// The root ports of a type C port's xHCI core that hold the devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootPorts {
+    /// The USB network adapter's.
+    pub adapter: u8,
+    /// The one of the hub of the keyboard and the tablet.
+    pub hub: u8,
+}
+
+impl RootPorts {
+    /// On the m1n1 path the core has qemu-xhci's eight root ports, and
+    /// the adapter and the hub each take a USB 2 one (cards Z14, Z17).
+    /// Under a macOS kernel the core has the two root ports of the tree
+    /// (MC7d, Y19), and one USB 2 root port holds what the port has.
+    pub const fn of(macos: bool) -> Self {
+        if macos {
+            Self {
+                adapter: TYPE_C_USB2_PORT,
+                hub: TYPE_C_USB2_PORT,
+            }
+        } else {
+            Self {
+                adapter: TABLET_PORT,
+                hub: INPUT_HUB_ROOT_PORT,
+            }
+        }
+    }
 }
 
 /// The MAC address of the Broadcom function that a kernel collection gets
@@ -3521,6 +3619,7 @@ fn usb_port(
     port: usize,
     adapter: Option<&Nic>,
     input: UsbInput,
+    macos: bool,
 ) -> Result<UsbPort, VmmError> {
     let unavailable = |device: &'static str| {
         move |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
@@ -3549,6 +3648,15 @@ fn usb_port(
         dart
     });
     let window = darts[0].window(DWC3_STREAM).map_err(unavailable("dart"))?;
+    if macos {
+        // The 13.5 kernel never writes STREAMS_ENABLE (MC6y, Y2): the
+        // stream of the tree's mapper is enabled from power-on, and the
+        // TCR that the kernel writes decides.
+        for dart in &mut darts {
+            dart.set_streams_enabled_at_power_on(1 << DWC3_MACOS_STREAM);
+        }
+    }
+    let darts = darts.map(|dart| Arc::new(Mutex::new(dart)));
     let mut xhci = XhciController::new(
         format!("apple/xhci{port}"),
         window,
@@ -3556,6 +3664,30 @@ fn usb_port(
         Some(Aic::irq_line(aic, map::DWC3_IRQ[port])),
     );
     xhci.detach(TABLET_PORT).map_err(unavailable("xhci"))?;
+    if macos {
+        // The tree's two port nodes under `usb-drd<n>` are root port 1,
+        // the USB 2 port, and root port 2, the USB 3 port, and the 13.5
+        // kernel looks at these two alone (MC7d, Y19).
+        xhci.as_type_c_host().map_err(unavailable("xhci"))?;
+        // The tree's node has four interrupts, one for each interrupter,
+        // and the kernel sends the events of transfers to a secondary
+        // one (MC7d, Y20).
+        xhci.set_interrupter_lines(
+            (1..map::DWC3_INTERRUPTERS)
+                .map(|n| Aic::irq_line(aic, map::DWC3_IRQ[port] + n))
+                .collect(),
+        );
+        xhci.set_bus(Arc::new(DartBus {
+            dart: darts[1].clone(),
+            stream: DWC3_MACOS_STREAM,
+        }));
+    }
+    let roots = RootPorts::of(macos);
+    // Under a macOS kernel the controller has one USB 2 root port: an
+    // adapter beside the input devices is behind their hub.
+    let behind_hub = roots.adapter == roots.hub && (input.keyboard || input.tablet);
+    let mut hub_adapter: Option<Box<dyn UsbDevice>> = None;
+    let mut adapter_root_port = None;
     if let Some(nic) = adapter {
         let NicAttachment::Stream { socket } = &nic.attachment else {
             return Err(invalid(
@@ -3572,8 +3704,14 @@ fn usb_port(
             NicModel::Lan9514 => Box::new(Smsc95xx::new(mac, connection)),
             _ => Box::new(Lan78xx::new(mac, connection)),
         };
-        xhci.attach(TABLET_PORT, function)
-            .map_err(unavailable("xhci"))?;
+        if behind_hub {
+            // Stays with the hub, which goes into the one USB 2 root port.
+            hub_adapter = Some(function);
+        } else {
+            xhci.attach(roots.adapter, function)
+                .map_err(unavailable("xhci"))?;
+            adapter_root_port = Some(roots.adapter);
+        }
         log::info!(
             "apple: the USB network function of nic {} in type C port {port}",
             nic.mac
@@ -3599,7 +3737,11 @@ fn usb_port(
             .map_err(unavailable("xhci"))?;
             log::info!("apple: the USB tablet behind the hub in type C port {port}");
         }
-        xhci.attach(INPUT_HUB_ROOT_PORT, Box::new(hub))
+        if let Some(function) = hub_adapter.take() {
+            hub.attach(ADAPTER_HUB_PORT, function)
+                .map_err(unavailable("xhci"))?;
+        }
+        xhci.attach(roots.hub, Box::new(hub))
             .map_err(unavailable("xhci"))?;
     }
     let xhci = Arc::new(Mutex::new(xhci));
@@ -3607,7 +3749,8 @@ fn usb_port(
     Ok(UsbPort {
         dwc3,
         xhci,
-        darts: darts.map(|dart| Arc::new(Mutex::new(dart))),
+        darts,
+        adapter_root_port,
     })
 }
 
@@ -3833,7 +3976,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         controller.set_irq(Aic::irq_line(&aic, map::I2C_IRQ + index));
         if index == 0 {
             for (hpm, address) in map::HPM.iter().enumerate() {
-                let mut device = Cd321x::new(format!("apple/hpm{hpm}"));
+                let id = format!("apple/hpm{hpm}");
+                let mut device = if typec_occupied(desc, hpm) {
+                    Cd321x::new(id)
+                } else {
+                    Cd321x::empty(id)
+                };
                 device.set_irq(Pinctrl::open_drain(&pinctrl_ap, map::HPM_PIN, hpm as u32));
                 let port = Arc::new(Mutex::new(device));
                 controller.attach(*address, port.clone());
@@ -3900,10 +4048,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, size, block.clone())?;
         files.push(block);
     }
+    // Under a macOS kernel collection the boot stage stands in iBoot's
+    // place, and hands each pipe handler over on the dummy PHY (MC7d, Y17).
+    let macos = matches!(desc.boot, Boot::AppleKernelCollection { .. });
     for base in map::PIPEHANDLER {
-        let block = Arc::new(Mutex::new(Pipehandler::named(format!(
-            "apple/regs@{base:x}"
-        ))));
+        let id = format!("apple/regs@{base:x}");
+        let block = Arc::new(Mutex::new(if macos {
+            Pipehandler::on_dummy_phy(id)
+        } else {
+            Pipehandler::named(id)
+        }));
         place(base, atcphy::PIPEHANDLER_SIZE, block.clone())?;
         files.push(block);
     }
@@ -3931,7 +4085,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             UsbInput::default()
         };
         let adapter = adapters.next();
-        let parts = usb_port(&ram, &aic, port, adapter, input)?;
+        let parts = usb_port(&ram, &aic, port, adapter, input, macos)?;
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;
@@ -3942,7 +4096,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         typec.push(TypecPort {
             hpm: hpm.clone(),
             xhci: parts.xhci.clone(),
-            adapter: adapter.is_some(),
+            adapter: parts.adapter_root_port,
             parked: Mutex::new(None),
         });
         usb.push(parts);
@@ -4401,7 +4555,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             vcpu.set_shootdown(shootdown.clone());
         }
         let counter = clock.clone();
-        vcpu.set_counter(Arc::new(move || counter.count()), COUNTER_FREQUENCY);
+        vcpu.set_counter(Arc::new(move || counter.anchor()), COUNTER_FREQUENCY);
         let lines = vcpu.lines();
         let _ = irq.0.set(lines.irq);
         // The timers bypass the AIC: their outputs are sources of the FIQ

@@ -331,3 +331,28 @@ fn an_unplugged_port_stays_empty_across_a_reset_and_a_snapshot() {
         .unwrap();
     assert!(other.attached());
 }
+
+/// A port that the machine makes with no device in it (MC7d): the three
+/// status registers that a driver reads for the connection read 0, no
+/// event is pending at power-on, a reset keeps the port empty, and a plug
+/// raises the four events as on a port that had a device before.
+#[test]
+fn a_port_made_empty_says_no_plug_and_no_data_connection_until_a_plug() {
+    let mut hpm = Cd321x::empty("apple/hpm1");
+    assert!(!hpm.attached());
+    for (register, len) in [(STATUS, 4), (POWER_STATUS, 2), (DATA_STATUS, 4)] {
+        assert_eq!(hpm.register(register), Some(vec![0; len]), "{register:#x}");
+    }
+    assert_eq!(hpm.register(INT_EVENT1), Some(vec![0; IRQ_WIDTH]));
+    hpm.reset().unwrap();
+    assert!(!hpm.attached());
+    assert_eq!(hpm.register(STATUS), Some(vec![0; 4]));
+    hpm.set_attached(true);
+    assert_eq!(
+        hpm.register(STATUS),
+        Some(ATTACHED_STATUS.to_le_bytes().to_vec())
+    );
+    let mut events = [0; IRQ_WIDTH];
+    events[..8].copy_from_slice(&EVENTS_OF_PLUG.to_le_bytes());
+    assert_eq!(hpm.register(INT_EVENT1), Some(events.to_vec()));
+}

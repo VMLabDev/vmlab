@@ -65,6 +65,12 @@ const ATCPHY_POWER_SLEEP: u32 = ATCPHY_POWER_SLEEP_SMALL | ATCPHY_POWER_SLEEP_BI
 pub const PIPEHANDLER_LOCK_REQ: u64 = 0x10;
 pub const PIPEHANDLER_LOCK_ACK: u64 = 0x14;
 pub const PIPEHANDLER_LOCK_EN: u32 = 1 << 0;
+/// The mux of the DWC3's PIPE interface (W4, and W2 `src/usb.c`): the PHY
+/// that its data comes from in bits 2:0 and the PHY that clocks it in bits
+/// 5:3. The value is the dummy PHY for both, which m1n1 writes before a
+/// stage 2 and Linux's driver at its probe: no USB3, USB2 alone.
+pub const PIPEHANDLER_MUX_CTRL: u64 = 0x0c;
+pub const PIPEHANDLER_MUX_CTRL_DUMMY: u32 = 2 | 4 << 3;
 
 /// The eFuse words of the T8103 that m1n1 reads for the PHYs of both
 /// ports, `0x2_3d2b_c430` to `0x2_3d2b_c43f` (W2), in a block of their own.
@@ -165,13 +171,43 @@ impl Snapshot for AtcCore {
 /// The `pipehandler` block of one type C PHY.
 pub struct Pipehandler {
     file: RegisterFile,
+    /// What the mux control reads when the machine powers on or resets.
+    boot_mux: u32,
 }
 
 impl Pipehandler {
+    /// The block with its mux on no PHY and no clock, for a boot loader
+    /// that writes the mux itself (m1n1).
     pub fn named(id: impl Into<String>) -> Self {
         Self {
             file: RegisterFile::named(PIPEHANDLER_SIZE, id),
+            boot_mux: 0,
         }
+    }
+
+    /// The block as a boot stage hands it to a kernel that does not set
+    /// the mux up itself (phase macos-m1, MC7d, stop Y17): the PIPE
+    /// interface on the dummy PHY and clocked by it, the state of a port
+    /// with no USB3 link (W4: `atc.c` puts the mux there at its probe and
+    /// after each USB3 session, and `dwc3-apple.c` says that the DWC3 core
+    /// is brought up on it; W2: m1n1 writes it before a stage 2). The
+    /// 13.5 kernel of macOS reads the mux control before it starts the
+    /// xHCI core and writes nothing to it for a port with no USB3 link;
+    /// with no PHY selected its host driver waits 100 ms twice, fails the
+    /// power change and leaves the controller in a state that a restart
+    /// waits on without end (mark TR for that this state is what iBoot
+    /// leaves, E for what the state is).
+    pub fn on_dummy_phy(id: impl Into<String>) -> Self {
+        let mut block = Self {
+            boot_mux: PIPEHANDLER_MUX_CTRL_DUMMY,
+            ..Self::named(id)
+        };
+        block.boot();
+        block
+    }
+
+    fn boot(&mut self) {
+        write32(&mut self.file, PIPEHANDLER_MUX_CTRL, self.boot_mux);
     }
 
     /// The 32-bit register at `offset`, for the machine and its tests.
@@ -195,7 +231,9 @@ impl BusDevice for Pipehandler {
 
 impl Resettable for Pipehandler {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        self.file.reset()
+        self.file.reset()?;
+        self.boot();
+        Ok(())
     }
 }
 

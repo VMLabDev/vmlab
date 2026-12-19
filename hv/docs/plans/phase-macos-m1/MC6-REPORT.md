@@ -8630,3 +8630,318 @@ of the guest off (ST5).
 - Apple File System Reference (published): volume roles, the document
   identifier.
 - Our model's logs and the guest's console.
+
+# MC7d: the USB hang of the restart (Y17) is fixed, the counter starts at 0 at a machine reset (Q46), and USB under Apple's driver (K4) is carried to the enumeration of the hub, the keyboard and the tablet. The open stop is Y21: no HID driver takes the two input devices
+
+Card #2792. Base: `next` at `0c33fbcb7` (with #2789). Card #2787 and
+its follow-up ran beside this card: nothing of the composer, of the
+APFS code or of the NVMe path is touched.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, line
+numbers and times. No Apple binary was disassembled or changed (MD2,
+MD3): what the drivers do is read from our models' own logs, described
+in our own words. No setting turns a check of the guest off (ST5). No
+real USB device of helios was claimed: the devices are the model's hub,
+keyboard and tablet of asahi:N19.
+
+## The result in short
+
+- **H1. Q46: the counter starts at 0 at a machine reset.**
+  `Peripherals::reset` sets the machine's clock to 0 before the devices
+  take their reset. The watchdog's sets and the CPUs count from that 0.
+  In a run the kernel's time starts again after a restart.
+- **H2. Y17 is fixed.** Cause: Apple's XHCI driver reads the mux
+  control of the pipe handler of the type C PHY and waits for a
+  selected PHY. The model read 0 there. The driver's power change
+  failed, the controller came up a second time, and a restart then
+  waited on it. Under a macOS kernel the pipe handler now starts on the
+  dummy PHY, the state in which the boot stage hands it over. Hangs
+  before: 10 of 48 restarts (MC7c), and on this card's first builds 3
+  of 6 and 4 of 8. Hangs after: 0 of 68 restarts on the last commit
+  with code (`fb9130548`), 35 with no USB device and 33 with the
+  hub, the keyboard and the tablet in port 0, and 0 of 24 on
+  `2102858fb` before it.
+- **H3. Y18, found on the way: the panic of MC7c's R4.** A panic of
+  the scheduler about a time that goes back between CPUs, in 6 of 16
+  boots at 15 to 30 s once the hang no longer hid it. Cause: each
+  emulated vCPU read the machine's counter and the host's clock in two
+  steps of its own, so two CPUs could differ by the time between the
+  steps. All vCPUs now take one anchor of the machine's clock.
+- **H4. K4: USB under Apple's driver runs to the enumeration.** Three
+  stops fixed in a chain (the DMA of the xHCI core, Y19 the root
+  ports, Y20 the interrupters). The kernel then gives the hub, the
+  keyboard and the tablet a slot and an address each, reads their
+  descriptors, configures all three and enables their remote wakeup,
+  in about 0.5 s, with every transfer complete.
+- **H5. The open stop is Y21.** After the configuration the kernel
+  sends no HID class request and opens no endpoint of the keyboard or
+  of the tablet in the 100 s until the restore system restarts the
+  machine. See "Y21".
+
+## The stops
+
+Times are host times of vmlab-hv with one to four runs on the host.
+The kernel's time of the USB bring-up was about 18 s in run `k1`.
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| Q46 | each reset | the kernel's time went on from the time before the reset | the machine's clock was not reset | `e4efe6a64` |
+| Y17 | 11 to 13 s (the bring-up), the hang at the restart | a restart waits on a USB controller that came up twice | the mux control of the pipe handler read 0: no PHY selected | `05b93d543` |
+| Y18 | 15 to 30 s | the scheduler's panic: time not monotonic between CPUs | two-step read of the counter in each vCPU | `f7ff97321` |
+| (port controllers) | 10 s after the bring-up | the type C driver waits 10 s for a USB device on a port that the controller reports as connected | each `hpm<n>` reported a device, with or without one | `2102858fb` |
+| DMA | 11 to 12 s | the xHCI core halts with a host controller error at its first ring access | the model did the DMA through stream 0 of the first DART, the m1n1 path's | `5d6c2e042` |
+| Y19 | 12 s | nothing enumerates, the controller powers down after about 0.6 s | the driver looks at root ports 1 and 2 only. The model had eight root ports with the hub in root port 6 | `af46bddff` |
+| Y20 | 12 s onward | every control transfer ends by a timeout of the driver, 0.5 s or 5 s | transfer events go to a secondary interrupter. The model raised a line for interrupter 0 only | `fb9130548` |
+| Y21 | 12.3 s onward | no HID class request, no endpoint of the input devices opened | open | open: Q48 |
+
+## Y17: the pipe handler's mux control
+
+- **The trace.** Run `a2` with a scratch log of every access of the
+  USB range: after the PHY's start the driver reads the pipe handler's
+  register at offset `0x0c` (Linux `atc.c`: the mux control), waits
+  100 ms, reads it again, waits again, and then goes a way that ends
+  in a hardware exception handler of the controller and a second
+  bring-up. Runs `e1` to `e3` with the register reading the dummy
+  selection: the driver starts once, with 145 accesses in place of
+  203, and no restart hung.
+- **The texts.** Linux `drivers/phy/apple/atc.c`: the data select in
+  bits 2:0 and the clock select in bits 5:3 of the mux control, the
+  value 2 and the value 4 for the dummy PHY. m1n1 `src/usb.c` leaves
+  the pipe handler on the dummy PHY when it hands a port over with no
+  USB 3 link, and the Asahi documents say the same of iBoot.
+- **The fix.** `Pipehandler::on_dummy_phy` is the pipe handler of a
+  machine that boots a macOS kernel collection: the mux control reads
+  the dummy selection from power-on and after a reset. The m1n1 path
+  keeps 0, since m1n1 writes the register itself.
+- **The port controllers.** A second fault of the model on the same
+  path, not the cause of the hang: each `hpm<n>` reported a plug and a
+  USB data connection for an empty port. The type C driver of macOS
+  then waits 10 s for a device. Under a macOS kernel a port controller
+  now reports a device only when the description puts one into the
+  port (`Cd321x::empty`, `typec_occupied`).
+
+## Y18: one anchor of the counter for every vCPU
+
+`sync_counter` of an emulated vCPU read the machine's counter value
+and then the host's monotonic clock. Two vCPUs that synchronised at
+different moments kept origins that differed by the time between the
+two reads, and the kernel's scheduler compares the time of CPUs.
+`MachineClock::anchor` now gives the pair (counter value, host
+instant) of the last start of the clock, and every vCPU builds its
+clock from that one pair. `raspi` and `virt` take the same change.
+
+## K4: the DMA of the xHCI core under macOS
+
+- **The tree.** `dart-usb<n>` has one child, `mapper-usb<n>`, with
+  `reg` = 1, and `usb-drd<n>` names it as its `iommu-parent`. The node
+  has two register blocks, the two DART instances.
+- **The trace.** The kernel sets stream 1 of the second instance up:
+  translate in the TCR, a TTBR, the mappings. It writes no
+  `STREAMS_ENABLE` and invalidates nothing, the order of MC6y's Y2.
+- **The fix.** Under a macOS kernel the xHCI core reads and writes
+  through a bus (`usb::BusMemory`, `DartBus`) that walks the tables of
+  stream 1 of the second instance at each access, and the stream is
+  enabled from power-on. The m1n1 path keeps the window of stream 0
+  of the first instance.
+
+## Y19: the root ports of a type C port (design)
+
+- **The tree.** `usb-drd<n>` has two port nodes: the high speed node
+  with `port` = 1 and the SuperSpeed node with `port` = 2. The kernel
+  reads the port status of root ports 1 and 2 and of no other.
+- **The design.** `XhciController::as_type_c_host`: two root ports,
+  the USB 2 port first, in the structural parameters and in the two
+  protocol capabilities. Under a macOS kernel the hub of the keyboard
+  and the tablet is in root port 1. A USB network adapter of the same
+  type C port goes behind that hub (its port 3), since the port has
+  one USB 2 root port. On a port with no input device the adapter has
+  root port 1 for itself and `device_del` and `device_add` move it as
+  before. Behind the hub the adapter stays in: the two verbs do not
+  find it (R3).
+- **The m1n1 path** keeps the eight root ports of qemu-xhci and the
+  root ports of cards Z14 and Z17.
+
+## Y20: one line for each interrupter (design)
+
+- **The tree and the trace.** `usb-drd<n>` has four interrupts in a
+  row (AIC lines 777 to 780, and 857 to 860 for port 1). The kernel
+  registers and unmasks all four. It reads the management registers
+  of interrupters 0, 1 and 2, and the event of a transfer came only
+  after a timeout of the driver, when a command made interrupter 0
+  raise its line.
+- **The design.** A DWC3 host has one interrupt output for each
+  interrupter. `XhciController::set_interrupter_lines` gives each
+  secondary interrupter a level line and makes the structural
+  parameters report the interrupters with a line: four for a type C
+  port under a macOS kernel, on the lines from `DWC3_IRQ[n]` on. A
+  reset of the controller and a write of the command register move
+  every line.
+- **The result.** Run `s1`: 66 control transfers from the first
+  descriptor of the hub to the configuration of the tablet in 0.47 s.
+
+## Y21: no HID driver takes the input devices (open)
+
+- **What is seen.** Runs `s1` and `t1`: after `SET_CONFIGURATION` and
+  the remote wakeup feature on the keyboard and on the tablet the
+  controller sees no access for 104 s. No `Configure Endpoint` command
+  comes for their two slots (the hub got two), no HID class request
+  (report descriptor, idle, protocol), and no port of the hub is
+  suspended. The kernel's log ring of run `t1` (314 lines) has no line
+  with the word HID.
+- **What that means.** The USB stack of the kernel is done with its
+  part: the devices are configured. The driver of the interfaces of
+  class HID did not start.
+- **Not known.** Whether that driver is in the kernel collection of
+  the restore system or is a driver extension that user space starts
+  (assumed for macOS 13, not checked: the collection is an Image4
+  payload, and its list of parts was not read), and whether the
+  restore system wants input devices at all.
+- **Why the chain ends here.** The model's USB path has no failed or
+  open transfer left to follow. The next step needs the list of parts
+  of the kernel collection by name, or a restore system that stays
+  up: it restarts about 100 s after its start for a reason that
+  belongs to the root path of #2787.
+
+## The tests
+
+- `apple::tests::a_reset_of_the_machine_starts_the_counter_at_zero`
+  (`vmlab-hv-vmm`): Q46.
+- `apple::atcphy::tests::a_pipe_handler_handed_over_by_the_boot_stage_is_on_the_dummy_phy`
+  (`vmlab-hv-devices`): Y17.
+- `virt::tests::every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs`
+  (`vmlab-hv-vmm`): Y18.
+- `apple::cd321x::tests::a_port_made_empty_says_no_plug_and_no_data_connection_until_a_plug`
+  and
+  `apple::tests::a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port`:
+  the port controllers.
+- `usb::tests::a_controller_with_a_bus_does_its_dma_through_the_bus`
+  and
+  `apple::tests::the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart`:
+  the DMA, with the kernel's order and with the first DART not asked.
+- `usb::tests::a_type_c_host_has_one_usb2_root_port_and_one_usb3_root_port`
+  and
+  `apple::tests::a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1`:
+  Y19, with the m1n1 path as before.
+- `usb::tests::an_event_for_a_secondary_interrupter_raises_the_line_of_that_interrupter`:
+  Y20.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The counter at 0 at a reset | E (the system counter of an Arm SoC starts at a reset), TR (the kernel's time) | a snapshot taken across a reset |
+| The mux control on the dummy PHY at the handover | E (Linux `atc.c`, m1n1 `usb.c`), TR (runs `e1` to `e3`) | a kernel that wants the USB 3 PHY selected for a SuperSpeed device: the model has none on a type C port |
+| One anchor of the counter | E (one system counter for all CPUs) | none seen |
+| A port controller reports what the port holds | E (the TPS6598x data sheet: no plug, no connection), D for the choice of what counts as held | a hot plug under macOS: only the adapter's verbs change the report |
+| Stream 1 of the second DART instance for the xHCI | TR, and the tree (`reg` of the mapper) | another tree with another mapper number: the constant is `DWC3_MACOS_STREAM` |
+| Two root ports, USB 2 first | TR, and the tree (`port` of the two nodes), E (the xHCI protocol capabilities) | none seen |
+| Four interrupters with a line each | TR (four lines unmasked, events to a secondary interrupter), D that interrupter n is line 777 + n | the order of the lines: only interrupters 0 and 1 were seen to signal |
+| The adapter behind the hub | D | a user who unplugs that adapter under macOS: R3 |
+
+## What the RAM disk system does now
+
+As in MC7c, with a clean restart each time: the system restarts the
+machine about every 110 s of host time, the kernel's time starts at 0
+again, and with a keyboard and a tablet in the description the USB
+controller of port 0 stays up with three configured devices.
+
+## Risks
+
+- **R1. Y21.** The keyboard and the tablet are not usable in the
+  restore system. Nothing here says that they will be in the installed
+  system.
+- **R2. A watchdog reset with no panic record.** Run `j6` (one of 8
+  side by side, `2102858fb`) had a reset by the watchdog at 18 s of
+  host time, with no panic key written and no restart warning. The
+  boot after it ran as the others. Not seen in the 68 restarts of the
+  last runs (0 watchdog resets there) nor in ten scratch runs that
+  would have held the reset. Cause not known.
+- **R3. The adapter behind the hub cannot be unplugged.** Under a
+  macOS kernel a USB network adapter on the type C port of the input
+  devices is behind their hub, and `device_del` answers that the
+  machine has no such adapter. The hub model has no detach.
+- **R4. The m1n1 path is as it was.** Its port controllers report a
+  device for an empty port, and its xHCI has eight root ports and one
+  line. Linux boots with that (cards Z14 to Z17). Q49.
+- **R5. Interrupters 2 and 3.** Their lines are a decision by the
+  order of the tree's interrupts. No event for them was seen.
+
+## The runs
+
+All on helios, in `b2792`, the 13.5 boot set read in place from
+`b2756/set`, 8 GiB, 8 vCPUs, no NIC, the RAM disk root, a blank disk of
+16 GiB on the ANS2 for each run. "Scratch" is a build with log lines
+that are in no commit. "Input" is a run with the display, the USB
+keyboard and the tablet in the description.
+
+| Run | Build | Result |
+|---|---|---|
+| `a1` to `a6` | Q46, scratch (the USB range), 150 to 290 s | the kernel's time starts again after a reset. 3 of 6 first restarts hung |
+| `b1`, `b2` | scratch | the access sequence of the bring-up, the reads of the mux control |
+| `c1` to `c8` | the port controllers alone, scratch | 4 of 8 hung: not the cause |
+| `d1` to `d6`, `e1` to `e3` | scratch with the mux control masked by an environment value | with the dummy selection the driver starts once |
+| `f1` to `f8`, `g1` to `g8` | Y17 fix, scratch | no hang. 6 panics of the scheduler at 15 to 30 s: Y18 |
+| `h1` to `h8` | Y17 and Y18, scratch, 290 s | 16 restarts, 0 hangs, 0 panics, 0 watchdog resets |
+| `j1` to `j8` | `2102858fb`, no scratch, 420 s | 24 restarts, 0 hangs, 0 panics, 1 watchdog reset (`j6`, R2) |
+| `k1`, `k2` | the DMA fix, scratch, input | the xHCI runs and takes line 777. Root ports 1 and 2 only: Y19 |
+| `l11` to `l41`, `n1`, `p1`, `q1` | Y19, scratch, input | three slots and addresses. 8 restarts with the devices, 0 hangs. The timeouts of Y20 |
+| `r1` | scratch with the AIC's mask writes, input | lines 777 to 780 and 857 to 860 unmasked |
+| `s1`, `t1` | Y20, scratch, input | the enumeration in 0.47 s, then Y21. 1 restart, good |
+| `u1` to `u6`, `w1` to `w6` | `fb9130548`, no scratch, 440 s | 35 restarts, 0 hangs, 0 panics, 0 watchdog resets |
+| `v1` to `v6`, `x1` to `x6` | the same, input | 33 restarts, 0 hangs, 0 panics, 0 watchdog resets |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `0c33fbcb7`. Both
+are checked again after the last commit, with the result in the card's
+report. No file was taken out of the boot set. The work folder `b2792`
+holds scripts, logs of our models and the builds. The runs, the blank
+disks, the scratch clone and the builds are removed after the last
+run. No `vmlab-hv` of the work folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, offsets of
+registers in the public map, AIC line numbers, the names of USB
+requests of the USB 2.0 specification with their lengths, and property
+names with structural values of the tree (`reg` of the mapper, `port`
+of the two port nodes). Slips, none in a commit:
+
+- **S1.** The tool that prints masked kernel log lines printed lines
+  of Apple's USB and type C drivers into the session in runs `a1`,
+  `d2`, `d3` and `d6`, and the first line of one panic. The mask kept
+  the words.
+- **S2.** The access sequence of run `a2` was printed once with the
+  values that Apple's driver wrote to registers of the xHCI, the DWC3
+  and the pipe handler. The later tools print offsets and directions
+  only.
+
+## Questions for the operator (MC7d)
+
+- **Q48. Y21.** Recommended: a card that reads the names of the parts
+  of the restore system's kernel collection on helios (names and
+  counts only) to learn whether a HID driver for USB is in it, and
+  that decides after it whether the input devices matter before the
+  installed system runs (MS5).
+- **Q49. The m1n1 path (R4).** The port controllers, the root ports
+  and the lines are truthful under a macOS kernel only. Recommended:
+  leave the m1n1 path as it is. Linux runs on it, and a change there
+  needs the asahi gate.
+- **Q50. The adapter behind the hub (R3).** Recommended: leave it
+  until a macOS guest needs a USB network adapter. The Broadcom
+  function on PCIe is the NIC of a macOS guest.
+
+## Sources read (MC7d)
+
+`MC6-REPORT.md` (MC7c, MC6y) and `DESIGN.md` (K4, MN23) of this repo,
+`apple/atcphy.rs`, `apple/cd321x.rs`, `apple/dart.rs`, `usb/dwc3.rs`,
+`usb/xhci.rs`, `usb/ring.rs`, `usb/hub.rs`, `vcpu/emulated.rs`,
+`virt.rs`. T4, Linux: `drivers/phy/apple/atc.c` (the pipe handler's
+registers and the dummy PHY), `drivers/usb/dwc3/dwc3-apple.c`,
+`drivers/usb/typec/tipd`. m1n1: `src/usb.c` (the handover of a port,
+the DART instance and the stream), `proxyclient/m1n1/hw/dwc3.py`,
+`proxyclient/experiments/trace_atc.py`. The xHCI specification (the
+structural parameters, the protocol capabilities, the interrupter
+target of a TRB) and the USB 2.0 specification (chapters 9 and 11).
+The tree of the boot set as the model fills it: names of nodes and
+properties, lengths, AIC line numbers, and the two structural values
+above. Nothing was copied.
