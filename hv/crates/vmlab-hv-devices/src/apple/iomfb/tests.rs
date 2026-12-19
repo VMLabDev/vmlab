@@ -623,6 +623,20 @@ fn late_init_signal_answers_true() {
     assert_eq!(answer, 1u32.to_le_bytes(), "late_init_signal: true");
 }
 
+/// Card #2821: `A463` setDisplayRefreshProperties returns a bool (T2), and
+/// the 13.5 driver answers `D120` start_hardware_boot false when it is
+/// false. The model answers true, inside `D120` as the driver calls it.
+#[test]
+fn set_display_refresh_properties_answers_true() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let _d120 = ap.callback(message);
+    let answer = ap.call("A463", &[], 4);
+    assert_eq!(answer, 1u32.to_le_bytes(), "setDisplayRefreshProperties: true");
+}
+
 /// Card #2812, stop D8. The ack of a call names its context and nothing
 /// else, also for a call made inside a callback: the 13.5 driver takes
 /// the bits above the context for the status of its call and fails on any

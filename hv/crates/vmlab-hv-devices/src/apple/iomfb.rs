@@ -1236,6 +1236,11 @@ impl Iomfb {
             // with no framebuffer service (card #2821, stop D12, mark TR).
             // Linux reads no answer of it.
             Call::LateInitSignal => put(&mut output, 0, &1u32.to_le_bytes()),
+            // A bool too (T2), the last call the 13.5 driver makes inside
+            // `D120`: with a false it answers `D120` start_hardware_boot
+            // false and takes its driver off the display (card #2821, mark
+            // TR). Linux reads no answer of it.
+            Call::SetDisplayRefreshProperties => put(&mut output, 0, &1u32.to_le_bytes()),
             Call::GetColorRemapMode => {
                 // The mode asked for, and a return of success.
                 let n = input.len().min(4).min(out_len);
