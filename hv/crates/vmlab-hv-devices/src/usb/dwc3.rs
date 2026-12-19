@@ -38,13 +38,27 @@
 //! through a DART, and the front end is a section of its own under
 //! `apple/dwc3-` ([`Dwc3::named`]). The release and the parameters are
 //! those above: no open text gives the Apple core's (mark D).
+//!
+//! A type C port of that machine with a USB host on its cable (phase
+//! macos-m1 MC6p, card #2813) has a device half too
+//! ([`Dwc3::with_device_side`], `dwc3/device.rs`): the id of a DWC_usb31,
+//! device and endpoint commands that end, an event buffer, and a host that
+//! enumerates the gadget of the guest's driver. Every other front end is
+//! as above.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use parking_lot::Mutex;
 
+use super::BusMemory;
 use super::xhci::{BAR_SIZE, XhciController};
+
+mod device;
+
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use device::{DeviceSide, Globals};
+pub use device::{Enumerated, Enumeration, HOST_ADDRESS, SNPSID_USB31};
 
 /// The size of each block in the device tree.
 pub const SIZE: u64 = 0x10_0000;
@@ -80,6 +94,9 @@ pub struct Dwc3 {
     machine: &'static str,
     /// The words from `GLOBALS` to `GLOBALS_END`.
     globals: Vec<u32>,
+    /// The device half, on a port with a USB host on its cable (phase
+    /// macos-m1 MC6p, card #2813).
+    device: Option<DeviceSide>,
 }
 
 impl Dwc3 {
@@ -91,7 +108,28 @@ impl Dwc3 {
             xhci,
             machine: "raspi",
             globals: vec![0; ((GLOBALS_END - GLOBALS) / 4) as usize],
+            device: None,
         }
+    }
+
+    /// Give the front end its device half (phase macos-m1 MC6p, card
+    /// #2813, `dwc3/device.rs`): the port has a USB host on its cable,
+    /// which enumerates the gadget that the guest's driver runs once
+    /// `link` is set, the flag of the port controller. The gadget's DMA
+    /// goes through `bus`. `GSNPSID` then reads a DWC_usb31.
+    pub fn with_device_side(
+        mut self,
+        bus: Arc<dyn BusMemory>,
+        link: Arc<AtomicBool>,
+        label: impl Into<String>,
+    ) -> Self {
+        self.device = Some(DeviceSide::new(bus, link, label.into()));
+        self
+    }
+
+    /// What the host on the cable found, or `None` on a port without one.
+    pub fn enumeration(&self) -> Option<&Enumeration> {
+        self.device.as_ref().map(DeviceSide::enumeration)
     }
 
     /// The front end on the machine `machine`, which names its snapshot
@@ -110,6 +148,11 @@ impl Dwc3 {
 
     fn global(&self, offset: u64) -> u32 {
         match offset {
+            GSNPSID if self.device.is_some() => SNPSID_USB31,
+            device::DSTS if self.device.is_some() => {
+                let dctl = self.globals[((DCTL - GLOBALS) / 4) as usize];
+                self.device.as_ref().map_or(0, |device| device.status(dctl))
+            }
             GSNPSID => SNPSID,
             GHWPARAMS0 => HWPARAMS0,
             GHWPARAMS3 => HWPARAMS3,
@@ -120,6 +163,9 @@ impl Dwc3 {
     }
 
     fn set_global(&mut self, offset: u64, value: u32) {
+        if self.device.is_some() && self.set_device_register(offset, value) {
+            return;
+        }
         match offset {
             GSNPSID | GHWPARAMS0..=GHWPARAMS7 | GHWPARAMS8 => {}
             // The soft reset is over at once.
@@ -129,11 +175,52 @@ impl Dwc3 {
     }
 }
 
+impl Dwc3 {
+    /// A write of a register of the device half. `false`: the register is
+    /// one that the front end stores as before.
+    fn set_device_register(&mut self, offset: u64, value: u32) -> bool {
+        let Some(device) = self.device.as_mut() else {
+            return false;
+        };
+        let mut globals = Globals(&mut self.globals);
+        let at = |offset: u64| ((offset - GLOBALS) / 4) as usize;
+        let endpoint_registers = device::DEPCMDPAR2..device::DEPCMDPAR2 + device::ENDPOINTS * 0x10;
+        match offset {
+            device::DSTS => {}
+            // The driver gives back the bytes that it has read.
+            device::GEVNTCOUNT => {
+                let count = globals.0[at(offset)];
+                globals.0[at(offset)] = count.saturating_sub(value & 0xfffc);
+            }
+            DCTL => {
+                globals.0[at(offset)] = value & !DCTL_CSFTRST;
+                device.pump(&mut globals);
+            }
+            // A device command ends at once, with status 0.
+            device::DGCMD => globals.0[at(offset)] = value & !(1 << 10) & !(1 << 15),
+            o if endpoint_registers.contains(&o) && o & 0xf == 0xc => {
+                let endpoint = (o - device::DEPCMDPAR2) / 0x10;
+                globals.0[at(offset)] = device.endpoint_command(&mut globals, endpoint, value);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 impl BusDevice for Dwc3 {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
         if offset < BAR_SIZE {
             self.xhci.lock().read(offset, data);
             return;
+        }
+        // The driver polls the count of the event buffer: the link is
+        // looked at there, so that a role that the port controller takes
+        // after the run bit still brings the host.
+        if offset & !3 == device::GEVNTCOUNT
+            && let Some(device) = self.device.as_mut()
+        {
+            device.pump(&mut Globals(&mut self.globals));
         }
         data.fill(0);
         if (GLOBALS..GLOBALS_END).contains(&offset) && data.len() <= 4 {
@@ -168,6 +255,9 @@ impl BusDevice for Dwc3 {
 impl Resettable for Dwc3 {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.globals.fill(0);
+        if let Some(device) = self.device.as_mut() {
+            device.reset();
+        }
         self.xhci.lock().reset()
     }
 }
@@ -308,5 +398,311 @@ mod tests {
         let xhci = XhciController::new("xhci0", mem, Arc::new(NoMsi), None);
         let dev = Dwc3::named(Arc::new(Mutex::new(xhci)), "apple");
         assert_eq!(dev.state_id(), "apple/dwc3-xhci0");
+    }
+
+    /// RAM that a device reaches with no translation.
+    struct Ram(Mutex<Vec<u8>>);
+
+    impl BusMemory for Ram {
+        fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+            let ram = self.0.lock();
+            let start = address as usize;
+            match ram.get(start..start + bytes.len()) {
+                Some(range) => {
+                    bytes.copy_from_slice(range);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        fn write(&self, address: u64, bytes: &[u8]) -> bool {
+            let mut ram = self.0.lock();
+            let start = address as usize;
+            match ram.get_mut(start..start + bytes.len()) {
+                Some(range) => {
+                    range.copy_from_slice(bytes);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    const EVENTS: u64 = 0x1000;
+    const EVENTS_SIZE: u32 = 256;
+    const SETUP_TRB: u64 = 0x2000;
+    const OTHER_TRB: u64 = 0x2100;
+    const SETUP_BUFFER: u64 = 0x3000;
+    const DATA_BUFFER: u64 = 0x4000;
+    const CMDACT: u32 = 1 << 10;
+    const TRB_HWO: u32 = 1;
+    const XFER_COMPLETE: u32 = 1 << 6;
+    const XFER_NOT_READY: u32 = 3 << 6;
+
+    /// A gadget driver as m1n1's `src/usb_dwc3.c` drives the core (W2):
+    /// its registers, its TRBs and its event loop, with made-up
+    /// descriptors.
+    struct Gadget {
+        dev: Dwc3,
+        ram: Arc<Ram>,
+        link: Arc<AtomicBool>,
+        event_at: u32,
+        /// Whether the driver writes the address of `SET_ADDRESS` to
+        /// `DCFG`, and whether it stalls the first request.
+        takes_address: bool,
+        stalls: bool,
+    }
+
+    /// A device descriptor of our own: 18 bytes, the vendor 0x1209 and
+    /// the product 0x316d of m1n1's proxy, one configuration.
+    const DEVICE: [u8; 18] = [
+        18, 1, 0, 2, 2, 0, 0, 64, 0x09, 0x12, 0x6d, 0x31, 0, 1, 1, 2, 3, 1,
+    ];
+    /// A configuration of 32 bytes in sum with 4 interfaces, number 1;
+    /// what follows the header is filler that the host does not parse.
+    const CONFIGURATION: [u8; 32] = {
+        let mut bytes = [0u8; 32];
+        bytes[0] = 9;
+        bytes[1] = 2;
+        bytes[2] = 32;
+        bytes[4] = 4;
+        bytes[5] = 1;
+        bytes[7] = 0xc0;
+        bytes
+    };
+
+    impl Gadget {
+        fn new() -> Self {
+            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+            let xhci = XhciController::new("xhci0", mem, Arc::new(NoMsi), None);
+            let ram = Arc::new(Ram(Mutex::new(vec![0; 0x8000])));
+            let link = Arc::new(AtomicBool::new(false));
+            let dev = Dwc3::named(Arc::new(Mutex::new(xhci)), "apple").with_device_side(
+                ram.clone(),
+                link.clone(),
+                "usb0",
+            );
+            Self {
+                dev,
+                ram,
+                link,
+                event_at: 0,
+                takes_address: true,
+                stalls: false,
+            }
+        }
+
+        /// `usb_dwc3_init` as far as the model takes part in it.
+        fn init(&mut self) {
+            assert_eq!(read(&mut self.dev, GSNPSID) >> 16, 0x3331, "a DWC_usb31");
+            write(&mut self.dev, DCTL, DCTL_CSFTRST);
+            assert_eq!(read(&mut self.dev, DCTL) & DCTL_CSFTRST, 0);
+            // A device command, then the event buffer and the events.
+            write(&mut self.dev, device::DGCMD, 4 | CMDACT);
+            assert_eq!(read(&mut self.dev, device::DGCMD) & (CMDACT | 1 << 15), 0);
+            write(&mut self.dev, device::GEVNTADRLO, EVENTS as u32);
+            write(&mut self.dev, device::GEVNTADRHI, 0);
+            write(&mut self.dev, device::GEVNTSIZ, EVENTS_SIZE);
+            write(&mut self.dev, device::GEVNTCOUNT, 0);
+            write(&mut self.dev, device::DEVTEN, 7);
+            // The start configuration and the two halves of endpoint 0.
+            assert_eq!(self.command(0, 9), 0);
+            for endpoint in 0..2 {
+                assert_eq!(self.command(endpoint, 1), 0);
+                assert_eq!(self.command(endpoint, 2), 0);
+            }
+            write(&mut self.dev, DCTL, device::DCTL_RUN_STOP);
+        }
+
+        /// An endpoint command with the parameters written before: the
+        /// status bit of the command register afterwards.
+        fn command(&mut self, endpoint: u64, command: u32) -> u32 {
+            let at = device::DEPCMDPAR2 + endpoint * 0x10 + 0xc;
+            write(&mut self.dev, at, command | CMDACT);
+            let value = read(&mut self.dev, at);
+            assert_eq!(value & CMDACT, 0, "the command is over");
+            value >> 15 & 1
+        }
+
+        fn start(&mut self, endpoint: u64, trb: u64, buffer: u64, length: u32, kind: u32) {
+            let mut bytes = Vec::new();
+            for word in [buffer as u32, 0, length, TRB_HWO | 1 << 1 | kind << 4] {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+            assert!(self.ram.write(trb, &bytes));
+            let base = device::DEPCMDPAR2 + endpoint * 0x10;
+            write(&mut self.dev, base + 8, 0);
+            write(&mut self.dev, base + 4, trb as u32);
+            assert_eq!(self.command(endpoint, 6), 0);
+        }
+
+        fn hardware_owns(&self, trb: u64) -> bool {
+            let mut word = [0u8; 4];
+            assert!(self.ram.read(trb + 12, &mut word));
+            u32::from_le_bytes(word) & TRB_HWO != 0
+        }
+
+        /// `usb_dwc3_handle_events`: the events since the last call.
+        fn events(&mut self) -> Vec<u32> {
+            let count = read(&mut self.dev, device::GEVNTCOUNT);
+            let events = (0..count / 4)
+                .map(|_| {
+                    let mut word = [0u8; 4];
+                    assert!(self.ram.read(EVENTS + u64::from(self.event_at), &mut word));
+                    self.event_at = (self.event_at + 4) % EVENTS_SIZE;
+                    u32::from_le_bytes(word)
+                })
+                .collect();
+            write(&mut self.dev, device::GEVNTCOUNT, count);
+            events
+        }
+
+        /// One control transfer as the driver answers it. `false`: the
+        /// host sent no request.
+        fn control_transfer(&mut self) -> bool {
+            self.start(0, SETUP_TRB, SETUP_BUFFER, 8, 2);
+            if self.hardware_owns(SETUP_TRB) {
+                return false;
+            }
+            let mut setup = [0u8; 8];
+            assert!(self.ram.read(SETUP_BUFFER, &mut setup));
+            let length = usize::from(u16::from_le_bytes([setup[6], setup[7]]));
+            if self.stalls {
+                assert_eq!(self.command(0, 4), 0);
+                return true;
+            }
+            match (setup[0], setup[1]) {
+                (0x80, 6) => {
+                    let descriptor: &[u8] = match setup[3] {
+                        1 => &DEVICE,
+                        2 => &CONFIGURATION,
+                        kind => panic!("a descriptor of type {kind}"),
+                    };
+                    let data = &descriptor[..descriptor.len().min(length)];
+                    assert_eq!(
+                        self.events(),
+                        [XFER_COMPLETE, 1 << 1 | XFER_NOT_READY | 1 << 12],
+                        "the setup is over and the data stage is next"
+                    );
+                    assert!(self.ram.write(DATA_BUFFER, data));
+                    self.start(1, OTHER_TRB, DATA_BUFFER, data.len() as u32, 5);
+                    assert!(!self.hardware_owns(OTHER_TRB));
+                    assert_eq!(
+                        self.events(),
+                        [1 << 1 | XFER_COMPLETE, XFER_NOT_READY | 2 << 12],
+                        "the data is over and the status stage is next"
+                    );
+                    self.start(0, OTHER_TRB, DATA_BUFFER, 0, 3);
+                    assert_eq!(self.events(), [XFER_COMPLETE]);
+                }
+                (0, 5 | 9) => {
+                    if setup[1] == 5 && self.takes_address {
+                        write(&mut self.dev, device::DCFG, u32::from(setup[2]) << 3);
+                    }
+                    assert_eq!(
+                        self.events(),
+                        [XFER_COMPLETE, 1 << 1 | XFER_NOT_READY | 2 << 12],
+                        "the setup is over and the status stage is next"
+                    );
+                    self.start(1, OTHER_TRB, DATA_BUFFER, 0, 3);
+                    assert_eq!(self.events(), [1 << 1 | XFER_COMPLETE]);
+                }
+                other => panic!("the request {other:?}"),
+            }
+            true
+        }
+    }
+
+    /// Card #2813 (MC6p): with the run bit set and the port the data
+    /// device of a host, the host resets the bus and enumerates the gadget
+    /// through the driver's TRBs, and an unplug ends the link.
+    #[test]
+    fn the_host_on_the_cable_enumerates_the_gadget_once_the_port_is_the_data_device() {
+        use std::sync::atomic::Ordering;
+
+        let mut gadget = Gadget::new();
+        assert_eq!(gadget.dev.enumeration(), Some(&Enumeration::Pending));
+        assert_ne!(read(&mut gadget.dev, device::DSTS) & 1 << 22, 0, "halted");
+        gadget.init();
+        // The run bit alone brings no host: the port controller has not
+        // made the port the data device.
+        assert!(gadget.events().is_empty());
+        assert_eq!(read(&mut gadget.dev, device::DSTS), 4 << 18, "no link");
+        gadget.link.store(true, Ordering::SeqCst);
+        assert_eq!(
+            gadget.events(),
+            [1 | 1 << 8, 1 | 2 << 8],
+            "the bus reset and the end of the connection"
+        );
+        assert_eq!(read(&mut gadget.dev, device::DSTS), 0, "a high speed link");
+
+        let mut transfers = 0;
+        while gadget.control_transfer() {
+            transfers += 1;
+            assert!(transfers < 10);
+        }
+        assert_eq!(transfers, 6, "the six requests of the host");
+        assert_eq!(
+            gadget.dev.enumeration(),
+            Some(&Enumeration::Done(Enumerated {
+                vendor: 0x1209,
+                product: 0x316d,
+                address: HOST_ADDRESS,
+                configuration: 1,
+                interfaces: 4,
+            }))
+        );
+
+        gadget.link.store(false, Ordering::SeqCst);
+        assert_eq!(gadget.events(), [1], "the disconnect");
+        assert_eq!(read(&mut gadget.dev, device::DSTS), 4 << 18);
+        // A reset of the machine: no link and no result.
+        gadget.dev.reset().unwrap();
+        assert_eq!(gadget.dev.enumeration(), Some(&Enumeration::Pending));
+    }
+
+    /// The host gives a device up that stalls its first request, and one
+    /// that does not take its address.
+    #[test]
+    fn the_host_gives_up_a_gadget_that_stalls_or_takes_no_address() {
+        use std::sync::atomic::Ordering;
+
+        let mut gadget = Gadget::new();
+        gadget.stalls = true;
+        gadget.init();
+        gadget.link.store(true, Ordering::SeqCst);
+        gadget.events();
+        assert!(gadget.control_transfer());
+        let Some(Enumeration::Failed(reason)) = gadget.dev.enumeration() else {
+            panic!("{:?}", gadget.dev.enumeration());
+        };
+        assert!(reason.contains("stalled"), "{reason}");
+        assert!(!gadget.control_transfer(), "no further request");
+
+        let mut gadget = Gadget::new();
+        gadget.takes_address = false;
+        gadget.init();
+        gadget.link.store(true, Ordering::SeqCst);
+        gadget.events();
+        assert!(gadget.control_transfer());
+        assert!(gadget.control_transfer());
+        assert!(!gadget.control_transfer());
+        let Some(Enumeration::Failed(reason)) = gadget.dev.enumeration() else {
+            panic!("{:?}", gadget.dev.enumeration());
+        };
+        assert!(reason.contains("address"), "{reason}");
+    }
+
+    /// A front end without the device half is what it was: a DWC_usb3 that
+    /// stores the device registers.
+    #[test]
+    fn a_front_end_without_a_device_half_stores_the_device_registers() {
+        let mut dev = dwc3();
+        assert_eq!(dev.enumeration(), None);
+        write(&mut dev, device::DEPCMDPAR2 + 0xc, 6 | CMDACT);
+        assert_eq!(read(&mut dev, device::DEPCMDPAR2 + 0xc), 6 | CMDACT);
+        write(&mut dev, device::GEVNTCOUNT, 8);
+        assert_eq!(read(&mut dev, device::GEVNTCOUNT), 8);
     }
 }

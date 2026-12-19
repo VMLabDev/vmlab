@@ -466,6 +466,7 @@ fn machine(dir: &Dir, socket: &Path, initrd: &Path) -> MachineDescription {
         floppy: None,
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
+        apple_typec_host: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
