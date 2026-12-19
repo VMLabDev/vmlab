@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# m1n1 v1.9.9 for the USB 2.0 path of the J293's USB-C ports (phase
+# macos-m1, MC6q, card #2840). Two builds from the pinned source of
+# scripts/asahi-m1n1.sh; nothing here is committed, the source and the
+# builds go to the directory given.
+#
+#   build.sh <directory>
+#     The page build: the patches of hv/scripts/m1n1-screen,
+#     hv/scripts/m1n1-usb-role and the one beside this script, built with
+#     `VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1`. Its build/m1n1.bin
+#     is a boot object for kmutil, and the stage 2 `m1n1/boot.bin` that a
+#     stage 1 loads; build/m1n1.macho is for the model's test.
+#
+#   build.sh <directory> stage1 <partition-uuid>
+#     The stage 1: m1n1 as it is at the tag, with `CHAINLOADING=1`, and the
+#     variable `chainload=<partition-uuid>;m1n1/boot.bin` after it, which
+#     makes it load the stage 2 from that FAT partition of the internal disk
+#     (src/payload.c, rust/src/chainload.rs). Writes stage1.bin (the boot
+#     object for kmutil) and stage1.macho (the model's) beside the tree. The
+#     UUID is the Mac's own: give it on the command line, never commit it.
+#
+# Prints the directory of the source tree.
+set -euo pipefail
+
+dir=${1:?give a directory}
+mode=${2:-page}
+uuid=${3:-}
+[ "$dir" != "/" ] || { echo "m1n1-usb-path: refusing /" >&2; exit 1; }
+case "$mode" in
+page) ;;
+stage1)
+	[[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
+		{ echo "m1n1-usb-path: stage1 needs a partition UUID" >&2; exit 1; }
+	;;
+*) echo "m1n1-usb-path: the mode is page or stage1, not $mode" >&2; exit 1 ;;
+esac
+mkdir -p "$dir"
+dir=$(realpath "$dir")
+[ -n "$dir" ] && [ "$dir" != "/" ] || exit 1
+here=$(cd "$(dirname "$0")" && pwd)
+version=1.9.9
+sum=8a0dc272475d414c383e3301316222a3b49d4b5883e27d9a9c6572ff0fd0ef91
+tarball=$dir/m1n1-$version.tar.gz
+src=$dir/m1n1-$version
+
+if ! echo "$sum  $tarball" | sha256sum -c --status 2>/dev/null; then
+	curl -sSfL -o "$tarball.part" "https://github.com/AsahiLinux/m1n1/archive/refs/tags/v$version.tar.gz"
+	if ! echo "$sum  $tarball.part" | sha256sum -c --status; then
+		echo "m1n1-usb-path: the sha256 of the m1n1 v$version source is not the pinned one" >&2
+		rm -f -- "$tarball.part"
+		exit 1
+	fi
+	mv -- "$tarball.part" "$tarball"
+fi
+
+# A fresh tree each time: the tarball is the cache, and the patches apply
+# to the tag alone.
+case "$src" in "$dir"/m1n1-?*) rm -rf -- "$src" ;; *) exit 1 ;; esac
+tar -xzf "$tarball" -C "$dir"
+
+# The toolchain as scripts/asahi-m1n1.sh picks it: one with rust-src.
+toolchain=${M1N1_RUSTUP_TOOLCHAIN:-$(cd / && rustup show active-toolchain | cut -d' ' -f1)}
+sysroot=$(RUSTUP_TOOLCHAIN=$toolchain rustc --print sysroot)
+if [ ! -d "$sysroot/lib/rustlib/src/rust/library/core" ]; then
+	echo "m1n1-usb-path: the toolchain $toolchain has no rust-src; set M1N1_RUSTUP_TOOLCHAIN" >&2
+	exit 1
+fi
+
+# The directory name gives the version tag (version.sh): m1n1-1.9.9 is v1.9.9.
+build() {
+	make -C "$src" -j"$(nproc)" RELEASE=1 USE_CLANG=1 BUILDSTD=1 ARCH=aarch64-linux-gnu- \
+		RUSTUP_TOOLCHAIN="$toolchain" CARGO_TARGET_DIR= "$@" >&2
+	[ -s "$src/build/m1n1.bin" ] || { echo "m1n1-usb-path: no m1n1.bin" >&2; exit 1; }
+}
+
+if [ "$mode" = page ]; then
+	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-screen/vmlab-screen-page.patch" >&2
+	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-usb-role/vmlab-usb-role.patch" >&2
+	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-path.patch" >&2
+	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1
+else
+	build CHAINLOADING=1
+	# The variable as m1n1 reads one after its image: a line of text, then
+	# zero bytes, where the payload scan stops (src/payload.c).
+	for kind in bin macho; do
+		out=$dir/stage1.$kind
+		{
+			cat "$src/build/m1n1.$kind"
+			printf 'chainload=%s;m1n1/boot.bin\n' "$uuid"
+			head -c 4096 /dev/zero
+		} >"$out.part"
+		mv -- "$out.part" "$out"
+	done
+fi
+echo "$src"

@@ -1,0 +1,691 @@
+vmlab: the USB 2.0 path of the USB-C ports, on m1n1 v1.9.9 with the screen page and the role patch (card #2840, MC6q)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch and
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch. It is not sent upstream.
+
+Reason. With a USB host on the cable the port controller (HPM) of the J293
+reports a USB 2.0 connection in the device role, m1n1's USB controller
+(DWC3) runs, and the host sees no device: the DWC3 stays in the USB 2.0
+suspend state with no event. m1n1 v1.9.9 brings the USB 2.0 PHY of the type
+C PHY up with five writes and leaves its APB reset asserted; Linux's driver
+powers it off and on in a fixed order, releases that reset, powers the ATC
+core up, sets the device role in the signal register and clamps the DWC3
+meanwhile, and its DWC3 glue sets SUSPHY. With `VMLAB_USB_PATH=1` m1n1
+tries those differences one at a time, cumulatively, on each port whose HPM
+reports a USB 2.0 data connection, between the role step and
+`usb_iodev_init()`, and stops at the first that a host answers:
+
+  A0 m1n1    nothing changed;
+  A1 linux   the Linux order for the USB 2.0 PHY;
+  A2 iboot   A1 with iBoot's signal and tune registers in place of m1n1's
+             two constants;
+  A3 core    A2 with the ATC core's power-up;
+  A4 susphy  A3 with SUSPHY in GUSB2PHYCFG before the DWC3 runs.
+
+Each attempt starts the port's DWC3, watches it 3 s for an event or a
+moving start-of-frame number, and stops it.
+
+Sources: `drivers/phy/apple/atc.c` (atcphy_usb2_power_off,
+atcphy_usb2_power_on, atcphy_power_on, atcphy_usb2_set_mode,
+atcphy_dwc3_reset_assert and _deassert), `drivers/usb/dwc3/dwc3-apple.c`
+(dwc3_apple_init), `drivers/usb/dwc3/core.h` (DSTS),
+`drivers/usb/typec/tipd/tps6598x.h` (the data status bits), and
+`arch/arm64/boot/dts/apple/t8103.dtsi` (the ATC core 0x570000 above the USB
+2.0 PHY block on both ports). Facts only: register offsets, bit positions and
+the order of the steps.
+
+The screen page then has, after the role lines, for each port: what iBoot
+left in the PHY, its core and the pipe handler (the tune register only as
+"same" or "differs" from m1n1's constant), the HPM's data status, the
+attempt a host answered, and one line for each attempt. Without
+`VMLAB_USB_PATH=1` the build is the build of the role patch.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch
+    git apply vmlab-usb-role.patch
+    git apply vmlab-usb-path.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 6544d1c..4572209 100644
+--- a/Makefile
++++ b/Makefile
+@@ -90,4 +90,8 @@ CFG += VMLAB_USB_ROLE
+ endif
+ 
++ifeq ($(VMLAB_USB_PATH),1)
++CFG += VMLAB_USB_PATH
++endif
++
+ ifeq ($(CHAINLOADING),1)
+ CFG += CHAINLOADING
+@@ -195,5 +199,5 @@ OBJECTS := \
+ 	uartproxy.o \
+ 	usb.o usb_dwc3.o \
+-	vmlab_screen.o vmlab_usb_role.o \
++	vmlab_screen.o vmlab_usb_role.o vmlab_usb_path.o \
+ 	utils.o utils_asm.o \
+ 	vsprintf.o \
+diff --git a/src/main.c b/src/main.c
+index f96369d..4c7298d 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -30,4 +30,5 @@
+ #include "utils.h"
+ #include "vmlab_screen.h"
++#include "vmlab_usb_path.h"
+ #include "vmlab_usb_role.h"
+ #include "wdt.h"
+@@ -134,8 +135,14 @@ void run_actions(void)
+ #ifdef VMLAB_SCREEN
+         vmlab_screen_sample(0);
++#endif
++#ifdef VMLAB_USB_PATH
++        vmlab_usb_path_before();
+ #endif
+         usb_init();
+ #ifdef VMLAB_USB_ROLE
+         vmlab_usb_role();
++#endif
++#ifdef VMLAB_USB_PATH
++        vmlab_usb_path();
+ #endif
+         usb_iodev_init();
+diff --git a/src/usb.h b/src/usb.h
+index 913d62f..cc0e3ea 100644
+--- a/src/usb.h
++++ b/src/usb.h
+@@ -12,4 +12,5 @@ dwc3_dev_t *usb_bringup(u32 idx);
+ void usb_init(void);
+ int usb_phy_bringup(u32 idx); /* vmlab: usb.c defines it and no header named it */
++dwc3_dev_t *usb_iodev_bringup(u32 idx); /* vmlab (card #2840): the same */
+ void usb_hpm_restore_irqs(bool force);
+ void usb_iodev_init(void);
+diff --git a/src/usb_dwc3.c b/src/usb_dwc3.c
+index 14db08f..cfb4dda 100644
+--- a/src/usb_dwc3.c
++++ b/src/usb_dwc3.c
+@@ -8,4 +8,5 @@
+  */
+ 
++#include "../build/build_cfg.h"
+ #include "../build/build_tag.h"
+ 
+@@ -21,4 +22,5 @@
+ #include "usb_types.h"
+ #include "utils.h"
++#include "vmlab_usb_path.h"
+ 
+ #define MAX_ENDPOINTS   16
+@@ -1257,4 +1259,9 @@ dwc3_dev_t *usb_dwc3_init(uintptr_t regs, dart_dev_t *dart)
+             DWC3_DALEPENA_EP(USB_LEP_CTRL_IN) | DWC3_DALEPENA_EP(USB_LEP_CTRL_OUT));
+ 
++#ifdef VMLAB_USB_PATH
++    /* vmlab (card #2840): GUSB2PHYCFG for the screen page, and SUSPHY in one attempt. */
++    vmlab_usb_path_dwc3(dev->regs);
++#endif
++
+     /* and finally kick the device controller to go live! */
+     set32(dev->regs + DWC3_DCTL, DWC3_DCTL_RUN_STOP);
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index ce18738..d57093e 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -25,4 +25,5 @@
+ 
+ #include "vmlab_screen.h"
++#include "vmlab_usb_path.h"
+ #include "vmlab_usb_role.h"
+ #include "adt.h"
+@@ -239,5 +240,14 @@ void vmlab_screen_page(void)
+     u32 cols = fb_console_widen();
+ 
+-#ifdef VMLAB_USB_ROLE
++#if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
++    /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
++    printf("vmlab MC6q path page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++    print_hpm();
++    vmlab_usb_role_print();
++    vmlab_usb_path_print();
++    print_usb();
++#elif defined(VMLAB_USB_ROLE)
+     /* Card #2813: the role lines, and no word of the memory controller. */
+     printf("vmlab MC6p role page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+new file mode 100644
+index 0000000..dcf9040
+--- /dev/null
++++ b/src/vmlab_usb_path.c
+@@ -0,0 +1,507 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * vmlab (card #2840, phase macos-m1 MC6q). Not part of m1n1.
++ *
++ * On the J293 Mac the port controller (HPM) of a port with a USB host on
++ * its cable reports a USB 2.0 connection in the device role, m1n1's USB
++ * controller (DWC3) runs, and the host sees nothing: the DWC3 sits in the
++ * USB 2.0 suspend state with no event and no start of frame. So the fault is
++ * between the DWC3 and the connector: the USB 2.0 PHY of the type C PHY
++ * (ATC), the eUSB2 repeater behind it, or the DWC3's PHY interface.
++ *
++ * m1n1 v1.9.9 brings that PHY up with five writes (src/usb.c,
++ * usb_phy_bringup): two constants for the signal and tune registers, a
++ * reset pulse that leaves the PHY's APB reset asserted (CTL bit 2 clear), and
++ * the run value. Linux's driver (drivers/phy/apple/atc.c,
++ * atcphy_usb2_power_off, atcphy_usb2_power_on, atcphy_power_on,
++ * atcphy_usb2_set_mode, atcphy_dwc3_reset_assert and _deassert) powers the
++ * PHY off and on again in a fixed order with read-modify-writes, releases the
++ * APB reset, powers the ATC core up, clears the host bits of the signal
++ * register for the device role, and clamps the DWC3 while it does so; and
++ * drivers/usb/dwc3/dwc3-apple.c sets SUSPHY in GUSB2PHYCFG before the gadget
++ * starts. This file tries those differences one at a time, cumulatively, on
++ * each port whose HPM reports a USB 2.0 data connection, and stops at the
++ * first that a host answers:
++ *
++ *  A0 m1n1    the state of usb_init() and the role step, unchanged;
++ *  A1 linux   the Linux order for the USB 2.0 PHY: DWC3 clamped, PHY off,
++ *             PHY on with the APB reset released, device role, DWC3 out of
++ *             its reset;
++ *  A2 iboot   A1 with the signal and tune registers that iBoot left (read
++ *             before usb_init()) in place of m1n1's two constants;
++ *  A3 core    A2 with the ATC core's power-up of atcphy_power_on;
++ *  A4 susphy  A3 with SUSPHY set in GUSB2PHYCFG before the DWC3 runs.
++ *
++ * Each attempt starts the port's DWC3 (usb_iodev_bringup), watches it for
++ * 3 s, and stops it again. A host shows as an event in the event buffer (a
++ * reset or a connect done of the bus) or a moving start-of-frame number in
++ * DSTS. usb_iodev_init() then starts the proxy on the state that the last
++ * attempt left. Every result is kept for the screen page and printed on the
++ * console. The register offsets and bits are those of the Linux sources
++ * named above and of t8103.dtsi (the ATC core is 0x570000 above the USB 2.0
++ * PHY block on both ports); facts only, nothing copied.
++ *
++ * The page prints no tune register: only whether iBoot's equals m1n1's
++ * constant.
++ */
++
++#include "../build/build_cfg.h"
++
++#include "vmlab_usb_path.h"
++#include "adt.h"
++#include "exception.h"
++#include "pmgr.h"
++#include "soc.h"
++#include "string.h"
++#include "tps6598x.h"
++#include "types.h"
++#include "usb.h"
++#include "usb_dwc3.h"
++#include "usb_dwc3_regs.h"
++#include "utils.h"
++#include "vsprintf.h"
++
++#define PORTS 2
++
++/* The USB 2.0 PHY block (atc.c). */
++#define P_USBCTL            0x00
++#define P_USBCTL_RUN        2
++#define P_USBCTL_ISOLATION  4
++#define P_CTL               0x04
++#define P_CTL_RESET         BIT(0)
++#define P_CTL_PORT_RESET    BIT(1)
++#define P_CTL_APB_RESET_N   BIT(2)
++#define P_CTL_SIDDQ         BIT(3)
++#define P_SIG               0x08
++#define P_SIG_VBUS_FORCE    (BIT(0) | BIT(1) | BIT(2) | BIT(3))
++#define P_SIG_HOST          (7 << 12)
++#define P_MISCTUNE          0x1c
++#define P_MISCTUNE_APBCLK   BIT(29)
++#define P_MISCTUNE_REFCLK   BIT(30)
++
++/* What m1n1 v1.9.9 writes (src/usb.c, usb_phy_bringup). */
++#define M1N1_SIG      0x01c1000f
++#define M1N1_MISCTUNE 0x008c0813
++
++/* The ATC core (atc.c; its place from t8103.dtsi). */
++#define CORE_FROM_USB2PHY 0x570000UL
++#define C_POWER_CTRL      0x20000
++#define C_POWER_STAT      0x20004
++#define C_SLEEP_SMALL     BIT(0)
++#define C_SLEEP_BIG       BIT(1)
++#define C_CLAMP_EN        BIT(2)
++#define C_APB_RESET_N     BIT(3)
++#define C_MISC            0x20008
++#define C_MISC_RESET_N    BIT(0)
++
++/* The pipe handler, the fourth reg of usb-drd in m1n1 (atc.c). */
++#define H_MUX_CTRL           0x0c
++#define H_AON_GEN            0x1c
++#define H_AON_DWC3_RESET_N   BIT(0)
++#define H_AON_DWC3_CLAMP_EN  BIT(4)
++
++/* The port controller (tipd/tps6598x.h). */
++#define HPM_REG_DATA_STATUS 0x5f
++#define DS_CONNECTION       BIT(0)
++#define DS_USB2             BIT(4)
++
++/* DSTS fields (dwc3/core.h). */
++#define DSTS_SOFFN(d)    (((d) >> 3) & 0x3fff)
++#define DSTS_LINKSTATE(d) (((d) >> 18) & 0xf)
++
++#define ATTEMPTS     5
++#define WATCH_STEPS  300
++#define WATCH_STEPMS 10
++
++static const char *const attempt_name[ATTEMPTS] = {"m1n1", "linux", "iboot", "core", "susphy"};
++
++struct before {
++    bool done;
++    bool ok_phy, ok_core, ok_pipe;
++    u32 usbctl, ctl, sig, misctune;
++    u32 core_power, core_stat, core_misc;
++    u32 aon, mux;
++};
++
++struct attempt {
++    bool run;
++    bool skipped; /* A2 to A4 without a readable iBoot state */
++    int core;     /* A3: 0 done, -1 small, -2 big did not come up */
++    u32 ctl, sig, cfg, dsts;
++    u32 events;
++    bool sof_moved;
++    bool host;
++};
++
++struct port {
++    bool found;
++    u64 usb2phy, core, pipe, drd;
++    bool hpm_seen;
++    int n_ds;
++    u8 ds[4];
++    bool usb2;
++    struct before before;
++    struct attempt a[ATTEMPTS];
++    int host_at; /* the attempt a host answered, -1 for none */
++    bool susphy; /* A4 is the state to keep */
++};
++
++static struct port ports[PORTS];
++static struct attempt *current;
++static struct port *current_port;
++
++static u32 le32(const u8 *b)
++{
++    return (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
++}
++
++static bool guarded_read32(u64 addr, u32 *val)
++{
++    enum exc_guard_t save = exc_guard;
++
++    exc_guard = GUARD_SKIP | GUARD_SILENT;
++    exc_count = 0;
++    u32 v = read32(addr);
++    sysop("dsb sy");
++    sysop("isb");
++    udelay(50); /* an SError of the read arrives here */
++    bool ok = exc_count == 0;
++    exc_count = 0;
++    exc_guard = save;
++
++    *val = v;
++    return ok;
++}
++
++static bool node_reg(const char *path, int reg, u64 *base)
++{
++    int trace[8];
++
++    if (adt_path_offset_trace(adt, path, trace) < 0)
++        return false;
++    return adt_get_reg(adt, trace, "reg", reg, base, NULL) >= 0;
++}
++
++static bool port_find(u32 idx, struct port *p)
++{
++    char phy[32], drd[32];
++
++    if (p->found)
++        return true;
++    snprintf(phy, sizeof(phy), "/arm-io/atc-phy%u", idx);
++    snprintf(drd, sizeof(drd), "/arm-io/usb-drd%u", idx);
++    if (!node_reg(phy, 0, &p->usb2phy) || !node_reg(drd, 0, &p->drd) || !node_reg(drd, 3, &p->pipe))
++        return false;
++    p->core = p->usb2phy + CORE_FROM_USB2PHY;
++    p->found = true;
++    return true;
++}
++
++static void power_port(u32 idx)
++{
++    char path[32];
++
++    snprintf(path, sizeof(path), "/arm-io/atc-phy%u", idx);
++    pmgr_adt_power_enable(path);
++    snprintf(path, sizeof(path), "/arm-io/dart-usb%u", idx);
++    pmgr_adt_power_enable(path);
++    snprintf(path, sizeof(path), "/arm-io/usb-drd%u", idx);
++    pmgr_adt_power_enable(path);
++}
++
++/* Before usb_init(): what iBoot left in the PHY, its core and the pipe handler. */
++void vmlab_usb_path_before(void)
++{
++    if (chip_id != T8103)
++        return;
++
++    for (u32 idx = 0; idx < PORTS; idx++) {
++        struct port *p = &ports[idx];
++        struct before *b = &p->before;
++
++        if (!port_find(idx, p))
++            continue;
++        power_port(idx);
++        b->done = true;
++        b->ok_phy = guarded_read32(p->usb2phy + P_USBCTL, &b->usbctl) &&
++                    guarded_read32(p->usb2phy + P_CTL, &b->ctl) &&
++                    guarded_read32(p->usb2phy + P_SIG, &b->sig) &&
++                    guarded_read32(p->usb2phy + P_MISCTUNE, &b->misctune);
++        b->ok_core = guarded_read32(p->core + C_POWER_CTRL, &b->core_power) &&
++                     guarded_read32(p->core + C_POWER_STAT, &b->core_stat) &&
++                     guarded_read32(p->core + C_MISC, &b->core_misc);
++        b->ok_pipe = guarded_read32(p->pipe + H_AON_GEN, &b->aon) &&
++                     guarded_read32(p->pipe + H_MUX_CTRL, &b->mux);
++    }
++}
++
++static bool ds_match(char *hpm_path, void *data)
++{
++    UNUSED(hpm_path);
++    UNUSED(data);
++    return true;
++}
++
++static int ds_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
++{
++    UNUSED(data);
++    size_t len = strlen(hpm_path);
++    u32 idx = len ? (u32)(hpm_path[len - 1] - '0') : PORTS;
++
++    if (idx >= PORTS)
++        return HPM_ACTION_CONTINUE;
++
++    struct port *p = &ports[idx];
++    p->hpm_seen = true;
++    p->n_ds = tps6598x_read(tps, HPM_REG_DATA_STATUS, p->ds, 4);
++    p->usb2 = p->n_ds == 4 && (le32(p->ds) & (DS_CONNECTION | DS_USB2)) == (DS_CONNECTION | DS_USB2);
++    return HPM_ACTION_CONTINUE;
++}
++
++/* atcphy_dwc3_reset_assert: the DWC3 in reset and clamped. */
++static void dwc3_hold(struct port *p)
++{
++    clear32(p->pipe + H_AON_GEN, H_AON_DWC3_RESET_N);
++    set32(p->pipe + H_AON_GEN, H_AON_DWC3_CLAMP_EN);
++}
++
++/* atcphy_dwc3_reset_deassert. */
++static void dwc3_release(struct port *p)
++{
++    clear32(p->pipe + H_AON_GEN, H_AON_DWC3_CLAMP_EN);
++    set32(p->pipe + H_AON_GEN, H_AON_DWC3_RESET_N);
++}
++
++/* atcphy_usb2_power_off. */
++static void usb2_off(struct port *p)
++{
++    write32(p->usb2phy + P_USBCTL, P_USBCTL_ISOLATION);
++    udelay(10);
++    set32(p->usb2phy + P_CTL, P_CTL_SIDDQ);
++    udelay(10);
++    set32(p->usb2phy + P_CTL, P_CTL_PORT_RESET);
++    udelay(10);
++    set32(p->usb2phy + P_CTL, P_CTL_RESET);
++    udelay(10);
++    clear32(p->usb2phy + P_CTL, P_CTL_APB_RESET_N);
++    udelay(10);
++    set32(p->usb2phy + P_MISCTUNE, P_MISCTUNE_APBCLK);
++    set32(p->usb2phy + P_MISCTUNE, P_MISCTUNE_REFCLK);
++}
++
++/* atcphy_usb2_power_on, then atcphy_usb2_set_mode for the device role. */
++static void usb2_on(struct port *p)
++{
++    set32(p->usb2phy + P_SIG, P_SIG_VBUS_FORCE);
++    udelay(10);
++    clear32(p->usb2phy + P_CTL, P_CTL_SIDDQ);
++    udelay(10);
++    clear32(p->usb2phy + P_CTL, P_CTL_RESET);
++    udelay(10);
++    clear32(p->usb2phy + P_CTL, P_CTL_PORT_RESET);
++    udelay(10);
++    set32(p->usb2phy + P_CTL, P_CTL_APB_RESET_N);
++    udelay(10);
++    clear32(p->usb2phy + P_MISCTUNE, P_MISCTUNE_APBCLK);
++    clear32(p->usb2phy + P_MISCTUNE, P_MISCTUNE_REFCLK);
++    write32(p->usb2phy + P_USBCTL, P_USBCTL_RUN);
++    clear32(p->usb2phy + P_SIG, P_SIG_HOST);
++}
++
++/* The core part of atcphy_power_on, with its 100 ms limits. */
++static int core_on(struct port *p)
++{
++    set32(p->core + C_MISC, C_MISC_RESET_N);
++    set32(p->core + C_POWER_CTRL, C_SLEEP_SMALL);
++    if (poll32(p->core + C_POWER_STAT, C_SLEEP_SMALL, C_SLEEP_SMALL, 100000))
++        return -1;
++    set32(p->core + C_POWER_CTRL, C_SLEEP_BIG);
++    if (poll32(p->core + C_POWER_STAT, C_SLEEP_BIG, C_SLEEP_BIG, 100000))
++        return -2;
++    clear32(p->core + C_POWER_CTRL, C_CLAMP_EN);
++    set32(p->core + C_POWER_CTRL, C_APB_RESET_N);
++    return 0;
++}
++
++static void prepare(struct port *p, int n, struct attempt *a)
++{
++    struct before *b = &p->before;
++
++    if (n == 0)
++        return;
++    if ((n >= 2 && !b->ok_phy) || (n >= 3 && !b->ok_core)) {
++        a->skipped = true;
++        return;
++    }
++
++    dwc3_hold(p);
++    usb2_off(p);
++    if (n >= 2) {
++        /* iBoot's two registers in place of m1n1's constants. */
++        write32(p->usb2phy + P_SIG, b->sig);
++        write32(p->usb2phy + P_MISCTUNE, b->misctune | P_MISCTUNE_APBCLK | P_MISCTUNE_REFCLK);
++    }
++    usb2_on(p);
++    if (n >= 3)
++        a->core = core_on(p);
++    dwc3_release(p);
++}
++
++/* From usb_dwc3_init(), before the run bit: GUSB2PHYCFG, and SUSPHY for A4. */
++void vmlab_usb_path_dwc3(uintptr_t regs)
++{
++    struct port *p = NULL;
++
++    for (int idx = 0; idx < PORTS; idx++)
++        if (ports[idx].found && ports[idx].drd == regs)
++            p = &ports[idx];
++    if (!p)
++        return;
++
++    bool susphy = (current && p == current_port) ? current == &p->a[4] : p->susphy;
++    if (susphy)
++        set32(regs + DWC3_GUSB2PHYCFG(0), DWC3_GUSB2PHYCFG_SUSPHY);
++    if (current && p == current_port)
++        current->cfg = read32(regs + DWC3_GUSB2PHYCFG(0));
++}
++
++static void watch(struct port *p, dwc3_dev_t *dev, struct attempt *a)
++{
++    u32 first_sof = 0;
++
++    for (int step = 0; step < WATCH_STEPS; step++) {
++        u32 count = read32(p->drd + DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK;
++        a->events += count / 4;
++        a->dsts = read32(p->drd + DWC3_DSTS);
++        if (step == 0)
++            first_sof = DSTS_SOFFN(a->dsts);
++        else if (DSTS_SOFFN(a->dsts) != first_sof)
++            a->sof_moved = true;
++        usb_dwc3_handle_events(dev);
++        if (a->events || a->sof_moved) {
++            a->host = true;
++            return;
++        }
++        mdelay(WATCH_STEPMS);
++    }
++}
++
++/* After usb_init() and the role step, before usb_iodev_init(). */
++void vmlab_usb_path(void)
++{
++    if (chip_id != T8103)
++        return;
++
++    tps6598x_foreach_hpm(ds_match, ds_one, NULL);
++
++    for (u32 idx = 0; idx < PORTS; idx++) {
++        struct port *p = &ports[idx];
++
++        p->host_at = -1;
++        if (!p->usb2 || !port_find(idx, p)) {
++            printf("vmlab: usb%d has no USB 2.0 data connection, no attempt\n", idx);
++            continue;
++        }
++
++        for (int n = 0; n < ATTEMPTS; n++) {
++            struct attempt *a = &p->a[n];
++
++            a->run = true;
++            prepare(p, n, a);
++            if (a->skipped) {
++                printf("vmlab: usb%d A%d %s skipped, no iBoot state\n", idx, n, attempt_name[n]);
++                continue;
++            }
++            a->ctl = read32(p->usb2phy + P_CTL);
++            a->sig = read32(p->usb2phy + P_SIG);
++
++            current = a;
++            current_port = p;
++            dwc3_dev_t *dev = usb_iodev_bringup(idx);
++            if (dev) {
++                watch(p, dev, a);
++                usb_dwc3_shutdown(dev);
++            }
++            current = NULL;
++            current_port = NULL;
++
++            printf("vmlab: usb%d A%d %s: %s, %u events\n", idx, n, attempt_name[n],
++                   a->host ? "host" : dev ? "no host" : "no DWC3", a->events);
++            if (a->host) {
++                p->host_at = n;
++                p->susphy = n == 4;
++                break;
++            }
++        }
++    }
++}
++
++static void print_word(const char *name, bool ok, u32 v)
++{
++    if (ok)
++        printf(" %s %08x", name, v);
++    else
++        printf(" %s --fault-", name);
++}
++
++/* The lines of the screen page: two for each port, and one for each attempt. */
++void vmlab_usb_path_print(void)
++{
++    for (int idx = 0; idx < PORTS; idx++) {
++        struct port *p = &ports[idx];
++        struct before *b = &p->before;
++
++        printf("usb%d iboot : ", idx);
++        if (!b->done) {
++            printf("not found\n");
++        } else {
++            print_word("usbctl", b->ok_phy, b->usbctl);
++            print_word("ctl", b->ok_phy, b->ctl);
++            print_word("sig", b->ok_phy, b->sig);
++            printf(" tune %s", !b->ok_phy                  ? "--fault-"
++                               : b->misctune == M1N1_MISCTUNE ? "same"
++                                                              : "differs");
++            print_word("core pwr", b->ok_core, b->core_power);
++            print_word("st", b->ok_core, b->core_stat);
++            print_word("misc", b->ok_core, b->core_misc);
++            print_word("aon", b->ok_pipe, b->aon);
++            print_word("mux", b->ok_pipe, b->mux);
++            printf("\n");
++        }
++
++        printf("usb%d path  :", idx);
++        if (!p->hpm_seen) {
++            printf(" no hpm\n");
++            continue;
++        }
++        if (p->n_ds == 4)
++            printf(" ds %08x", le32(p->ds));
++        else
++            printf(" ds --------");
++        if (!p->usb2) {
++            printf(" no USB 2.0 data connection, no attempt\n");
++            continue;
++        }
++        if (p->host_at >= 0)
++            printf(" host at A%d %s\n", p->host_at, attempt_name[p->host_at]);
++        else
++            printf(" no host in A0 to A4\n");
++
++        for (int n = 0; n < ATTEMPTS; n++) {
++            struct attempt *a = &p->a[n];
++
++            if (!a->run)
++                break;
++            printf("usb%d A%d %-6s:", idx, n, attempt_name[n]);
++            if (a->skipped) {
++                printf(" skipped, no iBoot state\n");
++                continue;
++            }
++            printf(" ctl %08x sig %08x cfg %08x dsts %08x ev %u sof %s", a->ctl, a->sig,
++                   a->cfg, a->dsts, a->events, a->sof_moved ? "moved" : "still");
++            if (n >= 3)
++                printf(" core %d", a->core);
++            printf(" %s\n", a->host ? "HOST" : "none");
++        }
++    }
++}
+diff --git a/src/vmlab_usb_path.h b/src/vmlab_usb_path.h
+new file mode 100644
+index 0000000..a12de89
+--- /dev/null
++++ b/src/vmlab_usb_path.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: MIT */
++/* vmlab (card #2840): the USB 2.0 path of the USB-C ports. See vmlab_usb_path.c. */
++
++#ifndef VMLAB_USB_PATH_H
++#define VMLAB_USB_PATH_H
++
++#include "types.h"
++
++void vmlab_usb_path_before(void);
++void vmlab_usb_path(void);
++void vmlab_usb_path_dwc3(uintptr_t regs);
++void vmlab_usb_path_print(void);
++
++#endif
