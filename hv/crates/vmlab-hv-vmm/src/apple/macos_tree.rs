@@ -67,6 +67,10 @@
 //! table of zeros and a count that is too small for the driver's base
 //! state ([`GPU_STATE_COUNT_NAME`]). The points are the machine's own
 //! (`super::GPU_PERF_STATES`), in the form read on the J293.
+//! The rows of V3ad (GPU YC4, card #2806, stop G3) mark the nub of the
+//! GPU's coprocessor ([`GPU_NUB`]) as iBoot leaves it: `pre-loaded` and
+//! the two segments of V3x again, on the nub. No Apple firmware runs
+//! (KX2): the coprocessor that RTBuddy then starts is the machine's model.
 //! The rows of V3y (MC6y, card #2776) write the count of stream ids,
 //! `sid-count`, on the DARTs of the two PCIe controllers that the machine
 //! does not have (`dart-apciec0`, `dart-apciec1`) as [`STREAM_ID_COUNT`],
@@ -256,6 +260,9 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
+    /// V3ad: 1 as a 32-bit integer, where the machine has the GPU and so
+    /// the segments of V3x.
+    GpuLoaded,
     /// V3ac: the GPU's operating points, [`gpu_perf_states`], where the
     /// machine has the GPU.
     GpuPerfStates,
@@ -916,6 +923,30 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::SegmentRanges,
     ),
+    // V3ad: the nub of the GPU's coprocessor as iBoot leaves it (GPU YC4,
+    // card #2806, stop G3). The file of the J274 has the nub with none of
+    // the three names, and Apple's firmware kext for the GPU panics at its
+    // start: the firmware "was not loaded by iBoot". With `pre-loaded`
+    // alone RTBuddy fails a check in its load of the firmware; with the
+    // segments as well it resumes the coprocessor, whose CPU is the
+    // machine's model. **Read on the J293**: the nub has `pre-loaded`, 4
+    // bytes with the value 1, `segment-names` and `segment-ranges` of 64
+    // bytes, and no `running`. The values are those of V3x.
+    row("V3ad", GPU_NUB, "pre-loaded", Always, Source::GpuLoaded),
+    row(
+        "V3ad",
+        GPU_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::SegmentNames,
+    ),
+    row(
+        "V3ad",
+        GPU_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::SegmentRanges,
+    ),
     // V3z: the nub of the NVMe coprocessor as iBoot leaves it (MC12c,
     // card #2782). **Read on the J293**: the nub has `pre-loaded` and
     // `running`, 4 bytes each with the value 1, `segment-names` with the
@@ -1044,6 +1075,9 @@ pub fn gpu_perf_states() -> Vec<u8> {
         .flat_map(|(freq, volt)| freq.to_le_bytes().into_iter().chain(volt.to_le_bytes()))
         .collect()
 }
+
+/// The nub of the GPU's coprocessor (V3ad).
+pub const GPU_NUB: &str = "/arm-io/gfx-asc/iop-gfx-nub";
 
 /// A row of V3w on `/arm-io/sgx`.
 const fn gpu(property: &'static str, source: Source) -> Fill {
@@ -1756,6 +1790,10 @@ fn value(
             cstring(SEGMENT_NAMES)
         }
         Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::GpuLoaded => {
+            inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
+            1u32.to_le_bytes().to_vec()
+        }
         Source::GpuPerfStates => {
             inputs.gpu_regions.first()?;
             gpu_perf_states()
@@ -2227,11 +2265,12 @@ pub mod testing {
                     .u32("perf-state-count", 0)
                     .bytes("perf-states", &[0; 96]),
             )
-            .with(device_regs(
-                "gfx-asc",
-                &[map::GPU_ASC, 0x2_0605_0000],
-                &irqs,
-            ));
+            .with(
+                device_regs("gfx-asc", &[map::GPU_ASC, 0x2_0605_0000], &irqs)
+                    // The nub as a restore image's file has it: no word
+                    // of a loaded firmware (GPU YC4, stop G3).
+                    .with(Node::new("iop-gfx-nub").u32("made-up-flag", 5)),
+            );
         tree
     }
 

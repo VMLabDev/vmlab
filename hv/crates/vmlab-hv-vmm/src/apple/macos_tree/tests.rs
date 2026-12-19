@@ -1789,6 +1789,53 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     }
 }
 
+/// V3ad (GPU YC4, stop G3): the nub of the GPU's coprocessor says that
+/// its firmware is loaded, with the segments of V3x, and never that it
+/// runs. A machine without the GPU leaves the nub as the file has it.
+#[test]
+fn the_nub_of_the_gpus_coprocessor_says_that_its_firmware_is_loaded() {
+    let tree = with_gpu(made_up_tree());
+    let filled = fill(&tree, &inputs()).unwrap();
+    let nub = filled.tree.at(GPU_NUB).unwrap();
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, "pre-loaded"),
+        1u32.to_le_bytes()
+    );
+    assert!(nub.property("running").is_none());
+    for name in [SEGMENT_NAMES_NAME, SEGMENT_RANGES_NAME] {
+        assert_eq!(
+            property(&filled.tree, GPU_NUB, name),
+            property(&filled.tree, GPU_ASC, name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, SEGMENT_RANGES_NAME).len(),
+        2 * SEGMENT_RANGE_SIZE
+    );
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, "made-up-flag"),
+        5u32.to_le_bytes()
+    );
+    let written = filled
+        .written
+        .iter()
+        .filter(|(node, _, class)| node == GPU_NUB && *class == "V3ad")
+        .count();
+    assert_eq!(written, 3);
+
+    let bare = Inputs {
+        gpu_regions: &[],
+        ..inputs()
+    };
+    let filled = fill(&tree, &bare).unwrap();
+    assert_eq!(
+        filled.tree.at(GPU_NUB).unwrap().properties.len(),
+        tree.root.at(GPU_NUB).unwrap().properties.len()
+    );
+    assert!(filled.written.iter().all(|(_, _, class)| *class != "V3ad"));
+}
+
 /// V4 on the macOS path with `gpu = "agx"`: the map holds the GPU's two
 /// nodes, a tree that has them at the machine's addresses passes, and
 /// one that moves the GPU or lacks an interrupt of its mailbox is refused
