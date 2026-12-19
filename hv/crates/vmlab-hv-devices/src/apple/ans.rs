@@ -31,6 +31,9 @@
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
 //!   (the IOP power state `ON`), and 0 otherwise.
 //! - **The controller** is the NVMe core with one namespace on the disk.
+//!   Identify controller counts [`NAMESPACES`], the others inactive, and
+//!   the vendor commands of Apple's driver complete and do nothing
+//!   ([`Nvme::with_apple_vendor_commands`]; card #2782, stop S5).
 //!   It enables only while the coprocessor is on: a write of CC.EN before
 //!   is dropped, and CSTS.RDY stays clear (mark D). A stop of the
 //!   coprocessor's CPU disables it (mark D).
@@ -110,6 +113,10 @@ const CORE_END: u64 = 0x1100;
 /// vmlab-hv's own model (mark D, no Apple data).
 pub const VENDOR: u16 = 0x106b;
 pub const MODEL: &str = "vmlab-hv ANS2";
+/// NN of identify controller (card #2782, stop S5). Apple's driver takes
+/// the 256 of the NVMe core as none. 3 is ours: the count that the boot
+/// was run with, and Linux and m1n1 use namespace 1 whatever the count.
+pub const NAMESPACES: u32 = 3;
 
 /// The application endpoint of the coprocessor's endpoint map (MC12c, stop
 /// S4): the first number that RTKit gives an application (T2, m1n1's
@@ -197,6 +204,8 @@ impl Ans {
         )?
         .with_identity(VENDOR, MODEL)
         .without_event_notices()
+        .with_namespace_count(NAMESPACES)
+        .with_apple_vendor_commands()
         .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),

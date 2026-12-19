@@ -47,8 +47,14 @@ const IO_QUEUES: usize = 64;
 const MAX_ENTRIES: u32 = (CAP & 0xffff) as u32 + 1;
 /// MDTS 7: 2^7 pages of the minimum page size, 4 KiB.
 const MDTS_BYTES: u64 = 4096 << 7;
-/// NN: namespaces 2 to 256 are inactive.
+/// NN where no other count is set: namespaces 2 to 256 are inactive.
 const NAMESPACES: u32 = 256;
+/// The vendor admin opcodes that [`Nvme::with_apple_vendor_commands`]
+/// completes.
+pub const APPLE_ADMIN: [u8; 2] = [0xc2, 0xd8];
+/// The vendor feature that [`Nvme::with_apple_vendor_commands`] accepts in
+/// set features.
+pub const APPLE_FEATURE: u32 = 0xc3;
 /// AERL 3: four outstanding asynchronous event requests.
 const AER_LIMIT: u32 = 4;
 const SERIAL_BYTES: usize = 20;
@@ -259,6 +265,12 @@ pub struct Nvme {
     identity: (u16, &'static str),
     /// Whether OAES offers the namespace attribute notices.
     event_notices: bool,
+    /// NN of identify controller: namespace 1 is the disk, and the ones
+    /// after it to this number are inactive.
+    namespaces: u32,
+    /// Whether the vendor commands of Apple's driver complete
+    /// ([`Nvme::with_apple_vendor_commands`]).
+    apple_vendor: bool,
     /// The LBA format of the namespace: the index in the table of
     /// identify namespace, 0 (512-byte blocks) or 4 (4096-byte blocks).
     lba_format: u8,
@@ -372,6 +384,8 @@ impl Nvme {
             events: 0,
             identity: (0x1b36, "QEMU NVMe Ctrl"),
             event_notices: true,
+            namespaces: NAMESPACES,
+            apple_vendor: false,
             lba_format: 0,
             linear: false,
         };
@@ -393,6 +407,30 @@ impl Nvme {
     /// notice OAES offers).
     pub fn without_event_notices(mut self) -> Self {
         self.event_notices = false;
+        self
+    }
+
+    /// The same controller with `count` namespaces in NN of identify
+    /// controller, of which namespace 1 is the disk and the others are
+    /// inactive (card #2782, stop S5: Apple's driver of the ANS2 takes the
+    /// 256 of QEMU's controller as no namespace at all, and identifies
+    /// each namespace up to a count that it accepts).
+    pub fn with_namespace_count(mut self, count: u32) -> Self {
+        self.namespaces = count.max(1);
+        self
+    }
+
+    /// The same controller, which completes the vendor commands that
+    /// Apple's driver of the ANS2 sends while it starts (card #2782, stop
+    /// S5, seen on our model): the admin opcodes [`APPLE_ADMIN`], of which
+    /// 0xd8 is what the driver's own log calls its tunnel command and
+    /// uses to send the time, and set features of [`APPLE_FEATURE`]. No
+    /// public source says what they carry, so the model completes them
+    /// with success, writes no data and keeps nothing (mark D). Without
+    /// the first the driver fails the start of the controller and
+    /// repeats it.
+    pub fn with_apple_vendor_commands(mut self) -> Self {
+        self.apple_vendor = true;
         self
     }
 
@@ -955,6 +993,7 @@ impl Nvme {
                     done(status::AER_LIMIT)
                 }
             }
+            opcode if self.apple_vendor && APPLE_ADMIN.contains(&opcode) => done(status::SUCCESS),
             _ => done(status::INVALID_OPCODE),
         }
     }
@@ -1045,11 +1084,12 @@ impl Nvme {
         let cns = command.cdw[0] & 0xff;
         let csi = command.cdw[1] >> 24;
         let nsid = command.nsid;
+        let namespaces = self.namespaces;
         let mut data = vec![0; 4096];
         let namespace = |data: &mut Vec<u8>| -> Result<(), u16> {
             match nsid {
                 1 => Ok(()),
-                2..=NAMESPACES => {
+                n if n >= 2 && n <= namespaces => {
                     data.fill(0);
                     Err(status::SUCCESS)
                 }
@@ -1136,7 +1176,7 @@ impl Nvme {
         d[268..270].copy_from_slice(&CCTEMP.to_le_bytes());
         d[512] = 0x66;
         d[513] = 0x44;
-        d[516..520].copy_from_slice(&NAMESPACES.to_le_bytes());
+        d[516..520].copy_from_slice(&self.namespaces.to_le_bytes());
         d[520..522].copy_from_slice(&ONCS.to_le_bytes());
         d[525] = 0x07;
         let nqn = b"nqn.2019-08.org.qemu:";
@@ -1242,6 +1282,9 @@ impl Nvme {
     fn set_features(&mut self, command: &Command) -> Outcome {
         let fid = command.cdw[0] & 0xff;
         let value = command.cdw[1];
+        if self.apple_vendor && fid == APPLE_FEATURE {
+            return done(status::SUCCESS);
+        }
         let f = &mut self.features;
         match fid {
             0x01 => f.arbitration = value,
@@ -1333,7 +1376,7 @@ impl Nvme {
         match command.nsid {
             1 => {}
             0xffff_ffff if command.opcode == 0x00 => {}
-            2..=NAMESPACES => return done(status::INVALID_FIELD),
+            n if n >= 2 && n <= self.namespaces => return done(status::INVALID_FIELD),
             _ => return done(status::INVALID_NAMESPACE),
         }
         done(match command.opcode {
