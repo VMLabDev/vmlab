@@ -37,6 +37,7 @@ fn inputs() -> Inputs<'static> {
         gpu_regions: &GPU_MEMORY,
         gpu_firmware: GPU_FIRMWARE,
         ans_firmware: None,
+        boot_uuid: None,
         seed,
     }
 }
@@ -1884,6 +1885,44 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
 /// coprocessor says what iBoot says of a coprocessor that it loaded, with
 /// the two segments and the region at the machine's addresses. Without the
 /// ANS2 the four names stay away and the region is zeros.
+/// Card #2782, stop S6: `/chosen` names the system volume of the machine's
+/// disk as the root, in the text form that the published `IOFindBSDRoot`
+/// reads (a C string of 36 characters), whether the file has the property
+/// or not; a machine whose disk has no system volume gets none.
+#[test]
+fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
+    let tree = made_up_tree();
+    assert!(tree.root.at("/chosen").unwrap().property("boot-uuid").is_none());
+    let without = fill(&tree, &inputs()).unwrap();
+    let chosen = without.tree.at("/chosen").unwrap();
+    assert!(chosen.property("boot-uuid").is_none());
+
+    let uuid: [u8; 16] = std::array::from_fn(|n| 0xa0 + n as u8);
+    let with = Inputs {
+        boot_uuid: Some(uuid),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/chosen", "boot-uuid"),
+        b"A0A1A2A3-A4A5-A6A7-A8A9-AAABACADAEAF\0"
+    );
+    assert!(
+        filled
+            .written
+            .iter()
+            .any(|(node, name, code)| node == "/chosen" && name == "boot-uuid" && *code == "V3f")
+    );
+    // A placeholder of the file is replaced.
+    let mut tree = made_up_tree();
+    tree.root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("boot-uuid", vec![PLACEHOLDER; 16]);
+    let filled = fill(&tree, &with).unwrap();
+    assert_eq!(property(&filled.tree, "/chosen", "boot-uuid").len(), 37);
+}
+
 #[test]
 fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
     let mut tree = made_up_tree();

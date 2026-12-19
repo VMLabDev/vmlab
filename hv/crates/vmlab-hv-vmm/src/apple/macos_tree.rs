@@ -164,6 +164,9 @@ pub enum Source {
     /// No source yet: the property stays as the tree has it, and the card
     /// named here brings the source.
     Pending(&'static str),
+    /// The identifier of the system volume of the machine's disk, as text
+    /// ([`Inputs::boot_uuid`]); nothing where the disk has none.
+    BootUuid,
     /// `running` for the boot CPU, `waiting` for the others.
     CpuState,
     /// The serial number of the m1n1 path, from the machine's identity.
@@ -388,13 +391,13 @@ pub const FILLS: &[Fill] = &[
     ),
     // V3f: the boot volume, the manifest hash and the nonce (*from
     // memory*): B6, B3 and ST3.
-    row(
-        "V3f",
-        "/chosen",
-        "boot-uuid",
-        IfPresent,
-        Source::Pending("MC12 (B6)"),
-    ),
+    // `boot-uuid` is written where the machine's disk has a system volume
+    // ([`Inputs::boot_uuid`]), whether the file has the property or not:
+    // the published `IOFindBSDRoot` (`iokit/bsddev/IOKitBSDInit.cpp`)
+    // reads it as a C string, publishes it, and waits for the media that
+    // answers to it. Without it the kernel waits for an HFS volume (card
+    // #2782, stop S6).
+    row("V3f", "/chosen", "boot-uuid", Always, Source::BootUuid),
     row(
         "V3f",
         "/chosen",
@@ -1315,6 +1318,11 @@ pub struct Inputs<'a> {
     /// The memory of the NVMe coprocessor's firmware, where the machine
     /// has the ANS2 (V3z).
     pub ans_firmware: Option<LoadedFirmware>,
+    /// The identifier of the system volume on the machine's `apple_nvme`
+    /// disk, read from the disk at each start and kept nowhere; `None`
+    /// where the machine has no such disk or the disk has no container
+    /// with one system volume.
+    pub boot_uuid: Option<[u8; 16]>,
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1342,6 +1350,20 @@ pub const MAX_SEED: usize = 4096;
 /// never Apple's form of a real number (V3j).
 pub fn serial_number(id: u64) -> String {
     format!("VM{:010X}", id & 0xff_ffff_ffff)
+}
+
+/// An identifier of 16 bytes in the text form of `uuid_unparse_upper`: 36
+/// characters, the groups of 4, 2, 2, 2 and 6 bytes in order.
+pub fn uuid_text(uuid: &[u8; 16]) -> String {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02X}")).collect() };
+    [
+        hex(&uuid[..4]),
+        hex(&uuid[4..6]),
+        hex(&uuid[6..8]),
+        hex(&uuid[8..10]),
+        hex(&uuid[10..]),
+    ]
+    .join("-")
 }
 
 fn cstring(text: &str) -> Vec<u8> {
@@ -1555,6 +1577,7 @@ fn value(
             cstring(SEGMENT_NAMES)
         }
         Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
         Source::Loaded => {
             inputs.ans_firmware?;
             1u32.to_le_bytes().to_vec()

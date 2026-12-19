@@ -2909,6 +2909,58 @@ fn kernel_collection_images(
     ))
 }
 
+/// A disk image as the APFS reader's source.
+struct ImageSource(crate::factory::SharedImage);
+
+impl vmlab_hv_firmware::apple::apfs::Source for ImageSource {
+    fn size(&self) -> u64 {
+        self.0.lock().size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), String> {
+        self.0
+            .lock()
+            .read_at(offset, buf)
+            .map_err(|e| format!("reading {} bytes at {offset}: {e}", buf.len()))
+    }
+}
+
+/// The identifier of the system volume on the machine's `apple_nvme` disk,
+/// for `boot-uuid` of `/chosen` (card #2782, stop S6): read from the disk
+/// at this start through a read-only open that ends before the ANS2 opens
+/// the disk. A disk with no container or no single system volume, as a new
+/// empty one, gives none, and the line says why with no value of the disk
+/// (V6).
+fn boot_volume(desc: &MachineDescription) -> Option<[u8; 16]> {
+    let disk = desc
+        .disks
+        .iter()
+        .find(|disk| disk.bus == DiskBus::AppleNvme)?;
+    let mut reader = disk.clone();
+    reader.read_only = true;
+    let found = crate::factory::open_image(&reader)
+        .map_err(|e| e.reason)
+        .and_then(|image| {
+            vmlab_hv_firmware::apple::apfs::write::disk::boot_volume(&ImageSource(image))
+        });
+    match found {
+        Ok(volume) => {
+            log::info!(
+                "apple: the disk `{}` has a system volume, and `/chosen` names it as the root",
+                disk.id
+            );
+            Some(volume.uuid)
+        }
+        Err(e) => {
+            log::info!(
+                "apple: `/chosen` names no root volume: the disk `{}` has no system volume of APFS ({e})",
+                disk.id
+            );
+            None
+        }
+    }
+}
+
 /// The user's tree at `path`, read (V1), filled (V3) and then checked
 /// against the machine (V4): the check sees what the fills wrote, as a
 /// `chip-id` of zeros that iBoot fills (MC2, D1). What the fills did is logged by names and counts: no
@@ -2949,6 +3001,7 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
+        boot_uuid: boot_volume(desc),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
