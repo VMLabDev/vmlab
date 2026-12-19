@@ -3592,7 +3592,7 @@ fn apcie_host(
         device: "dart",
         reason: format!("the PCIe host: {e}"),
     };
-    let mut darts: Vec<Dart> = (0..pcie::PORTS)
+    let darts: Vec<Arc<Mutex<Dart>>> = (0..pcie::PORTS)
         .map(|port| {
             let mut dart = Dart::new(
                 format!("apple/dart-apcie{port}"),
@@ -3604,7 +3604,7 @@ fn apcie_host(
             // each port, and the 13.5 kernel checks PARAMS1 for it (card
             // #2757).
             dart.set_access_region_protection();
-            dart
+            Arc::new(Mutex::new(dart))
         })
         .collect();
     let irqs: Vec<Arc<pcie::PortIrq>> = (0..pcie::PORTS)
@@ -3637,6 +3637,7 @@ fn apcie_host(
     if let Some((mac, socket)) = ethernet {
         let port = map::APCIE_ETHERNET_PORT;
         let memory = darts[port]
+            .lock()
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
         let tg3 = Tg3::new(
@@ -3673,6 +3674,7 @@ fn apcie_host(
     let xhci = {
         let port = map::APCIE_XHCI_PORT;
         let memory = darts[port]
+            .lock()
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
         let mut xhci = XhciController::new(
@@ -3684,6 +3686,20 @@ fn apcie_host(
         xhci.present_as(PCIE_XHCI);
         if macos {
             xhci.set_bar_size(PCIE_XHCI_BAR).map_err(unavailable)?;
+            // The 13.5 kernel gives the function's stream its tables
+            // and sets translate in its TCR, and never writes
+            // STREAMS_ENABLE (run `j5`: no write of the register), as on
+            // the DART of a type C port's controller (MC6y, Y2). It maps
+            // a buffer and invalidates nothing, so the window above
+            // never learns of the page: the tables are walked at each
+            // access (MC7f, Y24).
+            darts[port]
+                .lock()
+                .set_streams_enabled_at_power_on(1 << pcie::FUNCTION_SID);
+            xhci.set_bus(Arc::new(DartBus {
+                dart: darts[port].clone(),
+                stream: pcie::FUNCTION_SID as usize,
+            }));
         }
         // No device: the tablet and the keyboard of the machine are on the
         // type C ports.
@@ -3742,8 +3758,7 @@ fn apcie_host(
     )));
     place(map::APCIE_AXI, map::APCIE_AXI_SIZE, axi.clone())?;
     files.push(axi);
-    for (port, dart) in darts.drain(..).enumerate() {
-        let dart = Arc::new(Mutex::new(dart));
+    for (port, dart) in darts.into_iter().enumerate() {
         place(map::APCIE_DART[port], dart::SIZE, dart.clone())?;
         files.push(dart);
     }
