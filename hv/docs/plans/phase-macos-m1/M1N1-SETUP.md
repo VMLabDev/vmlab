@@ -1897,6 +1897,72 @@ purpose: build the `replug` mode with the fix instead), copied by G13
 and G14, and zeus runs the proxy client of MZ3 on `/dev/ttyACM0` as the
 read script of "What is on zeus" does.
 
+## The proxy that stays up, and the setup of the SEP trace (card #2815, MC12h)
+
+Card #2815, 2026-12-20. The trace of the real SEP under the m1n1
+hypervisor needs m1n1's proxy to stay up while zeus drives it, the
+guest's kernel on zeus, and a boot of macOS 13.7.8 that iBoot prepared.
+Codes: `P` (a part of the setup), `B` (a blocker), `MR` (a risk),
+continuing MC6t. The nos0 build and its patches come from card #2863
+(MC6u), copied from its branch without a merge.
+
+### The setup (P)
+
+- **P1. The proxy build** (`build.sh <dir> proxy`, with the record's
+  `M1N1_RECORD_LBAS` and `M1N1_RECORD_TAG` as for nos0): the nos0 build
+  with `vmlab-usb-proxy.patch` and `VMLAB_USB_PROXY=1`. When the host
+  gave the device an address in the 20 s watch, m1n1 writes the record
+  and stays in its proxy, with the console line `vmlab: usbN: the proxy
+  stays up, no restart`. A watch with no address, or no host at all,
+  restarts the Mac as nos0 does. Built on helios in `b2815/prx1`:
+  3,932,160 bytes, SHA-256 beginning `e6c7308e`; copied to m1 in
+  `/Users/vmlab/m1n1-stub/b2815/prx1.bin`. Not started yet (B1).
+- **P2. A copy from helios to m1 needs no base64 pieces.** m1 reads a
+  file from a short-lived `python3 -m http.server` of the vmlab account
+  on helios's LAN address (one minute, one file of our own build). The
+  other way, macOS 26.6 has no working `python3` (no developer tools)
+  and no `timeout`: m1 sends a file with `nc -l`, and zeus reads it with
+  `nc -d`.
+- **P3. The guest's kernel** (operator's answer to question 11: yes):
+  the one kernel collection of `vmlab-ventura` in the shared Preboot,
+  sent from m1 to zeus by P2, in `/home/wil/b2815/apple` only, its
+  SHA-256 equal on both sides, the copy on m1 removed at once. On zeus
+  `pyimg4` (in a venv of the work folder) takes the payload out of the
+  Image4 file and decompresses it: an arm64 Mach-O file set. It is
+  removed at the end of the trace.
+- **P4. The tracer** (`/home/wil/b2815/tools` on zeus, not in the repo):
+  `sep_trace.py`, loaded by `run_guest.py -m`, records every access to
+  the page of the SEP's mailbox (`reg` 0 of `/arm-io/sep`, +0x8000 to
+  +0x8fff) in sync mode into `raw/` of the work folder; `sep_sum.py`
+  turns that log into the messages in their order (direction, endpoint,
+  type, count) and the names of the discovery, and prints no data word
+  but a name's four characters. The raw log stays in the work folder.
+
+### What stops the trace (B)
+
+- **B1. zeus does not let `wil` open the proxy.** With the nos02 build
+  started once (12:11 UTC), `/dev/ttyACM0` and `ttyACM1` came 43 s after
+  the restart as `root:uucp`, mode 0660, with no ACL for `wil` (S6 had
+  the operator's `setfacl` each time). The card allows no sudo on zeus.
+  The proxy build must not start before this is fixed: m1n1 would stay
+  in its proxy with no client to restart it (MR33). Question 12 of the
+  card asks for a udev rule for 1209:316d.
+- **B2. m1n1 is the custom kernel of the stub only.** The stub (`m1n1
+  proxy`, its own container) has a system of 4 MB. Started from it,
+  iBoot hands over the stub's SEP firmware, trust cache and device
+  tree, which name the stub's volume group, so 13.7.8 cannot mount its
+  own sealed system and never reaches its data volume or the login
+  window. The full trace needs m1n1 in the boot policy of
+  `vmlab-ventura` (a visit: its paired recoveryOS, Permissive Security,
+  `kmutil configure-boot` with the same stage 1). From the stub only the
+  boot conversation and the discovery can be traced. Question 13.
+
+### Risks (MR)
+
+- **MR33. The Mac stays in m1n1.** The proxy build does not restart with
+  a host, so only the proxy client (`p.reboot()`) or a hand at the Mac
+  brings macOS back. It starts only when zeus can open the port.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
