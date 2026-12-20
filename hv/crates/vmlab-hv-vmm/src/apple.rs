@@ -225,7 +225,7 @@ use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::amcc::{self, AmccLock};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
-use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
+use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler, Usb2Phy};
 use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
@@ -2053,6 +2053,11 @@ fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
 /// collection the port is a host port.
 fn validate_typec_host(desc: &MachineDescription) -> Result<(), VmmError> {
     let Some(port) = desc.apple_typec_host.map(usize::from) else {
+        if desc.apple_usb2_phy_gate {
+            return Err(invalid(
+                "apple_usb2_phy_gate gates the port of apple_typec_host, and there is none",
+            ));
+        }
         return Ok(());
     };
     if port >= map::DWC3.len() {
@@ -4345,14 +4350,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // with its lock handshake and the `core` block with the status that
     // mainline's `phy-apple-atc` waits on (`apple::atcphy`). Then the
     // eFuse words that m1n1 reads for the PHYs' fuses.
-    let plain = map::USB2PHY
+    let mut usb2phy_powered = Vec::with_capacity(map::USB2PHY.len());
+    for base in map::USB2PHY {
+        let block = Arc::new(Mutex::new(Usb2Phy::named(format!("apple/regs@{base:x}"))));
+        usb2phy_powered.push(block.lock().powered());
+        place(base, map::PHY_BLOCK, block.clone())?;
+        files.push(block);
+    }
+    let plain = map::ATC_LPDPTX
         .iter()
-        .map(|base| (*base, map::PHY_BLOCK))
-        .chain(
-            map::ATC_LPDPTX
-                .iter()
-                .map(|base| (*base, atcphy::LPDPTX_SIZE)),
-        )
+        .map(|base| (*base, atcphy::LPDPTX_SIZE))
         .chain(
             map::ATC_AXI2AF
                 .iter()
@@ -4412,6 +4419,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let host_link = (desc.apple_typec_host.map(usize::from) == Some(port))
             .then(|| hpm.lock().device_link());
         let parts = usb_port(&ram, &aic, port, adapter, input, macos, host_link)?;
+        // MC6q (card #2840): the wires of the port with the host also need
+        // its USB 2.0 PHY powered on for the device role.
+        if desc.apple_usb2_phy_gate && desc.apple_typec_host.map(usize::from) == Some(port) {
+            log::info!("apple: the USB 2.0 wires of type C port {port} are gated on its PHY");
+            parts.dwc3.lock().gate_on_phy(usb2phy_powered[port].clone());
+        }
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;
