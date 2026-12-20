@@ -547,7 +547,8 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
     boot(&mut sep);
     let (answered, _) = sep.counts();
     // The requests of the boot ROM, a second firmware, a second shared
-    // memory, and a message to the key store and to the xART manager.
+    // memory, a message to the key store and to the xART manager, and a
+    // control message that sets up no buffer (card #2852).
     let others = [
         message(ROM_ENDPOINT, 0, ROM_GET_STATUS, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
@@ -555,7 +556,7 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
         message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
         message(0x12, 1, 0, 0, 0),
         message(0x13, 2, 0, 0, 0x100),
-        message(0x00, 1, 2, 0x13, 0),
+        message(0x00, 1, 0x6, 0x13, 0),
     ];
     for (index, other) in others.into_iter().enumerate() {
         assert_eq!(exchange(&mut sep, other), [], "{other:?}");
