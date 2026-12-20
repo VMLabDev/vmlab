@@ -657,7 +657,12 @@ With macOS the other side is Apple's driver.
     firmware (KX2).
   - The endpoint discovery on 0xfd for the seven endpoints that T1 names
     by four characters, and a table of T1's 15 endpoints with the
-    messages the texts name. A message with no answer gets a log line
+    messages the texts name. After the message that the system is up,
+    one message of the type 1 for each of the seven, which says that
+    the endpoint has started and gives its OOL buffer sizes (T1's
+    values, the type and each endpoint's value TR, card #2852, stop
+    S30). Without it the kernel publishes no endpoint service and
+    kernelmanagerd never checks in. A message with no answer gets a log line
     that names it by the table. No service is built yet: no key store, no
     xART, no anti-replay state. By MQ6 = O1 the model may keep keys of
     its own per machine in the machine folder, like the swtpm state,

@@ -294,7 +294,8 @@ fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4_DONE, 0, 0)
     );
     assert_eq!(replies[1..8], discovery());
-    assert_eq!(replies[8..], [alive()]);
+    assert_eq!(replies[8], alive());
+    assert_eq!(replies[9..], started());
     // Five requests, each with an answer of ours; none without.
     assert_eq!(sep.counts(), (5, 0));
 }
@@ -347,7 +348,8 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
     );
     assert_eq!(replies[0], rom(ROM_BOOT_IMG4_DONE, 0));
     assert_eq!(replies[1..8], discovery());
-    assert_eq!(replies[8..], [alive()]);
+    assert_eq!(replies[8], alive());
+    assert_eq!(replies[9..], started());
     assert_eq!(
         sep.boot(),
         Boot {
@@ -381,14 +383,15 @@ fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
     let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x123));
     assert_eq!(sep.boot().stage, Stage::System);
     assert_eq!(replies.iter().filter(|m| **m == alive()).count(), 1);
-    assert_eq!(replies.last(), Some(&alive()));
-    // Every endpoint is named before it.
+    // Every endpoint is named before it, and only the messages that the
+    // endpoints have started follow it (card #2852, stop S30).
     let at = replies.iter().position(|m| *m == alive()).unwrap();
     assert!(
-        replies[at..]
+        replies[..at]
             .iter()
-            .all(|m| m.endpoint != DISCOVERY_ENDPOINT)
+            .all(|m| m.endpoint != DISCOVERY_ENDPOINT || m.kind == DISCOVERY_ADVERTISE)
     );
+    assert_eq!(replies[at + 1..], started());
     assert_eq!(
         describe(alive()),
         "the control endpoint: the SEP's system is up"
@@ -432,6 +435,44 @@ fn the_discovery_names_each_endpoint_that_has_four_characters() {
     for number in [0x00, 0x08, 0x0a, 0x0e, 0x12, 0xfd, 0xfe, 0xff] {
         assert!(named.iter().all(|m| m.param != number), "{number:#x}");
     }
+}
+
+/// Card #2852, stop S30: the 13.5 kernel publishes the service of a SEP
+/// endpoint only after the discovery says that the endpoint has started,
+/// and kernelmanagerd waits for the boot policy's service before it
+/// checks in. The message has the type 1, the endpoint as its parameter
+/// and the endpoint's OOL buffer sizes as its data: one of T1's four
+/// values, 0x2020202 for the two xART endpoints, whose service panics on
+/// 0x1010101 and on 0x2020404, and 0x1010101 for the rest (the boots).
+#[test]
+fn the_discovery_says_that_each_named_endpoint_has_started() {
+    assert_eq!(DISCOVERY_STARTED, 1);
+    let named = discovery();
+    let started = started();
+    assert_eq!(started.len(), named.len());
+    let t1 = [0x0202_0202, 0x0101_0101, 0, 0x0202_0404];
+    for (name, start) in named.iter().zip(&started) {
+        assert_eq!(
+            (start.endpoint, start.tag, start.kind, start.param),
+            (DISCOVERY_ENDPOINT, 0, 1, name.param)
+        );
+        assert!(t1.contains(&start.data), "{:#x}", start.data);
+        let e = endpoint_of(start.param).unwrap();
+        assert_eq!(Some(start.data), e.ool);
+        let xart = [b"xars", b"xarm"].contains(&&e.fourcc.unwrap());
+        assert_eq!(start.data, if xart { OOL_XART } else { OOL_ONE });
+    }
+    // The boot policy's endpoint, which kernelmanagerd waits for.
+    let pnon = started.iter().find(|m| m.param == 0x15).unwrap();
+    assert_eq!(pnon.encode(), 0x0101_0101_1501_00fd);
+    // An endpoint that the discovery does not name has no sizes.
+    for e in ENDPOINTS.iter().filter(|e| e.fourcc.is_none()) {
+        assert_eq!(e.ool, None, "{:#x}", e.number);
+    }
+    assert_eq!(
+        describe(started[0]),
+        "the discovery: an endpoint has started"
+    );
 }
 
 #[test]
@@ -628,8 +669,8 @@ fn a_snapshot_keeps_the_stage_and_the_replies_that_wait() {
     };
     let all = read(&mut other);
     // TZ0's two, the IMG4's one, the discovery, the message that the
-    // system is up, and the pings.
-    assert_eq!(all.len(), 3 + discovery().len() + 1 + 20);
+    // system is up, the endpoints that have started, and the pings.
+    assert_eq!(all.len(), 3 + discovery().len() + 1 + started().len() + 20);
     assert_eq!(all, read(&mut sep));
     // A snapshot from before card #2814 has the mailbox only: the model
     // is in its boot ROM.
@@ -658,7 +699,10 @@ fn a_reset_puts_the_model_back_into_its_boot_rom() {
     assert_eq!(sep.boot(), Boot::default());
     assert_eq!(receive_words(&mut sep), None);
     // And it boots again.
-    assert_eq!(boot(&mut sep).len(), 1 + discovery().len() + 1);
+    assert_eq!(
+        boot(&mut sep).len(),
+        1 + discovery().len() + 1 + started().len()
+    );
 }
 
 /// Card #2814, stop S19 (a trace of the 13.5 kernel on the model): in
