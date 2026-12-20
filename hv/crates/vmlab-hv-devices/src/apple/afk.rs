@@ -77,6 +77,15 @@ pub const SEND: u64 = 0xa2;
 pub const RECV: u64 = 0x85;
 pub const SHUTDOWN: u64 = 0xc0;
 pub const SHUTDOWN_ACK: u64 = 0xc1;
+/// The AP stops the rings and keeps the buffer, and the DCP acknowledges
+/// (card #2838, Y9-2). In no open source: the 13.5 kernel sends `STOP`
+/// to every AFK endpoint of a DCP that no client holds, one after the
+/// other as each is acknowledged, then waits for the coprocessor to idle
+/// and stops its CPU; a later `START` takes the rings up again. Mark TR:
+/// the type of the acknowledgement was found by tries (the driver goes on
+/// to the next endpoint after `0x87` and not after `0x84` or `0x88`).
+pub const STOP: u64 = 0xa4;
+pub const STOP_ACK: u64 = 0x87;
 
 /// The size of a block, in which `GETBUF` and the rings are counted.
 pub const BLOCK: u64 = 64;
@@ -484,6 +493,11 @@ impl Afk {
                 log::info!("{}: shut down", self.name);
                 self.state = AfkState::default();
                 self.send(rtkit, SHUTDOWN_ACK, 0);
+            }
+            STOP => {
+                log::info!("{}: stopped", self.name);
+                self.state.started = false;
+                self.send(rtkit, STOP_ACK, 0);
             }
             other => log::warn!("{}: an unknown message {other:#x}: {msg:#x}", self.name),
         }

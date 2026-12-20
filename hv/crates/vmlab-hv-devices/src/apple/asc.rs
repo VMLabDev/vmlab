@@ -55,7 +55,7 @@ use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
 use crate::apple::pmp::{self, Pmp, PmpState};
-use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
+use crate::apple::rtkit::{Buffers, Dma, Phase, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 use vmlab_hv_proto::machine::AppleDcpEndpoint;
@@ -71,6 +71,12 @@ pub const MAILBOX: u64 = 0x8000;
 pub const CPU_CTRL: u64 = 0x44;
 pub const CPU_CTRL_START: u32 = 1 << 4;
 pub const CPU_STATUS: u64 = 0x48;
+/// The CPU runs (card #2838, Y9-2: m1n1's `hw/asc.py` names bit 0
+/// `RUNNING` and bit 5 `IDLE`). The 13.5 kernel polls for both after it
+/// stopped every AFK endpoint of a DCP, before it stops its CPU, and
+/// panics when the coprocessor does not come to idle (a trace, mark TR
+/// for what it tests).
+pub const CPU_STATUS_RUNNING: u32 = 1 << 0;
 pub const CPU_STATUS_STOPPED: u32 = 1 << 1;
 pub const CPU_STATUS_IRQ_NOT_PENDING: u32 = 1 << 2;
 pub const CPU_STATUS_FIQ_NOT_PENDING: u32 = 1 << 3;
@@ -110,6 +116,23 @@ struct State {
     /// The PMP's conversation, on the PMP (card #2802).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pmp: Option<PmpState>,
+    /// What the DCP's last stop of its CPU kept (card #2838).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<KeptConversation>,
+    /// RTKit's count of starts that took back what a stop kept, that the
+    /// function followed (card #2838).
+    #[serde(default)]
+    resumed: u64,
+}
+
+/// What a DCP keeps when the AP stops its CPU after it put it to idle
+/// (card #2838, Y9-2): IOMFB's conversation and each AFK endpoint, which
+/// it takes back when the AP's next start keeps RTKit's endpoints
+/// ([`Rtkit::stop_keeping`]).
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct KeptConversation {
+    iomfb: IomfbState,
+    afk: Vec<AfkState>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -138,6 +161,10 @@ pub struct Asc {
     /// RTKit's epoch that the function's conversation belongs to (card
     /// Z27).
     epoch: u64,
+    /// The DCP's conversation that the last stop of its CPU kept, and
+    /// RTKit's count of resumes that the function followed (card #2838).
+    kept: Option<KeptConversation>,
+    resumed: u64,
     /// Whether the coprocessor runs when the boot hands over, parked as
     /// the SMC is, at the start of the machine and after every reset
     /// (card #2804: a DCP under a macOS kernel collection).
@@ -165,6 +192,8 @@ impl Asc {
             function: Function::Test,
             afk: Vec::new(),
             epoch: 0,
+            kept: None,
+            resumed: 0,
             handover: false,
             id: id.into(),
         }
@@ -183,6 +212,8 @@ impl Asc {
             function: Function::Smc(smc),
             afk: Vec::new(),
             epoch: 0,
+            kept: None,
+            resumed: 0,
             handover: false,
             id,
         };
@@ -217,6 +248,8 @@ impl Asc {
             function: Function::Agx(Box::new(firmware)),
             afk: Vec::new(),
             epoch: 0,
+            kept: None,
+            resumed: 0,
             handover: false,
             id,
         }
@@ -436,6 +469,26 @@ impl Asc {
         }
     }
 
+    /// A start of the CPU that took back RTKit's endpoints takes back the
+    /// conversation that the stop kept (card #2838, Y9-2).
+    fn follow_resume(&mut self) {
+        let resumed = self.rtkit.resumed();
+        if resumed == self.resumed {
+            return;
+        }
+        self.resumed = resumed;
+        let Some(kept) = self.kept.take() else {
+            return;
+        };
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.resume_conversation(kept.iomfb);
+            for (afk, state) in self.afk.iter_mut().zip(kept.afk) {
+                afk.restore(state);
+            }
+            log::info!("{}: the DCP takes back its conversation", self.id);
+        }
+    }
+
     /// The coprocessor takes what A2I holds and answers into I2A as room
     /// allows.
     fn pump(&mut self) {
@@ -458,6 +511,7 @@ impl Asc {
             );
             let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
             self.follow_epoch();
+            self.follow_resume();
             if let Some((ep, msg)) = delivered {
                 if let Some(afk) = self.afk.iter_mut().find(|afk| afk.endpoint() == ep) {
                     let iomfb = match &mut self.function {
@@ -504,7 +558,9 @@ impl Asc {
             CPU_CTRL => u64::from(self.cpu_ctrl),
             CPU_STATUS => {
                 let mut status = CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING;
-                if !self.running() {
+                if self.running() {
+                    status |= CPU_STATUS_RUNNING;
+                } else {
                     status |= CPU_STATUS_STOPPED;
                 }
                 if self.mailbox.i2a_empty() {
@@ -539,7 +595,16 @@ impl Asc {
                         if let Function::Agx(firmware) = &mut self.function {
                             firmware.cpu_stopped();
                         }
-                        self.rtkit.stop();
+                        self.kept = match &self.function {
+                            Function::Dcp(iomfb) if self.rtkit.phase() == Phase::Running => {
+                                Some(KeptConversation {
+                                    iomfb: iomfb.keep_conversation(),
+                                    afk: self.afk.iter().map(Afk::save).collect(),
+                                })
+                            }
+                            _ => None,
+                        };
+                        self.rtkit.stop_keeping();
                     }
                     _ => {}
                 }
@@ -579,6 +644,7 @@ impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
         self.afk.iter_mut().for_each(Afk::reset);
+        self.kept = None;
         match &mut self.function {
             Function::Test => {
                 self.cpu_ctrl = 0;
@@ -646,6 +712,8 @@ impl Snapshot for Asc {
                     Function::Pmp(pmp) => Some(pmp.save()),
                     _ => None,
                 },
+                kept: self.kept.clone(),
+                resumed: self.resumed,
             },
         )
     }
@@ -690,6 +758,8 @@ impl Snapshot for Asc {
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
         self.epoch = self.rtkit.epoch();
+        self.kept = state.kept;
+        self.resumed = state.resumed;
         if let Function::Pmp(pmp) = &mut self.function {
             if state.smc.is_some() || state.agx.is_some() || state.iomfb.is_some() {
                 return Err(DeviceError::State(format!(
