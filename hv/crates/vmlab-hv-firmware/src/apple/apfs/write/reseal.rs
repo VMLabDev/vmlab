@@ -375,11 +375,13 @@ pub fn compressed_kinds(
     c: &Container<'_>,
     v: &Volume,
 ) -> Result<BTreeMap<u32, (u64, u64, u64)>, String> {
-    let mut kinds: BTreeMap<u32, (u64, u64, u64)> = BTreeMap::new();
+    // An inode's attributes are in the order of their names, and the
+    // resource fork's comes before the decmpfs attribute: both are taken
+    // by the inode and joined after the walk.
+    let mut kind_of: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut fork_of: BTreeMap<u64, u64> = BTreeMap::new();
     let (addr, root) = v.fs_root(c)?;
     let load = v.fs_loader(c, &root);
-    // The kind of the file whose attributes the walk is in.
-    let mut last: Option<(u64, u32)> = None;
     btree::walk(addr, root, &*load, &mut |visit| {
         if visit.node.level != 0 {
             return Ok(());
@@ -395,18 +397,12 @@ pub fn compressed_kinds(
                     let k = embedded(value)
                         .and_then(|a| a.get(4..8))
                         .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-                    kinds.entry(k).or_default().0 += 1;
-                    last = Some((id, k));
+                    kind_of.insert(id, k);
                 }
                 Ok(n) if n == RESOURCE_FORK && value.len() >= 20 => {
                     let flags = u16::from_le_bytes([value[0], value[1]]);
-                    if let Some((of, k)) = last
-                        && of == id
-                        && flags & XATTR_DATA_STREAM != 0
-                    {
-                        let entry = kinds.entry(k).or_default();
-                        entry.1 += 1;
-                        entry.2 += u64_at(value, 12);
+                    if flags & XATTR_DATA_STREAM != 0 {
+                        fork_of.insert(id, u64_at(value, 12));
                     }
                 }
                 _ => {}
@@ -414,6 +410,15 @@ pub fn compressed_kinds(
         }
         Ok(())
     })?;
+    let mut kinds: BTreeMap<u32, (u64, u64, u64)> = BTreeMap::new();
+    for (id, k) in kind_of {
+        let entry = kinds.entry(k).or_default();
+        entry.0 += 1;
+        if let Some(bytes) = fork_of.get(&id) {
+            entry.1 += 1;
+            entry.2 += bytes;
+        }
+    }
     Ok(kinds)
 }
 
