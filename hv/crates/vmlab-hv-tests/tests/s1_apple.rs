@@ -1869,6 +1869,64 @@ fn m1n1_with_the_kis_patch_asks_for_the_debug_usb_then_resets_the_controller() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6u (card #2863): the swuf build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> swuf`, the record build with
+/// `vmlab-usb-swuf.patch`, made with the record blocks and tag of the tests
+/// above). The model's port facing the host is the data host at power-on,
+/// the role step's `SWUF` makes it the device and it stays so: the 3 s watch
+/// of the swuf patch sends no `SWUF` of its own, sees no flip, and the
+/// attempts run as in the record build, the host answering at A5.
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_SWUF` names its Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the swuf build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_swuf_patch_watches_the_data_role_then_runs_the_attempts() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_SWUF") else {
+        eprintln!(
+            "skipping S1 apple m1n1 swuf: set VMLAB_HV_TEST_APPLE_M1N1_USB_SWUF \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> swuf)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-swuf-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab MC6u swuf page, chip 8103",
+        // ds 0x91: the data status bits 0, 4 and 7 (the USB 2.0 connection
+        // in the device role, W4's tps6598x.h).
+        "usb1 path  : ds0 00000091 swuf 0 res -3 flips 0 ds 00000091 host at A5 replug",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    assert!(!log.contains("vmlab: hpm1 SWUF 1"), "{log}");
+    machine.wait_for("vmlab: restart now");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert_eq!(
+        hv.matches("apple/hpm1: the command SWUF").count(),
+        1,
+        "only the role step sends SWUF\n{hv}"
+    );
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (
