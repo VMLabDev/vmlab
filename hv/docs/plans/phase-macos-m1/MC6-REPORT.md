@@ -12407,3 +12407,44 @@ written.
 
 The list of `M1N1-SETUP.md`, "Sources", for card #2857. Nothing was
 copied.
+
+# MC6u (card #2863): the wire question waits for the DFU test; macOS sees the zeus cable on the hinge port by CC only, which does not tell a data cable from a charge-only one
+
+Card #2863, 2026-12-20. Base: `next` at `f953a805d`. The method, the
+DFU test `W1` to `W6` and the operator's steps `O1` to `O4` are in
+`M1N1-SETUP.md`, section "The wire question".
+
+## The result in short
+
+- **F15. The input of this card was not there.** The worklog had no
+  DFU result when the card started, zeus is not a connection of this
+  worker, and the card could send no mail, so no lease could be asked.
+  No build was tried and m1 was not restarted.
+- **F16. The commits of #2861 are not on `next`** at `f953a805d`: the
+  `record`, `cold` and `kis` modes of `hv/scripts/m1n1-usb-path/build.sh`
+  and the MC6t sections of these two files are on the branch of #2861
+  only. "The last build" of task 3 is the `kis` build (SHA-256
+  `3ebfb139`) of that branch, which is still in its work folder on
+  helios.
+- **F17. What macOS sees** (read only, `ioreg`): the hinge port has a
+  connection with the CC, USB 2.0 and USB 3 transports active, in the
+  device data role; the charger's port has CC only. So the cable is in
+  and its CC pull-up is seen. A charge-only cable has the same CC
+  pull-up, so this does not decide the wire question.
+- **F18. The next step** is W1 to W4 at the Mac and on zeus. If the
+  Apple DFU device shows (W5), the chain of builds goes on; if not
+  (W6), O1 to O4, one at a time, each followed by W3.
+
+## Questions for the operator (MC6u, card #2863)
+
+- **Q6.** The DFU test of W1 to W4 at the Mac, and its zeus reading in
+  the card's worklog.
+- **Q7.** A read-only connection to zeus for the worker of the next
+  card (Q5 of MC6t), so that a try's result is read in the same turn.
+
+## The handling of the files
+
+No Apple file was opened or handled. On m1 the card read `uptime` and
+the port entries of `ioreg` and wrote nothing. No 26.6 volume or
+container and no recovery was written; the startup disk was not read or
+changed.

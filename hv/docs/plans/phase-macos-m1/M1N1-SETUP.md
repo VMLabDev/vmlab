@@ -1722,6 +1722,68 @@ by G7: the read-only mount gave the same SHA-256 (`4f9e9c38`). The old
 file was the MC6q build (`820d44f0`). Nothing was restarted and no
 `bless` was run: the startup disk is still the stub (J5, MR24).
 
+## The wire question: the DFU test, and the operator's steps if the path carries no data (card #2863, MC6u)
+
+Card #2863, 2026-12-20. Try 4 of #2861 (MC6t, the `kis` build) put the
+USB 2.0 wires of the port nearest the hinge (`hpm0`) on the port
+controller's own debug USB for 20 s, and zeus's kernel log had no USB
+line in that window. That device does not pass the SoC, the PHY or the
+DWC3, so the question is now whether the path from the Mac's port to
+zeus carries data at all. The DFU test answers it without m1n1.
+
+### The DFU test (W)
+
+- **W1. Same cable, same ports**: the cable stays in zeus (bus 3, port
+  7) and in the Mac's port nearest the hinge, the charger in the other
+  port.
+- **W2. DFU mode**, by Apple's support article "Revive or restore a Mac
+  with Apple silicon" for a notebook: shut the Mac down, then hold the
+  power button with the left Control, the left Option and the right
+  Shift keys for about 10 s, let go of the three keys and keep the
+  power button down until zeus shows the device (the screen stays
+  dark).
+- **W3. Read zeus**, read only: `lsusb` (an Apple device `05ac:1281`,
+  or `05ac:1227` on older Macs), `lsusb -t` for bus 3, `journalctl -k`
+  for the minute of W2.
+- **W4. Back to macOS**: hold the power button for 10 s, then press it
+  once. The startup disk is not changed by DFU mode; `sudo bless
+  --getBoot` must still name `Macintosh HD` (G8).
+
+### What the result decides (W)
+
+- **W5. The Apple DFU device shows on zeus**: the cable, the zeus port
+  and the Mac port's USB 2.0 wires carry data. Then try 4's silence
+  belongs to the debug USB of the port controller or to m1n1's switch to
+  it, and the causes of MC6t come back with that fact; the chain goes on
+  over builds by G5 to G11 (one build per cause).
+- **W6. Nothing shows on zeus**: the path does not carry data, and no
+  m1n1 build can be judged on it. The operator does one step of O1 to
+  O4 at a time, and the factory repeats W3 (then the last build, by G9)
+  after each.
+
+### The operator's steps if the path carries no data (O)
+
+| Step | What changes | What zeus shows if it was the cause |
+|---|---|---|
+| O1 | A cable known to carry data (checked first on zeus with a phone that `lsusb` lists) in place of the present one | The DFU device on W3 with the new cable: the old cable is charge only or broken |
+| O2 | A USB-C to USB-C cable, if zeus has a USB-C port | The DFU device on a different controller and cable type: the USB-A path was the fault |
+| O3 | Another USB-A port of zeus, on another controller if it has one (`lsusb -t` names the buses) | The DFU device on the new bus: zeus's port 7 of bus 3 is the fault |
+| O4 | A powered USB hub between zeus and the cable | The hub on zeus, and the DFU device under it: the port's power or signal level was the fault |
+
+If none of O1 to O4 shows the DFU device, the Mac's port is the
+remaining suspect: the same test on the Mac's other port (the charger
+moved to the hinge port) tells it, though m1n1's DFU-port builds serve
+only `hpm0`.
+
+### What macOS sees on the port (read on 2026-12-20, read only)
+
+`ioreg` on m1 under macOS 26.6, read by #2863: the hinge port reports a
+connection with its CC, USB 2.0 and USB 3 transports active in the
+device data role, and the charger's port a connection with CC only. So
+the Mac sees the zeus cable as a data partner by CC. That does not
+answer the wire question: a charge-only USB-A to USB-C cable has the
+same pull-up on CC as a data cable, and no data line is used for it.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
