@@ -22,7 +22,10 @@
 //! of MC12e in `MC6-REPORT.md`):
 //!
 //! - **The files** are every regular file of [`CACHE_DIR`] of the one
-//!   volume of the cryptex's container, with the owner, the group, the
+//!   volume of the cryptex's container, and of [`DRIVERKIT_CACHE_DIR`],
+//!   the shared cache of the driver extensions, where the cryptex has it
+//!   (card #2852, stop S31), each into the same directory of the system
+//!   volume, with the owner, the group, the
 //!   permission bits and the BSD flags it has there. The cryptex holds
 //!   them compressed (measured on the user's image: the attribute
 //!   `com.apple.decmpfs` of kind 14 and the data in the resource fork,
@@ -68,6 +71,23 @@ use super::volume::jkey;
 /// published dyld, without its slashes).
 pub const CACHE_DIR: &str = "System/Library/dyld";
 
+/// The directory of the shared cache of DriverKit, the libraries every
+/// driver extension loads, in the cryptex's volume and on the system
+/// volume alike (`DRIVERKIT_DYLD_SHARED_CACHE_DIR` of the published dyld,
+/// without its slashes). The system volume of macOS 13 has no such
+/// directory, and the DriverKit framework is on it without its library:
+/// the loader of a driver extension that finds no cache there ends the
+/// process because a library is missing, the extension's server never
+/// checks in, and the registry stays busy until the watchdog panics (card
+/// #2852, stop S31: a trace of the two extensions' system calls, and the
+/// directory listed in the user's cryptex image).
+pub const DRIVERKIT_CACHE_DIR: &str = "System/DriverKit/System/Library/dyld";
+
+/// The directories of the cryptex whose files the system volume gains, in
+/// this order. The first is required, the second is taken where the
+/// cryptex has it.
+pub const CACHE_DIRS: [&str; 2] = [CACHE_DIR, DRIVERKIT_CACHE_DIR];
+
 /// The most bytes of added data the composer reads in one piece.
 pub const PIECE: u64 = 16 << 20;
 
@@ -97,6 +117,9 @@ pub enum Data {
 /// A file of another container that the volume made again gains.
 #[derive(Clone, Debug)]
 pub struct AddedFile {
+    /// The directory it goes into, its parts separated by `/`, from the
+    /// root: the same as the one it is in there.
+    pub dir: String,
     pub name: String,
     /// Its size in bytes, as plain data.
     pub size: u64,
@@ -110,6 +133,12 @@ pub struct AddedFile {
 }
 
 impl AddedFile {
+    /// How the reports name it: its name in [`CACHE_DIR`], its path from
+    /// the root in another directory.
+    pub fn shown(&self) -> String {
+        shown(&self.dir, &self.name)
+    }
+
     /// The plain data of a compressed file, decoded from `c`.
     fn decoded(&self, file: &MadeFile, c: &Container<'_>) -> Result<Vec<u8>, String> {
         let data = file.decode(c).map_err(|e| format!("{}: {e}", self.name))?;
@@ -125,12 +154,19 @@ impl AddedFile {
     }
 }
 
-/// The files the volume made again gains, the directory they go into, and
-/// the container their data is read from.
+/// How the reports name the file `name` of the directory `dir`.
+fn shown(dir: &str, name: &str) -> String {
+    if dir == CACHE_DIR {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// The files the volume made again gains and the container their data is
+/// read from. The files of one directory are next to each other.
 pub struct Added<'a, 's> {
     pub c: &'a Container<'s>,
-    /// The directory, its parts separated by `/`, from the root.
-    pub dir: String,
     pub files: Vec<AddedFile>,
     /// Every timestamp of the new records, in nanoseconds since 1970.
     pub time: u64,
@@ -199,18 +235,19 @@ pub fn files_of(
                 Some((size, file)) if size > 0 => {
                     let kind = u32_at(&file.attr, 4);
                     if !DECMPFS_KINDS.contains(&kind) {
-                        left_out.push(format!("{name} (decmpfs kind {kind})"));
+                        left_out.push(format!("{} (decmpfs kind {kind})", shown(dir, &name)));
                         continue;
                     }
                     (size, Data::Packed(file))
                 }
                 _ => {
-                    left_out.push(format!("{name} (no data)"));
+                    left_out.push(format!("{} (no data)", shown(dir, &name)));
                     continue;
                 }
             },
         };
         out.push(AddedFile {
+            dir: dir.to_string(),
             name,
             size,
             data,
@@ -363,9 +400,9 @@ fn entry(dir: u64, name: &str, id: u64, mode: u16, time: u64, naming: Naming) ->
 pub type Placed = Vec<(u64, u64, u64)>;
 
 /// Put the files of `added` into `records`, the records of a volume whose
-/// root directory is `root` and which names files as `naming`: the
-/// directories of the path that are missing, then an inode, a directory
-/// entry and a data stream for each file, its data in blocks of `bs` bytes
+/// root directory is `root` and which names files as `naming`: for each
+/// directory of the files, the directories of its path that are missing,
+/// then an inode, a directory entry and a data stream for each file, its data in blocks of `bs` bytes
 /// from block `next` on and below `limit`. The records get no file extent
 /// and no file data hash: the caller makes them from what is returned.
 pub fn add(
@@ -404,109 +441,112 @@ pub fn add(
         let n = u32_at(v, NCHILDREN_AT) + more;
         v[NCHILDREN_AT..NCHILDREN_AT + 4].copy_from_slice(&n.to_le_bytes());
     };
-    let mut dir = root;
-    let mut dir_at = place(records, dir)?;
-    let mut path = String::new();
-    for part in added.dir.split('/').filter(|p| !p.is_empty()) {
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(part);
-        let value = &records[dir_at].1;
-        if rvolume::Inode::read(dir, value)?.dir_stats.is_some() {
-            return Err(format!(
-                "the directory above {path} keeps directory stats, which the composer does not change"
-            ));
-        }
-        match child(records, dir, part, naming)? {
-            Some(id) => {
-                let at = place(records, id)?;
-                let mode = u16::from_le_bytes([records[at].1[MODE_AT], records[at].1[MODE_AT + 1]]);
-                if mode & S_IFMT != S_IFDIR {
-                    return Err(format!(
-                        "{path} of the volume is not a directory (mode {mode:#o})"
-                    ));
-                }
-                (dir, dir_at) = (id, at);
-            }
-            None => {
-                let id = next_id;
-                next_id += 1;
-                let who = (
-                    u32_at(&records[dir_at].1, OWNER_AT),
-                    u32_at(&records[dir_at].1, GROUP_AT),
-                    0,
-                );
-                records.push(entry(dir, part, id, S_IFDIR, time, naming));
-                counted(records, dir_at, 1);
-                records.push((
-                    jkey(id, APFS_TYPE_INODE),
-                    inode(
-                        dir,
-                        id,
-                        time,
-                        0,
-                        0,
-                        who,
-                        S_IFDIR | 0o755,
-                        &[name_field(part)],
-                    ),
-                ));
-                (dir, dir_at) = (id, records.len() - 1);
-            }
-        }
-    }
-    if rvolume::Inode::read(dir, &records[dir_at].1)?
-        .dir_stats
-        .is_some()
-    {
-        return Err(format!(
-            "the directory {path} keeps directory stats, which the composer does not change"
-        ));
-    }
     let mut placed = Vec::new();
-    for f in &added.files {
-        if child(records, dir, &f.name, naming)?.is_some() {
+    for group in added.files.chunk_by(|a, b| a.dir == b.dir) {
+        let mut dir = root;
+        let mut dir_at = place(records, dir)?;
+        let mut path = String::new();
+        for part in group[0].dir.split('/').filter(|p| !p.is_empty()) {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(part);
+            let value = &records[dir_at].1;
+            if rvolume::Inode::read(dir, value)?.dir_stats.is_some() {
+                return Err(format!(
+                    "the directory above {path} keeps directory stats, which the composer does not change"
+                ));
+            }
+            match child(records, dir, part, naming)? {
+                Some(id) => {
+                    let at = place(records, id)?;
+                    let mode =
+                        u16::from_le_bytes([records[at].1[MODE_AT], records[at].1[MODE_AT + 1]]);
+                    if mode & S_IFMT != S_IFDIR {
+                        return Err(format!(
+                            "{path} of the volume is not a directory (mode {mode:#o})"
+                        ));
+                    }
+                    (dir, dir_at) = (id, at);
+                }
+                None => {
+                    let id = next_id;
+                    next_id += 1;
+                    let who = (
+                        u32_at(&records[dir_at].1, OWNER_AT),
+                        u32_at(&records[dir_at].1, GROUP_AT),
+                        0,
+                    );
+                    records.push(entry(dir, part, id, S_IFDIR, time, naming));
+                    counted(records, dir_at, 1);
+                    records.push((
+                        jkey(id, APFS_TYPE_INODE),
+                        inode(
+                            dir,
+                            id,
+                            time,
+                            0,
+                            0,
+                            who,
+                            S_IFDIR | 0o755,
+                            &[name_field(part)],
+                        ),
+                    ));
+                    (dir, dir_at) = (id, records.len() - 1);
+                }
+            }
+        }
+        if rvolume::Inode::read(dir, &records[dir_at].1)?
+            .dir_stats
+            .is_some()
+        {
             return Err(format!(
-                "{path}/{} is on the volume already, and the composer replaces no file",
-                f.name
+                "the directory {path} keeps directory stats, which the composer does not change"
             ));
         }
-        if f.size == 0 {
-            return Err(format!("{path}/{}: an added file of no data", f.name));
-        }
-        let id = next_id;
-        next_id += 1;
-        let blocks = f.size.div_ceil(u64::from(bs));
-        let first = next;
-        next += blocks;
-        if next > limit {
-            return Err(format!(
-                "{path}/{} needs blocks up to {next}, and the container has {limit}",
-                f.name
+        for f in group {
+            if child(records, dir, &f.name, naming)?.is_some() {
+                return Err(format!(
+                    "{path}/{} is on the volume already, and the composer replaces no file",
+                    f.name
+                ));
+            }
+            if f.size == 0 {
+                return Err(format!("{path}/{}: an added file of no data", f.name));
+            }
+            let id = next_id;
+            next_id += 1;
+            let blocks = f.size.div_ceil(u64::from(bs));
+            let first = next;
+            next += blocks;
+            if next > limit {
+                return Err(format!(
+                    "{path}/{} needs blocks up to {next}, and the container has {limit}",
+                    f.name
+                ));
+            }
+            records.push(entry(dir, &f.name, id, S_IFREG, time, naming));
+            records.push((
+                jkey(id, APFS_TYPE_INODE),
+                inode(
+                    dir,
+                    id,
+                    time,
+                    INODE_NO_RSRC_FORK,
+                    1,
+                    (f.owner, f.group, f.bsd_flags),
+                    S_IFREG | (f.mode & !S_IFMT),
+                    &[
+                        name_field(&f.name),
+                        (INO_EXT_TYPE_DSTREAM, XF_SYSTEM_FIELD, dstream(f.size, bs)),
+                    ],
+                ),
             ));
+            records.push((jkey(id, APFS_TYPE_DSTREAM_ID), 1u32.to_le_bytes().to_vec()));
+            placed.push((id, first, blocks));
         }
-        records.push(entry(dir, &f.name, id, S_IFREG, time, naming));
-        records.push((
-            jkey(id, APFS_TYPE_INODE),
-            inode(
-                dir,
-                id,
-                time,
-                INODE_NO_RSRC_FORK,
-                1,
-                (f.owner, f.group, f.bsd_flags),
-                S_IFREG | (f.mode & !S_IFMT),
-                &[
-                    name_field(&f.name),
-                    (INO_EXT_TYPE_DSTREAM, XF_SYSTEM_FIELD, dstream(f.size, bs)),
-                ],
-            ),
-        ));
-        records.push((jkey(id, APFS_TYPE_DSTREAM_ID), 1u32.to_le_bytes().to_vec()));
-        placed.push((id, first, blocks));
+        counted(records, dir_at, group.len() as u32);
     }
-    counted(records, dir_at, added.files.len() as u32);
     Ok(placed)
 }
 
