@@ -461,6 +461,10 @@ pub struct QueueState {
     /// The `Timeout` events sent, which the next one counts.
     #[serde(default)]
     pub timeouts: u32,
+    /// The firmware halted because the driver asked it to (card #2860),
+    /// and waits for the driver's `resume`. No job is halted.
+    #[serde(default)]
+    pub requested_halt: bool,
 }
 
 impl QueueState {
@@ -469,6 +473,7 @@ impl QueueState {
         self.queues.is_empty()
             && self.fired == [0; 4]
             && self.halt.is_none()
+            && !self.requested_halt
             && self.errored.is_empty()
             && self.events.is_empty()
     }
@@ -873,11 +878,14 @@ impl Engine<'_> {
     /// for another queue's stamp lets the others run first. Nothing runs
     /// while the firmware is halted.
     pub fn run(&mut self, state: &mut QueueState) {
-        while state.halt.is_none() {
+        while state.halt.is_none() && !state.requested_halt {
             let mut moved = false;
             let mut keep = Vec::with_capacity(state.queues.len());
             for queue in std::mem::take(&mut state.queues) {
-                if state.halt.is_some() || state.errored.iter().any(|e| e.queue == queue.info) {
+                if state.halt.is_some()
+                    || state.requested_halt
+                    || state.errored.iter().any(|e| e.queue == queue.info)
+                {
                     keep.push(queue);
                     continue;
                 }
@@ -1604,11 +1612,60 @@ impl Engine<'_> {
         None
     }
 
+    /// The driver asks the firmware to halt (card #2860, GPU YC4c): the
+    /// halt flags of `FwStatus` as for a fault, with no event and no job,
+    /// and nothing runs until the driver's `resume`. Asahi's `recover`
+    /// names the three causes of a halt, a timeout, a fault and a request,
+    /// and resumes each the same way. A firmware that is halted already
+    /// stays so.
+    pub fn halt_on_request(&mut self, state: &mut QueueState) {
+        if state.halt.is_some() || state.requested_halt {
+            self.said
+                .push("the driver asks for a halt: the firmware is halted already".into());
+            return;
+        }
+        let status = self.fw_status;
+        let flags = || -> Result<(), Fault> {
+            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
+            self.vm
+                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
+            self.vm.write_u32(status + fw_status::HALTED, 1)
+        };
+        if let Err(f) = flags() {
+            self.note(format!("the firmware status does not map: {f}"));
+            return;
+        }
+        state.requested_halt = true;
+        self.said
+            .push("the firmware halts at the driver's request".into());
+    }
 
     /// The firmware is halted and the driver set `resume`: the fault
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.
     pub fn resume(&mut self, state: &mut QueueState) -> bool {
+        if state.requested_halt && state.halt.is_none() {
+            let status = self.fw_status;
+            match self.vm.read_u32(status + fw_status::RESUME) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(f) => {
+                    self.note(format!("the firmware status does not map: {f}"));
+                    return false;
+                }
+            }
+            let cleared = self
+                .vm
+                .write_u32(status + fw_status::RESUME, 0)
+                .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
+            if let Err(f) = cleared {
+                self.note(format!("the firmware status does not map: {f}"));
+            }
+            state.requested_halt = false;
+            self.said
+                .push("the firmware resumes after the driver's halt".into());
+            return true;
+        }
         let Some(halt) = state.halt else {
             return false;
         };
@@ -1638,6 +1695,7 @@ impl Engine<'_> {
         }
         self.retire_now(halt.retire, halt.retire.value, &mut state.fired);
         state.halt = None;
+        state.requested_halt = false;
         self.said.push(format!(
             "the firmware resumes after {:?}: slot {} retires",
             halt.cause, halt.retire.slot

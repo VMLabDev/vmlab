@@ -1370,6 +1370,55 @@ fn a_timestamp_operation_with_no_user_timestamp_pointers_writes_the_kernels_alon
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), 0);
 }
 
+/// Card #2860 (GPU YC4c): Apple's driver of 13.5 sends message 0x85 on
+/// endpoint 0x21 (m1n1's `HaltMsg`) 5 s after a job of its gave
+/// `ChannelError`, and then waits (run g7, mark TR). The firmware halts as
+/// for a fault, with no event and no job: `halt_count` counts up and
+/// `halted` is set, and the jobs the driver kicks wait. A second request
+/// while halted changes nothing. After the driver's `resume` (Asahi's
+/// `recover`, which names a request among the causes of a halt) the
+/// firmware clears it and the jobs run. The messages are made up (P3).
+#[test]
+fn a_halt_the_driver_asks_for_holds_the_jobs_until_its_resume() {
+    use queue_info::*;
+    let (mut asc, scene, seen) = gpu_with_job();
+    let halt = MSG_HALT << MSG_SHIFT;
+    send(&mut asc, EP_DOORBELL, halt);
+    assert_eq!(poll(&mut asc), vec![]);
+    assert_eq!(scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT), 1);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
+    send(&mut asc, EP_DOORBELL, halt);
+    assert_eq!(scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT), 1);
+    // Halted, the jobs the driver kicks wait, and a look changes nothing.
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(look(&mut asc), vec![]);
+    assert!(seen.0.lock().unwrap().is_empty());
+    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
+
+    driver_recovers(&scene);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::RESUME), 0);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 0);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        event(&scene, 0),
+        (
+            event_msg::FLAG,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert!(!queues.requested_halt && queues.halt.is_none());
+    assert_eq!(queues.jobs, [1, 1, 0]);
+}
+
 /// A renderer that takes the given nanoseconds of the clock it shares and
 /// returns `Ok`.
 struct Slow(Arc<std::sync::atomic::AtomicU64>, u64);
