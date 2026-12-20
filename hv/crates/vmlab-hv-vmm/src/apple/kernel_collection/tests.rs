@@ -632,13 +632,15 @@ fn every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it() {
     assert_eq!(read(5), boot);
 }
 
-/// MS5e (card #2883): with fewer vCPUs than the tree of macOS names, the
-/// boot stood still until the watchdog reset the machine, again and
-/// again (stop S36): the machine now
-/// refuses such a tree at its start, naming both counts. The made-up tree
-/// names two CPUs; the machine of two boots, as does one of three.
+/// MS5e (card #2883) and MS5f (card #2886): with fewer vCPUs than the
+/// tree of macOS names, the boot stood still until the watchdog reset the
+/// machine, again and again (stop S36), so the fill takes the CPUs that the
+/// machine lacks out of the tree in memory: the made-up tree of two CPUs
+/// boots on 1, 2 and 3 vCPUs. A tree whose extra CPU has no `cpu-id`
+/// cannot be trimmed, and the machine refuses it at its start, naming both
+/// counts.
 #[test]
-fn a_tree_that_names_more_cpus_than_the_machine_has_is_refused() {
+fn a_tree_that_names_more_cpus_than_the_machine_has_is_trimmed_or_refused() {
     use super::super::macos_tree::testing::made_up_tree;
 
     let dir = tempfile::tempdir().unwrap();
@@ -648,16 +650,23 @@ fn a_tree_that_names_more_cpus_than_the_machine_has_is_refused() {
     let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot else {
         unreachable!()
     };
-    *device_tree = Some(path);
-    for vcpus in [2, 3] {
+    *device_tree = Some(path.clone());
+    for vcpus in [1, 2, 3] {
         desc.vcpus = vcpus;
         assert!(super::super::assemble(&desc).is_ok(), "{vcpus} vCPUs");
     }
+    let mut tree = made_up_tree();
+    tree.root
+        .at_mut("/cpus/cpu1")
+        .unwrap()
+        .properties
+        .retain(|(name, _)| name != "cpu-id");
+    std::fs::write(&path, adt::encode_foreign(&tree).unwrap()).unwrap();
     desc.vcpus = 1;
     let error = super::super::assemble(&desc).err().unwrap().to_string();
     assert!(error.contains("device_tree"), "{error}");
     assert!(
-        error.contains("the tree names 2 CPUs under /cpus and the machine has 1 vCPUs"),
+        error.contains("the tree names 2 CPUs under /cpus") && error.contains("1 vCPUs"),
         "{error}"
     );
 }
