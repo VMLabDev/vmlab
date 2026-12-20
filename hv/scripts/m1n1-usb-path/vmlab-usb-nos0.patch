@@ -1,0 +1,81 @@
+vmlab: hpm0 kept out of power state 0, on m1n1 v1.9.9 with the screen page, the role, path, replug, record and swuf patches (card #2863, MC6u)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch and, from
+hv/scripts/m1n1-usb-path, vmlab-usb-path.patch, vmlab-usb-replug.patch,
+vmlab-record.patch and vmlab-usb-swuf.patch. It is not sent upstream.
+
+Reason. Try 6 of MC6u, the swuf build on the USB-C to USB-C cable: before
+m1n1's `usb_init()` the port controller of `hpm0` is the USB 2.0 device of
+zeus (data status bits 0, 4 and 7); after `usb_init()` took it to the
+system power state 0 (`SSPS`) it is the data host, and it answers `SWUF`
+with "rejected", four times. macOS too is the data host on that cable.
+With `VMLAB_USB_NOS0=1` as well, `usb_init()` sends `SSPS` to every port
+controller but `hpm0`, which stays in the power state that iBoot left; it
+still disables and later restores the controller's interrupt masks. The
+swuf watch then counts a flip if the role changes anyway. The page is
+`vmlab MC6u nos0 page`, and the console says `vmlab: hpm0 kept out of
+power state 0`.
+
+Sources: m1n1 v1.9.9 (`src/usb.c`, `usb_init_one`; `src/tps6598x.c`,
+`tps6598x_powerup`). Facts only.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch vmlab-usb-swuf.patch vmlab-usb-nos0.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_USB_SWUF=1 VMLAB_USB_NOS0=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 417aa00..3c83332 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,10 @@ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+ 
++ifeq ($(VMLAB_USB_NOS0),1)
++CFG += VMLAB_USB_NOS0
++endif
++
+ ifeq ($(VMLAB_USB_SWUF),1)
+ CFG += VMLAB_USB_SWUF
+ endif
+diff --git a/src/usb.c b/src/usb.c
+index 96d48a9..dace46d 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -289,6 +289,14 @@ static int usb_init_one(char *hpm_path, tps6598x_dev_t *tps, void *)
+ {
+     int idx = hpm_idx(hpm_path);
+ 
++#ifdef VMLAB_USB_NOS0
++    /* Card #2863 (MC6u): hpm0 stays in the power state iBoot left, in which
++     * it is the USB device of a USB-C host; in state 0 it becomes the data
++     * host and refuses SWUF. */
++    if (idx == 0)
++        printf("vmlab: hpm0 kept out of power state 0\n");
++    else
++#endif
+     if (tps6598x_powerup(tps) < 0)
+         printf("usb: tps6598x_powerup failed for %s.\n", hpm_path);
+ 
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index e636535..6ea6c36 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,7 +241,12 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
+-#if defined(VMLAB_USB_SWUF)
++#if defined(VMLAB_USB_NOS0)
++    /* Card #2863: the swuf page with hpm0 kept out of power state 0. */
++    printf("vmlab MC6u nos0 page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#elif defined(VMLAB_USB_SWUF)
+     /* Card #2863: the same page with the swap to the device role before the attempts. */
+     printf("vmlab MC6u swuf page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
