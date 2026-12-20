@@ -294,6 +294,7 @@ fn vm_with_floppy(
             template_vars: None,
             template_m1n1: None,
             template_macos: None,
+        template_boot_logo: None,
         },
     );
     let on_vmlab = script.vmlab_hv;
@@ -702,6 +703,7 @@ login "stock" { user = "dev" password = "never-in-status" default = true }
         template_vars: parts.template_vars.clone(),
         template_m1n1: parts.template_m1n1.clone(),
         template_macos: parts.template_macos.clone(),
+        template_boot_logo: parts.template_boot_logo.clone(),
     });
     let logins = m.logins();
     assert!(crate::config::model::default_login(&logins).is_none());
@@ -781,6 +783,7 @@ async fn a_vms_status_reports_its_resolved_hardware() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
 
     let m: Arc<dyn Machine> = vm.clone();
@@ -2322,6 +2325,7 @@ async fn a_seal_right_after_the_first_handshake_asks_the_agent() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
     assert!(!vm.template().resolved.acpi_shutdown);
     crate::qemu::tsc::write_pin(&vm.dirs.tsc_pin(), 3_000_000_000).expect("pin");
@@ -2623,6 +2627,7 @@ async fn an_agentless_clone_is_ready_once_it_is_running() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
         logins: parts.logins.clone(),
     });
 
@@ -2663,6 +2668,7 @@ async fn a_clone_with_an_agent_still_waits_for_the_handshake() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
 
     let (cbs, _observed) = callbacks();

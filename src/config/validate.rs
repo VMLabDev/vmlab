@@ -455,6 +455,15 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         for why in macos {
             issues.push(Issue::at(vm.span, why));
         }
+        if let Some(logo) = &vm.boot_logo
+            && let Some(why) = crate::qemu::bootsplash::problem(
+                &format!("vm \"{}\"", vm.name),
+                logo,
+                &file.root.join(logo),
+            )
+        {
+            issues.push(Issue::at(vm.span, why));
+        }
         for path in [&vm.cdrom, &vm.floppy].into_iter().flatten() {
             if !file.root.join(path).is_file() {
                 issues.push(Issue::at(
@@ -921,6 +930,15 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             issues.push(Issue::at(t.span, why));
         }
         if let Some(why) = template_m1n1_refusal(t) {
+            issues.push(Issue::at(t.span, why));
+        }
+        if let Some(logo) = &t.boot_logo
+            && let Some(why) = crate::qemu::bootsplash::problem(
+                &format!("template \"{}\"", t.name),
+                logo,
+                &file.root.join(logo),
+            )
+        {
             issues.push(Issue::at(t.span, why));
         }
         for m in &t.media {
@@ -6488,6 +6506,52 @@ lab "l" {
         );
         assert!(
             es.iter().any(|e| e.contains("4096 MiB of memory")),
+            "{es:#?}"
+        );
+    }
+
+    /// Card #2887: a `boot_logo` on a vm or a template block is checked at
+    /// lab load, the error naming the block, the file and the rule; an
+    /// absolute path and a good image pass.
+    #[test]
+    fn a_boot_logo_is_checked_at_lab_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("logo.png");
+        image::RgbImage::new(64, 32).save(&good).unwrap();
+        let gif = dir.path().join("logo.gif");
+        std::fs::write(&gif, b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").unwrap();
+        let vm = |logo: &std::path::Path| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "web" {{ template = "scratch" arch = "x86_64" disk = 1GiB boot_logo = "{}" }}"#,
+                    logo.display()
+                ),
+            )
+        };
+        let es = vm(&good);
+        assert!(!es.iter().any(|e| e.contains("boot_logo")), "{es:#?}");
+        let es = vm(&gif);
+        assert!(
+            es.iter().any(|e| e.starts_with("vm \"web\": boot_logo \"")
+                && e.contains("logo.gif\" is not a PNG, JPEG or BMP image by its content")
+                && e.ends_with(crate::qemu::bootsplash::RULE)),
+            "{es:#?}"
+        );
+        let es = vm(&dir.path().join("gone.png"));
+        assert!(
+            es.iter().any(|e| e.contains("vm \"web\": boot_logo") && e.contains("gone.png\" does not exist")),
+            "{es:#?}"
+        );
+        let es = errs(&format!(
+            r#"import <vmlab.wcl>
+lab "l" {{ }}
+template "t" {{ arch = "x86_64" version = "1" boot_logo = "{}" source "scratch" {{}} }}"#,
+            gif.display()
+        ));
+        assert!(
+            es.iter().any(|e| e.starts_with("template \"t\": boot_logo")
+                && e.ends_with(crate::qemu::bootsplash::RULE)),
             "{es:#?}"
         );
     }
