@@ -41,15 +41,16 @@
 //!   raises it again at once (card Z22: OpenBSD's `exuart_s5l_intr` refills
 //!   the FIFO and then writes back the status it read, and its console
 //!   stopped after the first sixteen bytes of a userland write; W7,
-//!   `sys/dev/fdt/exuart.c`). The receive timeout
-//!   status is set when bytes arrive, and stays set after a clear while the
-//!   FIFO still holds bytes. It is `RXTO`, or the legacy bit where `UCON`
-//!   enables the legacy timeout and not `RXTO`, as Apple's serial driver of
-//!   macOS 13.5 does (card #2859: it enables the legacy timeout and the
-//!   threshold, and reads `URXH` only on their interrupt); a write of
-//!   `UCON` while bytes wait sets it too. The receive threshold status is never set:
-//!   the timeout serves every byte. The line is high while a status bit
-//!   and its enable are both set. m1n1 polls and enables none (D7).
+//!   `sys/dev/fdt/exuart.c`). The receive timeout status is set when
+//!   bytes arrive, and stays set after a clear while the FIFO still holds
+//!   bytes. It is `RXTO`, or the legacy bit where `UCON` enables the legacy
+//!   timeout and not `RXTO`, as Apple's serial driver of macOS 13.5 does
+//!   (card #2859: it enables the legacy timeout and the threshold, and
+//!   reads `URXH` only on their interrupt); a write of `UCON` while bytes
+//!   wait moves the timeout to the bit it chooses. The receive threshold
+//!   status is never set: the timeout serves every byte. The line is high
+//!   while a status bit and its enable are both set. m1n1 polls and enables
+//!   none (D7).
 //! - An access to any byte of a register is an access to the register; an
 //!   offset with no register reads 0 and ignores a write.
 
@@ -331,7 +332,8 @@ impl S5lUart {
                 // choose: a driver that opens the port after they came gets
                 // its interrupt (card #2859).
                 if !state.rx.is_empty() {
-                    state.utrstat |= timeout_bit(value);
+                    state.utrstat = (state.utrstat & !(UTRSTAT_RXTO | UTRSTAT_RXTO_LEGACY))
+                        | timeout_bit(value);
                 }
             }
             UFCON => {
