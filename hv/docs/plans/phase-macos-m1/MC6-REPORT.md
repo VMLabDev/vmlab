@@ -12529,7 +12529,7 @@ devices are the model's hub, keyboard and tablet.
   `GET_DESCRIPTOR` of its report descriptor at 109.35 s and the doorbell
   of its interrupt endpoint at 109.42 s; the keyboard (slot 2)
   `Configure Endpoint` at 109.52 s, its report descriptor at 109.58 s,
-  `SET_IDLE` (24 ms) at 109.63 s, `SET_PROTOCOL` (boot) at 109.64 s and
+  `SET_IDLE` at 109.63 s, `SET_PROTOCOL` at 109.64 s and
   its interrupt doorbell at 109.66 s. Every command completes with
   success. The keyboard then answers the idle rate: 4593 reports of 8
   bytes to 234.2 s. The first interrupt doorbells of both devices come
