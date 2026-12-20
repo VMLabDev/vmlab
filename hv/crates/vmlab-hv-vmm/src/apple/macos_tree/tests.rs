@@ -318,8 +318,60 @@ fn the_fill_takes_the_nodes_of_the_removal_table_out_and_names_them() {
     for removal in REMOVALS {
         assert!(removal.parent.starts_with('/'), "{removal:?}");
         assert!(!removal.node.is_empty() && !removal.node.contains('/'));
+        assert!(removal.properties.iter().all(|p| !p.is_empty() && !p.contains('/')));
         assert!(!removal.reason.is_empty());
     }
+}
+
+/// S29 (card #2847, MC12n): the two rows of the stop. `uart2` keeps its
+/// node and its other properties and loses its three DMA properties;
+/// `dp2hdmi-gpio` goes whole. Each is named with its reason, and a `uart2`
+/// with no DMA property, as `uart0` is, has nothing removed. The values
+/// are made up: three, four and two bytes, no word of a real tree.
+#[test]
+fn the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out() {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(
+            device("uart2", map::UART2, &[map::UART2_IRQ as u32])
+                .bytes("dma-parent", &[1, 2, 3])
+                .bytes("dma-channels", &[4, 5, 6, 7])
+                .bytes("dma-types", &[8, 9])
+                .u32("made-up", 3),
+        )
+        .with(Node::new("dp2hdmi-gpio").u32("made-up", 4));
+    let filled = fill(&tree, &inputs()).unwrap();
+    let uart2 = filled.tree.at("/arm-io/uart2").unwrap();
+    for name in ["dma-parent", "dma-channels", "dma-types"] {
+        assert!(uart2.property(name).is_none(), "{name}");
+    }
+    assert_eq!(uart2.property("made-up"), Some(&3u32.to_le_bytes()[..]));
+    assert!(uart2.property("reg").is_some());
+    assert!(filled.tree.at("/arm-io/dp2hdmi-gpio").is_none());
+    let uart_row = REMOVALS.iter().find(|r| r.node == "uart2").unwrap();
+    let hdmi_row = REMOVALS.iter().find(|r| r.node == "dp2hdmi-gpio").unwrap();
+    assert_eq!(
+        filled.removed,
+        [
+            ("/arm-io/uart2 dma-parent".to_string(), uart_row.reason),
+            ("/arm-io/uart2 dma-channels".to_string(), uart_row.reason),
+            ("/arm-io/uart2 dma-types".to_string(), uart_row.reason),
+            ("/arm-io/dp2hdmi-gpio".to_string(), hdmi_row.reason),
+        ]
+    );
+    // The tree that the fill was given is not changed.
+    assert!(tree.root.at("/arm-io/uart2").unwrap().property("dma-parent").is_some());
+    assert!(tree.root.at("/arm-io/dp2hdmi-gpio").is_some());
+
+    // A uart2 with no DMA property, as uart0 is: nothing to remove.
+    let mut plain = made_up_tree();
+    let arm_io = plain.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(device("uart2", map::UART2, &[map::UART2_IRQ as u32]));
+    assert!(fill(&plain, &inputs()).unwrap().removed.is_empty());
 }
 
 #[test]
