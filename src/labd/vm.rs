@@ -1141,10 +1141,7 @@ impl VmInstance {
     /// put back (card #2887): `Some(Some(logo))` the one the snapshot kept,
     /// `Some(None)` vmlab's for a snapshot that kept none of a VM that has
     /// since shown its own.
-    fn restored_boot_logo(
-        &self,
-        snap: &str,
-    ) -> Option<(qemu::bootsplash::Kind, Option<Vec<u8>>)> {
+    fn restored_boot_logo(&self, snap: &str) -> Option<(qemu::bootsplash::Kind, Option<Vec<u8>>)> {
         let kind = self.boot_logo_kind(&self.template())?;
         qemu::bootsplash::for_restore(
             kind,
@@ -1207,8 +1204,11 @@ impl VmInstance {
             }
             return Ok((None, None));
         };
-        let staged =
-            qemu::bootsplash::stage(kind, &self.dirs.local, self.wanted_boot_logo(t, kind)?.as_deref())?;
+        let staged = qemu::bootsplash::stage(
+            kind,
+            &self.dirs.local,
+            self.wanted_boot_logo(t, kind)?.as_deref(),
+        )?;
         Ok(match kind {
             qemu::bootsplash::Kind::Seabios => (staged, None),
             qemu::bootsplash::Kind::Edk2 => (None, staged),

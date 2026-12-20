@@ -6595,11 +6595,8 @@ template "t" {{ arch = "x86_64" version = "1" boot_logo = "{}" source "scratch" 
             ),
         );
         assert!(
-            es.iter().any(|e| e
-                == &format!(
-                    "vm \"mac\": {}",
-                    crate::qemu::bootsplash::BOARD_REFUSAL
-                )),
+            es.iter()
+                .any(|e| e == &format!("vm \"mac\": {}", crate::qemu::bootsplash::BOARD_REFUSAL)),
             "{es:#?}"
         );
         assert!(crate::qemu::bootsplash::BOARD_REFUSAL.contains("m1n1"));
@@ -6610,7 +6607,8 @@ template "t" {{ arch = "aarch64" version = "1" board = "pi4b" boot_logo = "{}" s
             logo.display()
         ));
         assert!(
-            es.iter().any(|e| e.starts_with("template \"t\": boot_logo is shown by SeaBIOS")),
+            es.iter()
+                .any(|e| e.starts_with("template \"t\": boot_logo is shown by SeaBIOS")),
             "{es:#?}"
         );
         // The same logo on an aarch64 VM without a board (AAVMF) passes.

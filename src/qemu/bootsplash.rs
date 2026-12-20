@@ -164,11 +164,15 @@ fn decode_over_black(bytes: &[u8]) -> Result<RgbImage, String> {
         .decode()
         .map_err(|e| format!("cannot be read as a {}: {e}", format.name()))?
         .to_rgba8();
-    Ok(RgbImage::from_fn(decoded.width(), decoded.height(), |x, y| {
-        let [r, g, b, a] = decoded.get_pixel(x, y).0;
-        let over = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-        image::Rgb([over(r), over(g), over(b)])
-    }))
+    Ok(RgbImage::from_fn(
+        decoded.width(),
+        decoded.height(),
+        |x, y| {
+            let [r, g, b, a] = decoded.get_pixel(x, y).0;
+            let over = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+            image::Rgb([over(r), over(g), over(b)])
+        },
+    ))
 }
 
 /// `rgb` scaled down to fit `max_w`x`max_h` with its aspect kept, when it
@@ -779,7 +783,10 @@ mod tests {
         });
         let bmp = convert_edk2(&logo).unwrap();
         assert_eq!(&bmp[..2], b"BM");
-        assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize, bmp.len());
+        assert_eq!(
+            u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize,
+            bmp.len()
+        );
         assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
         assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 40);
         assert_eq!(u16::from_le_bytes([bmp[28], bmp[29]]), 24);
@@ -808,7 +815,10 @@ mod tests {
         let clear = convert_edk2(&png(64, 64, |_, _| [255, 255, 255, 0])).unwrap();
         assert_eq!(bmp_size(&clear), (1, 1));
         assert_eq!(bmp_pixel(&clear, 0, 0), [0, 0, 0]);
-        assert_eq!(convert_edk2(&bmp(20, 10)).unwrap(), convert_edk2(&bmp(20, 10)).unwrap());
+        assert_eq!(
+            convert_edk2(&bmp(20, 10)).unwrap(),
+            convert_edk2(&bmp(20, 10)).unwrap()
+        );
     }
 
     /// A template seals SeaBIOS's splash; an EDK2 clone converts it back to

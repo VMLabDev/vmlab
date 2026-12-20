@@ -3819,10 +3819,7 @@ async fn an_ovmf_vm_hands_its_boot_logo_to_the_firmware_as_a_bmp() {
     let machine: Arc<dyn Machine> = vm.clone();
     machine.clone().start(lab.clone(), None).await.unwrap();
     machine.stop(true).await.unwrap();
-    assert_eq!(
-        hv.launched_boot_logos(),
-        vec![(None, Some(staged.clone()))]
-    );
+    assert_eq!(hv.launched_boot_logos(), vec![(None, Some(staged.clone()))]);
     assert_eq!(std::fs::read(&staged).unwrap(), red);
     assert!(!vm.dirs.local.join(crate::qemu::bootsplash::FILE).exists());
 

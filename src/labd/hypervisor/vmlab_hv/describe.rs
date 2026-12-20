@@ -3224,7 +3224,14 @@ mod tests {
         let arm = aarch64(r#"profile = "linux-modern""#);
         let d = vm("l", &arm, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
         assert!(d.fw_cfg.is_empty());
-        let d = vm("l", &arm, &with_logo(aavmf_paths()), QemuAccel::Tcg, &roms()).unwrap();
+        let d = vm(
+            "l",
+            &arm,
+            &with_logo(aavmf_paths()),
+            QemuAccel::Tcg,
+            &roms(),
+        )
+        .unwrap();
         assert_eq!((d.machine, d.arch), (Machine::Virt, Arch::Aarch64));
         assert_eq!(d.fw_cfg, vec![logo.clone()]);
 
