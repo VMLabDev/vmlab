@@ -632,9 +632,9 @@ fn every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it() {
     assert_eq!(read(5), boot);
 }
 
-/// MS5e (card #2883): the kernel of macOS starts every CPU of its tree and
-/// waits for each. With fewer vCPUs than the tree names the boot stood still
-/// until the watchdog reset the machine, again and again: the machine now
+/// MS5e (card #2883): with fewer vCPUs than the tree of macOS names, the
+/// boot stood still until the watchdog reset the machine, again and
+/// again (stop S36): the machine now
 /// refuses such a tree at its start, naming both counts. The made-up tree
 /// names two CPUs; the machine of two boots, as does one of three.
 #[test]
