@@ -1671,9 +1671,11 @@ pub struct Removal {
 /// waits for the DMA controller of `dma-parent`, the SIO coprocessor's,
 /// which has no model; the same driver serves `uart0` with no DMA
 /// property, so `uart2` keeps its node and loses its three DMA
-/// properties. The driver of `dp2hdmi-gpio` (the firmware updates of the
-/// Mac mini's DisplayPort to HDMI converter) waits for a display service
-/// of the DCP, which the model leaves out (Y2d).
+/// properties. The start of the driver of `dp2hdmi-gpio` (the firmware
+/// updates of the Mac mini's DisplayPort to HDMI converter) waits in the
+/// kernel's wait for a service that this machine does not publish; the
+/// node names the DCP and a function of the SMC's PMU, and which of them
+/// the driver waits for was not measured.
 pub const REMOVALS: &[Removal] = &[
     Removal {
         parent: "/arm-io/sep/iop-sep-nub",
@@ -1697,8 +1699,8 @@ pub const REMOVALS: &[Removal] = &[
         node: "dp2hdmi-gpio",
         properties: &[],
         reason: "the firmware update of the DisplayPort to HDMI converter is no part of a \
-                 stage up to the goal line (MS5, headless), and its driver waits without end \
-                 for a display service of the DCP that the model leaves out (S29, Y2d)",
+                 stage up to the goal line (MS5, headless), and the start of its driver waits \
+                 without end for a service that this machine does not publish (S29)",
     },
 ];
 

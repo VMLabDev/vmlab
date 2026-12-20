@@ -318,7 +318,12 @@ fn the_fill_takes_the_nodes_of_the_removal_table_out_and_names_them() {
     for removal in REMOVALS {
         assert!(removal.parent.starts_with('/'), "{removal:?}");
         assert!(!removal.node.is_empty() && !removal.node.contains('/'));
-        assert!(removal.properties.iter().all(|p| !p.is_empty() && !p.contains('/')));
+        assert!(
+            removal
+                .properties
+                .iter()
+                .all(|p| !p.is_empty() && !p.contains('/'))
+        );
         assert!(!removal.reason.is_empty());
     }
 }
@@ -362,7 +367,13 @@ fn the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out() {
         ]
     );
     // The tree that the fill was given is not changed.
-    assert!(tree.root.at("/arm-io/uart2").unwrap().property("dma-parent").is_some());
+    assert!(
+        tree.root
+            .at("/arm-io/uart2")
+            .unwrap()
+            .property("dma-parent")
+            .is_some()
+    );
     assert!(tree.root.at("/arm-io/dp2hdmi-gpio").is_some());
 
     // A uart2 with no DMA property, as uart0 is: nothing to remove.
