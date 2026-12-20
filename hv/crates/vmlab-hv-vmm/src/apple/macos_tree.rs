@@ -1891,6 +1891,24 @@ fn targets(root: &Node, path: &str) -> Vec<String> {
     }
 }
 
+/// Whether a machine of `vcpus` vCPUs has every CPU that the tree names
+/// under `/cpus` (MS5e, card #2883). The kernel of macOS starts each CPU
+/// of its tree and waits for each to come up; the machine starts only the
+/// CPUs it has. With 4 vCPUs and the 8 CPUs of an M1's tree the boot stood
+/// still and the watchdog reset the machine about 60 s after each start,
+/// with no panic line. A tree without `/cpus` is the check of V4's.
+pub fn check_cpus(root: &Node, vcpus: u32) -> Result<(), String> {
+    let named = root.at("/cpus").map_or(0, |cpus| cpus.children.len());
+    if named > vcpus as usize {
+        return Err(format!(
+            "the tree names {named} CPUs under /cpus and the machine has {vcpus} vCPUs: \
+             the kernel waits for the CPUs that never start, and the watchdog resets the \
+             machine; give the machine {named} vCPUs"
+        ));
+    }
+    Ok(())
+}
+
 /// The CPU that boots: the child of `/cpus` whose `cpu-id` is 0, else the
 /// first.
 fn boot_cpu(root: &Node) -> Option<String> {
