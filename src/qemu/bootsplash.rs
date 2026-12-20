@@ -43,6 +43,12 @@ const QUALITY: u8 = 90;
 pub const RULE: &str = "a boot logo must be a PNG, JPEG or 24-bit BMP image, judged by its \
                         content and not its extension, of at most 1920x1080 pixels and 4 MiB";
 
+/// Why a `boot_logo` on a board machine is refused (card #2888).
+pub const BOARD_REFUSAL: &str = "boot_logo is shown by SeaBIOS and by vmlab's EDK2 firmware \
+     (OVMF, AAVMF, RISCV_VIRT), and a `board` machine boots neither: a Raspberry Pi shows \
+     its own firmware's screen, and the Apple M1 (`board = \"j274\"`) the logo built into \
+     the m1n1 Mach-O the lab supplies, which vmlab does not build — remove boot_logo";
+
 /// The image formats a `boot_logo` may be in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -150,30 +156,38 @@ pub fn problem(owner: &str, shown: &Path, path: &Path) -> Option<String> {
         .map(|why| format!("{owner}: boot_logo \"{}\" {why} — {RULE}", shown.display()))
 }
 
-/// `bytes`, a checked logo, as the splash SeaBIOS shows: 640x480, the
-/// image centred on black, scaled down to fit when it is larger.
-pub fn convert(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// `bytes`, a checked logo, decoded with its transparency showing the
+/// black it sits on.
+fn decode_over_black(bytes: &[u8]) -> Result<RgbImage, String> {
     let (format, _, _) = inspect(bytes)?;
     let decoded = image::ImageReader::with_format(Cursor::new(bytes), format.image())
         .decode()
         .map_err(|e| format!("cannot be read as a {}: {e}", format.name()))?
         .to_rgba8();
-    // Transparency shows the black the splash sits on.
-    let rgb = RgbImage::from_fn(decoded.width(), decoded.height(), |x, y| {
+    Ok(RgbImage::from_fn(decoded.width(), decoded.height(), |x, y| {
         let [r, g, b, a] = decoded.get_pixel(x, y).0;
         let over = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
         image::Rgb([over(r), over(g), over(b)])
-    });
+    }))
+}
+
+/// `rgb` scaled down to fit `max_w`x`max_h` with its aspect kept, when it
+/// is larger.
+fn fit(rgb: RgbImage, max_w: u32, max_h: u32) -> RgbImage {
     let (width, height) = rgb.dimensions();
-    let fitted = if width > WIDTH || height > HEIGHT {
-        let scale =
-            (f64::from(WIDTH) / f64::from(width)).min(f64::from(HEIGHT) / f64::from(height));
-        let w = ((f64::from(width) * scale).round() as u32).clamp(1, WIDTH);
-        let h = ((f64::from(height) * scale).round() as u32).clamp(1, HEIGHT);
-        image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Lanczos3)
-    } else {
-        rgb
-    };
+    if width <= max_w && height <= max_h {
+        return rgb;
+    }
+    let scale = (f64::from(max_w) / f64::from(width)).min(f64::from(max_h) / f64::from(height));
+    let w = ((f64::from(width) * scale).round() as u32).clamp(1, max_w);
+    let h = ((f64::from(height) * scale).round() as u32).clamp(1, max_h);
+    image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Lanczos3)
+}
+
+/// `bytes`, a checked logo, as the splash SeaBIOS shows: 640x480, the
+/// image centred on black, scaled down to fit when it is larger.
+pub fn convert(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let fitted = fit(decode_over_black(bytes)?, WIDTH, HEIGHT);
     let mut canvas = RgbImage::new(WIDTH, HEIGHT);
     image::imageops::overlay(
         &mut canvas,
@@ -187,12 +201,18 @@ pub fn convert(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// The splash of `owner`'s (`vm "web"`) `boot_logo` at `path` (rooted),
 /// with an error that names both.
 pub fn convert_file(owner: &str, path: &Path) -> Result<Vec<u8>> {
+    convert_file_for(Kind::Seabios, owner, path)
+}
+
+/// `owner`'s `boot_logo` at `path` (rooted) in the form `kind` shows, with
+/// an error that names both.
+pub fn convert_file_for(kind: Kind, owner: &str, path: &Path) -> Result<Vec<u8>> {
     if let Some(why) = problem(owner, path, path) {
         anyhow::bail!("{why}");
     }
     let bytes = std::fs::read(path)
         .with_context(|| format!("{owner}: reading boot_logo {}", path.display()))?;
-    convert(&bytes)
+    kind.convert(&bytes)
         .map_err(|why| anyhow::anyhow!("{owner}: boot_logo \"{}\" {why} — {RULE}", path.display()))
 }
 
@@ -210,70 +230,236 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Atomically stage this build's splash without rewriting an identical copy.
-pub fn install(dir: &Path) -> Result<PathBuf> {
-    let path = dir.join(FILE);
-    if std::fs::read(&path).is_ok_and(|bytes| bytes == JPEG) {
-        return Ok(path);
-    }
-    write_atomic(dir, FILE, JPEG)
+/// Which firmware shows a VM's boot logo, and so the form vmlab stages it
+/// in (card #2888).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// SeaBIOS on x86_64: the 640x480 JPEG splash, `bootsplash.jpg` on
+    /// fw_cfg, always staged (this build's logo when the VM has none).
+    Seabios,
+    /// vmlab's EDK2 builds (OVMF, AAVMF, RISCV_VIRT): a 24-bit BMP on fw_cfg
+    /// as [`EDK2_FW_CFG`], staged only for a logo of the VM's own. Without
+    /// it the firmware shows the logo compiled into it.
+    Edk2,
 }
 
-/// Stage the splash a start boots and return its path. `wanted` is the
-/// splash the VM's settings ask for (its `boot_logo` converted, or the one
-/// its template stored), `None` for this build's. The staged splash stays
-/// when the settings ask for what they asked for when it was staged — a
-/// restore stages the snapshot's ([`pin`]) under the settings of the time.
-pub fn stage(dir: &Path, wanted: Option<&[u8]>) -> Result<PathBuf> {
-    let record = dir.join(SOURCE_FILE);
-    let recorded = std::fs::read_to_string(&record).ok();
-    let Some(recorded) = recorded else {
+/// The fw_cfg file vmlab's EDK2 builds read their boot logo from
+/// (`guest/edk2/boot-logo-fw-cfg.patch`).
+pub const EDK2_FW_CFG: &str = "etc/vmlab/boot-logo.bmp";
+/// The staged EDK2 logo, in the VM's state folder.
+pub const EDK2_FILE: &str = "bootlogo.bmp";
+const EDK2_SOURCE_FILE: &str = "bootlogo.source";
+
+impl Kind {
+    /// The staged file, in the VM's state folder.
+    pub fn file(self) -> &'static str {
+        match self {
+            Self::Seabios => FILE,
+            Self::Edk2 => EDK2_FILE,
+        }
+    }
+
+    fn source_file(self) -> &'static str {
+        match self {
+            Self::Seabios => SOURCE_FILE,
+            Self::Edk2 => EDK2_SOURCE_FILE,
+        }
+    }
+
+    /// What is staged for this build's logo: SeaBIOS's splash, or nothing
+    /// for EDK2, which has its logo compiled in.
+    pub fn default_logo(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Seabios => Some(JPEG),
+            Self::Edk2 => None,
+        }
+    }
+
+    /// The extension a snapshot keeps this form of logo under.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Seabios => "jpg",
+            Self::Edk2 => "bmp",
+        }
+    }
+
+    /// `bytes`, a checked logo or a template's sealed splash, in the form
+    /// this firmware shows.
+    pub fn convert(self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Seabios => convert(bytes),
+            Self::Edk2 => convert_edk2(bytes),
+        }
+    }
+}
+
+/// The largest EDK2 logo, in pixels: the size of SeaBIOS's splash, which
+/// fits every display mode the firmwares start in.
+pub const EDK2_MAX_WIDTH: u32 = WIDTH;
+pub const EDK2_MAX_HEIGHT: u32 = HEIGHT;
+/// A pixel no channel of which is above this is the black the logo sits on.
+const BLACK: u8 = 16;
+
+/// `bytes`, a checked logo, as the logo vmlab's EDK2 builds show: a 24-bit
+/// bottom-up BMP with a 40-byte header, which BmpSupportLib reads. The
+/// black border is trimmed, since the firmware centres the image on black
+/// and its BGRT should hold the logo and not the border: so a template's
+/// sealed SeaBIOS splash converts back to the logo inside it. A larger
+/// image is scaled down to fit 640x480 with its aspect kept, and an image
+/// that is all black stays one black pixel.
+pub fn convert_edk2(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let rgb = decode_over_black(bytes)?;
+    let lit = |x: u32, y: u32| rgb.get_pixel(x, y).0.iter().any(|&c| c > BLACK);
+    let (width, height) = rgb.dimensions();
+    let rows: Vec<u32> = (0..height)
+        .filter(|&y| (0..width).any(|x| lit(x, y)))
+        .collect();
+    let cols: Vec<u32> = (0..width)
+        .filter(|&x| (0..height).any(|y| lit(x, y)))
+        .collect();
+    let trimmed = match (rows.first(), rows.last(), cols.first(), cols.last()) {
+        (Some(&top), Some(&bottom), Some(&left), Some(&right)) => {
+            image::imageops::crop_imm(&rgb, left, top, right - left + 1, bottom - top + 1)
+                .to_image()
+        }
+        _ => RgbImage::new(1, 1),
+    };
+    let fitted = fit(trimmed, EDK2_MAX_WIDTH, EDK2_MAX_HEIGHT);
+    Ok(bmp24(&fitted))
+}
+
+/// `img` as an uncompressed 24-bit BMP: BITMAPFILEHEADER, BITMAPINFOHEADER,
+/// rows bottom-up in BGR, each padded to four bytes.
+fn bmp24(img: &RgbImage) -> Vec<u8> {
+    let (width, height) = img.dimensions();
+    let row = (width as usize * 3).div_ceil(4) * 4;
+    let data = row * height as usize;
+    let offset = 14 + 40;
+    let mut out = Vec::with_capacity(offset + data);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((offset + data) as u32).to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(offset as u32).to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    out.extend_from_slice(&(data as u32).to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&[0; 8]);
+    for y in (0..height).rev() {
+        let start = out.len();
+        for x in 0..width {
+            let [r, g, b] = img.get_pixel(x, y).0;
+            out.extend_from_slice(&[b, g, r]);
+        }
+        out.resize(start + row, 0);
+    }
+    out
+}
+
+/// Put `logo` in place as `kind`'s staged file, or remove it for `None`,
+/// without rewriting an identical copy. The staged path, when one is.
+fn place(kind: Kind, dir: &Path, logo: Option<&[u8]>) -> Result<Option<PathBuf>> {
+    let path = dir.join(kind.file());
+    let Some(logo) = logo else {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("removing {}", path.display()));
+            }
+        }
+        return Ok(None);
+    };
+    if std::fs::read(&path).is_ok_and(|bytes| bytes == logo) {
+        return Ok(Some(path));
+    }
+    write_atomic(dir, kind.file(), logo).map(Some)
+}
+
+/// The record of a logo: the digest of its bytes, of none for EDK2's
+/// compiled-in one.
+fn key(logo: Option<&[u8]>) -> String {
+    digest(logo.unwrap_or_default())
+}
+
+/// Stage the logo a start boots and return its path, `None` when the
+/// firmware shows its own. `wanted` is the logo the VM's settings ask for
+/// (its `boot_logo` converted, or the one its template stored), `None` for
+/// this build's. The staged logo stays when the settings ask for what they
+/// asked for when it was staged — a restore stages the snapshot's ([`pin`])
+/// under the settings of the time.
+pub fn stage(kind: Kind, dir: &Path, wanted: Option<&[u8]>) -> Result<Option<PathBuf>> {
+    let record = dir.join(kind.source_file());
+    let Ok(recorded) = std::fs::read_to_string(&record) else {
         // Only ever this build's logo: exactly the staging of before.
         let Some(wanted) = wanted else {
-            return install(dir);
+            return place(kind, dir, kind.default_logo());
         };
-        let path = write_atomic(dir, FILE, wanted)?;
-        write_atomic(dir, SOURCE_FILE, digest(wanted).as_bytes())?;
-        return Ok(path);
+        let path = write_atomic(dir, kind.file(), wanted)?;
+        write_atomic(dir, kind.source_file(), digest(wanted).as_bytes())?;
+        return Ok(Some(path));
     };
-    let bytes = wanted.unwrap_or(JPEG);
-    let key = digest(bytes);
-    let path = dir.join(FILE);
-    if recorded.trim() == key && path.is_file() {
-        return Ok(path);
+    let logo = wanted.or(kind.default_logo());
+    let key = key(logo);
+    let path = dir.join(kind.file());
+    if recorded.trim() == key {
+        if path.is_file() {
+            return Ok(Some(path));
+        }
+        if kind.default_logo().is_none() {
+            // A restore put the compiled-in logo back.
+            return Ok(None);
+        }
     }
-    let path = write_atomic(dir, FILE, bytes)?;
-    write_atomic(dir, SOURCE_FILE, key.as_bytes())?;
+    let path = place(kind, dir, logo)?;
+    write_atomic(dir, kind.source_file(), key.as_bytes())?;
     Ok(path)
 }
 
-/// Put a snapshot's splash `logo` in place, owed to `wanted`, what the
-/// VM's settings ask for now: the next start keeps `logo` until they ask
-/// for something else.
-pub fn pin(dir: &Path, logo: &[u8], wanted: Option<&[u8]>) -> Result<()> {
-    write_atomic(dir, FILE, logo)?;
-    write_atomic(dir, SOURCE_FILE, digest(wanted.unwrap_or(JPEG)).as_bytes())?;
+/// Put a snapshot's logo `logo` in place (`None`: this build's), owed to
+/// `wanted`, what the VM's settings ask for now: the next start keeps
+/// `logo` until they ask for something else.
+pub fn pin(kind: Kind, dir: &Path, logo: Option<&[u8]>, wanted: Option<&[u8]>) -> Result<()> {
+    place(kind, dir, logo.or(kind.default_logo()))?;
+    write_atomic(
+        dir,
+        kind.source_file(),
+        key(wanted.or(kind.default_logo())).as_bytes(),
+    )?;
     Ok(())
 }
 
-/// The staged splash in `dir`, when it is not this build's logo: what a
-/// snapshot keeps.
-pub fn custom(dir: &Path) -> Option<Vec<u8>> {
-    std::fs::read(dir.join(FILE))
-        .ok()
-        .filter(|bytes| bytes != JPEG)
+/// The logo staged in `dir`, as the firmware reads it: `None` when EDK2
+/// shows its compiled-in one.
+pub fn staged(kind: Kind, dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(kind.file())).ok()
 }
 
-/// Whether the VM in `dir` has ever staged a splash of its own.
-pub fn ever_custom(dir: &Path) -> bool {
-    dir.join(SOURCE_FILE).is_file()
+/// The staged logo in `dir`, when it is not this build's: what a snapshot
+/// keeps.
+pub fn custom(kind: Kind, dir: &Path) -> Option<Vec<u8>> {
+    staged(kind, dir).filter(|bytes| Some(bytes.as_slice()) != kind.default_logo())
 }
 
-/// The splash a VM in `dir` booted when a snapshot that kept `kept` was
-/// taken, when a restore has to put it back: the kept one, or this build's
-/// for a snapshot that kept none of a VM that has since staged its own.
-pub fn for_restore(dir: &Path, kept: Option<Vec<u8>>) -> Option<Vec<u8>> {
-    kept.or_else(|| ever_custom(dir).then(|| JPEG.to_vec()))
+/// Whether the VM in `dir` has ever staged a logo of its own.
+pub fn ever_custom(kind: Kind, dir: &Path) -> bool {
+    dir.join(kind.source_file()).is_file()
+}
+
+/// What a restore of a snapshot that kept `kept` has to put back in `dir`:
+/// `Some(Some(logo))` the kept one, `Some(None)` this build's for a
+/// snapshot that kept none of a VM that has since staged its own, and
+/// `None` when there is nothing to put back.
+pub fn for_restore(kind: Kind, dir: &Path, kept: Option<Vec<u8>>) -> Option<Option<Vec<u8>>> {
+    match kept {
+        Some(logo) => Some(Some(logo)),
+        None => ever_custom(kind, dir).then_some(None),
+    }
 }
 
 #[cfg(test)]
@@ -460,36 +646,39 @@ mod tests {
         }
     }
 
+    const S: Kind = Kind::Seabios;
+    const E: Kind = Kind::Edk2;
+
     #[test]
     fn the_default_is_staged_as_before_and_rewritten_only_when_changed() {
         let dir = tempfile::tempdir().unwrap();
-        let path = stage(dir.path(), None).unwrap();
+        let path = stage(S, dir.path(), None).unwrap().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), JPEG);
         let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-        stage(dir.path(), None).unwrap();
+        stage(S, dir.path(), None).unwrap();
         assert_eq!(
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             before
         );
         std::fs::write(&path, b"old splash").unwrap();
-        stage(dir.path(), None).unwrap();
+        stage(S, dir.path(), None).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), JPEG);
         // The splash only: no record for a VM that never had its own.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert!(!ever_custom(dir.path()) && custom(dir.path()).is_none());
+        assert!(!ever_custom(S, dir.path()) && custom(S, dir.path()).is_none());
     }
 
     #[test]
     fn a_logo_of_its_own_is_staged_and_dropped_again() {
         let dir = tempfile::tempdir().unwrap();
-        let path = stage(dir.path(), Some(b"mine")).unwrap();
+        let path = stage(S, dir.path(), Some(b"mine")).unwrap().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
-        assert_eq!(custom(dir.path()).as_deref(), Some(b"mine".as_slice()));
-        stage(dir.path(), Some(b"other")).unwrap();
+        assert_eq!(custom(S, dir.path()).as_deref(), Some(b"mine".as_slice()));
+        stage(S, dir.path(), Some(b"other")).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"other");
-        stage(dir.path(), None).unwrap();
+        stage(S, dir.path(), None).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), JPEG);
-        assert!(custom(dir.path()).is_none() && ever_custom(dir.path()));
+        assert!(custom(S, dir.path()).is_none() && ever_custom(S, dir.path()));
     }
 
     /// A restore puts the snapshot's logo back, and starts keep it until
@@ -497,25 +686,139 @@ mod tests {
     #[test]
     fn a_restored_logo_stays_until_the_settings_change() {
         let dir = tempfile::tempdir().unwrap();
-        stage(dir.path(), Some(b"then")).unwrap();
-        let kept = custom(dir.path());
-        stage(dir.path(), Some(b"now")).unwrap();
-        let logo = for_restore(dir.path(), kept).unwrap();
-        pin(dir.path(), &logo, Some(b"now")).unwrap();
-        let path = stage(dir.path(), Some(b"now")).unwrap();
+        stage(S, dir.path(), Some(b"then")).unwrap();
+        let kept = custom(S, dir.path());
+        stage(S, dir.path(), Some(b"now")).unwrap();
+        let logo = for_restore(S, dir.path(), kept).unwrap();
+        pin(S, dir.path(), logo.as_deref(), Some(b"now")).unwrap();
+        let path = stage(S, dir.path(), Some(b"now")).unwrap().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"then");
-        stage(dir.path(), Some(b"later")).unwrap();
+        stage(S, dir.path(), Some(b"later")).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"later");
 
         // A snapshot that kept none had this build's logo.
-        assert_eq!(for_restore(dir.path(), None).as_deref(), Some(JPEG));
-        pin(dir.path(), JPEG, Some(b"later")).unwrap();
-        stage(dir.path(), Some(b"later")).unwrap();
+        assert_eq!(for_restore(S, dir.path(), None), Some(None));
+        pin(S, dir.path(), None, Some(b"later")).unwrap();
+        stage(S, dir.path(), Some(b"later")).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), JPEG);
 
         // A VM that never had its own has nothing to restore.
         let plain = tempfile::tempdir().unwrap();
-        stage(plain.path(), None).unwrap();
-        assert_eq!(for_restore(plain.path(), None), None);
+        stage(S, plain.path(), None).unwrap();
+        assert_eq!(for_restore(S, plain.path(), None), None);
+    }
+
+    /// Card #2888: EDK2 stages nothing for this build's logo, which is
+    /// compiled into the firmware, and a BMP for a logo of the VM's own.
+    #[test]
+    fn edk2_stages_only_a_logo_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(stage(E, dir.path(), None).unwrap(), None);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let path = stage(E, dir.path(), Some(b"mine")).unwrap().unwrap();
+        assert_eq!(path, dir.path().join(EDK2_FILE));
+        assert_eq!(custom(E, dir.path()).as_deref(), Some(b"mine".as_slice()));
+        assert_eq!(stage(E, dir.path(), None).unwrap(), None);
+        assert!(!path.exists() && ever_custom(E, dir.path()));
+        // Neither form touches the other's files.
+        assert!(!dir.path().join(FILE).exists());
+    }
+
+    /// Card #2888: an EDK2 restore puts back the kept BMP, or the compiled-in
+    /// logo by removing the staged one, and starts keep either until the
+    /// settings change.
+    #[test]
+    fn an_edk2_restore_keeps_its_logo_or_the_compiled_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        stage(E, dir.path(), Some(b"then")).unwrap();
+        let kept = custom(E, dir.path());
+        stage(E, dir.path(), Some(b"now")).unwrap();
+        let logo = for_restore(E, dir.path(), kept).unwrap();
+        pin(E, dir.path(), logo.as_deref(), Some(b"now")).unwrap();
+        let path = stage(E, dir.path(), Some(b"now")).unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"then");
+
+        // A snapshot from before the logo: the compiled-in one comes back
+        // and stays over the same settings.
+        assert_eq!(for_restore(E, dir.path(), None), Some(None));
+        pin(E, dir.path(), None, Some(b"now")).unwrap();
+        assert_eq!(stage(E, dir.path(), Some(b"now")).unwrap(), None);
+        assert_eq!(staged(E, dir.path()), None);
+        let path = stage(E, dir.path(), Some(b"later")).unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"later");
+    }
+
+    /// The pixel at (x, y) of a 24-bit BMP of the form [`bmp24`] writes.
+    fn bmp_pixel(bmp: &[u8], x: u32, y: u32) -> [u8; 3] {
+        let w = i32::from_le_bytes(bmp[18..22].try_into().unwrap()) as usize;
+        let h = i32::from_le_bytes(bmp[22..26].try_into().unwrap()) as usize;
+        let row = (w * 3).div_ceil(4) * 4;
+        let at = 54 + (h - 1 - y as usize) * row + x as usize * 3;
+        [bmp[at + 2], bmp[at + 1], bmp[at]]
+    }
+
+    fn bmp_size(bmp: &[u8]) -> (u32, u32) {
+        (
+            i32::from_le_bytes(bmp[18..22].try_into().unwrap()) as u32,
+            i32::from_le_bytes(bmp[22..26].try_into().unwrap()) as u32,
+        )
+    }
+
+    /// Card #2888: the EDK2 form is the BMP BmpSupportLib reads — a 40-byte
+    /// header, 24 bits, no compression, rows bottom-up and padded — trimmed
+    /// of its black border, and decodes back to the image.
+    #[test]
+    fn the_edk2_logo_is_a_trimmed_24_bit_bmp() {
+        // 30x20 of black with a 7x3 logo at (5, 4): red top-left, blue
+        // bottom-right.
+        let logo = png(30, 20, |x, y| match (x, y) {
+            (5, 4) => [255, 0, 0, 255],
+            (11, 6) => [0, 0, 255, 255],
+            (5..=11, 4..=6) => [200, 200, 200, 255],
+            _ => [0, 0, 0, 255],
+        });
+        let bmp = convert_edk2(&logo).unwrap();
+        assert_eq!(&bmp[..2], b"BM");
+        assert_eq!(u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize, bmp.len());
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+        assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 40);
+        assert_eq!(u16::from_le_bytes([bmp[28], bmp[29]]), 24);
+        assert_eq!(u32::from_le_bytes(bmp[30..34].try_into().unwrap()), 0);
+        assert_eq!(bmp_size(&bmp), (7, 3));
+        // 7 pixels are 21 bytes, padded to 24.
+        assert_eq!(bmp.len(), 54 + 24 * 3);
+        assert_eq!(bmp_pixel(&bmp, 0, 0), [255, 0, 0]);
+        assert_eq!(bmp_pixel(&bmp, 6, 2), [0, 0, 255]);
+        assert_eq!(bmp_pixel(&bmp, 3, 1), [200, 200, 200]);
+        // The image crate reads it as the same picture.
+        let back = image::load_from_memory_with_format(&bmp, ImageFormat::Bmp)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(back.dimensions(), (7, 3));
+        assert_eq!(back.get_pixel(0, 0).0, [255, 0, 0]);
+        assert_eq!(back.get_pixel(6, 2).0, [0, 0, 255]);
+        // And it is a boot logo itself.
+        assert_eq!(inspect(&bmp).unwrap(), (Format::Bmp, 7, 3));
+    }
+
+    #[test]
+    fn the_edk2_logo_fits_640x480_and_a_black_one_is_one_pixel() {
+        let wide = convert_edk2(&png(1920, 480, |_, _| [255, 255, 255, 255])).unwrap();
+        assert_eq!(bmp_size(&wide), (640, 160));
+        let clear = convert_edk2(&png(64, 64, |_, _| [255, 255, 255, 0])).unwrap();
+        assert_eq!(bmp_size(&clear), (1, 1));
+        assert_eq!(bmp_pixel(&clear, 0, 0), [0, 0, 0]);
+        assert_eq!(convert_edk2(&bmp(20, 10)).unwrap(), convert_edk2(&bmp(20, 10)).unwrap());
+    }
+
+    /// A template seals SeaBIOS's splash; an EDK2 clone converts it back to
+    /// about the logo inside it, not the 640x480 canvas.
+    #[test]
+    fn a_sealed_splash_converts_back_to_its_logo_for_edk2() {
+        let splash = convert(&png(100, 50, |_, _| [255, 255, 255, 255])).unwrap();
+        let bmp = Kind::Edk2.convert(&splash).unwrap();
+        let (w, h) = bmp_size(&bmp);
+        assert!((98..=104).contains(&w) && (48..=54).contains(&h), "{w}x{h}");
+        assert!(bmp_pixel(&bmp, w / 2, h / 2).iter().all(|&c| c > 230));
     }
 }

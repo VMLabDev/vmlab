@@ -1,15 +1,24 @@
 """A per-VM boot logo (card #2887): `boot_logo` on a SeaBIOS VM replaces the
 vmlab logo at power-on, read from the screen through the recorder's frame
 scan and OCR, as `record` reads the vmlab logo. A snapshot keeps the logo
-the VM booted, and a restore brings it back after the file has changed."""
+the VM booted, and a restore brings it back after the file has changed.
+
+Card #2888: vmlab's EDK2 builds read the logo from fw_cfg. An OVMF VM
+(x86_64) and an AAVMF VM (aarch64), each on a blank disk, show KESTREL in
+place of the vmlab logo, and an OVMF VM without `boot_logo` shows the vmlab
+logo compiled into the firmware."""
 
 import contextlib
 import re
 import shutil
+import time
 
 from scenarios.record import LOGO, early_frames, ocr, png_read
 
-OWNED = ["vm.boot_logo", "vm.boot_logo.snapshot"]
+OWNED = [
+    "vm.boot_logo", "vm.boot_logo.snapshot", "vm.boot_logo.ovmf", "vm.boot_logo.ovmf.default",
+    "vm.boot_logo.aavmf",
+]
 VM = "logo"
 # How much of each recording from power-on is read. A blank disk ends in
 # SeaBIOS's "No bootable device" screen within a few seconds.
@@ -29,6 +38,33 @@ def boot_texts(h, lab, name: str):
     h.vmlab("vm", "stop", VM, "--force", cwd=lab, timeout=120)
     texts = []
     with contextlib.closing(early_frames(video, WINDOW, lab / "rec" / f"{name}.frames")) as frames:
+        for at, png in frames:
+            _, _, rows = png_read(png, step=8)
+            if sum(1 for row in rows for px in row if max(px) > 60) <= 20:
+                continue
+            texts.append((at, ocr(png).upper()))
+    return texts
+
+
+def firmware_texts(h, lab, vm: str, name: str, patience: float):
+    """The upper-cased OCR text of every distinct lit frame from an EDK2
+    VM's power-on until its firmware has given up on the blank disk (the
+    UEFI shell or the boot manager on the screen), or `patience` seconds."""
+    video = lab / "rec" / f"{name}.mp4"
+    started = time.monotonic()
+    h.vmlab("up", vm, "--record", f"{vm}={video}", cwd=lab, timeout=300)
+
+    def settled():
+        text = h.vmlab("vm", "ocr", vm, cwd=lab, check=False).out.upper()
+        return any(word in text for word in ("SHELL", "BOOT MANAGER", "BDSDXE"))
+
+    while time.monotonic() - started < patience and not settled():
+        time.sleep(3)
+    window = time.monotonic() - started + 5
+    h.vmlab("record", "stop", vm, cwd=lab)
+    h.vmlab("vm", "stop", vm, "--force", cwd=lab, timeout=120)
+    texts = []
+    with contextlib.closing(early_frames(video, window, lab / "rec" / f"{name}.frames")) as frames:
         for at, png in frames:
             _, _, rows = png_read(png, step=8)
             if sum(1 for row in rows for px in row if max(px) > 60) <= 20:
@@ -82,6 +118,27 @@ def run(h):
                 f"after logo.png became OSPREY the boot showed it ({summary(changed)}); after "
                 f"restoring the snapshot taken with KESTREL the boot showed it again "
                 f"({summary(restored)})",
+            )
+
+            ovmf = firmware_texts(h, lab, "ovmf", "ovmf", 120)
+            h.ok(
+                "vm.boot_logo.ovmf",
+                shows(ovmf, "KESTREL") and not vmlab_logo(ovmf),
+                f"the OVMF boot of a VM with boot_logo = kestrel.png shows KESTREL and not the "
+                f"vmlab logo: {summary(ovmf)}",
+            )
+            plain = firmware_texts(h, lab, "ovmf-plain", "ovmf-plain", 120)
+            h.ok(
+                "vm.boot_logo.ovmf.default",
+                vmlab_logo(plain) and not shows(plain, "KESTREL"),
+                f"the OVMF boot of a VM without boot_logo shows the vmlab logo: {summary(plain)}",
+            )
+            arm = firmware_texts(h, lab, "arm", "arm", 420)
+            h.ok(
+                "vm.boot_logo.aavmf",
+                shows(arm, "KESTREL") and not vmlab_logo(arm),
+                f"the AAVMF boot of an aarch64 VM with boot_logo = kestrel.png shows KESTREL and "
+                f"not the vmlab logo: {summary(arm)}",
             )
     finally:
         for f in OWNED:

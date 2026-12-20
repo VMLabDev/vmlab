@@ -455,7 +455,16 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         for why in macos {
             issues.push(Issue::at(vm.span, why));
         }
-        if let Some(logo) = &vm.boot_logo
+        if vm.boot_logo.is_some() && vm.board.is_some() {
+            issues.push(Issue::at(
+                vm.span,
+                format!(
+                    "vm \"{}\": {}",
+                    vm.name,
+                    crate::qemu::bootsplash::BOARD_REFUSAL
+                ),
+            ));
+        } else if let Some(logo) = &vm.boot_logo
             && let Some(why) = crate::qemu::bootsplash::problem(
                 &format!("vm \"{}\"", vm.name),
                 logo,
@@ -932,7 +941,16 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         if let Some(why) = template_m1n1_refusal(t) {
             issues.push(Issue::at(t.span, why));
         }
-        if let Some(logo) = &t.boot_logo
+        if t.boot_logo.is_some() && t.board.is_some() {
+            issues.push(Issue::at(
+                t.span,
+                format!(
+                    "template \"{}\": {}",
+                    t.name,
+                    crate::qemu::bootsplash::BOARD_REFUSAL
+                ),
+            ));
+        } else if let Some(logo) = &t.boot_logo
             && let Some(why) = crate::qemu::bootsplash::problem(
                 &format!("template \"{}\"", t.name),
                 logo,
@@ -6556,6 +6574,54 @@ template "t" {{ arch = "x86_64" version = "1" boot_logo = "{}" source "scratch" 
                 && e.ends_with(crate::qemu::bootsplash::RULE)),
             "{es:#?}"
         );
+    }
+
+    /// Card #2888: a `boot_logo` on a board machine is refused at lab load,
+    /// the error naming the VM and why — the Apple M1's logo is m1n1's,
+    /// which vmlab does not build, and a Raspberry Pi's is its firmware's.
+    #[test]
+    fn a_boot_logo_is_refused_on_a_board_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let logo = dir.path().join("logo.png");
+        image::RgbImage::new(64, 32).save(&logo).unwrap();
+        let es = hv_errs(
+            &HvHost::kvm(),
+            &format!(
+                r#"vm "mac" {{ template = "scratch" arch = "aarch64" disk = 8GiB board = "j274" profile = "asahi" m1n1 = "{}" cpus = 8 boot_logo = "{}" }}"#,
+                m1n1.display(),
+                logo.display()
+            ),
+        );
+        assert!(
+            es.iter().any(|e| e
+                == &format!(
+                    "vm \"mac\": {}",
+                    crate::qemu::bootsplash::BOARD_REFUSAL
+                )),
+            "{es:#?}"
+        );
+        assert!(crate::qemu::bootsplash::BOARD_REFUSAL.contains("m1n1"));
+        let es = errs(&format!(
+            r#"import <vmlab.wcl>
+lab "l" {{ }}
+template "t" {{ arch = "aarch64" version = "1" board = "pi4b" boot_logo = "{}" source "scratch" {{}} }}"#,
+            logo.display()
+        ));
+        assert!(
+            es.iter().any(|e| e.starts_with("template \"t\": boot_logo is shown by SeaBIOS")),
+            "{es:#?}"
+        );
+        // The same logo on an aarch64 VM without a board (AAVMF) passes.
+        let es = hv_errs(
+            &HvHost::kvm(),
+            &format!(
+                r#"vm "arm" {{ template = "scratch" arch = "aarch64" disk = 8GiB boot_logo = "{}" }}"#,
+                logo.display()
+            ),
+        );
+        assert!(!es.iter().any(|e| e.contains("boot_logo")), "{es:#?}");
     }
 
     /// Card Z15 (phase asahi N27): a `board = "j274"` VM validates on the
