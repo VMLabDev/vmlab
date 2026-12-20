@@ -1679,6 +1679,13 @@ impl When {
     }
 }
 
+/// The reason of the two rows of the DisplayPort audio (MS6b, card
+/// #2878).
+const DP_AUDIO_REASON: &str = "the machine has no model of the SIO coprocessor, whose DMA \
+     controller the audio interface of the DCP's endpoint av waits for at its start without \
+     end, holding the registry busy (MS6b, as S29). The audio of a display link is no part \
+     of a stage up to the goal line";
+
 /// The nodes, and the properties of nodes, that [`fill`] takes out of the
 /// tree in memory, each with its reason (the operator's answer MQ4 = O1 of
 /// 2026-12-19: a node whose device is outside the goal line, named here and
@@ -1712,6 +1719,15 @@ impl When {
 /// firmware. A machine that declares no `gpu` is headless, so its GPU is
 /// outside its goal line: `sgx` and `gfx-asc` (with its nub) go. A machine
 /// with `gpu` keeps them.
+///
+/// The rows of the property `audio` of both DCP nodes are MS6b of
+/// `MS6-REPORT.md` (card #2878): the audio interface of the DCP's EPIC
+/// endpoint `av` takes the DisplayPort audio node that the property names
+/// and waits at its start for that node's DMA controller, the SIO
+/// coprocessor's, which has no model (as S29). Without the property the
+/// interface ends its start and the registry is not held busy; without
+/// only the audio node's DMA properties the kernel stops with a data
+/// abort (run t2).
 pub const REMOVALS: &[Removal] = &[
     Removal {
         parent: "/arm-io/sep/iop-sep-nub",
@@ -1739,6 +1755,20 @@ pub const REMOVALS: &[Removal] = &[
         reason: "the firmware update of the DisplayPort to HDMI converter is no part of a \
                  stage up to the goal line (MS5, headless), and the start of its driver waits \
                  without end for a service that this machine does not publish (S29)",
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dcp",
+        properties: &["audio"],
+        reason: DP_AUDIO_REASON,
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dcpext",
+        properties: &["audio"],
+        reason: DP_AUDIO_REASON,
         when: When::Always,
     },
     Removal {

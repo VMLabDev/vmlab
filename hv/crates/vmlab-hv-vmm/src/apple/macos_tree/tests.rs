@@ -388,6 +388,58 @@ fn the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out() {
     assert!(fill(&plain, &inputs()).unwrap().removed.is_empty());
 }
 
+/// MS6b (card #2878): both DCP nodes lose the property `audio`, which
+/// names their DisplayPort audio node, and keep the others; the audio
+/// nodes stay. Each is named with its reason, on a machine with and
+/// without `gpu`. The values are made up: four bytes each, no word of a
+/// real tree.
+#[test]
+fn the_fill_takes_the_audio_property_off_both_dcp_nodes() {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(Node::new("dcp").u32("audio", 1).u32("made-up", 2))
+        .with(Node::new("dcpext").u32("audio", 3).u32("made-up", 4))
+        .with(Node::new("dp-audio0").u32("made-up", 5));
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    for machine in [inputs(), headless] {
+        let filled = fill(&tree, &machine).unwrap();
+        for (node, kept) in [("/arm-io/dcp", 2u32), ("/arm-io/dcpext", 4)] {
+            let node = filled.tree.at(node).unwrap();
+            assert!(node.property("audio").is_none());
+            assert_eq!(node.property("made-up"), Some(&kept.to_le_bytes()[..]));
+        }
+        assert!(filled.tree.at("/arm-io/dp-audio0").is_some());
+        let row = |node: &str| REMOVALS.iter().find(|r| r.node == node).unwrap();
+        let audio: Vec<_> = filled
+            .removed
+            .iter()
+            .filter(|(path, _)| path.ends_with(" audio"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            audio,
+            [
+                ("/arm-io/dcp audio".to_string(), row("dcp").reason),
+                ("/arm-io/dcpext audio".to_string(), row("dcpext").reason),
+            ]
+        );
+        assert!(row("dcp").reason.contains("MS6b"));
+    }
+    // The tree that the fill was given is not changed.
+    assert!(
+        tree.root
+            .at("/arm-io/dcp")
+            .unwrap()
+            .property("audio")
+            .is_some()
+    );
+}
+
 /// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of
 /// [`When::NoGpu`] applies to a machine that declares no `gpu` and not to
 /// one that does; a row of [`When::Always`] applies to both. The node and
