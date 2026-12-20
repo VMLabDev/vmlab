@@ -3189,6 +3189,37 @@ mod tests {
         assert_eq!(template_vars(&r.dir, &meta("x86_64", "x", "1")), None);
     }
 
+    /// Card #2887: a template's sealed boot logo moves with export and
+    /// import; a template without one has none.
+    #[test]
+    fn a_boot_logo_moves_with_export_and_import() {
+        let (_tmp, store) = new_store();
+        let m = meta("x86_64", "logo", "1");
+        fs::create_dir_all(store.root()).unwrap();
+        let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+        fs::write(staging.join(DISK_FILE), b"disk").unwrap();
+        fs::write(staging.join(BOOT_LOGO_FILE), b"splash").unwrap();
+        store.install(&staging, &m, false).unwrap();
+        let r = store.resolve_version("x86_64", "logo", None).unwrap();
+        let logo = template_boot_logo(&r.dir).unwrap();
+        assert_eq!(fs::read(&logo).unwrap(), b"splash");
+
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("logo.tar.zst");
+        store.export("x86_64", "logo", None, &archive).unwrap();
+        let (_tmp2, other) = new_store();
+        other.import(&archive, false).unwrap();
+        let r = other.resolve_version("x86_64", "logo", None).unwrap();
+        assert_eq!(
+            fs::read(template_boot_logo(&r.dir).unwrap()).unwrap(),
+            b"splash"
+        );
+
+        install(&store, &meta("x86_64", "plain", "1"), b"disk").unwrap();
+        let r = store.resolve_version("x86_64", "plain", None).unwrap();
+        assert_eq!(template_boot_logo(&r.dir), None);
+    }
+
     #[test]
     fn export_import_round_trip_with_sparse_disk() {
         use std::io::{Seek, SeekFrom, Write};

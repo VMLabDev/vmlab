@@ -4320,6 +4320,36 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         );
     }
 
+    /// Card #2887: a layered build that names no boot logo shows the one its
+    /// source sealed, a block's own wins, and the build VM boots it.
+    #[test]
+    fn a_layered_build_shows_the_sources_boot_logo_unless_it_names_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let sealed = dir.path().join(super::super::store::BOOT_LOGO_FILE);
+        let d = layered("");
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo, None, "a source that sealed none gives none");
+        std::fs::write(&sealed, b"splash").unwrap();
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo.as_deref(), Some(sealed.as_path()));
+        let wcl = synth_lab(&d, &hw, "build-t", "build", Path::new("/root"), install(None))
+            .unwrap();
+        assert!(
+            wcl.contains(&format!("boot_logo = \"{}\"", sealed.display())),
+            "{wcl}"
+        );
+
+        let d = layered("  boot_logo = \"logo.png\"\n");
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo.as_deref(), Some(Path::new("logo.png")));
+        let wcl = synth_lab(&d, &hw, "build-t", "build", Path::new("/root"), install(None))
+            .unwrap();
+        assert!(wcl.contains("boot_logo = \"/root/logo.png\""), "{wcl}");
+    }
+
     /// A layered build inherits its source's stored VARS: located in the
     /// source's version directory, booted, and recorded again as `vars`. A
     /// block naming its own key store wins over it.
