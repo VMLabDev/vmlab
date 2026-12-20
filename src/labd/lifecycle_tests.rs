@@ -294,7 +294,7 @@ fn vm_with_floppy(
             template_vars: None,
             template_m1n1: None,
             template_macos: None,
-        template_boot_logo: None,
+            template_boot_logo: None,
         },
     );
     let on_vmlab = script.vmlab_hv;

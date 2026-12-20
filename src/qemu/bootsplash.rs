@@ -146,12 +146,8 @@ fn file_problem(path: &Path) -> Option<String> {
 /// `boot_logo = "<shown>"`, which resolves to `path`: `None` when the file
 /// is a logo vmlab can show.
 pub fn problem(owner: &str, shown: &Path, path: &Path) -> Option<String> {
-    file_problem(path).map(|why| {
-        format!(
-            "{owner}: boot_logo \"{}\" {why} — {RULE}",
-            shown.display()
-        )
-    })
+    file_problem(path)
+        .map(|why| format!("{owner}: boot_logo \"{}\" {why} — {RULE}", shown.display()))
 }
 
 /// `bytes`, a checked logo, as the splash SeaBIOS shows: 640x480, the
@@ -170,7 +166,8 @@ pub fn convert(bytes: &[u8]) -> Result<Vec<u8>, String> {
     });
     let (width, height) = rgb.dimensions();
     let fitted = if width > WIDTH || height > HEIGHT {
-        let scale = (f64::from(WIDTH) / f64::from(width)).min(f64::from(HEIGHT) / f64::from(height));
+        let scale =
+            (f64::from(WIDTH) / f64::from(width)).min(f64::from(HEIGHT) / f64::from(height));
         let w = ((f64::from(width) * scale).round() as u32).clamp(1, WIDTH);
         let h = ((f64::from(height) * scale).round() as u32).clamp(1, HEIGHT);
         image::imageops::resize(&rgb, w, h, image::imageops::FilterType::Lanczos3)
@@ -195,9 +192,8 @@ pub fn convert_file(owner: &str, path: &Path) -> Result<Vec<u8>> {
     }
     let bytes = std::fs::read(path)
         .with_context(|| format!("{owner}: reading boot_logo {}", path.display()))?;
-    convert(&bytes).map_err(|why| {
-        anyhow::anyhow!("{owner}: boot_logo \"{}\" {why} — {RULE}", path.display())
-    })
+    convert(&bytes)
+        .map_err(|why| anyhow::anyhow!("{owner}: boot_logo \"{}\" {why} — {RULE}", path.display()))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -263,7 +259,9 @@ pub fn pin(dir: &Path, logo: &[u8], wanted: Option<&[u8]>) -> Result<()> {
 /// The staged splash in `dir`, when it is not this build's logo: what a
 /// snapshot keeps.
 pub fn custom(dir: &Path) -> Option<Vec<u8>> {
-    std::fs::read(dir.join(FILE)).ok().filter(|bytes| bytes != JPEG)
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .filter(|bytes| bytes != JPEG)
 }
 
 /// Whether the VM in `dir` has ever staged a splash of its own.
@@ -327,14 +325,20 @@ mod tests {
 
     #[test]
     fn this_builds_logo_is_in_the_form_seabios_reads() {
-        assert_eq!(sof0(JPEG), (480, 640, vec![(1, 0x22), (2, 0x11), (3, 0x11)]));
+        assert_eq!(
+            sof0(JPEG),
+            (480, 640, vec![(1, 0x22), (2, 0x11), (3, 0x11)])
+        );
     }
 
     #[test]
     fn a_small_logo_is_centred_on_black_at_640x480() {
         let logo = png(100, 50, |_, _| [255, 255, 255, 255]);
         let jpeg = convert(&logo).unwrap();
-        assert_eq!(sof0(&jpeg), (480, 640, vec![(1, 0x22), (2, 0x11), (3, 0x11)]));
+        assert_eq!(
+            sof0(&jpeg),
+            (480, 640, vec![(1, 0x22), (2, 0x11), (3, 0x11)])
+        );
         let img = decode(&jpeg);
         assert!(img.get_pixel(320, 240).0.iter().all(|&c| c > 230));
         assert!(img.get_pixel(5, 5).0.iter().all(|&c| c < 25));
@@ -373,7 +377,9 @@ mod tests {
 
     #[test]
     fn conversion_is_deterministic() {
-        let logo = png(300, 200, |x, y| [(x % 256) as u8, (y % 256) as u8, 128, 255]);
+        let logo = png(300, 200, |x, y| {
+            [(x % 256) as u8, (y % 256) as u8, 128, 255]
+        });
         assert_eq!(convert(&logo).unwrap(), convert(&logo).unwrap());
     }
 
@@ -387,25 +393,41 @@ mod tests {
     #[test]
     fn each_refusal_names_the_vm_the_file_and_the_rule() {
         let dir = tempfile::tempdir().unwrap();
-        let missing = problem("vm \"web\"", Path::new("./nope.png"), &dir.path().join("nope.png"))
-            .unwrap();
-        assert!(missing.starts_with("vm \"web\": boot_logo \"./nope.png\" does not exist"), "{missing}");
+        let missing = problem(
+            "vm \"web\"",
+            Path::new("./nope.png"),
+            &dir.path().join("nope.png"),
+        )
+        .unwrap();
+        assert!(
+            missing.starts_with("vm \"web\": boot_logo \"./nope.png\" does not exist"),
+            "{missing}"
+        );
         let directory = problem("vm \"web\"", Path::new("."), dir.path()).unwrap();
         assert!(directory.contains("is not a file"), "{directory}");
 
         // GIF named .png: judged by content.
         let gif = problem_of(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;");
-        assert!(gif.contains("is not a PNG, JPEG or BMP image by its content"), "{gif}");
+        assert!(
+            gif.contains("is not a PNG, JPEG or BMP image by its content"),
+            "{gif}"
+        );
 
         let mut bmp32 = Vec::new();
         image::RgbaImage::new(4, 4)
             .write_to(&mut Cursor::new(&mut bmp32), ImageFormat::Bmp)
             .unwrap();
         let bits = problem_of(&bmp32);
-        assert!(bits.contains("is a 32-bit BMP, and a BMP boot logo must be 24-bit"), "{bits}");
+        assert!(
+            bits.contains("is a 32-bit BMP, and a BMP boot logo must be 24-bit"),
+            "{bits}"
+        );
 
         let wide = problem_of(&png(1921, 10, |_, _| [0, 0, 0, 255]));
-        assert!(wide.contains("is 1921x10 pixels, over the limit of 1920x1080"), "{wide}");
+        assert!(
+            wide.contains("is 1921x10 pixels, over the limit of 1920x1080"),
+            "{wide}"
+        );
         let tall = problem_of(&png(10, 1081, |_, _| [0, 0, 0, 255]));
         assert!(tall.contains("is 10x1081 pixels"), "{tall}");
 

@@ -6540,7 +6540,9 @@ lab "l" {
         );
         let es = vm(&dir.path().join("gone.png"));
         assert!(
-            es.iter().any(|e| e.contains("vm \"web\": boot_logo") && e.contains("gone.png\" does not exist")),
+            es.iter()
+                .any(|e| e.contains("vm \"web\": boot_logo")
+                    && e.contains("gone.png\" does not exist")),
             "{es:#?}"
         );
         let es = errs(&format!(

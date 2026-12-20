@@ -1124,10 +1124,7 @@ impl VmInstance {
         if !self.shows_bootsplash(&self.template()) {
             return None;
         }
-        qemu::bootsplash::for_restore(
-            &self.dirs.local,
-            self.dirs.firmware_state().kept_logo(snap),
-        )
+        qemu::bootsplash::for_restore(&self.dirs.local, self.dirs.firmware_state().kept_logo(snap))
     }
 
     /// Stage `logo` as the splash the VM boots next, kept until its

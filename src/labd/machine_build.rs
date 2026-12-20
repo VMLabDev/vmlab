@@ -185,31 +185,31 @@ pub(super) async fn build_vm(
         disk_size,
         (template_vars, template_m1n1, template_macos, template_boot_logo),
     ) = if let Some(resolved) = local {
-            let assets = (
-                crate::template::store::template_vars(&resolved.dir, &resolved.meta),
-                crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
-                crate::template::store::template_macos(&resolved.dir, &resolved.meta),
-                crate::template::store::template_boot_logo(&resolved.dir),
-            );
-            (
-                Some(resolved.disk_path),
-                Some(resolved.meta),
-                resolved.variant,
-                None,
-                assets,
-            )
-        } else {
-            if let TemplateRef::Registry { reference, .. } = &vm_cfg.template {
-                pending = Some(PullJob::Template {
-                    reference: reference.clone(),
-                    arch: vm_cfg
-                        .arch
-                        .clone()
-                        .context("registry template needs an explicit arch")?,
-                });
-            }
-            (None, None, None, vm_cfg.disk, (None, None, None, None))
-        };
+        let assets = (
+            crate::template::store::template_vars(&resolved.dir, &resolved.meta),
+            crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
+            crate::template::store::template_macos(&resolved.dir, &resolved.meta),
+            crate::template::store::template_boot_logo(&resolved.dir),
+        );
+        (
+            Some(resolved.disk_path),
+            Some(resolved.meta),
+            resolved.variant,
+            None,
+            assets,
+        )
+    } else {
+        if let TemplateRef::Registry { reference, .. } = &vm_cfg.template {
+            pending = Some(PullJob::Template {
+                reference: reference.clone(),
+                arch: vm_cfg
+                    .arch
+                    .clone()
+                    .context("registry template needs an explicit arch")?,
+            });
+        }
+        (None, None, None, vm_cfg.disk, (None, None, None, None))
+    };
 
     let resolved = crate::qemu::resolve_vm(vm_cfg, meta.as_ref(), cx.profiles)?;
     // A VM on vmlab-hv is refused anything its delivered phases cannot run;
