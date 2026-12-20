@@ -1722,6 +1722,275 @@ by G7: the read-only mount gave the same SHA-256 (`4f9e9c38`). The old
 file was the MC6q build (`820d44f0`). Nothing was restarted and no
 `bless` was run: the startup disk is still the stub (J5, MR24).
 
+## The chain over builds with a record, and the wires (card #2861, MC6t)
+
+Try 1 of the MC6s replug build ran on 2026-12-20 at 08:18 (the
+overseer's, #2857): the stub ran, the Mac came back to macOS by itself,
+zeus saw no USB event, and the page was not read. This card made the
+page readable from macOS (the record), and chained three builds over it
+from 08:57 to 09:20, each started over ssh with no hand at the Mac. None
+found a host. The page values of each try stay in the card's worklog and
+on m1, not here (Q35 = O2). Codes: `R` (a reading), `C` (a cause), `T`
+(a try), `RS` (a step of the record), `MR` (a risk), `Q` (a question),
+continuing MC6s.
+
+### The record (RS)
+
+A build cannot reach the network, and its page stands on a screen that
+nobody watches. So it writes the page where macOS reads it after the
+restart: three blocks of 4096 bytes of a file `m1n1/rec.bin` on
+`VMLABBOOT`.
+
+- **RS1. The file.** macOS writes `rec.bin` once: three blocks, each
+  starting with the 32-byte header `VMLABREC <tag> <nn>` (`<tag>`: 16 hex
+  digits made for the file, `<nn>` the block's index, spaces, a newline)
+  and zeros after it. The copy that resets it before each try is
+  `/Users/vmlab/m1n1-stub/b2861/slot.bin`.
+- **RS2. Its blocks.** As root, `dd` reads the raw partition
+  (`/dev/r<VMLABBOOT>`, found by name) and `grep -aob` finds each header;
+  the partition's offset from `diskutil info` plus that offset, in blocks
+  of 4096, is the block number in the NVMe namespace 1. The FAT driver of
+  macOS did not put the three blocks in a row, so the build takes three
+  numbers (`M1N1_RECORD_LBAS=<a>,<b>,<c>`) and the tag
+  (`M1N1_RECORD_TAG`). Both are the Mac's own: they are given in the
+  environment of `build.sh` and are not in the repo.
+- **RS3. The write** (`vmlab-record.patch`): m1n1's NVMe driver with a
+  write command of ours beside `nvme_read`. It reads the three blocks
+  first and writes nothing unless each holds its header, so a wrong
+  number touches no other block (MR28); then the header and the next
+  part of m1n1's console buffer (its last 8192 bytes, the page among
+  them), a flush, and the controller shut down again. It writes when the
+  90 s wait begins and again before the restart. With a host, the build
+  serves the enumeration for 20 s, prints `vmlab: USB WORKS on usbN` when
+  the host gave the device an address, writes the record, and restarts
+  too, so a success does not stop the chain at the Mac.
+- **RS4. The read**, after the Mac is back: the three blocks from the
+  raw partition, the headers taken off, the zeros dropped
+  (`/Users/vmlab/m1n1-stub/b2861/<build>.rec`). Every try of this card
+  read 8192 bytes: the console from the display's start to `vmlab:
+  record restart`.
+
+### Each try (G12 to G16, in place of G7 to G11)
+
+- **G12.** Build on helios with the block numbers and the tag, mode
+  `record`, `cold` or `kis` (`build.sh`).
+- **G13.** Copy as G6 (gzip, base64 in pieces of 18,000 characters);
+  check the SHA-256 on m1.
+- **G14.** One script on m1, as `vmlab` with `sudo -S`: the SHA-256 of
+  the copy; `bless --getBoot` must not name the stub (MR24); mount
+  `VMLABBOOT` by name; reset `rec.bin` in place (`dd conv=notrunc` of
+  `slot.bin`); `boot.bin.new`, then `mv` over `boot.bin`; unmount; mount
+  read-only and check the SHA-256 of `boot.bin`; unmount; read the
+  header of each block of RS2 from the raw partition. Only then `bless
+  --mount "/Volumes/m1n1 proxy" --setBoot --nextonly --user vmlab
+  --stdinpass` and `shutdown -r now`.
+- **G15.** Wait 4 minutes and ask ssh: every try answered by 4 min 10 s
+  after its restart (T4 was back in macOS about 2 min 30 s after it, by
+  the overseer's reading). Not back within 10 minutes: a host (the 20 s watch and
+  the record ran, then a restart) failing to restart, or a hang (MR25);
+  the operator is needed.
+- **G16.** RS4, then the card's worklog.
+
+J5 is not needed any more: on 2026-12-20 at 08:15 the overseer made
+`Macintosh HD` the startup disk over ssh (`bless --mount / --setBoot`),
+and G14 checks it before each try. **No step needs a person** while the
+Mac comes back. zeus's kernel log is read over a lease of zeus, which the
+overseer gives the worker (G10: `journalctl -k`, `lsusb`, `ls
+/dev/ttyACM*`, read only).
+
+### The tries (T)
+
+| Try | Build (`m1n1/boot.bin`) | Cause tried | Result |
+|---|---|---|---|
+| T1, 08:18 | replug, SHA-256 `4f9e9c38` (#2857) | L8, the repeater out of step | Page not read; back by itself; zeus nothing (overseer) |
+| T2, 08:57 | record, `3b741a1d` | L8 again, now read | A5: the controller dropped its connection after `Gaid` (10 ms) and was back with the same USB 2.0 device connection (170 ms), `SSPS` 0; no host in A0 or A5 |
+| T3, 09:08 | cold, `1848b9ad` | C10, a restriction held in the controller's RAM | A6: `GAID`, the cold reset, dropped (10 ms) and came back after a whole boot (450 ms) with the same connection; no host |
+| T4, 09:16 | kis, `3ebfb139` | C11, the wires from the port to zeus | A7: `LOCK`, `DBMa` and `DVEn` accepted, `MODE` read the debug mode: the DFU port's wires were on the controller's debug USB for 20 s, about 09:17:00 to 09:17:40 UTC; then `GAID` as T3; no host on the DWC3. zeus: nothing (the overseer, 09:19: `journalctl -k` from 09:11 to 09:19:18 has firewall lines only, no USB connect, no new device, no `ttyACM`) |
+
+Each try's record shows the DWC3 of `usb0` in every attempt as on the
+MC6s page (R10): the link in suspend, frame number 0, no event, the run
+bit set. The builds that made the tries are in `b2861` on helios.
+
+### What the tries and macOS say (R)
+
+- **R14. The page of try 1 (task 1).** Read again by T2's record in the
+  same build: `Gaid` does drop and remake the CC connection of `hpm0`
+  with the PHY off, as L9 inferred, and the host still does not reach
+  the DWC3. By the MC6s table ("drop and back in ms, none"), L8 is not
+  the cause, or the repeater needs more than a new connection.
+- **R15. A cold reset changes nothing** (T3). TI's host interface
+  reference (SLVUBH2B, its 4CC table) has `Gaid` as the warm reset (the
+  digital core only, the image in RAM kept) and `GAID` as the cold reset
+  (the boot sequence again); the J293's controller took 450 ms for
+  `GAID` and 170 ms for `Gaid`, so it did boot again.
+- **R16. macOS restricts the port's data while nobody is logged in.**
+  `ioreg` under macOS 26.6 with zeus on port 1: the USB2 and the USB3
+  transport of `Port-USB-C@1` active, in the data role device, with
+  `TRM_TransportRestricted`, authorization `Unauthorized`, the device
+  locked, and the profile "Ask for New Accessories". macOS has a USB
+  device controller driver on the port (`AppleT8103USBXDCI`) and an NCM
+  function. So zeus seeing nothing while macOS runs is expected, and
+  says nothing about the wires (C10). Whether that restriction is held
+  in the port controller is what T3 tried: a cold reset of the
+  controller did not bring a host, so if it is held there, it is not in
+  its RAM.
+- **R17. Why `usb0` was stopped at the end** (R12, MC6s Q3). The record
+  has the console lines the page lacked: after the attempts,
+  `usb_iodev_init()` brings `usb0` up again and m1n1's DWC3 driver times
+  out on the endpoint command `SETEPCONFIG` of endpoint 0 (`DEPCMD`
+  `CMDACT` never clears), the sign of a DWC3 with no PHY clock. So
+  `Running proxy...` never served `usb0` on these pages, only `usb1`.
+  The attempts themselves ran with the clock (their commands completed).
+- **R18. The charger's port.** `hpm1`'s data status read the data
+  connection in the device role on T2 and T3 and read clear on T4 (no
+  data connection); the charger was not touched. Not explained; it is
+  not the port of the tries.
+
+### The causes (C), and the next one
+
+- **C10.** macOS's accessory restriction, held in the port controller
+  across the restart: the cold reset of T3 would have cleared it from
+  the controller's RAM, and did not bring a host. Left open only if the
+  restriction is kept outside its RAM (its flash, or the repeater),
+  which no source read says.
+- **C11. The wires** (the Mac's port, the cable, zeus's port 3-7): T4
+  put the DFU port's USB 2.0 wires on the port controller's own debug
+  USB device, with the SoC out of the path. **zeus saw nothing**: the
+  overseer read its kernel log from 09:11 to 09:19:18 UTC, which holds
+  T4's 20 s window (about 09:17:00 to 09:17:40), and found firewall
+  lines only: no USB connect, no new device, no `ttyACM`. A new USB
+  device there would have meant that the wires work. The operator then
+  checked the cable by hand (09:2x UTC): it is seated in zeus's same port
+  and in the Mac's port nearest the hinge, so it is not a loose cable.
+- **The next cause is the wires or a port**: the Mac's DFU port, the
+  cable, or zeus's port 3-7. The SoC side (C12, the ATC as Linux
+  configures it for a USB 3 connection, `atc.c`, `atcphy_configure`)
+  waits until a device reaches zeus through that path. What is left
+  needs a hand, one step at a time, each followed by the kis build again
+  (T4's build, read by zeus's kernel log and the record):
+  - the cable in another USB-A port of zeus;
+  - the cable and the charger swapped between the Mac's ports (MC6o's
+    both-port test was with m1n1 v1.9.9 alone, not with the debug USB);
+  - another cable, proven first with the phone on zeus as in MC6o.
+
+### Risks of the MC6t builds (MR)
+
+- **MR28. A write to the wrong block** of the Mac's disk. The record
+  writes only blocks whose header it read first, with a tag made for the
+  file; the test `..._writes_nothing_when_a_block_lacks_its_header`
+  checks that one block without its header stops every write. Each try
+  checks the headers from macOS before the restart (G14).
+- **MR29. The debug USB stays on** after T4: the cold reset ends it in
+  the same attempt, and T4's page read the application mode back after
+  it. The port worked under macOS after T4 as before (R16 read again:
+  the transports active).
+- **MR30. The secret.** The m1 password reaches the scripts only as
+  `secret_env` and goes to `sudo -S` and `bless --stdinpass`; it is
+  never printed.
+
+### What stays for the proxy (task 3)
+
+USB did not work, so `#2815` stays on hold. When a try's record says
+`vmlab: USB WORKS on usbN`, the proxy build is the same mode without
+`VMLAB_REBOOT_S` (`M1N1_REBOOT_S=0` is refused for the record modes on
+purpose: build the `replug` mode with the fix instead), copied by G13
+and G14, and zeus runs the proxy client of MZ3 on `/dev/ttyACM0` as the
+read script of "What is on zeus" does.
+
+## The wire, the data role, and USB WORKS (card #2863, MC6u)
+
+Card #2863, 2026-12-20. Codes continue MC6t: `T` (a try), `R` (a
+reading), `C` (a cause), `MR` (a risk); `W` is the DFU test. The page
+values of each try stay in the card's worklog and on m1
+(`/Users/vmlab/m1n1-stub/b2863/`), not here (Q35 = O2).
+
+### The DFU test (W)
+
+- **W1.** The operator put the Mac in DFU mode (shut down, then the
+  power button with the left Control, the left Option and the right
+  Shift for about 10 s, then the power button alone), and a zeus reader
+  ran `lsusb`, `lsusb -t` and `journalctl -k`, read only. The serial
+  string of the DFU device holds identity values: it is never written
+  down.
+- **W2. On the USB-A to USB-C cable** (zeus port 3-7) zeus showed no
+  Apple device and no USB kernel line; a phone on the same cable and
+  port showed nothing either. **That path carries no data**, so tries 1
+  to 4 (#2857, #2861) had no working wire.
+- **W3. On a USB-C to USB-C cable** from the Mac's port nearest the
+  hinge (`hpm0`, `usb0`) to zeus usb **3-6**, zeus enumerated the Apple
+  DFU device at high speed. The wires of `hpm0` carry USB 2.0 data on
+  that cable.
+
+### The tries on the USB-C to USB-C cable (T)
+
+| Try | Build (`m1n1/boot.bin`, SHA-256) | Cause tried | Result |
+|---|---|---|---|
+| T5, 11:29 (overseer) | kis, `3ebfb139` (#2861) | the wire alone | `hpm0`'s data status was the USB 2.0 device before m1n1 and the data host after `usb_init()`: no attempt (the gate wants the device role) |
+| T6, 11:40 | swuf, `b35a5d6a` | C13, the data role | the role step's `SWUF` and three more of the swuf watch were rejected; the port stayed the data host; no attempt |
+| T7, 11:54 | nos0, `4ef05eb4` | C14, power state 0 | `hpm0` stayed the USB 2.0 device; A0 (m1n1 as it is) got a bus reset at once; the host gave the device **address 11**; `vmlab: USB WORKS on usb0` |
+
+Each try was copied, checked and started as G13 and G14 of MC6t, and
+each came back to macOS by itself within 2 minutes.
+
+### What the tries say (R, C)
+
+- **R19.** Before m1n1's `usb_init()` the port controller of `hpm0` is
+  the data device of zeus (data status bits 0, 4 and 7) on both
+  cables. On the USB-C to USB-C cable, once `usb_init()` takes it to the
+  system power state 0 (`SSPS`), it becomes the data host (status bit
+  6 on, data status bit 7 off) within milliseconds. A USB-A cable has
+  no power delivery partner to swap with, which is why tries 1 to 4
+  kept the device role.
+- **R20.** macOS 26.6 is the data host on the USB-C to USB-C cable too
+  (`ioreg`, `Port-USB-C@1`, `DataRole` "Host", CC only), so the
+  controller's power state 0 behaves as macOS's policy. R16 of MC6t
+  (the device role under macOS) was read on the USB-A cable.
+- **C13. The data role after power state 0.** `SWUF` (the swap to the
+  upstream facing port of Linux's `tps6598x_dr_set`) is answered
+  "rejected" on this link (T6), so the swap cannot be asked back.
+- **C14. Keep `hpm0` out of power state 0.** With `usb_init()` sending
+  `SSPS` to every controller but `hpm0` (`vmlab-usb-nos0.patch`), the
+  port stays the data device, and m1n1's own USB path works with no
+  other change: A0 is m1n1 v1.9.9's bring-up of the PHY and the DWC3.
+  **The fix is C14 alone.**
+
+### What this corrects in MC6s and MC6t
+
+Every try before T5 ran with a cable that carries no data. So the
+results of MC6q, MC6s and MC6t on the Mac ("no host", "sof still none",
+the DWC3 in suspend with no event) say nothing about m1n1 or the SoC,
+and their causes are not shown either way: L8 (the repeater, MC6s), C10
+(macOS's restriction held in the controller) and C11 (the wires as far
+as the Mac's port, MC6t) are withdrawn as conclusions. The model work
+of those cards (the PHY and repeater gates, the record) stands as
+model work. T7 shows that none of the attempts A1 to A7 is needed.
+
+### The proxy setup
+
+- **The wire.** A USB-C to USB-C cable from the Mac's port nearest the
+  hinge (`hpm0`, the DFU port, `usb0`) to zeus usb 3-6; the charger in
+  the other port. The USB-A cable of zeus 3-7 carries no data.
+- **The build.** m1n1 v1.9.9 with `usb_init()` leaving `hpm0` in the
+  power state iBoot left (`vmlab-usb-nos0.patch`, `VMLAB_USB_NOS0=1`).
+  The `nos0` mode of `build.sh` is the try build: it records, watches
+  the enumeration for 20 s and restarts the Mac. A build that stays in
+  the proxy for #2815 is the same change without the record and the
+  restart; that needs a hand at the Mac (or the proxy client's reboot)
+  to get back to macOS, and it is not built by this card.
+- **On zeus**, the device is m1n1's proxy (`ttyACM` and the USB id of
+  m1n1's gadget); the proxy client of MZ3 runs on it as the read script
+  of "What is on zeus" does. This card had no lease of zeus, so T7's
+  enumeration is read from the m1n1 side only (the address the host
+  gave).
+
+### Risks of the MC6u builds (MR)
+
+- **MR31. `hpm0` out of power state 0.** The controller stays in the
+  state iBoot left while m1n1 runs; the charger is on `hpm1`, which
+  still gets `SSPS`. The Mac came back to macOS normally after T7.
+- **MR32. The swuf watch** sends at most three `SWUF` per port, and
+  only on a port with a USB 2.0 connection without the device role.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
@@ -1791,3 +2060,19 @@ and the order of the steps only); m1n1 v1.9.9 (`src/usb.c`,
 messages of the commits `04bad8c990` and `1a0e81f9dc`. Nothing is copied.
 The patch holds the lines of our earlier patches that its hunks need as
 context.
+
+For card #2861 (MC6t), read on 2026-12-20: m1n1 v1.9.9 (`src/nvme.c`,
+`src/nvme.h`, `src/iodev.c`, `src/iodev.h`, `src/tps6598x.c`,
+`src/tps6598x.h`, `src/adt.h`, `src/usb_dwc3.c`, `src/main.c`, `Makefile`)
+and the m1n1 commit `04bad8c990` (MIT, after v1.9.9: `tps6598x_enter_kis`,
+its commands, key and VDM, which the kis patch follows and names); the
+list of m1n1's commits of `src/usb.c` and its issues that name USB; Linux
+at its main branch of that day (`drivers/usb/typec/tipd/core.c`,
+`drivers/usb/dwc3/dwc3-apple.c`, `drivers/phy/apple/atc.c`,
+`arch/arm64/boot/dts/apple/t8103.dtsi`, GPL-2.0: command names, register
+names and the order of the steps only); TI's TPS65987DDH and TPS65988DH
+host interface reference (SLVUBH2B, the 4CC commands `Gaid` and `GAID`)
+and its E2E answers on them; the Asahi documentation `sw/tethered-boot`.
+Nothing is copied but the four bytes of the VDM and the command names of
+the m1n1 commit, in the kis patch. The patches hold the lines of m1n1
+v1.9.9 (MIT) and of our earlier patches that their hunks need as context.

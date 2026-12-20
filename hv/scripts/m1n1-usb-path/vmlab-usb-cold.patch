@@ -1,0 +1,175 @@
+vmlab: the port controller's cold reset before the USB 2.0 PHY of a USB-C port, on m1n1 v1.9.9 with the screen page, the role, path, replug and record patches (card #2861, MC6t)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch,
+hv/scripts/m1n1-usb-path/vmlab-usb-path.patch,
+hv/scripts/m1n1-usb-path/vmlab-usb-replug.patch and
+hv/scripts/m1n1-usb-path/vmlab-record.patch. It is not sent upstream.
+
+Reason. Try 2 of MC6t (the record build, 2026-12-20) read A5: the warm
+reset `Gaid` dropped the connection of `hpm0` and brought it back, and still
+no host reached the DWC3. Under macOS 26.6 the same port, with the same
+host on the cable, is a USB data device whose transport macOS holds
+restricted (its accessory security, while nobody is logged in). If that
+restriction is set in the port controller, a warm reset keeps it: `Gaid`
+resets the digital core only and goes on from the image in RAM, while
+`GAID` runs the whole boot sequence again (TI, TPS65987DDH and TPS65988DH
+host interface reference, SLVUBH2B, the 4CC table).
+
+With `VMLAB_USB_COLD=1` as well the build runs A0 and then A6 in place of
+A5:
+
+  A6 cold  A5 with the command GAID in place of Gaid and a wait of at most
+           10 s for the HPM to drop its connection and to report the USB 2.0
+           connection in the device role again.
+
+The page (`vmlab MC6t cold page`) has the line `usbN A6 hpm` in the form of
+A5's line.
+
+Sources: TI SLVUBH2B (the 4CC commands Gaid and GAID); m1n1 v1.9.9
+`src/tps6598x.c` (the write of a 4CC command). Facts only.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch vmlab-usb-cold.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_USB_COLD=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 25294c6..82b5b06 100644
+--- a/Makefile
++++ b/Makefile
+@@ -97,6 +97,10 @@ ifeq ($(VMLAB_USB_REPLUG),1)
+ CFG += VMLAB_USB_REPLUG
+ endif
+ 
++ifeq ($(VMLAB_USB_COLD),1)
++CFG += VMLAB_USB_COLD
++endif
++
+ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index 90c02de..5f6d10f 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,7 +241,12 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
+-#ifdef VMLAB_USB_REPLUG
++#if defined(VMLAB_USB_COLD)
++    /* Card #2861: the same page with the attempt A6 (the cold reset GAID). */
++    printf("vmlab MC6t cold page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#elif defined(VMLAB_USB_REPLUG)
+     /* Card #2857: the same page with the attempt A5 (the port controller's reset). */
+     printf("vmlab MC6s replug page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index 5a5f91c..ab4b328 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -144,21 +144,24 @@
+ #define DSTS_SOFFN(d)    (((d) >> 3) & 0x3fff)
+ #define DSTS_LINKSTATE(d) (((d) >> 18) & 0xf)
+ 
+-#define ATTEMPTS     6
++#define ATTEMPTS     7
+ #define WATCH_STEPS  300
+ #define WATCH_STEPMS 10
+ 
+-/* A5: the wait for the HPM, and its steps. */
++/* A5: the wait for the HPM, and its steps; A6 waits longer. */
+ #define REPLUG_WAIT_MS 5000
++#define COLD_WAIT_MS   10000
+ #define REPLUG_STEP_MS 10
+ 
+-static const char *const attempt_name[ATTEMPTS] = {"m1n1",   "linux", "iboot",
+-                                                   "core",   "susphy", "replug"};
++static const char *const attempt_name[ATTEMPTS] = {"m1n1",   "linux",  "iboot", "core",
++                                                   "susphy", "replug", "cold"};
+ 
+ /* Which attempts this build runs: A0 to A4, or A0 and A5. */
+ static bool attempt_runs(int n)
+ {
+-#ifdef VMLAB_USB_REPLUG
++#if defined(VMLAB_USB_COLD)
++    return n == 0 || n == 6;
++#elif defined(VMLAB_USB_REPLUG)
+     return n == 0 || n == 5;
+ #else
+     return n < 5;
+@@ -409,6 +412,8 @@ static bool replug_back(tps6598x_dev_t *tps, u32 *ds, bool *down)
+ }
+ 
+ static struct attempt *replug_attempt;
++/* A6 (card #2861): the cold reset GAID in place of the warm Gaid. */
++static bool replug_cold;
+ 
+ /* A5's middle: Gaid, then the wait for the drop and the return. */
+ static int replug_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+@@ -420,8 +425,11 @@ static int replug_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+     u32 ds = 0;
+ 
+     a->hpm = true;
+-    a->gaid = tps6598x_write(tps, HPM_REG_CMD1, (const u8 *)"Gaid", 4) < 0 ? -1 : 0;
+-    for (int ms = 0; ms <= REPLUG_WAIT_MS; ms += REPLUG_STEP_MS) {
++    const char *cmd = replug_cold ? "GAID" : "Gaid";
++    int wait = replug_cold ? COLD_WAIT_MS : REPLUG_WAIT_MS;
++
++    a->gaid = tps6598x_write(tps, HPM_REG_CMD1, (const u8 *)cmd, 4) < 0 ? -1 : 0;
++    for (int ms = 0; ms <= wait; ms += REPLUG_STEP_MS) {
+         bool back = replug_back(tps, &ds, &down);
+         if (down && a->drop_ms < 0)
+             a->drop_ms = ms;
+@@ -444,6 +452,7 @@ static void replug(u32 idx, struct attempt *a)
+     replug_attempt = a;
+     tps6598x_foreach_hpm(replug_match, replug_one, &idx);
+     replug_attempt = NULL;
++    replug_cold = false;
+ }
+ 
+ static void prepare(struct port *p, int n, struct attempt *a)
+@@ -464,11 +473,13 @@ static void prepare(struct port *p, int n, struct attempt *a)
+         write32(p->usb2phy + P_SIG, b->sig);
+         write32(p->usb2phy + P_MISCTUNE, b->misctune | P_MISCTUNE_APBCLK | P_MISCTUNE_REFCLK);
+     }
+-    if (n == 5)
++    if (n >= 5) {
++        replug_cold = n == 6;
+         replug((u32)(p - ports), a);
++    }
+     usb2_on(p);
+     if (n >= 3)
+-        a->core = (n == 5 && !b->ok_core) ? -3 : core_on(p);
++        a->core = (n >= 5 && !b->ok_core) ? -3 : core_on(p);
+     dwc3_release(p);
+ }
+ 
+@@ -615,7 +626,10 @@ void vmlab_usb_path_print(void)
+         }
+         if (p->host_at >= 0)
+             printf(" host at A%d %s\n", p->host_at, attempt_name[p->host_at]);
+-#ifdef VMLAB_USB_REPLUG
++#if defined(VMLAB_USB_COLD)
++        else
++            printf(" no host in A0 and A6\n");
++#elif defined(VMLAB_USB_REPLUG)
+         else
+             printf(" no host in A0 and A5\n");
+ #else
+@@ -641,8 +655,8 @@ void vmlab_usb_path_print(void)
+             printf(" run %d", (a->dctl & DWC3_DCTL_RUN_STOP) ? 1 : 0);
+ #endif
+             printf(" %s\n", a->host ? "HOST" : "none");
+-            if (n == 5) {
+-                printf("usb%d A5 hpm   :", idx);
++            if (n >= 5) {
++                printf("usb%d A%d hpm   :", idx, n);
+                 if (!a->hpm) {
+                     printf(" no hpm, no Gaid\n");
+                     continue;

@@ -1,0 +1,212 @@
+vmlab: the port controller's debug USB on the DFU port before its cold reset, on m1n1 v1.9.9 with the screen page, the role, path, replug, record and cold patches (card #2861, MC6t)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch and, from
+hv/scripts/m1n1-usb-path, vmlab-usb-path.patch, vmlab-usb-replug.patch,
+vmlab-record.patch and vmlab-usb-cold.patch. It is not sent upstream.
+
+Reason. Tries 2 and 3 of MC6t read A5 and A6: the warm and the cold reset
+of the port controller of `hpm0` both drop and remake its connection, and no
+host reaches the DWC3 after either. What is left is either the SoC's side
+(the PHY, the repeater) or the wires from the Mac's port to zeus. This
+attempt takes the SoC out: m1n1's own debug USB steps (m1n1 commit
+04bad8c990, `tps6598x_enter_kis`, MIT, after v1.9.9) switch the USB 2.0
+wires of the DFU port to the port controller's debug USB device. If the
+wires reach zeus, zeus's kernel logs a new USB device in those 20 s; if it
+logs nothing, the fault is on the wires (the port, the cable or zeus's
+port). The cold reset `GAID` of A6 ends the debug USB afterwards.
+
+With `VMLAB_USB_KIS=1` as well the build runs A0 and then A7 in place of
+A6:
+
+  A7 kis  the DWC3 held and the PHY off, then on `hpm0`'s controller: LOCK
+          with the key (the ADT's target-type, reversed), DBMa on, MODE
+          read, DVEn with the VDM of that m1n1 commit, DBMa off, LOCK with
+          zeros; 20 s held on the debug USB when DVEn was accepted; then A6
+          (GAID, the wait, SSPS, the PHY on, the watch).
+
+The page (`vmlab MC6t kis page`) has, after A7's `hpm` line, the line
+`usbN A7 kis : lock R dbma R mode M dven R` (R: 0 done, -1 failed, -2
+refused by the controller, -3 not sent).
+
+Sources: m1n1 commit 04bad8c990 (`src/tps6598x.c`, `tps6598x_enter_kis`:
+the commands, their order, the key and the VDM; MIT); TI SLVUBH2B (GAID).
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch vmlab-usb-cold.patch vmlab-usb-kis.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_USB_COLD=1 VMLAB_USB_KIS=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 82b5b06..045a8c2 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,10 @@ ifeq ($(VMLAB_USB_COLD),1)
+ CFG += VMLAB_USB_COLD
+ endif
+ 
++ifeq ($(VMLAB_USB_KIS),1)
++CFG += VMLAB_USB_KIS
++endif
++
+ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index 5f6d10f..f3dcee9 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,7 +241,12 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
+-#if defined(VMLAB_USB_COLD)
++#if defined(VMLAB_USB_KIS)
++    /* Card #2861: the same page with the attempt A7 (the debug USB, then GAID). */
++    printf("vmlab MC6t kis page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#elif defined(VMLAB_USB_COLD)
+     /* Card #2861: the same page with the attempt A6 (the cold reset GAID). */
+     printf("vmlab MC6t cold page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index ab4b328..46d4a57 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -144,7 +144,7 @@
+ #define DSTS_SOFFN(d)    (((d) >> 3) & 0x3fff)
+ #define DSTS_LINKSTATE(d) (((d) >> 18) & 0xf)
+ 
+-#define ATTEMPTS     7
++#define ATTEMPTS     8
+ #define WATCH_STEPS  300
+ #define WATCH_STEPMS 10
+ 
+@@ -154,12 +154,14 @@
+ #define REPLUG_STEP_MS 10
+ 
+ static const char *const attempt_name[ATTEMPTS] = {"m1n1",   "linux",  "iboot", "core",
+-                                                   "susphy", "replug", "cold"};
++                                                   "susphy", "replug", "cold",  "kis"};
+ 
+ /* Which attempts this build runs: A0 to A4, or A0 and A5. */
+ static bool attempt_runs(int n)
+ {
+-#if defined(VMLAB_USB_COLD)
++#if defined(VMLAB_USB_KIS)
++    return n == 0 || n == 7;
++#elif defined(VMLAB_USB_COLD)
+     return n == 0 || n == 6;
+ #elif defined(VMLAB_USB_REPLUG)
+     return n == 0 || n == 5;
+@@ -194,6 +196,9 @@ struct attempt {
+     int back_ms;  /* when it reported the USB 2.0 device connection again, -1 never */
+     u32 ds_after; /* its data status at the end of the wait */
+     int ssps;     /* tps6598x_powerup() after it */
++    /* A7: the port controller's debug USB (card #2861). */
++    int kis_lock, kis_dbma, kis_dven; /* each command: 0, -1 failed, -2 refused */
++    u32 kis_mode;                     /* MODE after DBMa */
+ };
+ 
+ struct port {
+@@ -415,6 +420,55 @@ static struct attempt *replug_attempt;
+ /* A6 (card #2861): the cold reset GAID in place of the warm Gaid. */
+ static bool replug_cold;
+ 
++#ifdef VMLAB_USB_KIS
++/* A7 (card #2861): how long the port stays on the controller's debug USB,
++ * for zeus to see that device if the wires of the cable reach it. */
++#define KIS_HOLD_S 20
++
++/* The steps of m1n1's tps6598x_enter_kis (m1n1 commit 04bad8c990, MIT,
++ * after v1.9.9): LOCK with the key (the ADT's target-type, reversed), DBMa
++ * on, MODE then reads "DBMa", DVEn with the VDM of that commit, DBMa off
++ * and LOCK with zeros. The DFU port's USB 2.0 wires then go to the port
++ * controller's own debug USB device in place of the SoC's DWC3. */
++static int kis_cmd(tps6598x_dev_t *tps, const char *cmd, const u8 *in, size_t len)
++{
++    u8 out = 0;
++
++    if (tps6598x_command(tps, cmd, in, len, &out, 1))
++        return -1;
++    return (out & 0xf) ? -2 : 0;
++}
++
++static void kis(tps6598x_dev_t *tps, struct attempt *a)
++{
++    u32 len = 0;
++    const u8 *target = adt_getprop(adt, 0, "target-type", &len);
++    static const u8 vdm[] = {0x06, 0x46, 0x82, 0x01};
++    const u8 zero[4] = {0, 0, 0, 0};
++    u8 key[4], on = 1, off = 0, mode[4] = {0};
++
++    a->kis_lock = a->kis_dbma = a->kis_dven = -3;
++    if (!target || len < 4)
++        return;
++    for (int i = 0; i < 4; i++)
++        key[i] = target[3 - i];
++    a->kis_lock = kis_cmd(tps, "LOCK", key, 4);
++    if (a->kis_lock)
++        return;
++    a->kis_dbma = kis_cmd(tps, "DBMa", &on, 1);
++    if (tps6598x_read(tps, HPM_REG_MODE, mode, 4) == 4)
++        a->kis_mode = le32(mode);
++    if (!a->kis_dbma)
++        a->kis_dven = kis_cmd(tps, "DVEn", vdm, sizeof(vdm));
++    kis_cmd(tps, "DBMa", &off, 1);
++    kis_cmd(tps, "LOCK", zero, 4);
++    if (!a->kis_dven) {
++        printf("vmlab: kis: the debug USB for %d s\n", KIS_HOLD_S);
++        mdelay(KIS_HOLD_S * 1000);
++    }
++}
++#endif
++
+ /* A5's middle: Gaid, then the wait for the drop and the return. */
+ static int replug_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+ {
+@@ -428,6 +482,10 @@ static int replug_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+     const char *cmd = replug_cold ? "GAID" : "Gaid";
+     int wait = replug_cold ? COLD_WAIT_MS : REPLUG_WAIT_MS;
+ 
++#ifdef VMLAB_USB_KIS
++    /* A7: the debug USB first; the cold reset after it ends it. */
++    kis(tps, a);
++#endif
+     a->gaid = tps6598x_write(tps, HPM_REG_CMD1, (const u8 *)cmd, 4) < 0 ? -1 : 0;
+     for (int ms = 0; ms <= wait; ms += REPLUG_STEP_MS) {
+         bool back = replug_back(tps, &ds, &down);
+@@ -474,7 +532,7 @@ static void prepare(struct port *p, int n, struct attempt *a)
+         write32(p->usb2phy + P_MISCTUNE, b->misctune | P_MISCTUNE_APBCLK | P_MISCTUNE_REFCLK);
+     }
+     if (n >= 5) {
+-        replug_cold = n == 6;
++        replug_cold = n >= 6;
+         replug((u32)(p - ports), a);
+     }
+     usb2_on(p);
+@@ -626,7 +684,10 @@ void vmlab_usb_path_print(void)
+         }
+         if (p->host_at >= 0)
+             printf(" host at A%d %s\n", p->host_at, attempt_name[p->host_at]);
+-#if defined(VMLAB_USB_COLD)
++#if defined(VMLAB_USB_KIS)
++        else
++            printf(" no host in A0 and A7\n");
++#elif defined(VMLAB_USB_COLD)
+         else
+             printf(" no host in A0 and A6\n");
+ #elif defined(VMLAB_USB_REPLUG)
+@@ -672,6 +733,9 @@ void vmlab_usb_path_print(void)
+                 else
+                     printf("never");
+                 printf(" ds %08x ssps %d\n", a->ds_after, a->ssps);
++                if (n == 7)
++                    printf("usb%d A7 kis   : lock %d dbma %d mode %08x dven %d\n", idx,
++                           a->kis_lock, a->kis_dbma, a->kis_mode, a->kis_dven);
+             }
+         }
+     }

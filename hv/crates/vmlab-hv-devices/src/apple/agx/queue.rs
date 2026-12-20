@@ -461,6 +461,10 @@ pub struct QueueState {
     /// The `Timeout` events sent, which the next one counts.
     #[serde(default)]
     pub timeouts: u32,
+    /// The firmware halted because the driver asked it to (card #2860),
+    /// and waits for the driver's `resume`. No job is halted.
+    #[serde(default)]
+    pub requested_halt: bool,
 }
 
 impl QueueState {
@@ -469,6 +473,7 @@ impl QueueState {
         self.queues.is_empty()
             && self.fired == [0; 4]
             && self.halt.is_none()
+            && !self.requested_halt
             && self.errored.is_empty()
             && self.events.is_empty()
     }
@@ -873,11 +878,14 @@ impl Engine<'_> {
     /// for another queue's stamp lets the others run first. Nothing runs
     /// while the firmware is halted.
     pub fn run(&mut self, state: &mut QueueState) {
-        while state.halt.is_none() {
+        while state.halt.is_none() && !state.requested_halt {
             let mut moved = false;
             let mut keep = Vec::with_capacity(state.queues.len());
             for queue in std::mem::take(&mut state.queues) {
-                if state.halt.is_some() || state.errored.iter().any(|e| e.queue == queue.info) {
+                if state.halt.is_some()
+                    || state.requested_halt
+                    || state.errored.iter().any(|e| e.queue == queue.info)
+                {
                     keep.push(queue);
                     continue;
                 }
@@ -1047,10 +1055,20 @@ impl Engine<'_> {
     }
 
     /// Every operation of the microsequence is one the driver emits, of
-    /// its size, inside it; and the finalize operation's firmware stamp.
-    fn check_microsequence(&self, micro: u64, ops: &[u8]) -> Result<Option<(u64, u32)>, String> {
+    /// its size, inside it; the finalize operation's firmware stamp; and
+    /// where the microsequence ends: after its `RetireStamp`, m1n1's
+    /// `EndCmd`, or at the end of its size. Card #2860 (GPU YC4c): Apple's
+    /// driver gives a microsequence a size past its end, and what follows
+    /// the end is no operation (m1n1's `MicroSequence` reads to the end
+    /// operation and no further).
+    fn check_microsequence(
+        &self,
+        micro: u64,
+        ops: &[u8],
+    ) -> Result<(Option<(u64, u32)>, usize), String> {
         let mut pc = 0usize;
         let mut fw_stamp = None;
+        let mut previous = None;
         while pc < ops.len() {
             let Some(word) = ops.get(pc..pc + 4) else {
                 return Err(format!(
@@ -1060,8 +1078,11 @@ impl Engine<'_> {
             let code = u32::from_le_bytes(word.try_into().unwrap()) & 0xff;
             let at = micro + pc as u64;
             let Some(size) = op::size(code) else {
+                let after = previous
+                    .map(|code: u32| format!(" (after operation {code:#x})"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "operation {code:#x} at {at:#x}, which the driver does not emit"
+                    "operation {code:#x} at {at:#x}{after}, which the driver does not emit"
                 ));
             };
             if pc + size as usize > ops.len() {
@@ -1079,8 +1100,12 @@ impl Engine<'_> {
                 fw_stamp = Some((field(stamp, 8), field(value, 4) as u32));
             }
             pc += size as usize;
+            if code == op::RETIRE_STAMP {
+                break;
+            }
+            previous = Some(code);
         }
-        Ok(fw_stamp)
+        Ok((fw_stamp, pc))
     }
 
     /// A run command: its microsequence, operation by operation, with the
@@ -1118,7 +1143,10 @@ impl Engine<'_> {
             return refused(retire, format!("the microsequence at {micro:#x}: {f}"));
         }
         match self.check_microsequence(micro, &ops) {
-            Ok(fw_stamp) => retire.fw_stamp = fw_stamp,
+            Ok((fw_stamp, end)) => {
+                retire.fw_stamp = fw_stamp;
+                ops.truncate(end);
+            }
             Err(why) => return refused(retire, why),
         }
         let memory = self.vm.memory().clone();
@@ -1463,16 +1491,26 @@ impl Engine<'_> {
         let update = read(UPDATE_TS)?;
         let user = read(USER_TS_POINTERS)?;
         let command_time = read(COMMAND_TIME)?;
-        let kernel = self
-            .vm
-            .read_u64(update)
-            .map_err(fault("the timestamp pointers", update))?;
-        let user = self
-            .vm
-            .read_u64(user + if start { 0 } else { 8 })
-            .map_err(fault("the user timestamp pointers", user))?;
+        // Card #2860 (GPU YC4c): Apple's driver of 13.5 leaves the user
+        // timestamp pointers of a timestamp operation 0 (run h2). A
+        // pointer of 0 is no place to write, as a target of 0 is not:
+        // the firmware writes nothing for it.
+        let deref = |pointer: u64, offset: u64, what: &'static str| {
+            if pointer == 0 {
+                return Ok(0);
+            }
+            self.vm
+                .read_u64(pointer + offset)
+                .map_err(fault(what, pointer))
+        };
+        let kernel = deref(update, 0, "the timestamp pointers")?;
+        let user = deref(
+            user,
+            if start { 0 } else { 8 },
+            "the user timestamp pointers",
+        )?;
         let bytes = now.to_le_bytes().to_vec();
-        if start {
+        if start && command_time != 0 {
             effects.writes.push((command_time, bytes.clone()));
         }
         for target in [kernel, user] {
@@ -1578,10 +1616,82 @@ impl Engine<'_> {
         None
     }
 
+    /// The driver asks the firmware to halt (card #2860, GPU YC4c): the
+    /// halt flags of `FwStatus` as for a fault, with no event and no job.
+    /// Asahi's `recover` names the three causes of a halt, a timeout, a
+    /// fault and a request. Each request counts in `halt_count`, also one
+    /// that finds the firmware halted. The firmware goes on at the
+    /// driver's `resume`, or at its next kick of a pipe or of the firmware
+    /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
+    /// after its last work, clears neither flag, and kicks the next job
+    /// (run h7, mark TR).
+    pub fn halt_on_request(&mut self, state: &mut QueueState) {
+        if state.halt.is_some() {
+            self.said
+                .push("the driver asks for a halt: the firmware is halted on a job already".into());
+            return;
+        }
+        let again = state.requested_halt;
+        let status = self.fw_status;
+        let flags = || -> Result<(), Fault> {
+            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
+            self.vm
+                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
+            self.vm.write_u32(status + fw_status::HALTED, 1)
+        };
+        if let Err(f) = flags() {
+            self.note(format!("the firmware status does not map: {f}"));
+            return;
+        }
+        state.requested_halt = true;
+        if !again {
+            self.said
+                .push("the firmware halts at the driver's request".into());
+        }
+    }
+
+    /// A kick of a pipe or of the firmware while the firmware is halted at
+    /// the driver's request: it clears `halted` and goes on, so the kicked
+    /// work runs (card #2860, mark TR). A halt on a job waits for
+    /// `resume` as before.
+    pub fn wake(&mut self, state: &mut QueueState) {
+        if !state.requested_halt || state.halt.is_some() {
+            return;
+        }
+        if let Err(f) = self.vm.write_u32(self.fw_status + fw_status::HALTED, 0) {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        state.requested_halt = false;
+        self.said
+            .push("a kick wakes the firmware from the driver's halt".into());
+    }
+
     /// The firmware is halted and the driver set `resume`: the fault
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.
     pub fn resume(&mut self, state: &mut QueueState) -> bool {
+        if state.requested_halt && state.halt.is_none() {
+            let status = self.fw_status;
+            match self.vm.read_u32(status + fw_status::RESUME) {
+                Ok(0) => return false,
+                Ok(_) => {}
+                Err(f) => {
+                    self.note(format!("the firmware status does not map: {f}"));
+                    return false;
+                }
+            }
+            let cleared = self
+                .vm
+                .write_u32(status + fw_status::RESUME, 0)
+                .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
+            if let Err(f) = cleared {
+                self.note(format!("the firmware status does not map: {f}"));
+            }
+            state.requested_halt = false;
+            self.said
+                .push("the firmware resumes after the driver's halt".into());
+            return true;
+        }
         let Some(halt) = state.halt else {
             return false;
         };
@@ -1611,6 +1721,7 @@ impl Engine<'_> {
         }
         self.retire_now(halt.retire, halt.retire.value, &mut state.fired);
         state.halt = None;
+        state.requested_halt = false;
         self.said.push(format!(
             "the firmware resumes after {:?}: slot {} retires",
             halt.cause, halt.retire.slot

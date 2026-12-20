@@ -1,0 +1,173 @@
+vmlab: the swap to the device role before the attempts, on m1n1 v1.9.9 with the screen page, the role, path, replug and record patches (card #2863, MC6u)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch and, from
+hv/scripts/m1n1-usb-path, vmlab-usb-path.patch, vmlab-usb-replug.patch and
+vmlab-record.patch. It is not sent upstream.
+
+Reason. Try 5 of MC6u, the kis build on a USB-C to USB-C cable to zeus
+(which enumerates the Mac in DFU mode on that cable): the port controller of
+`hpm0` reported a USB 2.0 connection in the device role (data status bits
+0, 4 and 7) before m1n1 and at the role step, so the role step sent no
+command, and a moment later the port was the data host (status bit 6 on,
+data status bit 7 off), so the path step made no attempt. On the USB-A
+cable of tries 1 to 4 there was no partner that could swap roles.
+
+With `VMLAB_USB_SWUF=1` as well, the path step watches each port's data
+status for 3 s before its gate. Whenever the port has a USB 2.0 connection
+(bits 0 and 4) without the device role (bit 7), it sends `SWUF`, the swap
+to the upstream facing port of Linux's `tps6598x_dr_set`, at most three
+times. The attempts (A0 and A5) then run if the port ends in the device
+role. The page (`vmlab MC6u swuf page`) shows in each `usbN path` line the
+data status before the watch (`ds0`), the count of `SWUF` sent, the last
+result (0 done, -1 failed, -2 refused, -3 none sent), and how often the
+device role was lost after it was there (`flips`).
+
+Sources: `drivers/usb/typec/tipd/core.c` (`tps6598x_dr_set`, `SWUF`) and
+`tps6598x.h` (the status and data status bits). Facts only: a command name
+and bit positions.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch vmlab-usb-swuf.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_USB_SWUF=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 25294c6..417aa00 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,10 @@ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+ 
++ifeq ($(VMLAB_USB_SWUF),1)
++CFG += VMLAB_USB_SWUF
++endif
++
+ ifneq ($(VMLAB_RECORD_LBAS),)
+ CFLAGS += -DVMLAB_RECORD -DVMLAB_RECORD_LBAS=$(VMLAB_RECORD_LBAS) -DVMLAB_RECORD_TAG=\"$(VMLAB_RECORD_TAG)\"
+ endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index 90c02de..e636535 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,7 +241,12 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
+-#ifdef VMLAB_USB_REPLUG
++#if defined(VMLAB_USB_SWUF)
++    /* Card #2863: the same page with the swap to the device role before the attempts. */
++    printf("vmlab MC6u swuf page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#elif defined(VMLAB_USB_REPLUG)
+     /* Card #2857: the same page with the attempt A5 (the port controller's reset). */
+     printf("vmlab MC6s replug page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index 5a5f91c..1246ed5 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -200,6 +200,14 @@ struct port {
+     int n_ds;
+     u8 ds[4];
+     bool usb2;
++#ifdef VMLAB_USB_SWUF
++    /* Card #2863: the swap to the device role before the attempts. */
++    int n_ds0;
++    u8 ds0[4];   /* the data status before the settle and the swap */
++    int swufs;   /* how many SWUF were sent */
++    int swuf_res; /* the last: 0 done, -1 failed, -2 refused, -3 none sent */
++    int flips;   /* how often the device role was seen lost after it was there */
++#endif
+     struct before before;
+     struct attempt a[ATTEMPTS];
+     int host_at; /* the attempt a host answered, -1 for none */
+@@ -295,6 +303,60 @@ void vmlab_usb_path_before(void)
+     }
+ }
+ 
++#ifdef VMLAB_USB_SWUF
++/*
++ * Card #2863 (MC6u): on a USB-C to USB-C cable to a host, the J293's port
++ * controller reports a USB 2.0 connection in the device role until m1n1
++ * takes the system power state to 0, and a moment later it is the data
++ * host (status bit 6 on, data status bit 7 off), so no attempt ran. Here
++ * the port is watched for SWUF_SETTLE_MS; whenever it has a USB 2.0
++ * connection but not the device role, SWUF (the swap to the upstream
++ * facing port of Linux's tps6598x_dr_set) is sent and the device role
++ * waited for, at most SWUF_MAX times. The attempts then run if the port
++ * ends in the device role.
++ */
++#define SWUF_SETTLE_MS 3000
++#define SWUF_STEP_MS   10
++#define SWUF_MAX       3
++
++static bool ds_read(tps6598x_dev_t *tps, struct port *p)
++{
++    p->n_ds = tps6598x_read(tps, HPM_REG_DATA_STATUS, p->ds, 4);
++    p->usb2 = p->n_ds == 4 && (le32(p->ds) & DS_USB2_DEVICE) == DS_USB2_DEVICE;
++    return p->usb2;
++}
++
++static void swuf_port(tps6598x_dev_t *tps, struct port *p)
++{
++    bool was_device = p->usb2;
++
++    memcpy(p->ds0, p->ds, sizeof(p->ds0));
++    p->n_ds0 = p->n_ds;
++    p->swuf_res = -3;
++    for (int ms = 0; ms <= SWUF_SETTLE_MS; ms += SWUF_STEP_MS) {
++        bool device = ds_read(tps, p);
++        u32 ds = p->n_ds == 4 ? le32(p->ds) : 0;
++        bool usb2 = (ds & (DS_CONNECTION | DS_USB2)) == (DS_CONNECTION | DS_USB2);
++
++        if (was_device && !device)
++            p->flips++;
++        was_device = device;
++        if (!device && usb2 && p->swufs < SWUF_MAX) {
++            u8 out = 0;
++            p->swufs++;
++            if (tps6598x_command(tps, "SWUF", NULL, 0, &out, 1))
++                p->swuf_res = -1;
++            else
++                p->swuf_res = (out & 0xf) ? -2 : 0;
++            printf("vmlab: hpm%u SWUF %d res %d at %d ms\n", (u32)(p - ports), p->swufs,
++                   p->swuf_res, ms);
++        }
++        mdelay(SWUF_STEP_MS);
++    }
++    ds_read(tps, p);
++}
++#endif
++
+ static bool ds_match(char *hpm_path, void *data)
+ {
+     UNUSED(hpm_path);
+@@ -315,6 +377,9 @@ static int ds_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
+     p->hpm_seen = true;
+     p->n_ds = tps6598x_read(tps, HPM_REG_DATA_STATUS, p->ds, 4);
+     p->usb2 = p->n_ds == 4 && (le32(p->ds) & DS_USB2_DEVICE) == DS_USB2_DEVICE;
++#ifdef VMLAB_USB_SWUF
++    swuf_port(tps, p);
++#endif
+     return HPM_ACTION_CONTINUE;
+ }
+ 
+@@ -605,6 +670,13 @@ void vmlab_usb_path_print(void)
+             printf(" no hpm\n");
+             continue;
+         }
++#ifdef VMLAB_USB_SWUF
++        if (p->n_ds0 == 4)
++            printf(" ds0 %08x swuf %d res %d flips %d", le32(p->ds0), p->swufs, p->swuf_res,
++                   p->flips);
++        else
++            printf(" ds0 -------- swuf %d res %d flips %d", p->swufs, p->swuf_res, p->flips);
++#endif
+         if (p->n_ds == 4)
+             printf(" ds %08x", le32(p->ds));
+         else
