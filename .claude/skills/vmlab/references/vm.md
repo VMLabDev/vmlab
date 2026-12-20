@@ -41,6 +41,7 @@ vm "<name>" {
   input       = "ps2"          // or "usb"
   tsc         = "host"
   accel       = "tcg"
+  boot_logo   = "./logo.png"   // shown at boot in place of the vmlab logo
   firmware    = "ovmf"
   tpm         = false
   secure_boot = false
@@ -82,6 +83,7 @@ vm "<name>" {
 | `input` | utf8 | inherited, else `ps2` | Keyboard and pointer. `ps2`: PS/2 keyboard plus `usb-tablet` on `-usb`. `usb`: `usb-kbd` and `usb-tablet` on their own `qemu-xhci,id=xhci`, no `-usb` (on `virt`, the keyboard joins the existing xHCI), for guests that read no PS/2 keyboard (macOS, OpenCore). Neither is bound to the display, so QMP `send-key` lands on the USB keyboard and `input_transport = "qmp"` works. Inherited from template, then profile; `macos` sets `usb`. |
 | `tsc` | utf8 | inherited | `host`: `-cpu` gains `,+invtsc,tsc-frequency=<Hz>`, an invariant TSC pinned at the host's frequency, which macOS needs. Read from KVM (a paused, device-less emulator over QMP) at the VM's first KVM start and pinned in `.vmlab/vms/<vm>/tsc-hz`; later starts reuse it, because the host recalibrates its TSC each boot and QEMU refuses an online snapshot taken at another frequency, while KVM runs a pin within tolerance without scaling. KVM only: under TCG `up` warns (inherited or not) and QEMU's default TSC is used. x86 only. Inherited from template, then profile; `macos` sets it. |
 | `accel` | utf8 | inherited | Accelerator: `kvm` or `tcg`. Unset, KVM when usable, else TCG with a warning. `tcg` always emulates, even where KVM works, for guests KVM cannot run reliably, such as Windows 95 on an AMD host; `-cpu` stays `max` unless `cpu_model` names one. `kvm` refuses to start the VM when KVM is unusable rather than falling back. Inherited from template, then profile. `tcg` cannot be combined with `nested = true`. |
+| `boot_logo` | utf8 | template's, else the vmlab logo | Image shown at boot in place of the vmlab logo, relative to the lab root. PNG, JPEG or 24-bit BMP, judged by content and not extension, at most 1920x1080 pixels and 4 MiB; anything else is refused at lab load, naming the VM, the file and the rule. Converted on the host at each start and kept in the VM's state folder: for SeaBIOS a 640x480 baseline JPEG (sRGB, 4:2:0, no interlace), centred on black, scaled down with its aspect kept when larger. Shown by SeaBIOS today; OVMF, AAVMF, the riscv64 firmware and the Apple M1 machine still show their own. A snapshot keeps the converted logo and a restore puts it back, also when the file changed or is gone; later starts keep it until `boot_logo` or its file changes again. Unset, the template's stored logo (template `boot_logo`), else the vmlab logo, unchanged. |
 | `firmware` | utf8 | inherited | Firmware: `ovmf` or `seabios`. Inherited from template, then profile. |
 | `tpm` | bool | inherited | Enable a TPM 2.0 device. Inherited from template, then profile. |
 | `usb` | bool | inherited | Boot with a hot-plug xHCI controller (id `usbx`) so `vmlab usb attach` can pass host USB devices in. VM > profile only — a template has no say; off when neither sets it. Changes the VM's hardware: online snapshots taken without it no longer restore, and on q35 the tablet moves to the new controller. On `virt` (aarch64, riscv64), which already has an xHCI, nothing is added: the existing controller is the one devices attach to. |
@@ -135,6 +137,9 @@ Known architectures are `x86_64`, `x86`, `aarch64`, `riscv64`, `loongarch64`,
   deadlock.
 - `profile`, if set, names a known profile.
 - `cdrom` and `floppy` name files that exist under the lab root.
+- `boot_logo` names a file under the lab root that is a PNG, JPEG or 24-bit BMP
+  by content, at most 1920x1080 pixels and 4 MiB; the error names the VM, the
+  file and the rule it breaks.
 - `clock` is `host`, `snapshot`, or an RFC 3339 date-time such as
   `2020-01-01T00:00:00Z`.
 - `secure_boot = true` is rejected when the firmware resolves to `seabios`.

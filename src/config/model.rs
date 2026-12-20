@@ -527,6 +527,11 @@ pub struct Vm {
     /// `board = "j274"` machine loads (phase asahi B3, card Z15), relative
     /// to the lab root; required there and refused on every other machine.
     pub m1n1: Option<PathBuf>,
+    /// The image shown at boot in place of vmlab's logo, relative to the
+    /// lab root (card #2887); None = the template's stored one, else
+    /// vmlab's. Converted on the host at each start
+    /// ([`crate::qemu::bootsplash`]).
+    pub boot_logo: Option<PathBuf>,
     pub root_ramdisk: Option<RootRamDisk>,
     pub firmware: Option<Firmware>,
     /// Use edk2's native HTTP/PXE stack instead of the default external iPXE ROM.
@@ -1415,6 +1420,10 @@ pub struct TemplateDef {
     /// `board = "j274"` build VM (card #1676), sealed beside the disk as
     /// [`crate::template::store::M1N1_FILE`] for the clones.
     pub m1n1: Option<PathBuf>,
+    /// The boot logo of the build VM (relative to the template root),
+    /// converted and sealed beside the disk as
+    /// [`crate::template::store::BOOT_LOGO_FILE`] for the clones.
+    pub boot_logo: Option<PathBuf>,
     pub nested: bool,
     /// Watch the build VM in QEMU's own window (§11).
     pub gui: bool,

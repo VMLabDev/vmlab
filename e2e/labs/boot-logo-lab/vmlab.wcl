@@ -1,0 +1,17 @@
+// A per-VM boot logo (card #2887): a SeaBIOS VM on a blank disk shows the
+// image of `boot_logo` in place of the vmlab logo at power-on. The scenario
+// copies kestrel.png or osprey.png over logo.png before each start.
+import <vmlab.wcl>
+
+lab "e2e-boot-logo" {
+  vm "logo" {
+    template  = "scratch"
+    arch      = "x86_64"
+    profile   = "linux-generic"
+    firmware  = "seabios"
+    disk      = 1GiB
+    cpus      = 1
+    memory    = 256MiB
+    boot_logo = "./logo.png"
+  }
+}

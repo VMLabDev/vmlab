@@ -226,7 +226,39 @@ impl FirmwareState {
     /// not an error.
     pub(super) fn delete(&self, name: &str) -> Result<()> {
         let entry = self.entry(name);
-        remove_tree(&entry).with_context(|| format!("removing {}", entry.display()))
+        remove_tree(&entry).with_context(|| format!("removing {}", entry.display()))?;
+        let logo = self.logo_entry(name);
+        remove_tree(&logo).with_context(|| format!("removing {}", logo.display()))
+    }
+
+    /// Where snapshot `name` keeps the boot logo the VM booted when it was
+    /// taken (card #2887). Beside the offline entry rather than in it: an
+    /// online snapshot keeps one too, and the entry's existence is the
+    /// offline record.
+    fn logo_entry(&self, name: &str) -> PathBuf {
+        self.root.join(format!("logo-{name}.jpg"))
+    }
+
+    /// Keep `logo`, the VM's own splash at capture, with snapshot `name`;
+    /// `None` (this build's logo) keeps nothing, and drops what a deleted
+    /// snapshot of the same name left.
+    pub(super) fn keep_logo(&self, name: &str, logo: Option<&[u8]>) -> Result<()> {
+        let path = self.logo_entry(name);
+        let Some(logo) = logo else {
+            return remove_tree(&path).with_context(|| format!("removing {}", path.display()));
+        };
+        std::fs::create_dir_all(&self.root)
+            .with_context(|| format!("creating {}", self.root.display()))?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.root)?;
+        std::io::Write::write_all(&mut tmp, logo)?;
+        tmp.persist(&path)
+            .with_context(|| format!("keeping the boot logo of snapshot {name:?}"))?;
+        Ok(())
+    }
+
+    /// The splash snapshot `name` kept, if it kept one.
+    pub(super) fn kept_logo(&self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.logo_entry(name)).ok()
     }
 }
 
@@ -316,6 +348,21 @@ mod tests {
             }
             None => false,
         }
+    }
+
+    /// Card #2887: a snapshot's boot logo is kept beside its entry, read
+    /// back for a restore and removed with the snapshot.
+    #[test]
+    fn a_snapshot_keeps_its_boot_logo_until_deleted() {
+        let vm = vm();
+        assert_eq!(vm.state.kept_logo("s"), None);
+        vm.state.keep_logo("s", Some(b"logo")).unwrap();
+        assert_eq!(vm.state.kept_logo("s").as_deref(), Some(b"logo".as_slice()));
+        vm.state.keep_logo("s", None).unwrap();
+        assert_eq!(vm.state.kept_logo("s"), None);
+        vm.state.keep_logo("s", Some(b"logo")).unwrap();
+        vm.state.delete("s").unwrap();
+        assert_eq!(vm.state.kept_logo("s"), None);
     }
 
     #[test]

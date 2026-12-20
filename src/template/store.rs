@@ -47,6 +47,17 @@ pub fn template_m1n1(dir: &Path, meta: &TemplateMeta) -> Option<PathBuf> {
     (meta.board.is_some_and(|b| b.is_apple()) && !is_macos(meta)).then(|| dir.join(M1N1_FILE))
 }
 
+/// The boot logo a version carries beside its disk (card #2887): the build
+/// VM's `boot_logo` converted to the splash SeaBIOS shows, or the one of the
+/// template it layers on. Its clones show it unless they name their own.
+/// Present only when the build had one.
+pub const BOOT_LOGO_FILE: &str = "bootsplash.jpg";
+
+/// The boot logo a version directory carries, when it carries one.
+pub fn template_boot_logo(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join(BOOT_LOGO_FILE)).filter(|path| path.is_file())
+}
+
 /// The macOS boot set a version directory carries, when the effective
 /// metadata says it is macOS on the Apple M1 machine (phase macos-m1, A2).
 pub fn template_macos(dir: &Path, meta: &TemplateMeta) -> Option<super::macos::BootSet> {
@@ -968,6 +979,10 @@ impl TemplateStore {
             tar.append_path_with_name(&m1n1, M1N1_FILE)
                 .context("cannot archive the template's m1n1 Mach-O")?;
         }
+        if let Some(logo) = template_boot_logo(&resolved.dir) {
+            tar.append_path_with_name(&logo, BOOT_LOGO_FILE)
+                .context("cannot archive the template's boot logo")?;
+        }
         for v in &resolved.meta.variants {
             let rel = variant_disk_rel(&v.name);
             tar.append_path_with_name(resolved.dir.join(&rel), &rel)
@@ -1602,7 +1617,10 @@ fn unpack_bounded(
             }
             _ => false,
         };
-        let allowed = matches!(text, META_FILE | DISK_FILE | VARS_FILE | M1N1_FILE) || variant_disk;
+        let allowed = matches!(
+            text,
+            META_FILE | DISK_FILE | VARS_FILE | M1N1_FILE | BOOT_LOGO_FILE
+        ) || variant_disk;
         // Exports may include the two directory levels for variants.
         if entry.header().entry_type().is_dir() {
             ensure!(entry.size() == 0, "nonempty archive directory entry");
@@ -3169,6 +3187,37 @@ mod tests {
 
         // A template recording no file names none.
         assert_eq!(template_vars(&r.dir, &meta("x86_64", "x", "1")), None);
+    }
+
+    /// Card #2887: a template's sealed boot logo moves with export and
+    /// import; a template without one has none.
+    #[test]
+    fn a_boot_logo_moves_with_export_and_import() {
+        let (_tmp, store) = new_store();
+        let m = meta("x86_64", "logo", "1");
+        fs::create_dir_all(store.root()).unwrap();
+        let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+        fs::write(staging.join(DISK_FILE), b"disk").unwrap();
+        fs::write(staging.join(BOOT_LOGO_FILE), b"splash").unwrap();
+        store.install(&staging, &m, false).unwrap();
+        let r = store.resolve_version("x86_64", "logo", None).unwrap();
+        let logo = template_boot_logo(&r.dir).unwrap();
+        assert_eq!(fs::read(&logo).unwrap(), b"splash");
+
+        let out = tempfile::tempdir().unwrap();
+        let archive = out.path().join("logo.tar.zst");
+        store.export("x86_64", "logo", None, &archive).unwrap();
+        let (_tmp2, other) = new_store();
+        other.import(&archive, false).unwrap();
+        let r = other.resolve_version("x86_64", "logo", None).unwrap();
+        assert_eq!(
+            fs::read(template_boot_logo(&r.dir).unwrap()).unwrap(),
+            b"splash"
+        );
+
+        install(&store, &meta("x86_64", "plain", "1"), b"disk").unwrap();
+        let r = store.resolve_version("x86_64", "plain", None).unwrap();
+        assert_eq!(template_boot_logo(&r.dir), None);
     }
 
     #[test]
