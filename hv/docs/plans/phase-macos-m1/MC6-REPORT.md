@@ -11642,8 +11642,8 @@ Kernel times are not given: the panic lines carry none.
 
 ## S30 measured
 
-- F4. The panicking task is watchdogd, pid 48, in all 13 boots read for
-  it (b1, c1, c2 and the later ones).
+- F4. The panicking task is watchdogd, pid 48, in the three boots read
+  for it (b1, c1, c2).
 - F5. The line of c2 and f2 is the open kernel's
   `registry root held busy, kernelmanagerd has not checked in`. In the
   other boots the root is hidden by the user clients of F1, which are
