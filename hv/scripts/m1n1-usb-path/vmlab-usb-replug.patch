@@ -1,0 +1,411 @@
+vmlab: the port controller's reset before the USB 2.0 PHY of a USB-C port, on m1n1 v1.9.9 with the screen page, the role patch and the path patch (card #2857, MC6s)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch and
+hv/scripts/m1n1-usb-path/vmlab-usb-path.patch. It is not sent upstream.
+
+Reason. On the page of the path build (2026-12-20) the J293's port
+controller (HPM) reported a USB 2.0 connection in the device role with a
+USB-A host on the cable, and in none of the attempts A0 to A4 did the DWC3
+see a host: its DSTS read the same as that of the port with no cable (the
+link in suspend, no event, no start of frame) while the PHY's clock ran. So
+nothing of the host reaches the PHY. The USB 2.0 wires pass an eUSB2
+repeater that the HPM resets out of band on each connection of the CC
+wires, and the PHY has to be reset after that reset
+(drivers/usb/dwc3/dwc3-apple.c, the comment at its top). That connection
+was made before m1n1 ran.
+
+With `VMLAB_USB_REPLUG=1` as well the path build runs A0 and then A5 in
+place of A1 to A4:
+
+  A5 replug  the DWC3 held and the PHY off (Linux's order), the command
+             Gaid to the HPM of the port (the soft reset that m1n1's own
+             tps6598x_enter_kis sends), a wait of at most 5 s for the HPM
+             to drop its connection and to report the USB 2.0 connection in
+             the device role again, SSPS to S0 (tps6598x_powerup), then the
+             PHY on and the DWC3 released as in A4.
+
+The page (`vmlab MC6s replug page`) has a line `usbN A5 hpm` with the
+result of the write of Gaid, when the HPM dropped the connection and when it
+was back (ms, or never), its data status then and the result of SSPS, and
+DCTL's run bit after each watch. With `VMLAB_REBOOT_S=<n>` the page has the
+line `restart in <n> s` after the attempts, and the restart is called off
+when a host appears on a running port during the wait.
+
+Sources: `drivers/usb/dwc3/dwc3-apple.c` (the eUSB2 repeater and the order),
+`drivers/usb/typec/tipd/tps6598x.h` (the mode register and `APP `), m1n1
+v1.9.9 `src/tps6598x.c` (`Gaid`, `tps6598x_powerup`). Facts only.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_REBOOT_S=90 USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index f1b5b31..fa79921 100644
+--- a/Makefile
++++ b/Makefile
+@@ -93,6 +93,10 @@ ifeq ($(VMLAB_USB_PATH),1)
+ CFG += VMLAB_USB_PATH
+ endif
+ 
++ifeq ($(VMLAB_USB_REPLUG),1)
++CFG += VMLAB_USB_REPLUG
++endif
++
+ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index d57093e..90c02de 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,9 +241,16 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
++#ifdef VMLAB_USB_REPLUG
++    /* Card #2857: the same page with the attempt A5 (the port controller's reset). */
++    printf("vmlab MC6s replug page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#else
+     printf("vmlab MC6q path page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+            chip_id, cols);
++#endif
+     print_hpm();
+     vmlab_usb_role_print();
+     vmlab_usb_path_print();
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index a9f4a9c..16ec29e 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -29,7 +29,8 @@
+  *             its reset;
+  *  A2 iboot   A1 with the signal and tune registers that iBoot left (read
+  *             before usb_init()) in place of m1n1's two constants;
+- *  A3 core    A2 with the ATC core's power-up of atcphy_power_on;
++ *  A3 core    A2 with the ATC core's power-up of atcphy_power_on (A5: core
++ *             -3 when the core could not be read before usb_init());
+  *  A4 susphy  A3 with SUSPHY set in GUSB2PHYCFG before the DWC3 runs.
+  *
+  * Each attempt starts the port's DWC3 (usb_iodev_bringup), watches it for
+@@ -48,6 +49,29 @@
+  * page when no attempt found a host, so that a Mac whose next start alone
+  * was the stub's goes back to its startup disk with no hand at it. With a
+  * host it stays in the proxy, which can restart it.
++ *
++ * Built with VMLAB_USB_REPLUG as well (card #2857, MC6s), it runs A0 and
++ * then one more attempt in place of A1 to A4, which found no host on the
++ * J293 (the page of 2026-12-20):
++ *
++ *  A5 replug  A4 with the port controller's soft reset in the middle: the
++ *             DWC3 held and the PHY off, the command Gaid to the port's
++ *             HPM, a wait for the HPM to drop its connection and to report
++ *             a USB 2.0 connection in the device role again, its system
++ *             power state back to S0, then the PHY on as in A4.
++ *
++ * Reason: on that page the DWC3 of the port with the host read the same as
++ * the DWC3 of the port with no cable (link state suspend, no event, no
++ * start of frame) while its PHY clock ran, so no host reached the PHY. The
++ * USB 2.0 wires pass an eUSB2 repeater that the HPM resets out of band on
++ * each connection of the CC wires, and the PHY has to be reset after that
++ * reset (drivers/usb/dwc3/dwc3-apple.c, the comment at its top). The
++ * connection of that page was made before m1n1 ran. Gaid is the soft reset
++ * that m1n1 v1.9.9 itself sends to an HPM (src/tps6598x.c,
++ * tps6598x_enter_kis); whether it drops the CC connection is what A5
++ * measures. Each attempt also keeps DCTL at the end of its watch, and with
++ * VMLAB_REBOOT_S the restart is called off when a host appears during the
++ * wait.
+  */
+ 
+ #include "../build/build_cfg.h"
+@@ -108,15 +132,36 @@
+ #define DS_DEVICE           BIT(7)
+ #define DS_USB2_DEVICE      (DS_CONNECTION | DS_USB2 | DS_DEVICE)
+ 
++/* The port controller's mode register and its value for the application
++ * firmware (tipd/tps6598x.h, TPS_REG_MODE and the mode "APP "). */
++#define HPM_REG_MODE 0x03
++#define HPM_REG_CMD1 0x08
++#define HPM_MODE_APP 0x20505041 /* "APP " read as a little endian word */
++
+ /* DSTS fields (dwc3/core.h). */
+ #define DSTS_SOFFN(d)    (((d) >> 3) & 0x3fff)
+ #define DSTS_LINKSTATE(d) (((d) >> 18) & 0xf)
+ 
+-#define ATTEMPTS     5
++#define ATTEMPTS     6
+ #define WATCH_STEPS  300
+ #define WATCH_STEPMS 10
+ 
+-static const char *const attempt_name[ATTEMPTS] = {"m1n1", "linux", "iboot", "core", "susphy"};
++/* A5: the wait for the HPM, and its steps. */
++#define REPLUG_WAIT_MS 5000
++#define REPLUG_STEP_MS 10
++
++static const char *const attempt_name[ATTEMPTS] = {"m1n1",   "linux", "iboot",
++                                                   "core",   "susphy", "replug"};
++
++/* Which attempts this build runs: A0 to A4, or A0 and A5. */
++static bool attempt_runs(int n)
++{
++#ifdef VMLAB_USB_REPLUG
++    return n == 0 || n == 5;
++#else
++    return n < 5;
++#endif
++}
+ 
+ struct before {
+     bool done;
+@@ -136,6 +181,14 @@ struct attempt {
+     u32 events;
+     bool sof_moved;
+     bool host;
++    u32 dctl; /* at the end of the watch */
++    /* A5: the port controller's reset. */
++    bool hpm;     /* the HPM of the port was found */
++    int gaid;     /* the write of the command: 0, or -1 */
++    int drop_ms;  /* when the HPM dropped its connection, -1 never */
++    int back_ms;  /* when it reported the USB 2.0 device connection again, -1 never */
++    u32 ds_after; /* its data status at the end of the wait */
++    int ssps;     /* tps6598x_powerup() after it */
+ };
+ 
+ struct port {
+@@ -328,13 +381,76 @@ static int core_on(struct port *p)
+     return 0;
+ }
+ 
++static bool replug_match(char *hpm_path, void *data)
++{
++    u32 idx = *(u32 *)data;
++    size_t len = strlen(hpm_path);
++
++    return len >= 4 && !strncmp(hpm_path + len - 4, "hpm", 3) &&
++           (u32)(hpm_path[len - 1] - '0') == idx;
++}
++
++/* Whether the HPM has its application firmware up and a USB 2.0
++ * connection in the device role, and its data status. */
++static bool replug_back(tps6598x_dev_t *tps, u32 *ds, bool *down)
++{
++    u8 mode[4], word[4];
++
++    *down = true;
++    if (tps6598x_read(tps, HPM_REG_MODE, mode, 4) != 4 || le32(mode) != HPM_MODE_APP)
++        return false;
++    if (tps6598x_read(tps, HPM_REG_DATA_STATUS, word, 4) != 4)
++        return false;
++    *ds = le32(word);
++    *down = !(*ds & DS_CONNECTION);
++    return (*ds & DS_USB2_DEVICE) == DS_USB2_DEVICE;
++}
++
++static struct attempt *replug_attempt;
++
++/* A5's middle: Gaid, then the wait for the drop and the return. */
++static int replug_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
++{
++    UNUSED(hpm_path);
++    UNUSED(data);
++    struct attempt *a = replug_attempt;
++    bool down;
++    u32 ds = 0;
++
++    a->hpm = true;
++    a->gaid = tps6598x_write(tps, HPM_REG_CMD1, (const u8 *)"Gaid", 4) < 0 ? -1 : 0;
++    for (int ms = 0; ms <= REPLUG_WAIT_MS; ms += REPLUG_STEP_MS) {
++        bool back = replug_back(tps, &ds, &down);
++        if (down && a->drop_ms < 0)
++            a->drop_ms = ms;
++        if (back && a->drop_ms >= 0) {
++            a->back_ms = ms;
++            break;
++        }
++        mdelay(REPLUG_STEP_MS);
++    }
++    a->ds_after = ds;
++    a->ssps = tps6598x_powerup(tps);
++    return HPM_ACTION_STOP;
++}
++
++static void replug(u32 idx, struct attempt *a)
++{
++    a->gaid = -1;
++    a->drop_ms = -1;
++    a->back_ms = -1;
++    replug_attempt = a;
++    tps6598x_foreach_hpm(replug_match, replug_one, &idx);
++    replug_attempt = NULL;
++}
++
+ static void prepare(struct port *p, int n, struct attempt *a)
+ {
+     struct before *b = &p->before;
+ 
+     if (n == 0)
+         return;
+-    if ((n >= 2 && !b->ok_phy) || (n >= 3 && !b->ok_core)) {
++    if ((n >= 2 && !b->ok_phy) || (n >= 3 && n < 5 && !b->ok_core)) {
+         a->skipped = true;
+         return;
+     }
+@@ -346,9 +462,11 @@ static void prepare(struct port *p, int n, struct attempt *a)
+         write32(p->usb2phy + P_SIG, b->sig);
+         write32(p->usb2phy + P_MISCTUNE, b->misctune | P_MISCTUNE_APBCLK | P_MISCTUNE_REFCLK);
+     }
++    if (n == 5)
++        replug((u32)(p - ports), a);
+     usb2_on(p);
+     if (n >= 3)
+-        a->core = core_on(p);
++        a->core = (n == 5 && !b->ok_core) ? -3 : core_on(p);
+     dwc3_release(p);
+ }
+ 
+@@ -363,7 +481,7 @@ void vmlab_usb_path_dwc3(uintptr_t regs)
+     if (!p)
+         return;
+ 
+-    bool susphy = (current && p == current_port) ? current == &p->a[4] : p->susphy;
++    bool susphy = (current && p == current_port) ? current >= &p->a[4] : p->susphy;
+     if (susphy)
+         set32(regs + DWC3_GUSB2PHYCFG(0), DWC3_GUSB2PHYCFG_SUSPHY);
+     if (current && p == current_port)
+@@ -383,6 +501,7 @@ static void watch(struct port *p, dwc3_dev_t *dev, struct attempt *a)
+         else if (DSTS_SOFFN(a->dsts) != first_sof)
+             a->sof_moved = true;
+         usb_dwc3_handle_events(dev);
++        a->dctl = read32(p->drd + DWC3_DCTL);
+         if (a->events || a->sof_moved) {
+             a->host = true;
+             return;
+@@ -414,6 +533,8 @@ void vmlab_usb_path(void)
+         for (int n = 0; n < ATTEMPTS; n++) {
+             struct attempt *a = &p->a[n];
+ 
++            if (!attempt_runs(n))
++                continue;
+             a->run = true;
+             prepare(p, n, a);
+             if (a->skipped) {
+@@ -437,7 +558,7 @@ void vmlab_usb_path(void)
+                    a->host ? "host" : dev ? "no host" : "no DWC3", a->events);
+             if (a->host) {
+                 p->host_at = n;
+-                p->susphy = n == 4;
++                p->susphy = n >= 4;
+                 break;
+             }
+         }
+@@ -492,14 +613,19 @@ void vmlab_usb_path_print(void)
+         }
+         if (p->host_at >= 0)
+             printf(" host at A%d %s\n", p->host_at, attempt_name[p->host_at]);
++#ifdef VMLAB_USB_REPLUG
++        else
++            printf(" no host in A0 and A5\n");
++#else
+         else
+             printf(" no host in A0 to A4\n");
++#endif
+ 
+         for (int n = 0; n < ATTEMPTS; n++) {
+             struct attempt *a = &p->a[n];
+ 
+             if (!a->run)
+-                break;
++                continue;
+             printf("usb%d A%d %-6s:", idx, n, attempt_name[n]);
+             if (a->skipped) {
+                 printf(" skipped, no iBoot state\n");
+@@ -509,10 +635,61 @@ void vmlab_usb_path_print(void)
+                    a->cfg, a->dsts, a->events, a->sof_moved ? "moved" : "still");
+             if (n >= 3)
+                 printf(" core %d", a->core);
++#ifdef VMLAB_USB_REPLUG
++            printf(" run %d", (a->dctl & DWC3_DCTL_RUN_STOP) ? 1 : 0);
++#endif
+             printf(" %s\n", a->host ? "HOST" : "none");
++            if (n == 5) {
++                printf("usb%d A5 hpm   :", idx);
++                if (!a->hpm) {
++                    printf(" no hpm, no Gaid\n");
++                    continue;
++                }
++                printf(" gaid %d drop ", a->gaid);
++                if (a->drop_ms >= 0)
++                    printf("%d ms", a->drop_ms);
++                else
++                    printf("never");
++                printf(" back ");
++                if (a->back_ms >= 0)
++                    printf("%d ms", a->back_ms);
++                else
++                    printf("never");
++                printf(" ds %08x ssps %d\n", a->ds_after, a->ssps);
++            }
++        }
++    }
++#ifdef VMLAB_REBOOT_S
++    for (int idx = 0; idx < PORTS; idx++)
++        if (ports[idx].host_at >= 0)
++            return;
++    printf("restart in %d s: no host in any attempt. A host that comes first calls it off.\n",
++           VMLAB_REBOOT_S);
++#endif
++}
++
++#ifdef VMLAB_REBOOT_S
++/* Whether a host appeared on a running DWC3 since the wait began: an event
++ * in its buffer or a moving start-of-frame number. */
++static bool host_came(u32 *sof, int *at)
++{
++    for (int idx = 0; idx < PORTS; idx++) {
++        struct port *p = &ports[idx];
++
++        if (!p->found || !(read32(p->drd + DWC3_DCTL) & DWC3_DCTL_RUN_STOP))
++            continue;
++        /* An event counts only on a port whose HPM reported a USB 2.0
++         * device connection: a charger's port may raise one too. */
++        u32 dsts = read32(p->drd + DWC3_DSTS);
++        bool event = p->usb2 && (read32(p->drd + DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK);
++        if (event || DSTS_SOFFN(dsts) != sof[idx]) {
++            *at = idx;
++            return true;
+         }
+     }
++    return false;
+ }
++#endif
+ 
+ /* After the page. */
+ void vmlab_usb_path_end(void)
+@@ -522,8 +699,20 @@ void vmlab_usb_path_end(void)
+         if (ports[idx].host_at >= 0)
+             return;
+     printf("vmlab: no host in any attempt, restart in %d s\n", VMLAB_REBOOT_S);
+-    for (int s = 0; s < VMLAB_REBOOT_S; s++)
+-        mdelay(1000);
++
++    u32 sof[PORTS] = {0};
++    for (int idx = 0; idx < PORTS; idx++)
++        if (ports[idx].found)
++            sof[idx] = DSTS_SOFFN(read32(ports[idx].drd + DWC3_DSTS));
++    for (int ms = 0; ms < VMLAB_REBOOT_S * 1000; ms += WATCH_STEPMS) {
++        int at;
++        if (host_came(sof, &at)) {
++            printf("vmlab: usb%d: a host after %d s, no restart\n", at, ms / 1000);
++            return;
++        }
++        mdelay(WATCH_STEPMS);
++    }
++    printf("vmlab: restart now\n");
+     reboot();
+ #endif
+ }

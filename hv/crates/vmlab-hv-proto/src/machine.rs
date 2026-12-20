@@ -169,6 +169,16 @@ pub struct MachineDescription {
     /// `apple_typec_host`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_usb2_phy_gate: bool,
+    /// The USB 2.0 wires of the port of `apple_typec_host` also pass an
+    /// eUSB2 repeater that is in step with the port's USB 2.0 PHY only
+    /// after the port controller made a new connection while that PHY was
+    /// off (phase macos-m1 MC6s, card #2857, after Linux's
+    /// `dwc3-apple.c`): a model of a Mac on which the connection made
+    /// before m1n1 ran leaves the repeater out of step, and the port
+    /// controller's soft reset `Gaid` makes a new one. False, the default:
+    /// no repeater. Only with `apple_typec_host`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apple_usb2_repeater_gate: bool,
 }
 
 /// An EPIC endpoint of the display coprocessor of an Apple machine that the
