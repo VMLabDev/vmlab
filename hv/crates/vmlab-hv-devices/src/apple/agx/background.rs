@@ -340,10 +340,10 @@ pub fn uniform_halves(
                 word.buffer
             )
         })?;
-        for (i, pair) in bytes.chunks_exact(2).enumerate() {
+        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
             let half = word.start as usize + i;
             if let Ok(half) = u16::try_from(half) {
-                out.insert(half, u16::from_le_bytes([pair[0], pair[1]]));
+                out.insert(half, u16::from_le_bytes(*pair));
             }
         }
     }
