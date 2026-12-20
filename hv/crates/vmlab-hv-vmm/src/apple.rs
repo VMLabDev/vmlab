@@ -3335,7 +3335,7 @@ fn user_tree(
     );
     for (node, reason) in &filled.removed {
         log::info!(
-            "apple: the device tree's node {node} is taken out of the tree in memory, the file \
+            "apple: the device tree's {node} is taken out of the tree in memory, the file \
              is not changed (MQ4): {reason}"
         );
     }
