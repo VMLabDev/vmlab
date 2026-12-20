@@ -530,3 +530,133 @@ changed (O1 waits for the operator).
 - None outside the repo: our model's code (`apple.rs`,
   `apple/macos_tree.rs`), its logs, and the earlier sections of this
   report.
+
+# MS5f: macOS on 4 vCPUs, `/cpus` trimmed to the vCPU count (card #2886)
+
+Card #2886, 2026-12-20. Base: `next` at `0826aa826`. Work folder on
+helios: `b2886`. The disk was composed on helios from `next` by the
+compose test (exit 0, the checker accepted it), from the one restore
+image in `/home/vmlab/apple-assets`. Every boot runs the release
+`vmlab-hv` of the branch at `029d61db1` on a copy-on-write copy of that
+disk, 8 GiB, `com2` given, no display, no `gpu`, one boot at a time with
+no other boot or build of the card, beside other users' load (load
+average 4 to 8 of 32 threads). The harness is MS5e's (the agent client
+says hello from 8 s on and then runs `/bin/echo`). A boot ends 2 s after
+that exec answers, 4 s after the console's first panic line, or at
+330 s. Host times count from the start of vmlab-hv. By V6 and MD10 this
+section holds names, counts, sizes and host times only.
+
+## The result in short
+
+- R1. **4 vCPUs: 5 of 5** (g1 to g5). The agent answers at 227.1 s to
+  321.5 s (median 310.4 s), `/bin/echo` exits 0 in each, no console has
+  a panic line, and the model's log has no watchdog reset. S36 is gone.
+- R2. **8 vCPUs: unchanged** (e1). The agent answers at 267.2 s, and the
+  boot log names no CPU taken out and no count changed.
+- R3. **No new stop** in these 6 boots.
+- R4. The margin of 4 vCPUs to 330 s is small: three of the five
+  answers come after 310 s. The 8-vCPU boots of MS5e answered at
+  181.6 s to 248.5 s. Whether that is the fewer busy vCPUs or the load
+  of the host was not measured (out of scope, as S35 and the guest
+  clock).
+
+## What the tree names (measured)
+
+Read on helios from the boot set's tree by our own parser (a scratch
+reader of the work folder, in no commit), names and sizes only, and
+whether a value equals a count:
+
+- F1. `/cpus` has 8 children, `cpu0` to `cpu7`, each of 23 properties
+  of the same names. `cpu-id` is 0 to 7 in that order, `cluster-id` 0
+  for `cpu0` to `cpu3` and 1 for `cpu4` to `cpu7`. This is the order in
+  which vmlab-hv numbers its vCPUs (`apple/cpu.rs`: CPUs 0 to 3 the E
+  cluster), so the CPUs of a cpu-id below the vCPU count are the E
+  cluster first.
+- F2. Two properties outside `/cpus` count the tree's CPUs: `#main-cpus`
+  of `/arm-io/aic` (one word, equal to the count of CPUs) and `clusters`
+  of `/arm-io/pmgr` (two words, each equal to 4, the cores of a
+  cluster).
+- F3. Other names that hold `cpu` or `cluster` do not count them:
+  `numClusters` of `/arm-io/mca-switch` is not the count of clusters,
+  `cpms-dt-topology` of `/arm-io/pmgr/ppm` (8 words) holds no count of
+  CPUs or clusters, and `acc-impl` and `cpm-impl` of `/arm-io` are the
+  register blocks of the clusters, which the machine has whatever its
+  vCPUs. These stay as they are. The node `/arm-io/pmgr/clpc` is S35's
+  and was not touched.
+
+## The change (one commit and its tests)
+
+- **D7. The CPUs that the machine lacks are taken out of the tree in
+  memory** (`e53226995`, with `029d61db1` its formatting; MQ4 = O1).
+  `REMOVALS` has a row of the new kind `When::CpuBeyondVcpus`: parent
+  `/cpus`, node `*`, the reason S36. `macos_tree::fill` takes each child
+  of `/cpus` whose `cpu-id` is the vCPU count (`Inputs::vcpus`) or above
+  out, and then writes `#main-cpus` and `clusters` (F2) with the counts
+  of the CPUs that stay, a cluster with none left dropping off the end
+  of `clusters`; each only where it held the counts of the tree's CPUs.
+  The boot log has a line for each CPU taken out
+  (`macos_tree::removal_line`) and for each count changed
+  (`macos_tree::recount_line`). With 4 vCPUs that is `cpu4` to `cpu7`,
+  `#main-cpus` 4 and `clusters` one word of 4. The file on disk is not
+  changed.
+- **D6 of MS5e is replaced.** `check_cpus` still runs after the fill and
+  now refuses only a tree that cannot be trimmed: a CPU without a
+  `cpu-id` of one word, or two CPUs of one `cpu-id`, naming both counts.
+  0 vCPUs, and more than 8, are refused before as for every apple
+  machine. More vCPUs than the tree names CPUs is allowed as before:
+  the extra vCPUs are never started.
+- Tests: `a_machine_of_fewer_vcpus_keeps_the_first_cpus_of_the_tree`
+  (the made-up tree of an M1's 8 CPUs on 4 and on 2 vCPUs, and 6 keeping
+  both clusters),
+  `a_machine_of_as_many_vcpus_as_the_tree_keeps_its_cpus_and_counts`
+  (8 vCPUs, and the two-CPU tree on 3, unchanged),
+  `a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept`,
+  `a_tree_that_names_more_cpus_than_the_machine_has_is_trimmed_or_refused`
+  (assembly), and at the seam S1
+  `a_machine_of_fewer_vcpus_boots_with_the_cpus_it_lacks_taken_out_of_its_tree`.
+  The counts in the tests are the M1's two clusters of four of
+  `apple/cpu.rs`, no value of a user's tree.
+
+## The runs
+
+| Run | vCPUs, display | Agent answer | `/bin/echo` | End |
+|---|---|---|---|---|
+| g1 | 4, none | 227.1 s | exit 0 at 235.5 s | no panic, no watchdog reset |
+| g2 | 4, none | 227.6 s | exit 0 at 227.8 s | no panic, no watchdog reset |
+| g3 | 4, none | 321.5 s | exit 0 at 321.7 s | no panic, no watchdog reset |
+| g4 | 4, none | 310.4 s | exit 0 at 310.8 s | no panic, no watchdog reset |
+| g5 | 4, none | 315.9 s | exit 0 at 316.6 s | no panic, no watchdog reset |
+| e1 | 8, none | 267.2 s | exit 0 at 268.4 s | no panic, nothing trimmed |
+
+The consoles of g1 to g5 have 5,600 to 7,020 lines, against 2,593 of
+MS5e's f1 at 330 s.
+
+## The stops
+
+| Stop | What | State |
+|---|---|---|
+| S36 | A machine of 4 vCPUs stands still and the watchdog resets it | Fixed by D7: 5 of 5 boots of 4 vCPUs reach the agent |
+
+No new stop.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `0826aa826`, the
+  clean checkout's `git status --porcelain` empty. After the boots: exit
+  0 at `0826aa826` and at `029d61db1`, both checkouts' `git status
+  --porcelain` empty.
+- The composed disk, the boot set, the runs and their logs stayed in
+  `b2886` on helios and are removed at the end. No VM and no daemon of
+  the card is left.
+- What left helios: counts, sizes and host times, the names of the
+  children of `/cpus` and of the properties of F1 to F3, the values of
+  `cpu-id` and `cluster-id` (0 to 7, 0 and 1), whether a value equals a
+  count, the model's own log lines, and whether a console holds a panic
+  line. No console line of an Apple program, no guest address and no
+  register value of the guest.
+
+## Sources read (MS5f)
+
+- None outside the repo: our model's code (`apple.rs`, `apple/cpu.rs`,
+  `apple/macos_tree.rs`), its logs, the tree's names as above, and the
+  earlier sections of this report.

@@ -3326,6 +3326,7 @@ fn user_tree(
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         gpu: has_agx(desc),
+        vcpus: desc.vcpus,
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -3354,6 +3355,9 @@ fn user_tree(
     );
     for (removed, reason) in &filled.removed {
         log::info!("apple: {}", macos_tree::removal_line(removed, reason));
+    }
+    for (node, name, reason) in &filled.recounted {
+        log::info!("apple: {}", macos_tree::recount_line(node, name, reason));
     }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");

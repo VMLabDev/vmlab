@@ -1626,6 +1626,10 @@ pub struct Inputs<'a> {
     /// without one is headless, and the rows of [`REMOVALS`] of
     /// [`When::NoGpu`] apply to it (card #2859).
     pub gpu: bool,
+    /// The machine's vCPUs: CPU `n` of the machine is the tree's CPU of
+    /// `cpu-id` `n`, and the row of [`When::CpuBeyondVcpus`] takes the
+    /// CPUs at or above this count out (card #2886).
+    pub vcpus: u32,
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1667,6 +1671,10 @@ pub enum When {
     /// machine, whose GPU is outside its goal line. A machine with `gpu`
     /// keeps the node.
     NoGpu,
+    /// On a machine with fewer vCPUs than the tree names CPUs: the row's
+    /// node is `*`, each child of its parent whose `cpu-id` is the
+    /// machine's vCPU count ([`Inputs::vcpus`]) or above (card #2886).
+    CpuBeyondVcpus,
 }
 
 impl When {
@@ -1675,6 +1683,9 @@ impl When {
         match self {
             When::Always => true,
             When::NoGpu => !inputs.gpu,
+            // The fill takes only the CPUs at or above the count: a tree
+            // that names no more CPUs than the machine has loses none.
+            When::CpuBeyondVcpus => true,
         }
     }
 }
@@ -1685,6 +1696,14 @@ const DP_AUDIO_REASON: &str = "the machine has no model of the SIO coprocessor, 
      controller the audio interface of the DCP's endpoint av waits for at its start without \
      end, holding the registry busy (MS6b, as S29). The audio of a display link is no part \
      of a stage up to the goal line";
+
+/// The reason of the row of the CPUs that the machine lacks (MS5f, card
+/// #2886, S36 of `MS5-REPORT.md`).
+const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, and starts \
+     only its own: with the 8 CPUs of an M1's tree and 4 vCPUs the kernel waited for the CPUs \
+     that never start and the watchdog reset the machine again and again (S36). The tree in \
+     memory keeps the CPUs whose cpu-id is below the vCPU count, the E cluster first, as the \
+     machine numbers its vCPUs";
 
 /// The nodes, and the properties of nodes, that [`fill`] takes out of the
 /// tree in memory, each with its reason (the operator's answer MQ4 = O1 of
@@ -1728,6 +1747,19 @@ const DP_AUDIO_REASON: &str = "the machine has no model of the SIO coprocessor, 
 /// interface ends its start and the registry is not held busy; without
 /// only the audio node's DMA properties the kernel stops with a data
 /// abort (run t2).
+///
+/// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
+/// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
+/// tree's CPUs loses each child of `/cpus` whose `cpu-id` is its vCPU
+/// count or above. vCPU `n` is CPU `n` of the machine, and CPUs 0 to 3 are
+/// the E cluster, so the E cluster's CPUs stay first. The two properties
+/// that count the CPUs of the tree, `#main-cpus` of `/arm-io/aic` (the
+/// count of CPUs) and `clusters` of `/arm-io/pmgr` (the count of cores of
+/// each cluster, a word a cluster by `cluster-id`), then count only the
+/// CPUs that stay, a cluster with none left dropping off the end of
+/// `clusters` ([`Filled::recounted`]). Each is changed only where it
+/// holds the counts of the tree's CPUs, so a tree whose property means
+/// something else keeps it.
 pub const REMOVALS: &[Removal] = &[
     Removal {
         parent: "/arm-io/sep/iop-sep-nub",
@@ -1791,6 +1823,13 @@ pub const REMOVALS: &[Removal] = &[
                  firmware for a recovery (S32)",
         when: When::NoGpu,
     },
+    Removal {
+        parent: "/cpus",
+        node: "*",
+        properties: &[],
+        reason: CPU_REASON,
+        when: When::CpuBeyondVcpus,
+    },
 ];
 
 /// The boot log's line for an entry of [`Filled::removed`]: a node is its
@@ -1806,6 +1845,103 @@ pub fn removal_line(removed: &str, reason: &str) -> String {
     )
 }
 
+/// The boot log's line for an entry of [`Filled::recounted`].
+pub fn recount_line(node: &str, property: &str, reason: &str) -> String {
+    format!(
+        "the device tree's property {property} of {node} counts only the CPUs that stay in the \
+         tree in memory, the file is not changed (MQ4): {reason}"
+    )
+}
+
+/// The `cpu-id` of a child of `/cpus`, where it has one of one word.
+fn cpu_id(cpu: &Node) -> Option<u32> {
+    cpu.property("cpu-id")
+        .filter(|id| id.len() == 4)
+        .and_then(word)
+}
+
+/// The words of a property that is a whole number of words.
+fn words(value: &[u8]) -> Option<Vec<u32>> {
+    value
+        .len()
+        .is_multiple_of(4)
+        .then(|| value.chunks(4).filter_map(word).collect())
+}
+
+/// The count of cores of each cluster, by `cluster-id`, of the CPUs of
+/// `cpus`; `None` where a CPU has no `cluster-id` of one word.
+fn cluster_counts(cpus: &[Node]) -> Option<Vec<u32>> {
+    let mut counts: Vec<u32> = Vec::new();
+    for cpu in cpus {
+        let id = cpu
+            .property("cluster-id")
+            .filter(|id| id.len() == 4)
+            .and_then(word)? as usize;
+        if id >= counts.len() {
+            counts.resize(id + 1, 0);
+        }
+        counts[id] += 1;
+    }
+    Some(counts)
+}
+
+/// The row of [`When::CpuBeyondVcpus`] (MS5f, card #2886): each child of
+/// `/cpus` whose `cpu-id` is `vcpus` or above goes, and the properties
+/// that count the tree's CPUs count those that stay (see [`REMOVALS`]). A
+/// CPU without a `cpu-id` stays, and [`check_cpus`] refuses the machine
+/// where it is one too many.
+fn trim_cpus(
+    root: &mut Node,
+    removal: &Removal,
+    vcpus: u32,
+    removed: &mut Vec<(String, &'static str)>,
+    recounted: &mut Vec<(String, String, &'static str)>,
+) {
+    let Some(cpus) = root.at_mut(removal.parent) else {
+        return;
+    };
+    let before = cpus.children.clone();
+    if before.len() <= vcpus as usize {
+        return;
+    }
+    cpus.children
+        .retain(|cpu| cpu_id(cpu).is_none_or(|id| id < vcpus));
+    let after = cpus.children.clone();
+    if after.len() == before.len() {
+        return;
+    }
+    for cpu in &before {
+        if cpu_id(cpu).is_some_and(|id| id >= vcpus) {
+            removed.push((
+                join(removal.parent, cpu.name().unwrap_or("")),
+                removal.reason,
+            ));
+        }
+    }
+    let mut recount = |path: &str, name: &str, old: Vec<u32>, new: Vec<u32>| {
+        let Some(node) = root.at_mut(path) else {
+            return;
+        };
+        if node.property(name).and_then(words) != Some(old) {
+            return;
+        }
+        node.set(name, new.iter().flat_map(|w| w.to_le_bytes()).collect());
+        recounted.push((path.to_string(), name.to_string(), removal.reason));
+    };
+    recount(
+        "/arm-io/aic",
+        "#main-cpus",
+        vec![before.len() as u32],
+        vec![after.len() as u32],
+    );
+    if let (Some(old), Some(mut new)) = (cluster_counts(&before), cluster_counts(&after)) {
+        while new.last() == Some(&0) {
+            new.pop();
+        }
+        recount("/arm-io/pmgr", "clusters", old, new);
+    }
+}
+
 /// The tree after the fills, and what they did.
 #[derive(Clone, Debug)]
 pub struct Filled {
@@ -1813,6 +1949,10 @@ pub struct Filled {
     /// Each node taken out by [`REMOVALS`], its path, and each property,
     /// its node's path and its name: with the reason.
     pub removed: Vec<(String, &'static str)>,
+    /// Each property that counts the tree's CPUs and now counts only those
+    /// that the row of [`When::CpuBeyondVcpus`] left: its node, its name
+    /// and the reason.
+    pub recounted: Vec<(String, String, &'static str)>,
     /// Each property written: its node, its name and its class.
     pub written: Vec<(String, String, &'static str)>,
     /// Each property that the tree has and a pending row leaves: its node,
@@ -1891,19 +2031,22 @@ fn targets(root: &Node, path: &str) -> Vec<String> {
     }
 }
 
-/// Whether a machine of `vcpus` vCPUs has every CPU that the tree names
-/// under `/cpus` (MS5e, card #2883). The machine starts only the CPUs it
-/// has. With 4 vCPUs and the 8 CPUs of an M1's tree the kernel started
-/// only some of CPUs 1 to 3, the boot stood still, and the watchdog reset
-/// the machine about 65 s after each start, with no panic line. A tree
-/// without `/cpus` passes.
+/// Whether a machine of `vcpus` vCPUs has every CPU that the filled tree
+/// names under `/cpus` (MS5e, card #2883). The machine starts only the
+/// CPUs it has, and with fewer the boot stood still until the watchdog
+/// reset the machine (S36). The fill takes the CPUs at or above the vCPU
+/// count out by their `cpu-id` (MS5f, card #2886), so this refuses only a
+/// tree that cannot be trimmed so: a CPU without a `cpu-id` of one word,
+/// or two CPUs of one `cpu-id`. A tree without `/cpus` passes.
 pub fn check_cpus(root: &Node, vcpus: u32) -> Result<(), String> {
     let named = root.at("/cpus").map_or(0, |cpus| cpus.children.len());
     if named > vcpus as usize {
         return Err(format!(
-            "the tree names {named} CPUs under /cpus and the machine has {vcpus} vCPUs: \
-             the machine starts only its own, the boot stands still and the watchdog resets \
-             the machine; give the machine {named} vCPUs"
+            "the tree names {named} CPUs under /cpus after the CPUs of a cpu-id of {vcpus} or \
+             above were taken out, and the machine has {vcpus} vCPUs: a CPU without a cpu-id \
+             of one word, or two CPUs of one cpu-id, cannot be taken out, and the kernel would \
+             wait for the CPUs that never start; give each CPU its own cpu-id or the machine \
+             {named} vCPUs"
         ));
     }
     Ok(())
@@ -2145,8 +2288,19 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     }
     // The removals come first, so that no row fills a node that goes.
     let mut removed = Vec::new();
+    let mut recounted = Vec::new();
     for removal in REMOVALS {
         if !removal.when.applies(inputs) {
+            continue;
+        }
+        if removal.when == When::CpuBeyondVcpus {
+            trim_cpus(
+                &mut root,
+                removal,
+                inputs.vcpus,
+                &mut removed,
+                &mut recounted,
+            );
             continue;
         }
         let Some(parent) = root.at_mut(removal.parent) else {
@@ -2235,6 +2389,7 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     Ok(Filled {
         tree: root,
         removed,
+        recounted,
         written,
         pending,
         zeroed,
