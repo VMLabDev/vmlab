@@ -650,28 +650,33 @@ const KEPT_JOBS: usize = 64;
 
 impl Renderer for NullRenderer {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
-        let mut checked = Vec::with_capacity(job.attachments.len() + 1);
-        if job.stream != 0 {
-            checked.push(job.stream);
-        }
-        for (address, _) in &job.attachments {
-            checked.push(*address);
-        }
         if self.jobs.len() == KEPT_JOBS {
             self.jobs.remove(0);
         }
         self.jobs.push(job.clone());
-        for va in checked {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| RenderError::Fault {
-                    va,
-                    write: false,
-                    fault,
-                })?;
-        }
-        Ok(())
+        check_mapped(job, users)
     }
+}
+
+/// GZ4: an address the job reads that does not map in its context is a
+/// GPU fault before anything runs. That is its control stream. Its
+/// attachments are not read (card #2867, GPU YC5, stop G12): they name
+/// the buffers whose compression errors the firmware checks
+/// (`has_attachments` in Asahi's `fw/microseq.rs`), and Apple's driver of
+/// 13.5 gives a fragment job an attachment at an address that maps in no
+/// context, which the model took for a fault and halted on.
+pub fn check_mapped(job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+    if job.stream == 0 {
+        return Ok(());
+    }
+    users
+        .translate(job.vm_slot, job.stream)
+        .map(|_| ())
+        .map_err(|fault| RenderError::Fault {
+            va: job.stream,
+            write: false,
+            fault,
+        })
 }
 
 /// Why a run command failed, once its stamps are known.

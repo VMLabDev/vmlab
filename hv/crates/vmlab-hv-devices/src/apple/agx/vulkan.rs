@@ -625,22 +625,10 @@ impl VulkanRenderer {
 
 impl Renderer for VulkanRenderer {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
-        // GZ4: every address the job names must map in its context, else
-        // the job is a GPU fault, as with the renderer of GZ3.
-        let mut checked = Vec::with_capacity(job.attachments.len() + 1);
-        if job.stream != 0 {
-            checked.push(job.stream);
-        }
-        checked.extend(job.attachments.iter().map(|(address, _)| *address));
-        for va in checked {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| RenderError::Fault {
-                    va,
-                    write: false,
-                    fault,
-                })?;
-        }
+        // GZ4: the stream must map in its context, else the job is a GPU
+        // fault, as with the renderer of GZ3 (card #2867: not the
+        // attachments).
+        super::queue::check_mapped(job, users)?;
         // GD32: the job's deadline runs from here.
         self.job_started = std::time::Instant::now();
         if let Some(gpu) = self.gpu.as_mut() {

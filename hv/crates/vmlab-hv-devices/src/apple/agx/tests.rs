@@ -845,17 +845,12 @@ struct Seen(Arc<Mutex<Vec<Job>>>);
 impl Renderer for Seen {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
         self.0.lock().unwrap().push(job.clone());
-        for va in std::iter::once(job.stream)
-            .filter(|va| *va != 0)
-            .chain(job.attachments.iter().map(|(va, _)| *va))
-        {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| RenderError::Fault {
-                    va,
-                    write: false,
-                    fault,
-                })?;
+        super::queue::check_mapped(job, users)?;
+        // As a write-back does, the attachments' pages are looked up
+        // through the cache; one that does not map is no fault (card
+        // #2867).
+        for (va, _) in &job.attachments {
+            let _ = users.translate(job.vm_slot, *va);
         }
         Ok(())
     }
@@ -1464,6 +1459,44 @@ fn a_pipe_message_with_no_doorbell_is_taken_at_the_firmwares_next_look() {
     // Taken once: the next look finds nothing.
     assert_eq!(look(&mut asc), vec![]);
     assert_eq!(seen.0.lock().unwrap().len(), 2);
+}
+
+/// P3 (card #2867, GPU YC5, stop G12): a fragment job whose attachment
+/// maps in no context runs, as Apple's driver of 13.5 gives one. The
+/// firmware does not read an attachment: no fault, no halt, both jobs
+/// retire in one `Flag`. A stream that does not map still faults
+/// (`a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume`).
+#[test]
+fn a_fragment_job_whose_attachment_does_not_map_runs_with_no_fault() {
+    use super::queue::op;
+    let (mut asc, scene, seen) = gpu_with_job();
+    scene.kwrite64(
+        fuzzing::FRAG_MICROSEQ + op::start_fragment::ATTACHMENTS,
+        UNMAPPED,
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        event(&scene, 0),
+        (
+            event_msg::FLAG,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    let jobs = seen.0.lock().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].attachments[0].0, UNMAPPED);
+    drop(jobs);
+    assert_eq!(fault_register(&mut asc), 0);
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert!(queues.halt.is_none());
 }
 
 /// A renderer that takes the given nanoseconds of the clock it shares and
