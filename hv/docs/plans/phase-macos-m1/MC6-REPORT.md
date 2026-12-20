@@ -11093,9 +11093,8 @@ passed it.
   values: a pair for each thread, at the thread switch, as the
   published `osfmk/arm64/cswitch.s` of XNU 8796.141.3 says of the ROP
   key. All writes are at EL2, not guarded.
-- F2. `APCTL_EL1`: each vCPU sets bits 0, 3 and 4 at its start and
-  clears bit 2 (the reset value has bits 2 and 3). After that only bit
-  1 changes: the guarded level sets it and clears it again at once,
+- F2. `APCTL_EL1`: each vCPU sets bit 0 (the Apple mode) at its
+  start. After that only bit 1 changes: the guarded level sets it and clears it again at once,
   about 467 thousand times in a1. The published
   `osfmk/arm/pmap/pmap.c` of 8796 names the place: the guarded code
   signs a user pointer between `ml_enable_user_jop_key` and
@@ -11161,15 +11160,14 @@ passed it.
 
 - F8. With S27 gone, 4 boots of 42 on `57f4a2fe6` end in a panic whose
   line has the form of a lock timeout of XNU 8796: g1 at 51.1 s (the
-  interlock of a mutex, `osfmk/kern/lock_mtx.c`, a wait of 12584562
-  ticks of 24 MHz against a timeout of 12582912, 0.52 s), k4 at 75.2 s
-  and m2 at 32.2 s (a ticket spinlock, `lock_ticket.c`, in m2 a wait
-  of 3000104 ticks against 3000000, 0.125 s), m4 at 34.8 s (a
+  interlock of a mutex, `osfmk/kern/lock_mtx.c`, a wait of 0.52 s),
+  k4 at 75.2 s and m2 at 32.2 s (a ticket spinlock, `lock_ticket.c`,
+  in m2 a wait of 0.125 s), m4 at 34.8 s (a
   spinlock, `locks.c`, 0.52 s). k4 and the m runs ran one at a time.
-- F9. The line of m2 gives the lock's state: the ticket served is
-  0xf0, the next free one 0xf3, the panicking vCPU waits for 0xf1, and
-  the lock has no owner (owner 0, CPU -1). So the lock was released
-  and handed to the waiter of ticket 0xf0, and that vCPU did not take
+- F9. The line of m2 gives the lock's state: the ticket before the
+  one the panicking vCPU waits for is served, and the lock has no
+  owner. So the lock was released and handed to the waiter of the
+  served ticket, and that vCPU did not take
   it for 0.125 s. In m4 the owner is a thread that runs on CPU 0, and
   it holds the lock for 0.52 s. In m4 no vCPU stood still on the host:
   the detector of F11 shows two slices above 0.1 s in the whole boot,
@@ -11346,10 +11344,11 @@ the checker accepts it), 8 vCPUs, a copy-on-write copy a boot.
   the end, and the scratch edits were taken off the scratch worktree.
   No VM and no daemon of this card is left.
 - No byte, hash or value of an Apple file is in a commit. The tests
-  use made-up programs, keys and pointers. The numbers of this section
-  are bit numbers of registers that published texts name, counts of
-  writes, exception classes, tick counts and ticket numbers of single
-  runs, and host times.
+  use made-up programs, keys, pointers and values of `APCTL_EL1`. The
+  numbers of this section are bit numbers of registers that published
+  texts name, counts of writes, exception classes, durations and host
+  times. No value that the guest wrote to a register is given (review
+  of 2026-12-20).
 - What left helios in the session: counts, times, our model's own log
   lines with addresses masked, the low 16 to 24 bits of some guest
   program counters, bit patterns of `APCTL_EL1` and of SCTLR's enable

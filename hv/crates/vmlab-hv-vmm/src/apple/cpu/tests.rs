@@ -675,8 +675,9 @@ mod p2 {
         let program = |mode: bool| {
             let mut words = Vec::new();
             if mode {
-                // Bits 0, 3 and 4, as the 13.5 kernel writes it.
-                words.extend([0xd280_0324, msr(u32::from(APCTL), 4)]); // movz x4, #0x19
+                // A value of this test: bit 0, the mode, and bit 5, a bit
+                // that only shows that the other bits are stored.
+                words.extend([0xd280_0424, msr(u32::from(APCTL), 4)]); // movz x4, #0x21
             }
             words.extend(SCTLR_ALL_KEYS);
             words.extend([
@@ -705,7 +706,7 @@ mod p2 {
             assert!(cpu.state.pac_el0_enables, "core {id}");
             assert_ne!(with[0], POINTER, "core {id}: signed");
             assert_eq!(with[1], POINTER, "core {id}: checked with EnDA clear");
-            assert_eq!(f.value(id, APCTL), Some(0x19), "the other bits are stored");
+            assert_eq!(f.value(id, APCTL), Some(0x21), "the other bits are stored");
         }
         // Another core of the same machine never set the mode.
         for id in [1, 5] {
@@ -717,7 +718,7 @@ mod p2 {
         // Clearing the mode gives SCTLR's bits back to every level.
         let mut words = program(true);
         words.extend([
-            0xd280_0184, // movz x4, #0xc
+            0xd280_0404, // movz x4, #0x20: bit 5 alone, the mode off
             msr(u32::from(APCTL), 4),
             0xaa00_03e6, // mov x6, x0
             AUTDA_X6_X1,
@@ -737,7 +738,7 @@ mod p2 {
     #[test]
     fn a_core_that_changes_its_keys_does_not_change_what_another_core_signs_and_checks() {
         const POINTER: u64 = 0x4000_0000;
-        let mut signer = vec![0xd280_0324, msr(u32::from(APCTL), 4)]; // movz x4, #0x19
+        let mut signer = vec![0xd280_0424, msr(u32::from(APCTL), 4)]; // movz x4, #0x21
         signer.extend(SCTLR_ALL_KEYS);
         signer.extend([
             msr(SCTLR_EL1, 4),
@@ -803,7 +804,7 @@ mod p2 {
         assert_eq!(regs[sysreg::index("APDAKeyLo_EL1")], 0xbeef);
         assert_eq!(regs[sysreg::index("APDAKeyHi_EL1")], 0);
         assert!(a.state.pac_el0_enables);
-        assert_eq!(f.value(0, APCTL), Some(0x19));
+        assert_eq!(f.value(0, APCTL), Some(0x21));
         // Core 4 ends with the key 1 in both halves and the mode of the
         // value 1.
         let other = results(&b);
