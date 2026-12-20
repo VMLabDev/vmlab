@@ -12407,3 +12407,98 @@ written.
 
 The list of `M1N1-SETUP.md`, "Sources", for card #2857. Nothing was
 copied.
+
+# MC6t (card #2861): the page is read without a photo, three more builds find no host (a warm and a cold reset of the port controller, and the port's own debug USB), and the next cause turns on zeus's kernel log of one window
+
+## The result in short
+
+- **F15. The record works.** A build now writes its page into a file on
+  `VMLABBOOT` before it restarts the Mac, and macOS reads it after
+  (`vmlab-record.patch`, M1N1-SETUP.md RS1 to RS4). Every try of this
+  card was read in full this way, with no photo and no hand at the Mac.
+- **F16. Try 1's question is answered** (R14). The warm reset `Gaid`
+  does drop and remake the connection of `hpm0` with the PHY off, and
+  still no host reaches the DWC3. L8 of MC6s is not the cause, or not
+  the whole cause.
+- **F17. A cold reset is no better** (T3, R15): `GAID` boots the
+  controller again and the result is the same.
+- **F18. macOS holds the port's data restricted** while nobody is logged
+  in (R16), which explains why zeus sees nothing under macOS. If the
+  restriction were kept in the controller's RAM, T3 would have cleared
+  it.
+- **F19. T4 took the SoC out of the path.** The port controller accepted
+  m1n1's own debug USB steps and put the DFU port's wires on its debug
+  device for 20 s. Whether zeus saw that device is in zeus's kernel log
+  of 09:16 to 09:21 UTC, which this worker could not read (Q4). That
+  reading names the next cause: the SoC side (C12, the ATC as Linux
+  configures it for a USB 3 connection) or the wires.
+- **F20. R12 of MC6s is explained** (R17): after the attempts the DWC3
+  of `usb0` fails its first endpoint command for want of the PHY's
+  clock, so the proxy never ran on `usb0` on any page.
+
+USB does not work yet; `#2815` stays on hold.
+
+## The stops (the chain rule)
+
+| Try | Build | Cause | Result |
+|---|---|---|---|
+| T1 (#2857) | replug | L8 | not read |
+| T2 | record (`3b741a1d`) | L8, read | `Gaid` drop 10 ms, back 170 ms, no host |
+| T3 | cold (`1848b9ad`) | C10 | `GAID` drop 10 ms, back 450 ms, no host |
+| T4 | kis (`3ebfb139`) | C11 | debug USB accepted for 20 s, then `GAID`; no host on the DWC3; zeus not read |
+
+Each build restarted the Mac by itself and macOS answered ssh 3 min 40 s
+to 4 min 10 s after the restart.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The record | `hv/scripts/m1n1-usb-path/vmlab-record.patch`, `build.sh <dir> record` | `nvme_write`; the header check of three given blocks; m1n1's console buffer written at the wait and before the restart; with a host, 20 s of enumeration, `USB WORKS`, the record, a restart |
+| A6, the cold reset | `vmlab-usb-cold.patch`, `build.sh <dir> cold` | `GAID` in place of `Gaid`, a wait of 10 s |
+| A7, the debug USB | `vmlab-usb-kis.patch`, `build.sh <dir> kis` | m1n1's `enter_kis` steps on `hpm0`, 20 s held, then A6 |
+| The port controller | `vmlab-hv-devices`, `apple/cd321x.rs` | `GAID` taken as `Gaid` (mark D) |
+
+No shared interface changed. The record's block numbers and tag are the
+Mac's and go to `build.sh` in its environment only.
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `gaid_in_capitals_is_the_cold_reset_and_boots_the_controller_again` | `vmlab-hv-devices` | `GAID` in the model |
+| `m1n1_with_the_record_patch_writes_the_page_into_the_record_file_and_restarts` | `vmlab-hv-tests`, `s1_apple` | The page in the three blocks (one gap, as on the J293), twice, the restart, and no other block of the disk changed |
+| `m1n1_with_the_record_patch_writes_nothing_when_a_block_lacks_its_header` | `s1_apple` | MR28: one block without its header, and the disk is unchanged |
+| `m1n1_with_the_record_patch_records_the_enumeration_of_a_host_and_restarts` | `s1_apple` | With the repeater gate the host answers at A5, gets an address, `USB WORKS` is in the record, and the Mac restarts |
+| `m1n1_with_the_cold_patch_sends_gaid_in_capitals_and_the_host_answers` | `s1_apple` | A6 in the model |
+| `m1n1_with_the_kis_patch_asks_for_the_debug_usb_then_resets_the_controller` | `s1_apple` | A7: the model refuses `LOCK`, nothing more of the debug USB is sent, `GAID` follows |
+
+The `s1_apple` tests need the builds (`VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD`,
+`_COLD`, `_KIS`, made with the test's own block numbers `64,66,67` and
+tag) and are not in the merge bar. All passed on helios.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary was
+disassembled or patched. The records hold m1n1's console (register words
+of the SoC's USB blocks and of the port controllers); they stay on m1
+(`/Users/vmlab/m1n1-stub/b2861/*.rec`) and in the card's worklog, not in
+the repo. On m1 the card wrote `/Users/vmlab/m1n1-stub/b2861/`,
+`m1n1/boot.bin` and `m1n1/rec.bin` of `VMLABBOOT`, ran `bless --nextonly`
+to the stub and `shutdown -r` four times, and read `ioreg`, `diskutil`
+and the raw `VMLABBOOT` partition. No 26.6 volume or container and no
+recovery was written; the startup disk stayed `Macintosh HD`.
+
+## Questions for the operator (MC6t, card #2861)
+
+- **Q4.** zeus's kernel log of 2026-12-20, 09:16 to 09:21 UTC: did a USB
+  device appear (an Apple vendor id) in T4's 20 s window? This worker
+  has no connection to zeus. The answer picks the next build (C12) or
+  the hand steps for the wires (M1N1-SETUP.md, "The causes").
+- **Q5.** Should the factory get a read-only connection to zeus
+  (`journalctl -k`, `lsusb`, `ls /dev/ttyACM*`), so that a try's result
+  on zeus is read in the same turn as its record?
+
+## Sources read (MC6t, card #2861)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2861.
