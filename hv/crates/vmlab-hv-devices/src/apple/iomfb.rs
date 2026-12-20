@@ -1045,6 +1045,30 @@ impl Iomfb {
         self.state.clone()
     }
 
+    /// The conversation as a stop of the CPU keeps it (card #2838): the
+    /// state without the scene, which the display keeps in any case.
+    pub fn keep_conversation(&self) -> IomfbState {
+        IomfbState {
+            scene: None,
+            ..self.state.clone()
+        }
+    }
+
+    /// Take back a conversation that a stop kept, with the display as it
+    /// is now: its mode, scene, swap count, power and matrix.
+    pub fn resume_conversation(&mut self, kept: IomfbState) {
+        self.state = IomfbState {
+            mode: self.state.mode,
+            scene: self.state.scene.take(),
+            swap_id: self.state.swap_id,
+            off: self.state.off,
+            matrix: self.state.matrix,
+            ..kept
+        };
+        self.publish();
+        log::info!("{}: the conversation goes on", self.name);
+    }
+
     pub fn restore(&mut self, state: IomfbState) {
         self.state = state;
         self.publish();

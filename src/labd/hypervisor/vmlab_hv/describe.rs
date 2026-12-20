@@ -222,6 +222,7 @@ pub(crate) fn container(
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
+        apple_usb2_phy_gate: false,
     })
 }
 
@@ -899,6 +900,7 @@ pub(crate) fn vm(
         balloon,
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
+        apple_usb2_phy_gate: false,
     })
 }
 
@@ -1156,6 +1158,7 @@ fn virt(
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
+        apple_usb2_phy_gate: false,
     })
 }
 
@@ -1364,6 +1367,7 @@ fn riscv_virt(
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
+        apple_usb2_phy_gate: false,
     })
 }
 
@@ -1659,6 +1663,7 @@ fn board_machine(
         balloon: None,
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
+        apple_usb2_phy_gate: false,
     })
 }
 

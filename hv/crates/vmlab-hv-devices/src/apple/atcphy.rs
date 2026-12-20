@@ -35,6 +35,9 @@
 //! - **The eFuse words** read 0 (D): no open text gives an M1's fuses, and
 //!   a fuse of 0 is a valid calibration code for the driver.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::apple::regfile::RegisterFile;
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
@@ -43,6 +46,7 @@ pub const CORE_SIZE: u64 = 0x4_c000;
 pub const LPDPTX_SIZE: u64 = 0x8000;
 pub const AXI2AF_SIZE: u64 = 0x4000;
 pub const PIPEHANDLER_SIZE: u64 = 0x4000;
+pub const USB2PHY_SIZE: u64 = 0x4000;
 
 /// The registers of `core` that the model derives (W4).
 pub const AUSPLL_APB_CMD_OVERRIDE: u64 = 0x2000;
@@ -248,6 +252,116 @@ impl Snapshot for Pipehandler {
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         self.file.restore_state(state)
+    }
+}
+
+/// The registers of the `usb2phy` block that [`Usb2Phy`] reads (W4,
+/// `atc.c`): the run value of `USBCTL`, the resets and the low-power bit
+/// of `CTL`, and the VBUS overrides and the host bits of `SIG`.
+pub const USB2PHY_USBCTL: u64 = 0x00;
+pub const USB2PHY_USBCTL_RUN: u32 = 2;
+pub const USB2PHY_CTL: u64 = 0x04;
+pub const USB2PHY_CTL_RESET: u32 = 1 << 0;
+pub const USB2PHY_CTL_PORT_RESET: u32 = 1 << 1;
+pub const USB2PHY_CTL_APB_RESET_N: u32 = 1 << 2;
+pub const USB2PHY_CTL_SIDDQ: u32 = 1 << 3;
+pub const USB2PHY_SIG: u64 = 0x08;
+pub const USB2PHY_SIG_VBUS_FORCE: u32 = 0xf;
+pub const USB2PHY_SIG_HOST: u32 = 7 << 12;
+
+/// The `usb2phy` block of one type C PHY (cards Z13 and #2840): a register
+/// file, as m1n1 and Linux write it, that also says whether the PHY is in
+/// the state that Linux's driver leaves it in for the device role
+/// ([`Usb2Phy::powered`]): `atcphy_usb2_power_on` then
+/// `atcphy_usb2_set_mode` (W4): no reset, the APB reset released, out of
+/// low power, the run value, both VBUS overrides on and the host bits
+/// clear. m1n1 v1.9.9 leaves the APB reset asserted (W2, `src/usb.c`).
+/// The machine gates a port's USB 2.0 wires on that state only when its
+/// description asks for it (`apple_usb2_phy_gate`, MC6q, mark D: whether
+/// the Mac needs it is what the visit measures); otherwise the flag is
+/// kept and read by nothing.
+pub struct Usb2Phy {
+    file: RegisterFile,
+    powered: Arc<AtomicBool>,
+}
+
+impl Usb2Phy {
+    pub fn named(id: impl Into<String>) -> Self {
+        let phy = Self {
+            file: RegisterFile::named(USB2PHY_SIZE, id),
+            powered: Arc::new(AtomicBool::new(false)),
+        };
+        phy.derive();
+        phy
+    }
+
+    /// The flag of the powered-on state, which the machine hands to the
+    /// DWC3's device half of the port.
+    pub fn powered(&self) -> Arc<AtomicBool> {
+        self.powered.clone()
+    }
+
+    fn derive(&self) {
+        let usbctl = read32(&self.file, USB2PHY_USBCTL);
+        let ctl = read32(&self.file, USB2PHY_CTL);
+        let sig = read32(&self.file, USB2PHY_SIG);
+        let held = USB2PHY_CTL_RESET | USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_SIDDQ;
+        let on = usbctl & 7 == USB2PHY_USBCTL_RUN
+            && ctl & held == 0
+            && ctl & USB2PHY_CTL_APB_RESET_N != 0
+            && sig & USB2PHY_SIG_VBUS_FORCE == USB2PHY_SIG_VBUS_FORCE
+            && sig & USB2PHY_SIG_HOST == 0;
+        if self.powered.swap(on, Ordering::SeqCst) != on {
+            log::info!(
+                "{}: the USB 2.0 PHY is {}",
+                self.file.state_id(),
+                if on {
+                    "powered on for the device role"
+                } else {
+                    "not powered on for the device role"
+                }
+            );
+        }
+    }
+
+    /// The 32-bit register at `offset`, for the machine and its tests.
+    pub fn read32(&self, offset: u64) -> u32 {
+        read32(&self.file, offset)
+    }
+}
+
+impl BusDevice for Usb2Phy {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        self.file.read(offset, data);
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        self.file.write(offset, data);
+        self.derive();
+    }
+}
+
+impl Resettable for Usb2Phy {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        self.file.reset()?;
+        self.derive();
+        Ok(())
+    }
+}
+
+impl Snapshot for Usb2Phy {
+    fn state_id(&self) -> String {
+        self.file.state_id()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.file.save_state()
+    }
+
+    fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.file.restore_state(state)?;
+        self.derive();
+        Ok(())
     }
 }
 

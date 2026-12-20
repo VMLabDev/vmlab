@@ -11384,3 +11384,141 @@ the checker accepts it), 8 vCPUs, a copy-on-write copy a boot.
 - `VERIFICATION.md` of the CPU core (card #1607), `MC6-REPORT.md`
   (MC12j) and `DESIGN.md` (P5, ST1, T3) of this repo.
 - Our model's logs, on helios.
+
+# MC6q (card #2840): the port controller is satisfied, the fault is between the DWC3 and the connector, a build that tries Linux's PHY bring-up step by step, and one last visit before builds go over a FAT partition
+
+The report of card #2840. Its source is overseer mail 2054 of
+2026-12-19 and the worklog of the card: the pages of the role build of
+MC6p (card #2813) at W7 and W8 (a), with zeus seeing no USB event. The
+method, the operator's steps and the codes `R`, `L`, `N`, `X`, `J`, `V`,
+`G` and `MR` are in `M1N1-SETUP.md`, section "The USB 2.0 path after
+the port controller, and later builds without a visit". The register
+values of the pages are in the card and its worklog and not in this
+repo (Q35 = O2); this section names bits. Every *measured* fact is from
+helios on 2026-12-19 and 20, as the account vmlab, in the work folder
+`b2840`, and from the Mac `m1` over its connection, read-only (one
+`diskutil list internal`).
+
+## The result in short
+
+- **F1. The cause of the clear data status of the first page is the
+  partner** (R1, R2, L1). The Mac's port was already the device (status
+  bit 6 clear) with a Power Delivery contract to zeus's USB-C port, and
+  the controller made no data connection. With a USB-A host on the
+  same port (W8 (a)) it reports a USB 2.0 connection in the device role
+  by itself, with no command. No source read has a data control
+  register or a mux command for the CD321x; Linux sends it `SSPS` alone.
+- **F2. With the USB-A host the port controller is satisfied and the
+  DWC3 never sees the bus** (R3, R6): the DWC3 runs, its link is in the
+  high-speed suspend state, its frame number is 0 and it has no event.
+  So the fault is between the DWC3 and the connector: the USB 2.0 PHY
+  of the type C PHY, the eUSB2 repeater behind it, or the DWC3's PHY
+  interface.
+- **F3. m1n1 and Linux bring that PHY up differently in six points**
+  (L2): m1n1 leaves the PHY's APB reset asserted (bit 2 of `CTL`,
+  `usb_phy_bringup`), writes two constants where Linux reads,
+  modifies and writes, never powers the ATC core, never clamps the DWC3
+  meanwhile, and never sets `SUSPHY`. The sources do not say which one
+  the J293 needs, so the cause is named to the PHY, not to one bit
+  (L3).
+- **F4. The build tries them in turn** (N1 to N3): `hv/scripts/
+  m1n1-usb-path/vmlab-usb-path.patch` on top of the screen page and the
+  role patches, `VMLAB_USB_PATH=1`. A0 (m1n1 as it is) to A4 (Linux's
+  order, iBoot's registers, the ATC core, `SUSPHY`), each cumulative,
+  each watched 3 s for a bus reset or a frame, stopping at the first a
+  host answers; the page names the attempt. `VMLAB_REBOOT_S=<n>` adds
+  a restart after a page with no host.
+- **F5. Built on helios** (N4): `/home/vmlab/src/stc/b2840/chain/page/
+  m1n1-1.9.9/build/m1n1.bin`, 3,866,624 bytes, SHA-256 `820d44f0`; two
+  builds of one commit gave one hash. The stage 1 (N5) builds with
+  `CHAINLOADING=1`.
+- **F6. Tested in the model** (X1 to X3): with a machine whose USB 2.0
+  wires need Linux's power-on (`apple_usb2_phy_gate`), A0 gets no host,
+  A1 does, and the host of the model enumerates 1209:316d. A stage 1
+  with a partition UUID of ours loads the page build from a FAT32
+  partition of the machine's NVMe disk and runs it. No USB device of
+  helios was opened.
+- **F7. One more visit, then none if one command works** (the section
+  "Does a new build need a visit?"): `kmutil` from the stub's Recovery
+  is the only way to change the boot object, so the MC6q build needs
+  the visit V1 to V5. That visit installs the stage 1, which loads
+  `m1n1/boot.bin` from a FAT partition that macOS can rewrite over ssh
+  (J1 to J3). Whether macOS can then start the stub once with no hand
+  (`bless --nextonly`, J4) is not tested (MR19); with it a later build
+  is G1 to G4, without it the startup picker at the Mac.
+
+## The stops (the chain rule)
+
+| Stop | Where | Fix | Test |
+|---|---|---|---|
+| After m1n1 stops and starts its gadget, it reads stale words of its event buffer and the host never enumerates | the model's DWC3 (`usb/dwc3.rs`) kept the write position of the device's event buffer over a soft reset | `DCTL.CSFTRST` starts the device half over and clears `GEVNTCOUNT` | `a_soft_reset_starts_the_event_buffer_over_and_the_host_enumerates_again` |
+
+One failure that was not a stop of the model: the first chain disk
+had a FAT32 of 64 MiB, under the 65525 clusters of FAT32, which m1n1's
+FAT reader takes as corrupted. `chain-model.sh` makes 512 MiB with
+clusters of one block.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The patch and its build | `hv/scripts/m1n1-usb-path/` | `vmlab-usb-path.patch`, `build.sh` (the page build, and the stage 1 with a partition UUID), `chain-model.sh` (the stage 1 and a disk for the model) |
+| The USB 2.0 PHY | `vmlab-hv-devices`, `apple/atcphy.rs` | `Usb2Phy`: the register file m1n1 and Linux write, and a flag for the state of Linux's power-on in the device role |
+| The DWC3 | `vmlab-hv-devices`, `usb/dwc3.rs`, `usb/dwc3/device.rs` | The link of the device half gated on that flag when the machine asks; a soft reset starts the device half over |
+| The machine | `vmlab-hv-vmm`, `apple.rs`; `vmlab-hv-proto`, `machine.rs` | `apple_usb2_phy_gate`, its check, and the gate on the port of `apple_typec_host` |
+
+`apple_usb2_phy_gate` is a new field of the shared `MachineDescription`
+(false by default and off the wire when false); the description
+literals of `vmlab` and of the hv crates got `false`. A machine without
+it is as before.
+
+The marks: the state that the gate waits for is E (Linux's
+`atc.c`); that the J293 needs it is D, the question of the visit. The
+soft reset of the event buffer is E (m1n1's driver, the guest).
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only` | `vmlab-hv-devices` | m1n1's five writes leave the flag clear, Linux's order sets it, the host role and a restore clear it |
+| `a_soft_reset_starts_the_event_buffer_over_and_the_host_enumerates_again` | `vmlab-hv-devices` | The stop above |
+| `the_usb2_phy_gate_needs_a_port_with_a_usb_host` | `vmlab-hv-vmm` | The check of the description, the PHY blocks at m1n1's places |
+| `apple_usb2_phy_gate_stays_off_the_wire_when_false` | `vmlab-hv-proto` | An older description means what it meant |
+| `m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers` | `vmlab-hv-tests`, `s1_apple` | X2, with the Mach-O of F5 in `VMLAB_HV_TEST_APPLE_M1N1_USB_PATH`. Not in the merge bar: it needs the build. Passed on helios |
+| `m1n1_stage_1_loads_the_path_build_from_a_fat_partition_of_the_disk` | `vmlab-hv-tests`, `s1_apple` | X3, with the directory of `chain-model.sh` in `VMLAB_HV_TEST_APPLE_M1N1_USB_CHAIN`. Not in the merge bar. Passed on helios |
+
+## Risks
+
+MR19 to MR23 of `M1N1-SETUP.md`. The largest: the page may say `no
+host in A0 to A4`. Then the sources read have no further difference,
+and the next step is a card of its own (the table "What each line of
+the page means").
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled or patched. `just ci::apple-assets` was green before
+the work at `f53d83425` (38 tests, `git status --porcelain` empty), and
+after it: see the card's result. The folder `/home/vmlab/src/stc/b2840`
+on helios holds the source archive of m1n1 v1.9.9, its patched trees
+and builds, the stage 1, the chain disk of the model (ours), a cargo
+target folder and the logs. No `vmlab-hv` of the card runs. On the Mac
+the card read `diskutil list internal` once, from macOS 26.6, and wrote
+nothing; `m1-ventura` did not answer. The page values of the card are
+in its worklog only.
+
+## Questions for the operator (MC6q, card #2840)
+
+- **Q1.** J1 adds a FAT partition of 512 MB in the free space of the
+  internal disk (outside every container) and needs root on m1. Allow
+  it, or name another place for `m1n1/boot.bin` (the stage 1 reads FAT
+  only).
+- **Q2.** The visit V1 to V5 is the last one only if `bless --nextonly`
+  works for the stub (J4, MR19). The factory can try J4 before the
+  visit with no risk to macOS 26.6: allow it.
+
+## Sources read (MC6q, card #2840)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2840. Nothing was
+copied but the installer's command lines of J1 and J4, and the patch
+holds the context lines of m1n1 that its hunks need.
