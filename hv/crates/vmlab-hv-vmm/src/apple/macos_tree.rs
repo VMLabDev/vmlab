@@ -1855,7 +1855,9 @@ pub fn recount_line(node: &str, property: &str, reason: &str) -> String {
 
 /// The `cpu-id` of a child of `/cpus`, where it has one of one word.
 fn cpu_id(cpu: &Node) -> Option<u32> {
-    cpu.property("cpu-id").filter(|id| id.len() == 4).and_then(word)
+    cpu.property("cpu-id")
+        .filter(|id| id.len() == 4)
+        .and_then(word)
 }
 
 /// The words of a property that is a whole number of words.
@@ -1907,7 +1909,10 @@ fn trim_cpus(
     }
     for cpu in &before {
         if cpu_id(cpu).is_some_and(|id| id >= vcpus) {
-            removed.push((join(removal.parent, cpu.name().unwrap_or("")), removal.reason));
+            removed.push((
+                join(removal.parent, cpu.name().unwrap_or("")),
+                removal.reason,
+            ));
         }
     }
     let mut recount = |path: &str, name: &str, old: Vec<u32>, new: Vec<u32>| {
@@ -2286,7 +2291,13 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
             continue;
         }
         if removal.when == When::CpuBeyondVcpus {
-            trim_cpus(&mut root, removal, inputs.vcpus, &mut removed, &mut recounted);
+            trim_cpus(
+                &mut root,
+                removal,
+                inputs.vcpus,
+                &mut removed,
+                &mut recounted,
+            );
             continue;
         }
         let Some(parent) = root.at_mut(removal.parent) else {

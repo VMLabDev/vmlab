@@ -467,7 +467,10 @@ fn tree_of_eight_cpus() -> Foreign {
     aic.set("#main-cpus", 8u32.to_le_bytes().to_vec());
     aic.set("made-up", 1u32.to_le_bytes().to_vec());
     let pmgr = tree.root.at_mut("/arm-io/pmgr").unwrap();
-    pmgr.set("clusters", [4u32, 4].iter().flat_map(|w| w.to_le_bytes()).collect());
+    pmgr.set(
+        "clusters",
+        [4u32, 4].iter().flat_map(|w| w.to_le_bytes()).collect(),
+    );
     tree
 }
 
@@ -494,10 +497,7 @@ fn a_machine_of_fewer_vcpus_keeps_the_first_cpus_of_the_tree() {
     assert_eq!((row.parent, row.node), ("/cpus", "*"));
     assert!(row.reason.contains("S36"));
     for (vcpus, clusters) in [(4u32, vec![4u32]), (2, vec![2])] {
-        let machine = Inputs {
-            vcpus,
-            ..inputs()
-        };
+        let machine = Inputs { vcpus, ..inputs() };
         let filled = fill(&tree, &machine).unwrap();
         let cpus = filled.tree.at("/cpus").unwrap();
         let names: Vec<_> = cpus.children.iter().map(|c| c.name().unwrap()).collect();
@@ -520,15 +520,33 @@ fn a_machine_of_fewer_vcpus_keeps_the_first_cpus_of_the_tree() {
         assert_eq!(
             filled.recounted,
             [
-                ("/arm-io/aic".to_string(), "#main-cpus".to_string(), row.reason),
-                ("/arm-io/pmgr".to_string(), "clusters".to_string(), row.reason),
+                (
+                    "/arm-io/aic".to_string(),
+                    "#main-cpus".to_string(),
+                    row.reason
+                ),
+                (
+                    "/arm-io/pmgr".to_string(),
+                    "clusters".to_string(),
+                    row.reason
+                ),
             ]
         );
         assert!(check_cpus(&filled.tree, vcpus).is_ok());
     }
     // A machine of 6 vCPUs keeps both clusters, the P cluster with two.
-    let six = fill(&tree, &Inputs { vcpus: 6, ..inputs() }).unwrap();
-    assert_eq!(words_of(six.tree.at("/arm-io/pmgr").unwrap(), "clusters"), [4, 2]);
+    let six = fill(
+        &tree,
+        &Inputs {
+            vcpus: 6,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        words_of(six.tree.at("/arm-io/pmgr").unwrap(), "clusters"),
+        [4, 2]
+    );
     // The tree that the fill was given is not changed.
     assert_eq!(tree.root.at("/cpus").unwrap().children.len(), 8);
 }
@@ -552,7 +570,14 @@ fn a_machine_of_as_many_vcpus_as_the_tree_keeps_its_cpus_and_counts() {
     assert!(filled.recounted.is_empty());
     assert!(check_cpus(&filled.tree, 8).is_ok());
     // The made-up tree of two CPUs on 3 vCPUs: the same.
-    let small = fill(&made_up_tree(), &Inputs { vcpus: 3, ..inputs() }).unwrap();
+    let small = fill(
+        &made_up_tree(),
+        &Inputs {
+            vcpus: 3,
+            ..inputs()
+        },
+    )
+    .unwrap();
     assert_eq!(small.tree.at("/cpus").unwrap().children.len(), 2);
     assert!(small.removed.is_empty() && small.recounted.is_empty());
 }
@@ -564,16 +589,36 @@ fn a_machine_of_as_many_vcpus_as_the_tree_keeps_its_cpus_and_counts() {
 fn a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept() {
     let mut tree = tree_of_eight_cpus();
     let pmgr = tree.root.at_mut("/arm-io/pmgr").unwrap();
-    pmgr.set("clusters", [3u32, 5].iter().flat_map(|w| w.to_le_bytes()).collect());
-    let filled = fill(&tree, &Inputs { vcpus: 4, ..inputs() }).unwrap();
-    assert_eq!(words_of(filled.tree.at("/arm-io/pmgr").unwrap(), "clusters"), [3, 5]);
+    pmgr.set(
+        "clusters",
+        [3u32, 5].iter().flat_map(|w| w.to_le_bytes()).collect(),
+    );
+    let filled = fill(
+        &tree,
+        &Inputs {
+            vcpus: 4,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        words_of(filled.tree.at("/arm-io/pmgr").unwrap(), "clusters"),
+        [3, 5]
+    );
     assert_eq!(filled.recounted.len(), 1);
     assert!(check_cpus(&filled.tree, 4).is_ok());
 
     let mut tree = tree_of_eight_cpus();
     let cpu7 = tree.root.at_mut("/cpus/cpu7").unwrap();
     cpu7.properties.retain(|(name, _)| name != "cpu-id");
-    let filled = fill(&tree, &Inputs { vcpus: 4, ..inputs() }).unwrap();
+    let filled = fill(
+        &tree,
+        &Inputs {
+            vcpus: 4,
+            ..inputs()
+        },
+    )
+    .unwrap();
     let cpus = filled.tree.at("/cpus").unwrap();
     assert_eq!(cpus.children.len(), 5);
     assert!(cpus.child("cpu7").is_some());
