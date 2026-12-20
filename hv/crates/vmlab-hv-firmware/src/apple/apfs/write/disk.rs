@@ -136,6 +136,9 @@ pub struct Inputs<'a> {
     pub uuids: Uuids,
     /// Every timestamp the writer sets, in nanoseconds since 1970.
     pub time: u64,
+    /// D2 of card MC12d: each compressed file of the system volume
+    /// written as plain data. Card MC12m measures the boot without it.
+    pub plain_compressed: bool,
 }
 
 /// The user's container as [`user_container`] finds it: a window onto the
@@ -569,7 +572,13 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         }
         None => (None, Vec::new()),
     };
-    let remade = reseal::remake(&c, system, room / u64::from(bs), gains.as_ref())?;
+    let remade = reseal::remake(
+        &c,
+        system,
+        room / u64::from(bs),
+        gains.as_ref(),
+        inputs.plain_compressed,
+    )?;
 
     // The system and the data volume are one volume group (page 59): the
     // one the user's superblock names, and where it names none, as the

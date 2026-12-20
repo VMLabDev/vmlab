@@ -727,6 +727,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         time: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64),
+        plain_compressed: false,
     };
     let mut read = |name: &str| -> std::result::Result<Option<Vec<u8>>, String> {
         if name == root_hash.0 {
@@ -1874,6 +1875,15 @@ pub(crate) mod tests {
             .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_SYSTEM)
             .unwrap();
         assert_ne!(system.sb.volume_group_id, [0; 16]);
+        // Card MC12m: the compressed files of the composed system volume,
+        // by decmpfs kind. Kinds and counts only.
+        for (kind, (files, in_stream, bytes)) in
+            vmlab_hv_firmware::apple::apfs::write::reseal::compressed_kinds(&c, system).unwrap()
+        {
+            println!(
+                "compressed kind {kind}: {files} files, {in_stream} with a resource fork stream of {bytes} bytes in all"
+            );
+        }
         assert_eq!(system.sb.volume_group_id, data.sb.volume_group_id);
         println!(
             "volume group: the system and the data volume name one group; features {:#x} and {:#x}",

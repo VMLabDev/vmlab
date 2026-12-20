@@ -368,6 +368,55 @@ fn unpack(
     Ok((made, hashes, streams))
 }
 
+/// The compressed files of a volume by their decmpfs kind (card MC12m):
+/// for each kind, the files, how many keep their data in a resource fork
+/// stream, and the bytes of those streams. Kinds and counts only.
+pub fn compressed_kinds(
+    c: &Container<'_>,
+    v: &Volume,
+) -> Result<BTreeMap<u32, (u64, u64, u64)>, String> {
+    let mut kinds: BTreeMap<u32, (u64, u64, u64)> = BTreeMap::new();
+    let (addr, root) = v.fs_root(c)?;
+    let load = v.fs_loader(c, &root);
+    // The kind of the file whose attributes the walk is in.
+    let mut last: Option<(u64, u32)> = None;
+    btree::walk(addr, root, &*load, &mut |visit| {
+        if visit.node.level != 0 {
+            return Ok(());
+        }
+        for e in visit.entries {
+            let (id, kind) = rvolume::key_id(&e.key);
+            let Some(value) = &e.value else { continue };
+            if kind != APFS_TYPE_XATTR {
+                continue;
+            }
+            match rvolume::xattr_name(&e.key) {
+                Ok(n) if n == DECMPFS => {
+                    let k = embedded(value)
+                        .and_then(|a| a.get(4..8))
+                        .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+                    kinds.entry(k).or_default().0 += 1;
+                    last = Some((id, k));
+                }
+                Ok(n) if n == RESOURCE_FORK && value.len() >= 20 => {
+                    let flags = u16::from_le_bytes([value[0], value[1]]);
+                    if let Some((of, k)) = last
+                        && of == id
+                        && flags & XATTR_DATA_STREAM != 0
+                    {
+                        let entry = kinds.entry(k).or_default();
+                        entry.1 += 1;
+                        entry.2 += u64_at(value, 12);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    })?;
+    Ok(kinds)
+}
+
 /// The name of the snapshot of the volume `uuid`.
 pub fn snapshot_name(uuid: [u8; 16]) -> String {
     let hex: String = uuid.iter().map(|b| format!("{b:02X}")).collect();
@@ -568,24 +617,30 @@ fn data_hashes(
 /// plain data in blocks below `limit`, the blocks of the container it is
 /// written into. With `gains`, the volume gains those files of another
 /// container, their data in blocks past every other (card MC12e, stop
-/// S13).
+/// S13). With `plain` false the compressed files stay as the source holds
+/// them (card MC12m).
 pub fn remake(
     c: &Container<'_>,
     v: &Volume,
     limit: u64,
     gains: Option<&Added<'_, '_>>,
+    plain: bool,
 ) -> Result<Remade, String> {
     let seal = Seal::sha256();
     let (mut records, mut extents, packed) = gather(c, v)?;
-    let (made, hashes, mut made_streams) = unpack(
-        c,
-        &v.sb.volname,
-        &mut records,
-        &mut extents,
-        &packed,
-        seal,
-        limit,
-    )?;
+    let (made, hashes, mut made_streams) = if plain {
+        unpack(
+            c,
+            &v.sb.volname,
+            &mut records,
+            &mut extents,
+            &packed,
+            seal,
+            limit,
+        )?
+    } else {
+        (Vec::new(), Vec::new(), BTreeSet::new())
+    };
     records.extend(hashes);
     let mut placed = Placed::new();
     if let Some(gains) = gains {

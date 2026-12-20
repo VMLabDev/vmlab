@@ -221,6 +221,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         size: DISK,
         uuids: uuids(),
         time: TIME,
+        plain_compressed: true,
     }
 }
 
