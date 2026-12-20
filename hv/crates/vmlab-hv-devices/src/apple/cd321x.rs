@@ -86,6 +86,10 @@
 //!   connection that the Mac's system made before m1n1 ran). The machine
 //!   gates the wires on that flag only when its description asks for it
 //!   (`apple_usb2_repeater_gate`).
+//! - `GAID`, the cold reset of TI's host interface (the boot sequence run
+//!   again; `Gaid` resets the digital core only), which the MC6t build
+//!   sends (phase macos-m1, card #2861): the same as `Gaid` here, mark D.
+//!   On the J293 the cold reset is what that try measures.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -515,7 +519,7 @@ impl Cd321x {
                 state.data1[0] = 0;
                 state.cmd1 = [0; 4];
             }
-            b"Gaid" => {
+            b"Gaid" | b"GAID" => {
                 let partner_host = state.partner_host;
                 let device_role = state.device_role;
                 let attached = state.attached;
@@ -526,7 +530,11 @@ impl Cd321x {
                 state.device_role = device_role;
                 state.commands = commands;
                 state.booting = GAID_MODE_READS;
-                log::info!("{}: Gaid, the controller boots again", self.id);
+                log::info!(
+                    "{}: {}, the controller boots again",
+                    self.id,
+                    String::from_utf8_lossy(&command)
+                );
                 self.update_link();
                 self.update_irq();
             }
