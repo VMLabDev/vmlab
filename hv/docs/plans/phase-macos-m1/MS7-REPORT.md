@@ -786,3 +786,168 @@ stayed in `b2867` and are removed at the end. What left helios: host
 times, counts, our model's refusal lines, operation names, operand kinds,
 register numbers, bit numbers and offsets, and the bytes of the pixels
 our program read back. No VM of the card runs after the report.
+
+## GPU YC1. The window server and loginwindow on the MS5 boot, with no GPU and with `gpu` (card #2875)
+
+All runs on helios in `b2875`, as the account vmlab: the disk composed at
+`next` `993602526` (a copy-on-write copy a boot), 8 vCPUs, 8 GiB, `com2`,
+`-v serial=3`, the display `apple-boot-fb` with the 36 callbacks of
+#2828 (`dcp_callbacks`), one boot at a time unless a row says otherwise.
+The agent's client is the scratch client of MS5 (vmlab's agent frames on
+`agent.sock`), which ran `ps`, `launchctl print`, `ioreg` by class, and
+`log show` by process; the outputs stayed on helios and only counts,
+process names, class names and launchd's own field names left it. The
+frames were taken through vmlab-hv's frame protocol on `display.sock`
+with the work tool of #2828 and stayed on helios. `vmlab exec` through a
+lab daemon was not used: that is MC15. Times are host seconds from the
+start of vmlab-hv. The console has no time stamps, so no kernel time is
+given. No Apple binary was read, disassembled or patched, and no setting
+turns a check of the guest off.
+
+### The result in short
+
+- **R1. Without a GPU the window server cannot run.** With no `sgx` node
+  (no `gpu`, MQ4) the window server starts, opens the framebuffer
+  service, logs a line with the words Metal and device and exits (read
+  as no Metal device: the line's text was not brought off helios), and
+  launchd starts it again
+  every 35 s: 6 to 7 launches by 240 s, launchd's `successive crashes` 4
+  to 6. No swap call reaches IOMFB and the frame source shows the boot
+  framebuffer to the end. The system stays up (no panic to 554 s) and
+  loginwindow runs.
+- **R2. With `gpu` the window server stays up and drives the GPU.** On
+  the GPU model as #2867 leaves it, one launch of the window server
+  lives for the whole run and submits about 3,575 jobs a minute. Each
+  one ends in a channel error of the model's renderer (render target 0,
+  layout 3, #2867's open G20) and a `RecoverChannel`. No frame completes,
+  so no swap call reaches IOMFB, and the frame source shows the boot
+  framebuffer.
+- **R3. The path to the login window is the MS7 path** (YP1, YU1,
+  MU16). The window server has no path without the GPU on this boot
+  (R1), and with it the next stop is in the GPU's renderer, not in the
+  display (R2). The next card toward YC10 is the one that answers
+  #2867's Q1 and G20, the render target layout 3 of the renderer.
+- **R4. Two endpoints of #2828's list stop the boot of the composed
+  disk** (stop W1, open). With `dpdev` or `hdcp` in `apple_dcp_endpoints`
+  every boot ends at the registry's busy timeout. The two cases were
+  measured with the five endpoints that boot (below).
+
+### The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S30, S31 | The registry's busy timeout, before the agent | every boot with the full endpoint list of #2828: 0 of 45 (a1 to k9, two to four boots at a time and alone, with and without `gpu`) | 104.3 s to 152.4 s | Not timing: the lists cause it (W1) |
+| W1 | The `dpdev` endpoint: the kernel sends one entry of type 7, category command, sub type `0xc0` (a service call, 0/13, 30 bytes), which the model does not answer, and the registry stays busy | `afk.rs`, an endpoint with no service of ours | the entry at 9.2 s, the panic at 97.9 s to 117 s | Open. Three answers were tried in a scratch build: the reply of a command with the EPIC error (v1), the return code alone (v2), the call answered with return code 0 and its data echoed (v3). Each made the kernel take a data abort at 11.4 s to 11.9 s. No open text names type 7 (m1n1's `fw/afk/epic.py` has 0, 3, 4 and 8). No commit |
+| W1b | The `hdcp` endpoint alone: the same panic, and the model logs only its start (no entry comes) | `afk.rs` | 115.2 s (m5) | Open, not measured further |
+| G21 | With `gpu` on `next`: the GPU driver's recovery panic (the words GPU, recover, stop) after the model's halt at the driver's request | the first vertex job done at 108.6 s, the halt (0x85) at 113.6 s, the crash request at 125.6 s | 121.5 s to 125.8 s (q1 to q3) | Not seen on #2867's build (r1). Not of this card |
+| G20 | Every job of the window server ends in a channel error of the renderer: render target 0, layout 3 | the GPU model of #2867 | from 182.2 s on, 33,170 in 562 s | #2867, Q1 to the operator |
+
+The bisection of the endpoint list, alone, 180 s each: `dpavctrl` alone
+passes (w3), `dpdev` alone panics at 97.9 s (w4), the list less `dpdev`
+panics (m1), less `dpdev`, `av` and `dptxport` panics (m2), `test`,
+`dcpexpert`, `dcpav-power` and `dpsac` pass (m3), `hdcp`,
+`cb-ap-to-dcp-service` and `remotealloc` panic (m4), `hdcp` alone panics
+(m5). The callbacks alone pass (z2). Whether `av`, `dptxport`,
+`cb-ap-to-dcp-service` and `remotealloc` stop the boot was not split. In
+#2828 the restore tool on the RAM disk did not wait on the registry, which
+is why the list did not stop it there.
+
+### Case A: no GPU (task 1)
+
+Run n1: the display, the 36 callbacks, the endpoints `test`,
+`dcpexpert`, `dpavctrl`, `dcpav-power` and `dpsac`, no `gpu`, so no
+`sgx` and no `gfx-asc` in the tree. The controls x1 (no display, no
+lists: the machine of MS5), y1 (the display, no lists) and z2 (the
+display, the callbacks only) measured the same in every row.
+
+| What | n1 |
+|---|---|
+| The agent answers | 246 s |
+| The window server | running, but launchd's `runs` 6 and `successive crashes` 5 at 252 s; its log has 7 launches of 35 s each |
+| What it logs, each launch | about 147 lines: 11 errors and 2 faults, among them errors of its display subsystem with the word display, one error of its render subsystem with the word unable, and a line with the words Metal and device just before its end. No crash report file is written |
+| loginwindow | one launch, from about 37 s to the end |
+| The registry | 2 `AppleCLCD2` (`dcp`, `dcpext`), 4 `IOMobileFramebufferUserClient`, 1 `IOSurfaceRoot`, no entry under `IOAccelerator` |
+| IOMFB in the model's log | `A401` and `A000` at 10.4 s. Then on each DCP, to 554 s: `A034` 182, `A413` 28, `A438` 15, `A426` 14, `A449` 14 (once per launch of the window server, about). No `A407` or other swap call, 0 swaps |
+| The frame source | 1024 by 768, the boot framebuffer with the kernel's console, 2 colours, at 20 s, 248 s, 308 s and 428 s |
+| The end | no panic to 554 s, stopped by the harness |
+
+So the window server reaches the display driver (it opens the
+framebuffer's user clients and reads the display's state on each
+launch) and gives up on the GPU before it draws. The display has nothing
+to do with its exit: x1, with no display declared, measures the same.
+
+### Case B: `gpu` (task 2)
+
+On `next` no boot with `gpu` reached the window server: q1 to q3 ended
+at G21 (above). The card asks for the boot as #2860 and #2867 leave it,
+and #2867 is blocked and not in `next`, so run r1 is a scratch build of
+`card-2867` (`df31ff72a`) as a measurement aid, in no commit: `gpu =
+"agx"` on the software Vulkan, the same display lists.
+
+| What | r1 |
+|---|---|
+| The agent answers | 317 s |
+| The window server | running, launchd's `runs` 2; the launch measured is 3:46 old at about 364 s and 8:50 old at about 667 s, so it starts at about 137 s and stays up |
+| Metal's compiler service | 2 processes from about 177 s |
+| loginwindow | one launch from about 38 s, 43 lines, among them one that names the window server |
+| The registry | the GPU driver's accelerator under `IOAccelerator` (1 entry), 2 `AppleCLCD2`, 4 `IOMobileFramebufferUserClient`, 1 `IOSurfaceRoot` |
+| What the window server logs | 6,000 lines in 40 s (the tail that was read): 4,192 errors, in pairs, a line with the words Metal and abort and an error of its display subsystem with the words fail and Error |
+| What the GPU model sees | Initialize at 10.5 s; the first vertex job at 182.2 s; then 32,463 vertex jobs done and 33,170 channel errors of the renderer to 744.1 s, about 3,575 a minute, all but one "render target 0: layout 3" (one "a Texture word of render targets 0 to 22", the first), each followed by `RecoverChannel` and the next job |
+| IOMFB in the model's log | `A401`, `A000` at 10.4 s; `A034` 26, `A413` 4, `A438` 3, `A426` 2, `A449` 2: one launch. No swap call, 0 swaps |
+| The frame source | the boot framebuffer, 2 colours, at 20 s, 318 s, 378 s and 498 s |
+| The end | no panic to 744 s, stopped by the harness |
+
+The GPU model is all that the window server waits on in r1: its command
+buffers are aborted because the renderer refuses every pass at its
+render target, and it starts the next one at once. Nothing reaches the
+display, so the display's path (MS6) is not in question yet.
+
+### The path to the login window (YC10)
+
+**The MS7 path.** YP1 asked whether YC1 would show that the login window
+needs only MS6. It does not: without the GPU's nodes the window server
+exits after its line about the Metal device every 35 s and draws nothing, on a machine
+with a display and without one alike (MU16: a headless system keeps
+loginwindow and the agent up, with the window server in a restart loop).
+With the GPU the window server stays up and its first stop is G20 in the
+GPU's renderer. The next card toward YC10 is #2867's Q1 and G20 (the
+render target layout 3), then the first swap of the window server
+through IOMFB. W1 (the `dpdev` and `hdcp` endpoints on the composed disk)
+must be answered before the full endpoint list of #2828 can be the
+display of a macOS machine.
+
+### The runs
+
+| Run | Machine | End |
+|---|---|---|
+| a1, b1, c1 to c12, g1 to g12, d1 to d5, h1 to h5, k1 to k9 | the full lists of #2828; with and without `gpu`; 2 to 4 at a time, then alone (k) | the busy timeout at 104.3 s to 152.4 s, all 45 |
+| x1, y1, z2 | no display; the display; the display and the callbacks | the agent at 233 s, 206 s and 225 s, no panic |
+| z1, w1, w2, w4, m1, m2, m4, m5 | endpoint lists with `dpdev` or `hdcp` | the busy timeout at 97.9 s to 117.2 s |
+| w3, m3 | `dpavctrl`; four endpoints with no entry | no panic to 180 s |
+| v1 to v3 | the full lists, scratch answers to type 7 | a kernel data abort at 11.4 s to 11.9 s |
+| n1 | case A | the agent at 246 s, no panic to 554 s |
+| p1 | case B on `next`, beside n1 | the busy timeout at 103.9 s |
+| q1 to q3 | case B on `next`, alone | G21 at 121.5 s to 125.8 s |
+| r1 | case B on #2867's build | the agent at 317 s, no panic to 744 s |
+
+Of the boots with the five endpoints that boot, alone, n1 and r1 passed
+on the first boot. Two boots at a time or more slowed every boot, the
+panics came later (up to 152 s) but none passed.
+
+### Sources read
+
+`MS5-REPORT.md` (MS5, MS5b), `MS6-REPORT.md` (YC8), `MC6-REPORT.md`
+(MC7h), this report (YC4c), the worklog of #2867, `DESIGN.md` (YC1,
+YP1, YU1, MU16, YA13), `afk.rs`, `iomfb.rs`. m1n1 (published):
+`proxyclient/m1n1/fw/afk/epic.py` (the EPIC types). No Apple binary was
+read for code, disassembled or patched.
+
+### F5 steps 2 and 6
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `993602526`, exit 0), and both are checked
+again on the last commit. The composed disk, the run copies, the frames
+and the logs stayed in `b2875` and are removed at the end. What left
+helios: host times, counts, process names, class names, launchd's field
+names and values, which words of a list a log line or a panic line holds,
+and the model's own log lines. No VM of the card runs after the report.

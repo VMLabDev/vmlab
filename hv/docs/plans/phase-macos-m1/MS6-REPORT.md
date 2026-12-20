@@ -1349,3 +1349,54 @@ and the guest console were read on helios with hex, numbers and paths
 masked, and the register dumps of the comparison stay in `b2833` on
 helios (mode 600) until the end of the card. The parts marked TR are none:
 the fix follows from the architecture.
+
+## MS6b: the DCP endpoints that held the registry busy (card #2878)
+
+The composed disk of MC12 on helios, under the work folder `b2878`: the
+display on, no `gpu`, the 36 callbacks of YC8, 8 vCPUs, the agent on
+`com2`. The bisect of #2875 (GPU YC1) found that `hdcp` and the group
+`av`, `dptxport`, `cb-ap-to-dcp-service`, `remotealloc` each end the boot
+with the IOKit busy timeout. Each endpoint was booted alone beside the
+five that boot (`test`, `dcpexpert`, `dpavctrl`, `dcpav-power`, `dpsac`),
+and the waiting thread was read from the RAM of the paused machine with
+the tools of YC7c (the registry by class name and state, the call chains
+as the names of the kernel's entries with offsets, no instruction read).
+`dpdev` stays out of the list (Y2d = O2). What follows holds names,
+counts, offsets and times only. Times are host time.
+
+| Endpoint | Boot alone, 180 s | What waits, and for what | Change | Test |
+|----------|-------------------|--------------------------|--------|------|
+| `hdcp` | busy timeout at 115.2 s (#2875 m5), 105.6 s (h10) | The nub `dcpdptx-hdcp-auth-session` busy, its proxy `AppleDCPDPTXRemoteHDCPAuthSessionProxy` not registered, its start (from `DCPAVFamilyProxy`) asleep in the kernel before it sends one entry (h1). Not the DPTX port: with `dptxport` listed the port's proxy registers and the session still waits (h3). Not `hdcp-parent` (the SEP) of the DCP nodes: without it the same (h4, h5). With the SEP model's endpoint `0x0e` named `hdcp` (the name of the console log of MC6 F9) the SEP's HDCP manager registers and sends the SEP messages that no open text describes, and the session still waits, also with its first message echoed (h6 to h10) | The endpoint leaves the DCP's map under a macOS kernel collection, with its reason in the boot log: `DCP_ENDPOINT_REMOVALS` of `vmlab-hv-vmm/src/apple.rs` (the card's fallback). Under m1n1 the list is kept | `a_macos_boot_leaves_the_removed_dcp_endpoints_out_of_the_map` |
+| `av` | busy timeout at 114.4 s (s1) on `dcpav-audio-interface-epic` | The proxy `DCPAVAudioInterfaceProxy`, its start in `IOAVFamily` at `IODMAEventSource::dmaEventSource` and `IODMAController::getController` (t1): the DMA controller of the node that the DCP's property `audio` names, `dp-audio0` (`dp-audio1` for `dcpext`), whose `dma-parent` is the SIO coprocessor's DMA, which has no model. That is the cause of S29 (`uart2`) | Two `REMOVALS` rows take `audio` off `/arm-io/dcp` and `/arm-io/dcpext`: the proxy ends its start, the nub is registered and matched with no driver (t3). Without only `dma-parent` and `dma-channels` of the audio nodes the kernel stops with a data abort at 16.9 s (t2) | `the_fill_takes_the_audio_property_off_both_dcp_nodes` |
+| `dptxport` | no panic (s3); s2 ended in a busy timeout of several entries that names no DCP service, a stop by timing | - | none | - |
+| `cb-ap-to-dcp-service` | no panic (s4) | - | none | - |
+| `remotealloc` | no panic (s5) | - | none | - |
+
+So in the kernel of the composed disk `hdcp` waits for the SEP's HDCP service and `av`
+for a DMA controller, and neither for an answer of the DCP. The three
+other endpoints never held the registry. The `hdcp` row is a removal and
+not a model answer: what the session needs is a protocol of the SEP that
+no open text and no trace of this card shows.
+
+### The end test
+
+| Run | Build | Result |
+|-----|-------|--------|
+| e1 | `27af0b65a` | The 10 endpoints of next (all but `dpdev`) listed, `hdcp` left out of the map by the boot log, `audio` taken off both DCP nodes. No panic and no busy timeout up to 330 s. The agent answered on `com2` at 197 s, and `ps`, `launchctl` and `ioreg` ran through it |
+| e2 | `27af0b65a` | The same, a second boot alone: no panic and no busy timeout up to 330 s, the agent at 234 s, the same jobs ran |
+
+No new stop came in the end test.
+
+### Open
+
+- `hdcp` goes back into the map once the SEP model serves HDCP, and the
+  DisplayPort audio once the SIO coprocessor has a model.
+- `dpdev` (type 7, Y2d O1) stays deferred.
+
+### Sources read (MS6b)
+
+m1n1 v1.9.9 `proxyclient/hv/trace_dcp.py` (the service names of `hdcp`
+and `av`, and their calls). The waits are named by the kernel's exported symbols
+in the call chains (`IODMAController`, `IODMAEventSource`), no source was
+read for them. Nothing copied. The parts marked TR are the two waits,
+found by the trace above.
