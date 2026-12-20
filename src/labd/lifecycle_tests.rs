@@ -3665,15 +3665,27 @@ async fn a_boot_logo_is_staged_and_comes_back_with_a_restore() {
         .await
         .expect("offline restore");
     assert_eq!(std::fs::read(&splash).unwrap(), red);
-    assert_eq!(boot().await, red, "the restored logo stays over the same file");
+    assert_eq!(
+        boot().await,
+        red,
+        "the restored logo stays over the same file"
+    );
     let green = paint([0, 255, 0]);
-    assert_eq!(boot().await, green, "a file changed after the restore shows");
+    assert_eq!(
+        boot().await,
+        green,
+        "a file changed after the restore shows"
+    );
 
     machine.delete_snapshot("red").await.expect("delete");
     assert!(
         std::fs::read_dir(vm.dirs.snapshot_state())
             .unwrap()
-            .all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("logo-")),
+            .all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("logo-")),
         "deleting the snapshot deletes its logo"
     );
 }

@@ -4334,8 +4334,15 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
             .locate_boot_logo(Some(dir.path()));
         assert_eq!(hw.boot_logo.as_deref(), Some(sealed.as_path()));
-        let wcl = synth_lab(&d, &hw, "build-t", "build", Path::new("/root"), install(None))
-            .unwrap();
+        let wcl = synth_lab(
+            &d,
+            &hw,
+            "build-t",
+            "build",
+            Path::new("/root"),
+            install(None),
+        )
+        .unwrap();
         assert!(
             wcl.contains(&format!("boot_logo = \"{}\"", sealed.display())),
             "{wcl}"
@@ -4345,8 +4352,15 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
             .locate_boot_logo(Some(dir.path()));
         assert_eq!(hw.boot_logo.as_deref(), Some(Path::new("logo.png")));
-        let wcl = synth_lab(&d, &hw, "build-t", "build", Path::new("/root"), install(None))
-            .unwrap();
+        let wcl = synth_lab(
+            &d,
+            &hw,
+            "build-t",
+            "build",
+            Path::new("/root"),
+            install(None),
+        )
+        .unwrap();
         assert!(wcl.contains("boot_logo = \"/root/logo.png\""), "{wcl}");
     }
 
