@@ -160,6 +160,15 @@ pub struct MachineDescription {
     /// Only an `apple` machine that boots m1n1 takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_typec_host: Option<u8>,
+    /// The USB 2.0 wires of the port of `apple_typec_host` carry the host
+    /// only while that port's USB 2.0 PHY is in the state that Linux's
+    /// driver leaves it in for the device role, with its APB reset
+    /// released (phase macos-m1 MC6q, card #2840): a model of a Mac on
+    /// which m1n1's own PHY bring-up is not enough. False, the default:
+    /// the wires follow the port controller alone. Only with
+    /// `apple_typec_host`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apple_usb2_phy_gate: bool,
 }
 
 /// An EPIC endpoint of the display coprocessor of an Apple machine that the
