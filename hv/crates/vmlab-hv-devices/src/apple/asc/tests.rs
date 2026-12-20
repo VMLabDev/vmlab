@@ -66,10 +66,11 @@ fn the_cpu_is_stopped_until_cpu_start_and_its_status_says_so() {
     assert_eq!(read32(&mut asc, CPU_STATUS), stopped);
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
     assert_eq!(read32(&mut asc, CPU_CTRL), CPU_CTRL_START);
-    // The coprocessor's HELLO waits in I2A.
+    // The coprocessor's HELLO waits in I2A. A running CPU says so in bit
+    // 0 (card #2838).
     assert_eq!(
         read32(&mut asc, CPU_STATUS),
-        CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING
+        CPU_STATUS_RUNNING | CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING
     );
     assert!(*lines[mailbox::IRQ_RECV_NOT_EMPTY].0.lock().unwrap());
     assert_eq!(
