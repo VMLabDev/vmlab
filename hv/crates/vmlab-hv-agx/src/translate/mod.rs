@@ -1749,8 +1749,19 @@ impl<'a> Tx<'a> {
             return Err("st_tile outside a fragment program".into());
         }
         let (value, coord, samples) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
-        if coord.kind != Kind::Imm || coord.value != 0 || ins.modifier("explicit_coords") != Some(0)
-        {
+        // The store is at the invocation's own pixel unless
+        // `explicit_coords` (bit 35) is set: Mesa sets that bit and the
+        // register case of the coordinate together (`agx_pack.c`). Apple's
+        // driver of 13.5 gives its background program a register
+        // coordinate without the bit, the register being the colour the
+        // store writes (card #2867, GPU YC5, stop G17): with the bit clear
+        // the coordinate field is not read, whatever it holds.
+        let own = match coord.kind {
+            Kind::Imm => coord.value == 0,
+            Kind::Reg => true,
+            _ => false,
+        };
+        if !own || ins.modifier("explicit_coords") != Some(0) {
             return Err("only the invocation's own pixel".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;

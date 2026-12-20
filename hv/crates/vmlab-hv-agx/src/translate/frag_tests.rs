@@ -854,3 +854,31 @@ fn a_plain_store_and_an_atomic_wait_for_a_live_sample() {
         );
     }
 }
+
+/// Card #2867, GPU YC5, stop G17: `st_tile r4l_r4h_r5l_r5h, r0l_r0h, 255,
+/// 0, u8norm, xyzw` with `explicit_coords` clear, the form of Apple's
+/// background program (a register coordinate, bit 55, without bit 35):
+/// the store is at the invocation's own pixel, as with the immediate 0,
+/// and with `explicit_coords` set (bit 35, as Mesa packs it) it is refused.
+/// The words are the corpus line of the `u8norm` store with bit 55, then
+/// also bit 35, set.
+#[test]
+fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its_own_pixel() {
+    const OWN: &str = "09100004f0fc8003";
+    const EXPLICIT: &str = "09100004f8fc8003";
+    let b = bindings(Vec::new());
+    let program = from_parts(&hex(&["480c0000", OWN, "8800"]), None).unwrap();
+    let st = &program.main[1];
+    assert_eq!(st.op, crate::isa::Op::StTile);
+    assert_eq!(st.srcs[1].kind, crate::isa::Kind::Reg);
+    assert_eq!(st.modifier("explicit_coords"), Some(0));
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert_eq!(
+        t.interface.outputs.iter().map(|o| (o.rt, o.mask)).collect::<Vec<_>>(),
+        [(0, 0b1111)]
+    );
+    let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
+    assert_eq!(program.main[1].modifier("explicit_coords"), Some(1));
+    let why = translate(&program, Stage::Fragment, &b).unwrap_err().to_string();
+    assert!(why.contains("only the invocation's own pixel"), "{why}");
+}
