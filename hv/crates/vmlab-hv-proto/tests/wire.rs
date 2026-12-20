@@ -237,6 +237,21 @@ fn apple_usb2_phy_gate_stays_off_the_wire_when_false() {
     assert_eq!(parsed, machine);
 }
 
+/// The gate of that port on its eUSB2 repeater (phase macos-m1 MC6s, card
+/// #2857): off the wire when false.
+#[test]
+fn apple_usb2_repeater_gate_stays_off_the_wire_when_false() {
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_usb2_repeater_gate").is_none());
+
+    machine.apple_usb2_repeater_gate = true;
+    let json = serde_json::to_value(&machine).unwrap();
+    assert_eq!(json["apple_usb2_repeater_gate"], serde_json::json!(true));
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, machine);
+}
+
 /// The EPIC endpoints of the display coprocessor (phase macos-m1, card
 /// YC4): off the wire when empty, so a description written before the field
 /// means what it meant, and each endpoint by the name of m1n1's tracer.
@@ -298,6 +313,7 @@ fn sample_machine() -> MachineDescription {
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
+        apple_usb2_repeater_gate: false,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

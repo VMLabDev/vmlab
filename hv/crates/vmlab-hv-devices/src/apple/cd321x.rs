@@ -69,6 +69,23 @@
 //!   USB controller to the host. The controller keeps the 4CC of each
 //!   command it was sent, the last 64 ([`Cd321x::commands`]), for a test
 //!   of what a boot loader asks.
+//! - `Gaid`, the soft reset that m1n1 v1.9.9 sends before its debug USB
+//!   (W2, `tps6598x_enter_kis`; phase macos-m1 MC6s, card #2857): `CMD1`
+//!   reads 0, the system power state, the mask and the events go back to
+//!   their power-on values, and the next [`GAID_MODE_READS`] reads of
+//!   `MODE` find `BOOT` (W4's `TPS_MODE_BOOT`) while the status, the power
+//!   status and the data status read 0 and the link flag is clear. The
+//!   read after them finds `APP ` and the connection back, with the data
+//!   role that the port had and the four events of a plug (mark D for all
+//!   of it: what the J293's controller does on `Gaid` is what MC6s
+//!   measures). That return is a new connection of the CC wires, which
+//!   resets the eUSB2 repeater of the port (W4, `dwc3-apple.c`): the
+//!   repeater's flag ([`Cd321x::repeater`]) is set when the USB 2.0 PHY
+//!   that [`Cd321x::watch_phy`] names is not powered on at that moment, and
+//!   clear otherwise; a reset of the controller and power-on clear it (the
+//!   connection that the Mac's system made before m1n1 ran). The machine
+//!   gates the wires on that flag only when its description asks for it
+//!   (`apple_usb2_repeater_gate`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -136,6 +153,12 @@ pub const EVENT_DATA_STATUS_UPDATE: u64 = 1 << 10;
 pub const EVENTS_OF_PLUG: u64 =
     EVENT_PLUG | EVENT_STATUS_UPDATE | EVENT_POWER_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE;
 
+/// How many reads of `MODE` after `Gaid` find `BOOT`.
+pub const GAID_MODE_READS: u8 = 5;
+
+/// What `MODE` reads while the controller boots after `Gaid`.
+pub const MODE_BOOT: [u8; 4] = *b"BOOT";
+
 /// The system power state at power-on.
 pub const POWER_STATE_AT_RESET: u8 = 3;
 
@@ -174,6 +197,14 @@ struct State {
     /// The 4CC of each command, the oldest first.
     #[serde(default)]
     commands: Vec<[u8; 4]>,
+    /// The reads of `MODE` that still find `BOOT` after `Gaid` (card
+    /// #2857); the connection is away while it is not 0.
+    #[serde(default)]
+    booting: u8,
+    /// Whether the port's eUSB2 repeater is in step with its USB 2.0 PHY
+    /// (card #2857): set by a return after `Gaid` with the PHY off.
+    #[serde(default)]
+    repeater: bool,
     power_state: u8,
     cmd1: [u8; 4],
     data1: Vec<u8>,
@@ -200,6 +231,8 @@ impl State {
             partner_host: false,
             device_role: false,
             commands: Vec::new(),
+            booting: 0,
+            repeater: false,
             power_state: POWER_STATE_AT_RESET,
             cmd1: [0; 4],
             data1: vec![0; 64],
@@ -219,6 +252,10 @@ pub struct Cd321x {
     irq: Option<Arc<dyn IrqLine>>,
     /// Set while the port is the data device of a host (card #2813).
     link: Arc<AtomicBool>,
+    /// The flag of the repeater (card #2857), a copy of the state's.
+    repeater: Arc<AtomicBool>,
+    /// The flag of the port's USB 2.0 PHY powered on for the device role.
+    phy: Option<Arc<AtomicBool>>,
 }
 
 impl Cd321x {
@@ -229,7 +266,27 @@ impl Cd321x {
             id: id.into(),
             irq: None,
             link: Arc::new(AtomicBool::new(false)),
+            repeater: Arc::new(AtomicBool::new(false)),
+            phy: None,
         }
+    }
+
+    /// The flag that is set while the port's eUSB2 repeater is in step with
+    /// its USB 2.0 PHY (card #2857).
+    pub fn repeater(&self) -> Arc<AtomicBool> {
+        self.repeater.clone()
+    }
+
+    /// The flag of the port's USB 2.0 PHY that a return after `Gaid` reads
+    /// (`Usb2Phy::powered`, card #2857).
+    pub fn watch_phy(&mut self, phy: Arc<AtomicBool>) {
+        self.phy = Some(phy);
+    }
+
+    /// Whether the connection is there: a device in the port, and the
+    /// controller not booting after `Gaid`.
+    fn connected(&self) -> bool {
+        self.state.attached && self.state.booting == 0
     }
 
     /// The controller of a port with a USB host on its cable (phase
@@ -256,9 +313,45 @@ impl Cd321x {
     fn update_link(&self) {
         let state = &self.state;
         self.link.store(
-            state.attached && state.partner_host && state.device_role,
+            self.connected() && state.partner_host && state.device_role,
             Ordering::SeqCst,
         );
+        self.repeater.store(state.repeater, Ordering::SeqCst);
+    }
+
+    /// A read of `MODE` while the controller boots after `Gaid`: the last
+    /// one brings the connection back.
+    fn mode_read(&mut self) {
+        if self.state.booting == 0 {
+            return;
+        }
+        self.state.booting -= 1;
+        if self.state.booting > 0 {
+            return;
+        }
+        let phy_on = self
+            .phy
+            .as_ref()
+            .is_some_and(|phy| phy.load(Ordering::SeqCst));
+        self.state.repeater = self.state.attached && !phy_on;
+        log::info!(
+            "{}: up again after Gaid, {}; the repeater is {}",
+            self.id,
+            if self.state.attached {
+                "the connection is back"
+            } else {
+                "no device"
+            },
+            if self.state.repeater {
+                "in step with the PHY"
+            } else {
+                "not in step: the PHY was on"
+            }
+        );
+        if self.state.attached {
+            self.raise(EVENTS_OF_PLUG);
+        }
+        self.update_link();
     }
 
     fn raise(&mut self, events: u64) {
@@ -339,6 +432,7 @@ impl Cd321x {
         let state = &self.state;
         Some(match register {
             VID => TI_VID.to_le_bytes().to_vec(),
+            MODE if state.booting > 0 => MODE_BOOT.to_vec(),
             MODE => b"APP ".to_vec(),
             CMD1 => state.cmd1.to_vec(),
             DATA1 => state.data1.clone(),
@@ -346,6 +440,7 @@ impl Cd321x {
             INT_EVENT1 => state.events.to_vec(),
             INT_MASK1 => state.mask.to_vec(),
             INT_CLEAR1 => vec![0; IRQ_WIDTH],
+            STATUS | POWER_STATUS | DATA_STATUS if state.booting > 0 => vec![0; 4],
             STATUS if state.attached && state.device_role => (ATTACHED_STATUS
                 & !STATUS_DATAROLE_HOST)
                 .to_le_bytes()
@@ -420,6 +515,21 @@ impl Cd321x {
                 state.data1[0] = 0;
                 state.cmd1 = [0; 4];
             }
+            b"Gaid" => {
+                let partner_host = state.partner_host;
+                let device_role = state.device_role;
+                let attached = state.attached;
+                let commands = std::mem::take(&mut state.commands);
+                *state = State::power_on(attached);
+                state.events = [0; IRQ_WIDTH];
+                state.partner_host = partner_host;
+                state.device_role = device_role;
+                state.commands = commands;
+                state.booting = GAID_MODE_READS;
+                log::info!("{}: Gaid, the controller boots again", self.id);
+                self.update_link();
+                self.update_irq();
+            }
             b"SWUF" | b"SWDF" if state.attached && state.partner_host => {
                 state.device_role = &command == b"SWUF";
                 state.data1[0] = 0;
@@ -457,6 +567,9 @@ impl I2cTarget for Cd321x {
                 register: self.state.pointer,
                 at: 0,
             };
+            if self.state.pointer == MODE {
+                self.mode_read();
+            }
         } else {
             self.finish_write();
             self.state.phase = Phase::Write(Vec::new());

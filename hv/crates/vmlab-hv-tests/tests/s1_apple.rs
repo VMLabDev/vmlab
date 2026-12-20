@@ -1313,6 +1313,197 @@ fn m1n1_stage_1_loads_the_path_build_from_a_fat_partition_of_the_disk() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6s (card #2857): the replug build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> replug`, the path build with
+/// `vmlab-usb-replug.patch` and `VMLAB_REBOOT_S=90`) on a machine whose
+/// port with the host passes an eUSB2 repeater that the connection made at
+/// power-on left out of step (`apple_usb2_repeater_gate`), as well as the
+/// PHY gate of MC6q. A0 gets no host; A5 holds the DWC3, turns the PHY
+/// off, sends the port controller `Gaid`, waits for it to drop the
+/// connection and bring it back, powers the PHY on, and the host answers
+/// and enumerates the proxy. A host found, the build does not restart.
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG` names the build's Mach-O. The host
+/// is a fake inside vmlab-hv.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the replug build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_replug_patch_resets_the_port_controller_and_the_host_answers() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG") else {
+        eprintln!(
+            "skipping S1 apple m1n1 replug: set VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> replug)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-replug-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &m1n1,
+        &console,
+        1,
+        &none,
+        &none,
+        None,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::cd321x=info,\
+             vmlab_hv_devices::apple::atcphy=info,vmlab_hv_devices::usb::dwc3=info",
+        ),
+    );
+    let log = machine.wait_for("Running proxy...");
+    eprintln!("== m1n1 ==\n{log}");
+    for line in [
+        "vmlab: hpm1 SWUF res 0",
+        "vmlab: usb1 A0 m1n1: no host, 0 events",
+        "vmlab: usb1 A5 replug: host,",
+        "USB1: initialized",
+        "vmlab MC6s replug page, chip 8103",
+        "usb1 path  : ds 00000091 host at A5 replug",
+        "usb1 A5 hpm   : gaid 0 drop 0 ms back ",
+        " ds 00000091 ssps 0",
+        "end of page",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let attempt = |name: &str| {
+        log.lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_else(|| panic!("the page lacks {name:?}\n{log}"))
+            .to_string()
+    };
+    assert!(attempt("usb1 A0 m1n1  :").ends_with(" run 1 none"), "{log}");
+    assert!(attempt("usb1 A5 replug:").ends_with(" HOST"), "{log}");
+    for skipped in ["usb1 A1 ", "usb1 A2 ", "usb1 A3 ", "usb1 A4 "] {
+        assert!(!log.contains(skipped), "the replug build runs A0 and A5\n{log}");
+    }
+    assert!(
+        !log.contains("restart in"),
+        "a host was found: no restart\n{log}"
+    );
+    let enumerated = "apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1, \
+                      configuration 1 with 4 interfaces";
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let hv = loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains(enumerated) {
+            break hv;
+        }
+        assert!(
+            Instant::now() < deadline && !hv.contains("the host gave the device up"),
+            "the host did not enumerate the proxy\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    eprintln!("== vmlab-hv ==\n{hv}");
+    let at = |line: &str| {
+        hv.find(line)
+            .unwrap_or_else(|| panic!("the log of vmlab-hv lacks {line:?}\n{hv}"))
+    };
+    let gated = at("apple: the USB 2.0 wires of type C port 1 pass its eUSB2 repeater");
+    let gaid = at("apple/hpm1: Gaid, the controller boots again");
+    let back = at("apple/hpm1: up again after Gaid, the connection is back; the repeater is in \
+                   step with the PHY");
+    let link = at("apple/usb1: a host is on the USB 2.0 wires, it resets the bus");
+    assert!(
+        gated < gaid && gaid < back && back < link && link < at(enumerated),
+        "the order of the reset, the repeater and the link\n{hv}"
+    );
+    assert!(
+        !hv.contains("the watchdog bit"),
+        "no restart with a host\n{hv}"
+    );
+    machine.quit();
+}
+
+/// Phase macos-m1 MC6s (card #2857): the same replug build with no host on
+/// any cable. No attempt runs, the last line of the page says `restart in
+/// 90 s`, and 90 s later m1n1 restarts the machine through the watchdog,
+/// which is how the J293 goes back to its startup disk with no hand at it
+/// (M1N1-SETUP.md, MC6s).
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the replug build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG") else {
+        eprintln!(
+            "skipping S1 apple m1n1 replug restart: set VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> replug)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-restart-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &m1n1,
+        &console,
+        1,
+        &none,
+        &none,
+        None,
+        &serde_json::json!({}),
+        Some("warn,vmlab_hv_vmm::apple=info"),
+    );
+    let started = Instant::now();
+    let log = machine.wait_for("vmlab: no host in any attempt, restart in 90 s");
+    let page = Instant::now();
+    for line in [
+        "vmlab MC6s replug page, chip 8103",
+        "usb1 path  : ds 00000011 no USB 2.0 device connection, no attempt",
+        "restart in 90 s: no host in any attempt. A host that comes first calls it off.",
+        "end of page",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    let log = machine.wait_for("vmlab: restart now");
+    let waited = page.elapsed();
+    assert!(
+        waited >= Duration::from_secs(45),
+        "the restart came after {waited:?}, not 90 s\n{log}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains("apple: the watchdog bit: the machine resets") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no restart by the watchdog\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("the page after {:?}, the restart {waited:?} after it", page - started);
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (
