@@ -221,7 +221,6 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         size: DISK,
         uuids: uuids(),
         time: TIME,
-        plain_compressed: true,
     }
 }
 
@@ -832,110 +831,21 @@ fn stored_fork(plain: &[u8]) -> Vec<u8> {
     fork
 }
 
-/// Card MC12d, stop S11: a sealed volume of Apple holds no compressed
-/// file, and the 13.5 driver does not read one there. So a compressed file
-/// of the user's volume is on the composed disk as plain data: the same
-/// bytes in a data stream of its own, no attribute, and an inode that
-/// says so; the checker accepts the disk, hashes of the new data
-/// included, read through the composer and from the written file alike.
-/// A file with its data in a resource fork stream of three chunks, a
-/// stored one of kind 9, and an empty one.
-#[test]
-fn a_compressed_file_of_the_users_volume_is_written_as_plain_data() {
-    let big = bytes("plain data", 150_000);
-    let small = b"twenty made-up bytes".to_vec();
-    let mut stored = decmpfs(9, small.len());
-    stored.push(0xcc);
-    stored.extend(&small);
-    let mut empty = decmpfs(9, 0);
-    empty.push(0xcc);
-    let packed = |path: &str, attrs: Vec<XattrSpec>| FileSpec {
-        xattrs: attrs,
-        ..FileSpec::file(path)
-    };
-    let os = os_image_with(vec![
-        packed(
-            "System/big.bin",
-            vec![
-                XattrSpec::new("com.apple.decmpfX", &decmpfs(8, big.len())),
-                XattrSpec::new("com.apple.ResourceForX", &stored_fork(&big)),
-                XattrSpec::new("made.up", b"an attribute that stays"),
-            ],
-        ),
-        packed(
-            "System/small.txt",
-            vec![XattrSpec::new("com.apple.decmpfX", &stored)],
-        ),
-        packed(
-            "System/empty",
-            vec![XattrSpec::new("com.apple.decmpfX", &empty)],
-        ),
-    ]);
-    let user = user_container(&os).unwrap();
-    let agent = agent();
-    let files = files();
-    let mut read = |n: &str| Ok(files.get(n).cloned());
-    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
-    let file = tempfile::tempfile().unwrap();
-    d.write_to(&file).unwrap();
-    reads_back(&d, &d, &user, &agent);
-    reads_back(&file, &d, &user, &agent);
-
-    for disk in [&d as &dyn Source, &file] {
-        let part = partition(disk, d.offset);
-        let c = Container::open(&part).unwrap();
-        let vols = volumes(&c);
-        let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
-        for (path, want, attrs) in [
-            ("System/big.bin", &big, 1),
-            ("System/small.txt", &small, 0),
-            ("System/empty", &Vec::new(), 0),
-        ] {
-            let id = sys.lookup(&c, path).unwrap();
-            assert!(sys.read_file(&c, id).unwrap() == *want, "{path}");
-            let inode = sys.inode(&c, id).unwrap();
-            assert_eq!(
-                inode.dstream.map(|d| d.0),
-                (!want.is_empty()).then_some(want.len() as u64),
-                "{path}"
-            );
-            // INODE_NO_RSRC_FORK and not INODE_HAS_RSRC_FORK (page 78).
-            assert_eq!(inode.internal_flags & 0xc000, 0x8000, "{path}");
-            let left = sys.xattrs(&c, id).unwrap();
-            assert_eq!(left.len(), attrs, "{path}");
-            assert!(left.iter().all(|(name, _)| name == b"made.up"), "{path}");
-        }
-        // A file that was not compressed is as it was.
-        let id = sys.lookup(&c, SYSTEM_FILE).unwrap();
-        assert_eq!(sys.read_file(&c, id).unwrap(), SYSTEM_TEXT);
-    }
-    let part = partition(&d, d.offset);
-    let c = Container::open(&part).unwrap();
-    let vols = volumes(&c);
-    assert!(
-        reseal::compressed_kinds(&c, by_role(&vols, APFS_VOL_ROLE_SYSTEM))
-            .unwrap()
-            .is_empty()
-    );
-    // The resource fork's blocks are not kept: the kept blocks are the
-    // plain files' alone, fewer than the fork has.
-    let kept: u64 = d.system.kept.iter().map(|r| r.1).sum();
-    assert!(kept < 150_000 / u64::from(BS), "{kept} blocks kept");
-}
-
-/// Card MC12m: without D2 a compressed file of the user's system volume is
+/// Card MC12m: a compressed file of the user's system volume is
 /// on the composed disk as the user's image holds it: the same inode
 /// (flags, no data stream), the same `com.apple.decmpfs` attribute, and
 /// its resource fork's stream at the same blocks with the same bytes. The
-/// seal covers that stream: its file data hashes are the hashes of the
-/// stored bytes, made here and not by the writer, and the checker accepts
+/// seal covers that stream as the 13.5 kernel verifies it, after decmpfs
+/// decodes it (run n1 of MC12m: the hashes of the stored bytes end in the
+/// driver's hash mismatch): its file data hashes are the hashes of the
+/// decoded data, made here and not by the writer, and the checker accepts
 /// the disk, read through the composer and from the written file alike.
 /// The data the compressed file decodes to is the file's. A file with its
 /// data in a resource fork stream of three chunks, a stored one of kind 9,
 /// and an empty one, each with the compressed flag (UF_COMPRESSED, 0x20,
 /// `sys/stat.h`).
 #[test]
-fn without_d2_a_compressed_file_of_the_users_volume_stays_compressed_and_sealed() {
+fn a_compressed_file_of_the_users_volume_stays_compressed_and_sealed() {
     use super::content::decompressed;
     use sha2::Digest;
 
@@ -978,14 +888,7 @@ fn without_d2_a_compressed_file_of_the_users_volume_stays_compressed_and_sealed(
     let agent = agent();
     let files = files();
     let mut read = |n: &str| Ok(files.get(n).cloned());
-    let d = compose(
-        &Inputs {
-            plain_compressed: false,
-            ..inputs(&user, &agent)
-        },
-        &mut read,
-    )
-    .unwrap();
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
     let file = tempfile::tempfile().unwrap();
     d.write_to(&file).unwrap();
     reads_back(&d, &d, &user, &agent);
@@ -1025,7 +928,7 @@ fn without_d2_a_compressed_file_of_the_users_volume_stays_compressed_and_sealed(
             .unwrap();
             assert!(data == *want, "{path}");
         }
-        // The resource fork's stream: the stored bytes, hashed as stored.
+        // The resource fork's stream: the stored bytes, hashed as decoded.
         let id = sys.lookup(&c, "System/big.bin").unwrap();
         let record = sys
             .records_of(&c, id, rvolume::APFS_TYPE_XATTR)
@@ -1056,10 +959,10 @@ fn without_d2_a_compressed_file_of_the_users_volume_stays_compressed_and_sealed(
                 )
             })
             .collect();
-        // The stored bytes in pieces of HASH_CHUNK_BLOCKS blocks, each
+        // The decoded bytes in pieces of HASH_CHUNK_BLOCKS blocks, each
         // padded to whole blocks with zeros (O9).
         let piece = 4 * BS as usize;
-        let want: Vec<(u64, u64, Vec<u8>)> = fork
+        let want: Vec<(u64, u64, Vec<u8>)> = big
             .chunks(piece)
             .enumerate()
             .map(|(i, p)| {

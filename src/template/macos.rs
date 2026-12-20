@@ -727,7 +727,6 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         time: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64),
-        plain_compressed: false,
     };
     let mut read = |name: &str| -> std::result::Result<Option<Vec<u8>>, String> {
         if name == root_hash.0 {

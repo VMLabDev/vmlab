@@ -27,9 +27,9 @@
 //!   them compressed (measured on the user's image: the attribute
 //!   `com.apple.decmpfs` of kind 14 and the data in the resource fork,
 //!   LZBITMAP, [`super::super::super::lzbitmap`]), and the
-//!   composer writes each as plain data, as it writes every compressed
-//!   file of a volume it seals ([`super::reseal`], the design D2 of
-//!   MC12d); a file that is plain data there is copied. A file of no
+//!   composer writes each as plain data (D3 of MC12e; the system
+//!   volume's own compressed files stay compressed, [`super::reseal`],
+//!   card MC12m); a file that is plain data there is copied. A file of no
 //!   data, and a file compressed in a kind the composer does not read,
 //!   is left out and named to the caller with the reason. A file with a
 //!   hole is refused by name.
@@ -666,51 +666,6 @@ pub fn hashes(
     }
     out.extend(plain(&from)?);
     Ok(out)
-}
-
-/// Two sets of made data as one: `first`, whose blocks all lie below those
-/// of `second`.
-pub struct Both<'s> {
-    first: Box<dyn Made + 's>,
-    second: Box<dyn Made + 's>,
-    ranges: Vec<(u64, u64)>,
-    split: usize,
-}
-
-impl<'s> Both<'s> {
-    pub fn new(first: Box<dyn Made + 's>, second: Box<dyn Made + 's>) -> Result<Both<'s>, String> {
-        let split = first.ranges().len();
-        let end = first.ranges().last().map_or(0, |(s, n)| s + n);
-        if second.ranges().first().is_some_and(|(s, _)| *s < end) {
-            return Err("made data whose two sets of blocks are not in order".into());
-        }
-        let ranges = first
-            .ranges()
-            .iter()
-            .chain(second.ranges())
-            .copied()
-            .collect();
-        Ok(Both {
-            first,
-            second,
-            ranges,
-            split,
-        })
-    }
-}
-
-impl Made for Both<'_> {
-    fn ranges(&self) -> &[(u64, u64)] {
-        &self.ranges
-    }
-
-    fn bytes(&self, index: usize) -> Result<Rc<Vec<u8>>, String> {
-        if index < self.split {
-            self.first.bytes(index)
-        } else {
-            self.second.bytes(index - self.split)
-        }
-    }
 }
 
 /// The file extents of the placed files, by stream, in the form

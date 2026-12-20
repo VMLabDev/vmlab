@@ -141,7 +141,7 @@ rules! {
     SNAP_COUNT = "snap-count", 56, "apfs_num_snapshots counts the snapshot metadata records (N6), and apfs_snap_meta_ext_oid is zero on a volume with none (N8)";
     OMAP_SNAPSHOT = "omap-snapshot", 45, "the container's object map has no snapshot (page 49); a volume's object map with snapshots names a physical snapshot tree of type OBJ_PHYSICAL | OBJECT_TYPE_BTREE and subtype OBJECT_TYPE_OMAP_SNAPSHOT with 8-byte keys and 16-byte values, om_snap_count its keys and om_most_recent_snap the largest; each key is a nonzero transaction not past the checkpoint's, each value's oms_flags defined and oms_pad and oms_oid zero (page 47, N4); each snapshot metadata record has its key there and each key its record (N6)";
     FILE_INFO = "file-info", 157, "a file-info record is of type APFS_FILE_INFO_DATA_HASH with the hash size of the volume's hash type";
-    FILE_DATA_HASH = "file-data-hash", 157, "on a sealed volume the file data hashes of a stream follow each other from logical address zero to the end of its file extents, each over whole blocks, and each holds the hash of the blocks of its range (O9)";
+    FILE_DATA_HASH = "file-data-hash", 157, "on a sealed volume the file data hashes of a stream follow each other from logical address zero to the end of its file extents, each over whole blocks, and each holds the hash of the blocks of its range (O9); the resource fork stream of a compressed file (an attribute com.apple.decmpfs on its inode) is hashed as its decoded data, from zero to the end of the decoded data in whole blocks, the last padded with zeros, because the 13.5 kernel verifies a compressed file after it decodes it, at the decoded offset (open XNU decmpfs.c, VNOP_VERIFY; card MC12m, measured by a boot)";
 }
 
 /// A reader's refusal that names the rule it breaks: `[name] detail`.
@@ -278,6 +278,14 @@ struct Checker<'c, 's> {
 /// identifier.
 type Drec = (u64, Vec<u8>, u64, u16, Option<u64>);
 
+/// The names of the two attributes of a compressed file, each with its
+/// null character (public: `sys/decmpfs.h` and `sys/xattr.h` of XNU).
+const DECMPFS: &[u8] = b"com.apple.decmpfs\0";
+const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork\0";
+/// The largest decoded compressed file the checker judges: a limit of the
+/// checker.
+const MAX_DECODED: u64 = 1 << 32;
+
 /// A file data hash of a stream: its logical address, its length in
 /// bytes and the hash.
 type DataHash = (u64, u64, Vec<u8>);
@@ -297,6 +305,11 @@ struct Streams {
     /// stream -> its file data hashes (logical address, blocks, hash), in
     /// the tree's order.
     hashes: BTreeMap<u64, Vec<(u64, u64, Vec<u8>)>>,
+    /// inode -> the value of its embedded `com.apple.decmpfs` attribute.
+    decmpfs: BTreeMap<u64, Vec<u8>>,
+    /// stream -> (inode, size) of each `com.apple.ResourceFork` attribute
+    /// in a stream.
+    forks: BTreeMap<u64, (u64, u64)>,
     /// A file extent broke FILE_EXTENT: the streams are not judged.
     broken: bool,
 }
@@ -1227,7 +1240,7 @@ impl Checker<'_, '_> {
             if let (Some(extents), true, Some(t), Some(streams)) =
                 (self.fext(v, &what), sealed, hash, streams.as_ref())
             {
-                self.data_hashes(&what, t, &extents, &streams.hashes);
+                self.data_hashes(&what, t, &extents, streams);
             }
         }
         self.extent_refs(v, &what, streams.as_ref());
@@ -1269,16 +1282,19 @@ impl Checker<'_, '_> {
     /// The file data hashes of a sealed volume against the data (pages 156
     /// and 157; O9): of each stream of the file extent tree, the records
     /// from logical address zero with no gap, to the end of its extents,
-    /// each the hash of the whole blocks of its range.
+    /// each the hash of the whole blocks of its range. A compressed file's
+    /// resource fork stream is judged against its decoded data
+    /// ([`rules::FILE_DATA_HASH`]).
     fn data_hashes(
         &mut self,
         what: &str,
         hash: HashType,
         extents: &BTreeMap<u64, Vec<(u64, u64, u64)>>,
-        hashes: &BTreeMap<u64, Vec<DataHash>>,
+        streams: &Streams,
     ) {
         let c = self.c;
         let bs = u64::from(c.block_size);
+        let hashes = &streams.hashes;
         if let Some(id) = hashes.keys().find(|id| !extents.contains_key(id)) {
             self.refuse(
                 &rules::FILE_DATA_HASH,
@@ -1286,7 +1302,50 @@ impl Checker<'_, '_> {
             );
         }
         for (id, ext) in extents {
-            let end = ext.iter().map(|(logical, len, _)| logical + len).max();
+            // The decoded data of a compressed file's resource fork, read
+            // through its extents, or why it cannot be decoded.
+            let decoded = streams.forks.get(id).and_then(|(inode, size)| {
+                let attr = streams.decmpfs.get(inode)?;
+                let mut fork = Vec::new();
+                for (l, n, phys) in ext {
+                    if *l >= *size {
+                        break;
+                    }
+                    // In pieces of whole blocks the reader reads at once.
+                    let blocks = (*n).min((size - l).next_multiple_of(bs)) / bs;
+                    let piece = (super::container::MAX_OBJECT / bs).max(1);
+                    let mut done = 0;
+                    while done < blocks {
+                        let k = piece.min(blocks - done);
+                        match c.bytes(phys + done, k * bs) {
+                            Ok(bytes) => fork.extend(bytes),
+                            Err(e) => return Some(Err(e)),
+                        }
+                        done += k;
+                    }
+                }
+                fork.truncate(*size as usize);
+                Some(super::write::content::decompressed(
+                    attr,
+                    Some(&fork),
+                    MAX_DECODED,
+                ))
+            });
+            let decoded = match decoded {
+                Some(Err(e)) => {
+                    self.refuse(
+                        &rules::FILE_DATA_HASH,
+                        format!("{what}: stream {id}, a compressed file's resource fork: {e}"),
+                    );
+                    continue;
+                }
+                Some(Ok(data)) => Some(data),
+                None => None,
+            };
+            let end = match &decoded {
+                Some(data) => Some((data.len() as u64).next_multiple_of(bs)).filter(|e| *e > 0),
+                None => ext.iter().map(|(logical, len, _)| logical + len).max(),
+            };
             let mut at = 0u64;
             let mut bad = None;
             for (logical, blocks, stored) in hashes.get(id).map_or(&[][..], Vec::as_slice) {
@@ -1296,20 +1355,31 @@ impl Checker<'_, '_> {
                     ));
                     break;
                 }
-                // The blocks of the range, through the extents.
+                // The blocks of the range, through the extents, or of the
+                // decoded data padded with zeros.
                 let to = at + blocks * bs;
                 let mut data = Vec::with_capacity((blocks * bs) as usize);
-                while at < to {
-                    let Some((l, n, phys)) = ext.iter().find(|(l, n, _)| *l <= at && at < l + n)
-                    else {
-                        break;
-                    };
-                    let take = (l + n).min(to) - at;
-                    match c.bytes(phys + (at - l) / bs, take) {
-                        Ok(bytes) => data.extend(bytes),
-                        Err(_) => break,
+                if let Some(plain) = &decoded {
+                    let from = (at as usize).min(plain.len());
+                    data.extend(&plain[from..(to as usize).min(plain.len())]);
+                    if to <= end.unwrap_or(0) {
+                        data.resize((blocks * bs) as usize, 0);
+                        at = to;
                     }
-                    at += take;
+                } else {
+                    while at < to {
+                        let Some((l, n, phys)) =
+                            ext.iter().find(|(l, n, _)| *l <= at && at < l + n)
+                        else {
+                            break;
+                        };
+                        let take = (l + n).min(to) - at;
+                        match c.bytes(phys + (at - l) / bs, take) {
+                            Ok(bytes) => data.extend(bytes),
+                            Err(_) => break,
+                        }
+                        at += take;
+                    }
                 }
                 if at != to {
                     bad = Some(format!(
@@ -1324,7 +1394,7 @@ impl Checker<'_, '_> {
                     break;
                 }
             }
-            if bad.is_none() && Some(at) != end {
+            if bad.is_none() && at != end.unwrap_or(0) {
                 bad = Some(format!(
                     "its hashes end at {at}, its file extents at {}",
                     end.unwrap_or(0)
@@ -1558,12 +1628,18 @@ impl Checker<'_, '_> {
                                 format!("{place}: an embedded value of {} bytes", d.len()),
                             );
                         }
+                        Ok(volume::XattrData::Embedded(d)) if name == DECMPFS => {
+                            streams.decmpfs.insert(id, d.to_vec());
+                        }
                         Ok(volume::XattrData::Stream {
                             id: s,
                             size,
                             alloced,
                         }) => {
                             streams.xattr.push((id, s, size, alloced));
+                            if name == RESOURCE_FORK {
+                                streams.forks.insert(s, (id, size));
+                            }
                         }
                         Ok(_) => {}
                         Err(err) => self.refuse(&rules::XATTR, format!("{place}: {err}")),
