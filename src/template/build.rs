@@ -529,7 +529,8 @@ async fn build_variant(
     let build_vm = "build";
     let hw = EffectiveHardware::for_variant(v, &base.meta)
         .locate_vars(Some(&base.dir))
-        .locate_m1n1(Some(&base.dir));
+        .locate_m1n1(Some(&base.dir))
+        .locate_boot_logo(Some(&base.dir));
     hw.ensure_known_display()?;
     let spec = BuildSpec::variant(def, v, base.meta.disk);
     check_spec_hardware(def, &spec, &hw, build_vm, root, profiles)?;
@@ -1189,7 +1190,8 @@ async fn run_build(
         .unwrap_or_default();
     let hw = EffectiveHardware::resolve(def, layered.as_ref().map(|r| &r.meta))
         .locate_vars(layered.as_ref().map(|r| r.dir.as_path()))
-        .locate_m1n1(layered.as_ref().map(|r| r.dir.as_path()));
+        .locate_m1n1(layered.as_ref().map(|r| r.dir.as_path()))
+        .locate_boot_logo(layered.as_ref().map(|r| r.dir.as_path()));
     hw.ensure_known_display()?;
 
     // macOS on the Apple M1 machine (phase macos-m1, A2): no build VM boots
@@ -1460,6 +1462,7 @@ async fn run_build(
             template_vars: parts.template_vars.clone(),
             template_m1n1: parts.template_m1n1.clone(),
             template_macos: parts.template_macos.clone(),
+            template_boot_logo: parts.template_boot_logo.clone(),
         });
     }
 
@@ -1718,6 +1721,21 @@ async fn seal_base(
         std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
     }
+    // The boot logo is sealed beside the disk as the splash it converts to,
+    // so a clone shows it after the source file has changed or gone (card
+    // #2887). A source template's is already converted and is copied.
+    if let Some(logo) = &hw.boot_logo {
+        let bytes = match &def.boot_logo {
+            Some(path) => {
+                let full = assets::file(root, "boot_logo", path)?;
+                crate::qemu::bootsplash::convert_file(&format!("template \"{}\"", def.name), &full)?
+            }
+            None => std::fs::read(logo)
+                .with_context(|| format!("reading the source's boot logo {}", logo.display()))?,
+        };
+        std::fs::write(staging.join(super::store::BOOT_LOGO_FILE), bytes)
+            .context("sealing the boot logo")?;
+    }
     // A macOS build seals the boot set it took out of the restore image
     // beside the disk (phase macos-m1, A2; F4 of the review of MC14): the
     // boot stage of every clone reads it there.
@@ -1888,6 +1906,11 @@ struct EffectiveHardware {
     /// template's stored one once [`Self::locate_m1n1`] has found it. It is
     /// sealed beside the disk for the clones.
     m1n1: Option<PathBuf>,
+    /// The boot logo the build VM shows (card #2887): the block's
+    /// `boot_logo`, relative to the template root, or the converted one its
+    /// source template stored once [`Self::locate_boot_logo`] has found it.
+    /// Sealed beside the disk for the clones.
+    boot_logo: Option<PathBuf>,
     /// The mark of A3 of phase macos-m1: the build is of macOS, or layers on
     /// a template that carries the mark. A template made from the user's
     /// Apple files never reaches a registry, and neither does one on it.
@@ -1940,6 +1963,7 @@ impl EffectiveHardware {
             accel: v.accel,
             board: None,
             m1n1: None,
+            boot_logo: None,
             apple_derived: false,
         }
         .over(Some(base))
@@ -1968,6 +1992,7 @@ impl EffectiveHardware {
             accel: def.accel,
             board: def.board,
             m1n1: def.m1n1.clone(),
+            boot_logo: def.boot_logo.clone(),
             apple_derived: false,
         }
     }
@@ -1977,6 +2002,15 @@ impl EffectiveHardware {
     fn locate_vars(mut self, dir: Option<&Path>) -> Self {
         if let (Some(KeyStore::Template), Some(dir)) = (&self.key_store, dir) {
             self.key_store = Some(KeyStore::File(dir.join(super::store::VARS_FILE)));
+        }
+        self
+    }
+
+    /// Point a build that names no boot logo of its own at the converted one
+    /// its source template carries in `dir`, when it carries one.
+    fn locate_boot_logo(mut self, dir: Option<&Path>) -> Self {
+        if self.boot_logo.is_none() {
+            self.boot_logo = dir.and_then(super::store::template_boot_logo);
         }
         self
     }
@@ -2031,6 +2065,8 @@ impl EffectiveHardware {
             board: self.board.or_else(|| source.and_then(|m| m.board)),
             // A file, not metadata: [`Self::locate_m1n1`] finds the source's.
             m1n1: self.m1n1,
+            // A file, not metadata: [`Self::locate_boot_logo`] finds it.
+            boot_logo: self.boot_logo,
             apple_derived: self.apple_derived || source.is_some_and(|m| m.apple_derived),
         }
     }
@@ -2547,6 +2583,7 @@ fn synth_spec_lab(
         accel,
         board,
         m1n1,
+        boot_logo,
         // A record of the store, not hardware of the build VM.
         apple_derived: _,
     } = hw;
@@ -2609,6 +2646,9 @@ fn synth_spec_lab(
     }
     if let Some(m) = m1n1 {
         writeln!(s, "    m1n1 = {}", wcl_str(root.join(m).display())).unwrap();
+    }
+    if let Some(logo) = boot_logo {
+        writeln!(s, "    boot_logo = {}", wcl_str(root.join(logo).display())).unwrap();
     }
     if let Some(f) = firmware {
         writeln!(s, "    firmware = {}", wcl_str(f.as_str())).unwrap();
@@ -4278,6 +4318,50 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
             seal_meta(&d, &hw(&d), "1", sealed_image()).secure_boot_keys,
             None
         );
+    }
+
+    /// Card #2887: a layered build that names no boot logo shows the one its
+    /// source sealed, a block's own wins, and the build VM boots it.
+    #[test]
+    fn a_layered_build_shows_the_sources_boot_logo_unless_it_names_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let sealed = dir.path().join(super::super::store::BOOT_LOGO_FILE);
+        let d = layered("");
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo, None, "a source that sealed none gives none");
+        std::fs::write(&sealed, b"splash").unwrap();
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo.as_deref(), Some(sealed.as_path()));
+        let wcl = synth_lab(
+            &d,
+            &hw,
+            "build-t",
+            "build",
+            Path::new("/root"),
+            install(None),
+        )
+        .unwrap();
+        assert!(
+            wcl.contains(&format!("boot_logo = \"{}\"", sealed.display())),
+            "{wcl}"
+        );
+
+        let d = layered("  boot_logo = \"logo.png\"\n");
+        let hw = EffectiveHardware::resolve(&d, Some(&source_meta_full()))
+            .locate_boot_logo(Some(dir.path()));
+        assert_eq!(hw.boot_logo.as_deref(), Some(Path::new("logo.png")));
+        let wcl = synth_lab(
+            &d,
+            &hw,
+            "build-t",
+            "build",
+            Path::new("/root"),
+            install(None),
+        )
+        .unwrap();
+        assert!(wcl.contains("boot_logo = \"/root/logo.png\""), "{wcl}");
     }
 
     /// A layered build inherits its source's stored VARS: located in the
