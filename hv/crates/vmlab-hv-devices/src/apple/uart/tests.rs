@@ -152,6 +152,53 @@ fn the_interrupt_follows_linux_s_apple_flow_for_transmit_and_receive() {
     assert!(!high(&line));
 }
 
+/// Card #2859: Apple's serial driver of macOS 13.5 opens the agent's port
+/// with the legacy receive timeout and the threshold enabled, not `RXTO`
+/// (the enables our model's log showed on `uart2`), and reads `URXH` only
+/// on their interrupt. Bytes that came before the open time out in the
+/// legacy bit once `UCON` enables it, bytes after it do too, the status
+/// stays while bytes wait and goes with the last one.
+#[test]
+fn the_legacy_receive_timeout_serves_a_driver_that_enables_only_it() {
+    let (mut uart, _sink) = uart();
+    let line = Arc::new(Line::default());
+    uart.set_irq(line.clone());
+    let high = |line: &Line| line.0.load(std::sync::atomic::Ordering::SeqCst);
+    // Bytes before the driver opens the port: no enable, no interrupt.
+    assert_eq!(uart.receive(b"h"), 1);
+    assert!(!high(&line));
+    write(&mut uart, UCON, UCON_RXTO_LEGACY_ENA | UCON_RXTHRESH_ENA);
+    assert!(
+        high(&line),
+        "the byte that waits times out in the legacy bit"
+    );
+    assert_ne!(read(&mut uart, UTRSTAT) & UTRSTAT_RXTO_LEGACY, 0);
+    write(&mut uart, UTRSTAT, UTRSTAT_RXTO_LEGACY | UTRSTAT_RXTHRESH);
+    assert!(high(&line), "a byte waits: the status stays");
+    assert_eq!(read(&mut uart, URXH), u32::from(b'h'));
+    write(&mut uart, UTRSTAT, UTRSTAT_RXTO_LEGACY | UTRSTAT_RXTHRESH);
+    assert!(!high(&line), "the FIFO is empty");
+    // Bytes after the open.
+    assert_eq!(uart.receive(b"ok"), 2);
+    assert!(high(&line));
+    assert_eq!(
+        read(&mut uart, UTRSTAT) & UTRSTAT_RXTO,
+        0,
+        "not the other bit"
+    );
+    assert_eq!(read(&mut uart, URXH), u32::from(b'o'));
+    assert_eq!(read(&mut uart, URXH), u32::from(b'k'));
+    write(&mut uart, UTRSTAT, UTRSTAT_RXTO_LEGACY);
+    assert!(!high(&line));
+    // With `RXTO` enabled as well, as Linux's driver enables it, the
+    // timeout is `RXTO` alone.
+    write(&mut uart, UCON, UCON_RXTO_ENA | UCON_RXTO_LEGACY_ENA);
+    assert_eq!(uart.receive(b"x"), 1);
+    let status = read(&mut uart, UTRSTAT);
+    assert_ne!(status & UTRSTAT_RXTO, 0);
+    assert_eq!(status & UTRSTAT_RXTO_LEGACY, 0);
+}
+
 /// A host end that takes `room` bytes and then refuses with `WouldBlock`
 /// until it is given more room, as a socket whose reader has fallen behind.
 #[derive(Clone, Default)]

@@ -40,6 +40,9 @@ fn inputs() -> Inputs<'static> {
         dcp_firmware: None,
         boot_uuid: None,
         root_auth: None,
+        // A machine with `gpu`, so that the rows of `When::NoGpu` leave the
+        // GPU's nodes of the made-up tree to the tests of their fills.
+        gpu: true,
         seed,
     }
 }
@@ -383,6 +386,106 @@ fn the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out() {
         .clone()
         .with(device("uart2", map::UART2, &[map::UART2_IRQ as u32]));
     assert!(fill(&plain, &inputs()).unwrap().removed.is_empty());
+}
+
+/// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of
+/// [`When::NoGpu`] applies to a machine that declares no `gpu` and not to
+/// one that does; a row of [`When::Always`] applies to both. The node and
+/// its property are made up.
+#[test]
+fn a_removal_of_no_gpu_applies_without_gpu_and_not_with_it() {
+    assert!(When::Always.applies(&inputs()));
+    assert!(!When::NoGpu.applies(&inputs()));
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    assert!(When::Always.applies(&headless));
+    assert!(When::NoGpu.applies(&headless));
+
+    // The xART row (`Always`) is taken on both machines.
+    let mut tree = made_up_tree();
+    let sep = tree.root.at_mut("/arm-io/sep").unwrap();
+    *sep = sep
+        .clone()
+        .with(Node::new("iop-sep-nub").with(Node::new("xART").u32("made-up", 1)));
+    for machine in [inputs(), headless] {
+        let filled = fill(&tree, &machine).unwrap();
+        assert!(filled.tree.at("/arm-io/sep/iop-sep-nub/xART").is_none());
+    }
+}
+
+/// S32 (card #2859, MC12p; MC12o's Q1 = O1): a machine without `gpu` loses
+/// `sgx` and `gfx-asc` with its nub, each named with its reason, and no
+/// row of V3w, V3ad, V3x or V3ae writes on them. A machine with `gpu`
+/// keeps both and their fills. The boot log's line names each node and
+/// its reason.
+#[test]
+fn a_machine_without_gpu_loses_the_gpus_nodes_and_one_with_gpu_keeps_them() {
+    let tree = with_gpu(made_up_tree());
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    let filled = fill(&tree, &headless).unwrap();
+    assert!(filled.tree.at(SGX).is_none());
+    assert!(filled.tree.at(GPU_ASC).is_none());
+    assert!(filled.tree.at(GPU_NUB).is_none());
+    let row = |node: &str| REMOVALS.iter().find(|r| r.node == node).unwrap();
+    for node in ["sgx", "gfx-asc"] {
+        assert_eq!(row(node).when, When::NoGpu, "{node}");
+        assert_eq!(row(node).parent, "/arm-io");
+        assert!(row(node).properties.is_empty(), "{node} goes whole");
+    }
+    assert_eq!(
+        filled.removed,
+        [
+            (SGX.to_string(), row("sgx").reason),
+            (GPU_ASC.to_string(), row("gfx-asc").reason),
+        ]
+    );
+    for (node, _, _) in &filled.written {
+        assert!(
+            !node.starts_with(SGX) && !node.starts_with(GPU_ASC),
+            "{node}"
+        );
+    }
+    for (node, _, _) in &filled.pending {
+        assert!(
+            !node.starts_with(SGX) && !node.starts_with(GPU_ASC),
+            "{node}"
+        );
+    }
+    // The boot log names each node and its reason.
+    for (removed, reason) in &filled.removed {
+        let line = removal_line(removed, reason);
+        assert!(line.contains(&format!("node {removed} ")), "{line}");
+        assert!(line.ends_with(reason) && reason.contains("S32"), "{line}");
+    }
+    // The tree that the fill was given still has both.
+    assert!(tree.root.at(SGX).is_some() && tree.root.at(GPU_NUB).is_some());
+
+    // With `gpu`: both stay, nothing is removed, and the fills write them.
+    let kept = fill(&tree, &inputs()).unwrap();
+    assert!(kept.tree.at(SGX).is_some() && kept.tree.at(GPU_NUB).is_some());
+    assert!(kept.removed.is_empty());
+    assert!(kept.written.iter().any(|(node, _, _)| node == SGX));
+    assert!(kept.written.iter().any(|(node, _, _)| node == GPU_NUB));
+}
+
+/// The boot log's line of a removed property names the property and its
+/// node; that of a node names the node. The path and reason are made up.
+#[test]
+fn the_removal_line_names_a_node_or_a_property_of_a_node() {
+    assert_eq!(
+        removal_line("/arm-io/made-up made-up-property", "made-up reason"),
+        "the device tree's property made-up-property of /arm-io/made-up is taken out of the \
+         tree in memory, the file is not changed (MQ4): made-up reason"
+    );
+    assert!(
+        removal_line("/arm-io/made-up", "r")
+            .starts_with("the device tree's node /arm-io/made-up is")
+    );
 }
 
 #[test]
