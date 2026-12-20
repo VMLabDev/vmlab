@@ -498,3 +498,30 @@ fn gaid_drops_the_connection_and_its_return_puts_the_repeater_in_step_with_a_phy
         "the PHY was on: out of step"
     );
 }
+
+/// Card #2861 (MC6t): `GAID`, the cold reset, drops the connection and
+/// brings it back as `Gaid` does in the model (mark D), and is kept as its
+/// own command.
+#[test]
+fn gaid_in_capitals_is_the_cold_reset_and_boots_the_controller_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut bus = Bus::with(Cd321x::facing_host("apple/hpm0"));
+    let phy = Arc::new(AtomicBool::new(false));
+    bus.hpm.lock().watch_phy(phy.clone());
+    let link = bus.hpm.lock().device_link();
+    let repeater = bus.hpm.lock().repeater();
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Ok(0));
+    assert!(link.load(Ordering::SeqCst));
+
+    bus.linux_write(CMD1, b"GAID");
+    assert_eq!(bus.linux_read32(CMD1), 0);
+    assert!(!link.load(Ordering::SeqCst), "no link while it boots");
+    for _ in 1..GAID_MODE_READS {
+        assert_eq!(bus.linux_read32(MODE).to_le_bytes(), MODE_BOOT);
+    }
+    assert_eq!(bus.linux_read32(MODE).to_le_bytes(), *b"APP ");
+    assert!(link.load(Ordering::SeqCst), "the device link again");
+    assert!(repeater.load(Ordering::SeqCst), "the PHY was off: in step");
+    assert_eq!(bus.hpm.lock().commands(), [*b"SWUF", *b"GAID"]);
+}
