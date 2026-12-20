@@ -1489,7 +1489,7 @@ fn m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes() {
     let log = machine.wait_for("vmlab: restart now");
     let waited = page.elapsed();
     assert!(
-        waited >= Duration::from_secs(45),
+        waited >= Duration::from_secs(85),
         "the restart came after {waited:?}, not 90 s\n{log}"
     );
     let deadline = Instant::now() + Duration::from_secs(30);

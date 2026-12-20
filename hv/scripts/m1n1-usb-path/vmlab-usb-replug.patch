@@ -29,9 +29,9 @@ place of A1 to A4:
 The page (`vmlab MC6s replug page`) has a line `usbN A5 hpm` with the
 result of the write of Gaid, when the HPM dropped the connection and when it
 was back (ms, or never), its data status then and the result of SSPS, and
-DCTL's run bit after each watch. With `VMLAB_REBOOT_S=<n>` the last line of
-the page is `restart in <n> s`, and the restart is called off when a host
-appears on a running port during the wait.
+DCTL's run bit after each watch. With `VMLAB_REBOOT_S=<n>` the page has the
+line `restart in <n> s` after the attempts, and the restart is called off
+when a host appears on a running port during the wait.
 
 Sources: `drivers/usb/dwc3/dwc3-apple.c` (the eUSB2 repeater and the order),
 `drivers/usb/typec/tipd/tps6598x.h` (the mode register and `APP `), m1n1
