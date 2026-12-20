@@ -907,7 +907,9 @@ fn a_compressed_file_of_the_users_volume_stays_compressed_and_sealed() {
         ] {
             let id = sys.lookup(&c, path).unwrap();
             let inode = sys.inode(&c, id).unwrap();
-            let was = src.inode(&source, src.lookup(&source, path).unwrap()).unwrap();
+            let was = src
+                .inode(&source, src.lookup(&source, path).unwrap())
+                .unwrap();
             assert_eq!(inode.dstream, None, "{path}");
             assert_eq!(inode.bsd_flags & UF_COMPRESSED, UF_COMPRESSED, "{path}");
             assert_eq!(

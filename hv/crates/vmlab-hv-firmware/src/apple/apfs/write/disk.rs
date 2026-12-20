@@ -631,8 +631,9 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     // user's container at the same addresses; the data of the files it
     // gained, from the OS cryptex.
     let made = match (inputs.cryptex, &gains) {
-        (Some(source), Some(g)) => Some(Box::new(AddedData::new(source, &g.files, &remade.added)?)
-            as Box<dyn Made + 's>),
+        (Some(source), Some(g)) => {
+            Some(Box::new(AddedData::new(source, &g.files, &remade.added)?) as Box<dyn Made + 's>)
+        }
         _ => None,
     };
     let container = Composed {
