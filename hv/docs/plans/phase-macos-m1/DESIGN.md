@@ -1408,6 +1408,26 @@ memory, entry 648.
     of the SEP and a hardware volume (T1). Whether a boot looks for them
     is MU22.
 
+- **BD10. A compressed file on the sealed system volume** (card MC12m,
+  *measured* by boots). The composer keeps each compressed file of the
+  user's system volume as the image holds it: the inode with its flags,
+  the attribute `com.apple.decmpfs`, and the resource fork's stream at
+  the blocks the image has it. The file data hashes of that stream are of
+  the **decoded** data, in pieces of 16 KiB from the decoded offset 0, the
+  last padded with zeros, under the stream's identifier. The reason is
+  open XNU's `decmpfs.c` (T3, MD2): decmpfs hands the decoded pages at the
+  decoded offset to `VNOP_VERIFY`. With the hashes of the stored bytes
+  the boot ended in the driver's hash mismatch for the first 16 KiB of a
+  compressed file and a failed verification (MC12m, run n1). With the
+  hashes of the decoded data it reaches the stop that the boots with D2
+  reach. The checker of MC12a judges the stream so (rule
+  `file-data-hash`). This replaces D2 of MC12d, which wrote each
+  compressed file as plain data: 9.56 GB more on the system volume and a
+  decode at each write of the disk. A compressed file with its data in
+  the attribute (kind 9, 17,112 files) has no stream and no hash record:
+  the boots met no complaint about one. D3 of MC12e (the dyld cache of
+  the OS cryptex as plain data) is not changed.
+
 ### B4 on paper: the image that is signed for one machine (MU17)
 
 - **BD7. What the guide says** (pages 42 and 57).
