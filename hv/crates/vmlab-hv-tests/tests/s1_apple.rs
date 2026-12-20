@@ -1389,7 +1389,10 @@ fn m1n1_with_the_replug_patch_resets_the_port_controller_and_the_host_answers() 
     assert!(attempt("usb1 A0 m1n1  :").ends_with(" run 1 none"), "{log}");
     assert!(attempt("usb1 A5 replug:").ends_with(" HOST"), "{log}");
     for skipped in ["usb1 A1 ", "usb1 A2 ", "usb1 A3 ", "usb1 A4 "] {
-        assert!(!log.contains(skipped), "the replug build runs A0 and A5\n{log}");
+        assert!(
+            !log.contains(skipped),
+            "the replug build runs A0 and A5\n{log}"
+        );
     }
     assert!(
         !log.contains("restart in"),
@@ -1417,8 +1420,10 @@ fn m1n1_with_the_replug_patch_resets_the_port_controller_and_the_host_answers() 
     };
     let gated = at("apple: the USB 2.0 wires of type C port 1 pass its eUSB2 repeater");
     let gaid = at("apple/hpm1: Gaid, the controller boots again");
-    let back = at("apple/hpm1: up again after Gaid, the connection is back; the repeater is in \
-                   step with the PHY");
+    let back = at(
+        "apple/hpm1: up again after Gaid, the connection is back; the repeater is in \
+         step with the PHY",
+    );
     let link = at("apple/usb1: a host is on the USB 2.0 wires, it resets the bus");
     assert!(
         gated < gaid && gaid < back && back < link && link < at(enumerated),
@@ -1500,7 +1505,10 @@ fn m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    eprintln!("the page after {:?}, the restart {waited:?} after it", page - started);
+    eprintln!(
+        "the page after {:?}, the restart {waited:?} after it",
+        page - started
+    );
     machine.quit();
 }
 
