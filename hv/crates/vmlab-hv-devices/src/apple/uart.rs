@@ -41,11 +41,16 @@
 //!   raises it again at once (card Z22: OpenBSD's `exuart_s5l_intr` refills
 //!   the FIFO and then writes back the status it read, and its console
 //!   stopped after the first sixteen bytes of a userland write; W7,
-//!   `sys/dev/fdt/exuart.c`). The receive timeout
-//!   status is set when bytes arrive, and stays set after a clear while the
-//!   FIFO still holds bytes. The receive threshold status is never set:
-//!   the timeout serves every byte. The line is high while a status bit
-//!   and its enable are both set. m1n1 polls and enables none (D7).
+//!   `sys/dev/fdt/exuart.c`). The receive timeout status is set when
+//!   bytes arrive, and stays set after a clear while the FIFO still holds
+//!   bytes. It is `RXTO`, or the legacy bit where `UCON` enables the legacy
+//!   timeout and not `RXTO`, as Apple's serial driver of macOS 13.5 does
+//!   (card #2859: it enables the legacy timeout and the threshold, and
+//!   reads `URXH` only on their interrupt); a write of `UCON` while bytes
+//!   wait moves the timeout to the bit it chooses. The receive threshold
+//!   status is never set: the timeout serves every byte. The line is high
+//!   while a status bit and its enable are both set. m1n1 polls and enables
+//!   none (D7).
 //! - An access to any byte of a register is an access to the register; an
 //!   offset with no register reads 0 and ignores a write.
 
@@ -119,6 +124,16 @@ struct State {
     /// that crossing is still to come (card Z22).
     #[serde(default)]
     tx_owed: bool,
+}
+
+/// The status bit of the receive timeout under the enables `ucon`: the
+/// legacy bit where only the legacy timeout is enabled, else `RXTO`.
+fn timeout_bit(ucon: u32) -> u32 {
+    if ucon & UCON_RXTO_ENA == 0 && ucon & UCON_RXTO_LEGACY_ENA != 0 {
+        UTRSTAT_RXTO_LEGACY
+    } else {
+        UTRSTAT_RXTO
+    }
 }
 
 /// A Samsung-type UART of the M1.
@@ -253,10 +268,19 @@ impl S5lUart {
         let count = bytes.len().min(self.can_receive());
         self.state.rx.extend(&bytes[..count]);
         if count > 0 {
-            self.state.utrstat |= UTRSTAT_RXTO;
+            self.state.utrstat |= self.rx_timeout();
             self.update();
         }
         count
+    }
+
+    /// The status bit that reports the receive timeout: `RXTO`, or the
+    /// legacy bit where the driver enabled the legacy timeout and not the
+    /// other (card #2859: Apple's serial driver of macOS 13.5 enables the
+    /// legacy timeout and the threshold, and never reads `URXH` without
+    /// their interrupt; Linux's enables `RXTO`).
+    fn rx_timeout(&self) -> u32 {
+        timeout_bit(self.state.ucon)
     }
 
     fn read_register(&mut self, offset: u64) -> u32 {
@@ -298,10 +322,20 @@ impl S5lUart {
     }
 
     fn write_register(&mut self, offset: u64, value: u32) {
+        let timeout = self.rx_timeout();
         let state = &mut self.state;
         match offset {
             ULCON => state.ulcon = value,
-            UCON => state.ucon = value,
+            UCON => {
+                state.ucon = value;
+                // Bytes that wait time out in the bit that the new enables
+                // choose: a driver that opens the port after they came gets
+                // its interrupt (card #2859).
+                if !state.rx.is_empty() {
+                    state.utrstat = (state.utrstat & !(UTRSTAT_RXTO | UTRSTAT_RXTO_LEGACY))
+                        | timeout_bit(value);
+                }
+            }
             UFCON => {
                 if value & UFCON_RX_RESET != 0 {
                     state.rx.clear();
@@ -318,7 +352,7 @@ impl S5lUart {
                     state.utrstat |= UTRSTAT_TXTHRESH;
                 }
                 if !state.rx.is_empty() {
-                    state.utrstat |= UTRSTAT_RXTO;
+                    state.utrstat |= timeout;
                 }
             }
             UTXH => self.send(value as u8),
