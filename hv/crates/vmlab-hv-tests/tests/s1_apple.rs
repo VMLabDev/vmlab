@@ -1810,6 +1810,65 @@ fn m1n1_with_the_cold_patch_sends_gaid_in_capitals_and_the_host_answers() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6t (card #2861): the kis build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> kis`, the cold build with
+/// `vmlab-usb-kis.patch`, made with the record blocks and tag of the tests
+/// above). The model's port controller has no debug USB: it refuses `LOCK`
+/// as a command it lacks, so A7 sends nothing more of it, goes on with the
+/// cold reset of A6, and the host answers as there.
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_KIS` names its Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the kis build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_kis_patch_asks_for_the_debug_usb_then_resets_the_controller() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_KIS") else {
+        eprintln!(
+            "skipping S1 apple m1n1 kis: set VMLAB_HV_TEST_APPLE_M1N1_USB_KIS \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> kis)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-kis-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab MC6t kis page, chip 8103",
+        "usb1 path  : ds 00000091 host at A7 kis",
+        "usb1 A7 hpm   : gaid 0 drop 0 ms back ",
+        "usb1 A7 kis   : lock -1 dbma -3 mode 00000000 dven -3",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    assert!(!log.contains("vmlab: kis: the debug USB"), "{log}");
+    machine.wait_for("vmlab: restart now");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let lock = hv
+        .find("apple/hpm1: the command LOCK")
+        .unwrap_or_else(|| panic!("no LOCK\n{hv}"));
+    let gaid = hv
+        .find("apple/hpm1: GAID, the controller boots again")
+        .unwrap_or_else(|| panic!("no GAID\n{hv}"));
+    assert!(lock < gaid, "{hv}");
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (
