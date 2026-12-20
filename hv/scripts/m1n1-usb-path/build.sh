@@ -41,6 +41,25 @@
 #     DFU port's wires on the port controller's debug USB for 20 s (for
 #     zeus to see it), then A6's cold reset.
 #
+#   M1N1_RECORD_LBAS=... M1N1_RECORD_TAG=... build.sh <directory> swuf
+#     The swuf build (MC6u, card #2863): the record build with
+#     vmlab-usb-swuf.patch on top and `VMLAB_USB_SWUF=1`: before A0 the
+#     port's data status is watched for 3 s and `SWUF` sent whenever it has
+#     a USB 2.0 connection without the device role (the J293 on a USB-C to
+#     USB-C cable turns into the data host after m1n1's power state 0).
+#
+#   M1N1_RECORD_LBAS=... M1N1_RECORD_TAG=... build.sh <directory> nos0
+#     The nos0 build (MC6u, card #2863): the swuf build with
+#     vmlab-usb-nos0.patch on top and `VMLAB_USB_NOS0=1`: m1n1's
+#     usb_init() leaves `hpm0` in the power state iBoot left, in which it is
+#     the USB device of a USB-C host.
+#
+#   M1N1_RECORD_LBAS=... M1N1_RECORD_TAG=... build.sh <directory> proxy
+#     The proxy build (MC12h, card #2815): the nos0 build with
+#     vmlab-usb-proxy.patch on top and `VMLAB_USB_PROXY=1`: a host that gave
+#     the device an address keeps m1n1 in its proxy with no restart (for the
+#     m1n1 hypervisor); with no host it restarts as the nos0 build does.
+#
 #   build.sh <directory> stage1 <partition-uuid>
 #     The stage 1: m1n1 as it is at the tag, with `CHAINLOADING=1`, and the
 #     variable `chainload=<partition-uuid>;m1n1/boot.bin` after it, which
@@ -58,7 +77,7 @@ uuid=${3:-}
 [ "$dir" != "/" ] || { echo "m1n1-usb-path: refusing /" >&2; exit 1; }
 case "$mode" in
 page | replug) ;;
-record | cold | kis)
+record | cold | kis | swuf | nos0 | proxy)
 	[[ "${M1N1_RECORD_LBAS:-}" =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: record needs M1N1_RECORD_LBAS, three block numbers" >&2; exit 1; }
 	[[ "${M1N1_RECORD_TAG:-}" =~ ^[0-9a-f]{16}$ ]] ||
@@ -68,7 +87,7 @@ stage1)
 	[[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
 		{ echo "m1n1-usb-path: stage1 needs a partition UUID" >&2; exit 1; }
 	;;
-*) echo "m1n1-usb-path: the mode is page, replug, record, cold, kis or stage1, not $mode" >&2; exit 1 ;;
+*) echo "m1n1-usb-path: the mode is page, replug, record, cold, kis, swuf, nos0, proxy or stage1, not $mode" >&2; exit 1 ;;
 esac
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -122,7 +141,7 @@ if [ "$mode" != stage1 ]; then
 		reboot=${M1N1_REBOOT_S:-90}
 		[ "$reboot" != 0 ] || reboot=
 	fi
-	if [ "$mode" = record ] || [ "$mode" = cold ] || [ "$mode" = kis ]; then
+	if [ "$mode" = record ] || [ "$mode" = cold ] || [ "$mode" = kis ] || [ "$mode" = swuf ] || [ "$mode" = nos0 ] || [ "$mode" = proxy ]; then
 		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-record.patch" >&2
 		[ -n "$reboot" ] || { echo "m1n1-usb-path: the record build restarts, M1N1_REBOOT_S is not 0" >&2; exit 1; }
 		record=("VMLAB_RECORD_LBAS=$M1N1_RECORD_LBAS" "VMLAB_RECORD_TAG=$M1N1_RECORD_TAG")
@@ -134,6 +153,18 @@ if [ "$mode" != stage1 ]; then
 	if [ "$mode" = kis ]; then
 		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-kis.patch" >&2
 		record+=(VMLAB_USB_KIS=1)
+	fi
+	if [ "$mode" = swuf ] || [ "$mode" = nos0 ] || [ "$mode" = proxy ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-swuf.patch" >&2
+		record+=(VMLAB_USB_SWUF=1)
+	fi
+	if [ "$mode" = nos0 ] || [ "$mode" = proxy ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-nos0.patch" >&2
+		record+=(VMLAB_USB_NOS0=1)
+	fi
+	if [ "$mode" = proxy ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-proxy.patch" >&2
+		record+=(VMLAB_USB_PROXY=1)
 	fi
 	[ -z "$reboot" ] || [[ "$reboot" =~ ^[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: M1N1_REBOOT_S is a count of seconds" >&2; exit 1; }
