@@ -102,10 +102,21 @@ impl Running {
         cpu_model: &str,
         display: Option<serde_json::Value>,
     ) -> Self {
+        Self::start_vcpus(dir, boot, cpu_model, display, 2)
+    }
+
+    /// The machine with `vcpus` vCPUs.
+    fn start_vcpus(
+        dir: &Path,
+        boot: serde_json::Value,
+        cpu_model: &str,
+        display: Option<serde_json::Value>,
+        vcpus: u32,
+    ) -> Self {
         let serial_log = dir.join("serial.log");
         let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-            "cpu_model": cpu_model, "vcpus": 2, "memory_mib": MEMORY >> 20,
+            "cpu_model": cpu_model, "vcpus": vcpus, "memory_mib": MEMORY >> 20,
             "boot": boot,
             "disks": [], "nics": [], "ports": [],
             "serial_log": serial_log,
@@ -730,6 +741,39 @@ fn a_machine_without_gpu_boots_with_the_gpus_nodes_taken_out_of_its_tree() {
     }
     assert!(
         !hv_log.contains("the device tree has no /arm-io/sgx"),
+        "{hv_log}"
+    );
+    machine.quit();
+}
+
+/// Seam of MS5f (card #2886, S36): a machine of one vCPU boots the made-up
+/// tree of two CPUs, whose second CPU the fill takes out of the tree in
+/// memory, and the boot log names it with the reason.
+#[test]
+fn a_machine_of_fewer_vcpus_boots_with_the_cpus_it_lacks_taken_out_of_its_tree() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let boot = boot_with_tree(dir.path(), &made_up::made_up_tree(), false);
+    let mut machine = Running::start_vcpus(dir.path(), boot, "apple-m1", None, 1);
+    let log = machine.wait_for_any(&[
+        "macos test kernel: end\n",
+        "macos test kernel: no /chosen/memory-map\n",
+    ]);
+    assert!(
+        log.contains("macos test kernel: end\n"),
+        "{}",
+        machine.diagnostics()
+    );
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    let line = hv_log
+        .lines()
+        .find(|line| line.contains("the device tree's node /cpus/cpu1 is taken out"))
+        .unwrap_or_else(|| panic!("no line for cpu1\n{hv_log}"));
+    assert!(line.contains("S36"), "{line}");
+    assert!(
+        !hv_log.contains("the device tree's node /cpus/cpu0 is taken out"),
         "{hv_log}"
     );
     machine.quit();
