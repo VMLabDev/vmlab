@@ -325,6 +325,13 @@ pub mod map {
     pub const AES_IRQ: usize = 625;
     pub const AES_DART: &str = "dart-sio";
     pub const AES_STREAM: usize = 1;
+    /// The DART of the power manager's coprocessor and the stream its
+    /// RTKit writes its buffers through (card #2876, MS5d; F6 of MS5c,
+    /// measured): the macOS kernel maps the PMP's buffers in the tables of
+    /// stream 0 of `dart-pmp` and does not enable the stream in
+    /// STREAMS_ENABLE, as for `dart-sio` (stop Y2 of MC6y).
+    pub const PMP_DART: &str = "dart-pmp";
+    pub const PMP_STREAM: usize = 0;
     /// The frequency control of the E and the P cluster, from the base that
     /// m1n1 uses (`src/cpufreq.c`); Linux's nodes are 0x20000 above.
     pub const CPUFREQ: [u64; 2] = [0x2_10e0_0000, 0x2_11e0_0000];
@@ -4502,6 +4509,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // one does not answer with the tree's page size. Each is a DART at
     // reset, which translates nothing.
     let mut aes_dart = None;
+    let mut pmp_dart = None;
     for (name, blocks, irq) in map::IDLE_DARTS {
         let line = Arc::new(SharedLine {
             line: Aic::irq_line(&aic, irq),
@@ -4524,6 +4532,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             if name == map::AES_DART {
                 dart.set_streams_enabled_at_power_on(1 << map::AES_STREAM);
             }
+            // The PMP's RTKit writes its system log through stream 0 of
+            // `dart-pmp` (card #2876, MS5d), enabled from power-on the same
+            // way.
+            if name == map::PMP_DART {
+                dart.set_streams_enabled_at_power_on(1 << map::PMP_STREAM);
+            }
             if map::IDLE_DART_PROTECTED.contains(&name) {
                 dart.set_access_region_protection();
             }
@@ -4545,6 +4559,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             let dart = Arc::new(Mutex::new(dart));
             if name == map::AES_DART {
                 aes_dart = Some(dart.clone());
+            }
+            if name == map::PMP_DART {
+                pmp_dart = Some(dart.clone());
             }
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
@@ -4793,12 +4810,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The power manager's coprocessor under a macOS kernel collection
     // (card #2802, GPU YC3, stop G1): the 13.5 kernel's power manager
     // driver waits for it before it serves the GPU's driver. RTKit's
-    // buffers sit behind `dart-pmp`, which the model does not walk, so
-    // the coprocessor writes none of them (its system log is lost).
+    // buffers sit behind stream 0 of `dart-pmp`, through whose tables as
+    // they are at each access it writes them (card #2876, MS5d): its
+    // system log reaches the kernel.
     if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        let pmp_dart = pmp_dart.expect("dart-pmp is one of the idle DARTs");
         let mut pmp = Asc::pmp(
             format!("apple/pmp@{:x}", map::PMP),
-            Arc::new(|_, _: &[u8]| false),
+            Arc::new(move |iova, bytes: &[u8]| {
+                pmp_dart.lock().dma_write(map::PMP_STREAM, iova, bytes)
+            }),
         );
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
