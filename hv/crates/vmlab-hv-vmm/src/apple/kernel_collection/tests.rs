@@ -1648,7 +1648,10 @@ fn the_pmps_system_log_lands_through_stream_0_of_dart_pmp() {
     }
     let started = poll();
     assert!(
-        started.contains(&(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))),
+        started.contains(&(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )),
         "{started:x?}"
     );
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
