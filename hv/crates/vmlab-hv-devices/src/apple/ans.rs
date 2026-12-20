@@ -65,6 +65,13 @@
 //!   notice that OAES offers (card Z11's finding F3).
 //! - **The interrupt** is the core's INTx: a level while a completion queue
 //!   holds entries the host has not consumed.
+//! - **A flush** behind [`AnsNvme`] syncs the image on a thread of its own
+//!   (card #2865, `Nvme::set_flush_wake`): the reads of the I/O queue
+//!   go on meanwhile, every other I/O command waits for it in order, and
+//!   its completion is posted when the sync returned. On helios a sync of
+//!   the disk took up to 20 s under the host's other load, and the boot of
+//!   macOS waited for its reads behind it with every vCPU idle while the
+//!   guest's clock ran on, into the 60 s busy timeout of its registry.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
 //!   among them).
 
@@ -148,6 +155,9 @@ struct State {
     nvme: Vec<u8>,
     registers: Registers,
     held: VecDeque<(u8, u32)>,
+    /// A state from before card #2865 has none.
+    #[serde(default)]
+    after_flush: VecDeque<(u8, u32)>,
 }
 
 /// The ANS2 has one interrupt and no MSI.
@@ -165,6 +175,9 @@ pub struct Ans {
     registers: Registers,
     /// The slots whose completion queue was full, by queue, in order.
     held: VecDeque<(u8, u32)>,
+    /// The slots that wait for the flush in flight to end, in order
+    /// ([`Linear::Wait`]).
+    after_flush: VecDeque<(u8, u32)>,
     /// Posted doorbells from before an out-of-band reset are obsolete.
     generation: Arc<AtomicU64>,
     id: String,
@@ -217,6 +230,7 @@ impl Ans {
             memory,
             registers: Registers::default(),
             held: VecDeque::new(),
+            after_flush: VecDeque::new(),
             generation: Arc::new(AtomicU64::new(0)),
             id,
         })
@@ -254,6 +268,7 @@ impl Ans {
             );
             self.nvme.disable();
             self.held.clear();
+            self.after_flush.clear();
             self.generation.fetch_add(1, Ordering::Release);
         }
     }
@@ -345,20 +360,29 @@ impl Ans {
     }
 
     /// Run a slot; `false` when its completion queue is full and it waits.
+    /// A slot that waits for the flush in flight joins `after_flush`.
     fn run(&mut self, qid: usize, tag: u32) -> bool {
-        let tcb = self.tcb(qid, tag);
-        let null_check = self.registers.unknown_ctrl & PRP_NULL_CHECK != 0;
-        match self.nvme.linear_submit(qid, tag, tcb, null_check) {
-            Linear::Done => true,
+        match self.run_slot(qid, tag) {
+            Linear::Done | Linear::Ignored => true,
             Linear::Full => {
                 self.held.push_front((qid as u8, tag));
                 false
             }
-            Linear::Ignored => {
-                log::warn!("{}: tag {tag} of queue {qid} is no command", self.id);
+            Linear::Wait => {
+                self.after_flush.push_back((qid as u8, tag));
                 true
             }
         }
+    }
+
+    fn run_slot(&mut self, qid: usize, tag: u32) -> Linear {
+        let tcb = self.tcb(qid, tag);
+        let null_check = self.registers.unknown_ctrl & PRP_NULL_CHECK != 0;
+        let outcome = self.nvme.linear_submit(qid, tag, tcb, null_check);
+        if outcome == Linear::Ignored {
+            log::warn!("{}: tag {tag} of queue {qid} is no command", self.id);
+        }
+        outcome
     }
 
     /// Run the slots that waited for room, in order.
@@ -366,6 +390,40 @@ impl Ans {
         while let Some((qid, tag)) = self.held.pop_front() {
             if !self.run(usize::from(qid), tag) {
                 return;
+            }
+        }
+    }
+
+    /// Take the flush in flight on once its sync returned, and when it
+    /// completed, run the slots that waited for it, in order, up to the
+    /// next flush among them (card #2865).
+    pub fn flush_synced(&mut self) {
+        if self.nvme.advance_flush(false) {
+            self.release_after_flush();
+        }
+    }
+
+    /// Wait for the flush in flight and for every flush that the slots
+    /// behind it start, as a snapshot and a drain need.
+    pub fn finish_flush(&mut self) {
+        while self.nvme.advance_flush(true) {
+            self.release_after_flush();
+        }
+    }
+
+    fn release_after_flush(&mut self) {
+        while let Some((qid, tag)) = self.after_flush.pop_front() {
+            match self.run_slot(usize::from(qid), tag) {
+                Linear::Done | Linear::Ignored => {}
+                Linear::Full => {
+                    self.held.push_back((qid, tag));
+                    self.held.extend(self.after_flush.drain(..));
+                    return;
+                }
+                Linear::Wait => {
+                    self.after_flush.push_front((qid, tag));
+                    return;
+                }
             }
         }
     }
@@ -412,6 +470,7 @@ impl Ans {
             }
             if !self.nvme.ready() {
                 self.held.clear();
+                self.after_flush.clear();
             }
             return;
         }
@@ -449,6 +508,8 @@ enum NvmeWork {
         len: usize,
     },
     Release(u64),
+    /// The sync of a flush returned (card #2865).
+    Synced,
     Drain(mpsc::SyncSender<()>),
     Stop,
 }
@@ -469,7 +530,14 @@ impl AnsNvme {
         // invalidation and completion acknowledgement, and admin traffic.
         let (pending, work) = mpsc::sync_channel(256);
         let (generation, completions) = {
-            let ans = ans.lock();
+            let mut ans = ans.lock();
+            // The thread of a flush tells the worker that its sync
+            // returned. It never waits for room: the worker takes every
+            // flush on after each piece of work too.
+            let synced = pending.clone();
+            ans.nvme.set_flush_wake(Arc::new(move || {
+                let _ = synced.try_send(NvmeWork::Synced);
+            }));
             (ans.generation.clone(), ans.nvme.completion_queues())
         };
         let inner = ans.clone();
@@ -488,7 +556,9 @@ impl AnsNvme {
                             if ans.generation.load(Ordering::Acquire) == generation {
                                 ans.nvme_write(offset, &data[..len]);
                             }
+                            ans.flush_synced();
                         }
+                        NvmeWork::Synced => inner.lock().flush_synced(),
                         NvmeWork::Drain(done) => {
                             let _ = done.send(());
                         }
@@ -497,6 +567,7 @@ impl AnsNvme {
                             if ans.generation.load(Ordering::Acquire) == generation {
                                 ans.release();
                             }
+                            ans.flush_synced();
                         }
                         NvmeWork::Stop => return,
                     }
@@ -587,6 +658,7 @@ impl Resettable for AnsNvme {
 impl Snapshot for AnsNvme {
     fn quiesce(&mut self) {
         self.drain();
+        self.ans.lock().finish_flush();
     }
 
     fn state_id(&self) -> String {
@@ -595,7 +667,9 @@ impl Snapshot for AnsNvme {
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         self.drain();
-        self.ans.lock().save_state()
+        let mut ans = self.ans.lock();
+        ans.finish_flush();
+        ans.save_state()
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
@@ -612,6 +686,7 @@ impl Resettable for Ans {
         self.nvme.set_linear(false);
         self.registers = Registers::default();
         self.held.clear();
+        self.after_flush.clear();
         Ok(())
     }
 }
@@ -631,13 +706,19 @@ impl Snapshot for Ans {
                 nvme: self.nvme.save_state()?,
                 registers: self.registers.clone(),
                 held: self.held.clone(),
+                after_flush: self.after_flush.clone(),
             },
         )
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let state: State = super::load_json(&self.id, state)?;
-        if state.held.iter().any(|(qid, _)| *qid > 1) {
+        if state
+            .held
+            .iter()
+            .chain(&state.after_flush)
+            .any(|(qid, _)| *qid > 1)
+        {
             return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));
         }
         self.asc.restore_state(&state.asc)?;
@@ -646,6 +727,7 @@ impl Snapshot for Ans {
             .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);
         self.registers = state.registers;
         self.held = state.held;
+        self.after_flush = state.after_flush;
         Ok(())
     }
 }
