@@ -232,7 +232,7 @@ not start on a state of the PMP's firmware that no public text describes
   which counts a list of bytes after it (+0x401 on, read one by one), a
   byte at +0x410, a 32-bit word at +0x800, a 64-bit word at +0x0 while
   that word is 0, and a 16-bit word at +0xa02 (runs `p9` to `r7`). With
-  the word at +0x800 0 the boot panics in `ApplePMGR::initPMP` (a
+  the word at +0x800 0 the boot panics in ApplePMGR when it starts the PMP (a
   `REQUIRE` on the memory map of an energy node): the power manager
   builds its energy nodes from the page. With it nonzero the panic is
   gone, and the CLPC still fails on the field of F2.
@@ -256,7 +256,7 @@ not start on a state of the PMP's firmware that no public text describes
 | Stop | What | Where | Host time | State |
 |---|---|---|---|---|
 | S35 | The CLPC fails to start; the P cluster gets no thread | `AppleT8103CLPCv3` through `ApplePMGR` to `ApplePMP` (request 0xa), on a field of `ApplePMP` that the PMP's firmware would set | 9.6 s (a1) | Open: Q1 |
-| S35a | `ApplePMGR::initPMP` panics on the memory map of an energy node | the page of `Configure_Ack` with its word at +0x800 zero | at the PMP's start (p9 to p13) | Only with a scratch answer, not in `next` |
+| S35a | ApplePMGR panics at the PMP start on the memory map of an energy node | the page of `Configure_Ack` with its word at +0x800 zero | at the PMP's start (p9 to p13) | Only with a scratch answer, not in `next` |
 | S35b | `ApplePMP`'s message handler panics: no command pending for the domain | an unasked message of the firmware | at the PMP's start (s1, s2) | Only with a scratch answer, not in `next` |
 
 ### The rate
