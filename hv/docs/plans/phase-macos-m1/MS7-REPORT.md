@@ -508,3 +508,128 @@ one console line, and the panic line of S23 was printed with the name
 and line of a source file of the APFS driver. No VM of the
 card runs after the report, and the disks and logs are removed from
 `b2829`.
+
+## GPU YC4c. S32 with `gpu`: the work of Apple's driver that the firmware model did not decode, and the failed recovery (card #2860)
+
+The source of the card is Q1 O2 of MC12o (#2852): on the composed disk
+the GPU driver's recovery fails and the kernel panics at 123 s to 129 s
+(S32). All runs on helios in `b2860`, as the account vmlab: the disk
+composed at `next` `71cdc96e2` (a copy-on-write copy a boot), 8 vCPUs,
+8 GiB, `com2`, `-v serial=3`, and `gpu = "agx"` on the software Vulkan
+unless a run says otherwise. Times are host seconds from the start of
+vmlab-hv. The console carries no panic line and no time stamps in these
+runs, so no kernel time is given. Counts are message types and field
+values of the model's protocol, and our model's log lines.
+
+### S32, measured (run g7, before the fixes)
+
+| Host time | What the model saw | What the driver waited for |
+|---|---|---|
+| 136.63 s | a job whose microsequence the model refused at operation 0x0, after the job's `RetireStamp`; `ChannelError` (`Aborted`) | its stamp, or a recovery |
+| 141.63 s | message type 0x85 on endpoint 0x21, which the model did not know (m1n1's `HaltMsg`, Asahi's `MSG_HALT`) | the firmware's halt (see G9) |
+| 148.87 s | 0x22 with no type on the crash log endpoint (m1n1's `crash_hard`), unknown to RTKit's model | the crash message on the crash log endpoint |
+| 149.38 to 149.87 s | 37,992 management messages of type 0xf with data 0, unknown to RTKit's model | the same |
+| after | the panic of S32 (MC12o) | |
+
+So the recovery is not of the GPU's own making: it follows a job the
+model refused and a halt request it did not answer. The burst of type
+0xf is what the kernel sends while it waits for the crash message: once
+0x22 is answered (G10), no message of type 0xf comes in any run (runs
+h5, h6, k1 to k8). That is also what YC4b saw at every panic. No text
+names type 0xf (Linux's `rtkit.c`, m1n1's `fw/asc/mgmt.py` and the Asahi
+docs were read), and the model does not answer it.
+
+### The stops
+
+| Stop | Where, when | Cause | Fix |
+|---|---|---|---|
+| G8 | g7, 136.63 s: a job refused at operation 0x0 | Apple's driver gives a microsequence a size past its `RetireStamp`. The model walked the whole size. m1n1's `MicroSequence` ends at the end operation (`EndCmd`, 0x18), and its `NopCmd` (0x00) "doesn't exist" | `90ff67b31`: the walk ends after `RetireStamp`. A refused operation names the one before it |
+| G8b | h2, 139.02 s: the same job refused again: its timestamp operation's user timestamp pointers are 0 | a pointer of 0 is no place to write | `6b771ee3e`: a pointer of 0 writes nothing. In h2 the driver then sent `RecoverChannel` for the refused job, which the model takes (GZ4) |
+| G9 | g7, 141.63 s: type 0x85 on endpoint 0x21, then the recovery 7.2 s later | the model did not halt | `7387720ce`, `6039ff747`: the firmware halts as for a fault (`halt_count` counts each request, `halted` is set), with no event and no job, and goes on at the driver's `resume` or its next kick of a pipe or of the firmware |
+| G10 | g7, 148.87 s: 0x22 on the crash log endpoint, then the 0xf burst and the panic | RTKit's model did not crash | `f89a8ab82`: the coprocessor writes a crash log (header, one `Cstr` section of our own words, the end, as Linux's `rtkit-crashlog.c` walks it) into the crash log's buffer, sends the crash message with the buffer's size and address, and answers nothing until its CPU starts again (0x40, the soft crash, the same) |
+
+**G9, measured.** With the halt flags set (run h7), the driver starts no
+recovery: the first vertex job is done at 122.14 s (its `Flag` goes
+out), the first 0x85 comes at 127.15 s, 5 s later, and then one every
+5 s while the GPU is idle (25 in 120 s). The driver clears neither flag
+and sets no `resume`. At 243.50 s it kicks the vertex pipe again, and
+that job waited behind the halt, so the model now takes a kick as the
+end of a requested halt (mark TR). Asahi's `recover` names a request
+among the causes of a halt. What 0x85 asks for in Apple's firmware (a
+halt, or an idle power-down that the halt flags stand for) is in no
+text read for this card.
+
+### The runs
+
+| Run | Build | GPU | End |
+|---|---|---|---|
+| g1 to g6 | `next` `71cdc96e2` | yes | a panic at 92 s to 119 s before any GPU job; 0x22 at each, and in g6 (stopped 30 s after) 26,115 messages of type 0xf in 0.5 s, then the watchdog's reset |
+| g7 | the same | yes | S32: the table above |
+| g8 | the same | yes | a panic at 49 s |
+| n1 | the same | no | a panic at 102 s |
+| h1 to h7 | G8, G8b, the first form of G9, G10 (`f89a8ab82`) | yes | h1: stopped by the harness at 122 s on a trap that was no panic. h2: G8b at 139.02 s and `RecoverChannel`. h3 to h6: a panic at 81 s to 139 s, the 0x22 answered, no type 0xf. **h7: 300 s, no stop**, the first vertex job done |
+| k1 to k8 | `6039ff747` (G9 with the wake) | yes | a panic at 110 s to 123 s, before any GPU job; the 0x22 answered, no type 0xf |
+| n2, n3 | `6039ff747` | no | a panic at 119 s and 128 s, the same |
+
+### The chain, and why it ends here
+
+- **With `gpu` the boot lives as long as without**: k1 to k8 end at
+  110 s to 123 s, n2 and n3 at 119 s and 128 s, all in the same panic,
+  in which the GPU's coprocessor gets only the panic-time 0x22. That
+  panic is the headless boot's stop of MC12o (watchdogd and the busy
+  registry at 104 s to 127 s), which #2858 works on and this card must
+  not touch. The panic text was not found in the guest's RAM 0.3 s to
+  30 s after the panic trap, and the console has none.
+- **The GPU's work comes at 122 s to 139 s**, so only a boot that passes
+  that panic reaches it: g7, h2 and h7 of the 23 boots with `gpu`. In h7 the boot lived the
+  whole 300 s with `gpu`, ran Apple's first vertex job to its `Flag`, and
+  met no GPU stop after G9.
+- **YC5** (a first frame from a Metal program of ours) needs the agent,
+  and no boot reached the agent. The next GPU stop needs boots past the
+  panic of #2858; the chain stops at a stop outside the GPU path.
+- **Not done**: the boot that lives as long as the headless boot of
+  #2858 cannot be compared, because that boot is not in `next`. The
+  comparison above is with this branch's boot without `gpu`, which has
+  the GPU's coprocessor all the same (YC4b).
+
+### What was built
+
+- `agx/queue.rs`: the microsequence ends at `RetireStamp`; a timestamp
+  pointer of 0 writes nothing; `halt_on_request`, `wake` and the
+  requested halt in `QueueState` (a snapshot field with a default).
+- `agx.rs`: `MSG_HALT` (0x85) on endpoint 0x21; a kick wakes.
+- `rtkit.rs`: `CRASHLOG_REQUEST_HARD` and `_SOFT`, `Phase::Crashed`,
+  `crash_log`, and no answer after the crash until the CPU starts again.
+- Tests with made-up messages (P3):
+  `a_microsequence_ends_at_its_retire_stamp_and_the_rest_of_its_size_is_not_read`,
+  `a_timestamp_operation_with_no_user_timestamp_pointers_writes_the_kernels_alone`,
+  `a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick`,
+  `a_crash_request_is_answered_with_the_crash_log_and_nothing_after_it`,
+  `a_crash_request_before_the_crash_logs_buffer_is_not_answered` and
+  `the_crash_log_is_cut_to_its_buffer`.
+
+### Sources read
+
+m1n1 (published): `proxyclient/m1n1/fw/asc/mgmt.py`, `fw/asc/crash.py`
+(the crash requests 0x22 and 0x40, the crash message, the log's
+sections), `fw/agx/__init__.py` (`HaltMsg` 0x85), `fw/agx/microsequence.py`
+(`MicroSequence` ends at 0x18, 0x2b or 0x2c; `NopCmd`),
+`fw/agx/initdata.py` (`FWStatus`), `trace/agx.py`. Asahi Linux: `gpu.rs`
+(`MSG_HALT`, `recover`), `fw/microseq.rs`, `fw/channels.rs`,
+`fw/initdata.rs`, `drivers/soc/apple/rtkit.c`. Linux:
+`drivers/soc/apple/rtkit.c` and `rtkit-crashlog.c`. No Apple binary was
+read for code, disassembled or patched.
+
+### F5 steps 2 and 6
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `71cdc96e2`, exit 0), and both are checked
+again on the last commit. The composed disk, the run copies and the
+logs stayed in `b2860` and are removed at the end. What left helios:
+host times, counts, message types and field values of the model's
+protocol, our model's log lines, and offsets. No VM of the card runs
+after the report. **One slip (S1):** vmlab-hv's own log line for an
+Undefined Instruction exception, which carries the guest's instruction
+word, was printed into the worker's session for two words, and one of
+them went into a worklog entry of the card with the instruction range
+it is in. It is in no file of the repo, no commit and this report.
