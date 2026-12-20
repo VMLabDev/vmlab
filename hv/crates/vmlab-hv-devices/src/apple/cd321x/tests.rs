@@ -427,3 +427,74 @@ fn a_port_that_faces_a_host_becomes_the_data_device_by_swuf_and_logs_its_command
     // every port without a host.
     assert_eq!(bus.linux_command(b"SWUF", &[]), Err(INVALID_CMD));
 }
+
+/// Card #2857 (MC6s): `Gaid` is the controller's soft reset. The power
+/// state, the mask and the events go back to power-on, `MODE` reads `BOOT`
+/// and the connection is away for [`GAID_MODE_READS`] reads, then the
+/// connection comes back with its data role and the plug events. The
+/// return resets the port's eUSB2 repeater: in step with the USB 2.0 PHY
+/// when the PHY was off then, out of step when it was on. A reset of the
+/// controller puts it out of step again.
+#[test]
+fn gaid_drops_the_connection_and_its_return_puts_the_repeater_in_step_with_a_phy_that_is_off() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut bus = Bus::with(Cd321x::facing_host("apple/hpm0"));
+    let phy = Arc::new(AtomicBool::new(false));
+    bus.hpm.lock().watch_phy(phy.clone());
+    let link = bus.hpm.lock().device_link();
+    let repeater = bus.hpm.lock().repeater();
+    assert!(!repeater.load(Ordering::SeqCst), "out of step at power-on");
+
+    assert_eq!(bus.linux_command(b"SSPS", &[0]), Ok(0));
+    assert_eq!(bus.linux_command(b"SWUF", &[]), Ok(0));
+    bus.linux_write(INT_CLEAR1, &[0xff; IRQ_WIDTH]);
+    bus.linux_write(INT_MASK1, &[0xff; IRQ_WIDTH]);
+    assert!(link.load(Ordering::SeqCst));
+
+    // m1n1's write of CMD1 alone: no wait for it.
+    bus.linux_write(CMD1, b"Gaid");
+    assert_eq!(bus.linux_read32(CMD1), 0);
+    assert_eq!(bus.hpm.lock().power_state(), POWER_STATE_AT_RESET);
+    assert_eq!(bus.hpm.lock().register(INT_MASK1), Some(vec![0; IRQ_WIDTH]));
+    assert!(!link.load(Ordering::SeqCst), "no link while it boots");
+    for _ in 1..GAID_MODE_READS {
+        assert_eq!(bus.linux_read32(MODE).to_le_bytes(), MODE_BOOT);
+        assert_eq!(bus.linux_read32(DATA_STATUS), 0);
+    }
+    assert_eq!(bus.linux_read32(MODE).to_le_bytes(), *b"APP ");
+    assert_eq!(
+        bus.linux_read32(DATA_STATUS),
+        DATA_STATUS_DATA_CONNECTION | DATA_STATUS_USB2_CONNECTION | DATA_STATUS_USB_DATA_ROLE
+    );
+    assert!(link.load(Ordering::SeqCst), "the device link again");
+    assert!(repeater.load(Ordering::SeqCst), "the PHY was off: in step");
+    let events = u64::from_le_bytes(
+        bus.hpm.lock().register(INT_EVENT1).unwrap()[..8]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(events, EVENTS_OF_PLUG);
+    assert_eq!(bus.hpm.lock().commands(), [*b"SSPS", *b"SWUF", *b"Gaid"]);
+
+    // A snapshot keeps the repeater; a reset puts it out of step.
+    let saved = bus.hpm.lock().save_state().unwrap();
+    let mut other = Cd321x::facing_host("apple/hpm0");
+    other.restore_state(&saved).unwrap();
+    assert!(other.repeater().load(Ordering::SeqCst));
+    other.reset().unwrap();
+    assert!(!other.repeater().load(Ordering::SeqCst));
+
+    // With the PHY on at the return, the repeater stays out of step.
+    phy.store(true, Ordering::SeqCst);
+    bus.linux_write(CMD1, b"Gaid");
+    assert!(!repeater.load(Ordering::SeqCst));
+    for _ in 0..GAID_MODE_READS {
+        bus.linux_read32(MODE);
+    }
+    assert!(link.load(Ordering::SeqCst));
+    assert!(
+        !repeater.load(Ordering::SeqCst),
+        "the PHY was on: out of step"
+    );
+}

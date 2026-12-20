@@ -12290,3 +12290,120 @@ process names in RAM. No console line was printed whole.
 (chapter 9) and the HID 1.11 specification (the class requests by
 name), the xHCI specification (the command TRB types). Our model's
 logs and the guest's console, on helios. Nothing was copied.
+
+# MC6s (card #2857): the visit page says that no host reaches the USB 2.0 PHY at all; the next cause is the eUSB2 repeater that the port controller resets on a CC connection, a build that makes a new connection with the PHY off, and tries that restart the Mac by themselves
+
+Card #2857, 2026-12-20. Base: `next` at `2687fb940`. Work folder on
+helios: `b2857`. The method, the codes `R8` to `R13`, `L4` to `L9`, `N6`
+to `N9`, `X5` to `X7`, `J5`, `G5` to `G11` and `MR24` to `MR27`, and the
+operator's steps are in `M1N1-SETUP.md`, section "The visit page read,
+the replug build, and tries with no hand". The values of the page are in
+the worklog of #2845 and not in this repo (Q35 = O2): this section names
+bits and fields.
+
+## The result in short
+
+- **F8. The page:** the port controller of `hpm0` reports a USB 2.0
+  connection in the device role with zeus's USB-A host (R8), and in all
+  five attempts A0 to A4 the DWC3 of `usb0` sat in the high-speed
+  suspend state with the frame number 0 and no event (R10), exactly as
+  the DWC3 of `usb1`, which has no cable (R11), while the PHY's clock
+  ran. So no signal of the host reaches the USB 2.0 PHY.
+- **F9. What that excludes** (L4 to L7): the DWC3 and its PHY
+  interface, `SUSPHY`, the PHY's own power-up in Linux's order with its
+  APB reset released, iBoot's tune register, the ATC core and the pipe
+  handler's mux. The pull-up is asked for (the run bit), and the DWC3
+  sees the idle line of a device that no host answers.
+- **F10. The next most likely cause: the eUSB2 repeater** (L8). By
+  Linux's `dwc3-apple.c` the USB 2.0 wires pass a stateful eUSB2
+  repeater that the port controller resets on each CC connection, and
+  the PHY must be reset after it. The CC connection of the page was
+  made before m1n1 ran and never again; every attempt reset the PHY
+  against a repeater reset long before.
+- **F11. The build tries it** (N6 to N9): `vmlab-usb-replug.patch`,
+  `build.sh <dir> replug`. A0, then A5: the DWC3 held and the PHY off,
+  `Gaid` (the soft reset m1n1 v1.9.9 sends to `hpm0` itself) to the
+  port's controller, a wait for it to drop and remake the USB 2.0 device
+  connection, `SSPS`, then Linux's power-on with the core and `SUSPHY`.
+  The page reports when the controller dropped and came back. Built:
+  3,866,624 bytes, SHA-256 `4f9e9c38`.
+- **F12. It restarts the Mac by itself** (N8): 90 s after the page with
+  no host, through m1n1's watchdog restart, unless a host appears
+  during the wait; the page says `restart in 90 s`.
+- **F13. Tested in the model** (X5 to X7): with a repeater that the
+  connection at power-on left out of step, A0 gets no host, A5 does
+  (`drop 0 ms back 40 ms`), and the host enumerates 1209:316d; with no
+  host the machine restarts 90.1 s after the page.
+- **F14. On m1** the new `m1n1/boot.bin` is written and checked (`BUILD
+  READY` in the worklog), with nothing restarted. **The stub is still
+  the startup disk** (`bless --getBoot`), so a start now would loop
+  (MR24): J5, choosing `Macintosh HD` with `Always Use`, is the one
+  step at the Mac still owed. After it, a try needs a person only for a
+  photo of the page (G5 to G11).
+
+## The stops (the chain rule)
+
+None in the model. Two findings on m1 that change the steps: the FAT
+partition is `disk0s4` since the restart (it was `disk0s6` at J1), so
+G7 finds it by name; and J4's one-time start was used up by the visit
+without leaving macOS as the startup disk (J5).
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The patch and its build | `hv/scripts/m1n1-usb-path/` | `vmlab-usb-replug.patch`; `build.sh <dir> replug` (90 s restart by default) |
+| The port controller | `vmlab-hv-devices`, `apple/cd321x.rs` | `Gaid`: the reset values, `BOOT` for five reads of `MODE`, the connection away and back; the repeater's flag, in step only when the port's PHY is off at the return |
+| The DWC3 | `vmlab-hv-devices`, `usb/dwc3.rs`, `usb/dwc3/device.rs` | The device half's link gated on a list of flags (the PHY's of MC6q, the repeater's) |
+| The machine | `vmlab-hv-vmm`, `apple.rs`; `vmlab-hv-proto`, `machine.rs` | `apple_usb2_repeater_gate`, its check, and the gate on the port of `apple_typec_host` |
+
+`apple_usb2_repeater_gate` is a new field of the shared
+`MachineDescription` (false by default and off the wire when false);
+the description literals of `vmlab` and of the hv crates got `false`.
+A machine without it is as before. Marks: the repeater and its order
+are E (Linux's `dwc3-apple.c`); what the J293's controller does on
+`Gaid` is D, the question of the next try.
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `gaid_drops_the_connection_and_its_return_puts_the_repeater_in_step_with_a_phy_that_is_off` | `vmlab-hv-devices` | X5, and that a snapshot keeps the flag and a reset clears it |
+| `the_usb2_repeater_gate_needs_a_port_with_a_usb_host` | `vmlab-hv-vmm` | The check of the description |
+| `apple_usb2_repeater_gate_stays_off_the_wire_when_false` | `vmlab-hv-proto` | An older description means what it meant |
+| `m1n1_with_the_replug_patch_resets_the_port_controller_and_the_host_answers` | `vmlab-hv-tests`, `s1_apple` | X6, with the Mach-O of N9 in `VMLAB_HV_TEST_APPLE_M1N1_USB_REPLUG`. Not in the merge bar. Passed on helios |
+| `m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes` | `vmlab-hv-tests`, `s1_apple` | X7, the same Mach-O. Not in the merge bar. Passed on helios (the restart 90.1 s after the page) |
+
+The MC6q test `m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers`
+passed again with the DWC3's gate list.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled or patched. The page's values stay in the worklog of
+#2845. `b2857` on helios holds the m1n1 source archive, the patched
+tree and its build, the compressed copy and the logs. On m1 the card
+wrote `/Users/vmlab/m1n1-stub/b2857/` (the build and its transfer
+files) and `m1n1/boot.bin` of `VMLABBOOT`, read `diskutil list
+internal`, `bless --getBoot` and the names of the NVRAM variables, and
+restarted nothing. No 26.6 volume or container and no recovery was
+written.
+
+## Questions for the operator (MC6s, card #2857)
+
+- **Q1.** J5 at the Mac, or the factory over ssh with `sudo bless
+  --mount / --setBoot --user vmlab --stdinpass` (not tested; it sets
+  the startup disk of macOS 26.6 and writes no volume). Recommended: J5
+  by hand, since the Mac must be in macOS anyway and the picker is the
+  tested route.
+- **Q2.** The first try (G9) starts the stub with the new build and
+  sends `Gaid` to `hpm0` (MR25). Say when someone can watch the page,
+  or allow the try with zeus's kernel log alone.
+- **Q3.** R12: `usb0` was not running at the end of the MC6q page. If
+  A5 finds no host either, a build that prints why
+  `usb_iodev_init()` left it stopped is the next small step.
+
+## Sources read (MC6s, card #2857)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2857. Nothing was
+copied.

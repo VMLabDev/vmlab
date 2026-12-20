@@ -4631,6 +4631,21 @@ fn the_usb2_phy_gate_needs_a_port_with_a_usb_host() {
     }
 }
 
+/// Phase macos-m1 MC6s (card #2857): `apple_usb2_repeater_gate` gates the
+/// port of `apple_typec_host` on its eUSB2 repeater, so it is refused
+/// without one, and the machine with both assembles.
+#[test]
+fn the_usb2_repeater_gate_needs_a_port_with_a_usb_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.apple_usb2_repeater_gate = true;
+    let error = validate(&desc).unwrap_err().to_string();
+    assert!(error.contains("apple_usb2_repeater_gate"), "{error}");
+    desc.apple_typec_host = Some(1);
+    validate(&desc).unwrap();
+    assemble(&desc).unwrap();
+}
+
 /// Phase macos-m1 MC6p (card #2813): `apple_typec_host` names the type C
 /// port with a USB host on its cable. The description is checked, the
 /// tree gives m1n1 what it starts its USB gadget by on that port alone,
