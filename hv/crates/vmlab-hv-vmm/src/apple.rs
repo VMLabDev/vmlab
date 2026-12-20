@@ -4965,7 +4965,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let hook = cores.clone();
         let hooks = &mut vcpu.cpu().hooks;
         hooks.register = Some(Arc::new(move |state, encoding, write| {
-            hook.register(id, state, encoding, write)
+            hook.hook(id, state, encoding, write)
         }));
         if model == cpu::Model::AppleM1 {
             hooks.instruction = Some(cpu::instruction);
