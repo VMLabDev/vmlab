@@ -1862,7 +1862,7 @@ fn cpu_id(cpu: &Node) -> Option<u32> {
 
 /// The words of a property that is a whole number of words.
 fn words(value: &[u8]) -> Option<Vec<u32>> {
-    (value.len() % 4 == 0).then(|| value.chunks(4).filter_map(word).collect())
+    value.len().is_multiple_of(4).then(|| value.chunks(4).filter_map(word).collect())
 }
 
 /// The count of cores of each cluster, by `cluster-id`, of the CPUs of
