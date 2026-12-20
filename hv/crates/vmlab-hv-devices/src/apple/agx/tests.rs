@@ -1695,6 +1695,91 @@ fn a_refused_job_gives_channel_error_and_its_queue_waits_for_recover_channel() {
     assert!(queues.errored.is_empty() && queues.queues.is_empty());
 }
 
+/// Card #2860 (GPU YC4c): Apple's driver of 13.5 gave a job a
+/// microsequence whose size runs past its `RetireStamp`, and the model
+/// refused the job at the operation 0x0 there (run g7 on helios). A
+/// microsequence ends at its `RetireStamp` (m1n1's `EndCmd`, the end of
+/// its `MicroSequence`), and what follows inside its size is not read: here
+/// zeros and an operation no driver emits, made up (P3). The job runs, its
+/// stamps are written and its slot fires. An operation no driver emits
+/// before the end is still refused, and the line names the one before it.
+#[test]
+fn a_microsequence_ends_at_its_retire_stamp_and_the_rest_of_its_size_is_not_read() {
+    use queue::layout::vertex::MICROSEQUENCE_SIZE;
+    use queue_info::*;
+    let (mut asc, scene, seen) = gpu_with_job();
+    let size = scene.kread32(fuzzing::RUN_VERTEX + MICROSEQUENCE_SIZE);
+    let after = fuzzing::VTX_MICROSEQ + u64::from(size);
+    scene.kwrite(after, &[0u8; 0x40]);
+    scene.kwrite32(after + 0x20, 0x33);
+    scene.kwrite32(fuzzing::RUN_VERTEX + MICROSEQUENCE_SIZE, size + 0x40);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2, "both jobs ran");
+    assert_eq!(
+        event(&scene, 0),
+        (
+            event_msg::FLAG,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 2);
+
+    // An operation no driver emits before the end, in place of the
+    // FinalizeVertex after the WaitForIdle: refused, by name.
+    use super::queue::{Engine, QueueState, op};
+    let scene = Scene::new();
+    scene.kwrite32(fuzzing::VTX_MICROSEQ + 0x18c + 4, 0x33);
+    let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut renderer = queue::NullRenderer::default();
+    let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: fuzzing::HANDOFF,
+        renderer: &mut renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
+    };
+    let mut state = QueueState::default();
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, vtx);
+    engine.run(&mut state);
+    assert_eq!(engine.jobs, [0, 0, 0]);
+    let line = engine
+        .said
+        .iter()
+        .find(|line| line.starts_with("a channel error"))
+        .expect("a channel error");
+    assert!(
+        line.contains(&format!(
+            "operation 0x33 at {:#x} (after operation {:#x})",
+            fuzzing::VTX_MICROSEQ + 0x18c + 4,
+            op::WAIT_FOR_IDLE
+        )),
+        "{line}"
+    );
+}
+
 /// GD8 with no stamp to fail: an operation the driver does not emit gives
 /// `ChannelError`; a RunBlitter and a command of no type are taken with no
 /// effect; a pipe message with an event slot past the 128 is not a queue.

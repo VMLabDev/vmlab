@@ -1047,10 +1047,20 @@ impl Engine<'_> {
     }
 
     /// Every operation of the microsequence is one the driver emits, of
-    /// its size, inside it; and the finalize operation's firmware stamp.
-    fn check_microsequence(&self, micro: u64, ops: &[u8]) -> Result<Option<(u64, u32)>, String> {
+    /// its size, inside it; the finalize operation's firmware stamp; and
+    /// where the microsequence ends: after its `RetireStamp`, m1n1's
+    /// `EndCmd`, or at the end of its size. Card #2860 (GPU YC4c): Apple's
+    /// driver gives a microsequence a size past its end, and what follows
+    /// the end is no operation (m1n1's `MicroSequence` reads to the end
+    /// operation and no further).
+    fn check_microsequence(
+        &self,
+        micro: u64,
+        ops: &[u8],
+    ) -> Result<(Option<(u64, u32)>, usize), String> {
         let mut pc = 0usize;
         let mut fw_stamp = None;
+        let mut previous = None;
         while pc < ops.len() {
             let Some(word) = ops.get(pc..pc + 4) else {
                 return Err(format!(
@@ -1060,8 +1070,11 @@ impl Engine<'_> {
             let code = u32::from_le_bytes(word.try_into().unwrap()) & 0xff;
             let at = micro + pc as u64;
             let Some(size) = op::size(code) else {
+                let after = previous
+                    .map(|code: u32| format!(" (after operation {code:#x})"))
+                    .unwrap_or_default();
                 return Err(format!(
-                    "operation {code:#x} at {at:#x}, which the driver does not emit"
+                    "operation {code:#x} at {at:#x}{after}, which the driver does not emit"
                 ));
             };
             if pc + size as usize > ops.len() {
@@ -1079,8 +1092,12 @@ impl Engine<'_> {
                 fw_stamp = Some((field(stamp, 8), field(value, 4) as u32));
             }
             pc += size as usize;
+            if code == op::RETIRE_STAMP {
+                break;
+            }
+            previous = Some(code);
         }
-        Ok(fw_stamp)
+        Ok((fw_stamp, pc))
     }
 
     /// A run command: its microsequence, operation by operation, with the
@@ -1118,7 +1135,10 @@ impl Engine<'_> {
             return refused(retire, format!("the microsequence at {micro:#x}: {f}"));
         }
         match self.check_microsequence(micro, &ops) {
-            Ok(fw_stamp) => retire.fw_stamp = fw_stamp,
+            Ok((fw_stamp, end)) => {
+                retire.fw_stamp = fw_stamp;
+                ops.truncate(end);
+            }
             Err(why) => return refused(retire, why),
         }
         let memory = self.vm.memory().clone();
@@ -1577,6 +1597,7 @@ impl Engine<'_> {
         self.note("every pending stamp is taken".into());
         None
     }
+
 
     /// The firmware is halted and the driver set `resume`: the fault
     /// information goes, the halted job retires, and the queues run
