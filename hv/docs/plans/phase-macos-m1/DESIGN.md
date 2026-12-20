@@ -410,7 +410,10 @@ DP1 may start it for its breakpoints (MQ11).
   removes nodes for its own needs (M8). Whether a removal is inside RA2 is
   MQ4. Until the answer the design prefers `asahi:T2` and `asahi:T3`, and
   removes nothing. Answered on 2026-12-19, MQ4 = O1: a node of a device
-  outside the goal line may go, by the table `macos_tree::REMOVALS`.
+  outside the goal line may go, by the table `macos_tree::REMOVALS`. A
+  row may also take only named properties of a node: `uart2` loses the
+  three that link it to the SIO's DMA, which has no model (S29, card
+  #2847, `MC6-REPORT.md` MC12n, its Q1).
 - **V6. What is written about the tree, and where.** Node and property names
   are an interface (`asahi:V3`) and may stand in code and reports. Counts
   may. A value of the user's tree may not be in git or in a report. A fact
