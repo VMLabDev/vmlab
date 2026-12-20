@@ -1586,7 +1586,10 @@ fn record_machine(
         &none,
         None,
         description,
-        Some("warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::usb::dwc3=info"),
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::cd321x=info,\
+             vmlab_hv_devices::usb::dwc3=info",
+        ),
     )
 }
 
