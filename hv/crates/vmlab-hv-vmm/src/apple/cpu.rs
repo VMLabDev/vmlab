@@ -624,6 +624,14 @@ pub struct Cores {
 /// What ends the slice that a vCPU runs, or raises an SError on it.
 pub type Leave = Arc<dyn Fn() + Send + Sync>;
 
+/// `APCTL_EL1` (W1 "System Registers": bit 0 "Apple Mode"; XNU
+/// 6153.141.1 `osfmk/arm64/proc_reg.h`, `APCTL_EL1_AppleMode`), the
+/// control of Apple's pointer authentication. Under `apple-m1` its bit 0
+/// decides what SCTLR's EnIA, EnDA and EnDB enable (phase macos-m1, card
+/// #2836, S27): see [`Cores::hook`]. Its other bits are stored.
+pub const APCTL: u16 = row(4, 15, 0, 4);
+pub const APCTL_APPLE_MODE: u64 = 1 << 0;
+
 /// `CYC_OVRD` (A2c, W1 "System Registers"): bits 25:24 say whether the core
 /// may power down in `WFI`, 3 forcing it down, and bit 0 disables the
 /// return from it, the state retention (card Z22, N28).
@@ -954,8 +962,46 @@ impl Cores {
         }
     }
 
-    /// The register hook of core `id`: `MRS` and `MSR` of the encodings
-    /// that the core lacks a row for.
+    /// The register hook of core `id` as the machine gives it to the CPU:
+    /// [`Self::register`], and what a write changes in the CPU itself.
+    ///
+    /// **The Apple mode of pointer authentication (card #2836, S27).** A
+    /// write of `APCTL_EL1` under `apple-m1` gives the CPU its bit 0: while
+    /// it is set, SCTLR's EnIA, EnDA and EnDB enable their keys at EL0
+    /// alone, and above EL0 the three keys are on
+    /// (`State::pac_el0_enables`). XNU 6153.141.1 says so for the chips
+    /// with `APSTS_EL1`, which the M1 is one of: it sets the mode at the
+    /// start of each core (`osfmk/arm64/start.s`), and the code that
+    /// clears the three bits at a return to a user thread without them and
+    /// sets them at the entry from EL0 is compiled out there
+    /// (`osfmk/arm64/locore.s`, the condition `!(__APCFG_SUPPORTED__ ||
+    /// __APSTS_SUPPORTED__)`): the kernel changes the bits where it
+    /// switches the user address space and runs on. macOS 13.5 does that
+    /// from its guarded level and checks a pointer with the key DA right
+    /// after it (MC6-REPORT.md, MC12k). Mark D: that the mode makes the
+    /// three keys on above EL0 where SCTLR never enabled them, and that
+    /// EnIB stays an enable of every level; no guest is known to tell.
+    /// Without the mode, as m1n1 and Linux leave it, SCTLR's bits enable
+    /// every level, as the architecture says. Which key the kernel level
+    /// and EL0 compute with (the kernel key, bits 1 and 4) is not
+    /// modelled: both levels use the keys of the architecture's registers.
+    pub fn hook(
+        &self,
+        id: usize,
+        state: &mut State,
+        encoding: u16,
+        write: Option<u64>,
+    ) -> Option<u64> {
+        let read = self.register(id, state, encoding, write)?;
+        if self.model == Model::AppleM1 && encoding == APCTL && write.is_some() {
+            state.pac_el0_enables = read & APCTL_APPLE_MODE != 0;
+            state.refresh_pac();
+        }
+        Some(read)
+    }
+
+    /// `MRS` and `MSR` of core `id` of the encodings that the core lacks a
+    /// row for.
     pub fn register(
         &self,
         id: usize,

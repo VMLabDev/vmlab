@@ -480,6 +480,20 @@ impl std::fmt::Display for Waits {
 }
 
 impl Side {
+    /// What an exception return does beside the return itself: the
+    /// exclusive mark of the CPU ends, and its event register is set
+    /// (phase macos-m1, card #2836, S28). A kernel that waits for a lock
+    /// word with a load exclusive and `WFE` can take an interrupt between
+    /// the two. The mark that would have told it of a store of another
+    /// CPU ends with the return, so without the event the `WFE` waited
+    /// for a word that had changed already, until some interrupt. gem5
+    /// (S2) sets its event register in the return too
+    /// (`isa/insts/branch64.isa`).
+    fn returned(&mut self) {
+        self.exclusive = None;
+        self.event = true;
+    }
+
     fn new(state: &State) -> Self {
         Self {
             exclusive: None,
@@ -3320,7 +3334,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             if state.has_el2() {
                 env.side.mmu.sync(state);
             }
-            env.side.exclusive = None;
+            env.side.returned();
             Ok(None)
         }
         Trap::ClearExclusive => {
@@ -6556,7 +6570,7 @@ impl<M: Memory> Cpu<M> {
                 if self.state.has_el2() {
                     self.side.mmu.sync(&self.state);
                 }
-                self.clear_exclusive();
+                self.side.returned();
                 self.settle();
                 return Ok(());
             }
@@ -6567,7 +6581,7 @@ impl<M: Memory> Cpu<M> {
                 if self.state.has_el2() {
                     self.side.mmu.sync(&self.state);
                 }
-                self.clear_exclusive();
+                self.side.returned();
                 // A return is a point where the CPU sees new code.
                 self.settle();
                 return Ok(());

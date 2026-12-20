@@ -474,6 +474,10 @@ DP1 may start it for its breakpoints (MQ11).
     kernel tests a property of that control, for example that a pointer
     signed at EL0 fails at EL1, and the test fails on our model, only a
     disassembly could give the rule. That is ST1.
+    One rule of that control is built since card #2836 (MC12k, stop S27):
+    under the Apple mode of `APCTL_EL1` SCTLR's EnIA, EnDA and EnDB
+    enable their keys at EL0 alone. A published XNU text of an older
+    version gives it, and the 13.5 kernel depends on it.
   - How a failed authentication looks (which bits of the pointer change, or
     a fault at once) must match what the kernel's fault handler decodes.
     The architecture gives the choices, and `v8x:Y13` built one. Which one

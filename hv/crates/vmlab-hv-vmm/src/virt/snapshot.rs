@@ -104,6 +104,11 @@ pub(crate) struct SavedCpu {
     /// (phase asahi N29, card Z22). A snapshot from before it has none.
     #[serde(default)]
     serror: bool,
+    /// `State::pac_el0_enables` (phase macos-m1, card #2836): the Apple
+    /// mode of pointer authentication on `apple-m1`. A snapshot from
+    /// before it has none, and it is off there.
+    #[serde(default)]
+    pac_el0_enables: bool,
 }
 
 impl SavedCpu {
@@ -150,6 +155,7 @@ impl SavedCpu {
                 Vec::new()
             },
             serror: state.serror,
+            pac_el0_enables: state.pac_el0_enables,
         }
     }
 
@@ -234,6 +240,7 @@ impl SavedCpu {
         state.il = self.il;
         state.pstate13 = self.pstate13;
         state.serror = self.serror;
+        state.pac_el0_enables = self.pac_el0_enables;
         for (row, (_, value)) in rows.into_iter().zip(&self.regs) {
             state.system.regs[row] = *value;
         }

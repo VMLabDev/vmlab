@@ -127,6 +127,16 @@ impl Dwc3 {
         self
     }
 
+    /// Gate the device half's link on the USB 2.0 PHY's flag as well
+    /// (phase macos-m1 MC6q, card #2840,
+    /// [`crate::apple::atcphy::Usb2Phy::powered`]). Nothing on a front end
+    /// without a device half.
+    pub fn gate_on_phy(&mut self, phy: Arc<AtomicBool>) {
+        if let Some(device) = self.device.as_mut() {
+            device.gate_on_phy(phy);
+        }
+    }
+
     /// What the host on the cable found, or `None` on a port without one.
     pub fn enumeration(&self) -> Option<&Enumeration> {
         self.device.as_ref().map(DeviceSide::enumeration)
@@ -193,6 +203,15 @@ impl Dwc3 {
                 globals.0[at(offset)] = count.saturating_sub(value & 0xfffc);
             }
             DCTL => {
+                // A soft reset puts the event buffer's write position back
+                // to its start (MC6q, card #2840): m1n1's driver soft-resets
+                // the core in `usb_dwc3_init` and `usb_dwc3_shutdown`, and a
+                // core that it starts again is read from the start of its
+                // new buffer (W2, `src/usb_dwc3.c`, mark E).
+                if value & DCTL_CSFTRST != 0 {
+                    device.reset();
+                    globals.0[at(device::GEVNTCOUNT)] = 0;
+                }
                 globals.0[at(offset)] = value & !DCTL_CSFTRST;
                 device.pump(&mut globals);
             }
@@ -660,6 +679,41 @@ mod tests {
         // A reset of the machine: no link and no result.
         gadget.dev.reset().unwrap();
         assert_eq!(gadget.dev.enumeration(), Some(&Enumeration::Pending));
+    }
+
+    /// MC6q (card #2840): a driver that stops the core and starts it again,
+    /// as m1n1's `usb_dwc3_shutdown` and `usb_dwc3_init` do, each with a
+    /// soft reset, reads the events of the new start from the start of its
+    /// buffer, and the host enumerates the device again.
+    #[test]
+    fn a_soft_reset_starts_the_event_buffer_over_and_the_host_enumerates_again() {
+        use std::sync::atomic::Ordering;
+
+        let mut gadget = Gadget::new();
+        gadget.init();
+        gadget.link.store(true, Ordering::SeqCst);
+        assert_eq!(gadget.events(), [1 | 1 << 8, 1 | 2 << 8]);
+        // The stop, then the start again with a reader at 0.
+        write(&mut gadget.dev, DCTL, 0);
+        write(&mut gadget.dev, DCTL, DCTL_CSFTRST);
+        assert_eq!(read(&mut gadget.dev, device::GEVNTCOUNT), 0);
+        gadget.event_at = 0;
+        gadget.init();
+        assert_eq!(
+            gadget.events(),
+            [1 | 1 << 8, 1 | 2 << 8],
+            "the events of the new start, from the start of the buffer"
+        );
+        let mut transfers = 0;
+        while gadget.control_transfer() {
+            transfers += 1;
+            assert!(transfers < 10);
+        }
+        assert_eq!(transfers, 6);
+        assert!(matches!(
+            gadget.dev.enumeration(),
+            Some(Enumeration::Done(_))
+        ));
     }
 
     /// The host gives a device up that stalls its first request, and one

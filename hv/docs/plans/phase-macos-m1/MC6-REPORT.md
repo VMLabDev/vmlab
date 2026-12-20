@@ -11167,3 +11167,520 @@ lines, which are the lines of F3.
   function name, which they do not hold.
 - `MC6-REPORT.md` (MC12d, MC12e, MC12l) and `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC12k: S27 is fixed: the kernel clears three key enables of SCTLR for a user address space and runs on, and the model turned the kernel's keys off with them. S28, a lock timeout of the kernel, is fixed too: an exception return lost the event of `WFE`. With S24 fixed in `next` (MC12l) the chain stops at S29, a 60 s busy timeout of the IOKit registry, which is not shown to be of the CPU model
+
+Card #2836, 2026-12-19 and 20. Base: `next` at `d40a0a197`, then
+`153eff941` (with MC12l) merged in as `86edc1dfa`. Work folder on
+helios: `b2836`. By V6 and MD10 this section holds names, counts, bit
+numbers, exception classes and times only. No Apple binary was read or
+patched. The scratch logs of the measurements were in a scratch
+worktree on helios and are in no commit.
+
+## The result in short
+
+- R1. **S27 is no mismatch of keys.** No key leaks from one vCPU to
+  another, none is lost and none is stale. The key registers of the A
+  keys are written once on each vCPU and never again (F1). What changes
+  is SCTLR: the kernel clears EnIA, EnDA and EnDB for a user address
+  space that does not use them and goes on running kernel code (F3).
+  The model turned the three keys off at every level, so the kernel's
+  next check with the key DA left the code in the pointer (F4).
+- R2. **S27 is fixed** (`57f4a2fe6`): on `apple-m1`, while `APCTL_EL1`
+  has its bit 0 set (the Apple mode), SCTLR's EnIA, EnDA and EnDB
+  enable their keys at EL0 alone. Above EL0 the three keys are on. The
+  rule is read in a published XNU text of an older version (F5), and
+  the operator is asked to confirm that source (Q1).
+- R3. **S27 is gone**: 10 boots of the composed disk of `next` with the
+  fix (g1 to g10), and 62 more after them (on `86edc1dfa` too: r1 to
+r10, s1 to s4, t1 to t10), show it in none. In
+  the boots with the scratch log the kernel clears the three bits 133
+  to 1210 times a boot and sets them again, with no failed check.
+- R4. **S28, the next stop of the CPU model, is fixed** (`a122cf116`).
+  With S27 gone, 4 boots of 42 ended in a lock timeout of the kernel
+  between 32 s and 75 s. The line of one says that the lock has no
+  owner while the ticket before the waiter's is served (F9): a vCPU
+  that was given the lock sleeps in `WFE`. The model ended the
+  exclusive mark of a vCPU at an exception return without setting the
+  event register, so a store of another vCPU that came while an
+  interrupt handler ran was lost, and the `WFE` after the handler
+  slept until some interrupt (F10). With the fix no lock timeout
+  came in 44 boots (n1 to n20, r1 to r10, s1 to s4, t1 to t10), up
+  to 173 s of host time.
+- R5. **On the base of the card the chain ended at S24**, the
+  kernel's wait for the SEP's system: 14 of n1 to n20 end there, 83 s
+  to 105 s of host time. MC12l (#2837) fixed S24 in `next`, and with
+  it merged (`86edc1dfa`) no boot ends there.
+- R6. **The chain stops at S29** (F12): in 10 of 10 boots that run to
+  a panic line (t1 to t10), and in 5 boots before them, the kernel
+  panics at 118 s to 180 s of host time on a busy timeout of 60 s of
+  the IOKit registry. In 7 of the 15 its line names user clients of
+  the root domain and of the audio device. No failed check, no breakpoint above EL0 and no
+  lock timeout comes before it. What stays busy is not measured, and
+  nothing points at the CPU model, so by the card's limits the chain
+  stops here (Q3).
+- R7. **A harness fault, not a stop:** the debugger trap word of the
+  kernel is also taken where the kernel goes on (F13). Runs that
+  paused at its first sight (r1 to r4, r7, r9, r10, and n4, n10, n11,
+  n13) looked like a hang with no panic text.
+- R8. **Seen, not of the CPU model, not fixed (Q2):** every vCPU of a
+  boot stands still in one slice at the same moment, for 1.2 s to
+  14 s, in 9 of 24 boots that ran with a detector (F11).
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S27 | The kernel's check with the key DA fails after SCTLR's EnIA, EnDA and EnDB are cleared | one vCPU, kernel code, 37 µs after the guarded level's write of SCTLR | 47.4 s (b1), 69.1 s (a1) | Fixed, `57f4a2fe6`, gone in g1 to g10 |
+| S28 | A lock timeout of the kernel: a mutex interlock (0.52 s), a ticket spinlock (0.125 s), a spinlock (0.52 s) | one vCPU waits, another that was given the lock sleeps in `WFE` | 51.1 s (g1), 75.2 s (k4), 32.2 s (m2), 34.8 s (m4) | Fixed, `a122cf116`. None in 44 boots with the fix |
+| S24 | The kernel gives up on the SEP's system | 65 s after the boot conversation | 83.6 s to 104.8 s | Fixed by MC12l (#2837), none on `86edc1dfa` |
+| S29 | A busy timeout of 60 s of the IOKit registry, in 7 of 15 with user clients of the root domain and of the audio device named | the panic on one vCPU, after the daemons start | 122.4 s to 173.1 s (t1 to t10), 118.3 s to 179.6 s before | Open, not shown to be of the CPU model (Q3) |
+
+Kernel times are not given: the console carries no kernel time stamp
+on the lines of the stops.
+
+## S27: what was measured (task 1)
+
+The scratch log named every write of the ten key registers (APIA,
+APIB, APDA, APDB and APGA, both halves) that changed the register, of
+SCTLR's four enable bits, and of `APCTL_EL1` and the kernel key
+registers, with the vCPU, the level, the guarded flag and the host
+time. A key value was logged as the number of its first sight, never
+as a value. A failed check logged which halves ever written would have
+passed it.
+
+- F1. Run a1, 68.8 s: each vCPU writes the two halves of the keys IA,
+  DA and GA once, at its start, with the same values on all eight, and
+  never again. The keys IB and DB are written 32176 times with 161
+  values: a pair for each thread, at the thread switch, as the
+  published `osfmk/arm64/cswitch.s` of XNU 8796.141.3 says of the ROP
+  key. All writes are at EL2, not guarded.
+- F2. `APCTL_EL1`: each vCPU sets bit 0 (the Apple mode) at its
+  start. After that only bit 1 changes: the guarded level sets it and clears it again at once,
+  about 467 thousand times in a1. The published
+  `osfmk/arm/pmap/pmap.c` of 8796 names the place: the guarded code
+  signs a user pointer between `ml_enable_user_jop_key` and
+  `ml_disable_user_jop_key`. The kernel key registers are written once
+  a vCPU.
+- F3. SCTLR: each vCPU sets the four enables at its start. Then, once
+  in a1 and once in b1, the guarded level of one vCPU writes SCTLR with
+  EnIA, EnDA and EnDB clear and EnIB set. The vCPU leaves the guarded
+  level and runs kernel code with interrupts on.
+- F4. 37 µs of host time after that write (b1) the kernel takes the
+  breakpoint exception with the immediate 0xc472 (F9 of MC12j), then
+  the debugger trap, then the nested aborts of F10 and F11 of MC12j.
+  No failed check is in the log: with EnDA clear the model's `AUTDA`
+  does nothing, the pointer keeps its code, and the compiler's own
+  test after the instruction takes the breakpoint. So the first change
+  of state is this write of SCTLR, and no key was wrong.
+- F5. The rule, in a published text. XNU 6153.141.1 (macOS 10.15, the
+  same repository as T3, APSL 2.0) still holds the code of Apple's key
+  control that later versions leave out. `osfmk/arm64/proc_reg.h`
+  names the bits of `APCTL_EL1` for the chips with `APSTS_EL1`: bit 0
+  the Apple mode, bit 1 the kernel key, bits 2 and 3 two key enables.
+  `osfmk/arm64/start.s` sets the mode at the start of each core.
+  `osfmk/arm64/locore.s` has two pieces of code, one that clears
+  SCTLR's EnIA, EnDA and EnDB at the return to a user thread without
+  them, and one that sets them at the entry from EL0, and both are
+  compiled only for chips with neither `APCFG_EL1` nor `APSTS_EL1`.
+  The comment in `start.s` says of the other kind that the keys are
+  always on for EL1 and that the keys for EL0 are toggled at the
+  switch of the address space. The M1 has `APSTS_EL1` (W1, and the
+  kernel reads it at its start). So on the M1 the three bits are
+  enables of EL0 alone, and the kernel changes them where it switches
+  the user address space, which is what F3 shows.
+- F6. Which processes are without the keys is not measured. XNU 8796
+  `osfmk/arm64/pcb.c` sets the flag for a task whose user code does
+  not use them. With the fix the kernel clears and sets the bits 133
+  to 1210 times a boot (runs h1 to h12), so S27 came at the first
+  thread of such a process, which explains the spread of its time (18
+  to 57 s after the SEP's boot) and the one boot of eight without it.
+- F7. Not modelled, and not needed by a boot so far: which key the
+  kernel level and EL0 compute with (the kernel key, bits 1 and 4 of
+  `APCTL_EL1`). Both levels use the keys of the architecture's
+  registers. A pointer that the guarded level signs for a user process
+  under bit 1 then checks at EL0, since both use the same keys.
+
+## The design of the S27 fix (task 2)
+
+- `State::pac_el0_enables` in the CPU core: while it is set, above EL0
+  the keys IA, DA and DB are on whatever SCTLR says, and EnIB stays the
+  enable of the key IB at every level. `helpers::pauth::enables` is the
+  one place that says which keys are on, for the helper of every PAC
+  instruction and for the copies that the inline hint forms read.
+- `apple::cpu::Cores::hook`: a write of `APCTL_EL1` under `apple-m1`
+  gives the CPU its bit 0. The other bits stay stored.
+- The flag is in the snapshot of a vCPU. A snapshot from before it has
+  none and reads as off.
+- Without the Apple mode, as m1n1 and Linux leave the register,
+  nothing changes: SCTLR's bits enable every level.
+- Mark D, vmlab-hv's own: that the mode makes the three keys on above
+  EL0 also where SCTLR never enabled them, and that EnIB is not part of
+  the rule. No guest is known to tell.
+
+## S28: a lock timeout of the kernel
+
+- F8. With S27 gone, 4 boots of 42 on `57f4a2fe6` end in a panic whose
+  line has the form of a lock timeout of XNU 8796: g1 at 51.1 s (the
+  interlock of a mutex, `osfmk/kern/lock_mtx.c`, a wait of 0.52 s),
+  k4 at 75.2 s and m2 at 32.2 s (a ticket spinlock, `lock_ticket.c`,
+  in m2 a wait of 0.125 s), m4 at 34.8 s (a
+  spinlock, `locks.c`, 0.52 s). k4 and the m runs ran one at a time.
+- F9. The line of m2 gives the lock's state: the ticket before the
+  one the panicking vCPU waits for is served, and the lock has no
+  owner. So the lock was released and handed to the waiter of the
+  served ticket, and that vCPU did not take
+  it for 0.125 s. In m4 the owner is a thread that runs on CPU 0, and
+  it holds the lock for 0.52 s. In m4 no vCPU stood still on the host:
+  the detector of F11 shows two slices above 0.1 s in the whole boot,
+  of 0.12 s. m2 had slices of up to 7.1 s, and the detector does not
+  say whether one of them was at the panic.
+- F10. The cause. The kernel's lock wait loads the lock word with a
+  load exclusive and waits with `WFE`: the store of the vCPU that
+  releases the lock ends the waiter's exclusive mark, and that is the
+  waiter's event (card #1607). An exception return ends the mark too.
+  The model then set no event. So when a waiter took an interrupt
+  between its load and its `WFE`, and the lock was released while the
+  handler ran, nothing was left to tell the waiter: the mark was gone
+  with the return, the `WFE` found no event and no mark, and the vCPU
+  slept until an interrupt line rose. The architecture sets the event
+  register at an exception return (general knowledge, as card #1607
+  names its sources), and gem5 (S2) does so in the code of its return
+  (`src/arch/arm/isa/insts/branch64.isa`), beside the end of the
+  exclusive monitor.
+- The design: `Side::returned` in the CPU core, what the three places
+  of an exception return call (the loop's `ERET`, its checked forms,
+  and the compiled code's): the mark ends and the event register is
+  set. One `WFE` after a return goes on at once, the next waits again.
+- After the fix: no lock timeout in 44 boots (n1 to n20 on the base,
+  r1 to r10, s1 to s4 and t1 to t10 on `86edc1dfa`), against 4 of 42
+  without it. n1 to n20 end at 83 s to 109 s, the others at 83 s to
+  180 s.
+
+## S29 and the trap word (the chain on `86edc1dfa`)
+
+- F12. t1 to t10 ran with a harness that pauses 4 s after the console
+  holds a panic line, two boots at a time, up to 420 s. All ten end
+  with one panic line at 122.4 s to 173.1 s of host time, and its
+  first line holds the words IOKit, IOService, registry, busy and
+  timeout and the time 60 s. The only class names in it beside
+  `IOKit` and `IOService` are `RootDomainUserClient` (t5 to t8, r5,
+  r8, s2) and `IOAudio2DeviceUserClient` (t5, t8, r8, s2). In t1 to t4,
+  t9, t10, r6 and s4 the line names no class. So something in the registry
+  was busy from about 60 s to 110 s of host time on, the time the
+  daemons start. The same panic ended r5, r6, r8, s2 and s4 (118.3 s
+  to 179.6 s).
+- The scratch build of t1 to t10 and s1 to s4 logged every breakpoint
+  above EL0 and every failed authentication: none in any boot. Some
+  boots take the undefined Apple instruction of the paragraph below
+  at EL0, 1 or 2 times (t1, t5, t6, t8, r6, r8, s2, s4),
+  always 30 s or more after the busy time began, so it is not the
+  cause. Which service stays busy, and what it waits for, is not
+  measured. The services that the line names are of the devices and
+  their user processes, whose models this card does not touch.
+- F13. The debugger trap word of the kernel is taken at one kernel
+  place every 0.5 s or so on one vCPU, which runs user code between
+  the traps (s3: four traps on cpu 2 in 1.6 s, exceptions from EL0
+  between them). The kernel goes on. A stackshot of XNU enters the
+  debugger through the same trap as a panic (`stackshot_trap` and
+  `DebuggerTrapWithState`, as the author recalls the published XNU
+  text: not read again on this card, and it does not change the
+  measurement).
+  The harness of the first runs paused 4 s after the first trap, so a
+  boot that took a stackshot looked like one that hung in its panic
+  with no text: r1 to r4, r7, r9, r10 (94 s to 170 s) and n4, n10,
+  n11, n13. t1 to t10 do not stop at the trap.
+
+## Seen beside the task
+
+- F11. A detector of every slice of a vCPU that takes more than 0.1 s
+  of host time (scratch, runs h1 to h12 two at a time, m1 to m12 one
+  at a time): in 9 of the 24 boots the running vCPUs stand still in
+  one slice at the same moment and go on at the same moment, for 1.2 s
+  to 14 s (m1: 14.0 s, m5: 11.3 s, h10: 9.3 s, m2: 7.1 s). In the pairs h7 and h8,
+  and h9 and h10, both boots stand still at the same time, so the
+  cause is outside one process: the host, which had a load of 10 to 21
+  from other work, and whose file system holds the disk copies and the
+  logs. The guest's counter is the host's clock and runs on. m6, with
+  45 slices above 0.1 s, did not reach S24 in 120 s. Not of the CPU model, not fixed (Q2).
+- The model logs 110 thousand to 152 thousand warnings a boot from the
+  vCPU threads, nearly all the unknown management messages of
+  `apple/agx` and `apple/pmp`.
+- In 2 boots (c1 at 84.4 s, k3) a vCPU took the Undefined Instruction
+  exception once for one instruction word in the range of the
+  Apple instructions that the model leaves undefined (AMX, A5f of
+  `apple::cpu`). k3 went on to S24. Not followed.
+- h9 and h10 took the panic trap at 84.4 s and 87.2 s with no panic
+  line on the console in the 4 s after it, after standing still for
+  1.2 s and 9.3 s (F11).
+
+## The tests
+
+- `tests/apple_pauth_inline.rs` (the CPU core):
+  `the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0`:
+  with the flag and SCTLR's bits clear the three keys sign and check
+  at EL1 and the key IB does not, at EL0 SCTLR's bits decide, and the
+  copies of the inline forms follow. The random test of the inline
+  hint forms against the helper sets the flag in one run of three, in
+  the interpreter, as compiled code and under the checked mode.
+- `apple/cpu/tests.rs` (the machine's hook, from a flat image):
+  `the_apple_mode_keeps_the_key_da_on_in_the_kernel_with_its_sctlr_bit_clear`
+  is the case of the log: the mode, a signature with the key DA, SCTLR
+  with EnIB alone, the check. With the mode the check gives the
+  pointer back, on both core types. Without it, and after the mode is
+  cleared, the key is off.
+  `a_core_that_changes_its_keys_does_not_change_what_another_core_signs_and_checks`
+  is the made-up program of task 2: one core writes 200 keys and its
+  `APCTL_EL1` and signs, while another checks its one pointer 200
+  times, a few instructions at a time in turn. No check fails.
+- `tests/wfe.rs` (the CPU core):
+  `an_exception_return_sets_the_event_register_so_a_store_during_the_handler_is_not_lost`
+  is the case of F10 on two CPUs: a load exclusive, an exception, the
+  store of the other CPU while the handler runs, the return, `WFE`.
+  The waiter goes on and reads the new word, in the interpreter and as
+  compiled code, and a second `WFE` waits. Without the fix the test
+  fails: the `WFE` waits.
+- On helios at `a122cf116`: `apple_pauth_inline` 5 passed, 0 failed.
+  `wfe` 9 passed, 0 failed. `apple::cpu` of `vmlab-hv-vmm` 28 passed,
+  0 failed.
+
+## The runs
+
+All on the composed disk of `next` at `d40a0a197` (composed in 708 s,
+the checker accepts it), 8 vCPUs, a copy-on-write copy a boot.
+
+| Run | Build | End |
+|---|---|---|
+| a1 | `next`, scratch key log | S27, 69.1 s. The write of F3 at 68.79 s |
+| b1 | `next`, scratch key and event log | S27, 47.4 s. The write of F3 at 47.1639 s, the breakpoint 37 µs later |
+| c1 | `57f4a2fe6` | Paused at 84.4 s at the undefined Apple instruction |
+| c2 | same | S24, 83.9 s |
+| g1 | same, two boots at a time | S28, 51.1 s |
+| g2 to g10 | same, two boots at a time | S24, 86.3 s to 93.6 s |
+| h1 to h8, h11, h12 | same, scratch logs, two at a time | S24, 86.7 s to 95.7 s. 317 to 1210 clears of the three bits a boot, as many sets or one fewer, no failed check |
+| h9, h10 | same | The panic trap with no panic line (see above). 133 and 233 clears, no failed check |
+| k1 to k3, k5, k6 | same, one boot at a time | S24, 83.6 s to 91.0 s |
+| k4 | same | S28, 75.2 s |
+| m1, m3, m5, m7 to m12 | same, the detector of F11, one at a time | S24, 83.6 s to 104.4 s |
+| m2, m4 | same | S28, 32.2 s and 34.8 s |
+| m6 | same | No stop in 120 s |
+| n1 to n20 | `a122cf116`, two at a time, paused at the first trap | S24 in 14 (83.3 s to 104.8 s). n4, n10, n11, n13 paused at the trap with no panic line (86.5 s to 109.0 s, F13). n14 and n15 were cut when the run of the agent stopped |
+| r1 to r10 | `86edc1dfa`, two at a time, paused at the first trap | r5, r6, r8: S29 (141.4 s to 179.6 s). The others paused at the trap with no panic line (94.1 s to 169.8 s, F13) |
+| s1 to s4 | `86edc1dfa`, scratch ring of exceptions, same harness | s2, s4: S29. s1, s3 paused at the trap (F13). No breakpoint above EL0, no failed check |
+| t1 to t10 | `86edc1dfa`, scratch ring, two at a time, paused at a console panic line | S29 in 10 (122.4 s to 173.1 s). No breakpoint above EL0, no failed check, no lock timeout |
+
+## Questions for the operator (MC12k)
+
+- **Q1 (a source).** The rule of the S27 fix is read in XNU
+  6153.141.1, another tag of the repository of T3 under the same
+  licence. T3 names the tag of 13.5 alone. Confirm that an older
+  published tag may be read for facts by MD2. If not: the measurement
+  alone (F3, F4, and the 133 to 1210 clears a boot that the kernel
+  survives with the fix) still shows that the M1 does not turn the
+  kernel's keys off with these bits, and the fix stays as a rule of
+  the trace (mark TR).
+- **Q2 (F11).** A boot whose vCPUs all stand still for seconds while
+  the guest's clock runs on is not a fair boot: the SEP's wait and
+  every timeout of the guest count host time. Options: O1, leave it,
+  and measure boots on a host without other heavy runs. O2, a card
+  that finds what the vCPU threads wait for in such a slice (the
+  log's file, the disk copy, a lock of the machine). O3, a card that
+  takes the warning floods of `apple/agx` and `apple/pmp` off the vCPU
+  threads. Recommendation: O2, bounded to half a day, since MS5 will
+  be measured on this host.
+- **Q3 (the chain).** S24 was fixed by MC12l. The next stop is S29,
+  the busy timeout of the IOKit registry, in 10 of 10 boots. Nothing
+  measured points at the CPU model: no failed check, no breakpoint
+  above EL0, no lock timeout. Options: O4, a card that names the busy
+  services and what each waits for (the registry's busy state is read
+  from the guest's memory on helios, names only), then hands the stop
+  to the card of its device. O5, take it into the next CPU card. The
+  recommendation is O4.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `d40a0a197`.
+  After: see the card's result.
+- The composed disk, the boot set, the copies and the logs stayed in
+  `b2836` on helios. The disks and the build folders were removed at
+  the end, and the scratch edits were taken off the scratch worktree.
+  No VM and no daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The tests
+  use made-up programs, keys, pointers and values of `APCTL_EL1`. The
+  numbers of this section are bit numbers of registers that published
+  texts name, counts of writes, exception classes, durations and host
+  times. No value that the guest wrote to a register is given (review
+  of 2026-12-20).
+- What left helios in the session: counts, times, our model's own log
+  lines with addresses masked, the low 16 to 24 bits of some guest
+  program counters, bit patterns of `APCTL_EL1` and of SCTLR's enable
+  bits, and of the panic lines only the count of their characters,
+  which words of a list they hold, and the numbers after the names of
+  the published format strings of the lock timeouts. The first run
+  printed no line of the console.
+- A slip of the second run (2026-12-20): one summary file of the
+  first run's harness (n1's) was printed whole into the session. It
+  held three console lines of n1 (a return code of a boot task, a
+  line that the task is off, and a status line of the dynamic linker
+  with path names), counts of console lines by word, and their first
+  line numbers. Nothing of it is in a commit or in this section past
+  this sentence. After it the second run printed of the panic lines
+  only the words of a list, the number of the seconds in parentheses,
+  and the CamelCase class names (F12).
+- `just ci::apple-assets` after the work: see the card's result.
+
+## Sources read (MC12k)
+
+- XNU 8796.141.3 (T3): `osfmk/arm64/pac_asm.h`, `cswitch.s`,
+  `locore.s`, `machine_routines_asm.s`, `machine_routines.c`, `pcb.c`,
+  `proc_reg.h`, `osfmk/arm/pmap/pmap.c`, `osfmk/kern/locks.c`,
+  `lock_mtx.c`, `lock_ticket.c`, `lock_ptr.c`, `lock_types.h`.
+- XNU 6153.141.1 (see Q1): `osfmk/arm64/start.s`, `locore.s`,
+  `machine_routines_asm.s`, `proc_reg.h`. XNU 7195.141.2: the same
+  files, which no longer hold the code.
+- gem5 (S2, BSD-3-Clause): `src/arch/arm/isa/insts/branch64.isa`,
+  `misc.isa`, `str64.isa`, `src/arch/arm/faults.cc`, `isa.cc`,
+  `utility.cc`, for what sets its event register. Nothing copied.
+- T1, the Asahi page "System Registers": the names of the bits of
+  `APCTL_EL1` and `APSTS_EL1`, and the Apple instructions.
+- `VERIFICATION.md` of the CPU core (card #1607), `MC6-REPORT.md`
+  (MC12j) and `DESIGN.md` (P5, ST1, T3) of this repo.
+- Our model's logs, on helios.
+
+# MC6q (card #2840): the port controller is satisfied, the fault is between the DWC3 and the connector, a build that tries Linux's PHY bring-up step by step, and one last visit before builds go over a FAT partition
+
+The report of card #2840. Its source is overseer mail 2054 of
+2026-12-19 and the worklog of the card: the pages of the role build of
+MC6p (card #2813) at W7 and W8 (a), with zeus seeing no USB event. The
+method, the operator's steps and the codes `R`, `L`, `N`, `X`, `J`, `V`,
+`G` and `MR` are in `M1N1-SETUP.md`, section "The USB 2.0 path after
+the port controller, and later builds without a visit". The register
+values of the pages are in the card and its worklog and not in this
+repo (Q35 = O2); this section names bits. Every *measured* fact is from
+helios on 2026-12-19 and 20, as the account vmlab, in the work folder
+`b2840`, and from the Mac `m1` over its connection, read-only (one
+`diskutil list internal`).
+
+## The result in short
+
+- **F1. The cause of the clear data status of the first page is the
+  partner** (R1, R2, L1). The Mac's port was already the device (status
+  bit 6 clear) with a Power Delivery contract to zeus's USB-C port, and
+  the controller made no data connection. With a USB-A host on the
+  same port (W8 (a)) it reports a USB 2.0 connection in the device role
+  by itself, with no command. No source read has a data control
+  register or a mux command for the CD321x; Linux sends it `SSPS` alone.
+- **F2. With the USB-A host the port controller is satisfied and the
+  DWC3 never sees the bus** (R3, R6): the DWC3 runs, its link is in the
+  high-speed suspend state, its frame number is 0 and it has no event.
+  So the fault is between the DWC3 and the connector: the USB 2.0 PHY
+  of the type C PHY, the eUSB2 repeater behind it, or the DWC3's PHY
+  interface.
+- **F3. m1n1 and Linux bring that PHY up differently in six points**
+  (L2): m1n1 leaves the PHY's APB reset asserted (bit 2 of `CTL`,
+  `usb_phy_bringup`), writes two constants where Linux reads,
+  modifies and writes, never powers the ATC core, never clamps the DWC3
+  meanwhile, and never sets `SUSPHY`. The sources do not say which one
+  the J293 needs, so the cause is named to the PHY, not to one bit
+  (L3).
+- **F4. The build tries them in turn** (N1 to N3): `hv/scripts/
+  m1n1-usb-path/vmlab-usb-path.patch` on top of the screen page and the
+  role patches, `VMLAB_USB_PATH=1`. A0 (m1n1 as it is) to A4 (Linux's
+  order, iBoot's registers, the ATC core, `SUSPHY`), each cumulative,
+  each watched 3 s for a bus reset or a frame, stopping at the first a
+  host answers; the page names the attempt. `VMLAB_REBOOT_S=<n>` adds
+  a restart after a page with no host.
+- **F5. Built on helios** (N4): `/home/vmlab/src/stc/b2840/chain/page/
+  m1n1-1.9.9/build/m1n1.bin`, 3,866,624 bytes, SHA-256 `820d44f0`; two
+  builds of one commit gave one hash. The stage 1 (N5) builds with
+  `CHAINLOADING=1`.
+- **F6. Tested in the model** (X1 to X3): with a machine whose USB 2.0
+  wires need Linux's power-on (`apple_usb2_phy_gate`), A0 gets no host,
+  A1 does, and the host of the model enumerates 1209:316d. A stage 1
+  with a partition UUID of ours loads the page build from a FAT32
+  partition of the machine's NVMe disk and runs it. No USB device of
+  helios was opened.
+- **F7. One more visit, then none if one command works** (the section
+  "Does a new build need a visit?"): `kmutil` from the stub's Recovery
+  is the only way to change the boot object, so the MC6q build needs
+  the visit V1 to V5. That visit installs the stage 1, which loads
+  `m1n1/boot.bin` from a FAT partition that macOS can rewrite over ssh
+  (J1 to J3). Whether macOS can then start the stub once with no hand
+  (`bless --nextonly`, J4) is not tested (MR19); with it a later build
+  is G1 to G4, without it the startup picker at the Mac.
+
+## The stops (the chain rule)
+
+| Stop | Where | Fix | Test |
+|---|---|---|---|
+| After m1n1 stops and starts its gadget, it reads stale words of its event buffer and the host never enumerates | the model's DWC3 (`usb/dwc3.rs`) kept the write position of the device's event buffer over a soft reset | `DCTL.CSFTRST` starts the device half over and clears `GEVNTCOUNT` | `a_soft_reset_starts_the_event_buffer_over_and_the_host_enumerates_again` |
+
+One failure that was not a stop of the model: the first chain disk
+had a FAT32 of 64 MiB, under the 65525 clusters of FAT32, which m1n1's
+FAT reader takes as corrupted. `chain-model.sh` makes 512 MiB with
+clusters of one block.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The patch and its build | `hv/scripts/m1n1-usb-path/` | `vmlab-usb-path.patch`, `build.sh` (the page build, and the stage 1 with a partition UUID), `chain-model.sh` (the stage 1 and a disk for the model) |
+| The USB 2.0 PHY | `vmlab-hv-devices`, `apple/atcphy.rs` | `Usb2Phy`: the register file m1n1 and Linux write, and a flag for the state of Linux's power-on in the device role |
+| The DWC3 | `vmlab-hv-devices`, `usb/dwc3.rs`, `usb/dwc3/device.rs` | The link of the device half gated on that flag when the machine asks; a soft reset starts the device half over |
+| The machine | `vmlab-hv-vmm`, `apple.rs`; `vmlab-hv-proto`, `machine.rs` | `apple_usb2_phy_gate`, its check, and the gate on the port of `apple_typec_host` |
+
+`apple_usb2_phy_gate` is a new field of the shared `MachineDescription`
+(false by default and off the wire when false); the description
+literals of `vmlab` and of the hv crates got `false`. A machine without
+it is as before.
+
+The marks: the state that the gate waits for is E (Linux's
+`atc.c`); that the J293 needs it is D, the question of the visit. The
+soft reset of the event buffer is E (m1n1's driver, the guest).
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only` | `vmlab-hv-devices` | m1n1's five writes leave the flag clear, Linux's order sets it, the host role and a restore clear it |
+| `a_soft_reset_starts_the_event_buffer_over_and_the_host_enumerates_again` | `vmlab-hv-devices` | The stop above |
+| `the_usb2_phy_gate_needs_a_port_with_a_usb_host` | `vmlab-hv-vmm` | The check of the description, the PHY blocks at m1n1's places |
+| `apple_usb2_phy_gate_stays_off_the_wire_when_false` | `vmlab-hv-proto` | An older description means what it meant |
+| `m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers` | `vmlab-hv-tests`, `s1_apple` | X2, with the Mach-O of F5 in `VMLAB_HV_TEST_APPLE_M1N1_USB_PATH`. Not in the merge bar: it needs the build. Passed on helios |
+| `m1n1_stage_1_loads_the_path_build_from_a_fat_partition_of_the_disk` | `vmlab-hv-tests`, `s1_apple` | X3, with the directory of `chain-model.sh` in `VMLAB_HV_TEST_APPLE_M1N1_USB_CHAIN`. Not in the merge bar. Passed on helios |
+
+## Risks
+
+MR19 to MR23 of `M1N1-SETUP.md`. The largest: the page may say `no
+host in A0 to A4`. Then the sources read have no further difference,
+and the next step is a card of its own (the table "What each line of
+the page means").
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled or patched. `just ci::apple-assets` was green before
+the work at `f53d83425` (38 tests, `git status --porcelain` empty), and
+after it: see the card's result. The folder `/home/vmlab/src/stc/b2840`
+on helios holds the source archive of m1n1 v1.9.9, its patched trees
+and builds, the stage 1, the chain disk of the model (ours), a cargo
+target folder and the logs. No `vmlab-hv` of the card runs. On the Mac
+the card read `diskutil list internal` once, from macOS 26.6, and wrote
+nothing; `m1-ventura` did not answer. The page values of the card are
+in its worklog only.
+
+## Questions for the operator (MC6q, card #2840)
+
+- **Q1.** J1 adds a FAT partition of 512 MB in the free space of the
+  internal disk (outside every container) and needs root on m1. Allow
+  it, or name another place for `m1n1/boot.bin` (the stage 1 reads FAT
+  only).
+- **Q2.** The visit V1 to V5 is the last one only if `bless --nextonly`
+  works for the stub (J4, MR19). The factory can try J4 before the
+  visit with no risk to macOS 26.6: allow it.
+
+## Sources read (MC6q, card #2840)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2840. Nothing was
+copied but the installer's command lines of J1 and J4, and the patch
+holds the context lines of m1n1 that its hunks need.
