@@ -1927,6 +1927,57 @@ fn m1n1_with_the_swuf_patch_watches_the_data_role_then_runs_the_attempts() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6u (card #2863): the nos0 build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> nos0`, the swuf build with
+/// `vmlab-usb-nos0.patch`, made with the record blocks and tag of the tests
+/// above). `usb_init()` sends `SSPS` to `hpm1` and not to `hpm0`, and the
+/// host on port 1 answers at A5 as in the swuf build.
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_NOS0` names its Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the nos0 build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_nos0_patch_leaves_hpm0_out_of_power_state_0() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_NOS0") else {
+        eprintln!(
+            "skipping S1 apple m1n1 nos0: set VMLAB_HV_TEST_APPLE_M1N1_USB_NOS0 \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> nos0)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-nos0-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab: hpm0 kept out of power state 0",
+        "vmlab MC6u nos0 page, chip 8103",
+        "host at A5 replug",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    machine.wait_for("vmlab: restart now");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(!hv.contains("apple/hpm0: the command SSPS"), "{hv}");
+    assert!(hv.contains("apple/hpm1: the command SSPS"), "{hv}");
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (
