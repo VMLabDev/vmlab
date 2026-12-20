@@ -11036,8 +11036,8 @@ helios on 2026-12-19 and 20, as the account vmlab, in the work folder
   of the type C PHY, the eUSB2 repeater behind it, or the DWC3's PHY
   interface.
 - **F3. m1n1 and Linux bring that PHY up differently in six points**
-  (L2): m1n1 leaves the PHY's APB reset asserted (bit 2 of `CTL`
-  clear, which the pages show), writes two constants where Linux reads,
+  (L2): m1n1 leaves the PHY's APB reset asserted (bit 2 of `CTL`,
+  `usb_phy_bringup`), writes two constants where Linux reads,
   modifies and writes, never powers the ATC core, never clamps the DWC3
   meanwhile, and never sets `SUSPHY`. The sources do not say which one
   the J293 needs, so the cause is named to the PHY, not to one bit

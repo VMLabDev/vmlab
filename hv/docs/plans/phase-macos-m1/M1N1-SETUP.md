@@ -1105,13 +1105,10 @@ driver uses for the CD321x) and `dwc3/core.h`.
 - **R4. The charger port on W8** has a data connection in the device
   role (bits 0 and 7) and neither USB 2.0 nor USB 3: a charger.
 - **R5. The other fields.** Mode (0x03) is `APP `, the application
-  firmware (`TPS_MODE_APP`). The system power state (0x20) is a value
-  outside TI's list before m1n1's `SSPS` and S0 after it. The bits 16
-  and up of the status (TI's power source, VBUS state, USB host present
-  and legacy fields) read clear with a USB-A host that supplies VBUS
-  (W8), so on this controller they do not have TI's meaning; bit 28 is
-  set on every reading and is not in any source read. The upper byte of
-  the power status is not in any source read.
+  firmware (`TPS_MODE_APP`). The system power state (0x20) is S0 after
+  m1n1's `SSPS`. Some bits of the status, of the system power state
+  before `SSPS` and of the power status are not explained by any source
+  read. The pages are kept on the card's worklog, not here (Q35 = O2).
 - **R6. The DWC3 never saw the bus.** `DSTS` on both pages and both
   ports: the link state (bits 21:18) 3, which in high speed is the
   suspend state; the start-of-frame number (bits 16:3) 0; the core idle
@@ -1121,10 +1118,10 @@ driver uses for the CD321x) and `dwc3/core.h`.
   within about 100 ms and then gets a start of frame every 125 us; this
   one sat in suspend with no frame and no event: no host reached its
   wires.
-- **R7. The USB 2.0 PHY words.** `CTL` (+4) reads all clear: no reset
-  and no low power, and the APB reset of bit 2 asserted. `USBCTL` (+0)
-  and `SIG` (+8) read what m1n1 wrote plus one bit each that no source
-  names (bit 8 and bit 20).
+- **R7. The USB 2.0 PHY words.** The page reads `USBCTL` (+0), `CTL`
+  (+4) and `SIG` (+8). Some of their bits are not
+  explained by any source read. The words are kept on the card's
+  worklog, not here (Q35 = O2).
 
 ### The cause (L)
 
