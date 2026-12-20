@@ -112,7 +112,10 @@ fn a_tile_offset_moved_from_a_known_uniform_half_is_the_stores_offset() {
     // A load of the offset from memory is named by its writer too.
     let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
         .unwrap_err();
-    assert!(why.contains("nothing before it in its part wrote it"), "{why}");
+    assert!(
+        why.contains("nothing before it in its part wrote it"),
+        "{why}"
+    );
 }
 
 /// G15 in the translation of the end-of-tile program (the check of
@@ -128,7 +131,9 @@ fn an_end_of_tile_store_of_an_offset_from_a_known_uniform_half_translates() {
         samples: 1,
         ..Bindings::default()
     };
-    let why = translate(&code, Stage::Compute, &bindings).unwrap_err().to_string();
+    let why = translate(&code, Stage::Compute, &bindings)
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("not a known constant"), "{why}");
     bindings.uniform_values = vec![(4, 8)];
     let t = translate(&code, Stage::Compute, &bindings).unwrap();
@@ -137,7 +142,9 @@ fn an_end_of_tile_store_of_an_offset_from_a_known_uniform_half_translates() {
     assert_eq!((tiles, images), (vec![0], vec![0]));
     // Another value of the half is another offset, here of no target.
     bindings.uniform_values = vec![(4, 16)];
-    let why = translate(&code, Stage::Compute, &bindings).unwrap_err().to_string();
+    let why = translate(&code, Stage::Compute, &bindings)
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("no render target at tile offset 16"), "{why}");
 }
 
@@ -151,9 +158,8 @@ fn a_main_program_store_of_an_offset_the_preamble_set_is_refused() {
         preamble: Some(decode_run(&hex(&format!("{}8800", ldimm(8))), "preamble").unwrap()),
         main: decode_run(&hex(&main), "main").unwrap(),
     };
-    let why =
-        background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))), &none())
-            .unwrap_err();
+    let why = background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
     assert!(why.contains("set only in the preamble"), "{why}");
     let stores = background::tile_stores(
         &with_preamble(format!("{}{}8800", ldimm(4), imgwblk(0, 0x09))),
@@ -415,7 +421,9 @@ fn a_program_that_runs_into_a_page_that_does_not_map_names_that_page() {
         .unwrap();
     memory.write_obj(l1 | VALID, at(l2, 36)).unwrap();
     memory.write_obj(l0 | VALID, at(l1, 25)).unwrap();
-    memory.write_obj(code | VALID | (1 << 10), at(l0, 14)).unwrap();
+    memory
+        .write_obj(code | VALID | (1 << 10), at(l0, 14))
+        .unwrap();
     let start = PAGE - 0x30;
     memory
         .write_slice(&hex(&ldimm(0).repeat(8)), GuestAddress(code + start))
@@ -430,7 +438,10 @@ fn a_program_that_runs_into_a_page_that_does_not_map_names_that_page() {
         .unwrap();
     assert!(why.contains("the code ends with no stop"), "{why}");
     assert!(
-        why.contains(&format!("in its first 0x30 bytes, and the page at {:#x}", BASE + PAGE)),
+        why.contains(&format!(
+            "in its first 0x30 bytes, and the page at {:#x}",
+            BASE + PAGE
+        )),
         "{why}"
     );
 }

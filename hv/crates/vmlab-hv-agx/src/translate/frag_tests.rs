@@ -874,11 +874,17 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
     assert_eq!(st.modifier("explicit_coords"), Some(0));
     let t = translate(&program, Stage::Fragment, &b).unwrap();
     assert_eq!(
-        t.interface.outputs.iter().map(|o| (o.rt, o.mask)).collect::<Vec<_>>(),
+        t.interface
+            .outputs
+            .iter()
+            .map(|o| (o.rt, o.mask))
+            .collect::<Vec<_>>(),
         [(0, 0b1111)]
     );
     let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
     assert_eq!(program.main[1].modifier("explicit_coords"), Some(1));
-    let why = translate(&program, Stage::Fragment, &b).unwrap_err().to_string();
+    let why = translate(&program, Stage::Fragment, &b)
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
