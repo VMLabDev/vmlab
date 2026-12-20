@@ -105,7 +105,7 @@ impl Running {
         let serial_log = dir.join("serial.log");
         let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-            "cpu_model": cpu_model, "vcpus": 1, "memory_mib": MEMORY >> 20,
+            "cpu_model": cpu_model, "vcpus": 2, "memory_mib": MEMORY >> 20,
             "boot": boot,
             "disks": [], "nics": [], "ports": [],
             "serial_log": serial_log,
@@ -667,7 +667,7 @@ fn a_user_tree_with_the_gpu_moved_is_refused_with_a_declared_gpu() {
     let boot = boot_with_tree(dir.path(), &tree, false);
     let desc = serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "cpu_model": "apple-m1", "vcpus": 2, "memory_mib": MEMORY >> 20,
         "boot": boot,
         "disks": [], "nics": [], "ports": [],
         "serial_log": dir.path().join("serial.log"),
@@ -749,7 +749,7 @@ fn a_user_tree_that_disagrees_with_the_map_is_refused_by_name() {
     let boot = boot_with_tree(dir.path(), &tree, false);
     let desc = serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "cpu_model": "apple-m1", "vcpus": 2, "memory_mib": MEMORY >> 20,
         "boot": boot,
         "disks": [], "nics": [], "ports": [],
         "serial_log": dir.path().join("serial.log"),
@@ -793,7 +793,7 @@ fn the_stop_mode_ends_the_machine_at_an_apple_register_with_no_row() {
     let serial_log = dir.path().join("serial.log");
     let desc = serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "cpu_model": "apple-m1", "vcpus": 2, "memory_mib": MEMORY >> 20,
         "boot": boot,
         "disks": [], "nics": [], "ports": [],
         "serial_log": serial_log,

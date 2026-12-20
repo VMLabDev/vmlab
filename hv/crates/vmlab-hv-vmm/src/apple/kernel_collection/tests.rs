@@ -35,7 +35,7 @@ fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
     std::fs::write(dir.join("sep-firmware"), [0x5e; 100]).unwrap();
     serde_json::from_value(serde_json::json!({
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-        "cpu_model": cpu_model, "vcpus": 1, "memory_mib": RAM >> 20,
+        "cpu_model": cpu_model, "vcpus": 2, "memory_mib": RAM >> 20,
         "boot": {
             "kind": "apple_kernel_collection", "kernelcache": kernel,
             "trust_cache": dir.join("trust-cache"), "sep_firmware": dir.join("sep-firmware"),
@@ -630,6 +630,36 @@ fn every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it() {
     assembled.reset().unwrap();
     assert!(!virt.powered(5));
     assert_eq!(read(5), boot);
+}
+
+/// MS5e (card #2883): with fewer vCPUs than the tree of macOS names, the
+/// boot stood still until the watchdog reset the machine, again and
+/// again (stop S36): the machine now
+/// refuses such a tree at its start, naming both counts. The made-up tree
+/// names two CPUs; the machine of two boots, as does one of three.
+#[test]
+fn a_tree_that_names_more_cpus_than_the_machine_has_is_refused() {
+    use super::super::macos_tree::testing::made_up_tree;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let path = dir.path().join("tree");
+    std::fs::write(&path, adt::encode_foreign(&made_up_tree()).unwrap()).unwrap();
+    let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot else {
+        unreachable!()
+    };
+    *device_tree = Some(path);
+    for vcpus in [2, 3] {
+        desc.vcpus = vcpus;
+        assert!(super::super::assemble(&desc).is_ok(), "{vcpus} vCPUs");
+    }
+    desc.vcpus = 1;
+    let error = super::super::assemble(&desc).err().unwrap().to_string();
+    assert!(error.contains("device_tree"), "{error}");
+    assert!(
+        error.contains("the tree names 2 CPUs under /cpus and the machine has 1 vCPUs"),
+        "{error}"
+    );
 }
 
 #[test]
