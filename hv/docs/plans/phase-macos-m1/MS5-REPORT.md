@@ -220,14 +220,15 @@ By V6 and MD10 this section holds names, counts and host times only.
   this card. Before D4 a vCPU that read a register of the NVMe block
   waited for the worker, so for a running `fdatasync`, for seconds,
   possibly with a lock of the guest held. D4 takes that wait out.
-- R6. **9 of 10 is not reached.** What is left is a decision (Q1).
+- R6. **9 of 10 is not reached.** What is left went to a decision:
+  Q1 = O2, a card for the idle second cluster (see Q1).
 
 ## The stops
 
 | Stop | What | Where | Host time | State |
 |---|---|---|---|---|
 | S35 | Every vCPU idle for 1 s to 20 s, 30 s to 106 s a boot, while the guest's clock runs on | the ANS2's worker runs a flush's `fdatasync` under the controller; reads behind it wait | from 47 s (a1 to a8) | Fixed by D4 |
-| S30, S31 | IOKit busy timeout of 60 s | the boot reaches the check-in of kernelmanagerd and of the DriverKit servers too late, CPU bound on four vCPUs | 112 s to 153 s | Open, Q1 |
+| S30, S31 | IOKit busy timeout of 60 s | the boot reaches the check-in of kernelmanagerd and of the DriverKit servers too late, CPU bound on four vCPUs | 112 s to 153 s | Open, Q1 = O2 (a card of its own) |
 | S34 | A spinlock timeout | not seen in 22 boots | none | Its likely cause (a vCPU held in the NVMe block for a host sync) is removed by D4 |
 
 ## Measured
@@ -308,6 +309,13 @@ By V6 and MD10 this section holds names, counts and host times only.
   Recommendation: O2 as the next card, since it is a fault of the model
   and halves every later stage, and O1 after it if the rate is still
   below 9 of 10.
+
+- **Decision (leader, 2026-12-20): Q1 = O2.** A card of its own finds
+  why the CLPC does not start and the second cluster stays idle. O1 (a
+  slower machine clock) comes only if the rate is still below 9 of 10
+  after that card, and then as a question to the operator, since it is a
+  design change. This card ends with D4 and the rate from 0 of 10 to 1
+  of 10; the 9 of 10 of its task moves to the O2 card and, if needed, O1.
 
 ## F5 step 2, and the handling of the files
 
