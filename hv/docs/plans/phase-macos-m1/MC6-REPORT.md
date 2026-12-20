@@ -12504,3 +12504,162 @@ recovery was written; the startup disk stayed `Macintosh HD`.
 ## Sources read (MC6t, card #2861)
 
 The list of `M1N1-SETUP.md`, "Sources", for card #2861.
+
+# MC7h (card #2866): Y21 passes once a boot lives past kernelmanagerd's check-in. The deferred HID matches start, both interrupt endpoints open, and a key tap and a tablet move from vmlab's input path reach the guest's HID event system, shown through the agent by `HIDIdleTime`. No stop of the input path was found in the model
+
+Card #2866, 2026-12-20. Base: `next` at `a293e4fc4`; the scratch builds
+were made from `1e1d87e54` (the two commits between change the GPU and
+m1n1 work only). Work folder on helios: `b2866`. The timer, the AIC, the
+vCPU scheduling, the GPU firmware model and the m1n1 work are not
+touched.
+
+By V6 and MD10 this section holds names, counts and host times. No
+Apple binary was read or changed (MD2, MD3). What the guest does is
+read from our model's own log, from the console by counts and by words
+of a list, and from the agent's exec output on helios, of which only
+the number of `HIDIdleTime` left helios. No setting turns a check of
+the guest off (ST5). No real USB device of helios was claimed: the
+devices are the model's hub, keyboard and tablet.
+
+## The result in short
+
+- **J1. Y21 passes.** In each boot that lives past kernelmanagerd's
+  check-in, the deferred matches of both `IOUSBHostInterface`s start.
+  Run `a3`: the tablet (slot 3) takes `Configure Endpoint` at 109.28 s,
+  `GET_DESCRIPTOR` of its report descriptor at 109.35 s and the doorbell
+  of its interrupt endpoint at 109.42 s; the keyboard (slot 2)
+  `Configure Endpoint` at 109.52 s, its report descriptor at 109.58 s,
+  `SET_IDLE` (24 ms) at 109.63 s, `SET_PROTOCOL` (boot) at 109.64 s and
+  its interrupt doorbell at 109.66 s. Every command completes with
+  success. The keyboard then answers the idle rate: 4593 reports of 8
+  bytes to 234.2 s. The first interrupt doorbells of both devices come
+  at 98.2 s to 117.8 s in the later runs (`e3`, `e4`, `e5`, `g1`, `j1`).
+- **J2. The input reaches the guest's HID driver.** vmlab's RFB input
+  (`vnc.sock`) goes to the keyboard and the tablet behind the hub, and
+  the guest takes every report from the interrupt endpoints at the
+  time it is sent (the scratch log's resolution, 0.1 s): in `e4`, `e5`,
+  `g1` and `j1` 3 or 4 tablet reports and 2 or 3 key-down and as many
+  key-up reports, none left in a queue.
+- **J3. The input reaches the HID event system.** Run `j1`: the agent
+  answered at about 380 s, and one exec sampled `HIDIdleTime` of
+  `IOHIDSystem` with `ioreg` in a loop (a sample took about 10 to 30 s
+  in the loaded guest). The RFB client sent tablet moves only, then two
+  key taps only 122 s later, then one tablet move 122 s after that. The
+  idle time read 386.6 s and 392.1 s (no HID event since the boot),
+  then fell to 17.0 s after the moves, grew to 108.0 s and fell to
+  1.2 s after the key taps, grew to 117.0 s and fell to 23.2 s after
+  the move. It fell nowhere else. So each tablet move and each key tap
+  is an event of the HID event system, and nothing else is. One sample
+  read 0.0 s between two that run on (45.9 s, then 64.5 s); it is not a
+  reset and is left unexplained. `g1` sent the same input with a
+  sampler whose output was lost when the run ended (the client did not
+  flush its file).
+- **J4. No fix was needed.** Nothing in the model of the xHCI, the hub,
+  the HID devices, their DARTs or their interrupts was asked anything
+  it did not answer. No commit changes code; the tests named in MC7g
+  cover the path.
+- **J5. Most boots still end at the timing stops first**, outside the
+  USB path (#2865, MS5b): of 16 complete boots with the input devices
+  (this card's runs `c1` to `j6`, the ones it stopped early not
+  counted), 11 ended at S30 or S31 at 115.0 s to 158.6 s, 5 passed the
+  busy window, and of those 4 reached the agent and 1 ended at S35.
+  With the devices attached the busy timeout names both
+  `IOUSBHostInterface`s among its leaves (`a4` to `a6`), because their
+  matches wait for kernelmanagerd too.
+
+## The stops
+
+Times are host times of vmlab-hv from its start.
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| Y21 | no HID class request and no interrupt endpoint of the keyboard and the tablet | the kernel defers both matches until kernelmanagerd checks in | deferred to 98 s to 118 s | passes in every boot that lives past the check-in |
+| S30, S31 | the 60 s busy timeout of the IOKit registry (root busy, or the `IOKit` form with its leaves) | the panic, the guest too slow for the limit | 115.0 s to 158.6 s | MS5b (#2865), not touched |
+| S35 | a watchdog timeout of a user-space daemon (the words `watchdog`, `timeout`, `userspace`; `a3` named configd as the daemon with no check-ins) | the panic | 236.5 s (`a3`), 233.6 s (`g2`) | timing, for MS5b, not touched |
+
+## Measured (task 1)
+
+- **The harness.** The boot script of #2847 (`mboot.py`) with com2, the
+  display, the model's hub, USB keyboard and tablet, as MC7g. A scratch
+  build (in no commit) logged each xHCI command by kind and slot, each
+  SETUP stage by request type, request, value, index and length, the
+  first doorbell of each endpoint above the default one, and each
+  keyboard or tablet report taken from the device's queue (the count of
+  keys held, no key code). From run `d1` on, the scratch tree also had
+  the MS5b flush fix (`47ce79696` of #2865) as a measurement aid, to
+  remove the host-sync stalls; it is in no commit of this card.
+- **The clients.** An RFB client sent pointer and key events (keysyms
+  `a`, `b`, `c` and Caps Lock) on the run's `vnc.sock`, in runs `e` once
+  both interrupt doorbells were logged, in runs `g` and `j` once the
+  agent had answered. An agent client said hello on com2's socket and
+  ran the execs; their output stayed on helios.
+
+## The model (task 2)
+
+Nothing was changed. The tests that cover the path are those of MC7g:
+`usb::tests::a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings`,
+`tablet_class_requests_idle_and_snapshot_preserve_input`,
+`interrupt_keyboard_reports_wait_for_the_endpoint_service_interval` and
+`p4_enumerate_descriptors_and_receive_tablet_input` (`vmlab-hv-devices`).
+
+## The tests
+
+No new test: no fix was made.
+
+## The runs
+
+All on helios, in `b2866`, the composed disk of the card's base, a
+copy-on-write copy a boot, 8 vCPUs, 8 GiB, com2, the display, the hub,
+the keyboard and the tablet, the scratch build, one or two boots at a
+time beside other load (load average 10 to 26).
+
+| Run | Build | End |
+|---|---|---|
+| `a1`, `a2`, `a4` to `a8` | scratch | S30 or S31 at 123.0 s to 192.7 s |
+| `a3` | scratch | Y21 passes (J1); S35 at 236.5 s, before the agent |
+| `c1`, `c2` | scratch, input logs | S30 at 119.8 s and 140.2 s |
+| `d1` | plus the flush fix | S30 at 145.7 s |
+| `e1` to `e3` | plus the flush fix | S31 at 115.0 s, 127.8 s and 120.6 s (`e3` after both doorbells) |
+| `e4`, `e5` | plus the flush fix | input taken (J2); the agent at about 421 s and 434 s; one `HIDIdleTime` sample each; the time limit |
+| `g1` | plus the flush fix | input taken after the agent (about 441 s); the sampler's output lost |
+| `g2` | plus the flush fix | S35 at 233.6 s |
+| `g4`, `g6`, `j2`, `j4`, `j6` | plus the flush fix | S31 at 121.6 s, 118.4 s, 122.9 s; S30 at 120.4 s and 158.6 s |
+| `j1` | plus the flush fix | the agent at about 380 s; the `HIDIdleTime` samples of J3; the time limit (1200 s) |
+
+`a9` and `b1` to `b8` (before a pause of the card) and `e6`, `e7`,
+`g3`, `g5`, `j3` and `j5` (stopped by the worker when the clients
+changed) are not counted.
+
+## Questions for the operator (MC7h)
+
+- **Q58. The next step of the input path.** The input reaches the HID
+  event system; what is left is the guest's speed (MS5b's Q1).
+  Recommended: no further USB card until a boot reaches the agent
+  reliably; then, if wanted, a check that a key tap reaches a window
+  of the console session (a GUI login), which needs the display stack
+  of MS7.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work. Both are checked again
+after the last commit, with the result in the card's report. The
+composed disk and the disk copies stayed in `b2866` and were removed at
+the end. No vmlab-hv of the work folder runs.
+
+What left helios: vmlab-hv's own log lines (command kinds, slots, the
+request types and numbers of USB 2.0 chapter 9 and HID 1.11, report
+counts), counts and host times, the class names of the deferral lines
+and the busy leaves, which words of a list the panic lines hold and
+their lengths, the agent's feature list (our protocol), exec exit codes
+and byte counts, and the numbers of `HIDIdleTime`. No console line and
+no exec output was printed whole.
+
+## Sources read (MC7h)
+
+`MC6-REPORT.md` (MC7g), `MS5-REPORT.md` and the worklog of #2865
+(MS5b) of this repo, `usb/xhci.rs`, `usb/hub.rs`, `usb/keyboard.rs`,
+`usb/tablet.rs`, `apple.rs` (the input devices behind the hub). The USB
+2.0 specification (chapter 9), the HID 1.11 specification and the RFB
+protocol (RFC 6143). Our model's logs, the guest's console and the
+agent's exec output, on helios. Nothing was copied.
