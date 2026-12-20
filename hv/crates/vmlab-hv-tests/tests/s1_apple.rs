@@ -1556,7 +1556,11 @@ fn record_text(disk: &[u8]) -> String {
     for (n, &lba) in RECORD_LBAS.iter().enumerate() {
         let at = lba as usize * RECORD_BLOCK;
         let block = &disk[at..at + RECORD_BLOCK];
-        assert_eq!(&block[..32], &record_header(n)[..], "block {n} lost its header");
+        assert_eq!(
+            &block[..32],
+            &record_header(n)[..],
+            "block {n} lost its header"
+        );
         text.extend(block[32..].iter().copied().filter(|&b| b != 0));
     }
     String::from_utf8_lossy(&text).into_owned()
@@ -1736,6 +1740,66 @@ fn m1n1_with_the_record_patch_records_the_enumeration_of_a_host_and_restarts() {
     assert!(
         hv.contains("apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1"),
         "{hv}\n{log}"
+    );
+    machine.quit();
+}
+
+/// Phase macos-m1 MC6t (card #2861): the cold build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> cold`, the record build with
+/// `vmlab-usb-cold.patch`, made with the record blocks and tag of the tests
+/// above). A0 gets no host; A6 sends the port controller the cold reset
+/// `GAID` with the PHY off, which the model takes as it takes `Gaid` (mark
+/// D), and the host answers, enumerates the proxy, and the record holds the
+/// page and the result. `VMLAB_HV_TEST_APPLE_M1N1_USB_COLD` names its
+/// Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the cold build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_cold_patch_sends_gaid_in_capitals_and_the_host_answers() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_COLD") else {
+        eprintln!(
+            "skipping S1 apple m1n1 cold: set VMLAB_HV_TEST_APPLE_M1N1_USB_COLD \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> cold)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-cold-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab MC6t cold page, chip 8103",
+        "usb1 path  : ds 00000091 host at A6 cold",
+        "usb1 A6 hpm   : gaid 0 drop 0 ms back ",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    for skipped in ["usb1 A1 ", "usb1 A5 "] {
+        assert!(!log.contains(skipped), "the cold build runs A0 and A6\n{log}");
+    }
+    machine.wait_for("vmlab: restart now");
+    let text = record_text(&std::fs::read(&disk).unwrap());
+    assert!(text.contains("host at A6 cold"), "{text}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        hv.contains("apple/hpm1: GAID, the controller boots again"),
+        "{hv}"
     );
     machine.quit();
 }

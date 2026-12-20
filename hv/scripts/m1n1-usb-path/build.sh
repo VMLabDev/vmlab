@@ -29,6 +29,12 @@
 #     restarts too (M1N1-SETUP.md, MC6t). The block numbers are the Mac's
 #     own: give them in the environment, never commit them.
 #
+#   M1N1_RECORD_LBAS=... M1N1_RECORD_TAG=... build.sh <directory> cold
+#     The cold build (MC6t, card #2861): the record build with
+#     vmlab-usb-cold.patch on top and `VMLAB_USB_COLD=1`: A0, then A6, the
+#     port controller's cold reset `GAID` with the PHY off in place of A5's
+#     warm `Gaid`.
+#
 #   build.sh <directory> stage1 <partition-uuid>
 #     The stage 1: m1n1 as it is at the tag, with `CHAINLOADING=1`, and the
 #     variable `chainload=<partition-uuid>;m1n1/boot.bin` after it, which
@@ -46,7 +52,7 @@ uuid=${3:-}
 [ "$dir" != "/" ] || { echo "m1n1-usb-path: refusing /" >&2; exit 1; }
 case "$mode" in
 page | replug) ;;
-record)
+record | cold)
 	[[ "${M1N1_RECORD_LBAS:-}" =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: record needs M1N1_RECORD_LBAS, three block numbers" >&2; exit 1; }
 	[[ "${M1N1_RECORD_TAG:-}" =~ ^[0-9a-f]{16}$ ]] ||
@@ -56,7 +62,7 @@ stage1)
 	[[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
 		{ echo "m1n1-usb-path: stage1 needs a partition UUID" >&2; exit 1; }
 	;;
-*) echo "m1n1-usb-path: the mode is page, replug, record or stage1, not $mode" >&2; exit 1 ;;
+*) echo "m1n1-usb-path: the mode is page, replug, record, cold or stage1, not $mode" >&2; exit 1 ;;
 esac
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -104,16 +110,20 @@ if [ "$mode" != stage1 ]; then
 	replug=
 	record=()
 	reboot=${M1N1_REBOOT_S:-}
-	if [ "$mode" = replug ] || [ "$mode" = record ]; then
+	if [ "$mode" != page ]; then
 		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-replug.patch" >&2
 		replug=1
 		reboot=${M1N1_REBOOT_S:-90}
 		[ "$reboot" != 0 ] || reboot=
 	fi
-	if [ "$mode" = record ]; then
+	if [ "$mode" = record ] || [ "$mode" = cold ]; then
 		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-record.patch" >&2
 		[ -n "$reboot" ] || { echo "m1n1-usb-path: the record build restarts, M1N1_REBOOT_S is not 0" >&2; exit 1; }
 		record=("VMLAB_RECORD_LBAS=$M1N1_RECORD_LBAS" "VMLAB_RECORD_TAG=$M1N1_RECORD_TAG")
+	fi
+	if [ "$mode" = cold ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-cold.patch" >&2
+		record+=(VMLAB_USB_COLD=1)
 	fi
 	[ -z "$reboot" ] || [[ "$reboot" =~ ^[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: M1N1_REBOOT_S is a count of seconds" >&2; exit 1; }
