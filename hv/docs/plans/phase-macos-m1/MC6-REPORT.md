@@ -11212,8 +11212,8 @@ passed it.
   to 179.6 s).
 - The scratch build of t1 to t10 and s1 to s4 logged every breakpoint
   above EL0 and every failed authentication: none in any boot. Some
-  boots take the undefined Apple instruction of MC12j (the word
-  0x00201220) at EL0, 1 or 2 times (t1, t5, t6, t8, r6, r8, s2, s4),
+  boots take the undefined Apple instruction of the paragraph below
+  at EL0, 1 or 2 times (t1, t5, t6, t8, r6, r8, s2, s4),
   always 30 s or more after the busy time began, so it is not the
   cause. Which service stays busy, and what it waits for, is not
   measured. The services that the line names are of the devices and
@@ -11247,7 +11247,7 @@ passed it.
   vCPU threads, nearly all the unknown management messages of
   `apple/agx` and `apple/pmp`.
 - In 2 boots (c1 at 84.4 s, k3) a vCPU took the Undefined Instruction
-  exception once for the word 0x00201220, which is in the range of the
+  exception once for one instruction word in the range of the
   Apple instructions that the model leaves undefined (AMX, A5f of
   `apple::cpu`). k3 went on to S24. Not followed.
 - h9 and h10 took the panic trap at 84.4 s and 87.2 s with no panic
