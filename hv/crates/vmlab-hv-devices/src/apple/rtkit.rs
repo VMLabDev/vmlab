@@ -131,6 +131,27 @@ pub const MAX_VERSION: u16 = 12;
 /// The service messages: the type in bits 59 to 52.
 pub const BUFFER_REQUEST: u64 = 1;
 pub const CRASHLOG_CRASH: u64 = 1;
+
+/// The AP's requests for a crash on the crash log endpoint (card #2860,
+/// GPU YC4c): the whole message, with no type. m1n1's `fw/asc/crash.py`
+/// sends 0x22 for a hard crash and 0x40 for a soft one; the 13.5 kernel
+/// sends 0x22 to the GPU's coprocessor at each panic (a trace, mark TR).
+pub const CRASHLOG_REQUEST_HARD: u64 = 0x22;
+pub const CRASHLOG_REQUEST_SOFT: u64 = 0x40;
+
+/// The crash log the coprocessor writes into the crash log's buffer when
+/// it crashes (Linux's `rtkit-crashlog.c`, m1n1's `fw/asc/crash.py`): a
+/// header of 0x20 bytes, then sections of a 16-byte head (the four
+/// characters, a flag word at +8, the size with the head at +12), and a
+/// last section of the header's four characters.
+pub mod crashlog {
+    /// `CLHE`, as the little-endian word that the parsers compare.
+    pub const HEADER: u32 = u32::from_be_bytes(*b"CLHE");
+    /// `Cstr`: a 32-bit id, then the text.
+    pub const STR: u32 = u32::from_be_bytes(*b"Cstr");
+    pub const HEADER_SIZE: usize = 0x20;
+    pub const SECTION_HEAD: usize = 0x10;
+}
 pub const SYSLOG_LOG: u64 = 5;
 pub const SYSLOG_INIT: u64 = 8;
 
@@ -173,6 +194,10 @@ pub enum Phase {
     Running,
     /// The IOP is in a power state that lost the context.
     Asleep,
+    /// The coprocessor crashed at the AP's request and said so on the
+    /// crash log endpoint (card #2860): it answers nothing until its CPU
+    /// is stopped and started again.
+    Crashed,
 }
 
 /// A buffer the AP gave a service endpoint.
@@ -449,6 +474,17 @@ impl Rtkit {
             );
             return None;
         }
+        if self.state.phase == Phase::Crashed {
+            // A crashed coprocessor runs nothing (card #2860): the AP's
+            // messages until the stop of its CPU are not answered. The
+            // 13.5 kernel sends some tens of thousands at a panic, so the
+            // line is at debug.
+            log::debug!(
+                "{}: a message {msg:#x} to endpoint {ep:#x} after the crash: no answer",
+                self.name
+            );
+            return None;
+        }
         match ep {
             EP_MGMT => self.management(msg),
             EP_CRASHLOG | EP_SYSLOG | EP_IOREPORT => self.service(ep, msg),
@@ -464,7 +500,7 @@ impl Rtkit {
     /// A message of the coprocessor's function on application endpoint
     /// `ep`. `false`: the endpoint is not started, and it is not sent.
     pub fn send_app(&mut self, ep: u8, msg: u64) -> bool {
-        if !self.apps.contains(&ep) || !self.is_started(ep) {
+        if !self.apps.contains(&ep) || !self.is_started(ep) || self.state.phase == Phase::Crashed {
             return false;
         }
         self.send(ep, msg);
@@ -679,6 +715,10 @@ impl Rtkit {
     }
 
     fn service(&mut self, ep: u8, msg: u64) {
+        if ep == EP_CRASHLOG && matches!(msg, CRASHLOG_REQUEST_HARD | CRASHLOG_REQUEST_SOFT) {
+            self.crash(msg);
+            return;
+        }
         match kind(msg) {
             BUFFER_REQUEST => {
                 // The answer to a buffer request, and to the crash log's
@@ -702,6 +742,38 @@ impl Rtkit {
                 self.name
             ),
         }
+    }
+
+    /// The AP asks the coprocessor to crash (card #2860): it writes its
+    /// crash log into the crash log's buffer and sends the crash message,
+    /// the buffer's size in pages and its address, as Linux's
+    /// `apple_rtkit_crashlog_rx` and m1n1's `handle_crashed` take it: the
+    /// first message of the type after the buffer is the crash. Then it
+    /// runs nothing until its CPU is stopped and started again. Mark D:
+    /// what a firmware writes into its log is its own; ours is one line.
+    fn crash(&mut self, request: u64) {
+        let Some(buffer) = self.buffer(EP_CRASHLOG) else {
+            log::warn!(
+                "{}: the AP asks for a crash ({request:#x}) before the crash log has a buffer: no answer",
+                self.name
+            );
+            return;
+        };
+        let line = format!("{}: crashed at the AP's request ({request:#x})", self.label);
+        let log = crash_log(&line, buffer.size as usize);
+        if !(self.dma)(buffer.iova, &log) {
+            log::warn!("{}: the crash log's buffer cannot take the log", self.name);
+        }
+        log::info!(
+            "{}: crashes at the AP's request ({request:#x}); it runs nothing until its CPU starts again",
+            self.name
+        );
+        self.state.phase = Phase::Crashed;
+        self.state.epoch += 1;
+        self.send(
+            EP_CRASHLOG,
+            with_kind(CRASHLOG_CRASH, ((buffer.size >> 12) << 44) | buffer.iova),
+        );
     }
 
     /// Write `line` into the next entry of the system log and say so. An
@@ -737,6 +809,32 @@ impl Rtkit {
     pub fn restore(&mut self, state: RtkitState) {
         self.state = state;
     }
+}
+
+/// A crash log of one `Cstr` section with `line`, no longer than `room`
+/// bytes (the text is cut to fit).
+pub fn crash_log(line: &str, room: usize) -> Vec<u8> {
+    use crashlog::*;
+    let fixed = HEADER_SIZE + SECTION_HEAD + 4 + 1 + SECTION_HEAD;
+    let text = &line.as_bytes()[..line.len().min(room.saturating_sub(fixed))];
+    // The section's size with its head, the id and the text's end, kept
+    // a multiple of 4.
+    let section = (SECTION_HEAD + 4 + text.len() + 1).next_multiple_of(4);
+    let total = HEADER_SIZE + section + SECTION_HEAD;
+    let mut log = vec![0u8; total];
+    let word = |log: &mut Vec<u8>, at: usize, value: u32| {
+        log[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    word(&mut log, 0, HEADER);
+    word(&mut log, 8, total as u32);
+    let at = HEADER_SIZE;
+    word(&mut log, at, STR);
+    word(&mut log, at + 12, section as u32);
+    log[at + SECTION_HEAD + 4..at + SECTION_HEAD + 4 + text.len()].copy_from_slice(text);
+    let end = at + section;
+    word(&mut log, end, HEADER);
+    word(&mut log, end + 12, SECTION_HEAD as u32);
+    log
 }
 
 #[cfg(test)]

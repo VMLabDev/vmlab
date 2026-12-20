@@ -639,3 +639,107 @@ fn a_start_whose_replies_name_no_endpoint_forgets_what_the_stop_kept() {
     rtkit.stop();
     assert_eq!(rtkit.save().kept, None, "a plain stop forgets it");
 }
+
+/// Card #2860 (GPU YC4c): the 13.5 kernel sends the GPU's coprocessor the
+/// message 0x22 with no type on the crash log endpoint at each panic,
+/// which m1n1's `fw/asc/crash.py` sends for a hard crash (0x40 for a soft
+/// one). The coprocessor writes a crash log that Linux's parser walks
+/// (the header, a `Cstr` section, the end) into the crash log's buffer,
+/// sends the crash message with the buffer's size and address, and then
+/// answers nothing, a ping or a message of a type no text names included,
+/// until its CPU starts again, which boots it from `HELLO`. The messages
+/// are made up from those texts (P3).
+#[test]
+fn a_crash_request_is_answered_with_the_crash_log_and_nothing_after_it() {
+    for request in [CRASHLOG_REQUEST_HARD, CRASHLOG_REQUEST_SOFT] {
+        let (mut rtkit, memory) = coprocessor();
+        rtkit.start();
+        let mut script = vec![hello()];
+        script.extend(boot_after_hello(0));
+        run(&mut rtkit, &script);
+        run(&mut rtkit, &[startep(EP_APP)]);
+        let epoch = rtkit.epoch();
+        run(
+            &mut rtkit,
+            &[
+                Ap(EP_CRASHLOG, request),
+                Iop(
+                    EP_CRASHLOG,
+                    with_kind(CRASHLOG_CRASH, (BUFFER_PAGES << 44) | CRASHLOG_IOVA),
+                ),
+            ],
+        );
+        assert_eq!(rtkit.phase(), Phase::Crashed);
+        assert!(rtkit.epoch() > epoch, "the function's conversation ends");
+
+        // The log as Linux's apple_rtkit_crashlog_dump walks it.
+        let log = memory.at(CRASHLOG_IOVA);
+        let word = |at: usize| u32::from_le_bytes(log[at..at + 4].try_into().unwrap());
+        assert_eq!(word(0), crashlog::HEADER);
+        let size = word(8) as usize;
+        assert_eq!(size, log.len());
+        assert!(size <= (BUFFER_PAGES << 12) as usize);
+        let mut at = crashlog::HEADER_SIZE;
+        let mut texts = Vec::new();
+        loop {
+            let (fourcc, len) = (word(at), word(at + 12) as usize);
+            if fourcc == crashlog::HEADER {
+                break;
+            }
+            assert_eq!(fourcc, crashlog::STR);
+            let text = &log[at + crashlog::SECTION_HEAD + 4..at + len];
+            texts.push(
+                String::from_utf8_lossy(text)
+                    .trim_end_matches('\0')
+                    .to_string(),
+            );
+            at += len;
+            assert!(at < size);
+        }
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains(&format!("({request:#x})")), "{texts:?}");
+
+        // Nothing is answered after the crash.
+        for (ep, msg) in [
+            (EP_MGMT, with_kind(MGMT_PING, 0)),
+            (EP_MGMT, with_kind(0xf, 0)),
+            (EP_CRASHLOG, request),
+            (EP_APP, 0x1234),
+        ] {
+            assert_eq!(rtkit.receive(ep, msg), None);
+            assert_eq!(rtkit.take(), None, "no answer to {msg:#x} on {ep:#x}");
+        }
+        assert!(!rtkit.send_app(EP_APP, 0x1234));
+
+        // A stop and a start of the CPU boot it again.
+        rtkit.stop();
+        rtkit.start();
+        let mut script = vec![hello()];
+        script.extend(boot_after_hello(1));
+        run(&mut rtkit, &script);
+        assert_eq!(rtkit.phase(), Phase::Running);
+    }
+}
+
+/// A request for a crash before the crash log has its buffer is not
+/// answered, and the coprocessor goes on.
+#[test]
+fn a_crash_request_before_the_crash_logs_buffer_is_not_answered() {
+    let (mut rtkit, _) = coprocessor();
+    rtkit.start();
+    run(&mut rtkit, &[hello()]);
+    run(&mut rtkit, &[Ap(EP_CRASHLOG, CRASHLOG_REQUEST_HARD)]);
+    assert_eq!(rtkit.phase(), Phase::Hello);
+}
+
+/// The crash log fits the buffer it is written into: a long line is cut.
+#[test]
+fn the_crash_log_is_cut_to_its_buffer() {
+    let line = "x".repeat(10_000);
+    let log = crash_log(&line, 0x1000);
+    assert!(log.len() <= 0x1000);
+    assert_eq!(
+        u32::from_le_bytes(log[8..12].try_into().unwrap()) as usize,
+        log.len()
+    );
+}
