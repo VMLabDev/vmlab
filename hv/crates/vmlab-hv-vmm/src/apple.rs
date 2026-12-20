@@ -4438,8 +4438,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // MC6s (card #2857): and on the eUSB2 repeater, which the port
         // controller puts in step with the PHY by a new connection made
         // while the PHY is off.
-        if desc.apple_usb2_repeater_gate && desc.apple_typec_host.map(usize::from) == Some(port)
-        {
+        if desc.apple_usb2_repeater_gate && desc.apple_typec_host.map(usize::from) == Some(port) {
             log::info!("apple: the USB 2.0 wires of type C port {port} pass its eUSB2 repeater");
             let mut controller = hpm.lock();
             controller.watch_phy(usb2phy_powered[port].clone());

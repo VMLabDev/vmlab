@@ -493,5 +493,8 @@ fn gaid_drops_the_connection_and_its_return_puts_the_repeater_in_step_with_a_phy
         bus.linux_read32(MODE);
     }
     assert!(link.load(Ordering::SeqCst));
-    assert!(!repeater.load(Ordering::SeqCst), "the PHY was on: out of step");
+    assert!(
+        !repeater.load(Ordering::SeqCst),
+        "the PHY was on: out of step"
+    );
 }
