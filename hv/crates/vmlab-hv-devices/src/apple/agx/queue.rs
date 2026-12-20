@@ -1613,17 +1613,21 @@ impl Engine<'_> {
     }
 
     /// The driver asks the firmware to halt (card #2860, GPU YC4c): the
-    /// halt flags of `FwStatus` as for a fault, with no event and no job,
-    /// and nothing runs until the driver's `resume`. Asahi's `recover`
-    /// names the three causes of a halt, a timeout, a fault and a request,
-    /// and resumes each the same way. A firmware that is halted already
-    /// stays so.
+    /// halt flags of `FwStatus` as for a fault, with no event and no job.
+    /// Asahi's `recover` names the three causes of a halt, a timeout, a
+    /// fault and a request. Each request counts in `halt_count`, also one
+    /// that finds the firmware halted. The firmware goes on at the
+    /// driver's `resume`, or at its next kick of a pipe or of the firmware
+    /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
+    /// after its last work, clears neither flag, and kicks the next job
+    /// (run h7, mark TR).
     pub fn halt_on_request(&mut self, state: &mut QueueState) {
-        if state.halt.is_some() || state.requested_halt {
+        if state.halt.is_some() {
             self.said
-                .push("the driver asks for a halt: the firmware is halted already".into());
+                .push("the driver asks for a halt: the firmware is halted on a job already".into());
             return;
         }
+        let again = state.requested_halt;
         let status = self.fw_status;
         let flags = || -> Result<(), Fault> {
             let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
@@ -1636,8 +1640,26 @@ impl Engine<'_> {
             return;
         }
         state.requested_halt = true;
+        if !again {
+            self.said
+                .push("the firmware halts at the driver's request".into());
+        }
+    }
+
+    /// A kick of a pipe or of the firmware while the firmware is halted at
+    /// the driver's request: it clears `halted` and goes on, so the kicked
+    /// work runs (card #2860, mark TR). A halt on a job waits for
+    /// `resume` as before.
+    pub fn wake(&mut self, state: &mut QueueState) {
+        if !state.requested_halt || state.halt.is_some() {
+            return;
+        }
+        if let Err(f) = self.vm.write_u32(self.fw_status + fw_status::HALTED, 0) {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        state.requested_halt = false;
         self.said
-            .push("the firmware halts at the driver's request".into());
+            .push("a kick wakes the firmware from the driver's halt".into());
     }
 
     /// The firmware is halted and the driver set `resume`: the fault

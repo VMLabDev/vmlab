@@ -679,8 +679,12 @@ impl Firmware {
         }
         match which {
             DOORBELL_DEVCTRL => self.device_control(),
-            DOORBELL_KICKFW => self.with_engine(|engine, state, _| engine.run(&mut state.queues)),
+            DOORBELL_KICKFW => self.with_engine(|engine, state, _| {
+                engine.wake(&mut state.queues);
+                engine.run(&mut state.queues)
+            }),
             0..=0xb => self.with_engine(|engine, state, init| {
+                engine.wake(&mut state.queues);
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
                 engine.run(&mut state.queues);
             }),

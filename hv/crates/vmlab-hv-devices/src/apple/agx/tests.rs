@@ -1371,41 +1371,44 @@ fn a_timestamp_operation_with_no_user_timestamp_pointers_writes_the_kernels_alon
 }
 
 /// Card #2860 (GPU YC4c): Apple's driver of 13.5 sends message 0x85 on
-/// endpoint 0x21 (m1n1's `HaltMsg`) 5 s after a job of its gave
-/// `ChannelError`, and then waits (run g7, mark TR). The firmware halts as
-/// for a fault, with no event and no job: `halt_count` counts up and
-/// `halted` is set, and the jobs the driver kicks wait. A second request
-/// while halted changes nothing. After the driver's `resume` (Asahi's
-/// `recover`, which names a request among the causes of a halt) the
-/// firmware clears it and the jobs run. The messages are made up (P3).
+/// endpoint 0x21 (m1n1's `HaltMsg`) 5 s after its last work, and again
+/// every 5 s while it is idle; without the halt flags it starts a recovery
+/// (run g7), with them it waits, clears neither flag and kicks its next
+/// job (run h7, mark TR). The firmware halts as for a fault, with no event
+/// and no job: each request counts in `halt_count` and `halted` is set.
+/// A look runs nothing; the driver's `resume` (Asahi's `recover`, which
+/// names a request among the causes of a halt) or its next kick of a pipe
+/// lets the jobs run and clears `halted`. The messages are made up (P3).
 #[test]
-fn a_halt_the_driver_asks_for_holds_the_jobs_until_its_resume() {
+fn a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick() {
     use queue_info::*;
-    let (mut asc, scene, seen) = gpu_with_job();
     let halt = MSG_HALT << MSG_SHIFT;
+    let halted = |scene: &Scene| {
+        (
+            scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
+            scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
+        )
+    };
+
+    // Woken by the next kick.
+    let (mut asc, scene, seen) = gpu_with_job();
     send(&mut asc, EP_DOORBELL, halt);
     assert_eq!(poll(&mut asc), vec![]);
-    assert_eq!(scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT), 1);
-    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 1);
+    assert_eq!(halted(&scene), (1, 1));
     send(&mut asc, EP_DOORBELL, halt);
-    assert_eq!(scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT), 1);
-    // Halted, the jobs the driver kicks wait, and a look changes nothing.
+    assert_eq!(halted(&scene), (2, 1));
+    assert_eq!(look(&mut asc), vec![]);
+    assert!(asc.agx_function().unwrap().state().queues.requested_halt);
     doorbell(
         &mut asc,
         scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
     );
+    assert_eq!(halted(&scene), (2, 0));
     doorbell(
         &mut asc,
         scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
     );
-    assert_eq!(look(&mut asc), vec![]);
-    assert!(seen.0.lock().unwrap().is_empty());
-    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
-
-    driver_recovers(&scene);
-    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
-    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::RESUME), 0);
-    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 0);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(seen.0.lock().unwrap().len(), 2);
     assert_eq!(
         event(&scene, 0),
@@ -1414,9 +1417,20 @@ fn a_halt_the_driver_asks_for_holds_the_jobs_until_its_resume() {
             [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
         )
     );
+    assert!(!asc.agx_function().unwrap().state().queues.requested_halt);
+
+    // Ended by the driver's resume, with no kick.
+    let (mut asc, scene, _) = gpu_with_job();
+    send(&mut asc, EP_DOORBELL, halt);
+    assert_eq!(halted(&scene), (1, 1));
+    assert_eq!(look(&mut asc), vec![]);
+    driver_recovers(&scene);
+    assert_eq!(look(&mut asc), vec![]);
+    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::RESUME), 0);
+    assert_eq!(halted(&scene), (1, 0));
     let queues = &asc.agx_function().unwrap().state().queues;
     assert!(!queues.requested_halt && queues.halt.is_none());
-    assert_eq!(queues.jobs, [1, 1, 0]);
+    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
 }
 
 /// A renderer that takes the given nanoseconds of the clock it shares and
