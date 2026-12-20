@@ -163,7 +163,12 @@ fn check(name: &str, size: usize) {
         {
             let mut bytes = zero.clone();
             put(&mut bytes, bit, 1, 1);
-            assert!(s.unpack(&bytes).is_err(), "{name}: bit {bit} has no field");
+            let unread = cmdbuf::UNREAD.contains(&(name, bit));
+            assert_eq!(
+                s.unpack(&bytes).is_err(),
+                !unread,
+                "{name}: bit {bit} has no field"
+            );
         }
     }
 }
@@ -501,4 +506,27 @@ fn pack_writes_what_unpack_reads() {
     let f = by_name("Sampler").field("Maximum anisotropy");
     assert_eq!(f.encode(16), Some(4));
     assert_eq!(f.encode(3), None);
+}
+
+/// YC5 Q2 (operator, 2026-12-20), mark TR: bit 7 of `Cull 2`, which no
+/// field of Mesa's `cmdbuf.xml` covers, is taken unread. Apple's driver set
+/// it in the PPP record of our clear and triangle passes (G18, run s4). The
+/// word is our own: the table's `Cull 2` with `Clamp W` and that bit set.
+#[test]
+fn bit_7_of_cull_2_is_taken_unread() {
+    let s = by_name("Cull 2");
+    let mut bytes = s.pack(&[("Clamp W", 1)]);
+    put(&mut bytes, 7, 1, 1);
+    let u = s.unpack(&bytes).unwrap();
+    assert_eq!(u.get("Clamp W"), 1);
+    for f in ["Draw clipped edges", "Needs Primitive ID", "Rasterizer discard"] {
+        assert_eq!(u.get(f), 0, "{f}");
+    }
+    // Its neighbours stay refused.
+    for bit in [6, 8] {
+        let mut bytes = s.pack(&[]);
+        put(&mut bytes, bit, 1, 1);
+        assert!(s.unpack(&bytes).is_err(), "Cull 2 bit {bit}");
+    }
+    assert_eq!(cmdbuf::UNREAD, &[("Cull 2", 7)]);
 }
