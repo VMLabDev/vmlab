@@ -3422,6 +3422,66 @@ impl DisplayDma {
     }
 }
 
+/// An EPIC endpoint of the DCP that the machine leaves out of the DCP's map
+/// under a macOS kernel collection although the description lists it
+/// (phase macos-m1, card #2878, MS6b). The rows are the endpoints whose
+/// client in that kernel waits without end at its start for a service
+/// that this machine does not have, so that its nub holds the IOKit
+/// registry busy and the kernel panics with a busy timeout. The boot log
+/// names each with its reason, as it names a row of
+/// [`macos_tree::REMOVALS`]. Under m1n1 the list is taken as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcpEndpointRemoval {
+    pub endpoint: vmlab_hv_proto::machine::AppleDcpEndpoint,
+    /// Why the endpoint is outside the goal line.
+    pub reason: &'static str,
+}
+
+/// The endpoints of [`DcpEndpointRemoval`].
+///
+/// `hdcp` (MS6b, runs h1 to h10 of card #2878): its client, the HDCP
+/// session proxy of the DisplayPort, never ends its start. It waits in the
+/// kernel before it sends anything, also with the DPTX port's proxy
+/// registered and with `hdcp-parent` taken off both DCP nodes. With the
+/// SEP model's endpoint `0x0e` named `hdcp` the SEP's HDCP manager starts
+/// and asks the SEP with messages that no open text describes, and the
+/// proxy still waits. HDCP, the content protection of a display link, is
+/// no part of a stage up to the goal line.
+pub const DCP_ENDPOINT_REMOVALS: &[DcpEndpointRemoval] = &[DcpEndpointRemoval {
+    endpoint: vmlab_hv_proto::machine::AppleDcpEndpoint::Hdcp,
+    reason: "the HDCP session proxy of the macOS kernel waits at its start without end for \
+             the HDCP service of the SEP, which the SEP model does not have and no open text \
+             describes, and holds the registry busy (MS6b): the content protection of a \
+             display link is no part of a stage up to the goal line",
+}];
+
+/// The endpoints of `listed` that the DCP maps, in their order, and the
+/// rows of [`DCP_ENDPOINT_REMOVALS`] that took one out. `macos` is a boot
+/// of a macOS kernel collection: without it every listed endpoint stays.
+pub fn dcp_endpoints(
+    listed: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
+    macos: bool,
+) -> (
+    Vec<vmlab_hv_proto::machine::AppleDcpEndpoint>,
+    Vec<&'static DcpEndpointRemoval>,
+) {
+    let removal = |endpoint| {
+        DCP_ENDPOINT_REMOVALS
+            .iter()
+            .find(|row| macos && row.endpoint == endpoint)
+    };
+    let kept = listed
+        .iter()
+        .copied()
+        .filter(|endpoint| removal(*endpoint).is_none())
+        .collect();
+    let removed = listed
+        .iter()
+        .filter_map(|endpoint| removal(*endpoint))
+        .collect();
+    (kept, removed)
+}
+
 /// The display's two DARTs on their shared interrupt, each translating its
 /// streams of [`DISPLAY_STREAMS`] through the boot stage's tables from
 /// power-on, and the DCP behind its ASC mailbox, its DMA through stream 0
@@ -3528,7 +3588,17 @@ fn display_parts(
     }
     let (dma, read) = (dcp.write(), dcp.read());
     // The endpoints that the description lists beside the four are in the
-    // DCP's map and refuse every command (phase macos-m1, card YC4).
+    // DCP's map and refuse every command (phase macos-m1, card YC4), but
+    // those of [`DCP_ENDPOINT_REMOVALS`] under a macOS kernel collection.
+    let (unserved, removed) = dcp_endpoints(unserved, iboot.is_some());
+    for row in removed {
+        log::info!(
+            "apple: the DCP leaves the listed endpoint `{}` out of its map (MS6b): {}",
+            row.endpoint.name(),
+            row.reason
+        );
+    }
+    let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
     // Under a macOS kernel collection iBoot leaves both DCPs running

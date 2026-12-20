@@ -4181,6 +4181,49 @@ fn the_dcp_maps_the_endpoints_that_the_description_lists() {
     );
 }
 
+/// Card #2878 (MS6b): under a macOS kernel collection the DCP leaves the
+/// endpoints of [`DCP_ENDPOINT_REMOVALS`] out of its map, `hdcp` first,
+/// and keeps the others of the list in their order; under m1n1 it keeps
+/// the list as it is. Each row has a reason for the boot log, and no
+/// endpoint has two rows.
+#[test]
+fn a_macos_boot_leaves_the_removed_dcp_endpoints_out_of_the_map() {
+    use vmlab_hv_proto::machine::AppleDcpEndpoint;
+    let listed = [
+        AppleDcpEndpoint::Test,
+        AppleDcpEndpoint::Hdcp,
+        AppleDcpEndpoint::Dpavctrl,
+    ];
+    let (kept, removed) = dcp_endpoints(&listed, true);
+    assert_eq!(kept, [AppleDcpEndpoint::Test, AppleDcpEndpoint::Dpavctrl]);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].endpoint, AppleDcpEndpoint::Hdcp);
+
+    // Under m1n1 nothing is left out.
+    let (kept, removed) = dcp_endpoints(&listed, false);
+    assert_eq!(kept, listed);
+    assert!(removed.is_empty());
+
+    // A list without a removed endpoint is kept whole.
+    let (kept, removed) = dcp_endpoints(&[AppleDcpEndpoint::Av], true);
+    assert_eq!(kept, [AppleDcpEndpoint::Av]);
+    assert!(removed.is_empty());
+
+    // The whole list less the rows, in the order of the numbers.
+    let (kept, removed) = dcp_endpoints(&AppleDcpEndpoint::ALL, true);
+    assert_eq!(kept.len() + removed.len(), AppleDcpEndpoint::ALL.len());
+    assert!(
+        kept.iter()
+            .all(|e| removed.iter().all(|r| r.endpoint != *e))
+    );
+
+    let mut seen = std::collections::BTreeSet::new();
+    for row in DCP_ENDPOINT_REMOVALS {
+        assert!(seen.insert(row.endpoint), "{row:?} twice");
+        assert!(row.reason.contains("MS6b"), "{row:?}");
+    }
+}
+
 /// Card YC3 of phase macos-m1 (MC16, YD7): the second display coprocessor
 /// is on the bus at `dcp@271c00000`, its CPU stopped until the driver sets
 /// `RUN`; then its HELLO is in the mailbox and recv-not-empty, the fourth
