@@ -11892,3 +11892,160 @@ console's panic line.
 - The J293's registry through `ioreg`: class and property names.
 - `MC6-REPORT.md` (MC12k, MC7e) and `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
+
+
+# MC7g (card #2850): Y21 again on the composed disk that runs daemons. kernelmanagerd starts, but the deferred HID matches do not start before the boot ends at S29, so no HID class request and no interrupt endpoint of the keyboard or the tablet comes. Y21 stands, and its stop is outside the USB path
+
+Card #2850, 2026-12-20. Base: `next` at `5cbd002d7` (with S22 to S28
+fixed, MC12k and MC12l). Work folder on helios: `b2850`. The power
+management, audio, SMC and registry work of #2847 (MC12n, S29), the
+composer, the APFS writer, the SEP device and the boot tasks are not
+touched.
+
+By V6 and MD10 this section holds names, counts and host times. No
+Apple binary was read or changed (MD2, MD3). What the kernel does is
+read from our model's own log and from the console, by counts, by the
+words of the open XNU format strings and by class names. No setting
+turns a check of the guest off (ST5). No real USB device of helios was
+claimed: the devices are the model's hub, keyboard and tablet.
+
+## The result in short
+
+- **H1. kernelmanagerd starts.** On the composed disk of `next` its
+  first console line comes at 81.2 s to 87.3 s of host time (runs
+  `a1`, `a2`, `b1`, `b2`, `c1`), and a read of the guest's RAM at 100 s
+  holds one process of that name (run `c1`). The process sampler of
+  #2847, every 2 to 5 s from 30 s on, did not see it on a vCPU in 69
+  samples (runs `b1`, `b2`, `c1`).
+- **H2. The deferred HID matches do not start.** The kernel prints the
+  same three deferral lines as in MC7e (`IOHIDInterface` deferred by
+  `AppleUserHIDEventService` at 9.8 s to 11.4 s, `IOUSBHostInterface`
+  deferred by `AppleUserHIDDevice` twice at 11.3 s to 12.9 s). Up to the
+  end of each boot no request of the HID driver reaches the keyboard or
+  the tablet.
+- **H3. What the two devices are asked, by name.** Each takes
+  `GET_DESCRIPTOR` of the device, of six strings and of the
+  configuration (twice), `SET_CONFIGURATION` and `SET_FEATURE`
+  (`DEVICE_REMOTE_WAKEUP`), by 11.9 s to 12.1 s. After that: no
+  `SET_IDLE`, no `GET_DESCRIPTOR` of the report descriptor, no
+  `SET_PROTOCOL`, no `Configure Endpoint` command for their slots and
+  no doorbell of an interrupt endpoint (runs `b1`, `b2`, to the panic).
+  The hub in front of them, which the kernel's own driver takes, gets
+  both: `Configure Endpoint` and its interrupt endpoint's doorbell at
+  11.5 s to 12.2 s.
+- **H4. The boot ends at S29 first.** Runs `b1` and `b2` end with the
+  busy timeout of 60 s of the IOKit registry, `RootDomainUserClient`
+  named, at 122.4 s and 107.4 s, the stop that MC12k measured without
+  the input devices (122.4 s to 173.1 s). 24 s and 37 s pass from
+  kernelmanagerd's first console line to the panic, and in that time
+  it does not report in.
+- **H5. Y21 stands, and the cause is named:** the kernel starts the
+  deferred matches when kernelmanagerd has reported that it loaded its
+  drivers' descriptions (`iokitDaemonLaunched`, MC7e), and kernelmanagerd
+  has not done so when the boot ends. MC12n (#2847) measured the same
+  from the registry's side after its fix of S29: the next stop (its
+  S30) names the registry root held busy because kernelmanagerd has
+  not checked in. That is outside the USB path: nothing in the model of
+  the xHCI, the hub, the HID devices, their DARTs or their interrupts
+  is asked anything that it does not answer. No fix was made, and the
+  chain rule stops here (Q57).
+- **H6. No key press and no tablet move was sent.** With no interrupt
+  endpoint open, a key or a pointer event stays in the device model's
+  queue: there is nothing to measure in the guest.
+
+## The stops
+
+Times are host times of vmlab-hv from its start, two boots at a time.
+The console carries no kernel time on these lines. A console line's
+time is the first half-second sample of the console file's size that
+holds it.
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| Y21 | no HID class request, no `Configure Endpoint`, no interrupt endpoint of the keyboard and the tablet | the kernel defers the match of both `IOUSBHostInterface`s until kernelmanagerd reports in. It starts (81 s to 87 s) and has not reported in when the boot ends | 11.3 s to 12.9 s (the deferral) to the end | open, outside the USB path (Q57) |
+| S29 | busy timeout of 60 s of the IOKit registry, `RootDomainUserClient` | the panic, after the daemons start | 107.4 s (`b2`), 122.4 s (`b1`) | #2847 (MC12n), not touched |
+
+## Measured (task 1)
+
+- **The harness.** The boot script of #2847 (`mboot.py`) with the
+  model's hub, USB keyboard and tablet in the description, as MC7e,
+  and a sample of the console file's size every 0.5 s. A scratch build
+  (in no commit) logged each xHCI command by kind and slot, each SETUP
+  stage by request type, request, slot and length (no payload), and
+  the first doorbell of each endpoint above the default one.
+- **The enumeration** is as in MC7d and MC7e: one `No Op` on each of
+  the three xHCIs at 10.4 s to 11.4 s, then on `xhci0` the hub (slot
+  1), the keyboard (slot 2) and the tablet (slot 3), each `Enable
+  Slot`, `Address Device`, `Stop Endpoint`, `Evaluate Context` and
+  `Set TR Dequeue Pointer`. Only slot 1 then takes `Configure
+  Endpoint` (twice). Every command completes with success.
+- **kernelmanagerd on the console.** One line a boot names it (37
+  characters). No console line holds
+  the words of the kernel's own line for a daemon's report.
+- **The process list.** Run `c1` paused at 100 s and its RAM was read
+  on helios for the form in which XNU keeps a process name (#2847's
+  `procs.py`): one process `kernelmanagerd`, one `watchdogd`, one
+  `kernel_task`. The RAM file was removed after the read.
+
+## The model (task 2)
+
+Nothing was changed. The parts that the DriverKit HID driver will need
+once it is started are already tested below the guest:
+`usb::tests::a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings`,
+`tablet_class_requests_idle_and_snapshot_preserve_input`,
+`interrupt_keyboard_reports_wait_for_the_endpoint_service_interval` and
+`p4_enumerate_descriptors_and_receive_tablet_input` (`vmlab-hv-devices`).
+What that driver asks of the devices on macOS is not known until it
+runs.
+
+## The tests
+
+Y21 has no new test: nothing was changed for it.
+
+## The runs
+
+All on helios, in `b2850`, the composed disk of `next` at `5cbd002d7`
+(composed in 367 s, the checker accepts it), a copy-on-write copy a
+boot, 8 vCPUs, 8 GiB, the display, the hub, the USB keyboard and the
+tablet, the scratch build.
+
+| Run | Limit | End |
+|---|---|---|
+| `a1`, `a2` | 240 s | paused at 91.0 s and 90.4 s by the harness's default stop text (the undefined instruction at EL0 of MC12k, not a stop). Y21, kernelmanagerd at 86.4 s and 87.3 s |
+| `b1`, `b2` | 300 s, to a console panic | S29 at 122.4 s and 107.4 s. Y21 with the requests by name |
+| `c1` | 100 s, the RAM read | Y21. One process `kernelmanagerd` in RAM. Its console line at 81.2 s |
+
+## Questions for the operator (MC7g)
+
+- **Q57. Y21 (the end of this chain).** The HID path waits for
+  kernelmanagerd to report in, which is the S30 of MC12n (#2847).
+  Recommended: once a boot lives past kernelmanagerd's report (the
+  deferred matches then show as `Configure Endpoint` of slots 2 and 3),
+  a card that runs this card's harness again (kept in `b2850`: the
+  scripts, no disk) and carries the chain from the first HID class
+  request to a key press in the HID event system.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `5cbd002d7`. Both are
+checked again after the last commit, with the result in the card's
+report. The composed disk, the boot set, the disk copies and the RAM
+file of `c1` stayed in `b2850` and are removed at the end. No vmlab-hv
+of the work folder runs.
+
+What left helios: vmlab-hv's own log lines (command kinds, slots, the
+request types and numbers of USB 2.0 chapter 9 and HID 1.11), counts
+and host times, the class names of the three deferral lines and of the
+panic's first line, which words of a list the panic lines and the one
+kernelmanagerd line hold, their lengths, and the counts of three
+process names in RAM. No console line was printed whole.
+
+## Sources read (MC7g)
+
+`MC6-REPORT.md` (MC7d, MC7e, MC7f, MC12k) and the worklog of #2847
+(MC12n) of this repo, `usb/xhci.rs`, `usb/attached.rs`,
+`usb/keyboard.rs`, `usb/tablet.rs`. The USB 2.0 specification
+(chapter 9) and the HID 1.11 specification (the class requests by
+name), the xHCI specification (the command TRB types). Our model's
+logs and the guest's console, on helios. Nothing was copied.
