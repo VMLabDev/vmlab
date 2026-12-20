@@ -436,6 +436,75 @@ fn a_sealed_volume_of_the_callers_records_and_blocks_is_accepted() {
     assert!(e.starts_with("[file-extent]"), "{e}");
 }
 
+/// Card MC12m: a compressed file kept compressed on a sealed volume. Its
+/// resource fork's stream is hashed as the 13.5 kernel verifies it, after
+/// decmpfs decodes it (open XNU `decmpfs.c`, `VNOP_VERIFY` at the decoded
+/// offset; run n1 of MC12m ended in the driver's hash mismatch with the
+/// hashes of the stored bytes). Inode 16 has the attribute
+/// `com.apple.decmpfs` of kind 8 (FB14) and its fork in stream 17, two
+/// blocks at `block`: the checker accepts the hashes of the decoded data
+/// and refuses the hashes of the stored bytes by name.
+fn compressed_image(block: u64, hashed: &[u8]) -> Image {
+    let plain = &big()[..6000];
+    // The fork: the table of offsets, one stored LZVN chunk (FB14).
+    let mut fork = 8u32.to_le_bytes().to_vec();
+    fork.extend((8 + 1 + plain.len() as u32).to_le_bytes());
+    fork.push(0x06);
+    fork.extend(plain);
+    let mut header = b"fpmc".to_vec();
+    header.extend(8u32.to_le_bytes());
+    header.extend((plain.len() as u64).to_le_bytes());
+    let mut r = super::tests::bare(true, 1);
+    r.push(testing::inode(16, 2, S_IFREG | 0o644, 1, None));
+    r.push(testing::drec(2, "packed.bin", 16, S_IFREG, true));
+    r.push(testing::xattr(16, "com.apple.decmpfs", &header));
+    // j_xattr_val_t with XATTR_DATA_STREAM (page 82): the stream's
+    // identifier and its j_dstream_t (size, alloced, crypto, written,
+    // read).
+    let mut name = b"com.apple.ResourceFork\0".to_vec();
+    let mut k = testing::jkey(16, rvolume::APFS_TYPE_XATTR);
+    k.extend((name.len() as u16).to_le_bytes());
+    k.append(&mut name);
+    let mut v = (rvolume::XATTR_DATA_STREAM | 0x4).to_le_bytes().to_vec();
+    v.extend(48u16.to_le_bytes());
+    v.extend(17u64.to_le_bytes());
+    v.extend((fork.len() as u64).to_le_bytes());
+    v.extend((2 * u64::from(BS)).to_le_bytes());
+    v.extend([0u8; 24]);
+    r.push((k, v));
+    r.push(testing::dstream_id(17, 1));
+    r.push(testing::file_extent(17, 0, 2 * u64::from(BS), block));
+    r.push(file_info(17, 0, 2, hashed));
+    let vol = VolumeSpec {
+        case_insensitive: true,
+        normalization_insensitive: false,
+        records: Some(r),
+        snapshot: Some(NAME.into()),
+        seal: Some(Seal::sha256()),
+        ..VolumeSpec::new("Macintosh HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
+    };
+    let mut img = write(&spec(vec![vol])).unwrap();
+    let mut data = fork.clone();
+    data.resize(2 * BS as usize, 0);
+    img.put(block * u64::from(BS), data);
+    img
+}
+
+#[test]
+fn a_compressed_files_fork_is_sealed_by_its_decoded_data() {
+    let block = BLOCKS - 16;
+    let plain = &big()[..6000];
+    let img = compressed_image(block, &digest_of_blocks(plain));
+    accepted(&img);
+    // The hashes of the stored bytes, as a plain stream's would be.
+    let stored = {
+        let c = Container::open(&img).unwrap();
+        c.bytes(block, 2 * u64::from(BS)).unwrap()
+    };
+    let img = compressed_image(block, &sha2::Sha256::digest(&stored));
+    refused_by(&img, &rules::FILE_DATA_HASH);
+}
+
 #[test]
 fn a_hashed_tree_names_a_child_by_its_distance_from_the_root() {
     let spec = TreeSpec {
