@@ -327,7 +327,7 @@ pub mod map {
     pub const AES_STREAM: usize = 1;
     /// The DART of the power manager's coprocessor and the stream its
     /// RTKit writes its buffers through (card #2876, MS5d; F6 of MS5c,
-    /// measured): the 13.5 kernel maps the PMP's buffers in the tables of
+    /// measured): the macOS kernel maps the PMP's buffers in the tables of
     /// stream 0 of `dart-pmp` and does not enable the stream in
     /// STREAMS_ENABLE, as for `dart-sio` (stop Y2 of MC6y).
     pub const PMP_DART: &str = "dart-pmp";

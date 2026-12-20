@@ -1553,7 +1553,7 @@ fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word()
 
 /// Card #2876 (MS5d, F6 of MS5c): the PMP's RTKit writes its buffers
 /// through stream 0 of `dart-pmp`, which is enabled from power-on with a
-/// TCR of 0, as the 13.5 kernel leaves the register. With the stream's
+/// TCR of 0, as the macOS kernel leaves the register. With the stream's
 /// tables and its TCR, and no invalidation, the PMP's system log entry at
 /// the AP's power-on lands in RAM and the AP hears of it. Bus addresses,
 /// pages and tables of ours.
