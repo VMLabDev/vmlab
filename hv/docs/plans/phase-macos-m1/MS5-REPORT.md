@@ -80,7 +80,7 @@ of row MC15 (the checklist F5 to `vmlab exec`).
 | Stop | What | Where | Host time | State |
 |---|---|---|---|---|
 | S32 | The GPU driver panics: it fails to stop the GPU firmware for a recovery | Apple's GPU driver against the GPU firmware model of phase asahi | 123.5 s, 129.2 s (MC12o) | Gone without `gpu` by D1 and D2: no run of this card has it |
-| S33 | The agent gets no byte: the guest's serial driver opens `uart2` and never reads `URXH` | `uart2`, Apple's serial driver: `UCON` = 0x115c85 enables the legacy receive timeout and the receive threshold, not `RXTO`; the model raised only `RXTO`, so no receive interrupt came. 16 bytes wait in the FIFO, the host's later bytes wait in the socket | from 320.2 s (c1) | Fixed by D3 |
+| S33 | The agent gets no byte: the guest's serial driver opens `uart2` and never reads `URXH` | `uart2`, Apple's serial driver: its write of `UCON` sets the enables of the legacy receive timeout (bit 11) and of the receive threshold (bit 12), not that of `RXTO` (bit 9); the model raised only `RXTO`, so no receive interrupt came. 16 bytes wait in the FIFO, the host's later bytes wait in the socket | from 320.2 s (c1) | Fixed by D3 |
 | S30 again | IOKit busy timeout of 60 s, the registry root held: kernelmanagerd has not checked in | the same panic as S30 of MC12o | 114.9 s (a2), 125.1 s (b2) | Open, timing (Q1) |
 | S31 again | IOKit busy timeout of 60 s: the leaves `IOHIDInterface` and `IOUserResources` | the same panic as S31 of MC12o | 127.9 s (a4) | Open, timing (Q1) |
 | S34 | A spinlock timeout of the kernel (the open XNU words "timeout after", "ticks", "owner") | not measured further | 271.3 s (a3), 126.6 s (b1) | Open, timing (Q1) |
@@ -97,9 +97,8 @@ Kernel times are not given: the panic lines carry none.
 - **Its signature.** The agent of the gate carries the linker's ad hoc
   signature: one CodeDirectory (version 0x20400, flags adhoc and
   linker-signed, 171 page hashes of 4 KiB, SHA-256), no requirements and
-  no CMS blob. The kernel's console has three lines of AMFI that name
-  the agent's path (with the words "CMS", "signature", "code signature"
-  and "validation"). They are not a refusal: the agent runs and writes
+  no CMS blob. The kernel's console has three lines of AMFI about the
+  agent's path and its signature. They are not a refusal: the agent runs and writes
   its log.
 - **What the agent says.** Its log, read back from the data volume of
   run c1 after the boot (167 bytes, the agent's own text): it serves on
