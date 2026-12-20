@@ -638,7 +638,8 @@ impl Firmware {
                 self.once("a halt before the init message".into());
             }
             (EP_DOORBELL, MSG_HALT) => {
-                ring |= self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
+                ring |=
+                    self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"

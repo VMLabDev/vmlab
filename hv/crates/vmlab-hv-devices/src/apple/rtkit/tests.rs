@@ -688,15 +688,16 @@ fn a_crash_request_is_answered_with_the_crash_log_and_nothing_after_it() {
             }
             assert_eq!(fourcc, crashlog::STR);
             let text = &log[at + crashlog::SECTION_HEAD + 4..at + len];
-            texts.push(String::from_utf8_lossy(text).trim_end_matches('\0').to_string());
+            texts.push(
+                String::from_utf8_lossy(text)
+                    .trim_end_matches('\0')
+                    .to_string(),
+            );
             at += len;
             assert!(at < size);
         }
         assert_eq!(texts.len(), 1);
-        assert!(
-            texts[0].contains(&format!("({request:#x})")),
-            "{texts:?}"
-        );
+        assert!(texts[0].contains(&format!("({request:#x})")), "{texts:?}");
 
         // Nothing is answered after the crash.
         for (ep, msg) in [

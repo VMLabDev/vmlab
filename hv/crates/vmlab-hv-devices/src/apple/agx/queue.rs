@@ -1504,7 +1504,11 @@ impl Engine<'_> {
                 .map_err(fault(what, pointer))
         };
         let kernel = deref(update, 0, "the timestamp pointers")?;
-        let user = deref(user, if start { 0 } else { 8 }, "the user timestamp pointers")?;
+        let user = deref(
+            user,
+            if start { 0 } else { 8 },
+            "the user timestamp pointers",
+        )?;
         let bytes = now.to_le_bytes().to_vec();
         if start && command_time != 0 {
             effects.writes.push((command_time, bytes.clone()));
