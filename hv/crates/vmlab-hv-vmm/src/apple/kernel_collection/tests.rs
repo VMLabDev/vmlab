@@ -1149,9 +1149,12 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
                 "{name}"
             );
             // No stream enabled, but the one of the AES accelerator behind
-            // `dart-sio` (card MC6y); its TCR is 0 like the others.
+            // `dart-sio` (card MC6y) and the PMP's behind `dart-pmp` (card
+            // #2876); their TCR is 0 like the others.
             let enabled = if name == map::AES_DART {
                 1 << map::AES_STREAM
+            } else if name == map::PMP_DART {
+                1 << map::PMP_STREAM
             } else {
                 0
             };
@@ -1546,6 +1549,129 @@ fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word()
             .iter()
             .all(|expect| expect.path != "/arm-io/pmp")
     );
+}
+
+/// Card #2876 (MS5d, F6 of MS5c): the PMP's RTKit writes its buffers
+/// through stream 0 of `dart-pmp`, which is enabled from power-on with a
+/// TCR of 0, as the 13.5 kernel leaves the register. With the stream's
+/// tables and its TCR, and no invalidation, the PMP's system log entry at
+/// the AP's power-on lands in RAM and the AP hears of it. Bus addresses,
+/// pages and tables of ours.
+#[test]
+fn the_pmps_system_log_lands_through_stream_0_of_dart_pmp() {
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::apple::asc::{self, CPU_CTRL, CPU_CTRL_START};
+    use vmlab_hv_devices::apple::rtkit::*;
+    use vmlab_hv_devices::apple::{dart, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let read64 = |address: u64| {
+        let mut word = [0u8; 8];
+        bus.read(address, &mut word);
+        u64::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let base = map::PMP + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(base + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(base + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(base + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let msg0 = read64(base + mailbox::I2A_RECV0);
+            let msg1 = read64(base + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    let dart_base = map::IDLE_DARTS
+        .iter()
+        .find_map(|(name, blocks, _)| (*name == map::PMP_DART).then_some(blocks[0]))
+        .expect("the DART of the PMP");
+    let stream = map::PMP_STREAM as u64;
+
+    // At power-on the stream is enabled and translates nothing.
+    assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
+    assert_eq!(read32(dart_base + dart::reg::TCR + 4 * stream), 0);
+
+    // Bus page 3 of the stream is one page of RAM, as the AES test maps
+    // its stream: two levels of tables, no invalidation.
+    let ram = &assembled.ram.mem;
+    let (l1, l2, page) = (
+        map::RAM + 0x30_0000,
+        map::RAM + 0x30_4000,
+        map::RAM + 0x30_8000,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    ram.write_slice(&dart::pte(page).to_le_bytes(), GuestAddress(l2 + 3 * 8))
+        .unwrap();
+    write32(dart_base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
+    write32(dart_base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+
+    // The kernel starts the PMP's CPU, and RTKit's start follows.
+    write32(map::PMP + CPU_CTRL, CPU_CTRL_START);
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    poll();
+    // The system log's buffer at bus page 3 (16 KiB pages), the other two
+    // at pages that are not mapped: only the system log is written.
+    let dart_page = 0x4000;
+    for ep in SERVICES {
+        let iova = match ep {
+            EP_SYSLOG => 3 * dart_page,
+            EP_CRASHLOG => dart_page,
+            _ => 2 * dart_page,
+        };
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    let started = poll();
+    assert!(
+        started.contains(&(EP_MGMT, with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)))),
+        "{started:x?}"
+    );
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    assert_eq!(
+        poll(),
+        vec![
+            (EP_SYSLOG, with_kind(SYSLOG_LOG, 0)),
+            (EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON))),
+        ]
+    );
+    let mut entry = [0u8; 0x40];
+    ram.read_slice(&mut entry, GuestAddress(page)).unwrap();
+    assert!(
+        entry[0x20..].starts_with(b"the PMP is on (1)"),
+        "{entry:x?}"
+    );
+    assert_eq!(read32(dart_base + dart::reg::ERROR), 0, "no fault");
+
+    // A reset of the machine is a power-on of the DART: the stream
+    // enabled, its TCR 0.
+    assembled.reset().unwrap();
+    assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
+    assert_eq!(read32(dart_base + dart::reg::TCR + 4 * stream), 0);
 }
 
 /// Card #2829 (GPU YC4b, stop G7): under a kernel collection the machine
