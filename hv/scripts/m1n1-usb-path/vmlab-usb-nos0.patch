@@ -43,10 +43,17 @@ index 417aa00..3c83332 100644
  CFG += VMLAB_USB_SWUF
  endif
 diff --git a/src/usb.c b/src/usb.c
-index 96d48a9..dace46d 100644
+index 96d48a9..61c876b 100644
 --- a/src/usb.c
 +++ b/src/usb.c
-@@ -289,6 +289,14 @@ static int usb_init_one(char *hpm_path, tps6598x_dev_t *tps, void *)
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: MIT */
+ 
++#include "../build/build_cfg.h"
+ #include "usb.h"
+ #include "adt.h"
+ #include "dart.h"
+@@ -289,6 +290,14 @@ static int usb_init_one(char *hpm_path, tps6598x_dev_t *tps, void *)
  {
      int idx = hpm_idx(hpm_path);
  
