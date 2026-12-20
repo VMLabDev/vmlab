@@ -1622,6 +1622,10 @@ pub struct Inputs<'a> {
     /// start and kept nowhere; `None` where the disk has no sealed system
     /// volume with a snapshot or no root hash file on its Preboot volume.
     pub root_auth: Option<RootAuth<'a>>,
+    /// Whether the machine declares a `gpu` (`gpu = "agx"`). A machine
+    /// without one is headless, and the rows of [`REMOVALS`] of
+    /// [`When::NoGpu`] apply to it (card #2859).
+    pub gpu: bool,
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1649,6 +1653,30 @@ pub struct Removal {
     pub properties: &'static [&'static str],
     /// Why its device is outside the goal line. The boot log has it.
     pub reason: &'static str,
+    /// On which machines the row applies.
+    pub when: When,
+}
+
+/// On which machines a row of [`REMOVALS`] applies: a row may depend on the
+/// machine's description (card #2859).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// On every machine.
+    Always,
+    /// On a machine that declares no `gpu` ([`Inputs::gpu`]): a headless
+    /// machine, whose GPU is outside its goal line. A machine with `gpu`
+    /// keeps the node.
+    NoGpu,
+}
+
+impl When {
+    /// Whether a row of this kind applies to the machine of `inputs`.
+    pub fn applies(self, inputs: &Inputs<'_>) -> bool {
+        match self {
+            When::Always => true,
+            When::NoGpu => !inputs.gpu,
+        }
+    }
 }
 
 /// The nodes, and the properties of nodes, that [`fill`] takes out of the
@@ -1676,6 +1704,14 @@ pub struct Removal {
 /// kernel's wait for a service that this machine does not publish; the
 /// node names the DCP and a function of the SMC's PMU, and which of them
 /// the driver waits for was not measured.
+///
+/// The rows of [`When::NoGpu`] are S32 of `MC6-REPORT.md`, section MC12o,
+/// and the operator's decision Q1 = O1 of card #2859: Apple's GPU driver
+/// gives the GPU's coprocessor work that its model (built for the Asahi
+/// driver) does not decode, and panics when its recovery cannot stop the
+/// firmware. A machine that declares no `gpu` is headless, so its GPU is
+/// outside its goal line: `sgx` and `gfx-asc` (with its nub) go. A machine
+/// with `gpu` keeps them.
 pub const REMOVALS: &[Removal] = &[
     Removal {
         parent: "/arm-io/sep/iop-sep-nub",
@@ -1685,6 +1721,7 @@ pub const REMOVALS: &[Removal] = &[
                  part of a stage up to the goal line (MS5, the login window), no open text \
                  gives the format of its requests, and the guest has a path of its own for a \
                  platform with no xART",
+        when: When::Always,
     },
     Removal {
         parent: "/arm-io",
@@ -1693,6 +1730,7 @@ pub const REMOVALS: &[Removal] = &[
         reason: "the machine has no model of the SIO coprocessor, whose DMA controller the \
                  serial driver of the agent's port waits for without end (S29). The same \
                  driver serves uart0, which has no DMA property, by its own transfers",
+        when: When::Always,
     },
     Removal {
         parent: "/arm-io",
@@ -1701,8 +1739,42 @@ pub const REMOVALS: &[Removal] = &[
         reason: "the firmware update of the DisplayPort to HDMI converter is no part of a \
                  stage up to the goal line (MS5, headless), and the start of its driver waits \
                  without end for a service that this machine does not publish (S29)",
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "sgx",
+        properties: &[],
+        reason: "the machine declares no gpu, so it is headless and its GPU is outside its \
+                 goal line (MQ4 = O1, card #2859): the GPU coprocessor's model is built for \
+                 the Asahi driver, and Apple's GPU driver panics when it fails to stop that \
+                 firmware for a recovery (S32)",
+        when: When::NoGpu,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "gfx-asc",
+        properties: &[],
+        reason: "the machine declares no gpu, so it is headless and the GPU's coprocessor is \
+                 outside its goal line (MQ4 = O1, card #2859): its model is built for the \
+                 Asahi driver, and Apple's GPU driver panics when it fails to stop that \
+                 firmware for a recovery (S32)",
+        when: When::NoGpu,
     },
 ];
+
+/// The boot log's line for an entry of [`Filled::removed`]: a node is its
+/// path, a property is its node's path and its name.
+pub fn removal_line(removed: &str, reason: &str) -> String {
+    let what = match removed.split_once(' ') {
+        Some((node, property)) => format!("property {property} of {node}"),
+        None => format!("node {removed}"),
+    };
+    format!(
+        "the device tree's {what} is taken out of the tree in memory, the file is not \
+         changed (MQ4): {reason}"
+    )
+}
 
 /// The tree after the fills, and what they did.
 #[derive(Clone, Debug)]
@@ -2026,6 +2098,9 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     // The removals come first, so that no row fills a node that goes.
     let mut removed = Vec::new();
     for removal in REMOVALS {
+        if !removal.when.applies(inputs) {
+            continue;
+        }
         let Some(parent) = root.at_mut(removal.parent) else {
             continue;
         };
