@@ -11893,6 +11893,247 @@ console's panic line.
 - `MC6-REPORT.md` (MC12k, MC7e) and `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
 
+# MC12o: S30 is the SEP endpoints that never start, S31 the DriverKit shared cache that the composer did not graft; both fixed. The chain stops at S32, the GPU's recovery, for a decision
+
+Card #2852, 2026-12-20. Base: `next` at `057426743`. Work folder on
+helios: `b2852`. Every boot is on a disk composed on helios, 8 vCPUs,
+8 GiB, `com2` given, a copy-on-write copy a boot, run to the console's
+panic line. By V6 and MD10 this section holds names, counts, host times,
+message types and field values of our model's protocol only. No Apple
+binary was read for code, disassembled or patched. The scratch harness
+(a system call log of named processes, the RAM inspector, the sweep
+switches of the SEP model) is in the work folder and in no commit.
+
+## The result in short
+
+- R1. **S30 is named and fixed** (F1 to F4, D1). kernelmanagerd is not
+  slow: from 71 s on it waits in a method of the boot policy's user
+  client, which waits for a service named `sep-endpoint,pnon`. The
+  guest publishes the service of a SEP endpoint only after the SEP says
+  that the endpoint has started, a discovery message that the model did
+  not send. With it, kernelmanagerd checks in at 71 s to 96 s and the
+  registry root is no longer held.
+- R2. **The SEP's control endpoint is answered** (F5, D2). After the
+  start of an endpoint with OOL buffers (xarm, skdl, stac) the kernel
+  sends four set-up requests each and waits for each answer.
+- R3. **S31 is named and fixed** (F6 to F8, D3). The two driver
+  extensions that the kernel launches (the serial driver of the dock
+  channel, the HID event driver) end at once: their loader finds no
+  DriverKit shared cache and ends them because a library is missing.
+  The OS cryptex has that cache in a second directory that the
+  composer did not graft. With it the extensions run.
+- R4. **The chain stops at S32** (F9): at 123 s to 129 s the GPU
+  driver panics because it cannot stop the GPU's firmware for a
+  recovery. The GPU firmware model of phase asahi does not decode the
+  work of the macOS driver. The fix is a decision (Q1).
+
+## The stops (the chain rule)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S30 | IOKit busy timeout of 60 s, the registry root held: kernelmanagerd has not checked in | kernelmanagerd in the boot policy's user client method, which waits for `sep-endpoint,pnon`; the model's SEP never says that an endpoint has started | 100 s to 120 s (a1 to h1) | Fixed by D1 |
+| S31 | IOKit busy timeout of 60 s: `IOHIDInterface` and `IOUserResources` | the servers of `IOUserDockChannelSerial` and `AppleUserHIDDrivers` never check in: both processes end in their loader at about 84 s (no DriverKit shared cache) | 100 s to 120 s (t1 to y1) | Fixed by D3 |
+| S32 | The GPU driver panics: it fails to stop the GPU firmware for a recovery | the AGX driver against the GPU firmware model of phase asahi | 123.5 s (z1), 129.2 s (z2) | Open, Q1 |
+
+Kernel times are not given: the panic lines carry none.
+
+## S30 measured (task 1)
+
+- F1. With `kextlog=0x4f` (the open kernel's filter: the IPC flag and
+  every level) the console names each request of user space by its
+  predicate (b1, b2, c2): `Get Loaded Kext Info` from logd at about 36 s,
+  `Get Kexts in Collection` at 62 s to 69 s, `DaemonReady` at 72 s to
+  87 s, which the kernel answers that kernelmanagerd is not active, and
+  never `LoadFileSetKC`, whose handler ends in `iokitDaemonLaunched` and
+  gives the root up.
+- F2. A system call log of the processes named kernelmanagerd (e5, e6;
+  the scratch reads each thread's process through `t_tro` and the
+  process name): it reads its exclusion list and the extensions' code
+  signatures until 66 s, sends its kext requests at 50 s and 68 s, then
+  gets the IOKit main port, looks up the service of the class
+  `BootPolicy`, opens it and calls method 0 at about 71 s. That call
+  never returns, and the process makes no other system call.
+- F3. The kernel stacks in the guest's RAM at the panic (f1): one thread
+  is in the boot policy's method under `IOCommandGate::runAction`, in the
+  kernel's wait for a matching service; a second thread waits for the
+  same gate. The notifier the waiting stack points at matches the name
+  `sep-endpoint,pnon` (g9, decoded on helios).
+- F4. The RAM of the guest holds each `sep-endpoint,<name>` string once
+  (h1): no endpoint service exists. The J293 (connection `m1`, `ioreg`,
+  names only) has `AppleSEPDeviceService` nubs of those names under its
+  SEP manager. T1 says that the discovery endpoint also tells the AP
+  that an endpoint has come to life, with its OOL buffer sizes in pages
+  as the data (0x2020202, 0x1010101, 0 or 0x2020404). A sweep from the
+  SEP's side after the message that the system is up (s1 to s8): the
+  types 1 to 0xc for `pnon` alone publish its nub and kernelmanagerd
+  checks in (s2); 1 to 6 do (s3), 7 to 0xc do not (s4); 1 alone does
+  (s5), 2, 3 and 4 to 6 do not (s6 to s8). Type 1 for all seven named
+  endpoints: the xART service panics at its start on the data 0x1010101
+  (its buffer is larger than the pages allow, s9) and on 0x2020404
+  (smaller, s10); with 0x2020202 the hibernation service panics (it
+  requires a minimum of one page for what it receives, s11); 0 fails the xART check as 0x1010101
+  does (s12).
+
+## The design of the S30 fix (task 2)
+
+- D1. `sep.rs`: after the message that the system is up, the model sends
+  for each endpoint that it names the message `DISCOVERY_STARTED` (type
+  1) on 0xfd, the endpoint as the parameter and its OOL buffer sizes as
+  the data: `OOL_XART` (0x2020202) for xars and xarm, `OOL_ONE`
+  (0x1010101) for the five others (`Endpoint::ool`). The message and the
+  four values are T1's; the type and each endpoint's value are TR (the
+  sweeps of F4). Test:
+  `the_discovery_says_that_each_named_endpoint_has_started`; the
+  existing boot tests check the order. Boot t1: all seven nubs, the
+  check-in at 71 s.
+- F5. Then the kernel sends the control endpoint, for xarm, skdl and
+  stac, the type 4 with the endpoint as the parameter and a page as the
+  data, and waits (t3, x1). T1: the control endpoint answers requests
+  that set input or output lengths or pointers with the type 1 and the
+  input parameters. Answered with the type 1 and the request's
+  parameter, the xART service panics at its start (u1, u2, v1, v4, v5:
+  the reply types 1, 5 and 4 with the parameter); with the parameter 0
+  the start goes on (v2, v3, v6). Each answer brings the next request:
+  4, then 2 (v2), 5 (w1), 3 (x1), and after the fourth the services
+  send their first requests to their own endpoints (skdl type 1, stac
+  type 0xb), which have no model and get none.
+- D2. `sep.rs`: `CONTROL_SETUP` = 4, 2, 5, 3 in the System stage get
+  `CONTROL_ACK` (type 1) with the request's tag and data and the
+  parameter 0 (TR). The control type 0x14, which the kernel sends once
+  with 0, stays unanswered: no boot shows that it waits for it. Test:
+  `the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers`.
+  That a stop depends on D2 is not shown: S31 was the same with and
+  without it (t1, x1).
+- Not done: the key store endpoint (0x12). The J293 names it `sks`, with
+  `sbio`, `scrd`, `hdcp` and `cntl`. Advertised and started by a scratch
+  build (x4), the key store sends a request on 0x12 that no open text
+  explains, and logs timeouts every 6 s from 26 s on; S31 is the same.
+  Its threads already wait in the RAM of t3 and x3 (AMFI and APFS under
+  `AppleSEPKeyStore`); no stop is shown to come from them yet (ST2, ST4).
+
+## S31 measured
+
+- F6. The console (t2, x4): after `loadfilesetkc` (71 s in t2) the kernel
+  asks for two extension servers, `com.apple.IOUserDockChannelSerial-<n>`
+  and `com.apple.driverkit.AppleUserHIDDrivers-<n>` (a console line
+  each that the kernel waits for the server), kernelmanagerd takes the kernel's requests at 72.7 s and
+  76.3 s, and the two processes start (at 84 s in y1 and 99 s in x4,
+  by their system calls and their shared region lines). In every run from t1 to y1 the panic's leaves are
+  `IOHIDInterface` and `IOUserResources`.
+- F7. The system call log of the two processes (y1): each opens its
+  executable, looks for the DriverKit shared cache in
+  `/System/Cryptexes/OS/System/DriverKit/System/Library/dyld/` and in
+  `/System/DriverKit/System/Library/dyld/`, then for the DriverKit
+  framework's library on disk, writes 13 or 14 lines to its standard
+  error and calls `abort_with_payload` with the namespace 6 (the
+  loader) and the code 1 (a library is missing).
+- F8. The composed disk (the composer's own reader on helios, names
+  only): `System/DriverKit/System/Library` has the framework's
+  directory without its library and no `dyld`. The OS cryptex's volume
+  has `System/DriverKit/System/Library/dyld` with four files (the
+  arm64e and the x86_64 cache and their symbol files). The published
+  dyld names the directory `DRIVERKIT_DYLD_SHARED_CACHE_DIR`
+  (`dyld_cache_format.h`); MC12e grafted `System/Library/dyld` only.
+
+## The design of the S31 fix
+
+- D3. `apfs/write/added.rs`: `DRIVERKIT_CACHE_DIR` beside `CACHE_DIR`,
+  each added file with its directory, and `add` walks the path of each
+  directory in turn. `disk.rs`: the cryptex's DriverKit directory is
+  taken where it exists, after the main one, and a cryptex without it is
+  named in the left-out list. The reports name a DriverKit file by its
+  path. Tests: `the_system_volume_gains_the_driverkit_cache_of_the_cryptex`
+  (a made-up cryptex and system volume: the files, their counts, the
+  library directory beside the framework, the seal), and the left-out
+  list of `the_system_volume_gains_the_shared_cache_of_the_cryptex`.
+  The user's image on helios: the compose test passes in 231 s with 18
+  cache files, the four DriverKit ones among them (6.5 MB, 0.4 MB, 7.2
+  MB, 0.4 MB).
+- Boots z1 and z2 on that disk: the two extensions run (hundreds of
+  system calls, no abort), and neither leaf of S31 is in a panic line.
+
+## S32 measured
+
+- F9. z1 and z2 panic in the AGX driver at 123.5 s and 129.2 s: it
+  fails to stop the GPU firmware for a recovery. The GPU's ASC model logs, in z1:
+  device control 0x1f taken with no effect at 70.5 s; at 108.1 s an
+  operation of a microsequence that the Linux driver does not emit; at
+  113.1 s a message on endpoint 0x21 that the Linux driver does not
+  send; at 120.2 s an unknown message 0x22 to endpoint 1; then 40,969
+  RTKit management messages of type 0xf with data 0, from 120.7 s to
+  121.2 s, which the model does not know. The same panic was seen in
+  c1 at 116 s with `io=0` (the busy timeout's panic off, a measurement
+  only), so it is not new with D1 and D3.
+
+## The runs
+
+| Run | Build and harness | End |
+|---|---|---|
+| a1 | `057426743`, the disk's read map | S30, 115.1 s |
+| b1, b2, c2 | `kextlog=0x4f` | S30, 112.3 s, 111.7 s, 107.1 s. F1 |
+| c1 | `kextlog=0x4f`, `io=0` | the GPU panic, 116.6 s |
+| e5, e6 | the system call log | S30, 101.0 s, 105.5 s. F2 |
+| f1, g1 | the RAM at the panic; a scratch removal of a timesync property (no change, reverted) | S30, 100.5 s, 102.9 s. F3 |
+| g9, h1 | the RAM inspector | S30, 106.4 s, 105.4 s. F3, F4 |
+| s1 | sweep: types 1 to 0xc, all seven endpoints | the panic of a service at 21.1 s |
+| s2 to s8 | sweep: `pnon` alone, types 1-0xc, 1-6, 7-0xc, 1, 2, 3, 4-6 | 107.8 s to 125.4 s; check-in with 1 only |
+| s9 to s12 | type 1 for all seven, data 0x1010101, 0x2020404, 0x2020202, 0 | a service's start check, 20.6 s to 21.5 s |
+| t1, t2, t3 | D1 (t3 with the sampler and the RAM) | S31, 119.7 s, 100.3 s, 109.7 s |
+| u1, u2, v1 to v6 | the reply to the control's type 4: type 1, 5 or 4, parameter echoed or 0, tag echoed or 0 | 23.3 s to 32.0 s with the parameter echoed; S31 at 123.5 s to 133.6 s with 0 |
+| w1, w2, x1, x2 | D2 with growing sets of answered types | S31, 112.0 s, 120.6 s, 106.8 s, 111.8 s |
+| x3, x4 | D2, the RAM; x4 also names the five endpoints of the J293 | S31, 113.9 s, 114.6 s |
+| y1 | D2, the system call log of the two extensions | S31, 107.2 s. F7 |
+| z1, z2 | D1, D2 and the disk of D3 | S32, 123.5 s, 129.2 s |
+
+## Questions for the operator (MC12o)
+
+- **Q1 (S32).** The macOS GPU driver gives the GPU work that the
+  firmware model of phase asahi does not decode, and its recovery then
+  fails. O1: a `REMOVALS` row, under MQ4 = O1, that takes `/arm-io/sgx`
+  and the GPU's ASC out of the tree of a macOS machine that declares no
+  `gpu`, since MS5 is headless (the row would depend on the machine's
+  GPU, which the table cannot express yet: a small change of `Removal`).
+  O2: a card for the macOS driver's protocol on the GPU firmware model
+  (the operation, the endpoint 0x21 message, the endpoint 1 message
+  0x22, the management type 0xf), a large one. Recommendation: O1, so
+  that the chain reaches the agent; O2 when the screen is a goal.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `057426743`, the
+  clean checkout's `git status --porcelain` empty. After: see the
+  card's result.
+- The restore image's cryptex member was taken out into `b2852/work` on
+  helios to list it, and the composed disks, the RAM files and the logs
+  stayed in `b2852`; all are removed at the end. No VM and no daemon of
+  the card is left.
+- What left helios: counts, host times, message types and field values
+  of the model's SEP and GPU protocol, IOKit class and node names, the
+  panic lines' leaf names, process, extension and directory names, path
+  names of the guest's file system, system call numbers and the
+  arguments of `abort_with_payload` (namespace, code, size).
+- Slips, none in a commit: (S1) the panic line of s9 was printed into
+  the session with its source file location, which holds a build path
+  of an Apple file. (S2) about forty console lines of the guest's kernel
+  log were printed while reading F6 (the kext request lines, the two
+  extension lines, the key store's timeout line, the shared region
+  lines). Nothing of either is in this section beyond the names it
+  gives.
+
+## Sources read (MC12o)
+
+- XNU 8796.141.3 (T3): `libkern/c++/OSKext.cpp` (`requestDaemonLaunch`,
+  `pingIOKitDaemon`, the request predicates), `OSKextLib.h`,
+  `OSKextLibPrivate.h`, `iokit/Kernel/IOService.cpp`,
+  `IOServicePrivate.h`, `IOKitDebug.h`, `IOKitDebug.cpp`, `osfmk/device/device.defs`
+  (the message identifiers), `osfmk/kern/thread.h`.
+- dyld (published): `cache-builder/dyld_cache_format.h` (the two cache
+  directories).
+- T1, the Asahi page "SEP": the discovery endpoint, the OOL sizes, the
+  control endpoint's replies. T2, m1n1 `proxyclient/m1n1/hw/sep.py`
+  (the discovery's name message).
+- The J293's registry through `ioreg`: class and node names.
+- Our model's logs and the guest's console, on helios.
 
 # MC7g (card #2850): Y21 again on the composed disk that runs daemons. kernelmanagerd starts, but the deferred HID matches do not start before the boot ends at S29, so no HID class request and no interrupt endpoint of the keyboard or the tablet comes. Y21 stands, and its stop is outside the USB path
 
