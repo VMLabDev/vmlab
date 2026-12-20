@@ -293,7 +293,8 @@ fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
         replies[0],
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4_DONE, 0, 0)
     );
-    assert_eq!(replies[1..], discovery());
+    assert_eq!(replies[1..8], discovery());
+    assert_eq!(replies[8..], [alive()]);
     // Five requests, each with an answer of ours; none without.
     assert_eq!(sep.counts(), (5, 0));
 }
@@ -345,7 +346,8 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
         message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x6000),
     );
     assert_eq!(replies[0], rom(ROM_BOOT_IMG4_DONE, 0));
-    assert_eq!(replies[1..], discovery());
+    assert_eq!(replies[1..8], discovery());
+    assert_eq!(replies[8..], [alive()]);
     assert_eq!(
         sep.boot(),
         Boot {
@@ -355,6 +357,50 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
         }
     );
     assert_eq!(sep.counts(), (5, 0));
+}
+
+/// Card #2837, stop S24: after the discovery the SEP's system says on the
+/// control endpoint that it is up, unasked and once. The type is the one
+/// that the sweep against the 13.5 kernel found (0xd, with tag, parameter
+/// and data 0), and it is the last message of the boot. A message of the
+/// kernel on the control endpoint gets no second one. The two pages are
+/// made up.
+#[test]
+fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
+    assert_eq!((CONTROL_ENDPOINT, CONTROL_ALIVE), (0x00, 0xd));
+    assert_eq!(alive(), message(0x00, 0, 0xd, 0, 0));
+    assert_eq!(alive().encode(), 0xd_0000);
+    let mut sep = Sep::new("apple/sep");
+    // In the boot ROM and in its second stage nothing says so.
+    let before = [
+        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_GET_STATUS, 0, 0)),
+        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0)),
+        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 7)),
+    ];
+    assert!(before.iter().flatten().all(|m| *m != alive()));
+    let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x123));
+    assert_eq!(sep.boot().stage, Stage::System);
+    assert_eq!(replies.iter().filter(|m| **m == alive()).count(), 1);
+    assert_eq!(replies.last(), Some(&alive()));
+    // Every endpoint is named before it.
+    let at = replies.iter().position(|m| *m == alive()).unwrap();
+    assert!(
+        replies[at..]
+            .iter()
+            .all(|m| m.endpoint != DISCOVERY_ENDPOINT)
+    );
+    assert_eq!(
+        describe(alive()),
+        "the control endpoint: the SEP's system is up"
+    );
+    // The kernel's own message of that type, or any other on the control
+    // endpoint, gets a log line and no reply.
+    for kind in [CONTROL_ALIVE, 0x12, 0x2] {
+        assert_eq!(
+            exchange(&mut sep, message(CONTROL_ENDPOINT, 1, kind, 0, 0)),
+            []
+        );
+    }
 }
 
 #[test]
@@ -581,8 +627,9 @@ fn a_snapshot_keeps_the_stage_and_the_replies_that_wait() {
         all
     };
     let all = read(&mut other);
-    // TZ0's two, the IMG4's one, the discovery, and the pings.
-    assert_eq!(all.len(), 3 + discovery().len() + 20);
+    // TZ0's two, the IMG4's one, the discovery, the message that the
+    // system is up, and the pings.
+    assert_eq!(all.len(), 3 + discovery().len() + 1 + 20);
     assert_eq!(all, read(&mut sep));
     // A snapshot from before card #2814 has the mailbox only: the model
     // is in its boot ROM.
@@ -611,7 +658,7 @@ fn a_reset_puts_the_model_back_into_its_boot_rom() {
     assert_eq!(sep.boot(), Boot::default());
     assert_eq!(receive_words(&mut sep), None);
     // And it boots again.
-    assert_eq!(boot(&mut sep).len(), 1 + discovery().len());
+    assert_eq!(boot(&mut sep).len(), 1 + discovery().len() + 1);
 }
 
 /// Card #2814, stop S19 (a trace of the 13.5 kernel on the model): in

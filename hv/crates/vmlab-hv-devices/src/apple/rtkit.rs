@@ -110,6 +110,9 @@ pub const MGMT_SET_AP_PWR_STATE: u64 = 0xb;
 /// The bits of `EPMAP` and its reply.
 pub const EPMAP_LAST: u64 = 1 << 51;
 pub const EPMAP_MORE: u64 = 1;
+/// The group of an `EPMAP` and of its reply, in bits 34 to 32.
+pub const EPMAP_BASE_SHIFT: u64 = 32;
+pub const EPMAP_BASE_MASK: u64 = 7;
 /// The flag of `STARTEP`.
 pub const STARTEP_FLAG: u64 = 1 << 1;
 
@@ -200,6 +203,26 @@ pub struct RtkitState {
     /// How many times the coprocessor lost its context (card Z27).
     #[serde(default)]
     pub epoch: u64,
+    /// What the last stop of a running CPU kept for the next start (card
+    /// #2838, Y9-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+    /// The endpoints that the AP's replies to the endpoint map of this
+    /// start named as its own (Y9-2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub echoed: Vec<u8>,
+    /// How many times a start took back what a stop kept (Y9-2).
+    #[serde(default)]
+    pub resumed: u64,
+}
+
+/// What a stop of a running coprocessor's CPU keeps (card #2838, Y9-2):
+/// the endpoints that the AP had started, and the buffers of the service
+/// endpoints among them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    pub started: Vec<u8>,
+    pub buffers: BTreeMap<u8, Buffer>,
 }
 
 /// Where the buffers of the service endpoints come from.
@@ -353,9 +376,35 @@ impl Rtkit {
             ap_on: self.state.ap_on,
             syslog_index: self.state.syslog_index,
             epoch: self.state.epoch,
+            kept: self.state.kept.take(),
+            resumed: self.state.resumed,
             ..RtkitState::default()
         };
         self.hello();
+    }
+
+    /// The AP stops the CPU of a coprocessor that it put to idle (card
+    /// #2838, Y9-2): the conversation ends as at [`Rtkit::stop`], and a
+    /// running coprocessor keeps the endpoints that the AP started and
+    /// their buffers, which its memory still holds. At the next start the
+    /// AP's replies to the endpoint map name the endpoints that it still
+    /// counts as started (the 13.5 kernel echoes the map's bits; Linux and
+    /// m1n1 send none), and those are started again with what was kept
+    /// ([`Rtkit::resumed`]). Mark TR: a trace of the 13.5 kernel, which
+    /// sends no `STARTEP` after such a start.
+    pub fn stop_keeping(&mut self) {
+        let kept = (self.state.phase == Phase::Running).then(|| Kept {
+            started: self.state.started.clone(),
+            buffers: self.state.buffers.clone(),
+        });
+        self.stop();
+        self.state.kept = kept;
+    }
+
+    /// How many times a start took back the endpoints that a stop kept:
+    /// the function then takes back its own conversation (card #2838).
+    pub fn resumed(&self) -> u64 {
+        self.state.resumed
     }
 
     /// How many times the coprocessor lost its context: a start or stop
@@ -372,6 +421,7 @@ impl Rtkit {
         self.state.iop = PWR_INIT;
         self.state.started.clear();
         self.state.buffers.clear();
+        self.state.echoed.clear();
         self.mgmt(
             MGMT_HELLO,
             u64::from(MIN_VERSION) | (u64::from(MAX_VERSION) << 16),
@@ -384,6 +434,7 @@ impl Rtkit {
             ap_on: self.state.ap_on,
             syslog_index: self.state.syslog_index,
             epoch: self.state.epoch + 1,
+            resumed: self.state.resumed,
             ..RtkitState::default()
         };
     }
@@ -443,8 +494,10 @@ impl Rtkit {
                     log::warn!("{}: an EPMAP reply out of turn", self.name);
                     return;
                 };
+                self.note_echo(msg);
                 if msg & EPMAP_LAST != 0 {
                     self.state.phase = Phase::Starting;
+                    self.take_back_kept();
                     self.ready();
                 } else if msg & EPMAP_MORE != 0 {
                     self.epmap(next);
@@ -516,6 +569,48 @@ impl Rtkit {
         self.mgmt(
             MGMT_EPMAP,
             bitmap | (u64::from(base) << 32) | if last { EPMAP_LAST } else { 0 },
+        );
+    }
+
+    /// The endpoints of the group of an `EPMAP` reply that the reply
+    /// names: the bits of the coprocessor's own map that the reply has
+    /// set. Bit 0 of group 0 is `MORE` and no endpoint of the map.
+    fn note_echo(&mut self, msg: u64) {
+        let group = ((msg >> EPMAP_BASE_SHIFT) & EPMAP_BASE_MASK) as u8;
+        for ep in self.endpoints() {
+            if ep / 32 == group && ep != EP_MGMT && msg & (1 << (ep % 32)) != 0 {
+                self.state.echoed.push(ep);
+            }
+        }
+    }
+
+    /// At the last reply of the map: the endpoints that the replies named
+    /// are started, with the buffers that the last stop kept (Y9-2). With
+    /// no such reply what was kept is forgotten, as a start forgets.
+    fn take_back_kept(&mut self) {
+        let kept = self.state.kept.take();
+        if self.state.echoed.is_empty() {
+            return;
+        }
+        let kept = kept.unwrap_or_default();
+        for ep in std::mem::take(&mut self.state.echoed) {
+            if !self.state.started.contains(&ep) {
+                self.state.started.push(ep);
+            }
+            if let Some(buffer) = kept.buffers.get(&ep) {
+                self.state.buffers.insert(ep, *buffer);
+            } else if SERVICES.contains(&ep) {
+                log::warn!(
+                    "{}: the AP counts endpoint {ep:#x} as started, and no stop kept its buffer",
+                    self.name
+                );
+            }
+        }
+        self.state.resumed += 1;
+        log::info!(
+            "{}: the AP keeps endpoints {:x?}: the coprocessor takes them back",
+            self.name,
+            self.state.started
         );
     }
 

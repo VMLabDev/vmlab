@@ -1171,6 +1171,17 @@ operator answers, except where the question itself gates a card.
   their authors' reverse engineering, which MD2 does not speak of.
   Recommended: no, until the operator answers. The design does not depend
   on them.
+- **MQ8a. May cards read the SEP driver of `omacom/linux-aurora`
+  (`drivers/soc/apple`, GPL-2.0-only OR MIT by its headers) for facts?**
+  Q3 of MC12j. **Answered by the operator (2026-12-19, overseer mail
+  2046): O1.** It may be read for facts as Asahi Linux is: nothing
+  copied (no code, no tables), each fact checked by a boot, the source
+  named in the card and here. The guard: before a card uses it, it
+  writes down in its worklog and its report what the repository says of
+  how its author learned the protocol (notes, traces, commits). Where it
+  shows signs of leaked Apple material (Apple source, symbols, internal
+  names that no public text has, firmware dumps), the card stops using
+  it, logs why, and says so in its result. Card #2837 did not use it.
 - **MQ9. When the reference Mac exists (MD4): may traces of macOS on the
   real machine, taken with the tracers of T2, be used?** MD2 names traces
   on our model. A trace of the real machine shows what a real coprocessor
@@ -1212,6 +1223,11 @@ operator answers, except where the question itself gates a card.
   implementation of Apple File System on another platform" among its
   readers (TD1). MC10 cannot judge this. Recommended: the operator
   decides before MC12b starts.
+- **MQ13a. Is `NX_CRYPTO_SW` on the composed container a description of
+  our machine, or a setting of kind ST5?** Q1 of MC12j (S23, fix
+  `4565f8627`). **Answered by the operator (2026-12-19, overseer mail
+  2046): O1.** It describes our machine, a container of software
+  cryptography with no SEP key store (BD5), and it stays.
 - **MQ15. Build the disk composer with ST3 expected on paper (BR3)?** The
   composer is about 22 units, and the boot that measures the ticket of
   B4 comes after about 19 of them. Recommended: file MC12a now, and hold
