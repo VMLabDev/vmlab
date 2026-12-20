@@ -11919,7 +11919,7 @@ switches of the SEP model) is in the work folder and in no commit.
 - R3. **S31 is named and fixed** (F6 to F8, D3). The two driver
   extensions that the kernel launches (the serial driver of the dock
   channel, the HID event driver) end at once: their loader finds no
-  DriverKit shared cache and ends them with "a library is missing".
+  DriverKit shared cache and ends them because a library is missing.
   The OS cryptex has that cache in a second directory that the
   composer did not graft. With it the extensions run.
 - R4. **The chain stops at S32** (F9): at 123 s to 129 s the GPU
@@ -12015,8 +12015,8 @@ Kernel times are not given: the panic lines carry none.
 
 - F6. The console (t2, x4): after `loadfilesetkc` (71 s in t2) the kernel
   asks for two extension servers, `com.apple.IOUserDockChannelSerial-<n>`
-  and `com.apple.driverkit.AppleUserHIDDrivers-<n>` ("waiting for
-  server"), kernelmanagerd takes the kernel's requests at 72.7 s and
+  and `com.apple.driverkit.AppleUserHIDDrivers-<n>` (a console line
+  each that the kernel waits for the server), kernelmanagerd takes the kernel's requests at 72.7 s and
   76.3 s, and the two processes start (at 84 s in y1 and 99 s in x4,
   by their system calls and their shared region lines). In every run from t1 to y1 the panic's leaves are
   `IOHIDInterface` and `IOUserResources`.
@@ -12054,8 +12054,8 @@ Kernel times are not given: the panic lines carry none.
 
 ## S32 measured
 
-- F9. z1 and z2 panic in the AGX driver, "Failed to stop GFX FW for GPU
-  recovery", at 123.5 s and 129.2 s. The GPU's ASC model logs, in z1:
+- F9. z1 and z2 panic in the AGX driver at 123.5 s and 129.2 s: it
+  fails to stop the GPU firmware for a recovery. The GPU's ASC model logs, in z1:
   device control 0x1f taken with no effect at 70.5 s; at 108.1 s an
   operation of a microsequence that the Linux driver does not emit; at
   113.1 s a message on endpoint 0x21 that the Linux driver does not
