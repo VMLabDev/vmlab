@@ -404,7 +404,7 @@ fn a_program_that_runs_into_a_page_that_does_not_map_names_that_page() {
     const TTBS: u64 = RAM;
     const SLOT: u32 = 1;
     const VALID: u64 = 3;
-    const BASE: u64 = 0x11_0000_0000;
+    const BASE: u64 = 0x2_0000_0000;
     let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), 1 << 20)]).unwrap();
     // The tables: the first at RAM + 1 page, then one table a level, then
     // the code's page.
