@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # m1n1 v1.9.9 for the USB 2.0 path of the J293's USB-C ports (phase
-# macos-m1, MC6q, card #2840). Two builds from the pinned source of
-# scripts/asahi-m1n1.sh; nothing here is committed, the source and the
+# macos-m1, MC6q, card #2840; MC6s, card #2857). Three builds from the
+# pinned source of scripts/asahi-m1n1.sh; nothing here is committed, the
+# source and the
 # builds go to the directory given.
 #
 #   build.sh <directory>
@@ -10,6 +11,14 @@
 #     `VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1`. Its build/m1n1.bin
 #     is a boot object for kmutil, and the stage 2 `m1n1/boot.bin` that a
 #     stage 1 loads; build/m1n1.macho is for the model's test.
+#
+#   build.sh <directory> replug
+#     The replug build (MC6s, card #2857): the page build with
+#     vmlab-usb-replug.patch on top and `VMLAB_USB_REPLUG=1`: A0, then A5,
+#     the port controller's soft reset with the PHY off before the PHY's
+#     power-on. It restarts the Mac by itself 90 s after the page when no
+#     host came (`M1N1_REBOOT_S`, 0 for no restart). Its build/m1n1.bin is
+#     the stage 2 `m1n1/boot.bin` of a later try (M1N1-SETUP.md, MC6s).
 #
 #   build.sh <directory> stage1 <partition-uuid>
 #     The stage 1: m1n1 as it is at the tag, with `CHAINLOADING=1`, and the
@@ -27,12 +36,12 @@ mode=${2:-page}
 uuid=${3:-}
 [ "$dir" != "/" ] || { echo "m1n1-usb-path: refusing /" >&2; exit 1; }
 case "$mode" in
-page) ;;
+page | replug) ;;
 stage1)
 	[[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
 		{ echo "m1n1-usb-path: stage1 needs a partition UUID" >&2; exit 1; }
 	;;
-*) echo "m1n1-usb-path: the mode is page or stage1, not $mode" >&2; exit 1 ;;
+*) echo "m1n1-usb-path: the mode is page, replug or stage1, not $mode" >&2; exit 1 ;;
 esac
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -73,14 +82,22 @@ build() {
 	[ -s "$src/build/m1n1.bin" ] || { echo "m1n1-usb-path: no m1n1.bin" >&2; exit 1; }
 }
 
-if [ "$mode" = page ]; then
+if [ "$mode" != stage1 ]; then
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-screen/vmlab-screen-page.patch" >&2
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-usb-role/vmlab-usb-role.patch" >&2
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-path.patch" >&2
+	replug=
 	reboot=${M1N1_REBOOT_S:-}
+	if [ "$mode" = replug ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-replug.patch" >&2
+		replug=1
+		reboot=${M1N1_REBOOT_S:-90}
+		[ "$reboot" != 0 ] || reboot=
+	fi
 	[ -z "$reboot" ] || [[ "$reboot" =~ ^[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: M1N1_REBOOT_S is a count of seconds" >&2; exit 1; }
-	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 ${reboot:+VMLAB_REBOOT_S=$reboot}
+	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 ${replug:+VMLAB_USB_REPLUG=1} \
+		${reboot:+VMLAB_REBOOT_S=$reboot}
 else
 	build CHAINLOADING=1
 	# The variable as m1n1 reads one after its image: a line of text, then
