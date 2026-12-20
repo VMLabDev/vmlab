@@ -4212,7 +4212,10 @@ fn a_macos_boot_leaves_the_removed_dcp_endpoints_out_of_the_map() {
     // The whole list less the rows, in the order of the numbers.
     let (kept, removed) = dcp_endpoints(&AppleDcpEndpoint::ALL, true);
     assert_eq!(kept.len() + removed.len(), AppleDcpEndpoint::ALL.len());
-    assert!(kept.iter().all(|e| removed.iter().all(|r| r.endpoint != *e)));
+    assert!(
+        kept.iter()
+            .all(|e| removed.iter().all(|r| r.endpoint != *e))
+    );
 
     let mut seen = std::collections::BTreeSet::new();
     for row in DCP_ENDPOINT_REMOVALS {

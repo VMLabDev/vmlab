@@ -3475,7 +3475,10 @@ pub fn dcp_endpoints(
         .copied()
         .filter(|endpoint| removal(*endpoint).is_none())
         .collect();
-    let removed = listed.iter().filter_map(|endpoint| removal(*endpoint)).collect();
+    let removed = listed
+        .iter()
+        .filter_map(|endpoint| removal(*endpoint))
+        .collect();
     (kept, removed)
 }
 
