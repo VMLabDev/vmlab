@@ -1512,6 +1512,363 @@ fn m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6t (card #2861): the record build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> record`, the replug build with
+/// `vmlab-record.patch`) made for the model with
+/// `M1N1_RECORD_LBAS=64,66,67 M1N1_RECORD_TAG=2861000000002861`: the three
+/// blocks of the record file, with a gap as the FAT driver of macOS left
+/// one on the J293, and a tag of ours. Both are values of this test, not
+/// of the Mac. `VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD` names its Mach-O.
+const RECORD_LBAS: [u64; 3] = [64, 66, 67];
+const RECORD_TAG: &str = "2861000000002861";
+/// The block size of the machine's NVMe namespace, as the M1's own.
+const RECORD_BLOCK: usize = 4096;
+
+/// The header that macOS writes at the start of each block of the record
+/// file and that m1n1 checks before it writes (`vmlab_record.c`): 32 bytes.
+fn record_header(n: usize) -> Vec<u8> {
+    let mut h = format!("VMLABREC {RECORD_TAG} {n:02}").into_bytes();
+    h.resize(31, b' ');
+    h.push(b'\n');
+    h
+}
+
+/// A raw disk of 128 blocks, filled with a pattern, with the record file's
+/// headers in the blocks of `with_headers`.
+fn record_disk(path: &Path, with_headers: &[u64]) -> Vec<u8> {
+    let mut disk: Vec<u8> = (0..128 * RECORD_BLOCK).map(|i| (i % 251) as u8).collect();
+    for (n, &lba) in RECORD_LBAS.iter().enumerate() {
+        if !with_headers.contains(&lba) {
+            continue;
+        }
+        let at = lba as usize * RECORD_BLOCK;
+        disk[at..at + RECORD_BLOCK].fill(0);
+        disk[at..at + 32].copy_from_slice(&record_header(n));
+    }
+    std::fs::write(path, &disk).unwrap();
+    disk
+}
+
+/// The text of the record as macOS reads it: the three blocks with their
+/// headers taken off and the zeros after the end.
+fn record_text(disk: &[u8]) -> String {
+    let mut text = Vec::new();
+    for (n, &lba) in RECORD_LBAS.iter().enumerate() {
+        let at = lba as usize * RECORD_BLOCK;
+        let block = &disk[at..at + RECORD_BLOCK];
+        assert_eq!(
+            &block[..32],
+            &record_header(n)[..],
+            "block {n} lost its header"
+        );
+        text.extend(block[32..].iter().copied().filter(|&b| b != 0));
+    }
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+fn record_machine(
+    dir: &Path,
+    m1n1: &Path,
+    disk: &Path,
+    description: &serde_json::Value,
+) -> Running {
+    let disks = serde_json::json!([
+        {"id": "vmlab-ans", "path": disk, "format": "raw", "read_only": false,
+         "vmstate": false, "bus": "apple_nvme"}
+    ]);
+    let none = serde_json::json!([]);
+    Running::start_logged(
+        dir,
+        m1n1,
+        &dir.join("console.sock"),
+        1,
+        &disks,
+        &none,
+        None,
+        description,
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::cd321x=info,\
+             vmlab_hv_devices::usb::dwc3=info",
+        ),
+    )
+}
+
+/// With no host the record build writes the page into the three blocks of
+/// the record file when the wait begins and again before the restart, and
+/// touches no other block of the disk.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the record build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_record_patch_writes_the_page_into_the_record_file_and_restarts() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD") else {
+        eprintln!(
+            "skipping S1 apple m1n1 record: set VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> record)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-record-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    let before = record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(dir.path(), &m1n1, &disk, &serde_json::json!({}));
+    let log = machine.wait_for("vmlab: record page: 0");
+    assert!(
+        log.contains("vmlab: no host in any attempt, restart in 90 s"),
+        "{log}"
+    );
+    let page = record_text(&std::fs::read(&disk).unwrap());
+    for line in [
+        "vmlab MC6s replug page, chip 8103",
+        "restart in 90 s: no host in any attempt.",
+        "end of page",
+        "vmlab: record page, 3 blocks",
+    ] {
+        assert!(page.contains(line), "the record lacks {line:?}\n{page}");
+    }
+    let log = machine.wait_for("vmlab: record restart: 0");
+    assert!(log.contains("vmlab: restart now"), "{log}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains("apple: the watchdog bit: the machine resets") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no restart by the watchdog\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    machine.quit();
+    let after = std::fs::read(&disk).unwrap();
+    let text = record_text(&after);
+    assert!(text.contains("vmlab: record restart, 3 blocks"), "{text}");
+    for lba in 0..(before.len() / RECORD_BLOCK) as u64 {
+        if RECORD_LBAS.contains(&lba) {
+            continue;
+        }
+        let at = lba as usize * RECORD_BLOCK;
+        assert!(
+            before[at..at + RECORD_BLOCK] == after[at..at + RECORD_BLOCK],
+            "block {lba} outside the record file changed"
+        );
+    }
+}
+
+/// A block of the file without its header (a wrong block number) makes the
+/// record build write nothing at all; the page and the restart go on.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the record build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_record_patch_writes_nothing_when_a_block_lacks_its_header() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD") else {
+        eprintln!("skipping S1 apple m1n1 record header: set VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-record-header-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    // The first two blocks hold their headers, the third does not.
+    let before = record_disk(&disk, &RECORD_LBAS[..2]);
+    let mut machine = record_machine(dir.path(), &m1n1, &disk, &serde_json::json!({}));
+    let log = machine.wait_for("vmlab: record page: -2");
+    assert!(
+        log.contains("vmlab: record: block 2 has no header, nothing written"),
+        "{log}"
+    );
+    assert!(log.contains("end of page"), "{log}");
+    machine.quit();
+    assert!(
+        std::fs::read(&disk).unwrap() == before,
+        "the disk changed although a header was missing"
+    );
+}
+
+/// With the repeater gate of MC6s the host answers at A5. The record build
+/// serves the enumeration for 20 s, says that the host gave an address
+/// (`USB WORKS`), writes the record and restarts as well.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the record build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_record_patch_records_the_enumeration_of_a_host_and_restarts() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD") else {
+        eprintln!("skipping S1 apple m1n1 record host: set VMLAB_HV_TEST_APPLE_M1N1_USB_RECORD");
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-record-host-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "usb1 path  : ds 00000091 host at A5 replug",
+        "vmlab: usb1: a host, its enumeration watched 20 s, then a restart",
+        "vmlab: usb1 enum: address 1 from ",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    assert!(!log.contains("restart in 90 s"), "{log}");
+    let log = machine.wait_for("vmlab: restart now");
+    let text = record_text(&std::fs::read(&disk).unwrap());
+    assert!(
+        text.contains("vmlab: USB WORKS on usb1"),
+        "the record lacks the result\n{text}"
+    );
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        hv.contains("apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1"),
+        "{hv}\n{log}"
+    );
+    machine.quit();
+}
+
+/// Phase macos-m1 MC6t (card #2861): the cold build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> cold`, the record build with
+/// `vmlab-usb-cold.patch`, made with the record blocks and tag of the tests
+/// above). A0 gets no host; A6 sends the port controller the cold reset
+/// `GAID` with the PHY off, which the model takes as it takes `Gaid` (mark
+/// D), and the host answers, enumerates the proxy, and the record holds the
+/// page and the result. `VMLAB_HV_TEST_APPLE_M1N1_USB_COLD` names its
+/// Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the cold build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_cold_patch_sends_gaid_in_capitals_and_the_host_answers() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_COLD") else {
+        eprintln!(
+            "skipping S1 apple m1n1 cold: set VMLAB_HV_TEST_APPLE_M1N1_USB_COLD \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> cold)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-cold-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab MC6t cold page, chip 8103",
+        "usb1 path  : ds 00000091 host at A6 cold",
+        "usb1 A6 hpm   : gaid 0 drop 0 ms back ",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    for skipped in ["usb1 A1 ", "usb1 A5 "] {
+        assert!(
+            !log.contains(skipped),
+            "the cold build runs A0 and A6\n{log}"
+        );
+    }
+    machine.wait_for("vmlab: restart now");
+    let text = record_text(&std::fs::read(&disk).unwrap());
+    assert!(text.contains("host at A6 cold"), "{text}");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    assert!(
+        hv.contains("apple/hpm1: GAID, the controller boots again"),
+        "{hv}"
+    );
+    machine.quit();
+}
+
+/// Phase macos-m1 MC6t (card #2861): the kis build of m1n1
+/// (`hv/scripts/m1n1-usb-path/build.sh <dir> kis`, the cold build with
+/// `vmlab-usb-kis.patch`, made with the record blocks and tag of the tests
+/// above). The model's port controller has no debug USB: it refuses `LOCK`
+/// as a command it lacks, so A7 sends nothing more of it, goes on with the
+/// cold reset of A6, and the host answers as there.
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_KIS` names its Mach-O.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the kis build of m1n1 (hv/scripts/m1n1-usb-path/build.sh)"
+)]
+fn m1n1_with_the_kis_patch_asks_for_the_debug_usb_then_resets_the_controller() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_KIS") else {
+        eprintln!(
+            "skipping S1 apple m1n1 kis: set VMLAB_HV_TEST_APPLE_M1N1_USB_KIS \
+             (hv/scripts/m1n1-usb-path/build.sh <dir> kis)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-kis-")
+        .tempdir()
+        .unwrap();
+    let disk = dir.path().join("disk.img");
+    record_disk(&disk, &RECORD_LBAS);
+    let mut machine = record_machine(
+        dir.path(),
+        &m1n1,
+        &disk,
+        &serde_json::json!({
+            "apple_typec_host": 1,
+            "apple_usb2_phy_gate": true,
+            "apple_usb2_repeater_gate": true
+        }),
+    );
+    let log = machine.wait_for("vmlab: record host: 0");
+    for line in [
+        "vmlab MC6t kis page, chip 8103",
+        "usb1 path  : ds 00000091 host at A7 kis",
+        "usb1 A7 hpm   : gaid 0 drop 0 ms back ",
+        "usb1 A7 kis   : lock -1 dbma -3 mode 00000000 dven -3",
+        "vmlab: USB WORKS on usb1: the host gave the device an address",
+    ] {
+        assert!(log.contains(line), "the log lacks {line:?}\n{log}");
+    }
+    assert!(!log.contains("vmlab: kis: the debug USB"), "{log}");
+    machine.wait_for("vmlab: restart now");
+    let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+    let lock = hv
+        .find("apple/hpm1: the command LOCK")
+        .unwrap_or_else(|| panic!("no LOCK\n{hv}"));
+    let gaid = hv
+        .find("apple/hpm1: GAID, the controller boots again")
+        .unwrap_or_else(|| panic!("no GAID\n{hv}"));
+    assert!(lock < gaid, "{hv}");
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (

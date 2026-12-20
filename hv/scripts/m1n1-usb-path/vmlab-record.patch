@@ -1,0 +1,348 @@
+vmlab: the result record of a try on VMLABBOOT, on m1n1 v1.9.9 with the screen page, the role, path and replug patches (card #2861, MC6t)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch,
+hv/scripts/m1n1-usb-path/vmlab-usb-path.patch and
+hv/scripts/m1n1-usb-path/vmlab-usb-replug.patch. It is not sent upstream.
+
+Reason. The tries of MC6s restart the Mac by themselves and nobody need be
+at it, but then the page is not read: try 1 of the replug build ran with no
+photo, and zeus shows only whether a device came. With
+`VMLAB_RECORD_LBAS=<block>,<block>,<block> VMLAB_RECORD_TAG=<16 hex
+digits>` the build
+writes m1n1's console buffer (the page among it) into a file that macOS
+made on the FAT partition VMLABBOOT before the try, and macOS reads it
+after the restart.
+
+- `nvme_write`: one block of 4096 bytes, as `nvme_read` reads one, through
+  m1n1's own `nvme_exec_command` (the write of the NVM command set).
+- `vmlab_record_write`: reads the three blocks of the file first (their
+  numbers in the NVMe namespace 1 given one by one, since the FAT driver
+  of macOS need not put them in a row) and writes nothing unless each
+  holds its header `VMLABREC <tag> <nn>`, so a wrong block number touches
+  no other block of the disk; then the header and the console buffer, a
+  flush, and the controller shut down again.
+- The end of the page: with no host the record is written when the wait
+  of `VMLAB_REBOOT_S` begins and again before the restart. With a host
+  (in an attempt or during the wait) m1n1 serves its enumeration for 20 s,
+  prints the address the host gave (`vmlab: USB WORKS on usbN` when it
+  gave one), writes the record and restarts as well, so that the chain of
+  tries goes on with no hand at the Mac.
+
+Sources: m1n1 v1.9.9 `src/nvme.c` (`nvme_read`, `nvme_exec_command`),
+`src/iodev.c` (the console buffer), the NVMe base specification (the
+write command). Facts only.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index fa79921..25294c6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,10 @@ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+ 
++ifneq ($(VMLAB_RECORD_LBAS),)
++CFLAGS += -DVMLAB_RECORD -DVMLAB_RECORD_LBAS=$(VMLAB_RECORD_LBAS) -DVMLAB_RECORD_TAG=\"$(VMLAB_RECORD_TAG)\"
++endif
++
+ ifeq ($(CHAINLOADING),1)
+ CFG += CHAINLOADING
+ CARGO_FLAGS += --features chainload
+@@ -206,7 +210,7 @@ OBJECTS := \
+ 	uart.o \
+ 	uartproxy.o \
+ 	usb.o usb_dwc3.o \
+-	vmlab_screen.o vmlab_usb_role.o vmlab_usb_path.o \
++	vmlab_screen.o vmlab_usb_role.o vmlab_usb_path.o vmlab_record.o \
+ 	utils.o utils_asm.o \
+ 	vsprintf.o \
+ 	wdt.o \
+diff --git a/src/nvme.c b/src/nvme.c
+index 5ced2c7..794e01b 100644
+--- a/src/nvme.c
++++ b/src/nvme.c
+@@ -586,3 +586,27 @@ bool nvme_read(u32 nsid, u64 lba, void *buffer)
+ 
+     return nvme_exec_command(&ioq, &cmd, NULL);
+ }
++
++#ifdef VMLAB_RECORD
++/* vmlab (card #2861): one block written, as nvme_read reads one. */
++bool nvme_write(u32 nsid, u64 lba, const void *buffer)
++{
++    struct nvme_command cmd;
++    u64 buffer_addr = (u64)buffer;
++
++    if (!nvme_initialized)
++        return false;
++    if (buffer_addr & (SZ_4K - 1))
++        return false;
++
++    memset(&cmd, 0, sizeof(cmd));
++    cmd.opcode = NVME_CMD_WRITE;
++    cmd.nsid = nsid;
++    cmd.prp1 = (u64)buffer_addr;
++    cmd.cdw10 = lba;
++    cmd.cdw11 = lba >> 32;
++    cmd.cdw12 = 0; // #blocks, 0-based -> 1 block a 4096 bytes
++
++    return nvme_exec_command(&ioq, &cmd, NULL);
++}
++#endif
+diff --git a/src/nvme.h b/src/nvme.h
+index 8989a60..1bf0478 100644
+--- a/src/nvme.h
++++ b/src/nvme.h
+@@ -10,5 +10,6 @@ void nvme_shutdown(void);
+ 
+ bool nvme_flush(u32 nsid);
+ bool nvme_read(u32 nsid, u64 lba, void *buffer);
++bool nvme_write(u32 nsid, u64 lba, const void *buffer);
+ 
+ #endif
+diff --git a/src/vmlab_record.c b/src/vmlab_record.c
+new file mode 100644
+index 0000000..6bcab7b
+--- /dev/null
++++ b/src/vmlab_record.c
+@@ -0,0 +1,120 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * vmlab (card #2861, phase macos-m1 MC6t). Not part of m1n1.
++ *
++ * The result record: the page of a try written into a file on the FAT
++ * partition VMLABBOOT, so that macOS reads it after the build restarts the
++ * Mac, with no photo of the screen.
++ *
++ * macOS makes the file before the try (M1N1-SETUP.md, MC6t): RECORD_BLOCKS
++ * blocks of 4096 bytes, each starting with a header of 32 bytes,
++ * "VMLABREC <tag> <nn>" padded with spaces and a newline, where <tag> is 16
++ * hex digits made for the file and <nn> the block's index. The build is
++ * given the block number of each of the file's blocks in the NVMe
++ * namespace 1 (VMLAB_RECORD_LBAS, three numbers with commas: the FAT
++ * driver of macOS need not put them in a row) and the tag
++ * (VMLAB_RECORD_TAG). Before it writes, it
++ * reads every block and writes nothing unless each one holds its header:
++ * a wrong block number finds no header and the write is not made, so no
++ * other block of the disk can be touched.
++ *
++ * Each block keeps its header, then holds the next part of m1n1's console
++ * buffer (the last CONSOLE_BUFFER_SIZE bytes printed, the page among them)
++ * and zeros after its end. The NVMe write is m1n1's own command path
++ * (nvme_exec_command sets the DMA direction from the opcode); the command
++ * is the NVMe write of the NVM command set (opcode 1).
++ */
++
++#include "../build/build_cfg.h"
++
++#ifdef VMLAB_RECORD
++
++#include "vmlab_record.h"
++#include "nvme.h"
++#include "string.h"
++#include "types.h"
++#include "utils.h"
++
++#define RECORD_NSID   1
++#define RECORD_BLOCK  4096
++#define RECORD_HEADER 32
++/* m1n1's console buffer is 8192 bytes (iodev.c): three blocks hold it. */
++#define RECORD_BLOCKS 3
++#define CONSOLE_BUFFER_SIZE 8192
++
++extern char con_buf[CONSOLE_BUFFER_SIZE];
++extern size_t con_wp;
++
++static const u64 lbas[RECORD_BLOCKS] = {VMLAB_RECORD_LBAS};
++static u8 block[RECORD_BLOCK] ALIGNED(SZ_16K);
++static u8 copy[RECORD_BLOCKS * (RECORD_BLOCK - RECORD_HEADER)];
++
++static void header(char *out, int n)
++{
++    char h[RECORD_HEADER + 1];
++
++    memset(h, ' ', RECORD_HEADER);
++    h[RECORD_HEADER] = 0;
++    int len = snprintf(h, sizeof(h), "VMLABREC %s %02d", VMLAB_RECORD_TAG, n);
++    if (len > 0 && len < RECORD_HEADER)
++        h[len] = ' ';
++    h[RECORD_HEADER - 1] = '\n';
++    memcpy(out, h, RECORD_HEADER);
++}
++
++/* The console buffer in the order it was written. */
++static size_t console_copy(void)
++{
++    size_t wp = con_wp;
++    size_t len = wp < CONSOLE_BUFFER_SIZE ? wp : CONSOLE_BUFFER_SIZE;
++    size_t start = wp - len;
++
++    for (size_t i = 0; i < len; i++)
++        copy[i] = con_buf[(start + i) % CONSOLE_BUFFER_SIZE];
++    return len;
++}
++
++int vmlab_record_write(const char *why)
++{
++    char want[RECORD_HEADER];
++    int ret = 0;
++
++    printf("vmlab: record %s, %d blocks\n", why, RECORD_BLOCKS);
++    size_t len = console_copy();
++
++    if (!nvme_init()) {
++        printf("vmlab: record: no NVMe\n");
++        return -1;
++    }
++    for (int n = 0; n < RECORD_BLOCKS; n++) {
++        header(want, n);
++        if (!nvme_read(RECORD_NSID, lbas[n], block) ||
++            memcmp(block, want, RECORD_HEADER)) {
++            printf("vmlab: record: block %d has no header, nothing written\n", n);
++            ret = -2;
++            goto out;
++        }
++    }
++    for (int n = 0; n < RECORD_BLOCKS; n++) {
++        size_t room = RECORD_BLOCK - RECORD_HEADER;
++        size_t off = n * room;
++
++        memset(block, 0, sizeof(block));
++        header((char *)block, n);
++        if (off < len)
++            memcpy(block + RECORD_HEADER, copy + off, min(room, len - off));
++        if (!nvme_write(RECORD_NSID, lbas[n], block)) {
++            printf("vmlab: record: write of block %d failed\n", n);
++            ret = -3;
++            goto out;
++        }
++    }
++    if (!nvme_flush(RECORD_NSID))
++        ret = -4;
++out:
++    nvme_shutdown();
++    printf("vmlab: record %s: %d\n", why, ret);
++    return ret;
++}
++
++#endif
+diff --git a/src/vmlab_record.h b/src/vmlab_record.h
+new file mode 100644
+index 0000000..1e3d76c
+--- /dev/null
++++ b/src/vmlab_record.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: MIT */
++/* vmlab (card #2861): the result record on VMLABBOOT. See vmlab_record.c. */
++
++#ifndef VMLAB_RECORD_H
++#define VMLAB_RECORD_H
++
++int vmlab_record_write(const char *why);
++
++#endif
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index 16ec29e..5a5f91c 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -79,6 +79,7 @@
+ #include "vmlab_usb_path.h"
+ #include "adt.h"
+ #include "exception.h"
++#include "iodev.h"
+ #include "pmgr.h"
+ #include "soc.h"
+ #include "string.h"
+@@ -88,6 +89,7 @@
+ #include "usb_dwc3.h"
+ #include "usb_dwc3_regs.h"
+ #include "utils.h"
++#include "vmlab_record.h"
+ #include "vsprintf.h"
+ 
+ #define PORTS 2
+@@ -691,14 +693,58 @@ static bool host_came(u32 *sof, int *at)
+ }
+ #endif
+ 
++#ifdef VMLAB_RECORD
++/* Card #2861: how long a found host is watched before the restart. */
++#define ENUM_WATCH_S 20
++
++/* A host on port idx: serve its enumeration for ENUM_WATCH_S, say whether
++ * it gave the device an address, write the record and restart, so that the
++ * chain of tries goes on with no hand at the Mac. */
++static void enum_watch(int idx)
++{
++    struct port *p = &ports[idx];
++    int addr_ms = -1;
++    u32 dcfg = 0;
++
++    printf("vmlab: usb%d: a host, its enumeration watched %d s, then a restart\n", idx,
++           ENUM_WATCH_S);
++    for (int ms = 0; ms < ENUM_WATCH_S * 1000; ms += WATCH_STEPMS) {
++        for (int id = IODEV_USB0; id < IODEV_MAX; id++)
++            if (iodev_get_usage(id))
++                iodev_handle_events(id);
++        dcfg = read32(p->drd + DWC3_DCFG);
++        if (addr_ms < 0 && (dcfg & DWC3_DCFG_DEVADDR_MASK))
++            addr_ms = ms;
++        mdelay(WATCH_STEPMS);
++    }
++    u32 dsts = read32(p->drd + DWC3_DSTS);
++    printf("vmlab: usb%d enum: address %u", idx, (dcfg & DWC3_DCFG_DEVADDR_MASK) >> 3);
++    if (addr_ms >= 0)
++        printf(" from %d ms", addr_ms);
++    printf(", link %u, sof %u\n", DSTS_LINKSTATE(dsts), DSTS_SOFFN(dsts));
++    if (addr_ms >= 0)
++        printf("vmlab: USB WORKS on usb%d: the host gave the device an address\n", idx);
++    vmlab_record_write("host");
++    printf("vmlab: restart now\n");
++    reboot();
++}
++#endif
++
+ /* After the page. */
+ void vmlab_usb_path_end(void)
+ {
+ #ifdef VMLAB_REBOOT_S
+     for (int idx = 0; idx < PORTS; idx++)
+-        if (ports[idx].host_at >= 0)
++        if (ports[idx].host_at >= 0) {
++#ifdef VMLAB_RECORD
++            enum_watch(idx);
++#endif
+             return;
++        }
+     printf("vmlab: no host in any attempt, restart in %d s\n", VMLAB_REBOOT_S);
++#ifdef VMLAB_RECORD
++    vmlab_record_write("page");
++#endif
+ 
+     u32 sof[PORTS] = {0};
+     for (int idx = 0; idx < PORTS; idx++)
+@@ -708,11 +754,17 @@ void vmlab_usb_path_end(void)
+         int at;
+         if (host_came(sof, &at)) {
+             printf("vmlab: usb%d: a host after %d s, no restart\n", at, ms / 1000);
++#ifdef VMLAB_RECORD
++            enum_watch(at);
++#endif
+             return;
+         }
+         mdelay(WATCH_STEPMS);
+     }
+     printf("vmlab: restart now\n");
++#ifdef VMLAB_RECORD
++    vmlab_record_write("restart");
++#endif
+     reboot();
+ #endif
+ }
