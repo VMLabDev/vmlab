@@ -120,6 +120,22 @@ the input digests and the SHA256 of all four images. Two builds in a fresh
 - `AAVMF_CODE.fd`: `e3393a7e8c0554b26fa4fa051c851defd4e8c7265938e88d8a8a5e446d41e2a1`
 - `AAVMF_CODE.secboot.fd`: `e1febd47a625f85b078afc353baf0ff6fd6437c1098f52badefc565f79243536`
 
+## Per-VM boot logo
+
+`edk2/boot-logo-fw-cfg.patch` changes `MdeModulePkg/Logo/Logo.c`, the driver
+that gives BootLogoLib its logo, in all three builds (OVMF, AAVMF and
+RISCV_VIRT). When the host supplies the fw_cfg file `etc/vmlab/boot-logo.bmp`,
+the driver reads it, decodes it with BmpSupportLib and returns it in place of
+the compiled-in `logo/Logo.bmp`. A missing file, a file over 8 MiB, a BMP that
+BmpSupportLib rejects or one larger than 65535 pixels a side falls back to the
+compiled-in logo. BootLogoLib draws whatever the driver returns and hands the
+same pixels and position to the BGRT driver, so the ACPI BGRT table holds the
+logo shown. vmlab writes the file only for a VM with its own `boot_logo`: a
+24-bit uncompressed BMP with a 40-byte header, its black border trimmed and
+scaled to fit 640x480 (`src/qemu/bootsplash.rs`). A VM without one gets no
+file, so its machine description, and the online snapshots taken under it,
+do not change. Firmware from another source ignores the file.
+
 ## Diagnose firmware hangs
 
 Set `firmware_debug = true` on an x86_64 OVMF VM to select the matching DEBUG
