@@ -180,3 +180,146 @@ one.
 - `guest/agent-proto`, `guest/agent/src/darwin.rs`, the composer's
   `content.rs`: our own.
 - Our model's logs, the guest's console by words and counts, on helios.
+
+## MS5c: the second cluster and the CLPC (card #2871)
+
+Card #2871, 2026-12-20. Base: `next` at `7c4590679`. Work folder on
+helios: `b2871`. Every boot is on a disk composed on helios from `next`,
+8 vCPUs, 8 GiB, `com2`, no display. The card asked why the second CPU
+cluster stays in `WFI` and why the CLPC (`AppleT8103CLPCv3`) does not
+start, and to fix both in the model. **No fix is made.** The second
+cluster is idle because the CLPC does not start (F1), and the CLPC does
+not start on a state of the PMP's firmware that no public text describes
+(F2 to F5). The chain stops at an operator decision (Q1 below).
+
+### What was measured
+
+- **F1. The second cluster runs, the guest's scheduler gives it no
+  thread.** The CPU start block starts CPUs 1 to 7 at boot (the model's
+  log), and each of CPUs 4 to 7 sits in its idle loop: 27 samples of
+  each from 30 s to 300 s (run `a1`) show 1 to 3 distinct PCs, all at
+  EL2. Cause, from the open XNU source of 13.5 (`xnu-8796.141.3`,
+  `osfmk/kern/sched_clutch.c`, the Edge scheduler): every thread group
+  starts with the boot cluster (`pset0`, the E cluster) as its preferred
+  cluster, and `sched_edge_cpu_init_completed` sets the edge from an E
+  cluster to a P cluster with migration and steal not allowed. Only the
+  performance controller changes either (`sched_edge_matrix_set`, the
+  preferred clusters of a thread group). Without a CLPC no thread leaves
+  the E cluster. The CPU start, the fast IPI to the other cluster
+  (`ml_cpu_signal_type` against `cpu.rs`) and the `WFI` of the model are
+  not the cause. Nothing in the model makes the P cluster run without
+  the CLPC.
+- **F2. Where the CLPC stops.** Its start line comes at about 7.4 s host
+  time and its failure line at about 9.6 s (run `a1`, the console by host
+  time). A guest trace with the load trigger on the failure text (run
+  `t2`) and the ring sorted by the collection's entries: the CLPC calls
+  `ApplePMGR`, which sends `ApplePMP` a request (code 0xa in run `q4`),
+  and `ApplePMP` answers it from a field of its own that reads 0. The
+  CLPC fails right after the second such call. The field is never
+  nonzero in any run of this card.
+- **F3. The PMP's conversation stops after `Configure_Ack`.** With the
+  PMP's messages logged (runs `t3`, `r5`): `Startup`, then the AP's
+  `Configure`, then the model's `Configure_Ack`, and the AP sends nothing
+  more: no `Init1`, `Init2` or 0x100 (T2's order). The field of
+  `Configure` is a 4K page number (0x1c000 in every run), not an
+  address.
+- **F4. The field of `Configure_Ack` is a page the AP reads.** Scratch
+  builds (no commit) answered it with other values. 0, the model's
+  answer: the AP reads nothing. Any other value: the AP reads the
+  physical page of that number at once, first one byte at +0x400 (runs
+  `p6`, `p7`, `p8`; the page as an SError where the M1 maps nothing). A
+  logging register file at a free page gave the reads: a byte at +0x400,
+  which counts a list of bytes after it (+0x401 on, read one by one), a
+  byte at +0x410, a 32-bit word at +0x800, a 64-bit word at +0x0 while
+  that word is 0, and a 16-bit word at +0xa02 (runs `p9` to `r7`). With
+  the word at +0x800 0 the boot panics in `ApplePMGR::initPMP` (a
+  `REQUIRE` on the memory map of an energy node): the power manager
+  builds its energy nodes from the page. With it nonzero the panic is
+  gone, and the CLPC still fails on the field of F2.
+- **F5. A message of the firmware that the AP did not ask for panics
+  it.** A scratch build sent each of the types 0x200, 0x202, 0x100 and
+  their acknowledgements after `Configure_Ack` (runs `s1`, `s2`): each
+  boot panics in `ApplePMP`'s message handler on a `REQUIRE` that a
+  command is pending for the message's domain. Those types answer
+  commands of the AP. So the AP sends its next command only after a
+  state of the firmware that it reads elsewhere (the page of F4 or the
+  shared memory of `Configure`), and no text says which.
+- **F6. The PMP's DMA.** The model writes nothing through `dart-pmp`
+  (`apple.rs`). In a scratch build the PMP's RTKit writes through stream
+  0 of that DART once the stream is enabled at power-on, as `dart-sio`
+  is for the AES (stop Y2 of MC6y): the PMP's system log then reaches
+  the console, and the warning that its buffer takes no entry is gone.
+  Not committed: no stop of this card needs it alone.
+
+### The stops (the chain rule)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S35 | The CLPC fails to start; the P cluster gets no thread | `AppleT8103CLPCv3` through `ApplePMGR` to `ApplePMP` (request 0xa), on a field of `ApplePMP` that the PMP's firmware would set | 9.6 s (a1) | Open: Q1 |
+| S35a | `ApplePMGR::initPMP` panics on the memory map of an energy node | the page of `Configure_Ack` with its word at +0x800 zero | at the PMP's start (p9 to p13) | Only with a scratch answer, not in `next` |
+| S35b | `ApplePMP`'s message handler panics: no command pending for the domain | an unasked message of the firmware | at the PMP's start (s1, s2) | Only with a scratch answer, not in `next` |
+
+### The rate
+
+No change was committed, so the rate after is the rate of `next`. MS5b
+(#2865) measured 0 of 10 boots of `next` to the agent before its own
+fix (the ANS2 flush on a thread, not in `next` at `7c4590679`). Run `a1`
+of this card (`next`, `7c4590679`, alone on helios): no panic to 300 s,
+no answer of the agent by 292 s. No further rate runs were made: they
+would measure the same tree.
+
+### Questions for the operator (MS5c)
+
+- **Q1 (S35).** The CLPC needs a state of the PMP's firmware after
+  `Configure_Ack` that no public text gives: the page of F4 and what
+  makes `ApplePMP` send its next command. Options:
+  - O1: the slower guest clock of MS5b (a design change, not built here).
+  - O2: a card that builds the PMP's side from the AP's reads alone:
+    the page of F4 (values of ours, mark D), the DMA of F6, and then each
+    next read or wait of `ApplePMP`, `ApplePMGR` and the CLPC by trace,
+    with no text to check any value against. The size is open: each
+    answer so far led to one more structure.
+  - O3: a reading of a real M1's PMP state after its boot (the page of
+    F4 and the shared memory of `Configure`), which needs m1n1 on the
+    J293 and is outside this card (the card keeps m1 and zeus out).
+  Recommendation: O3 if a reading of the J293 can be had, else O1.
+  O2 stays a guess at every step.
+
+### F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `7c4590679`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's
+  result.
+- The composed disk, the runs, the scratch builds and their logs stayed
+  in `b2871` on helios. No VM and no daemon of the card is left.
+- What left helios: counts, host times, names of kernel extensions,
+  classes, functions of panic texts and tree properties, offsets inside
+  the page of F4 and of the scratch tables, the request code 0xa, the
+  page number of `Configure`, and the register offsets and values of our
+  own models.
+- Slips, none in a commit: (S1) one instruction word of the guest, from
+  vmlab-hv's undefined-instruction warning, was printed into the session.
+  (S2) seven short names from the CLPC's constant data, and a few other
+  names of the same kind from the trace's string reads, were printed into
+  the session. (S3) The names of the entries of four properties of
+  `/arm-io/pmgr` (`events`, `power-domains`, `energy-counters`,
+  `perf-domains`) and of `function-perf-boost` were printed into the
+  session, with the integer fields of `energy-counters`. None is in this
+  report or in a commit.
+
+### Sources read (MS5c)
+
+- The open XNU source of 13.5, tag `xnu-8796.141.3` (APSL):
+  `osfmk/kern/sched_clutch.c` (the Edge scheduler), `sched_prim.c`,
+  `sched_amp.c`, `sched_amp_common.c`, `processor.c`,
+  `osfmk/arm64/machine_routines.c` (`ml_cpu_signal_type`),
+  `osfmk/arm64/cpu.c` (`cpu_idle`), `iokit/Kernel/IOCPU.cpp`. Read for
+  facts.
+- m1n1 (MIT, with GPL-2.0-or-later files): `proxyclient/m1n1/fw/pmp.py`
+  (the v1 messages), `proxyclient/tools/pmp_assist.py`, `src/kboot.c`
+  (`dt_set_pmp`), `proxyclient/m1n1/adt.py` (the PMGR's tables). Asahi
+  Linux: `drivers/soc/apple/pmp.rs` and `drivers/pmdomain/apple/pmp-report.c`
+  (the protocol of the later PMP, which the T8103 does not speak). Read
+  for facts, nothing copied.
+- Our model's logs, guest traces by offsets and counts, the guest's
+  console by words, on helios.
