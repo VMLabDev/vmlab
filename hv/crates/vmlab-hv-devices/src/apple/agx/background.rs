@@ -179,14 +179,20 @@ fn read_parsed_bytes<T>(
         .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
     loop {
         match parse(&bytes) {
-            Err(_) if bytes.len() < max => {
+            Err(why) if bytes.len() < max => {
                 let at = bytes.len();
                 let more = (uat::PAGE as usize).min(max - at);
                 bytes.resize(at + more, 0);
                 let from = va.wrapping_add(at as u64);
-                users
-                    .read(slot, from, &mut bytes[at..])
-                    .map_err(|f| format!("{what} at {va:#x}: {f}"))?;
+                // A page past the first that does not read is named with
+                // what the bytes before it gave (card #2867, GPU YC5, stop
+                // G16): the fault alone pointed at the start, not at the
+                // page, nor at why the parse wanted more.
+                users.read(slot, from, &mut bytes[at..]).map_err(|f| {
+                    format!(
+                        "{what} at {va:#x}: {why} in its first {at:#x} bytes, and the page at {from:#x} after them: {f}"
+                    )
+                })?;
             }
             other => {
                 return other

@@ -387,3 +387,50 @@ fn a_render_of_no_render_target_draws_the_layers_of_its_vertex_job() {
     );
     assert_eq!(render_layers(&[one], false, Some(1)), Ok(1));
 }
+
+/// Card #2867, GPU YC5, stop G16: a program whose code goes on past its
+/// first page, into a page that does not map, is refused naming why the
+/// bytes before it were not a whole program and the page that failed,
+/// not the program's start alone. Eight `ldimm r0, 0` end the first page
+/// with no `stop`; the next page has no entry.
+#[test]
+fn a_program_that_runs_into_a_page_that_does_not_map_names_that_page() {
+    use vm_memory::{Bytes, GuestAddress};
+
+    use super::uat::{PAGE, UserVm};
+    use crate::GuestMemory;
+
+    const RAM: u64 = 0x8_0000_0000;
+    const TTBS: u64 = RAM;
+    const SLOT: u32 = 1;
+    const VALID: u64 = 3;
+    const BASE: u64 = 0x11_0000_0000;
+    let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), 1 << 20)]).unwrap();
+    // The tables: the first at RAM + 1 page, then one table a level, then
+    // the code's page.
+    let (l2, l1, l0, code) = (RAM + PAGE, RAM + 2 * PAGE, RAM + 3 * PAGE, RAM + 4 * PAGE);
+    let at = |table: u64, shift: u32| GuestAddress(table + ((BASE >> shift) & 0x7ff) * 8);
+    memory
+        .write_obj(l2 | 1, GuestAddress(TTBS + u64::from(SLOT) * 16))
+        .unwrap();
+    memory.write_obj(l1 | VALID, at(l2, 36)).unwrap();
+    memory.write_obj(l0 | VALID, at(l1, 25)).unwrap();
+    memory.write_obj(code | VALID | (1 << 10), at(l0, 14)).unwrap();
+    let start = PAGE - 0x30;
+    memory
+        .write_slice(&hex(&ldimm(0).repeat(8)), GuestAddress(code + start))
+        .unwrap();
+    let mut users = UserVm::new(memory, TTBS);
+    let list = target::UscList {
+        shader: Some(start as u32),
+        ..Default::default()
+    };
+    let why = background::program(&mut users, SLOT, BASE, &list, "the background program")
+        .err()
+        .unwrap();
+    assert!(why.contains("the code ends with no stop"), "{why}");
+    assert!(
+        why.contains(&format!("in its first 0x30 bytes, and the page at {:#x}", BASE + PAGE)),
+        "{why}"
+    );
+}
