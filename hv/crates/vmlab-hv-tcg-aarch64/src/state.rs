@@ -256,6 +256,12 @@ pub struct State {
     /// yet (phase asahi N29, card Z22): `exception::pending` takes it when
     /// PSTATE.A and the routing allow, and the entry clears it.
     pub serror: bool,
+    /// SCTLR's EnIA, EnDA and EnDB are the enables of EL0 alone: above EL0
+    /// the three keys are on whatever the bits say (`helpers::pauth::
+    /// enabled`). A register of the machine sets it, the Apple mode of
+    /// `apple-m1` (phase macos-m1, card #2836, S27), and whoever sets it
+    /// calls `refresh_pac`. Off after a reset, and on every other model.
+    pub pac_el0_enables: bool,
     /// The system registers.
     pub system: System,
 }
@@ -302,6 +308,7 @@ impl State {
             retired: 0,
             gxf: crate::gxf::Gxf::default(),
             serror: false,
+            pac_el0_enables: false,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -566,6 +573,7 @@ impl PartialEq for State {
             && self.ssbs == other.ssbs
             && self.btype == other.btype
             && self.gxf == other.gxf
+            && self.pac_el0_enables == other.pac_el0_enables
             && self.system == other.system
     }
 }
