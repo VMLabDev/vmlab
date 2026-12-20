@@ -1645,36 +1645,71 @@ pub struct Removal {
     pub parent: &'static str,
     /// The name of the node.
     pub node: &'static str,
+    /// The properties of the node that go. Empty: the whole node goes.
+    pub properties: &'static [&'static str],
     /// Why its device is outside the goal line. The boot log has it.
     pub reason: &'static str,
 }
 
-/// The nodes that [`fill`] takes out of the tree in memory, each with its
-/// reason (the operator's answer MQ4 = O1 of 2026-12-19: a node whose
-/// device is outside the goal line, named here and in the boot log). The
-/// user's file on disk is not changed, and a tree that lacks a node of
-/// this table is left as it is.
+/// The nodes, and the properties of nodes, that [`fill`] takes out of the
+/// tree in memory, each with its reason (the operator's answer MQ4 = O1 of
+/// 2026-12-19: a node whose device is outside the goal line, named here and
+/// in the boot log). The user's file on disk is not changed, and a tree
+/// that lacks a node or a property of this table is left as it is.
 ///
-/// The one row is form F-e of `MC6-REPORT.md`, section MC12f, measured
+/// The first row is form F-e of `MC6-REPORT.md`, section MC12f, measured
 /// there and in section MC12g by boots: with the node the guest's boot
 /// task of data protection asks the SEP for the storage of the xART
 /// volume, a service that this machine's SEP model does not have, and
 /// stops (S16). Without it the task says that the platform has no xART
 /// and goes on to the boot of the SEP.
-pub const REMOVALS: &[Removal] = &[Removal {
-    parent: "/arm-io/sep/iop-sep-nub",
-    node: "xART",
-    reason: "the SEP model has no xART service: the anti-replay storage of the SEP is no part \
-             of a stage up to the goal line (MS5, the login window), no open text gives the \
-             format of its requests, and the guest has a path of its own for a platform with \
-             no xART",
-}];
+///
+/// The second and third rows are S29 of `MC6-REPORT.md`, section MC12n:
+/// the kernel's registry stays busy because two driver starts never end,
+/// each waiting for a service that this machine does not publish. The
+/// serial driver of `uart2` (the second serial port, the agent's, AT1)
+/// waits for the DMA controller of `dma-parent`, the SIO coprocessor's,
+/// which has no model; the same driver serves `uart0` with no DMA
+/// property, so `uart2` keeps its node and loses its three DMA
+/// properties. The start of the driver of `dp2hdmi-gpio` (the firmware
+/// updates of the Mac mini's DisplayPort to HDMI converter) waits in the
+/// kernel's wait for a service that this machine does not publish; the
+/// node names the DCP and a function of the SMC's PMU, and which of them
+/// the driver waits for was not measured.
+pub const REMOVALS: &[Removal] = &[
+    Removal {
+        parent: "/arm-io/sep/iop-sep-nub",
+        node: "xART",
+        properties: &[],
+        reason: "the SEP model has no xART service: the anti-replay storage of the SEP is no \
+                 part of a stage up to the goal line (MS5, the login window), no open text \
+                 gives the format of its requests, and the guest has a path of its own for a \
+                 platform with no xART",
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "uart2",
+        properties: &["dma-parent", "dma-channels", "dma-types"],
+        reason: "the machine has no model of the SIO coprocessor, whose DMA controller the \
+                 serial driver of the agent's port waits for without end (S29). The same \
+                 driver serves uart0, which has no DMA property, by its own transfers",
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dp2hdmi-gpio",
+        properties: &[],
+        reason: "the firmware update of the DisplayPort to HDMI converter is no part of a \
+                 stage up to the goal line (MS5, headless), and the start of its driver waits \
+                 without end for a service that this machine does not publish (S29)",
+    },
+];
 
 /// The tree after the fills, and what they did.
 #[derive(Clone, Debug)]
 pub struct Filled {
     pub tree: Node,
-    /// Each node taken out by [`REMOVALS`]: its path and the reason.
+    /// Each node taken out by [`REMOVALS`], its path, and each property,
+    /// its node's path and its name: with the reason.
     pub removed: Vec<(String, &'static str)>,
     /// Each property written: its node, its name and its class.
     pub written: Vec<(String, String, &'static str)>,
@@ -1994,12 +2029,30 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
         let Some(parent) = root.at_mut(removal.parent) else {
             continue;
         };
-        let before = parent.children.len();
-        parent
+        let path = join(removal.parent, removal.node);
+        if removal.properties.is_empty() {
+            let before = parent.children.len();
+            parent
+                .children
+                .retain(|child| child.name() != Some(removal.node));
+            if parent.children.len() != before {
+                removed.push((path, removal.reason));
+            }
+            continue;
+        }
+        let Some(node) = parent
             .children
-            .retain(|child| child.name() != Some(removal.node));
-        if parent.children.len() != before {
-            removed.push((join(removal.parent, removal.node), removal.reason));
+            .iter_mut()
+            .find(|child| child.name() == Some(removal.node))
+        else {
+            continue;
+        };
+        for property in removal.properties {
+            let before = node.properties.len();
+            node.properties.retain(|(name, _)| name != property);
+            if node.properties.len() != before {
+                removed.push((format!("{path} {property}"), removal.reason));
+            }
         }
     }
     let boot = boot_cpu(&root);

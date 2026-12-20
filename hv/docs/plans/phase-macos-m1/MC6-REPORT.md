@@ -11684,3 +11684,211 @@ in its worklog only.
 The list of `M1N1-SETUP.md`, "Sources", for card #2840. Nothing was
 copied but the installer's command lines of J1 and J4, and the patch
 holds the context lines of m1n1 that its hunks need.
+
+# MC12n: S29 is two driver starts that never end, on `uart2` and `dp2hdmi-gpio`; fixed by the removal table. The chain stops at S30: the registry root stays busy because kernelmanagerd does not check in within the 60 s of watchdogd's wait
+
+Card #2847, 2026-12-20. Base: `next` at `e1498966a`. Work folder on
+helios: `b2847`. The disk was composed at that commit (367 s, the
+checker accepts it). By V6 and MD10 this section holds names, IOKit
+state bits by their names in the open kernel source, counts and host
+times only. No Apple binary was read for code, disassembled or patched.
+The scratch harness is in the work folder and in no commit.
+
+## The result in short
+
+- R1. **S29 is named** (F1). The panic line of the open kernel's
+  `IOService::waitQuietWithOptions` lists each busy leaf of the
+  registry with its two state words. In all ten boots of MC12k (t1 to
+  t10) the one leaf common to every line is the node `uart2`, with
+  `kIOServiceConfigState`, `kIOServiceConfigRunning` and a busy count of
+  1: a driver match on it that never ends. On `e1498966a`, with the
+  harness that also gives the machine `com2` (the agent's port, as vmlab
+  describes a `macos-m1` machine), a second leaf of the same state is
+  `dp2hdmi-gpio` (a1, a2). The user clients of MC12k
+  (`RootDomainUserClient` in `kIOServiceTermPhase2State`,
+  `IOAudio2DeviceUserClient`) are leaves that come and go behind them.
+- R2. **What the two starts wait for** (F2, run b1, the guest's RAM at
+  the panic, call chains by the names of the collection's entries and
+  the open kernel's symbols). `AppleSamsungSerial` on `uart2` waits in
+  `IODMAController::getController` for the DMA controller its
+  `dma-parent` names, `/arm-io/sio/iop-sio-nub/sio-dma`: the SIO
+  coprocessor, which the machine does not model. `AppleMCDP29XXUpdateSupport`
+  on `dp2hdmi-gpio` waits in the kernel's wait for a service
+  (`checkResources` under its start). Which service was not measured:
+  the node names the DCP (`displayport-tx`) and a function of the SMC's
+  PMU (`function-reset`).
+- R3. **S29 is fixed** by two rows of `macos_tree::REMOVALS` (D1):
+  `uart2` keeps its node and loses `dma-parent`, `dma-channels` and
+  `dma-types`; `dp2hdmi-gpio` goes whole. In c1, c2, d1, d2, e1, e2,
+  f1, f2, g1 and g2 (ten boots) neither is a busy leaf.
+- R4. **The chain stops at S30** (F4 to F7): in every boot after the fix
+  watchdogd (pid 48 in all) panics after its 60 s wait, at 103 s to
+  127 s of host time. The registry root itself stays busy: the kernel
+  gives it up only when kernelmanagerd sends its first request
+  (`OSKext.cpp`, the handler that ends in `iokitDaemonLaunched`), and in
+  no boot does it. kernelmanagerd runs: a sampler saw it on a CPU in 33
+  of 174 samples of 8 vCPUs (g1), nearly every sample from 67 s on, half
+  of them at EL0 and half in the kernel, there mostly in page faults and
+  file reads of APFS. Why it has not checked in by then is not found.
+  Two causes fit what is measured (Q2): it is slow under the emulator
+  (100 to 230 million instructions a second per vCPU), or it repeats
+  work for something the composed disk or the tree lacks.
+- R5. Not a stop, not changed: the vCPUs of the second cluster (4 to 7)
+  execute 67 million instructions each in 127 s against 10 to 29
+  billion on cores 0 to 3 (d1): the guest's scheduler gives them almost
+  nothing at this stage of the boot.
+
+## The stops (the chain rule)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S29 | IOKit busy timeout of 60 s: `uart2` and `dp2hdmi-gpio` in `ConfigRunning` | the starts of `AppleSamsungSerial` (waits for the SIO's DMA controller) and `AppleMCDP29XXUpdateSupport` (waits for a service) | 104 s to 110 s (a1, a2, b1), 122 s to 173 s in MC12k | Fixed by D1, gone in ten boots |
+| S30 | IOKit busy timeout of 60 s: the registry root held busy, kernelmanagerd has not checked in (c2, f2); in the other boots user clients in termination hide the root | watchdogd's wait; kernelmanagerd never sends its first request | 103 s to 127 s (c1 to g2) | Open, Q2 |
+
+Kernel times are not given: the panic lines carry none.
+
+## S29 measured (task 1)
+
+- F1. The panic line's leaves, as `'name' (state0, state1)` of
+  `waitQuietWithOptions`, read on helios from the consoles of MC12k
+  (t1, t2, t5, t6, t8) and of this card: every line is the form for
+  several entries, with the depth of the termination queue. `uart2`
+  is `kIOServiceRegisteredState | kIOServiceFirstPublishState` in the
+  first word and `kIOServiceConfigState | kIOServiceConfigRunning`, busy
+  1, in the second, in every line. `RootDomainUserClient` is inactive
+  and in `kIOServiceTermPhase2State`; `IOAudio2DeviceUserClient` and
+  `IOTimeSyncUserClient` are inactive with a busy count of 1; the
+  termination queue holds 0 to 8. In t1, t2 the line names `uart2`
+  alone; MC12k's word filter took only CamelCase names, so it read no
+  class there.
+- F2. The chains (b1, 460 kernel stack pages with four or more frames):
+  one ends in `IOService::doServiceMatch` < `probeCandidates` <
+  `startCandidate` < `AppleSamsungSerial` <
+  `IODMAController::getController` < the kernel's lock sleep; one ends
+  in `startCandidate` < `AppleMCDP29XXUpdateSupport` < the same sleep.
+  The open `IODMAController::getController` takes the controller's name
+  from `dma-parent` and waits for it without a time limit. In the tree
+  `uart2`'s `dma-parent` is the phandle of `sio-dma` under the SIO's
+  nub.
+- F3. The J293 (connection `m1`, macOS 26, `ioreg`, class and property
+  names only): `uart0` and `uart2` both have `AppleSamsungSerial` with a
+  serial client under it; `uart0` has no DMA property, `uart2` has the
+  three. Under `sio` are `AppleASCWrapV4`, the nub, the RTKit endpoints,
+  `AppleSmartIO`, `sio-dma` and `AppleSmartIODMAController`, and the
+  nub has `pre-loaded`, `segment-names` and `segment-ranges`, which the
+  guest's tree lacks: the SIO is a coprocessor with firmware that iBoot
+  loads. The model has none of it, and no access to the SIO's registers
+  is in the model's log.
+- `io=0x800006` (probe and start log, with the busy-timeout panic bit
+  that the kernel sets by default kept) printed 8 start lines only: the
+  release kernel has no per-match log.
+
+## The design of the S29 fix (task 2)
+
+- D1. `Removal` takes `properties`: empty, the node goes as before; else
+  only the named properties of the node go, each named in the boot log
+  with the reason. Two rows: `/arm-io/uart2` with its three DMA
+  properties (the machine has no SIO model; the same driver serves
+  `uart0` by its own transfers, F3), and `/arm-io/dp2hdmi-gpio` whole
+  (the converter's firmware update is no part of a headless boot to
+  MS5). `uart2` is the agent's port (AT1), so its node stays; Q1 asks
+  the operator to confirm that a property row is inside MQ4 = O1.
+- Mark D for the `uart2` row: that the driver then serves `uart2` as it
+  serves `uart0`. That the agent's bytes pass is not shown yet: no boot
+  reached the agent (S30).
+- The test: `macos_tree::tests::the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out`,
+  on a made-up tree (made-up bytes of 3, 4 and 2 for the three
+  properties); the old removal test checks the new field of every row.
+  On helios at `72b7dfd66`: `cargo test -p vmlab-hv-vmm --lib
+  macos_tree`, 40 passed, 0 failed.
+
+## S30 measured
+
+- F4. The panicking task is watchdogd, pid 48, in the three boots read
+  for it (b1, c1, c2).
+- F5. The line of c2 and f2 is the open kernel's
+  `registry root held busy, kernelmanagerd has not checked in`. In the
+  other boots the root is hidden by the user clients of F1, which are
+  its children. No console of the card holds the kernel's
+  `KextLog: waiting for kext receipt to be queried.`, the first line of
+  kernelmanagerd's first request on a kernel without mapped kexts, nor
+  `deferred rematching count`.
+- F6. kernelmanagerd exists: its `struct proc` names are in the RAM of
+  d1 and f2, once each. A sampler pauses the machine every 0.5 s to 5 s
+  and names the process of each vCPU's current thread (from the thread
+  register, the thread's task pointer, and the names beside it):
+  kernelmanagerd in 1 of 15 samples in e2 (every 5 s), and in 33 of 174
+  in g1 (every 0.5 s, from 38 s, nearly every sample from 67 s), at EL0
+  in 19 and in the kernel in 14. Its kernel frames in g2: page faults,
+  cluster page-in and page-out through APFS and `IOStorageFamily`.
+- F7. Not found: what kernelmanagerd does before its first request. A
+  walk of its threads by the task's thread list failed (the list's
+  offset was not found from a running thread), and the offline walk of
+  the kernel's tables found no reference to its task.
+
+## The runs
+
+All on the composed disk of `e1498966a`, 8 vCPUs, 8 GiB, a
+copy-on-write copy a boot, two boots at a time, paused 4 s after the
+console's panic line.
+
+| Run | Build and harness | End |
+|---|---|---|
+| a1 | `e1498966a`, no `com2`, `io=0x800006` | S29, 109.5 s: `uart2`, `dp2hdmi-gpio`, `RootDomainUserClient` |
+| a2 | the same with `com2` | S29, 106.8 s: the same and `IOAudio2DeviceUserClient` |
+| b1 | `com2`, the RAM kept | S29, 104.0 s: `uart2`, `dp2hdmi-gpio`. F2 |
+| c1, c2 | `d8ec5478b` (D1), `com2` | S30, 112.3 s and 112.0 s |
+| d1, d2 | the same, the RAM kept | S30, 127.5 s and 118.8 s, depth 8 and 7 |
+| e1, e2 | the same, the sampler | S30, 104.3 s and 111.4 s |
+| f1, f2 | the same, the sampler and the RAM | S30, 103.0 s and 115.4 s |
+| g1, g2 | the same, the sampler every 0.5 s | S30, 117.3 s and 123.8 s. F6 |
+
+## Questions for the operator (MC12n)
+
+- **Q1 (D1).** MQ4 = O1 lets a node of a device outside the goal line
+  go. The `uart2` row takes three properties of a node on the goal line
+  (the agent's port) that link it to a device outside it (the SIO).
+  Confirm, or O2: a card for an SIO model (an RTKit coprocessor, the
+  SmartIO endpoint and its DMA of the UART's FIFO).
+- **Q2 (S30).** O3: a card that names what kernelmanagerd does before
+  its first request (its user-space work, with a sampler of its own
+  addresses by the shared cache's image names, or the guest's unified
+  log read on helios by counts). O4: a card on the emulator's speed
+  (the warning floods of MC12k's F11, the idle second cluster of R5),
+  then this chain again. O5: a guest counter that runs slower than the
+  host's clock, so that every guest timeout scales with the emulator;
+  a design change of the machine. Recommendation: O3 first, bounded to
+  a day, since R4 does not yet tell slow from stuck.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `e1498966a`, the
+  clean checkout's `git status --porcelain` empty. After: see the
+  card's result.
+- The composed disk, its copies, the RAM files and the logs stayed in
+  `b2847` on helios and are removed at the end. No VM and no daemon of
+  the card is left.
+- What left helios: counts, host times, IOKit class and node names, the
+  panic lines' leaf names with their state words (bits of the open
+  source), kext bundle names, open kernel function names, process
+  names, property names of the guest's tree and of the J293's registry,
+  and the word shapes of two console lines (words replaced by their
+  lengths).
+- Slips, none in a commit: (S1) the harness's console summary of b1 was
+  printed with three lines of the open dyld's console output. (S2) a
+  search for process names in d1's RAM printed about one hundred
+  strings of up to 16 characters that were not process names, some of
+  them from Apple files (source file names and identifiers). Nothing of
+  either is in this section.
+
+## Sources read (MC12n)
+
+- XNU 8796.141.3 (T3): `iokit/Kernel/IOService.cpp`
+  (`waitQuietWithOptions`, the termination phases, `iokitDaemonLaunched`),
+  `IOServicePrivate.h` (the state bits), `IOKitDebug.h`,
+  `IOKitDebug.cpp`, `IOUserClient.cpp`, `IOPMrootDomain.cpp`,
+  `RootDomainUserClient.cpp`, `libkern/c++/OSKext.cpp`; from memory,
+  `IODMAController.cpp` (`getController`).
+- The J293's registry through `ioreg`: class and property names.
+- `MC6-REPORT.md` (MC12k, MC7e) and `DESIGN.md` of this repo.
+- Our model's logs and the guest's console, on helios.
