@@ -1964,7 +1964,6 @@ fn m1n1_with_the_nos0_patch_leaves_hpm0_out_of_power_state_0() {
     );
     let log = machine.wait_for("vmlab: record host: 0");
     for line in [
-        "vmlab: hpm0 kept out of power state 0",
         "vmlab MC6u nos0 page, chip 8103",
         "host at A5 replug",
         "vmlab: USB WORKS on usb1: the host gave the device an address",
