@@ -2342,15 +2342,15 @@ impl VmInstance {
                     .into());
                 }
                 let state = self.dirs.firmware_state();
-                let name = name.to_owned();
+                let snap = name.to_owned();
                 super::machine::finish_offline_snapshot(guard, async move {
                     // Read-only, so what it refuses is no attempt: a pending
                     // entry would ask for a delete, and the delete of a name
                     // a disk already holds removes that older snapshot.
-                    if let Err(refusal) = refuse_held_name(&disks, &name).await {
+                    if let Err(refusal) = refuse_held_name(&disks, &snap).await {
                         return Ok(Err(refusal));
                     }
-                    capture_offline(&disks, &state, &name).await.map(Ok)
+                    capture_offline(&disks, &state, &snap).await.map(Ok)
                 })
                 .await
                 .map_err(Attempted)??;
