@@ -1336,6 +1336,40 @@ fn a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume() {
     assert_eq!(queues.jobs, [0, 1, 0]);
 }
 
+/// Card #2860 (GPU YC4c): Apple's driver of 13.5 gave a timestamp
+/// operation user timestamp pointers of 0, and the model refused the job
+/// (run h2 on helios). A pointer of 0 is no place to write: the job runs,
+/// the kernel's timestamps are written and the user's buffer is not. The
+/// fragment job's two timestamp operations are made up from the scene's
+/// (P3), with the pointer at +0x24 cleared.
+#[test]
+fn a_timestamp_operation_with_no_user_timestamp_pointers_writes_the_kernels_alone() {
+    use queue_info::*;
+    let (mut asc, scene, seen) = gpu_with_job();
+    let first = fuzzing::FRAG_MICROSEQ + 0x1ac;
+    let second = first + 0x3c + 4;
+    for timestamp in [first, second] {
+        scene.kwrite64(timestamp + 0x24, 0);
+    }
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+    assert_eq!(event(&scene, 0).0, event_msg::FLAG);
+    assert_eq!(scene.kread32(fuzzing::FRAG_RING_STATE + GPU_DONEPTR), 2);
+    let start = scene.kread64(fuzzing::TIMESTAMPS + 0x10);
+    let end = scene.kread64(fuzzing::TIMESTAMPS + 0x18);
+    assert!(start > 0 && end >= start, "{start} {end}");
+    assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS), 0);
+    assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), 0);
+}
+
 /// A renderer that takes the given nanoseconds of the clock it shares and
 /// returns `Ok`.
 struct Slow(Arc<std::sync::atomic::AtomicU64>, u64);

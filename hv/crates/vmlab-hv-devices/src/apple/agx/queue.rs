@@ -1483,16 +1483,22 @@ impl Engine<'_> {
         let update = read(UPDATE_TS)?;
         let user = read(USER_TS_POINTERS)?;
         let command_time = read(COMMAND_TIME)?;
-        let kernel = self
-            .vm
-            .read_u64(update)
-            .map_err(fault("the timestamp pointers", update))?;
-        let user = self
-            .vm
-            .read_u64(user + if start { 0 } else { 8 })
-            .map_err(fault("the user timestamp pointers", user))?;
+        // Card #2860 (GPU YC4c): Apple's driver of 13.5 leaves the user
+        // timestamp pointers of a timestamp operation 0 (run h2). A
+        // pointer of 0 is no place to write, as a target of 0 is not:
+        // the firmware writes nothing for it.
+        let deref = |pointer: u64, offset: u64, what: &'static str| {
+            if pointer == 0 {
+                return Ok(0);
+            }
+            self.vm
+                .read_u64(pointer + offset)
+                .map_err(fault(what, pointer))
+        };
+        let kernel = deref(update, 0, "the timestamp pointers")?;
+        let user = deref(user, if start { 0 } else { 8 }, "the user timestamp pointers")?;
         let bytes = now.to_le_bytes().to_vec();
-        if start {
+        if start && command_time != 0 {
             effects.writes.push((command_time, bytes.clone()));
         }
         for target in [kernel, user] {
