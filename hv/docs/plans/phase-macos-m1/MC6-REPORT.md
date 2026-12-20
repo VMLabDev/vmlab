@@ -12504,3 +12504,89 @@ recovery was written; the startup disk stayed `Macintosh HD`.
 ## Sources read (MC6t, card #2861)
 
 The list of `M1N1-SETUP.md`, "Sources", for card #2861.
+
+# MC6u (card #2863): the USB-A cable carried no data; on a USB-C to USB-C cable the port controller turns data host in power state 0 and rejects SWUF; kept out of power state 0, m1n1's own USB path works: USB WORKS on usb0
+
+Card #2863, 2026-12-20. Base: `next` at `a293e4fc4` (merged). The method,
+the tries `T5` to `T7`, the causes `C13` and `C14` and the proxy setup
+are in `M1N1-SETUP.md`, section "The wire, the data role, and USB WORKS".
+
+## The result in short
+
+- **F21. The old wire carried no data.** The DFU test (the operator and
+  the overseer) found no device on zeus over the USB-A to USB-C cable
+  at zeus port 3-7, not even a phone; over a USB-C to USB-C cable to
+  zeus usb 3-6 zeus enumerated the Mac in DFU mode. Tries 1 to 4 of
+  #2857 and #2861 had no working wire.
+- **F22. On the USB-C to USB-C cable the data role flips** (T5, the
+  overseer's run of the kis build): `hpm0` is the USB 2.0 device before
+  m1n1, and the data host right after `usb_init()` takes its controller
+  to the system power state 0. The attempts are gated on the device
+  role, so none ran.
+- **F23. `SWUF` is rejected** (T6, the swuf build): the role step's
+  swap and three more were answered "rejected"; the port stayed the
+  data host.
+- **F24. USB WORKS** (T7, the nos0 build, SHA-256 `4ef05eb4`): with
+  `hpm0` left out of power state 0 the port stays the device, A0 (m1n1
+  v1.9.9's own bring-up) got a bus reset from zeus at once, zeus gave
+  the device an address, and the record says `vmlab: USB WORKS on
+  usb0`. The Mac came back to macOS by itself.
+- **F25. The conclusions of MC6s and MC6t on the Mac are withdrawn**
+  (L8, C10, C11): they came from tries with no wire. None of A1 to A7 is
+  needed.
+
+`#2815` (the SEP trace) can come off hold: what it needs first is a
+proxy build that stays (the nos0 change without the record and the
+restart), and a zeus lease to run the proxy client.
+
+## The stops (the chain rule)
+
+| Try | Build | Cause | Result |
+|---|---|---|---|
+| T5 (overseer) | kis (`3ebfb139`) | the new wire | data host after `usb_init()`, no attempt |
+| T6 | swuf (`b35a5d6a`) | C13 | `SWUF` rejected four times, no attempt |
+| T7 | nos0 (`4ef05eb4`) | C14 | host at A0, address given, `USB WORKS on usb0` |
+
+A first nos0 build (`85e27798`) lacked the build configuration in
+`usb.c`, so its change had no effect; the model test caught it, and it
+never ran on the Mac.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The swuf watch | `hv/scripts/m1n1-usb-path/vmlab-usb-swuf.patch`, `build.sh <dir> swuf` | the record build with 3 s of watching `hpm0`'s data role before the gate, `SWUF` sent at most three times when the port has a USB 2.0 connection without the device role, and `ds0`, `swuf`, `res` and `flips` on the page |
+| C14 | `vmlab-usb-nos0.patch`, `build.sh <dir> nos0` | the swuf build with `usb_init()` leaving `hpm0` out of `SSPS` |
+
+No shared interface changed. The record's block numbers and tag are the
+Mac's and go to `build.sh` in its environment only.
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `m1n1_with_the_swuf_patch_watches_the_data_role_then_runs_the_attempts` | `vmlab-hv-tests`, `s1_apple` | In the model the port stays the device after the role step: the watch sends no `SWUF`, and the host answers at A5 as in the record build |
+| `m1n1_with_the_nos0_patch_leaves_hpm0_out_of_power_state_0` | `s1_apple` | `SSPS` goes to `hpm1` only, and the host still answers |
+
+They need the builds (`VMLAB_HV_TEST_APPLE_M1N1_USB_SWUF`, `_NOS0`, made
+with the test's block numbers `64,66,67` and tag) and are not in the
+merge bar. Both passed on helios. The model has no controller that turns
+data host in power state 0, so T6 and T7 are measured on the Mac only.
+
+## The handling of the files
+
+No Apple file was opened or handled, and no Apple binary was
+disassembled or patched. The records hold m1n1's console; they stay on
+m1 and in the card's worklog. On m1 the card wrote
+`/Users/vmlab/m1n1-stub/b2863/`, `m1n1/boot.bin` and `m1n1/rec.bin` of
+`VMLABBOOT`, ran `bless --nextonly` to the stub and `shutdown -r`, and
+read `ioreg`, `diskutil` and `VMLABBOOT` read-only. No 26.6 volume or
+container and no recovery was written; `bless --getBoot` named
+`Macintosh HD` before each try. The DFU device's serial string is not
+written anywhere.
+
+## Questions for the operator (MC6u, card #2863)
+
+- **Q8.** A read-only zeus lease for the next worker on #2815, to read
+  the m1n1 device on zeus (`lsusb`, `ls /dev/ttyACM*`) and run the proxy
+  client; this card had none and read T7 from the m1n1 side.
