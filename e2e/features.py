@@ -66,6 +66,8 @@ FEATURES: dict[str, str] = {
     "vm.hw.floppy": "a `floppy` attachment",
     "vm.hw.tpm": "`tpm = true` (swtpm)",
     "vm.hw.firmware": "`firmware` selection (OVMF)",
+    "vm.boot_logo": "`boot_logo` shows a custom image in place of the vmlab logo at a SeaBIOS boot",
+    "vm.boot_logo.snapshot": "a snapshot restore brings back the boot logo the VM had, after the file changed",
     "vm.hw.secure_boot": "`secure_boot = true`",
     "vm.hw.nested": "`nested = true`",
     "vm.hw.tsc": "`tsc = \"host\"` pins an invariant TSC through the selected hypervisor",
@@ -279,7 +281,7 @@ _GROUPS: dict[str, list[str]] = {
         "vision.screenshot", "vision.ocr", "vision.find-image", "vision.sendkeys", "vision.mouse",
         "console.tcp", "record.status", "record.up-from-boot", "record.probe", "record.timeline",
         "record.ocr", "record.ripple", "record.compress-idle", "record.webm", "record.refusals",
-        "record.restart", "record.script", "record.wscript",
+        "record.restart", "record.script", "record.wscript", "vm.boot_logo", "vm.boot_logo.snapshot",
     ],
     # Modern x86_64 VMs that need OVMF, a TPM, Windows, S3, or a lab that
     # declares one of them.

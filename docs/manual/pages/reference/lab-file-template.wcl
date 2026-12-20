@@ -19,7 +19,7 @@ page ref_template {
 
   h2 "template {}"
   p <<DOC
-    Keep local source images, `first_boot`, `secure_boot_vars`, `m1n1`, provision
+    Keep local source images, `first_boot`, `secure_boot_vars`, `m1n1`, `boot_logo`, provision
     scripts, playbooks and disk and media folders under the template root.
     Use relative paths without `..`. The build rejects symbolic links that
     resolve outside that root, including links inside folders. These rules
@@ -88,6 +88,7 @@ SRC
       | "`accel`" | "utf8" | "from profile" | "Accelerator for the build VM: `kvm` or `tcg`. Inherited by clones. `tcg` cannot be combined with `nested = true`." |
       | "`board`" | "utf8" | "none" | "The single-board computer the build VM is: `pi4b`, `pi400`, `cm4`, `pi3b`, `pi3bplus`, `pi3aplus`, `cm3`, `cm3plus`, `zero2w`, `pi5`, `pi500` or `cm5`, or `j274`, the Mac mini of 2020 with the M1. Recorded in the metadata and inherited by clones; a variant keeps its base's. A board template is `aarch64`, starts from an `image`, `qcow2` or `template` source, and attaches no `media` or `disk`. See [Raspberry Pi templates](guide_templates) and [Apple M1 templates](guide_templates)." |
       | "`m1n1`" | "utf8" | "none" | "The m1n1 Mach-O with its payloads appended, relative to the template root, that boots a `board = \"j274\"` build VM. The build seals it beside the disk as `m1n1.macho`, and a clone that names no `m1n1` of its own boots it. Required on a `j274` template unless it layers on another `j274` template, whose stored Mach-O it then boots; refused on every other template. A `j274` template moves with `export` and `import`; `push` refuses it, because no layer of the registry image carries the Mach-O." |
+      | "`boot_logo`" | "utf8" | "the source template's, else none" | "An image the build VM shows at boot in place of the vmlab logo, relative to the template root, with the limits of the vm block's `boot_logo` (a PNG, a JPEG or a 24-bit BMP by content, at most 1920x1080 pixels and 4 MiB). The build seals it, converted, beside the disk as `bootsplash.jpg`; a clone that names no `boot_logo` of its own shows it, as does a template layered on this one that names none. It moves with `export` and `import`; `push` refuses a template that carries one, because no layer of the registry image carries the file." |
       | "`firmware`" | "utf8" | "from profile" | "Firmware: `ovmf` or `seabios`." |
       | "`tpm`" | "bool" | "from profile" | "Enable a TPM 2.0 device." |
       | "`secure_boot`" | "bool" | "from profile" | "Enable secure boot; OVMF only." |
