@@ -3333,9 +3333,14 @@ fn user_tree(
         filled.pending.len(),
         filled.zeroed.len()
     );
-    for (node, reason) in &filled.removed {
+    for (removed, reason) in &filled.removed {
+        // A node is its path; a property is its node's path and its name.
+        let what = match removed.split_once(' ') {
+            Some((node, property)) => format!("property {property} of {node}"),
+            None => format!("node {removed}"),
+        };
         log::info!(
-            "apple: the device tree's {node} is taken out of the tree in memory, the file \
+            "apple: the device tree's {what} is taken out of the tree in memory, the file \
              is not changed (MQ4): {reason}"
         );
     }
