@@ -1438,7 +1438,289 @@ no restart. The partition UUID is in the card's worklog only (MR23).
   the role build; the visit goes through the picker, so V1 to V5 do
   not change.
 
-The visit is V1 to V5 as written. The result of the visit goes here.
+The visit is V1 to V5 as written. It was done on 2026-12-20; its page is
+read in the next section (MC6s).
+
+## The visit page read, the replug build, and tries with no hand (card #2857, MC6s)
+
+The operator did V1 to V3 on 2026-12-20 (overseer, the worklog of
+#2845). The page came, ended in `Running proxy...`, and zeus saw nothing:
+no `ttyACM`, no USB event, port 3-7 empty. The register values of the
+page are in that worklog and not here (Q35 = O2): this section names
+bits and fields. Codes: `R` (a reading), `L` (a fact of a source), `N`
+(the build), `X` (the test in the model), `J` (a one-time step), `G` (a
+step of a later build), `MR` (a risk), continuing those of MC6q.
+
+### What the page says (R)
+
+- **R8. The port controller is satisfied, as at W8 (a).** `hpm0` (the
+  port with zeus's USB-A cable) reads, before and after m1n1's `SSPS`,
+  the application mode, the plug, a connection without Ra, and a data
+  status with the data connection (bit 0), the plug upside down (bit 1),
+  USB 2.0 (bit 4), USB 3 (bits 5 and 6) and the device role (bit 7). The
+  system power state was not S0 before and is S0 after. The role step
+  sent `hpm0` no command. So the path build ran its attempts on `usb0`.
+- **R9. iBoot left the USB 2.0 PHY of `usb0` off and its ATC core
+  down** (the `usb0 iboot` line, bits by Linux's `atc.c`): `USBCTL` the
+  isolation value, `CTL` with both resets and `SIDDQ` set and the APB
+  reset asserted; the ATC core's power control with the clamp alone (no
+  sleep state up), its status and its reset word clear; the pipe
+  handler's DWC3 reset asserted and its clamp set, and its mux on the
+  dummy PHY for clock and data (the value m1n1 also writes). iBoot's
+  `MISCTUNE` differs from m1n1's constant; `SIG` differs in the VBUS
+  override bits only (iBoot: no override enabled). The same holds for
+  `usb1`.
+- **R10. No attempt reached the wires.** In A0 to A4 the DWC3 of `usb0`
+  read, after 3 s each: the link state 3 (high-speed suspend), the frame
+  number 0, the core idle, no event; `CTL` with the APB reset asserted
+  in A0 and released in A1 to A4; `SIG` with all four VBUS overrides and
+  no host bit; `GUSB2PHYCFG` without `SUSPHY` in A0 to A3 and with it in
+  A4; A3 and A4 woke the ATC core (`core 0`). A2 read the same `SIG` as
+  A1: its write of iBoot's `SIG` was overwritten by Linux's power-on,
+  which sets the four overrides after it.
+- **R11. The DWC3 of the port with the host reads as the DWC3 of the
+  port with no cable.** `usb1` (no USB 2.0 device connection, no
+  attempt, m1n1's own bring-up) ends the page running with the same
+  link state 3, frame number 0 and no event as `usb0` had in every
+  attempt. Meanwhile the PHY's clock ran: the DWC3's soft reset and its
+  endpoint commands completed in each attempt, which they do not
+  without the PHY's clock.
+- **R12. `usb0` was not running at the end.** After the last attempt
+  `usb_iodev_init()` brought `usb0` up again, yet the page's last lines
+  read its `DCTL` without the run bit and `DSTS` halted with the link
+  state 4, while `usb1` runs. So `Running proxy...` did not serve `usb0`
+  on this page. Not explained (Q3); it does not change R10, which was
+  read while each attempt ran.
+- **R13. Two lines that no source explains.** (a) The `hpm1 role` line
+  has the plug only after its wait of 2 steps, a `SWUF` rejected (result
+  3), and then the data status of `hpm0`'s connection, while the `usb1
+  path` line later reads no data status at all; the charger was on
+  that port. (b) Two upper bits of `SIG`, which no source names, read
+  differently at the end on `usb0` and `usb1`. Both stay as readings.
+
+### What "sof still none" means for the USB 2.0 path (L)
+
+Each item names the part of the path, what the page excludes, and the
+source.
+
+- **L4. The DWC3 and its PHY interface work.** The DWC3 ran (the run
+  bit set), its soft reset and commands completed on the PHY's clock,
+  and it reported a link state (R10, R11). `GUSB2PHYCFG` read the
+  UTMI+ setup m1n1 programs, and with and without `SUSPHY` the result
+  is the same (A3, A4). `dwc3/core.h` for the fields.
+- **L5. The pull-up and the line state.** With the run bit set the
+  DWC3 asks the PHY for its full-speed termination (the soft connect),
+  and a device whose termination a host sees is reset by that host
+  within about 100 ms (USB 2.0, chapter 7). The DWC3 went to suspend:
+  that is the line state of a device whose pull-up nobody answers. A
+  PHY whose output were cut off would more likely show a disconnect or
+  a reset (*inferred*); it did not. So the DWC3 sees its own idle line, and the
+  host is not on it.
+- **L6. The USB 2.0 PHY of the ATC.** A1 to A4 powered it as Linux
+  does, released the APB reset, used iBoot's `MISCTUNE`, woke the core,
+  and held the DWC3 clamped meanwhile (`atc.c`, `atcphy_usb2_power_on`,
+  `atcphy_power_on`, `atcphy_dwc3_reset_assert`). Linux's driver has
+  no tunable for the USB 2.0 PHY: the tunables of the tree (`common`,
+  `axi2af`, the lanes) are for the high-speed lanes, and its header says
+  that USB 2.0 works without them. The PHY's own steps are therefore
+  all tried.
+- **L7. The pipe handler and the mux** carry the USB 3 pipe, not the
+  USB 2.0 wires: in Linux's USB 2.0 mode the pipe handler stays on the
+  dummy PHY, which is what iBoot left and m1n1 writes (`atc.c`,
+  `atcphy_configure_pipehandler_dummy`, the mode table's
+  `APPLE_ATCPHY_MODE_USB2`). Not the cause.
+- **L8. The eUSB2 repeater: the next most likely cause.**
+  `drivers/usb/dwc3/dwc3-apple.c`, the comment at its top: the USB 2.0
+  wires of these ports pass a stateful eUSB2 repeater, which the port
+  controller resets out of band each time the CC wires connect or
+  disconnect, and the PHY must be reset after that to be in step with
+  it; the same comment says that the PHY must get its role while it is
+  still off. Linux always runs that order: on a CC connect the repeater
+  is reset by the controller while the PHY is off (Linux turns
+  everything off on a disconnect), then Linux powers the PHY. On the
+  page the CC connection was made before m1n1 ran (the cable was in
+  while macOS ran, then `reboot`), with the PHY in whatever state macOS
+  and iBoot had, and nothing made a new one: every attempt reset the PHY
+  against a repeater that had been reset long before. R11 fits: a PHY
+  behind a repeater that passes nothing sees no host at all.
+- **L9. The command that makes a new CC connection.** No source read
+  has a command to reset the repeater alone. `Gaid` is the soft reset
+  of the controller that m1n1 v1.9.9 itself sends to `hpm0`
+  (`src/tps6598x.c`, `tps6598x_enter_kis`, when a command is stuck);
+  Linux sends no reset to a CD321x (`tipd/core.c`, `cd321x_reset` is
+  empty). That a soft reset drops and remakes the CC connection is
+  *inferred*, not read: the build measures it (N6). The TI reference of
+  the TPS65987 was not read. A cable pulled and put back while the page
+  runs would do the same with a hand (G10).
+
+### The build (N)
+
+- **N6. `VMLAB_USB_REPLUG=1`** (`hv/scripts/m1n1-usb-path/
+  vmlab-usb-replug.patch`, on top of the path patch; `build.sh <dir>
+  replug`). It runs A0 and then, in place of A1 to A4, one attempt:
+
+  | Attempt | What |
+  |---|---|
+  | A5 `replug` | the DWC3 held and clamped, the PHY off (Linux's power-off), iBoot's `SIG` and `MISCTUNE`, the command `Gaid` written to the port's HPM, then at most 5 s, every 10 ms: `MODE` and the data status, until the HPM was seen down (not `APP `, a failed read, or no connection) and then back with the USB 2.0 connection in the device role; `SSPS` to S0 (`tps6598x_powerup`); then the PHY on in Linux's order, the ATC core woken, `SUSPHY`, the DWC3 released and watched 3 s |
+
+  The write of `Gaid` does not wait for the command to end: the
+  controller restarts under it. A port whose HPM is not found gets no
+  `Gaid` and runs as A4.
+- **N7. The page** (`vmlab MC6s replug page`) has the lines of the MC6q
+  page with A0 and A5 only, `run 1` or `run 0` (the run bit of `DCTL` at
+  the end of each watch), and after A5:
+
+  ```
+  usb0 A5 hpm   : gaid 0 drop 0 ms back 40 ms ds ........ ssps 0
+  ```
+
+  `gaid` is the result of the write (0 or -1), `drop` and `back` when
+  the HPM went down and came back (or `never`), `ds` its data status at
+  the end of the wait, `ssps` the result of `tps6598x_powerup` (0, or -1
+  when the state did not reach S0).
+- **N8. The restart.** The build has `VMLAB_REBOOT_S=90`
+  (`M1N1_REBOOT_S` of `build.sh`, 0 for none). With no host in any
+  attempt the page has the line `restart in 90 s: no host in any
+  attempt. A host that comes first calls it off.` after the attempts'
+  lines, and after `end of page` the console says `vmlab: no host in
+  any attempt, restart in 90 s`. During the 90 s
+  m1n1 reads each running DWC3 every 10 ms; a moving frame number, or an
+  event on a port with a USB 2.0 device connection, ends the wait
+  (`vmlab: usbN: a host after N s, no restart`) and m1n1 goes on to its
+  proxy. Otherwise `vmlab: restart now` and m1n1's `reboot()`, the
+  watchdog (`wdt_reboot`). With a host found in an attempt it does not
+  restart. 90 s is the time to take a photo of the page; the attempts
+  take about 15 s before it.
+- **N9. Built on helios** in `/home/vmlab/src/stc/b2857/replug/
+  m1n1-1.9.9`: `build/m1n1.bin`, 3,866,624 bytes, SHA-256 beginning
+  `4f9e9c38`. The compiler gave no warning for the files of the
+  patches.
+
+### The test in the model (X)
+
+- **X5. The repeater gate.** The M1 machine of vmlab-hv got
+  `apple_usb2_repeater_gate`: the USB 2.0 wires of the port of
+  `apple_typec_host` also need its eUSB2 repeater in step with its USB
+  2.0 PHY. The model's port controller (`apple/cd321x.rs`) takes
+  `Gaid`: its power state, mask and events go back to power-on, `MODE`
+  reads `BOOT` and the connection is away for five reads of `MODE`, then
+  the connection is back with its data role and the plug events. That
+  return puts the repeater in step when the port's PHY is off at that
+  moment; a reset of the controller (and power-on) puts it out of step.
+  Mark D: the J293's controller on `Gaid` is what the next try measures.
+- **X6. The replug build in the model**
+  (`m1n1_with_the_replug_patch_resets_the_port_controller_and_the_host_
+  answers`, `s1_apple`, with both gates): A0 no host; A5 `gaid 0 drop 0
+  ms back 40 ms ds 00000091 ssps 0` (the model's data status), `HOST`,
+  the page `host at A5 replug`, no restart, and the host of the model
+  enumerates 1209:316d.
+- **X7. The restart in the model**
+  (`m1n1_with_the_replug_patch_restarts_the_machine_when_no_host_comes`,
+  no host on any cable): no attempt, the page has `restart in 90 s`,
+  and m1n1 restarts the machine through the watchdog 90.1 s after
+  the page (the model logs `the watchdog bit: the machine resets`).
+  Both tests run the same `m1n1.macho` as the `m1n1.bin` of N9.
+
+### The one-time step (J)
+
+- **J5. macOS as the startup disk, once, by hand.** On 2026-12-20,
+  after the visit, macOS 26.6 runs on m1, but `bless --getBoot` names
+  the stub's system volume (`m1n1 proxy`): the stub is still the
+  startup disk (it was chosen with `Always Use` at V1), and the variable
+  of J4's one-time start is gone. A restart would start the stub, the
+  page would restart the Mac 90 s later into the stub again, and so on
+  (MR24). So, once, at the Mac: Apple menu, Shut Down, wait 25 s, hold
+  the power button until `Loading startup options`, select `Macintosh
+  HD`, hold Option, click `Always Use`. macOS starts, and the factory
+  checks over ssh that `sudo bless --getBoot` no longer names `m1n1
+  proxy`. (The same may be possible over ssh with `sudo bless --mount /
+  --setBoot --user vmlab --stdinpass`; *not tested*, and it changes the
+  startup disk of macOS 26.6, so it needs the operator's yes, Q1.)
+
+### A later build (G), from now on
+
+- **G5. Build** on helios: `hv/scripts/m1n1-usb-path/build.sh <dir>
+  replug` (or the next build's mode), in the card's work folder.
+- **G6. Copy** to m1 through the factory's connections (there is no
+  direct path from helios): `gzip -9` and `base64` on helios, pieces of
+  at most 18,000 characters per command (the connection cuts its output
+  at about 20,000), appended to a file in `/Users/vmlab/m1n1-stub/
+  b<card>/`, decoded with `base64 -D`, `gunzip`, `shasum -a 256` against
+  helios.
+- **G7. Write** the file as root: find the FAT partition by its name,
+  not its number (it was `disk0s6` at J1 and is `disk0s4` since the
+  restart: macOS renumbered the partitions), `diskutil list internal |
+  awk '/ VMLABBOOT /{print $NF}'`; `diskutil mount`, copy to
+  `m1n1/boot.bin.new`, `mv` over `m1n1/boot.bin`, `diskutil unmount`,
+  `diskutil mount readOnly`, `shasum -a 256`, `diskutil unmount`. Log
+  `BUILD READY:` with the hash.
+- **G8. Check the startup disk**: `sudo bless --getBoot` must not name
+  `m1n1 proxy` (J5). If it does, stop: MR24.
+- **G9. Start the stub once**, only when the leader or the overseer
+  says that someone watches the page or that zeus is read: `sudo bless
+  --setBoot --nextonly --device /dev/<m1n1 proxy volume> --user vmlab
+  --stdinpass` (J4), then `sudo shutdown -r now`. The page comes about
+  30 s later; the attempts take about 15 s; the page then stands 90 s.
+- **G10. The reading.** A photo of the whole page by the operator, or,
+  with no one at the Mac, zeus's `journalctl -k` and `ls /dev/ttyACM*`
+  over the factory (a device there is the result; the page itself
+  needs the photo).
+- **G11. Back to macOS by itself.** No host: the build restarts the Mac
+  90 s after the page, the one-time start is used up, macOS starts from
+  the startup disk, and m1 answers over ssh within about 2 minutes; the
+  factory checks `uptime`. A host: the Mac stays in m1n1's proxy, which
+  zeus drives (the proxy client can restart it), and then G11 holds.
+
+**What still needs a person:** J5, once. Then, for each build, only
+the photo of the page in G10 when its lines are wanted and zeus shows
+no device; nothing else, if G9's `--nextonly` start works (MR19, first
+run at G9). If it does not, G9 is the startup picker at the Mac (two
+choices) and G11 still comes back by itself, because the picker's
+choice without `Always Use` is for one start.
+
+### What each line of the replug page means
+
+| Line | zeus | Meaning, next step |
+|---|---|---|
+| `host at A5 replug`, `drop` and `back` in ms | a device | The repeater was out of step: the CD321x's new connection with the PHY off is the fix. Put `Gaid` (or the reconnect) with the PHY off into the bring-up of every later build, before `usb_iodev_init()` |
+| `host at A0 m1n1` | a device | The port works with m1n1's own bring-up on this start: the connection of this start was made in step. Try again from a restart with the cable in |
+| A5 `drop never` | nothing | `Gaid` did not drop the connection on the J293's controller: no new CC connection was made, and L8 is not tested. Next: G10 with the cable pulled and put back while the page stands (a hand), or a command of the TI reference |
+| A5 `drop` in ms, `back never` | nothing | The controller dropped and did not report the USB 2.0 device connection within 5 s (`ds` says what it reports). Next: a longer wait, or the data role (`SWUF`) after the return |
+| A5 `drop` and `back` in ms, `none` | nothing | A new CC connection with the PHY off did not reach the wires: L8 is not the cause, or the repeater needs more than a reset. Next: a trace of macOS's bring-up of the port under m1n1's hypervisor, which needs a proxy (a card of its own) |
+| `gaid -1` | | The write of the command failed on the I2C bus: no `Gaid` reached the controller |
+| `ssps -1` | | The controller did not come back to S0 after `Gaid` |
+| `run 0` | | The DWC3 was not running at the end of the watch: the attempt did not test the wires |
+| no page, no restart | | The SoC hung before the page (MR25): the power button, then the picker |
+
+### Risks of the MC6s build (MR)
+
+- **MR24. A restart loop** while the stub is the startup disk: each
+  start runs the page and restarts after 90 s into the stub again. It
+  ends at the startup picker (hold the power button, choose `Macintosh
+  HD`). G8 checks for it before every start.
+- **MR25. `Gaid` restarts the firmware of `hpm0`**, the port controller
+  of the port with zeus's cable. The charger is on the other port, so
+  the Mac's power does not depend on it. m1n1 v1.9.9 sends the same
+  command to `hpm0` in its debug USB path. If the controller or its
+  I2C bus did not come back, the reads fail for 5 s and the page still
+  comes; a hang of the SoC would leave the Mac at the logo with no
+  restart (the watchdog is not armed before the page).
+- **MR26. A false host** would call the restart off and leave the Mac
+  in m1n1. An event counts only on a port with a USB 2.0 device
+  connection, so the charger's port cannot call it off; a moving frame
+  number is a host's.
+- **MR27. The partition number changes across restarts** (G7): a
+  command with a fixed `disk0sN` could write the wrong partition. The
+  name `VMLABBOOT` is used instead.
+
+### The new build on m1 (task 5)
+
+On 2026-12-20, with macOS 26.6 running on m1, the factory copied the
+build of N9 to `/Users/vmlab/m1n1-stub/b2857/boot.bin` (SHA-256 equal
+to helios) and wrote it to `VMLABBOOT` (`disk0s4`) as `m1n1/boot.bin`
+by G7: the read-only mount gave the same SHA-256 (`4f9e9c38`). The old
+file was the MC6q build (`820d44f0`). Nothing was restarted and no
+`bless` was run: the startup disk is still the stub (J5, MR24).
 
 ## Sources
 
@@ -1497,3 +1779,15 @@ order of the steps only); the Asahi installer at its main branch (MIT,
 for the stage 1, its variables and the FAT partition. Nothing is copied
 but the command lines of J1 and J4, which are the installer's. The patch
 holds the lines of m1n1 v1.9.9 (MIT) that its hunks need as context.
+
+For card #2857 (MC6s), read on 2026-12-20: Linux at its main branch of
+that day (`drivers/phy/apple/atc.c`, `drivers/usb/dwc3/dwc3-apple.c`,
+`drivers/usb/typec/tipd/core.c` and `tps6598x.h`,
+`arch/arm64/boot/dts/apple/t8103.dtsi`, `t8103-jxxx.dtsi` and
+`t8103-j293.dts`, GPL-2.0: register numbers, bit positions, command names
+and the order of the steps only); m1n1 v1.9.9 (`src/usb.c`,
+`src/usb_dwc3.c`, `src/tps6598x.c`, `src/tps6598x.h`, `src/wdt.c`,
+`src/start.S` for `reboot`) and m1n1 at its main branch with the
+messages of the commits `04bad8c990` and `1a0e81f9dc`. Nothing is copied.
+The patch holds the lines of our earlier patches that its hunks need as
+context.
