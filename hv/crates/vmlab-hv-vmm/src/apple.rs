@@ -3313,6 +3313,7 @@ fn user_tree(
         dcp_firmware: Some(iboot.dcp_firmware),
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
+        gpu: has_agx(desc),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -3321,7 +3322,12 @@ fn user_tree(
         chip_id: CHIP_ID,
     };
     let missing = macos_tree::check(&filled.tree, &model_map(desc), &machine).map_err(failed)?;
-    for node in missing {
+    // A node that the removal table took out is named below with its
+    // reason, not as a node the file lacks.
+    for node in missing
+        .iter()
+        .filter(|node| !filled.removed.iter().any(|(path, _)| path == *node))
+    {
         log::info!("apple: the device tree has no {node}, a device of this machine (V4)");
     }
     log::info!(
@@ -3334,15 +3340,7 @@ fn user_tree(
         filled.zeroed.len()
     );
     for (removed, reason) in &filled.removed {
-        // A node is its path; a property is its node's path and its name.
-        let what = match removed.split_once(' ') {
-            Some((node, property)) => format!("property {property} of {node}"),
-            None => format!("node {removed}"),
-        };
-        log::info!(
-            "apple: the device tree's {what} is taken out of the tree in memory, the file \
-             is not changed (MQ4): {reason}"
-        );
+        log::info!("apple: {}", macos_tree::removal_line(removed, reason));
     }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");

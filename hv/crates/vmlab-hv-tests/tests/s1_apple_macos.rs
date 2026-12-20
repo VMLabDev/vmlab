@@ -649,13 +649,12 @@ fn the_test_kernel_reads_the_gpus_regions_of_the_user_tree() {
     machine.quit();
 }
 
-/// Seam of GPU YC2 (V4), and of GPU YC4b (card #2829, stop G7): a user's
-/// tree that has the GPU at another address refuses the boot by the
-/// node's name, with `gpu = "agx"` and without it. Under a kernel
-/// collection the machine has the GPU's `sgx` and its coprocessor whatever
-/// the description says, because the tree names them to Apple's driver.
+/// Seam of GPU YC2 (V4): a user's tree that has the GPU at another
+/// address refuses the boot of a machine with `gpu = "agx"` by the node's
+/// name. A machine without `gpu` takes the node out of its tree before the
+/// check (card #2859, S32), so its boot is not refused: the next test.
 #[test]
-fn a_user_tree_with_the_gpu_moved_is_refused_with_and_without_a_declared_gpu() {
+fn a_user_tree_with_the_gpu_moved_is_refused_with_a_declared_gpu() {
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-apple-macos-")
         .tempdir()
@@ -666,35 +665,68 @@ fn a_user_tree_with_the_gpu_moved_is_refused_with_and_without_a_declared_gpu() {
         .clone()
         .with(made_up::device("sgx", map::SGX + 0x10_0000, &[]));
     let boot = boot_with_tree(dir.path(), &tree, false);
-    for display in [Some(agx_display()), None] {
-        let mut desc = serde_json::json!({
-            "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-            "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
-            "boot": boot.clone(),
-            "disks": [], "nics": [], "ports": [],
-            "serial_log": dir.path().join("serial.log"),
-        });
-        if let Some(display) = display {
-            desc["display"] = display;
-        }
-        let machine = dir.path().join("machine.json");
-        std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
-        let output = Command::new(hv_binary())
-            .arg("--machine")
-            .arg(&machine)
-            .arg("--control")
-            .arg(dir.path().join("control.sock"))
-            .output()
-            .expect("run vmlab-hv");
-        assert!(!output.status.success());
-        let text = String::from_utf8_lossy(&output.stderr).into_owned()
-            + &String::from_utf8_lossy(&output.stdout);
-        assert!(
-            text.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
-            "{text}"
-        );
-        assert!(text.contains("macos-m1 V4"), "{text}");
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "boot": boot,
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.path().join("serial.log"),
+        "display": agx_display(),
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let output = Command::new(hv_binary())
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(dir.path().join("control.sock"))
+        .output()
+        .expect("run vmlab-hv");
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
+        "{text}"
+    );
+    assert!(text.contains("macos-m1 V4"), "{text}");
+}
+
+/// Seam of S32 (card #2859, MC12p; MC12o's Q1 = O1): a machine that
+/// declares no `gpu` is headless, and the boot stage takes `sgx` and
+/// `gfx-asc` out of its tree in memory, naming each node and the stop in
+/// the log. The test kernel of MC3 finds neither node, and the tree
+/// passes the check of V4. The tree is made up.
+#[test]
+fn a_machine_without_gpu_boots_with_the_gpus_nodes_taken_out_of_its_tree() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let tree = made_up::with_gpu(made_up::made_up_tree());
+    let boot = boot_with_tree(dir.path(), &tree, false);
+    let mut machine = Running::start(dir.path(), boot, "apple-m1");
+    let log = machine.wait_for_any(&[
+        "macos test kernel: end\n",
+        "macos test kernel: no /chosen/memory-map\n",
+    ]);
+    assert!(
+        log.contains("macos test kernel: end\n"),
+        "{}",
+        machine.diagnostics()
+    );
+    assert!(printed(&log, "sgx").is_empty(), "{log}");
+    assert!(printed(&log, "gfx-asc").is_empty(), "{log}");
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    for node in ["/arm-io/sgx", "/arm-io/gfx-asc"] {
+        let line = hv_log
+            .lines()
+            .find(|line| line.contains(&format!("the device tree's node {node} is taken out")))
+            .unwrap_or_else(|| panic!("no line for {node}\n{hv_log}"));
+        assert!(line.contains("declares no gpu") && line.contains("S32"), "{line}");
     }
+    assert!(!hv_log.contains("the device tree has no /arm-io/sgx"), "{hv_log}");
+    machine.quit();
 }
 
 /// Seam of card MC4 (V4): a user's tree that disagrees with the machine's
