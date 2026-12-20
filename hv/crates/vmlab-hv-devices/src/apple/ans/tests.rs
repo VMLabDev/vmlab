@@ -3,7 +3,8 @@
 //! in the order of each driver, the boot status, the controller's linear
 //! queues with the NVMMU's TCBs, the refusals of the NVMMU, a full
 //! completion queue, the SART in front of the coprocessor's own DMA, a
-//! snapshot in the middle of the I/O and a reset.
+//! snapshot in the middle of the I/O and a reset, and the reads that go on
+//! while a flush syncs (card #2865).
 
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +54,76 @@ impl DiskImage for MemoryDisk {
     fn flush(&mut self) -> vmlab_disk::Result<()> {
         drop(self.0.lock().unwrap());
         Ok(())
+    }
+    fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+}
+
+/// A disk whose flush is one sync that waits until the test opens its
+/// gate (card #2865), as a host's `fdatasync` of the image behind a loaded
+/// file system did for up to 20 s on helios.
+#[derive(Clone)]
+struct GatedFlushDisk {
+    disk: MemoryDisk,
+    gate: Arc<(StdMutex<bool>, std::sync::Condvar)>,
+    syncs: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl GatedFlushDisk {
+    fn open(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
+    }
+}
+
+impl DiskImage for GatedFlushDisk {
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        self.disk.read_at(offset, buf)
+    }
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.disk.write_at(offset, buf)
+    }
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        unreachable!("the ANS2 behind its worker flushes in steps")
+    }
+    fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+        let gate = self.gate.clone();
+        let syncs = self.syncs.clone();
+        Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
+            move || {
+                let mut open = gate.0.lock().unwrap();
+                while !*open {
+                    open = gate.1.wait(open).unwrap();
+                }
+                syncs.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )))
     }
     fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
         Ok(())
@@ -300,6 +371,19 @@ impl Rig {
         prp: (u64, u64),
         cdw: [u32; 6],
     ) {
+        self.stage(qid, tag, opcode, nsid, prp, cdw);
+        self.set(
+            if qid == 0 {
+                LINEAR_ASQ_DB
+            } else {
+                LINEAR_IOSQ_DB
+            },
+            tag,
+        );
+    }
+
+    /// The TCB and the entry of a command at its tag, with no doorbell.
+    fn stage(&self, qid: usize, tag: u32, opcode: u8, nsid: u32, prp: (u64, u64), cdw: [u32; 6]) {
         let mut tcb = [0u8; 128];
         tcb[0] = opcode;
         tcb[1] = if opcode & 1 != 0 { 2 } else { 1 };
@@ -318,14 +402,6 @@ impl Rig {
             entry[40 + 4 * i..44 + 4 * i].copy_from_slice(&word.to_le_bytes());
         }
         self.put(sq + u64::from(tag) * 64, &entry);
-        self.set(
-            if qid == 0 {
-                LINEAR_ASQ_DB
-            } else {
-                LINEAR_IOSQ_DB
-            },
-            tag,
-        );
     }
 
     /// The next completion of queue `qid`: its command id and its status,
@@ -450,6 +526,140 @@ fn flush_posts_its_completion_and_interrupt_after_backing_io_returns() {
     assert!(rig.line.0.load(Ordering::SeqCst));
     nvme.write(IO_CQ_HEAD, &2u32.to_le_bytes());
     assert!(!rig.line.0.load(Ordering::SeqCst));
+}
+
+/// The command id and the status of entry `index` of the I/O completion
+/// queue, once the controller posted it (phase `true` on the first lap).
+fn posted(memory: &GuestMemory, index: u64) -> Option<(u16, u16)> {
+    let mut entry = [0; 16];
+    memory
+        .read_slice(&mut entry, GuestAddress(IOCQ + index * 16))
+        .unwrap();
+    let status = u16::from_le_bytes([entry[14], entry[15]]);
+    (status & 1 != 0).then(|| (u16::from_le_bytes([entry[12], entry[13]]), status >> 1))
+}
+
+/// Card #2865: while the sync of a flush waits for the host's storage, a
+/// read submitted after the flush completes, and a write waits for the
+/// flush and runs after it. Before the fix the worker ran the sync under
+/// the controller, and the read waited behind it as long as the host took.
+#[test]
+fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+    };
+    rig.ans = Ans::new(
+        "apple/ans",
+        rig.memory.clone(),
+        rig.line.clone(),
+        Box::new(disk.clone()),
+        "vmlab-ans",
+        rig.sart.clone(),
+    )
+    .unwrap();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    let block1 = rig.disk.0.lock().unwrap()[4096..8192].to_vec();
+    let block0 = rig.disk.0.lock().unwrap()[..4096].to_vec();
+    rig.put(DATA + 0x1000, &[0xa5; 4096]);
+    // Tag 1 a flush, tag 2 a read of block 1, tag 3 a write of block 0.
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x02, 1, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    rig.stage(1, 3, 0x01, 1, (DATA + 0x1000, 0), [0; 6]);
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    for tag in 1u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    let started = std::time::Instant::now();
+    while posted(&rig.memory, 0).is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the read waits behind the flush's sync"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(posted(&rig.memory, 0), Some((2, 0)), "the read first");
+    let mut read = vec![0; 4096];
+    rig.memory
+        .read_slice(&mut read, GuestAddress(DATA))
+        .unwrap();
+    assert_eq!(read, block1);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(posted(&rig.memory, 1), None, "the flush still syncs");
+    assert_eq!(
+        rig.disk.0.lock().unwrap()[..4096],
+        block0[..],
+        "the write waits for the flush"
+    );
+    // A register read of the controller does not wait for the sync.
+    let mut csts = [0; 4];
+    nvme.read(0x1c, &mut csts);
+    assert_eq!(csts[0] & 1, 1);
+
+    disk.open();
+    let started = std::time::Instant::now();
+    while posted(&rig.memory, 2).is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(posted(&rig.memory, 1), Some((1, 0)), "then the flush");
+    assert_eq!(posted(&rig.memory, 2), Some((3, 0)), "then the write");
+    assert_eq!(rig.disk.0.lock().unwrap()[..4096], [0xa5; 4096][..]);
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 1);
+    assert!(rig.line.0.load(Ordering::SeqCst));
+}
+
+/// Card #2865: a snapshot waits for the flush in flight and for the
+/// commands behind it, so that the saved state holds none of them.
+#[test]
+fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+    };
+    rig.ans = Ans::new(
+        "apple/ans",
+        rig.memory.clone(),
+        rig.line.clone(),
+        Box::new(disk.clone()),
+        "vmlab-ans",
+        rig.sart.clone(),
+    )
+    .unwrap();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.put(DATA, &[0x3c; 4096]);
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x01, 1, (DATA, 0), [2, 0, 0, 0, 0, 0]);
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+    nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+    let opener = {
+        let disk = disk.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            disk.open();
+        })
+    };
+    nvme.quiesce();
+    opener.join().unwrap();
+    assert_eq!(posted(&rig.memory, 0), Some((1, 0)));
+    assert_eq!(posted(&rig.memory, 1), Some((2, 0)));
+    assert_eq!(rig.disk.0.lock().unwrap()[2 * 4096], 0x3c);
+    let saved = nvme.save_state().unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(state["after_flush"], serde_json::json!([]));
 }
 
 #[test]

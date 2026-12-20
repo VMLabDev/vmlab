@@ -180,3 +180,160 @@ one.
 - `guest/agent-proto`, `guest/agent/src/darwin.rs`, the composer's
   `content.rs`: our own.
 - Our model's logs, the guest's console by words and counts, on helios.
+
+# MS5b: the timing stops (card #2865)
+
+Card #2865, 2026-12-20. Base: `next` at `1e1d87e54`. Work folder on
+helios: `b2865`. Every boot is on a disk composed on helios from the
+branch (the compose test passed in 370 s), 8 vCPUs, 8 GiB, `com2`
+given, no display, no `gpu`, a copy-on-write copy a boot, two boots at a
+time beside other users' load (load average 14 to 25 of 32 threads),
+the agent client of MS5 from 8 s on, to the agent's answer, to the
+console's panic line or to 480 s. A thread monitor of the work folder
+read each thread of vmlab-hv every 0.1 s (state, system call, kernel
+wait channel, CPU time and run-queue delay from `/proc`), and `eu-stack`
+named the frames of our own binary in a window with no vCPU progress.
+By V6 and MD10 this section holds names, counts and host times only.
+
+## The result in short
+
+- R1. **The rate before: 0 of 10** (a1 to a10). Each boot ends at a
+  60 s busy timeout of the registry: S30 (the root) in 7, the S31 form
+  (`IOKit` and leaves) in 3, at 128 s to 153 s.
+- R2. **The I/O stalls are named and fixed** (F1, F2, D4). On `next`
+  the boot stands still for 30 s to 106 s of its first 160 s in windows
+  of 1 s to 20 s. In every window the ANS2's worker is in `fdatasync`
+  of the disk image under the controller's lock, and every vCPU is in
+  `WFI`. With D4 no such window is left.
+- R3. **The rate after D4: 1 of 10** (b1 to b9, c1). b4 answers the
+  hello at 452 s and runs `/bin/echo` with exit 0. The nine others end at
+  the same busy timeout, at 112 s to 132 s.
+- R4. **The busy timeout fires for speed alone** (F3 to F5). With the
+  stalls gone the boot is CPU bound on four vCPUs: vCPUs 0 to 3 run
+  100 % of a host CPU each from 40 s to the end, with no run-queue
+  delay, at 18 to 53 distinct PCs in 50 to 70 samples (real work, no
+  spin), and vCPUs 4 to 7, the second cluster, sit at one PC in `WFI`.
+  With the busy timeout's panic off as a measurement (`io=0`, d1),
+  kernelmanagerd checks in at 115.5 s and the agent answers at about
+  380 s. Nothing in the boot waits for the model in that phase.
+- R5. **S34 (the spinlock timeout) is not seen** in the 22 boots of
+  this card. Before D4 a vCPU that read a register of the NVMe block
+  waited for the worker, so for a running `fdatasync`, for seconds,
+  possibly with a lock of the guest held. D4 takes that wait out.
+- R6. **9 of 10 is not reached.** What is left went to a decision:
+  Q1 = O2, a card for the idle second cluster (see Q1).
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S35 | Every vCPU idle for 1 s to 20 s, 30 s to 106 s a boot, while the guest's clock runs on | the ANS2's worker runs a flush's `fdatasync` under the controller; reads behind it wait | from 47 s (a1 to a8) | Fixed by D4 |
+| S30, S31 | IOKit busy timeout of 60 s | the boot reaches the check-in of kernelmanagerd and of the DriverKit servers too late, CPU bound on four vCPUs | 112 s to 153 s | Open, Q1 = O2 (a card of its own) |
+| S34 | A spinlock timeout | not seen in 22 boots | none | Its likely cause (a vCPU held in the NVMe block for a host sync) is removed by D4 |
+
+## Measured
+
+- F1. Base, run a2: 7 windows of 1 s or more with less than 10 % of a
+  host CPU for all vCPUs together, 52.6 s of 158 s, the longest 19.6 s
+  at 101 s. a1: 26 windows, 105.8 s of 480 s. a3: 30.7 s. In every
+  window the thread `apple-ans-nvme` is in system call 75 (`fdatasync`)
+  with the wait channels `wait_log_commit`, `btrfs_sync_log`,
+  `wait_dev_flush` of the host's btrfs, and the vCPU threads in system
+  call 202 (`futex`).
+- F2. a4 at 50 s and 54 s, `eu-stack`: the eight vCPU threads in
+  `vcpu::emulated::wait` (the halt of `WFI`), the worker in
+  `fdatasync` under `RawImage::flush` under `Nvme::io`. The guest waits
+  for its disk: the commands behind the flush, its reads among them,
+  waited for the host's sync. virtio-blk had the same fault until card
+  #1625.
+- F3. After D4 (b1): the vCPUs' CPU time a 10 s bin is 40.6 s to 40.9 s
+  from 50 s on, run-queue delay 0.0 s to 0.3 s. By vCPU, 20 s bins:
+  vCPUs 0 to 3 19.7 s to 19.9 s each, vCPUs 4 to 7 0.5 s to 0.8 s.
+  d1 and d2 (to 480 s): the same to the end.
+- F4. The samples of c1 and e1 (every 1 s to 3 s from 30 s on, the
+  level and the process name of each vCPU): cores 0 to 3 run many
+  processes at EL0 and the kernel at EL2; cores 4 to 7 are at EL2 at
+  one PC in every sample. One console line of the CLPC holds the words
+  "fail" and "start". The scheduler of 13.5 keeps the work on the boot
+  cluster when no performance controller recommends the other (T3, the
+  thread group recommendation of `sched_amp_common.c`, as the author
+  recalls the published text). Why the CLPC does not start is not
+  measured: the PMP model of GPU YC3 writes no table into its shared
+  memory (`apple/pmp.rs`, mark D), and this card does not touch it.
+- F5. The busy timeout's wait starts at about 60 s to 70 s and the boot
+  needs until 115 s for kernelmanagerd's check-in (d1) and more for the
+  DriverKit servers. One boot in ten (b4) made it. The margin is not a
+  model fault: the emulator runs the four E cores at its speed, and the
+  machine's clock is the host's.
+
+## The change (one commit and a test)
+
+- **D4. The ANS2's flush syncs the image on a thread of its own**
+  (`47ce79696`, S35). The NVMe core runs the sync of a flush on the
+  linear queues on a thread of its own when its owner gives it a wake
+  (`Nvme::set_flush_wake`), as virtio-blk does since #1625: the reads
+  of the I/O queue run meanwhile, every other I/O command waits in
+  order (`Linear::Wait`, `Ans::after_flush`) and runs after the flush,
+  and the image sees nothing but reads between the steps of its flush
+  (`DiskImage::flush_start`). The worker of `AnsNvme` takes the flush on
+  when the sync returned. A snapshot waits for the flush and what waits
+  behind it; a reset abandons it. The PCI NVMe and an ANS2 without the
+  worker flush in place, as before. Tests:
+  `a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush`
+  (a disk whose sync waits on a gate: the read completes, the write and
+  the flush do not, and after the gate the flush then the write),
+  `a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it`.
+
+## The runs
+
+| Run | Build | End |
+|---|---|---|
+| a1 to a10 | `next`, `1e1d87e54` | busy timeout at 128.3 s to 153.0 s (a1: three panic lines, no answer by 480 s) |
+| b1 to b9, c1 | D4 (`47ce79696`); c1 with the sampler | busy timeout at 112.0 s to 132.4 s; b4 answers at 452 s, exit 0, no panic |
+| d1 | D4, `io=0 kextlog=0x4f` (measurement only) | check-in at 115.5 s, the agent answers at about 380 s |
+| d2 | D4, `io=0` (measurement only) | no panic, no answer by 480 s |
+| e1 | D4, the sampler with the PCs | stopped at 150 s for the samples (F4) |
+
+## Question for the operator (MS5b)
+
+- **Q1 (the busy timeout for speed alone).** O1: the time of the
+  `macos-m1` machine runs slower than the host's, at a fixed rate, so
+  that every limit of the guest scales with the emulator. That is A8's
+  statement (a time limit inside the guest does not fire because the
+  host is slow) built, and MC12n's O5; a design change of the machine,
+  so not made here (ST5, MQ5). O2: a card for the second cluster: why
+  the CLPC fails to start (the PMP's tables, GPU YC3's model), which
+  would give the boot the four idle vCPUs, about twice the speed, and
+  bring the agent's answer from about 380 s towards 200 s (task 3).
+  O3: accept the rate and run MC15 alone on an idle host.
+  Recommendation: O2 as the next card, since it is a fault of the model
+  and halves every later stage, and O1 after it if the rate is still
+  below 9 of 10.
+
+- **Decision (leader, 2026-12-20): Q1 = O2.** A card of its own finds
+  why the CLPC does not start and the second cluster stays idle. O1 (a
+  slower machine clock) comes only if the rate is still below 9 of 10
+  after that card, and then as a question to the operator, since it is a
+  design change. This card ends with D4 and the rate from 0 of 10 to 1
+  of 10; the 9 of 10 of its task moves to the O2 card and, if needed, O1.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `1e1d87e54`, the
+  clean checkout's `git status --porcelain` empty. After: see the
+  card's result.
+- The composed disk, the copies of each run, the monitor files, the
+  stacks of our own binary and the logs stayed in `b2865` on helios and
+  are removed at the end. No VM and no daemon of the card is left.
+- What left helios: counts, host times, the names of our own threads and
+  functions, the host kernel's wait channels, the names of processes and
+  of the registry's classes as in MS5, and whether a console line holds
+  a given word. No console line of an Apple program, no guest address
+  and no register value of the guest.
+
+## Sources read (MS5b)
+
+- T3, `pexpert/arm/pe_identify_machine.c` of `xnu-8796.141.3`, by a
+  fetch that answered which tree names it reads (the six frequencies of
+  the running CPU's node, no scale of the kernel's time). Facts only.
+- vmlab-hv's own `virtio/block.rs` (#1625) for the stepped flush.
