@@ -327,7 +327,9 @@ fn stored_slots(
     let what = "the end-of-tile program";
     let list = target::usc_list(words).map_err(|why| format!("{what}'s USC words: {why}"))?;
     let program = background::program(users, slot, base, &list, what)?;
-    let stores = background::tile_stores(&program).map_err(|why| format!("{what}: {why}"))?;
+    let uniforms = background::uniform_halves(users, slot, &list)?;
+    let stores =
+        background::tile_stores(&program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
     Ok(stores.iter().map(|s| s.slot).collect())
 }
 

@@ -4,6 +4,8 @@
 //! end-of-tile program (F4, F5 of `GZ26-REPORT.md`), the samples of the
 //! job and its sample locations (GX18). None of them needs a device.
 
+use std::collections::HashMap;
+
 use ash::vk;
 use vmlab_hv_agx::program::{Program, decode_run};
 
@@ -48,6 +50,18 @@ fn imgwblk(slot: u8, format: u8) -> String {
     format!("b1800080{slot:02x}4a0000{format:02x}00")
 }
 
+/// No uniform half whose value is known.
+fn none() -> HashMap<u16, u16> {
+    HashMap::new()
+}
+
+/// `mov r0l, u2l`: the 16-bit `mov` of `vmlab_hv_agx::isa` (opcode
+/// `1111110`, `mov` in bits 26:27 and 38:39) with destination field 0
+/// (`r0l`) and source field 0x104 (a 16-bit uniform, half 4), the fields
+/// as that table decodes them. Written from our table, not taken from a
+/// program of Apple's (YS2).
+const MOV_R0L_U2L: &str = "7e0004098000";
+
 fn program(main: &str) -> Program {
     Program {
         preamble: None,
@@ -66,11 +80,65 @@ fn the_stores_of_an_end_of_tile_program_are_its_offsets_and_formats() {
         ldimm(8),
         imgwblk(1, 0x0d)
     );
-    let stores = background::tile_stores(&program(&code)).unwrap();
+    let stores = background::tile_stores(&program(&code), &none()).unwrap();
     assert_eq!(stores, [store(0, 0, "i32"), store(8, 1, "srgba8")]);
     // An offset that is no constant loaded before the store.
-    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
+    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
     assert!(why.contains("not a constant"), "{why}");
+}
+
+/// Card #2867, GPU YC5, stop G15: Apple's driver of 13.5 moves the tile
+/// offset from a uniform half its USC words fill (`mov r0l, u<n>`, then
+/// the store). That half's value is the store's offset; a half no word
+/// fills is no constant, and the refusal names what wrote the register.
+#[test]
+fn a_tile_offset_moved_from_a_known_uniform_half_is_the_stores_offset() {
+    let code = program(&format!("{MOV_R0L_U2L}{}8800", imgwblk(0, 0x0d)));
+    let mov = &code.main[0];
+    assert_eq!(mov.op, vmlab_hv_agx::isa::Op::Mov);
+    assert_eq!(
+        (mov.srcs[0].kind, mov.srcs[0].value, mov.srcs[0].size),
+        (vmlab_hv_agx::isa::Kind::Uniform, 4, 16)
+    );
+    assert_eq!((mov.dests[0].value, mov.dests[0].size), (0, 16));
+    let uniforms = HashMap::from([(4, 8), (5, 0)]);
+    let stores = background::tile_stores(&code, &uniforms).unwrap();
+    assert_eq!(stores, [store(8, 0, "srgba8")]);
+    // The half is not filled by any uniform word.
+    let why = background::tile_stores(&code, &HashMap::from([(5, 8)])).unwrap_err();
+    assert!(why.contains("not a constant"), "{why}");
+    assert!(why.contains("Mov at +0x0 wrote it"), "{why}");
+    // A load of the offset from memory is named by its writer too.
+    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
+    assert!(why.contains("nothing before it in its part wrote it"), "{why}");
+}
+
+/// G15 in the translation of the end-of-tile program (the check of
+/// `background::end_of_tile`): the store whose offset a `mov` from a
+/// uniform half gives translates when the bindings give that half's value,
+/// to a store of the target behind that offset, and is refused without it.
+#[test]
+fn an_end_of_tile_store_of_an_offset_from_a_known_uniform_half_translates() {
+    use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+    let code = program(&format!("{MOV_R0L_U2L}{}8800", imgwblk(0, 0x0d)));
+    let mut bindings = Bindings {
+        tile: vec![(8, 0)],
+        samples: 1,
+        ..Bindings::default()
+    };
+    let why = translate(&code, Stage::Compute, &bindings).unwrap_err().to_string();
+    assert!(why.contains("not a known constant"), "{why}");
+    bindings.uniform_values = vec![(4, 8)];
+    let t = translate(&code, Stage::Compute, &bindings).unwrap();
+    let tiles: Vec<u32> = t.interface.tiles.iter().map(|i| i.slot).collect();
+    let images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();
+    assert_eq!((tiles, images), (vec![0], vec![0]));
+    // Another value of the half is another offset, here of no target.
+    bindings.uniform_values = vec![(4, 16)];
+    let why = translate(&code, Stage::Compute, &bindings).unwrap_err().to_string();
+    assert!(why.contains("no render target at tile offset 16"), "{why}");
 }
 
 /// Reviewer note F1 of #1845: the main program does not start with the
@@ -84,13 +152,13 @@ fn a_main_program_store_of_an_offset_the_preamble_set_is_refused() {
         main: decode_run(&hex(&main), "main").unwrap(),
     };
     let why =
-        background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
+        background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))), &none())
+            .unwrap_err();
     assert!(why.contains("set only in the preamble"), "{why}");
-    let stores = background::tile_stores(&with_preamble(format!(
-        "{}{}8800",
-        ldimm(4),
-        imgwblk(0, 0x09)
-    )))
+    let stores = background::tile_stores(
+        &with_preamble(format!("{}{}8800", ldimm(4), imgwblk(0, 0x09))),
+        &none(),
+    )
     .unwrap();
     assert_eq!(stores, [store(4, 0, "i32")]);
 }

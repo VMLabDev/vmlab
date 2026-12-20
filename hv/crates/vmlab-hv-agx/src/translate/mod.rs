@@ -315,6 +315,12 @@ pub struct Bindings {
     /// fragment program whose `zs_emit` runs them before it writes guest
     /// memory; `None` where the draw tests neither.
     pub zs_tests: Option<ZsTests>,
+    /// The values of the uniform halves the program's uniform words fill,
+    /// by half, where the caller knows them: an end-of-tile program of
+    /// Apple's driver of 13.5 moves its tile offset from one (card #2867,
+    /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
+    /// destination known. Empty elsewhere.
+    pub uniform_values: Vec<(u16, u16)>,
 }
 
 /// GZ33c (R6 of GZ32r): the depth and stencil tests a draw runs, as the
@@ -1502,6 +1508,29 @@ impl<'a> Tx<'a> {
                 self.write(&d, 0, v).ok_or_else(|| bad("dest"))?;
                 if ins.op == Op::Mov && s.kind == Kind::Imm {
                     self.know(&d, s.value as u64);
+                }
+                // A copy of uniform halves whose values the bindings give,
+                // and that no instruction of the program writes, is known
+                // (G15 of card #2867).
+                if ins.op == Op::Mov && s.kind == Kind::Uniform && s.size == d.size {
+                    let from: Option<Vec<u16>> = s
+                        .halves()
+                        .map(|h| {
+                            if self.written_uniforms.contains(&h) {
+                                return None;
+                            }
+                            self.bindings
+                                .uniform_values
+                                .iter()
+                                .find(|(u, _)| *u == h)
+                                .map(|(_, v)| *v)
+                        })
+                        .collect();
+                    if let Some(from) = from {
+                        for (h, v) in d.halves().zip(from) {
+                            self.known.insert(h, v);
+                        }
+                    }
                 }
                 // A copy of a known register is known: Mesa moves the
                 // packed texel offset of a sample this way (GZ10c).

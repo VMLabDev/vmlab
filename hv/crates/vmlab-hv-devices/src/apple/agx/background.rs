@@ -314,6 +314,36 @@ pub fn uniforms(
     Ok(out)
 }
 
+/// The halves of the uniform file that the uniform words of a list fill,
+/// each with its value from guest memory: what an end-of-tile program may
+/// move into a tile offset register (card #2867, GPU YC5, stop G15). A
+/// half no word fills is absent, not zero.
+pub fn uniform_halves(
+    users: &mut UserVm,
+    slot: u32,
+    list: &UscList,
+) -> Result<HashMap<u16, u16>, String> {
+    let mut out = HashMap::new();
+    for word in &list.uniforms {
+        let mut bytes = vec![0u8; word.size as usize * 2];
+        users.read(slot, word.buffer, &mut bytes).map_err(|f| {
+            format!(
+                "the uniform word of halves {} to {} at {:#x}: {f}",
+                word.start,
+                word.start + word.size - 1,
+                word.buffer
+            )
+        })?;
+        for (i, pair) in bytes.chunks_exact(2).enumerate() {
+            let half = word.start as usize + i;
+            if let Ok(half) = u16::try_from(half) {
+                out.insert(half, u16::from_le_bytes([pair[0], pair[1]]));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The check of [`Interface::zero_levels`](vmlab_hv_agx::translate::Interface)
 /// (#1890): each uniform half that an image load of the module takes as
 /// its level holds 0 in `uniforms`, the buffer [`uniforms`] filled. Any
@@ -434,6 +464,7 @@ pub fn background(
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
+        uniform_values: Vec::new(),
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
         super::draw::log_program(what, "refused", &program);
@@ -535,6 +566,9 @@ pub fn end_of_tile(
         what,
     )?;
     let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let mut uniform_values: Vec<(u16, u16)> =
+        uniform_halves(users, slot, &list)?.into_iter().collect();
+    uniform_values.sort_unstable();
     let bindings = Bindings {
         textures: Vec::new(),
         tile: tile.offsets.clone(),
@@ -564,6 +598,7 @@ pub fn end_of_tile(
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
+        uniform_values,
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;
@@ -596,7 +631,17 @@ pub fn end_of_tile(
 /// main program does not start with the preamble's registers (reviewer
 /// note F1 of #1845): each part has its own map, and a main-program store
 /// whose offset register only the preamble set is refused by name.
-pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
+///
+/// Apple's driver of 13.5 moves the offset from a uniform half instead
+/// (`mov r0l, u<n>`, card #2867, GPU YC5, stop G15): a `mov` of uniform
+/// halves that the job's uniform words fill (`uniforms`, from
+/// [`uniform_halves`]) is a constant too. Its generic end-of-tile program,
+/// which loads the offset from memory, stays refused, naming the
+/// instruction that wrote the register.
+pub fn tile_stores(
+    program: &Program,
+    uniforms: &HashMap<u16, u16>,
+) -> Result<Vec<TileStore>, String> {
     let mut out = Vec::new();
     let mut preamble_set: HashSet<u16> = HashSet::new();
     let parts = program
@@ -606,13 +651,32 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
         .chain(std::iter::once((&program.main, false)));
     for (code, in_preamble) in parts {
         let mut known: HashMap<u16, u16> = HashMap::new();
+        // The last instruction that wrote each half, for the refusal.
+        let mut writer: HashMap<u16, (Op, usize)> = HashMap::new();
         for ins in code {
-            if in_preamble {
-                for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+            for d in ins.dests.iter().filter(|d| d.kind == Kind::Reg) {
+                if in_preamble {
                     preamble_set.extend(d.halves());
+                }
+                for h in d.halves() {
+                    writer.insert(h, (ins.op, ins.offset));
                 }
             }
             match ins.op {
+                Op::Mov
+                    if ins.dests.first().is_some_and(|d| d.kind == Kind::Reg)
+                        && ins.srcs.first().is_some_and(|s| s.kind == Kind::Uniform) =>
+                {
+                    let (d, s) = (ins.dests[0], ins.srcs[0]);
+                    let from: Option<Vec<u16>> =
+                        s.halves().map(|h| uniforms.get(&h).copied()).collect();
+                    for (i, h) in d.halves().enumerate() {
+                        match from.as_ref().and_then(|v| v.get(i)) {
+                            Some(&v) if d.size == s.size => known.insert(h, v),
+                            _ => known.remove(&h),
+                        };
+                    }
+                }
                 Op::Ldimm16 | Op::Ldimm32 | Op::Mov
                     if ins.dests.first().is_some_and(|d| d.kind == Kind::Reg) =>
                 {
@@ -646,8 +710,12 @@ pub fn tile_stores(program: &Program) -> Result<Vec<TileStore>, String> {
                                 "the imgwblk at +{at:#x} of the main program: a tile offset register set only in the preamble, whose registers the main program does not keep"
                             ));
                         }
+                        let by = match writer.get(&(offset.value as u16)) {
+                            Some((op, at)) => format!("{op:?} at +{at:#x} wrote it"),
+                            None => "nothing before it in its part wrote it".into(),
+                        };
                         return Err(format!(
-                            "the imgwblk at +{at:#x}: a tile offset that is not a constant loaded before it"
+                            "the imgwblk at +{at:#x}: a tile offset that is not a constant loaded before it ({by})"
                         ));
                     };
                     if texture.kind != Kind::Ts {
@@ -710,6 +778,7 @@ pub fn tilebuffer(
         what,
     )?;
     let program = program(users, slot, fragment.usc_base, &list, what)?;
-    let stores = tile_stores(&program).map_err(|why| format!("{what}: {why}"))?;
+    let uniforms = uniform_halves(users, slot, &list)?;
+    let stores = tile_stores(&program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
     target::tilebuffer(targets, &stores)
 }

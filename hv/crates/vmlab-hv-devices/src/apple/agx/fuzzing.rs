@@ -611,6 +611,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 point_coord: Default::default(),
                 null_textures: Vec::new(),
                 zs_tests: None,
+                uniform_values: Vec::new(),
             };
             let _ = vmlab_hv_agx::translate::translate(&program, stage, &bindings);
         }

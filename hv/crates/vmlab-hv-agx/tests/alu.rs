@@ -702,6 +702,7 @@ fn bindings() -> Bindings {
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
+        uniform_values: Vec::new(),
     }
 }
 
