@@ -133,7 +133,16 @@ impl Dwc3 {
     /// without a device half.
     pub fn gate_on_phy(&mut self, phy: Arc<AtomicBool>) {
         if let Some(device) = self.device.as_mut() {
-            device.gate_on_phy(phy);
+            device.gate_on(phy);
+        }
+    }
+
+    /// Gate the USB 2.0 wires of the device half also on the port's eUSB2
+    /// repeater ([`crate::apple::cd321x::Cd321x::repeater`], phase macos-m1
+    /// MC6s, card #2857).
+    pub fn gate_on_repeater(&mut self, repeater: Arc<AtomicBool>) {
+        if let Some(device) = self.device.as_mut() {
+            device.gate_on(repeater);
         }
     }
 
