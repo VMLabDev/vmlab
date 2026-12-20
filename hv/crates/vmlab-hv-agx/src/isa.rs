@@ -1305,6 +1305,9 @@ struct Spec {
     exact_mask: u128,
     exact_value: u128,
     parts: Vec<Part>,
+    /// Bits the decoder takes, unread, only on the first instruction of a
+    /// part (offset 0), and refuses anywhere else (`Spec::first_only`).
+    first_only: u128,
 }
 
 impl Spec {
@@ -1318,7 +1321,18 @@ impl Spec {
             exact_mask: 0,
             exact_value: 0,
             parts: Vec::new(),
+            first_only: 0,
         }
+    }
+
+    /// A bit that no public source names, seen set only on the first
+    /// instruction of a program of Apple's driver (macos-m1 GPU YC5, Q1 of
+    /// the operator, 2026-12-20). The decoder takes it at offset 0 of a
+    /// part and does not read it; anywhere else it stays an unknown bit.
+    /// Mark TR (HM4): a guess one trace supports.
+    fn first_only(mut self, spec: &str) -> Spec {
+        self.first_only |= self.field(spec).mask();
+        self
     }
 
     fn field(&self, spec: &str) -> Field {
@@ -1436,6 +1450,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6 8", "11100010")
             .dest(Dalu, DEST1)
             .imm("imm", "16:47")
+            // G20 of YC5 (TR): bit 62 of the 8-byte form, on the first
+            // instruction of our triangle's fragment shader as Apple's
+            // compiler made it.
+            .first_only("62")
             .done(),
         Spec::new(Op::Mfsr, "mov", (4, 4))
             .exact("0:6 15", "01110010")
@@ -1583,16 +1601,21 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::Not, "not", "0101"),
         (Op::MovA, "mov_a", "0011"),
     ] {
-        t.push(
-            Spec::new(op, name, (6, 6))
-                .exact("0:6", "1111110")
-                .zero("15")
-                .zero("28:37 40:41")
-                .exact("26:27 38:39", opcode)
-                .dest(Dalu, DEST1)
-                .src(Alu, SRC1)
-                .done(),
-        );
+        let spec = Spec::new(op, name, (6, 6))
+            .exact("0:6", "1111110")
+            .zero("15")
+            .zero("28:37 40:41")
+            .exact("26:27 38:39", opcode)
+            .dest(Dalu, DEST1)
+            .src(Alu, SRC1);
+        // G16 of YC5 (TR): bit 46 of a `mov`, on the first instruction of
+        // the background program Apple's driver made for our clear.
+        let spec = if op == Op::Mov {
+            spec.first_only("46")
+        } else {
+            spec
+        };
+        t.push(spec.done());
     }
     for (op, name, opcode) in [
         (Op::Zero, "zero", "0000"),
@@ -2278,7 +2301,8 @@ pub fn decode_one(code: &[u8], offset: usize) -> Result<Instr, DecodeError> {
         if len > rest.len() {
             return Err(DecodeError::Truncated { offset });
         }
-        let unknown = masked & !s.known();
+        let first = if offset == 0 { s.first_only } else { 0 };
+        let unknown = masked & !s.known() & !first;
         if unknown != 0 {
             return Err(DecodeError::UnknownBit {
                 offset,
@@ -2427,6 +2451,30 @@ mod tests {
         // wait knows bits 0 to 8; bit 9 is set.
         let e = decode_one(&hex("3802"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 9, .. }), "{e}");
+    }
+
+    #[test]
+    fn the_unnamed_bit_of_a_programs_first_mov_or_ldimm32_is_taken_there_only() {
+        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 46 of a 6-byte `mov`
+        // (G16, the first instruction of the background program Apple's
+        // driver made for our clear) and bit 62 of an 8-byte `ldimm32`
+        // (G20, the first instruction of our triangle's fragment shader as
+        // Apple's compiler made it). Neither Mesa's AGX2.xml nor the
+        // applegpu documentation names them. The words are our own: the
+        // table's `mov r0, u2` and `ldimm $r0, 65535` with that one bit set.
+        let mov = "7e0184098040";
+        let ldimm = "e281ffff00000040";
+        assert_eq!(line(mov), " mov      r0, u2");
+        assert_eq!(line(ldimm), " ldimm    $r0, 65535");
+        // After another instruction the same bit is still unknown.
+        for (word, bit) in [(mov, 46), (ldimm, 62)] {
+            let code = hex(&format!("3800{word}"));
+            let e = decode_one(&code, 2).unwrap_err();
+            assert!(matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit), "{e}");
+        }
+        // Only that bit: bit 47 of the mov stays refused at offset 0.
+        let e = decode_one(&hex("7e0184098080"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
     }
 
     #[test]
