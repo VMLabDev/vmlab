@@ -464,7 +464,8 @@ and MD10 this section holds names, counts and host times only.
   made-up tree, which names two CPUs, boot two vCPUs. Test:
   `a_tree_that_names_more_cpus_than_the_machine_has_is_refused` (the
   made-up tree boots with 2 and 3 vCPUs and is refused with 1, by its
-  counts). vmlab's `macos-m1` profile gives 8 CPUs, so the refusal comes
+  counts). On helios (r1, v1) a machine of 4 vCPUs is refused before
+  its control socket, and one of 8 reaches the agent. vmlab's `macos-m1` profile gives 8 CPUs, so the refusal comes
   only for a machine that asks for fewer. Taking the CPUs that the
   machine lacks out of the tree would let a smaller machine boot. That
   is a change to the model with boots of its own, and is not made here.
@@ -500,6 +501,8 @@ and MD10 this section holds names, counts and host times only.
 | f5 | 4, none | none by 330 s | - | S36: 4 watchdog resets, no panic line |
 | x1 | 8, none, CPU time a vCPU | 219.9 s | exit 0 at 222.2 s | no panic (F2) |
 | x2 | 4, none, CPU time a vCPU | none by 200 s | - | S36: 3 watchdog resets (F3) |
+| r1 | 4, none, D6 (`5a14746a9`) | - | - | refused at the start, exit 2, naming 8 CPUs and 4 vCPUs |
+| v1 | 8, none, D6 (`5a14746a9`) | 227.1 s | exit 0 at 227.9 s | no panic |
 
 ## For Q1 of #2871
 
