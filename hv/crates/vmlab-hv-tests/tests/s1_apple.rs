@@ -1794,7 +1794,10 @@ fn m1n1_with_the_cold_patch_sends_gaid_in_capitals_and_the_host_answers() {
         assert!(log.contains(line), "the log lacks {line:?}\n{log}");
     }
     for skipped in ["usb1 A1 ", "usb1 A5 "] {
-        assert!(!log.contains(skipped), "the cold build runs A0 and A6\n{log}");
+        assert!(
+            !log.contains(skipped),
+            "the cold build runs A0 and A6\n{log}"
+        );
     }
     machine.wait_for("vmlab: restart now");
     let text = record_text(&std::fs::read(&disk).unwrap());
