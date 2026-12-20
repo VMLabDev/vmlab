@@ -445,10 +445,16 @@ fn a_machine_without_gpu_loses_the_gpus_nodes_and_one_with_gpu_keeps_them() {
         ]
     );
     for (node, _, _) in &filled.written {
-        assert!(!node.starts_with(SGX) && !node.starts_with(GPU_ASC), "{node}");
+        assert!(
+            !node.starts_with(SGX) && !node.starts_with(GPU_ASC),
+            "{node}"
+        );
     }
     for (node, _, _) in &filled.pending {
-        assert!(!node.starts_with(SGX) && !node.starts_with(GPU_ASC), "{node}");
+        assert!(
+            !node.starts_with(SGX) && !node.starts_with(GPU_ASC),
+            "{node}"
+        );
     }
     // The boot log names each node and its reason.
     for (removed, reason) in &filled.removed {
@@ -476,7 +482,10 @@ fn the_removal_line_names_a_node_or_a_property_of_a_node() {
         "the device tree's property made-up-property of /arm-io/made-up is taken out of the \
          tree in memory, the file is not changed (MQ4): made-up reason"
     );
-    assert!(removal_line("/arm-io/made-up", "r").starts_with("the device tree's node /arm-io/made-up is"));
+    assert!(
+        removal_line("/arm-io/made-up", "r")
+            .starts_with("the device tree's node /arm-io/made-up is")
+    );
 }
 
 #[test]

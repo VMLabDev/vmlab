@@ -168,7 +168,10 @@ fn the_legacy_receive_timeout_serves_a_driver_that_enables_only_it() {
     assert_eq!(uart.receive(b"h"), 1);
     assert!(!high(&line));
     write(&mut uart, UCON, UCON_RXTO_LEGACY_ENA | UCON_RXTHRESH_ENA);
-    assert!(high(&line), "the byte that waits times out in the legacy bit");
+    assert!(
+        high(&line),
+        "the byte that waits times out in the legacy bit"
+    );
     assert_ne!(read(&mut uart, UTRSTAT) & UTRSTAT_RXTO_LEGACY, 0);
     write(&mut uart, UTRSTAT, UTRSTAT_RXTO_LEGACY | UTRSTAT_RXTHRESH);
     assert!(high(&line), "a byte waits: the status stays");
@@ -178,7 +181,11 @@ fn the_legacy_receive_timeout_serves_a_driver_that_enables_only_it() {
     // Bytes after the open.
     assert_eq!(uart.receive(b"ok"), 2);
     assert!(high(&line));
-    assert_eq!(read(&mut uart, UTRSTAT) & UTRSTAT_RXTO, 0, "not the other bit");
+    assert_eq!(
+        read(&mut uart, UTRSTAT) & UTRSTAT_RXTO,
+        0,
+        "not the other bit"
+    );
     assert_eq!(read(&mut uart, URXH), u32::from(b'o'));
     assert_eq!(read(&mut uart, URXH), u32::from(b'k'));
     write(&mut uart, UTRSTAT, UTRSTAT_RXTO_LEGACY);

@@ -723,9 +723,15 @@ fn a_machine_without_gpu_boots_with_the_gpus_nodes_taken_out_of_its_tree() {
             .lines()
             .find(|line| line.contains(&format!("the device tree's node {node} is taken out")))
             .unwrap_or_else(|| panic!("no line for {node}\n{hv_log}"));
-        assert!(line.contains("declares no gpu") && line.contains("S32"), "{line}");
+        assert!(
+            line.contains("declares no gpu") && line.contains("S32"),
+            "{line}"
+        );
     }
-    assert!(!hv_log.contains("the device tree has no /arm-io/sgx"), "{hv_log}");
+    assert!(
+        !hv_log.contains("the device tree has no /arm-io/sgx"),
+        "{hv_log}"
+    );
     machine.quit();
 }
 
