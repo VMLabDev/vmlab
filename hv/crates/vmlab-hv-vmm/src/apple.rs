@@ -3334,6 +3334,7 @@ fn user_tree(
         chip_id: CHIP_ID,
     };
     let missing = macos_tree::check(&filled.tree, &model_map(desc), &machine).map_err(failed)?;
+    macos_tree::check_cpus(&filled.tree, desc.vcpus).map_err(failed)?;
     // A node that the removal table took out is named below with its
     // reason, not as a node the file lacks.
     for node in missing
