@@ -304,7 +304,7 @@ struct Streams {
     xattr: Vec<(u64, u64, u64, u64)>,
     /// stream -> its file data hashes (logical address, blocks, hash), in
     /// the tree's order.
-    hashes: BTreeMap<u64, Vec<(u64, u64, Vec<u8>)>>,
+    hashes: BTreeMap<u64, Vec<DataHash>>,
     /// inode -> the value of its embedded `com.apple.decmpfs` attribute.
     decmpfs: BTreeMap<u64, Vec<u8>>,
     /// stream -> (inode, size) of each `com.apple.ResourceFork` attribute
