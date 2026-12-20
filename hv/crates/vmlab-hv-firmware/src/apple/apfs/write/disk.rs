@@ -51,7 +51,7 @@ use super::super::volume::{
     APFS_VOL_ROLE_XART, Volume,
 };
 use super::super::{Source, Window};
-use super::added::{Added, AddedData, Both, CACHE_DIR, files_of};
+use super::added::{Added, AddedData, CACHE_DIR, files_of};
 use super::content::{
     BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
     read_firmlinks, read_template, vm_volume,
@@ -556,7 +556,7 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         None => read_firmlinks(&c, system)?,
     };
     // The system volume made again, sealed and with a snapshot (S9), its
-    // compressed files as plain data (S11).
+    // compressed files kept compressed (MC12m).
     let bs = c.block_size;
     let room = gpt::room_with(SECTOR, inputs.size, bs, ISC_SIZE)?;
     // The dyld shared cache of the OS cryptex, which the system volume
@@ -628,22 +628,20 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         crypto_sw: true,
     };
     // The container, and the file data of the system volume read from the
-    // user's container at the same addresses.
-    let decoded: Box<dyn Made + 's> =
-        Box::new(reseal::Decoded::new(inputs.container, remade.made)?);
+    // user's container at the same addresses; the data of the files it
+    // gained, from the OS cryptex.
     let made = match (inputs.cryptex, &gains) {
-        (Some(source), Some(g)) => Box::new(Both::new(
-            decoded,
-            Box::new(AddedData::new(source, &g.files, &remade.added)?),
-        )?),
-        _ => decoded,
+        (Some(source), Some(g)) => {
+            Some(Box::new(AddedData::new(source, &g.files, &remade.added)?) as Box<dyn Made + 's>)
+        }
+        _ => None,
     };
     let container = Composed {
         image: super::write(&spec)?,
         source: inputs.container,
         kept: system.kept.clone(),
         block_size: bs,
-        made: Some(made),
+        made,
     };
     // The iSC container and its three volumes (S15), the SEP firmware on
     // the first (S17).
