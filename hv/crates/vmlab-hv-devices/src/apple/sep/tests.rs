@@ -396,9 +396,10 @@ fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
         describe(alive()),
         "the control endpoint: the SEP's system is up"
     );
-    // The kernel's own message of that type, or any other on the control
-    // endpoint, gets a log line and no reply.
-    for kind in [CONTROL_ALIVE, 0x12, 0x2] {
+    // The kernel's own message of that type, or another on the control
+    // endpoint that sets up no buffer (card #2852), gets a log line and
+    // no reply.
+    for kind in [CONTROL_ALIVE, 0x12, 0x6] {
         assert_eq!(
             exchange(&mut sep, message(CONTROL_ENDPOINT, 1, kind, 0, 0)),
             []
@@ -472,6 +473,51 @@ fn the_discovery_says_that_each_named_endpoint_has_started() {
     assert_eq!(
         describe(started[0]),
         "the discovery: an endpoint has started"
+    );
+}
+
+/// Card #2852, stop S31: in the SEP's system the 13.5 kernel sets up the
+/// buffers of each of three started endpoints with four requests to the
+/// control endpoint, the types 4, 2, 5 and 3, each sent after the answer
+/// to the one before, with the endpoint as the parameter and a page or a
+/// length as the data. The control endpoint answers each with the type 1,
+/// the request's tag and data, and 0 as the parameter (T1; the parameter
+/// by the boots). The pages and lengths are made up.
+#[test]
+fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
+    assert_eq!((CONTROL_ACK, CONTROL_SETUP), (1, [4, 2, 5, 3]));
+    let mut sep = Sep::new("apple/sep");
+    // Before the SEP's system a request gets no answer.
+    let early = message(CONTROL_ENDPOINT, 5, 0x4, 0x17, 0x4_0000);
+    assert_eq!(exchange(&mut sep, early), []);
+    assert_eq!(sep.counts(), (0, 1));
+    boot(&mut sep);
+    let mut tag = 5;
+    for endpoint in [0x17, 0x18, 0x13] {
+        for (kind, data) in CONTROL_SETUP
+            .into_iter()
+            .zip([0x4_0000, 0x1, 0x8_0000, 0x1])
+        {
+            let request = message(CONTROL_ENDPOINT, tag, kind, endpoint, data);
+            assert_eq!(
+                exchange(&mut sep, request),
+                [message(CONTROL_ENDPOINT, tag, CONTROL_ACK, 0, data)]
+            );
+            tag += 1;
+        }
+    }
+    assert_eq!(sep.counts(), (5 + 12, 1));
+    // The control endpoint's other requests still get no answer: the
+    // kernel's type 0x14 among them, which it sends once.
+    for kind in [0x14, 0x6, 0x12] {
+        assert_eq!(
+            exchange(&mut sep, message(CONTROL_ENDPOINT, 1, kind, 0, 0)),
+            []
+        );
+    }
+    assert_eq!(
+        describe(early),
+        "the control endpoint: the set up of an endpoint's buffers, first"
     );
 }
 

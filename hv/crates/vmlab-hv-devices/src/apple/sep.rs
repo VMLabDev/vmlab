@@ -181,6 +181,25 @@ pub const CONTROL_ENDPOINT: u8 = 0x00;
 /// to 0x13 against the 13.5 kernel, in no text). Its tag, parameter and
 /// data are 0: the sweep sent it so, and the kernel took it.
 pub const CONTROL_ALIVE: u8 = 0xd;
+/// The type with which the control endpoint answers a request that sets
+/// an endpoint's lengths or pointers (T1: it "replies to incoming
+/// requests with a message type of 0x1", and with the input parameters
+/// on success, at least for the messages that set input or output
+/// lengths or pointers). The answer keeps the request's tag and data and
+/// has 0 as its parameter (mark TR, card #2852, stop S31: with the
+/// request's parameter, the endpoint, the 13.5 kernel's service takes
+/// the answer as a failure and panics at its start).
+pub const CONTROL_ACK: u8 = 0x1;
+/// The four requests of the 13.5 kernel on the control endpoint that set
+/// up an endpoint's OOL buffers, in the order it sends them, one after
+/// the answer to the other: the endpoint as the parameter, a page or a
+/// length as the data (mark TR, card #2852, stop S31: a trace, the
+/// types are in no text; T1 names such messages and four fits the two
+/// lengths and two pointers of an input and an output buffer). The
+/// kernel sends them for the three endpoints whose service has OOL
+/// buffers and waits for each answer: without them the key store's
+/// clients wait for the SEP.
+pub const CONTROL_SETUP: [u8; 4] = [0x4, 0x2, 0x5, 0x3];
 /// The type of a discovery message that names an endpoint (T2, T4).
 pub const DISCOVERY_ADVERTISE: u8 = 0;
 /// The type of the discovery message that says that an endpoint has
@@ -272,7 +291,11 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         "the control endpoint",
         None,
         &[
-            (0x1, "the acknowledgement of a request"),
+            (CONTROL_ACK, "the acknowledgement of a request"),
+            (0x4, "the set up of an endpoint's buffers, first"),
+            (0x2, "the set up of an endpoint's buffers, second"),
+            (0x5, "the set up of an endpoint's buffers, third"),
+            (0x3, "the set up of an endpoint's buffers, fourth"),
             (CONTROL_ALIVE, "the SEP's system is up"),
         ],
     ),
@@ -458,6 +481,13 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             Some(system(boot, message.tag))
         }
         (STAC_ENDPOINT, STAC_PING, Stage::System) => Some(vec![message]),
+        (CONTROL_ENDPOINT, kind, Stage::System) if CONTROL_SETUP.contains(&kind) => {
+            Some(vec![SepMessage {
+                kind: CONTROL_ACK,
+                param: 0,
+                ..message
+            }])
+        }
         _ => None,
     }
 }
