@@ -337,3 +337,62 @@ By V6 and MD10 this section holds names, counts and host times only.
   fetch that answered which tree names it reads (the six frequencies of
   the running CPU's node, no scale of the kernel's time). Facts only.
 - vmlab-hv's own `virtio/block.rs` (#1625) for the stepped flush.
+
+# MS5d: the PMP's DMA through `dart-pmp` (card #2876)
+
+Card #2876, 2026-12-20, finding F6 of MS5c (#2871). Base: `next` at
+`993602526`. Work folder on helios: `b2876`. Every boot is on a disk
+composed on helios from the branch, 8 vCPUs, 8 GiB, `com2` given, no
+display, no `gpu`, a copy-on-write copy a boot, the agent client of MS5
+from 8 s on, to the agent's answer or to the time. By V6 and MD10 this
+section holds names, counts and host times only.
+
+## The change
+
+- **D5. Stream 0 of `dart-pmp` is enabled at power-on, and the PMP's
+  RTKit writes its buffers through it** (`apple.rs`, `map::PMP_DART`,
+  `map::PMP_STREAM`). Before, the PMP's DMA closure wrote nothing, so
+  each entry of its system log was lost with the model's warning that
+  the buffer cannot take an entry. Now the DART is set up as `dart-sio`
+  is for the AES (stop Y2 of MC6y): the stream is enabled in
+  STREAMS_ENABLE from power-on with a TCR of 0, and the PMP writes
+  through the stream's tables as they are at each access
+  (`Dart::dma_write`), with no invalidation. The TCR still decides: a
+  stream the kernel has not given tables reaches nothing. Values of
+  ours only. Tests:
+  `the_pmps_system_log_lands_through_stream_0_of_dart_pmp` (the stream
+  enabled with a TCR of 0 at power-on and after a reset, and with tables
+  of ours the PMP's entry at the AP's power-on lands in RAM, the AP gets
+  `SYSLOG_LOG`, and the DART records no fault), and
+  `every_dart_without_a_master_answers_as_a_dart_at_reset` (STREAMS_ENABLE
+  of each idle DART at power-on, now with `dart-pmp`'s stream).
+
+## The runs
+
+| Run | Build | Model warnings: PMP buffer | Console lines with the PMP's entry | End |
+|---|---|---|---|---|
+| b1 | `next`, `993602526` | 1 | 0 | agent hello at 210.3 s, `/bin/echo` exit 0, no panic |
+| m1 | D5 (`70cec04a4`) | 0 | 1 | agent hello at 217.8 s, `/bin/echo` exit 0, no panic |
+| m2 | D5 (`70cec04a4`) | 0 | 1 | agent hello at 218.2 s, `/bin/echo` exit 0, no panic |
+
+b1 and m2 ran at the same time, m1 beside a build and the merge bar,
+all beside other users' load (load average 8 to 12 of 32 threads). No line of vmlab-hv's log names
+`dart-pmp` (no DART fault) in any run.
+
+## The stop
+
+No new stop: the boot reaches the agent's answer on `com2` as in MS5.
+S35 of MS5c is unchanged: each of the three runs has one console line of
+the CLPC with the words "fail" and "start". D5 is the DMA of MS5c's
+option O2 and is no answer to Q1.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `70cec04a4`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's
+  result.
+- The composed disk, the runs and their logs stayed in `b2876` on helios
+  and are removed at the end. No VM and no daemon of the card is left.
+- What left helios: counts, host times, and whether a console line holds
+  a given word or the model's own text. No console line of an Apple
+  program, no guest address and no register value of the guest.
