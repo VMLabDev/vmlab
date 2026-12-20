@@ -368,12 +368,14 @@ mod tests {
     #[test]
     fn round_trips_through_a_decoder() {
         for (w, h) in [(640, 480), (37, 21)] {
+            // A smooth image: what is lost is quantisation, not the 4:2:0
+            // chroma a hard colour edge gives up by design.
             let img = RgbImage::from_fn(w, h, |x, y| {
-                if (x / 8 + y / 8) % 2 == 0 {
-                    image::Rgb([230, 40, 40])
-                } else {
-                    image::Rgb([20, 20, 200])
-                }
+                image::Rgb([
+                    (x * 255 / w) as u8,
+                    (y * 255 / h) as u8,
+                    ((x + y) * 255 / (w + h)) as u8,
+                ])
             });
             let jpeg = encode(&img, 90);
             let back = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
@@ -387,7 +389,7 @@ mod tests {
                 }
             }
             let mean = total as f64 / f64::from(w * h * 3);
-            assert!(mean < 12.0, "{w}x{h}: mean error {mean}");
+            assert!(mean < 4.0, "{w}x{h}: mean error {mean}");
         }
     }
 }
