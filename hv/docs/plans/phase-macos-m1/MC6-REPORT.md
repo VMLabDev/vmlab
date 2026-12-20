@@ -11006,6 +11006,168 @@ the disk composed at `d40a0a197` (the checker accepts it).
   `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
 
+# MC12m: a boot without D2. The compressed files of the system volume stay compressed, sealed by their decoded data, and every boot reaches the stop that the boots with D2 reach. D2 is removed (card #2843)
+
+Card #2843, 2026-12-20. Base: `next` at `51ba23e75`. Work folder on
+helios: `b2843`. Source: Q2 of MC12d, decided then as "keep D2 until the
+chain is far enough, then test a boot without it". By V6 and MD10 this
+section holds names, counts, sizes, offsets and times only. No Apple
+binary was read or patched, and no setting turns a check of the guest
+off (ST5). The CPU model (#2836) and the m1n1 work (#2840) were not
+touched.
+
+## The result in short
+
+- R1. **The seal rule for a compressed file is not the one D2 assumed
+  was missing.** A boot with the compressed files kept as the image has
+  them and their resource fork streams hashed over the stored bytes ends
+  at 11.9 s host time: the APFS driver logs a data hash mismatch for the
+  first 16,384 bytes of a compressed data stream, decmpfs logs that the
+  verification failed with error 94, and the kernel panics (run n1, F1).
+- R2. **The cause** is in open XNU (T3, by MD2): `decmpfs_read_compressed`
+  (`bsd/kern/decmpfs.c` of `xnu-8796.141.3`) decodes the pages and hands
+  them, at the decoded offset, to `VNOP_VERIFY`. So the driver checks the
+  hashes of a compressed file against its decoded data. The stream that
+  the driver names is the inode's number plus one, the identifier of the
+  resource fork's stream.
+- R3. **Fixed (BD10 of `DESIGN.md`).** The composer keeps each compressed
+  file of the system volume as the image holds it: the inode with its
+  flags, the attribute `com.apple.decmpfs`, the resource fork's stream at
+  its blocks. The file data hashes of that stream are those of the
+  decoded data, in pieces of 16 KiB from the decoded offset 0, the last
+  padded with zeros. The checker of MC12a judges the stream the same way.
+- R4. **The boots.** Nine boots of the composed disk of the tip without
+  D2 and nine with D2: all eighteen end at the S27 trap of #2835, with 0
+  hash mismatches, 0 failed verifications and 0 decmpfs lines. 9 of 9
+  with D2 and 8 of 9 without it reach the SEP's alive line first (F4).
+- R5. **D2 is removed.** No test needs it. The system volume takes
+  5,160,333,312 bytes less on the disk (allocated bytes of the image).
+
+## What D2 was, and what was measured (task 1)
+
+D2 (MC12d) wrote each compressed file of the system volume as plain data.
+It rested on the measured fact that the Apple-sealed BaseSystem volume of
+the restore image holds no compressed file. MC12e found an Apple-sealed
+volume that does (the OS cryptex). The failure that led to D2 (S11) had
+the cause of S12, and no boot without D2 ran after the fix of S12.
+
+| Disk | Compose | Disk | Checker of MC12a | Compressed files on the system volume |
+|---|---|---|---|---|
+| with D2 (`07aed7740`, D2 switched on) | 325 s alone, 596 s beside the other compose | 42,949,672,960 bytes, 25,996,173,312 allocated | accepted, 0 violations, 1 note | none |
+| without D2, hashes of the stored bytes (`07aed7740`) | 456 s, beside the other compose | 20,815,319,040 allocated | accepted, 0 violations, 1 note | as below |
+| without D2, hashes of the decoded data (`4f7b02858`, the tip) | 303 s, alone | 20,835,840,000 allocated | accepted, 0 violations, 1 note, 28 s | kind 8: 91,362 files, each with a resource fork stream, 4,439,022,128 bytes in all. Kind 9: 17,112 files, no stream |
+
+- Alone on helios the compose takes 325 s with D2 and 303 s without it.
+  The compose without D2 still decodes every compressed file once, to
+  hash it. It no longer decodes them a second time when the disk is
+  written, and it writes 5.16 GB less.
+- The counts are of the composed system volume, by decmpfs kind
+  (`reseal::compressed_kinds`, printed by the real-image test).
+
+## The boots (task 2)
+
+Each row is one boot of a copy of the composed disk on the tip's
+vmlab-hv, eight vCPUs, stopped 4 s after our log names the Undefined
+Instruction trap (S27, MC12l), or after 200 to 240 s. "Stop" is the host
+time of the trap. Counts are of console lines that hold the word.
+
+| Run | Disk | Stop | Console lines | SEP alive | launchd lines | Boot task lines | Hash mismatch | decmpfs |
+|---|---|---|---|---|---|---|---|---|
+| n1 | without D2, stored-byte hashes | panic at 11.9 s | 1,491 | 0 | 3 | 0 | 1 | 2 |
+| m1 | without D2, decoded-data hashes (scratch) | 90.6 s | 2,014 | 1 | 122 | 67 | 0 | 0 |
+| d1 to d9 | with D2 | 39.7 to 108.6 s | 1,797 to 2,015 | 1 each | 122 each | 67 each | 0 | 0 |
+| b1 to b6, b8, b9 | the tip, without D2 | 38.8 to 75.1 s | 1,775 to 1,948 | 1 each | 122 each | 67 each | 0 | 0 |
+| b7 | the tip, without D2 | 22.6 s | 1,498 | 0 | 12 | 0 | 0 | 0 |
+
+The host times vary with the load of helios: d4, d5 and m1 ran beside a
+compose. Up to the trap the console of every boot that reached the
+alive line has the same counts of the words that were looked for (apfs,
+seal, hash, decompress, library, no such file, EIO, errno), within two
+lines, which are the lines of F3.
+
+- F1. **Run n1.** The driver's mismatch line names 16,384 bytes at
+  offset 0 of a compressed data stream, then decmpfs's verification
+  error 94, then the kernel panics in the start of the first process.
+- F2. **Run m1** (the design of R3 as a scratch edit, the checker not yet
+  changed) reaches the alive line and S27 with the counts of the D2
+  boots. The commit `55613ae08` is that design, with the checker.
+- F3. **The HFS probe.** In n1, b1 and b5 the kernel tries the HFS file
+  system's mount of the root device before the APFS one (three HFS lines
+  and one line of the HFS kext before them), then mounts APFS and goes on
+  as in the other boots. It is in 3 of 11 boots without D2, 0 of 9 boots
+  with D2 here, and 0 of the 46 boots of `b2831` and `b2837` (all with
+  D2) that reached the mount of the root. XNU's `vfs_mountroot` tries
+  the file systems in the order in which they were added (`vfs_subr.c`),
+  so the order depends on which kext started first. This was not traced
+  further. It changes no later count.
+- F4. **Run b7** took the trap of S27 (the same instruction in our log)
+  before the SEP's alive line, 22.6 s after the start, where every other
+  boot took it after the line. Its console up to the trap matches the
+  other boots, and after it the kernel's debugger cannot halt the other
+  CPUs. MC12l (F13) found that the time of S27 follows the guest's
+  progress. Without D2 the guest's kernel decodes the compressed files
+  itself on our CPU model, which runs code that a boot with D2 does not
+  run. Whether that moves S27 is not known before #2835 is fixed. One
+  boot of nine, so not counted as a stop of this card.
+
+## Tests
+
+- `a_compressed_file_of_the_users_volume_stays_compressed_and_sealed`
+  (`write/disk_tests.rs`, made-up files): the composed disk keeps a file
+  of kind 8 with its fork in a stream of three chunks and two of kind 9,
+  each with the compressed flag: the inode's flags and its attributes
+  are the source's, it has no data stream, the fork's stream reads back
+  as stored, its file data hashes are those of the decoded data, made by
+  the test, the checker accepts the disk read through the composer and
+  from the written file, and the count by kind is right.
+- `a_compressed_files_fork_is_sealed_by_its_decoded_data`
+  (`write/seal_tests.rs`): a sealed volume of the caller's records with a
+  compressed file whose fork is a stream of two blocks. The checker
+  accepts the hashes of the decoded data and refuses the hashes of the
+  stored bytes by the rule `file-data-hash`.
+- The test of D2, `a_compressed_file_of_the_users_volume_is_written_as_plain_data`,
+  is removed with D2.
+- On helios, `cargo test -p vmlab-hv-firmware --lib apple::apfs`: 176
+  passed, 0 failed. The real-image test
+  `the_users_restore_image_composes_a_disk_the_checker_accepts`, release,
+  at `4f7b02858`: passed.
+
+## Questions for the operator (MC12m)
+
+- **Q1 (F3).** The HFS probe before the APFS mount comes in 3 of 11 boots
+  without D2 and in none of 55 with D2. It does not change where a boot
+  ends. Decide whether a card should trace the order in which the file
+  systems register.
+- **Q2 (F4).** When #2835 fixes S27, the first boots of the tip read many
+  compressed files through the kernel's decoder. A difference between a
+  disk with and without D2 past S27 would show there first.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `07aed7740`. After:
+  see the card's result.
+- The composed disks, the boot sets and the logs stayed in `b2843` on
+  helios. The disks and the build folders were removed at the end. No VM
+  and no daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The tests use
+  made-up files. The numbers of this section are counts, sizes, times,
+  decmpfs kinds and one error number.
+- Slips, none in a commit. (1) The first look at run n1's decmpfs lines
+  printed the driver's mismatch line with the expected hash cut at 200
+  characters, and a second look printed the first 10 hex digits of the
+  computed hash. Both are hashes of 16 KiB of an Apple file. (2) Our
+  own log's line of the trap was printed for b6 and b7: it holds the
+  32-bit word of the trapping instruction.
+
+## Sources read (MC12m)
+
+- T3, open XNU `xnu-8796.141.3`: `bsd/kern/decmpfs.c`
+  (`decmpfs_read_compressed`, `VNOP_VERIFY`), `bsd/vfs/vfs_subr.c`
+  (`vfs_mountroot`), and `vfs_bio.c` with `buf.h` searched for a
+  function name, which they do not hold.
+- `MC6-REPORT.md` (MC12d, MC12e, MC12l) and `DESIGN.md` of this repo.
+- Our model's logs and the guest's console, on helios.
+
 # MC12k: S27 is fixed: the kernel clears three key enables of SCTLR for a user address space and runs on, and the model turned the kernel's keys off with them. S28, a lock timeout of the kernel, is fixed too: an exception return lost the event of `WFE`. With S24 fixed in `next` (MC12l) the chain stops at S29, a 60 s busy timeout of the IOKit registry, which is not shown to be of the CPU model
 
 Card #2836, 2026-12-19 and 20. Base: `next` at `d40a0a197`, then
