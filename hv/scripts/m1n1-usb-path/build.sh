@@ -20,6 +20,15 @@
 #     host came (`M1N1_REBOOT_S`, 0 for no restart). Its build/m1n1.bin is
 #     the stage 2 `m1n1/boot.bin` of a later try (M1N1-SETUP.md, MC6s).
 #
+#   M1N1_RECORD_LBAS=<a>,<b>,<c> M1N1_RECORD_TAG=<16 hex digits> build.sh <directory> record
+#     The record build (MC6t, card #2861): the replug build with
+#     vmlab-record.patch on top. It writes m1n1's console buffer, the page
+#     among it, into the three blocks <a>, <b> and <c> of the file that
+#     macOS made on VMLABBOOT (the NVMe namespace 1, blocks of 4096 bytes),
+#     after it found the header `VMLABREC <tag> <nn>` in each of them, and with a host it watches the enumeration for 20 s and
+#     restarts too (M1N1-SETUP.md, MC6t). The block numbers are the Mac's
+#     own: give them in the environment, never commit them.
+#
 #   build.sh <directory> stage1 <partition-uuid>
 #     The stage 1: m1n1 as it is at the tag, with `CHAINLOADING=1`, and the
 #     variable `chainload=<partition-uuid>;m1n1/boot.bin` after it, which
@@ -37,11 +46,17 @@ uuid=${3:-}
 [ "$dir" != "/" ] || { echo "m1n1-usb-path: refusing /" >&2; exit 1; }
 case "$mode" in
 page | replug) ;;
+record)
+	[[ "${M1N1_RECORD_LBAS:-}" =~ ^[1-9][0-9]*,[1-9][0-9]*,[1-9][0-9]*$ ]] ||
+		{ echo "m1n1-usb-path: record needs M1N1_RECORD_LBAS, three block numbers" >&2; exit 1; }
+	[[ "${M1N1_RECORD_TAG:-}" =~ ^[0-9a-f]{16}$ ]] ||
+		{ echo "m1n1-usb-path: record needs M1N1_RECORD_TAG, 16 hex digits" >&2; exit 1; }
+	;;
 stage1)
 	[[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
 		{ echo "m1n1-usb-path: stage1 needs a partition UUID" >&2; exit 1; }
 	;;
-*) echo "m1n1-usb-path: the mode is page, replug or stage1, not $mode" >&2; exit 1 ;;
+*) echo "m1n1-usb-path: the mode is page, replug, record or stage1, not $mode" >&2; exit 1 ;;
 esac
 mkdir -p "$dir"
 dir=$(realpath "$dir")
@@ -87,17 +102,23 @@ if [ "$mode" != stage1 ]; then
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/../m1n1-usb-role/vmlab-usb-role.patch" >&2
 	patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-path.patch" >&2
 	replug=
+	record=()
 	reboot=${M1N1_REBOOT_S:-}
-	if [ "$mode" = replug ]; then
+	if [ "$mode" = replug ] || [ "$mode" = record ]; then
 		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-usb-replug.patch" >&2
 		replug=1
 		reboot=${M1N1_REBOOT_S:-90}
 		[ "$reboot" != 0 ] || reboot=
 	fi
+	if [ "$mode" = record ]; then
+		patch -d "$src" -p1 --no-backup-if-mismatch <"$here/vmlab-record.patch" >&2
+		[ -n "$reboot" ] || { echo "m1n1-usb-path: the record build restarts, M1N1_REBOOT_S is not 0" >&2; exit 1; }
+		record=("VMLAB_RECORD_LBAS=$M1N1_RECORD_LBAS" "VMLAB_RECORD_TAG=$M1N1_RECORD_TAG")
+	fi
 	[ -z "$reboot" ] || [[ "$reboot" =~ ^[1-9][0-9]*$ ]] ||
 		{ echo "m1n1-usb-path: M1N1_REBOOT_S is a count of seconds" >&2; exit 1; }
 	build VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 ${replug:+VMLAB_USB_REPLUG=1} \
-		${reboot:+VMLAB_REBOOT_S=$reboot}
+		${reboot:+VMLAB_REBOOT_S=$reboot} "${record[@]}"
 else
 	build CHAINLOADING=1
 	# The variable as m1n1 reads one after its image: a line of text, then
