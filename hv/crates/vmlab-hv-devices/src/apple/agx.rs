@@ -186,6 +186,11 @@ pub const MSG_SHIFT: u32 = 48;
 pub const MSG_INIT: u64 = 0x81;
 pub const MSG_TX_DOORBELL: u64 = 0x83;
 pub const MSG_FWCTL: u64 = 0x84;
+/// The driver asks the firmware to halt (card #2860, GPU YC4c): on 0x21,
+/// m1n1's `HaltMsg` and Asahi's `MSG_HALT` ("Halt the firmware (?)").
+/// Apple's driver of 13.5 sends it 5 s after a job of its gave
+/// `ChannelError` (run g7, mark TR).
+pub const MSG_HALT: u64 = 0x85;
 /// The one message the driver takes from the firmware: on 0x20.
 pub const MSG_RX_DOORBELL: u64 = 0x42;
 /// The init data's kernel VA, its low 44 bits.
@@ -629,6 +634,13 @@ impl Firmware {
             (EP_DOORBELL, MSG_FWCTL) => {
                 ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))
             }
+            (EP_DOORBELL, MSG_HALT) if self.state.init.is_none() => {
+                self.once("a halt before the init message".into());
+            }
+            (EP_DOORBELL, MSG_HALT) => {
+                ring |=
+                    self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
+            }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
             )),
@@ -668,8 +680,12 @@ impl Firmware {
         }
         match which {
             DOORBELL_DEVCTRL => self.device_control(),
-            DOORBELL_KICKFW => self.with_engine(|engine, state, _| engine.run(&mut state.queues)),
+            DOORBELL_KICKFW => self.with_engine(|engine, state, _| {
+                engine.wake(&mut state.queues);
+                engine.run(&mut state.queues)
+            }),
             0..=0xb => self.with_engine(|engine, state, init| {
+                engine.wake(&mut state.queues);
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
                 engine.run(&mut state.queues);
             }),
