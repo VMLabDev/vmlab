@@ -891,6 +891,38 @@ fn a_render_target_takes_only_the_components_its_shader_writes() {
     assert_eq!(vulkan::write_mask(&[(0, 0)], 0), C::empty());
 }
 
+/// Card #2867 (GPU YC5, stop G14): a linear PBE's stride field is the
+/// stride less 4 as Mesa writes it and less 16 as Apple's driver of 13.5
+/// writes it; both decode to the row, a whole number of 16 bytes. The
+/// 1920 pixels of 4 bytes are the measured target's width (a structural
+/// number: its row is 7680 bytes).
+#[test]
+fn a_linear_stride_less_4_or_less_16_decodes_to_its_row() {
+    let pbe = |field: u32| {
+        let mut bytes = target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            [0, 1, 2, 3],
+            1920,
+            16,
+            0,
+            Layout::Linear { stride: 7680 },
+        );
+        let mut raw = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+        raw &= !(((1u128 << 21) - 1) << 104);
+        raw |= u128::from(field) << 104;
+        bytes[..16].copy_from_slice(&raw.to_le_bytes());
+        bytes
+    };
+    for field in [7680 - 4, 7680 - 16] {
+        let t = target::decode_pbe(0, &pbe(field)).unwrap_or_else(|why| panic!("{field}: {why}"));
+        assert_eq!(linear_stride(&t), 7680, "{field}");
+    }
+    // A row wider than the field gives is still refused by name.
+    let why = target::decode_pbe(0, &pbe(7680 - 32)).unwrap_err();
+    assert!(why.contains("a stride of 7664 bytes"), "{why}");
+}
+
 /// Card #2867 (GPU YC5, stop G13): Apple's driver of 13.5 binds its whole
 /// table of descriptors with one `Texture` word, more than there are
 /// render targets, and its end-of-tile program stores into one of them.
