@@ -25,7 +25,9 @@
 //!   `DSTS` has the link state 0 with a link and 4 (disconnected) without
 //!   one, and the halted bit while the run bit is clear. On a port whose
 //!   description gates the wires on the USB 2.0 PHY (MC6q, card #2840) the
-//!   link also needs [`crate::apple::atcphy::Usb2Phy::powered`].
+//!   link also needs [`crate::apple::atcphy::Usb2Phy::powered`], and on one
+//!   that gates them on the eUSB2 repeater (MC6s, card #2857)
+//!   [`crate::apple::cd321x::Cd321x::repeater`].
 //! - The host on the cable ([`Host`]) then enumerates the device: the
 //!   device descriptor, an address, the device descriptor again, the
 //!   configuration descriptor in two reads, and the first configuration.
@@ -254,9 +256,10 @@ impl Host {
 pub(super) struct DeviceSide {
     bus: Arc<dyn BusMemory>,
     link: Arc<AtomicBool>,
-    /// The USB 2.0 PHY's flag, when the port's wires also need the PHY
-    /// powered on for the device role (MC6q, card #2840).
-    phy: Option<Arc<AtomicBool>>,
+    /// The flags that the port's wires also need: the USB 2.0 PHY powered
+    /// on for the device role (MC6q, card #2840), the eUSB2 repeater in
+    /// step with it (MC6s, card #2857).
+    gates: Vec<Arc<AtomicBool>>,
     label: String,
     connected: bool,
     /// Where the next event goes in the event buffer.
@@ -287,7 +290,7 @@ impl DeviceSide {
         Self {
             bus,
             link,
-            phy: None,
+            gates: Vec::new(),
             label,
             connected: false,
             event_at: 0,
@@ -297,8 +300,8 @@ impl DeviceSide {
         }
     }
 
-    pub(super) fn gate_on_phy(&mut self, phy: Arc<AtomicBool>) {
-        self.phy = Some(phy);
+    pub(super) fn gate_on(&mut self, flag: Arc<AtomicBool>) {
+        self.gates.push(flag);
     }
 
     pub(super) fn enumeration(&self) -> &Enumeration {
@@ -356,14 +359,11 @@ impl DeviceSide {
     }
 
     /// The link follows the run bit and the port controller's flag, and
-    /// the PHY's flag on a port gated on it.
+    /// the flags of the gates of a port gated on the PHY or the repeater.
     pub(super) fn pump(&mut self, globals: &mut Globals) {
         let running = globals.get(DCTL) & DCTL_RUN_STOP != 0;
         let link = self.link.load(Ordering::SeqCst)
-            && self
-                .phy
-                .as_ref()
-                .is_none_or(|phy| phy.load(Ordering::SeqCst));
+            && self.gates.iter().all(|gate| gate.load(Ordering::SeqCst));
         if running && link && !self.connected {
             self.connected = true;
             self.host = Host::new();

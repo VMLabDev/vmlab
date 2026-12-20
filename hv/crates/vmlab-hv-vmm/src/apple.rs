@@ -2058,6 +2058,11 @@ fn validate_typec_host(desc: &MachineDescription) -> Result<(), VmmError> {
                 "apple_usb2_phy_gate gates the port of apple_typec_host, and there is none",
             ));
         }
+        if desc.apple_usb2_repeater_gate {
+            return Err(invalid(
+                "apple_usb2_repeater_gate gates the port of apple_typec_host, and there is none",
+            ));
+        }
         return Ok(());
     };
     if port >= map::DWC3.len() {
@@ -4427,6 +4432,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         if desc.apple_usb2_phy_gate && desc.apple_typec_host.map(usize::from) == Some(port) {
             log::info!("apple: the USB 2.0 wires of type C port {port} are gated on its PHY");
             parts.dwc3.lock().gate_on_phy(usb2phy_powered[port].clone());
+        }
+        // MC6s (card #2857): and on the eUSB2 repeater, which the port
+        // controller puts in step with the PHY by a new connection made
+        // while the PHY is off.
+        if desc.apple_usb2_repeater_gate && desc.apple_typec_host.map(usize::from) == Some(port) {
+            log::info!("apple: the USB 2.0 wires of type C port {port} pass its eUSB2 repeater");
+            let mut controller = hpm.lock();
+            controller.watch_phy(usb2phy_powered[port].clone());
+            parts.dwc3.lock().gate_on_repeater(controller.repeater());
         }
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;

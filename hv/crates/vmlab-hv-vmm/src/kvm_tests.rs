@@ -1055,6 +1055,7 @@ fn real_kernel_boots_and_resets() {
         apple_dcp_endpoints: Vec::new(),
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
+        apple_usb2_repeater_gate: false,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
