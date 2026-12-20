@@ -1897,67 +1897,99 @@ purpose: build the `replug` mode with the fix instead), copied by G13
 and G14, and zeus runs the proxy client of MZ3 on `/dev/ttyACM0` as the
 read script of "What is on zeus" does.
 
-## The wire question: the DFU test, and the operator's steps if the path carries no data (card #2863, MC6u)
+## The wire, the data role, and USB WORKS (card #2863, MC6u)
 
-Card #2863, 2026-12-20. Try 4 of #2861 (MC6t, the `kis` build) put the
-USB 2.0 wires of the port nearest the hinge (`hpm0`) on the port
-controller's own debug USB for 20 s, and zeus's kernel log had no USB
-line in that window. That device does not pass the SoC, the PHY or the
-DWC3, so the question is now whether the path from the Mac's port to
-zeus carries data at all. The DFU test answers it without m1n1.
+Card #2863, 2026-12-20. Codes continue MC6t: `T` (a try), `R` (a
+reading), `C` (a cause), `MR` (a risk); `W` is the DFU test. The page
+values of each try stay in the card's worklog and on m1
+(`/Users/vmlab/m1n1-stub/b2863/`), not here (Q35 = O2).
 
 ### The DFU test (W)
 
-- **W1. Same cable, same ports**: the cable stays in zeus (bus 3, port
-  7) and in the Mac's port nearest the hinge, the charger in the other
-  port.
-- **W2. DFU mode**, by Apple's support article "Revive or restore a Mac
-  with Apple silicon" for a notebook: shut the Mac down, then hold the
+- **W1.** The operator put the Mac in DFU mode (shut down, then the
   power button with the left Control, the left Option and the right
-  Shift keys for about 10 s, let go of the three keys and keep the
-  power button down until zeus shows the device (the screen stays
-  dark).
-- **W3. Read zeus**, read only: `lsusb` (an Apple device `05ac:1281`,
-  or `05ac:1227` on older Macs), `lsusb -t` for bus 3, `journalctl -k`
-  for the minute of W2.
-- **W4. Back to macOS**: hold the power button for 10 s, then press it
-  once. The startup disk is not changed by DFU mode; `sudo bless
-  --getBoot` must still name `Macintosh HD` (G8).
+  Shift for about 10 s, then the power button alone), and a zeus reader
+  ran `lsusb`, `lsusb -t` and `journalctl -k`, read only. The serial
+  string of the DFU device holds identity values: it is never written
+  down.
+- **W2. On the USB-A to USB-C cable** (zeus port 3-7) zeus showed no
+  Apple device and no USB kernel line; a phone on the same cable and
+  port showed nothing either. **That path carries no data**, so tries 1
+  to 4 (#2857, #2861) had no working wire.
+- **W3. On a USB-C to USB-C cable** from the Mac's port nearest the
+  hinge (`hpm0`, `usb0`) to zeus usb **3-6**, zeus enumerated the Apple
+  DFU device at high speed. The wires of `hpm0` carry USB 2.0 data on
+  that cable.
 
-### What the result decides (W)
+### The tries on the USB-C to USB-C cable (T)
 
-- **W5. The Apple DFU device shows on zeus**: the cable, the zeus port
-  and the Mac port's USB 2.0 wires carry data. Then try 4's silence
-  belongs to the debug USB of the port controller or to m1n1's switch to
-  it, and the causes of MC6t come back with that fact; the chain goes on
-  over builds by G5 to G11 (one build per cause).
-- **W6. Nothing shows on zeus**: the path does not carry data, and no
-  m1n1 build can be judged on it. The operator does one step of O1 to
-  O4 at a time, and the factory repeats W3 (then the last build, by G9)
-  after each.
+| Try | Build (`m1n1/boot.bin`, SHA-256) | Cause tried | Result |
+|---|---|---|---|
+| T5, 11:29 (overseer) | kis, `3ebfb139` (#2861) | the wire alone | `hpm0`'s data status was the USB 2.0 device before m1n1 and the data host after `usb_init()`: no attempt (the gate wants the device role) |
+| T6, 11:40 | swuf, `b35a5d6a` | C13, the data role | the role step's `SWUF` and three more of the swuf watch were rejected; the port stayed the data host; no attempt |
+| T7, 11:54 | nos0, `4ef05eb4` | C14, power state 0 | `hpm0` stayed the USB 2.0 device; A0 (m1n1 as it is) got a bus reset at once; the host gave the device **address 11**; `vmlab: USB WORKS on usb0` |
 
-### The operator's steps if the path carries no data (O)
+Each try was copied, checked and started as G13 and G14 of MC6t, and
+each came back to macOS by itself within 2 minutes.
 
-| Step | What changes | What zeus shows if it was the cause |
-|---|---|---|
-| O1 | A cable known to carry data (checked first on zeus with a phone that `lsusb` lists) in place of the present one | The DFU device on W3 with the new cable: the old cable is charge only or broken |
-| O2 | A USB-C to USB-C cable, if zeus has a USB-C port | The DFU device on a different controller and cable type: the USB-A path was the fault |
-| O3 | Another USB-A port of zeus, on another controller if it has one (`lsusb -t` names the buses) | The DFU device on the new bus: zeus's port 7 of bus 3 is the fault |
-| O4 | A powered USB hub between zeus and the cable | The hub on zeus, and the DFU device under it: the port's power or signal level was the fault |
+### What the tries say (R, C)
 
-If none of O1 to O4 shows the DFU device, the Mac's port is the
-remaining suspect: the same test on the Mac's other port (the charger
-moved to the hinge port) tells it, though m1n1's DFU-port builds serve
-only `hpm0`.
+- **R19.** Before m1n1's `usb_init()` the port controller of `hpm0` is
+  the data device of zeus (data status bits 0, 4 and 7) on both
+  cables. On the USB-C to USB-C cable, once `usb_init()` takes it to the
+  system power state 0 (`SSPS`), it becomes the data host (status bit
+  6 on, data status bit 7 off) within milliseconds. A USB-A cable has
+  no power delivery partner to swap with, which is why tries 1 to 4
+  kept the device role.
+- **R20.** macOS 26.6 is the data host on the USB-C to USB-C cable too
+  (`ioreg`, `Port-USB-C@1`, `DataRole` "Host", CC only), so the
+  controller's power state 0 behaves as macOS's policy. R16 of MC6t
+  (the device role under macOS) was read on the USB-A cable.
+- **C13. The data role after power state 0.** `SWUF` (the swap to the
+  upstream facing port of Linux's `tps6598x_dr_set`) is answered
+  "rejected" on this link (T6), so the swap cannot be asked back.
+- **C14. Keep `hpm0` out of power state 0.** With `usb_init()` sending
+  `SSPS` to every controller but `hpm0` (`vmlab-usb-nos0.patch`), the
+  port stays the data device, and m1n1's own USB path works with no
+  other change: A0 is m1n1 v1.9.9's bring-up of the PHY and the DWC3.
+  **The fix is C14 alone.**
 
-### What macOS sees on the port (read on 2026-12-20, read only)
+### What this corrects in MC6s and MC6t
 
-`ioreg` on m1 under macOS 26.6, read by #2863: the hinge port reports a
-connection with its CC, USB 2.0 and USB 3 transports active in the
-device data role, and the charger's port a connection with CC only. So
-the Mac sees the zeus cable as a data partner by CC. That does not
-answer the wire question: a charge-only USB-A to USB-C cable has the
-same pull-up on CC as a data cable, and no data line is used for it.
+Every try before T5 ran with a cable that carries no data. So the
+results of MC6q, MC6s and MC6t on the Mac ("no host", "sof still none",
+the DWC3 in suspend with no event) say nothing about m1n1 or the SoC,
+and their causes are not shown either way: L8 (the repeater, MC6s), C10
+(macOS's restriction held in the controller) and C11 (the wires as far
+as the Mac's port, MC6t) are withdrawn as conclusions. The model work
+of those cards (the PHY and repeater gates, the record) stands as
+model work. T7 shows that none of the attempts A1 to A7 is needed.
+
+### The proxy setup
+
+- **The wire.** A USB-C to USB-C cable from the Mac's port nearest the
+  hinge (`hpm0`, the DFU port, `usb0`) to zeus usb 3-6; the charger in
+  the other port. The USB-A cable of zeus 3-7 carries no data.
+- **The build.** m1n1 v1.9.9 with `usb_init()` leaving `hpm0` in the
+  power state iBoot left (`vmlab-usb-nos0.patch`, `VMLAB_USB_NOS0=1`).
+  The `nos0` mode of `build.sh` is the try build: it records, watches
+  the enumeration for 20 s and restarts the Mac. A build that stays in
+  the proxy for #2815 is the same change without the record and the
+  restart; that needs a hand at the Mac (or the proxy client's reboot)
+  to get back to macOS, and it is not built by this card.
+- **On zeus**, the device is m1n1's proxy (`ttyACM` and the USB id of
+  m1n1's gadget); the proxy client of MZ3 runs on it as the read script
+  of "What is on zeus" does. This card had no lease of zeus, so T7's
+  enumeration is read from the m1n1 side only (the address the host
+  gave).
+
+### Risks of the MC6u builds (MR)
+
+- **MR31. `hpm0` out of power state 0.** The controller stays in the
+  state iBoot left while m1n1 runs; the charger is on `hpm1`, which
+  still gets `SSPS`. The Mac came back to macOS normally after T7.
+- **MR32. The swuf watch** sends at most three `SWUF` per port, and
+  only on a port with a USB 2.0 connection without the device role.
 
 ## Sources
 
