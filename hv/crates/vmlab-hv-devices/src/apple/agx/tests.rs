@@ -1433,6 +1433,39 @@ fn a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick() {
     assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
 }
 
+/// P3 (card #2867, GPU YC5): Apple's driver of 13.5 rings the vertex
+/// doorbell of a render and then writes the pipe message of its fragment
+/// queue with no doorbell (measured: the doorbells 0x10 and 0x0, and one
+/// message waiting in the fragment channel of priority 0 five seconds
+/// later). The firmware takes that message at its next look: the
+/// fragment job runs, and its slot fires in a `Flag` of its own.
+#[test]
+fn a_pipe_message_with_no_doorbell_is_taken_at_the_firmwares_next_look() {
+    let (mut asc, scene, seen) = gpu_with_job();
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 1);
+    assert_eq!(look(&mut asc), vec![]);
+    // The message and no doorbell.
+    let _ = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        event(&scene, 0),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
+    );
+    assert_eq!(
+        event(&scene, 1),
+        (event_msg::FLAG, [1 << fuzzing::FRAG_SLOT, 0, 0, 0])
+    );
+    // Taken once: the next look finds nothing.
+    assert_eq!(look(&mut asc), vec![]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+}
+
 /// A renderer that takes the given nanoseconds of the clock it shares and
 /// returns `Ok`.
 struct Slow(Arc<std::sync::atomic::AtomicU64>, u64);

@@ -379,6 +379,18 @@ pub fn fault_info(va: u64, write: bool, level: u8, unit: u8, vm_slot: u32) -> u6
 /// CDM's.
 pub const FAULT_UNITS: [u8; 3] = [0xa7, 0x0e, 0xa2];
 
+/// Whether a message waits in any pipe channel (card #2867): its read
+/// pointer is not its write pointer. A channel whose state does not map
+/// waits for nothing here: [`Engine::take_pipe_messages`] says so.
+pub fn pipe_message_waits(vm: &KernelVm, pipes: &[[Ring; 3]]) -> bool {
+    pipes.iter().flatten().any(|ring| {
+        matches!(
+            (vm.read_u32(ring.state), vm.read_u32(ring.state + 0x20)),
+            (Ok(r), Ok(w)) if r != w
+        )
+    })
+}
+
 /// What a job owes the driver when it ends, read before it runs: its
 /// stamp, value and slot (`JobMeta`), and the firmware stamp of its
 /// finalize operation with its value.
@@ -782,6 +794,8 @@ impl Engine<'_> {
     /// A pipe doorbell: `which` is the pipe type in bits 1:0 and the
     /// priority in bits 3:2 (`run_job` of `gpu.rs`). Every message of that
     /// pipe channel names a work queue, which joins the queues with work.
+    /// Then the firmware takes what waits in every other pipe channel
+    /// ([`Self::take_pipe_messages`]).
     pub fn pipe_doorbell(&mut self, pipes: &[[Ring; 3]], state: &mut QueueState, which: u64) {
         let (kind, set) = ((which & 3) as usize, (which >> 2) as usize);
         let Some(ring) = pipes.get(set).and_then(|rings| rings.get(kind)).copied() else {
@@ -790,9 +804,36 @@ impl Engine<'_> {
             ));
             return;
         };
-        let Some((mut rptr, wptr)) = self.pointers("a pipe channel", &ring, 0x20) else {
+        self.take_channel(&ring, kind, state);
+        self.take_pipe_messages(pipes, state);
+    }
+
+    /// The messages of every pipe channel, rung or not (card #2867, GPU
+    /// YC5, mark TR): Apple's driver of 13.5 writes the pipe message of a
+    /// render's fragment queue after it rang the vertex doorbell of the
+    /// same render, and rings no doorbell for it (measured: the doorbells
+    /// 0x10 and 0x0 and no other, and the fragment channel of priority 0
+    /// with one message waiting 5 s later). It then asks for 0x85 and,
+    /// when the job still waits, for the crash log, and the kernel panics
+    /// in its recovery. So the firmware takes the messages of each channel
+    /// whenever it looks: at a doorbell, a kick and the machine's poll.
+    pub fn take_pipe_messages(&mut self, pipes: &[[Ring; 3]], state: &mut QueueState) {
+        for rings in pipes {
+            for (kind, ring) in rings.iter().enumerate() {
+                self.take_channel(ring, kind, state);
+            }
+        }
+    }
+
+    /// Every message of one pipe channel, from the firmware's read pointer
+    /// to the driver's write pointer.
+    fn take_channel(&mut self, ring: &Ring, kind: usize, state: &mut QueueState) {
+        let Some((mut rptr, wptr)) = self.pointers("a pipe channel", ring, 0x20) else {
             return;
         };
+        if rptr == wptr {
+            return;
+        }
         while rptr != wptr {
             let at = ring.ring + u64::from(rptr) * pipe::SIZE;
             match self.pipe_message(at) {

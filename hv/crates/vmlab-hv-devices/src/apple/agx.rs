@@ -537,10 +537,17 @@ impl Firmware {
                 log::info!("{}: the firmware is in the handoff", self.id);
             }
         }
-        if self.state.queues.idle() {
+        // A pipe message the driver rang no doorbell for (card #2867).
+        let waits = self
+            .state
+            .init
+            .as_ref()
+            .is_some_and(|init| queue::pipe_message_waits(&self.vm, &init.pipes));
+        if self.state.queues.idle() && !waits {
             return false;
         }
-        self.with_engine(|engine, state, _| {
+        self.with_engine(|engine, state, init| {
+            engine.take_pipe_messages(&init.pipes, &mut state.queues);
             engine.resume(&mut state.queues);
             engine.run(&mut state.queues);
         })
@@ -680,8 +687,9 @@ impl Firmware {
         }
         match which {
             DOORBELL_DEVCTRL => self.device_control(),
-            DOORBELL_KICKFW => self.with_engine(|engine, state, _| {
+            DOORBELL_KICKFW => self.with_engine(|engine, state, init| {
                 engine.wake(&mut state.queues);
+                engine.take_pipe_messages(&init.pipes, &mut state.queues);
                 engine.run(&mut state.queues)
             }),
             0..=0xb => self.with_engine(|engine, state, init| {
