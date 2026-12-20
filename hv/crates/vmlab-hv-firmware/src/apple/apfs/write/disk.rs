@@ -51,7 +51,7 @@ use super::super::volume::{
     APFS_VOL_ROLE_XART, Volume,
 };
 use super::super::{Source, Window};
-use super::added::{Added, AddedData, CACHE_DIR, files_of};
+use super::added::{Added, AddedData, CACHE_DIR, DRIVERKIT_CACHE_DIR, files_of};
 use super::content::{
     BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
     read_firmlinks, read_template, vm_volume,
@@ -404,10 +404,12 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
     })
 }
 
-/// The files of the dyld shared cache in the cryptex's container `cc`:
-/// those of [`CACHE_DIR`] of its one volume, and the names of the files
-/// there that are left out. A container with no volume, or with several,
-/// is refused by their count.
+/// The files of the dyld shared caches in the cryptex's container `cc`:
+/// those of [`CACHE_DIR`] of its one volume, then those of
+/// [`DRIVERKIT_CACHE_DIR`] where the volume has that directory (card
+/// #2852, stop S31), and the names of the files there that are left out,
+/// with a note for a cryptex without the second directory. A container
+/// with no volume, or with several, is refused by their count.
 fn cache_of<'a, 's>(
     cc: &'a Container<'s>,
     time: u64,
@@ -422,7 +424,7 @@ fn cache_of<'a, 's>(
             volumes.len()
         ));
     };
-    let (files, left_out) =
+    let (mut files, mut left_out) =
         files_of(cc, v, CACHE_DIR).map_err(|e| format!("the OS cryptex: {e}"))?;
     if files.is_empty() {
         return Err(format!(
@@ -435,15 +437,15 @@ fn cache_of<'a, 's>(
             }
         ));
     }
-    Ok((
-        Added {
-            c: cc,
-            dir: CACHE_DIR.to_string(),
-            files,
-            time,
-        },
-        left_out,
-    ))
+    if v.lookup(cc, DRIVERKIT_CACHE_DIR).is_ok() {
+        let (more, more_left_out) =
+            files_of(cc, v, DRIVERKIT_CACHE_DIR).map_err(|e| format!("the OS cryptex: {e}"))?;
+        files.extend(more);
+        left_out.extend(more_left_out);
+    } else {
+        left_out.push(format!("{DRIVERKIT_CACHE_DIR} (not in the cryptex)"));
+    }
+    Ok((Added { c: cc, files, time }, left_out))
 }
 
 /// The system volume of a composed disk.
@@ -456,10 +458,12 @@ pub struct System {
     /// The blocks of its file data, at the addresses the user's container
     /// has them: (first block, count), sorted.
     pub kept: Vec<(u64, u64)>,
-    /// The files of the dyld shared cache it gained from the OS cryptex,
-    /// each by its name and its size in bytes; empty without a cryptex.
+    /// The files of the dyld shared caches it gained from the OS cryptex,
+    /// each by its name and its size in bytes, a file of the DriverKit
+    /// cache by its path ([`super::added::AddedFile::shown`]); empty
+    /// without a cryptex.
     pub cache: Vec<(String, u64)>,
-    /// The files of the cryptex's cache directory that it did not gain,
+    /// The files of the cryptex's cache directories that it did not gain,
     /// each by its name and the reason ([`super::added::files_of`]).
     pub cache_left_out: Vec<String>,
 }
@@ -609,7 +613,7 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         snapshot: remade.snapshot,
         kept: remade.kept,
         cache: gains.as_ref().map_or(Vec::new(), |g| {
-            g.files.iter().map(|f| (f.name.clone(), f.size)).collect()
+            g.files.iter().map(|f| (f.shown(), f.size)).collect()
         }),
         cache_left_out: left_out,
     };

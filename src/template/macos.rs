@@ -810,7 +810,7 @@ pub fn prepare_from(
     }
     if !composed.cache_left_out.is_empty() {
         log(format!(
-            "macos-m1: files of the OS cryptex's dyld shared cache directory left out: {}\n",
+            "macos-m1: files of the OS cryptex's dyld shared cache directories left out: {}\n",
             composed.cache_left_out.join(", ")
         ));
     }

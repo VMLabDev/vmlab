@@ -56,9 +56,20 @@
 //!   on [`DISCOVERY_ENDPOINT`] for each endpoint of [`ENDPOINTS`] that has
 //!   a four-character name: the type [`DISCOVERY_ADVERTISE`], the
 //!   endpoint's number as the parameter, the name as the data, first
-//!   character in the high byte. T1 says that the data of a discovery
-//!   message can also be the sizes of an endpoint's shared buffers. No
-//!   text gives that message's type, so the model sends none.
+//!   character in the high byte.
+//! - **The endpoints have started (T1: the message and its data; mark
+//!   TR: its type and each endpoint's value, card #2852, stop S30).**
+//!   After the message that the system is up the model sends, for each
+//!   endpoint that it named, the message [`DISCOVERY_STARTED`] on
+//!   [`DISCOVERY_ENDPOINT`] with the endpoint as the parameter and the
+//!   endpoint's OOL buffer sizes in pages as the data ([`Endpoint::ool`],
+//!   one of the four values that T1 gives). Without it the 13.5 kernel
+//!   publishes no service of a SEP endpoint, its boot policy waits for
+//!   the service of `pnon`, kernelmanagerd waits in the boot policy and
+//!   never checks in, and the registry stays busy until watchdogd panics.
+//!   The type was found by sweeps from the SEP's side (types 1 to 0xc,
+//!   halves, each alone), the values by the checks that the kernel's
+//!   xART and hibernation services make at their start.
 //! - **The control endpoint says that the system is up (mark TR, card
 //!   #2837, stop S24).** After the discovery the model sends one message
 //!   that nobody asked for, on [`CONTROL_ENDPOINT`] with the type
@@ -170,8 +181,35 @@ pub const CONTROL_ENDPOINT: u8 = 0x00;
 /// to 0x13 against the 13.5 kernel, in no text). Its tag, parameter and
 /// data are 0: the sweep sent it so, and the kernel took it.
 pub const CONTROL_ALIVE: u8 = 0xd;
+/// The type with which the control endpoint answers a request that sets
+/// an endpoint's lengths or pointers (T1: it "replies to incoming
+/// requests with a message type of 0x1", and with the input parameters
+/// on success, at least for the messages that set input or output
+/// lengths or pointers). The answer keeps the request's tag and data and
+/// has 0 as its parameter (mark TR, card #2852, stop S31: with the
+/// request's parameter, the endpoint, the 13.5 kernel's service takes
+/// the answer as a failure and panics at its start).
+pub const CONTROL_ACK: u8 = 0x1;
+/// The four requests of the 13.5 kernel on the control endpoint that set
+/// up an endpoint's OOL buffers, in the order it sends them, one after
+/// the answer to the other: the endpoint as the parameter, a page or a
+/// length as the data (mark TR, card #2852, stop S31: a trace, the
+/// types are in no text; T1 names such messages and four fits the two
+/// lengths and two pointers of an input and an output buffer). The
+/// kernel sends them for the three endpoints whose service has OOL
+/// buffers and waits for each answer: without them the key store's
+/// clients wait for the SEP.
+pub const CONTROL_SETUP: [u8; 4] = [0x4, 0x2, 0x5, 0x3];
 /// The type of a discovery message that names an endpoint (T2, T4).
 pub const DISCOVERY_ADVERTISE: u8 = 0;
+/// The type of the discovery message that says that an endpoint has
+/// started, with its OOL buffer sizes as the data (T1: the message and
+/// its data; the type is in no text, mark TR, card #2852, stop S30). It
+/// was found by sending the kernel, for the boot policy's endpoint, each
+/// type from 1 to 0xc, then halves of that range, then each type alone:
+/// with type 1 the kernel publishes the endpoint's service, and with no
+/// other.
+pub const DISCOVERY_STARTED: u8 = 1;
 /// The type of the request that the 13.5 kernel sends the ROM at its SIO
 /// HMAC invalidation (MC6g F2: a trace, in no text).
 pub const ROM_INVALIDATE_HMAC: u8 = 0x1b;
@@ -196,6 +234,13 @@ pub struct Endpoint {
     pub fourcc: Option<[u8; 4]>,
     /// The messages the texts name, by type: for the log.
     pub messages: &'static [(u8, &'static str)],
+    /// The data of the message [`DISCOVERY_STARTED`] for the endpoint:
+    /// its OOL buffer sizes in pages, one of the four values that T1
+    /// gives, or `None` for an endpoint that the discovery does not name.
+    /// Which value an endpoint has is in no text (mark TR, card #2852,
+    /// stop S30): the 13.5 kernel's services check theirs at their start,
+    /// and the values are those that the boots took.
+    pub ool: Option<u32>,
 }
 
 const fn endpoint(
@@ -212,6 +257,26 @@ const fn endpoint(
             None => None,
         },
         messages,
+        ool: match fourcc {
+            Some(_) => Some(OOL_ONE),
+            None => None,
+        },
+    }
+}
+
+/// The OOL buffer sizes of a named endpoint: 0x1010101, the value of T1
+/// that each named endpoint but the two of the xART has.
+pub const OOL_ONE: u32 = 0x0101_0101;
+/// The OOL buffer sizes of the two xART endpoints: 0x2020202 of T1. With
+/// [`OOL_ONE`] the kernel's xART service panics at its start because its
+/// buffer is larger than the pages that the sizes allow, and with
+/// 0x2020404 because it is smaller (stop S30, two boots).
+pub const OOL_XART: u32 = 0x0202_0202;
+
+const fn xart(endpoint: Endpoint) -> Endpoint {
+    Endpoint {
+        ool: Some(OOL_XART),
+        ..endpoint
     }
 }
 
@@ -226,7 +291,11 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         "the control endpoint",
         None,
         &[
-            (0x1, "the acknowledgement of a request"),
+            (CONTROL_ACK, "the acknowledgement of a request"),
+            (0x4, "the set up of an endpoint's buffers, first"),
+            (0x2, "the set up of an endpoint's buffers, second"),
+            (0x5, "the set up of an endpoint's buffers, third"),
+            (0x3, "the set up of an endpoint's buffers, fourth"),
             (CONTROL_ALIVE, "the SEP's system is up"),
         ],
     ),
@@ -234,9 +303,9 @@ pub const ENDPOINTS: [Endpoint; 15] = [
     endpoint(0x0a, "the credential manager", None, &[]),
     endpoint(0x0c, "sse", Some(b"sse "), &[]),
     endpoint(0x0e, "HDCP", None, &[]),
-    endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[]),
+    xart(endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[])),
     endpoint(0x12, "the key store", None, &[]),
-    endpoint(
+    xart(endpoint(
         0x13,
         "the xART manager",
         Some(b"xarm"),
@@ -246,7 +315,7 @@ pub const ENDPOINTS: [Endpoint; 15] = [
             (0x7, "the answer to a fetch: an error"),
             (0x13, "in the trace of the gigalocker's start"),
         ],
-    ),
+    )),
     endpoint(0x14, "hibe, hibernation", Some(b"hibe"), &[]),
     endpoint(0x15, "pnon, the boot policy", Some(b"pnon"), &[]),
     endpoint(0x17, "skdl, the kext deny list", Some(b"skdl"), &[]),
@@ -260,7 +329,10 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         DISCOVERY_ENDPOINT,
         "the discovery",
         None,
-        &[(DISCOVERY_ADVERTISE, "an endpoint is named")],
+        &[
+            (DISCOVERY_ADVERTISE, "an endpoint is named"),
+            (DISCOVERY_STARTED, "an endpoint has started"),
+        ],
     ),
     endpoint(
         SHMEM_ENDPOINT,
@@ -409,8 +481,33 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             Some(system(boot, message.tag))
         }
         (STAC_ENDPOINT, STAC_PING, Stage::System) => Some(vec![message]),
+        (CONTROL_ENDPOINT, kind, Stage::System) if CONTROL_SETUP.contains(&kind) => {
+            Some(vec![SepMessage {
+                kind: CONTROL_ACK,
+                param: 0,
+                ..message
+            }])
+        }
         _ => None,
     }
+}
+
+/// The messages that say that each named endpoint has started (stop
+/// S30), in the order of [`ENDPOINTS`]: the endpoint's number as the
+/// parameter, as in [`discovery`], and its OOL buffer sizes as the data.
+pub fn started() -> Vec<SepMessage> {
+    ENDPOINTS
+        .iter()
+        .filter_map(|e| {
+            Some(SepMessage {
+                endpoint: DISCOVERY_ENDPOINT,
+                tag: 0,
+                kind: DISCOVERY_STARTED,
+                param: e.number,
+                data: e.ool?,
+            })
+        })
+        .collect()
 }
 
 /// The message with which the SEP's system says that it is up (stop
@@ -427,8 +524,9 @@ pub fn alive() -> SepMessage {
 
 /// The step into the SEP's system, once the model has the firmware's page
 /// and the shared memory's: the answer to boot IMG4, then the discovery,
-/// then the message that the system is up. With one of the two pages it
-/// says nothing yet.
+/// then the message that the system is up, then the messages that the
+/// endpoints have started (the order of the boot that passed stop S30).
+/// With one of the two pages it says nothing yet.
 fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
     if boot.firmware.is_none() || boot.shared_memory.is_none() {
         return Vec::new();
@@ -443,6 +541,7 @@ fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
     }];
     replies.extend(discovery());
     replies.push(alive());
+    replies.extend(started());
     replies
 }
 
@@ -573,7 +672,16 @@ impl Sep {
                 .filter(|r| r.endpoint != DISCOVERY_ENDPOINT && **r != alive())
                 .map(|r| format!("{:#x}", r.kind))
                 .collect();
-            let named = replies.len() - kinds.len() - usize::from(up);
+            let on_discovery = |kind| {
+                replies
+                    .iter()
+                    .filter(|r| r.endpoint == DISCOVERY_ENDPOINT && r.kind == kind)
+                    .count()
+            };
+            let (named, started) = (
+                on_discovery(DISCOVERY_ADVERTISE),
+                on_discovery(DISCOVERY_STARTED),
+            );
             log::info!(
                 "{}: {what} (endpoint {endpoint:#x}, tag {tag:#x}, type {kind:#x}, parameter \
                  {param:#x}, data {data:#x}; the stage is {before:?}): {}{}",
@@ -593,7 +701,11 @@ impl Sep {
                         } else {
                             ""
                         }
-                    )
+                    ) + &if started == 0 {
+                        String::new()
+                    } else {
+                        format!(", then {started} endpoints have started")
+                    }
                 }
             );
             if self.boot.stage != before {

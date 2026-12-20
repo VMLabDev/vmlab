@@ -1196,6 +1196,16 @@ fn cryptex_image(files: &[(&str, Vec<u8>)]) -> Image {
 /// measured: the decmpfs attribute of kind 14, the data in the resource
 /// fork as LZBITMAP chunks).
 fn cryptex_image_with(files: &[(&str, Vec<u8>)], packed: &[(&str, Vec<u8>)]) -> Image {
+    cryptex_image_full(files, packed, None)
+}
+
+/// [`cryptex_image_with`], and with `driverkit` the directory of the
+/// DriverKit cache holding those files, plain (card #2852, stop S31).
+fn cryptex_image_full(
+    files: &[(&str, Vec<u8>)],
+    packed: &[(&str, Vec<u8>)],
+    driverkit: Option<&[(&str, Vec<u8>)]>,
+) -> Image {
     let mut specs = vec![
         FileSpec::dir("System"),
         FileSpec::dir("System/Library"),
@@ -1220,6 +1230,27 @@ fn cryptex_image_with(files: &[(&str, Vec<u8>)], packed: &[(&str, Vec<u8>)]) -> 
         xattrs: vec![XattrSpec::new("com.apple.decmpfX", &decmpfs(99, 9))],
         ..FileSpec::file("System/Library/dyld/made-up_cache.unread")
     });
+    if let Some(driverkit) = driverkit {
+        for dir in [
+            "System/DriverKit",
+            "System/DriverKit/System",
+            "System/DriverKit/System/Library",
+            added::DRIVERKIT_CACHE_DIR,
+        ] {
+            specs.push(FileSpec::dir(dir));
+        }
+        for (name, data) in driverkit {
+            specs.push(FileSpec {
+                mode: 0o444,
+                group: 80,
+                ..FileSpec::with_data(&format!("{}/{name}", added::DRIVERKIT_CACHE_DIR), data)
+            });
+        }
+        specs.push(FileSpec::file(&format!(
+            "{}/made-up_driverkit.empty",
+            added::DRIVERKIT_CACHE_DIR
+        )));
+    }
     for (name, data) in packed {
         specs.push(FileSpec {
             mode: 0o444,
@@ -1289,7 +1320,8 @@ fn the_system_volume_gains_the_shared_cache_of_the_cryptex() {
         d.system.cache_left_out,
         [
             "made-up_cache.empty (no data)",
-            "made-up_cache.unread (decmpfs kind 99)"
+            "made-up_cache.unread (decmpfs kind 99)",
+            "System/DriverKit/System/Library/dyld (not in the cryptex)",
         ]
     );
     let file = tempfile::tempfile().unwrap();
@@ -1354,6 +1386,91 @@ fn the_system_volume_gains_the_shared_cache_of_the_cryptex() {
     file.write_all_at(&[b[0] ^ 1], at).unwrap();
     let report = check::check(&partition(&file, d.offset));
     assert!(report.names().contains(&"file-data-hash"), "{report}");
+}
+
+/// The shared cache of DriverKit (card #2852, stop S31): where the cryptex
+/// has `System/DriverKit/System/Library/dyld`, the system volume gains its
+/// files in that directory, which it lacks, under the DriverKit directory
+/// it has, with the bytes, the permission bits, the owner and the group of
+/// the cryptex's files, after those of the main cache. The reports name a
+/// file of that directory by its path; the seal covers both directories.
+#[test]
+fn the_system_volume_gains_the_driverkit_cache_of_the_cryptex() {
+    let cache = [("made-up_cache_arm64e", bytes("cache", 7_000))];
+    let driverkit = [
+        ("made-up_cache_arm64e", bytes("driverkit", 9_000)),
+        ("made-up_cache_arm64e.symbols", bytes("dk-symbols", 3_000)),
+    ];
+    let cryptex = cryptex_image_full(&cache, &[], Some(&driverkit));
+    // The system volume has the DriverKit directory and a framework in
+    // it, as macOS 13's has, and no cache directory there.
+    let os = os_image_with(vec![
+        FileSpec::dir("System/DriverKit"),
+        FileSpec::dir("System/DriverKit/System"),
+        FileSpec::dir("System/DriverKit/System/Library"),
+        FileSpec::dir("System/DriverKit/System/Library/Frameworks"),
+        FileSpec::with_data(
+            "System/DriverKit/System/Library/Frameworks/version.plist",
+            b"made-up",
+        ),
+    ]);
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let mut i = inputs(&user, &agent);
+    i.cryptex = Some(&cryptex);
+    let d = compose(&i, &mut read).unwrap();
+    let dk = added::DRIVERKIT_CACHE_DIR;
+    assert_eq!(
+        d.system.cache,
+        [
+            ("made-up_cache_arm64e".to_string(), 7_000),
+            (format!("{dk}/made-up_cache_arm64e"), 9_000),
+            (format!("{dk}/made-up_cache_arm64e.symbols"), 3_000),
+        ]
+    );
+    assert_eq!(
+        d.system.cache_left_out,
+        [
+            "made-up_cache.empty (no data)".to_string(),
+            "made-up_cache.unread (decmpfs kind 99)".to_string(),
+            format!("{dk}/made-up_driverkit.empty (no data)"),
+        ]
+    );
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    reads_back(&file, &d, &user, &agent);
+    let part = partition(&file, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    for (dir, files) in [(added::CACHE_DIR, &cache[..]), (dk, &driverkit[..])] {
+        let at = sys.lookup(&c, dir).unwrap();
+        assert_eq!(
+            sys.inode(&c, at).unwrap().nchildren_or_nlink,
+            files.len() as i32,
+            "{dir}"
+        );
+        for (name, data) in files {
+            let id = sys.child(&c, at, name).unwrap();
+            assert!(sys.read_file(&c, id).unwrap() == *data, "{dir}/{name}");
+            assert_eq!(sys.inode(&c, id).unwrap().mode, rvolume::S_IFREG | 0o444);
+        }
+    }
+    // The DriverKit library directory counts the new one beside its
+    // framework directory, and the framework's file stays.
+    let lib = sys.lookup(&c, "System/DriverKit/System/Library").unwrap();
+    assert_eq!(sys.inode(&c, lib).unwrap().nchildren_or_nlink, 2);
+    let id = sys
+        .lookup(
+            &c,
+            "System/DriverKit/System/Library/Frameworks/version.plist",
+        )
+        .unwrap();
+    assert_eq!(sys.read_file(&c, id).unwrap(), b"made-up");
+    authenticates(&partition(&d, d.offset), &d);
+    authenticates(&part, &d);
 }
 
 /// What the composer refuses of a cryptex, each by name: a container whose
