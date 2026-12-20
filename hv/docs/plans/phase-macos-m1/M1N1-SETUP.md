@@ -1784,8 +1784,9 @@ restart: three blocks of 4096 bytes of a file `m1n1/rec.bin` on
   header of each block of RS2 from the raw partition. Only then `bless
   --mount "/Volumes/m1n1 proxy" --setBoot --nextonly --user vmlab
   --stdinpass` and `shutdown -r now`.
-- **G15.** Wait 4 minutes and ask ssh: every try came back in 3 min 40 s
-  to 4 min 10 s. Not back within 10 minutes: a host (the 20 s watch and
+- **G15.** Wait 4 minutes and ask ssh: every try answered by 4 min 10 s
+  after its restart (T4 was back in macOS about 2 min 30 s after it, by
+  the overseer's reading). Not back within 10 minutes: a host (the 20 s watch and
   the record ran, then a restart) failing to restart, or a hang (MR25);
   the operator is needed.
 - **G16.** RS4, then the card's worklog.
@@ -1793,8 +1794,9 @@ restart: three blocks of 4096 bytes of a file `m1n1/rec.bin` on
 J5 is not needed any more: on 2026-12-20 at 08:15 the overseer made
 `Macintosh HD` the startup disk over ssh (`bless --mount / --setBoot`),
 and G14 checks it before each try. **No step needs a person** while the
-Mac comes back; zeus's kernel log is the only reading the factory could
-not take (Q4).
+Mac comes back. zeus's kernel log is read over a lease of zeus, which the
+overseer gives the worker (G10: `journalctl -k`, `lsusb`, `ls
+/dev/ttyACM*`, read only).
 
 ### The tries (T)
 
@@ -1803,7 +1805,7 @@ not take (Q4).
 | T1, 08:18 | replug, SHA-256 `4f9e9c38` (#2857) | L8, the repeater out of step | Page not read; back by itself; zeus nothing (overseer) |
 | T2, 08:57 | record, `3b741a1d` | L8 again, now read | A5: the controller dropped its connection after `Gaid` (10 ms) and was back with the same USB 2.0 device connection (170 ms), `SSPS` 0; no host in A0 or A5 |
 | T3, 09:08 | cold, `1848b9ad` | C10, a restriction held in the controller's RAM | A6: `GAID`, the cold reset, dropped (10 ms) and came back after a whole boot (450 ms) with the same connection; no host |
-| T4, 09:16 | kis, `3ebfb139` | C11, the wires from the port to zeus | A7: `LOCK`, `DBMa` and `DVEn` accepted, `MODE` read the debug mode: the DFU port's wires were on the controller's debug USB for 20 s, about 09:17:00 to 09:17:40 UTC; then `GAID` as T3; no host on the DWC3. zeus not read (Q4) |
+| T4, 09:16 | kis, `3ebfb139` | C11, the wires from the port to zeus | A7: `LOCK`, `DBMa` and `DVEn` accepted, `MODE` read the debug mode: the DFU port's wires were on the controller's debug USB for 20 s, about 09:17:00 to 09:17:40 UTC; then `GAID` as T3; no host on the DWC3. zeus: nothing (the overseer, 09:19: `journalctl -k` from 09:11 to 09:19:18 has firewall lines only, no USB connect, no new device, no `ttyACM`) |
 
 Each try's record shows the DWC3 of `usb0` in every attempt as on the
 MC6s page (R10): the link in suspend, frame number 0, no event, the run
@@ -1853,25 +1855,23 @@ bit set. The builds that made the tries are in `b2861` on helios.
   which no source read says.
 - **C11. The wires** (the Mac's port, the cable, zeus's port 3-7): T4
   put the DFU port's USB 2.0 wires on the port controller's own debug
-  USB device, with the SoC out of the path. **The reading is zeus's
-  kernel log between 09:16 and 09:21 UTC** (`journalctl -k --since
-  "2026-12-20 09:16" --until "2026-12-20 09:21"`, times in UTC, and
-  `lsusb` is too late): a new USB device then (an Apple vendor id)
-  means the wires work; nothing means they do not.
-- **The next cause** depends on that reading:
-  - *zeus saw the debug device*: the wires work and the fault is on
-    the SoC's side of the port controller. Next: C12, the ATC as
-    Linux configures it for the connection the controller reports
-    (the data status has USB 3, so Linux's `atcphy_mux_set` takes the
-    USB3 mode, not USB2: the ATC's tunables of the tree, the PLL and
-    the lane overrides, `atc.c`, `atcphy_configure`), which no attempt
-    has done; and, if that fails, a trace of macOS's bring-up of the
-    port under m1n1's hypervisor, which needs a proxy.
-  - *zeus saw nothing*: the wires. Next, with a hand: the same build
-    with the cable in another USB-A port of zeus, then the cable and
-    the charger swapped between the Mac's ports (MC6o's both-port test
-    was with m1n1 v1.9.9 alone), then another cable proven again with
-    the phone.
+  USB device, with the SoC out of the path. **zeus saw nothing**: the
+  overseer read its kernel log from 09:11 to 09:19:18 UTC, which holds
+  T4's 20 s window (about 09:17:00 to 09:17:40), and found firewall
+  lines only: no USB connect, no new device, no `ttyACM`. A new USB
+  device there would have meant that the wires work. The operator then
+  checked the cable by hand (09:2x UTC): it is seated in zeus's same port
+  and in the Mac's port nearest the hinge, so it is not a loose cable.
+- **The next cause is the wires or a port**: the Mac's DFU port, the
+  cable, or zeus's port 3-7. The SoC side (C12, the ATC as Linux
+  configures it for a USB 3 connection, `atc.c`, `atcphy_configure`)
+  waits until a device reaches zeus through that path. What is left
+  needs a hand, one step at a time, each followed by the kis build again
+  (T4's build, read by zeus's kernel log and the record):
+  - the cable in another USB-A port of zeus;
+  - the cable and the charger swapped between the Mac's ports (MC6o's
+    both-port test was with m1n1 v1.9.9 alone, not with the debug USB);
+  - another cable, proven first with the phone on zeus as in MC6o.
 
 ### Risks of the MC6t builds (MR)
 

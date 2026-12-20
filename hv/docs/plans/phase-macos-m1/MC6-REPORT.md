@@ -12408,7 +12408,7 @@ written.
 The list of `M1N1-SETUP.md`, "Sources", for card #2857. Nothing was
 copied.
 
-# MC6t (card #2861): the page is read without a photo, three more builds find no host (a warm and a cold reset of the port controller, and the port's own debug USB), and the next cause turns on zeus's kernel log of one window
+# MC6t (card #2861): the page is read without a photo, three more builds find no host (a warm and a cold reset of the port controller, and the port's own debug USB, which zeus did not see either), and the next cause is the wires or a port
 
 ## The result in short
 
@@ -12428,10 +12428,12 @@ copied.
   it.
 - **F19. T4 took the SoC out of the path.** The port controller accepted
   m1n1's own debug USB steps and put the DFU port's wires on its debug
-  device for 20 s. Whether zeus saw that device is in zeus's kernel log
-  of 09:16 to 09:21 UTC, which this worker could not read (Q4). That
-  reading names the next cause: the SoC side (C12, the ATC as Linux
-  configures it for a USB 3 connection) or the wires.
+  device for 20 s. zeus saw nothing: the overseer's reading of its
+  kernel log from 09:11 to 09:19:18 UTC has firewall lines only, no USB
+  connect, no new device. The operator checked the cable by hand
+  afterwards: it is seated at both ends. So the next cause is the wires
+  or a port (the Mac's DFU port, the cable, zeus's port 3-7), not the
+  SoC's side; the hand steps are in M1N1-SETUP.md, "The causes".
 - **F20. R12 of MC6s is explained** (R17): after the attempts the DWC3
   of `usb0` fails its first endpoint command for want of the PHY's
   clock, so the proxy never ran on `usb0` on any page.
@@ -12445,10 +12447,10 @@ USB does not work yet; `#2815` stays on hold.
 | T1 (#2857) | replug | L8 | not read |
 | T2 | record (`3b741a1d`) | L8, read | `Gaid` drop 10 ms, back 170 ms, no host |
 | T3 | cold (`1848b9ad`) | C10 | `GAID` drop 10 ms, back 450 ms, no host |
-| T4 | kis (`3ebfb139`) | C11 | debug USB accepted for 20 s, then `GAID`; no host on the DWC3; zeus not read |
+| T4 | kis (`3ebfb139`) | C11 | debug USB accepted for 20 s, then `GAID`; no host on the DWC3; zeus: nothing (overseer, 09:19) |
 
-Each build restarted the Mac by itself and macOS answered ssh 3 min 40 s
-to 4 min 10 s after the restart.
+Each build restarted the Mac by itself and macOS answered ssh by 4 min
+10 s after the restart.
 
 ## What was built
 
@@ -12491,13 +12493,13 @@ recovery was written; the startup disk stayed `Macintosh HD`.
 
 ## Questions for the operator (MC6t, card #2861)
 
-- **Q4.** zeus's kernel log of 2026-12-20, 09:16 to 09:21 UTC: did a USB
-  device appear (an Apple vendor id) in T4's 20 s window? This worker
-  has no connection to zeus. The answer picks the next build (C12) or
-  the hand steps for the wires (M1N1-SETUP.md, "The causes").
-- **Q5.** Should the factory get a read-only connection to zeus
-  (`journalctl -k`, `lsusb`, `ls /dev/ttyACM*`), so that a try's result
-  on zeus is read in the same turn as its record?
+- **Q6.** The next steps need a hand (M1N1-SETUP.md, "The causes"):
+  the cable in another USB-A port of zeus, then the cable and the
+  charger swapped between the Mac's ports, then another cable proven
+  with the phone, each followed by the kis build again. Say when
+  someone can do the first one. zeus's reading of T4 (the overseer,
+  09:19) and the cable check (the operator, 09:2x) are already in the
+  card's worklog; zeus is read over the overseer's lease.
 
 ## Sources read (MC6t, card #2861)
 
