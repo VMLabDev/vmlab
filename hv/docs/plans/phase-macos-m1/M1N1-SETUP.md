@@ -1411,6 +1411,35 @@ again.
 - **MR23. The partition UUID is a value of the Mac.** It goes into the
   stage 1 on helios and on the Mac, and nowhere in the repo.
 
+## The one-time steps done (card #2845, MC6r)
+
+J1 to J4 were done over ssh on 2026-12-20, with macOS 26.6 running and
+no restart. The partition UUID is in the card's worklog only (MR23).
+
+- **J1.** `diskutil addPartition disk0s3 %EFI% %noformat% 512M` made
+  `disk0s6` (type EFI, 512.0 MB) right after the stub's container;
+  372.0 MB stay free before the Apple recovery container. `newfs_msdos
+  -F 32 -v VMLABBOOT` gave a FAT32 with 4096-byte sectors (the disk's
+  own) and 124,724 clusters.
+- **J2.** `build.sh <dir> stage1 <uuid>` on helios (`b2845/stage1`):
+  `stage1.bin`, 3,870,781 bytes, SHA-256 beginning `0ee85ede`. The
+  page build is the one of N4 (`820d44f0`), not built again.
+- **J3.** `m1n1-stage1.bin` at the root of `m1n1 proxy - Data` and
+  `m1n1/boot.bin` on `disk0s6`, both with the SHA-256 of helios; the
+  FAT copy was hashed again after a read-only mount. The files went
+  from helios to m1 through the factory's connections, gzip and base64
+  in pieces: there is no direct path between the two machines. Copies
+  are in `/Users/vmlab/m1n1-stub/b2845`.
+- **J4.** `bless --setBoot --nextonly --device <m1n1 proxy> --user
+  vmlab --stdinpass` ended with 0 and said nothing. `bless --getBoot`
+  still names `Macintosh HD`. Whether the next start goes to the stub
+  is seen only at that start (MR19 stays open until G2 is first run).
+  Until the visit, a restart of the Mac lands once in the stub with
+  the role build; the visit goes through the picker, so V1 to V5 do
+  not change.
+
+The visit is V1 to V5 as written. The result of the visit goes here.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
