@@ -97,9 +97,9 @@ Kernel times are not given: the panic lines carry none.
 - **Its signature.** The agent of the gate carries the linker's ad hoc
   signature: one CodeDirectory (version 0x20400, flags adhoc and
   linker-signed, 171 page hashes of 4 KiB, SHA-256), no requirements and
-  no CMS blob. The kernel's console has three lines of AMFI about the
-  agent's path and its signature. They are not a refusal: the agent runs and writes
-  its log.
+  no CMS blob. The kernel's console has three lines of AMFI about
+  the agent's path and its signature. They are not a refusal: the agent
+  runs and writes its log.
 - **What the agent says.** Its log, read back from the data volume of
   run c1 after the boot (167 bytes, the agent's own text): it serves on
   the serial port `/dev/cu.wlan-debug` with the features above. The
@@ -166,7 +166,10 @@ one.
   vmlab-hv's undefined-instruction warnings of run a1 were printed into
   the session. (S2) three hexadecimal values of the lines after a2's
   panic line (identifiers of the kernel's panic text) were printed into
-  the session while its names were extracted. Neither is in this report.
+  the session while its names were extracted. (S3) Two entries of the
+  card's worklog, which leaves helios, hold the value that the guest's
+  driver wrote to `UCON` of `uart2`, and a paraphrase of two of the
+  AMFI lines. None of the four is in this report or in a commit.
 
 ## Sources read (MC12p)
 
