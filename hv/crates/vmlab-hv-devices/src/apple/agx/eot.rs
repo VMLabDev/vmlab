@@ -602,12 +602,15 @@ impl Machine<'_, '_> {
                 continue;
             };
             names.push(if reg {
-                let since = self
-                    .origin_of(o)
-                    .map_or_else(String::new, |origin| format!(", from {}", origin.describe()));
+                let since = self.origin_of(o).map_or_else(String::new, |origin| {
+                    format!(", from {}", origin.describe())
+                });
                 match self.writers.get(usize::from(*h)).copied().flatten() {
                     Some((op, at)) => {
-                        format!("register half {h}, written by {} at +{at:#x}{since}", op.name())
+                        format!(
+                            "register half {h}, written by {} at +{at:#x}{since}",
+                            op.name()
+                        )
                     }
                     None => format!("register half {h}, which nothing of the part wrote"),
                 }

@@ -810,7 +810,15 @@ fn a_run_takes_a_float_condition_on_known_values() {
 fn a_refusal_of_an_unknown_value_names_where_it_came_from() {
     use vmlab_hv_agx::isa::Op;
     // mfsr: r3l (half 6, 16 bits) from special register 80.
-    let mut code = encode(4, 4, &[("0:6 15", 0b0111_0010), ("7:14 -4:-3", 6 << 2), ("16:21 26:27", 80)]);
+    let mut code = encode(
+        4,
+        4,
+        &[
+            ("0:6 15", 0b0111_0010),
+            ("7:14 -4:-3", 6 << 2),
+            ("16:21 26:27", 80),
+        ],
+    );
     // mov (16 bits): r2l (half 4) from r3l, hint "none".
     code.extend(encode(
         6,
@@ -840,7 +848,12 @@ fn a_refusal_of_an_unknown_value_names_where_it_came_from() {
     let ops: Vec<(usize, Op)> = code.main.iter().map(|i| (i.offset, i.op)).collect();
     assert_eq!(
         ops,
-        [(0, Op::Mfsr), (4, Op::Mov), (10, Op::Imgwblk), (20, Op::Stop)]
+        [
+            (0, Op::Mfsr),
+            (4, Op::Mov),
+            (10, Op::Imgwblk),
+            (20, Op::Stop)
+        ]
     );
     let mut nothing =
         |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
