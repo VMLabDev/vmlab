@@ -128,17 +128,6 @@ build in the e2e image's firmware stage on helios on 2026-12-21 gave:
 
 ## Per-VM boot logo
 
-The patch changes every CODE image. One build in the e2e image's firmware
-stage on helios on 2026-12-21 gave these x86_64 images; BUILDINFO records the
-digests of each build:
-
-| File | SHA256 |
-| --- | --- |
-| `OVMF_CODE_4M.fd` | `ffb029cb845dc8cc5d0ad2f4c83db8b1aa87a874858e1390fb25f108e839aeed` |
-| `OVMF_CODE_4M.secboot.fd` | `c05455f92bfef301fbf15bd7e930a91fe24e2f97a6b2f7f10ee45b7732a5b2d4` |
-| `OVMF_CODE_4M.network.fd` | `6f6ec1ba7e293609afc9fea9cce8fa0ee3b9f259df362aadc1b74fbfe683e8e2` |
-| `OVMF_CODE_4M.secboot.network.fd` | `fa43b83f20c51f1be309319034eee76200cfe21089dccbfe7174e04b23d36eeb` |
-
 `edk2/boot-logo-fw-cfg.patch` changes `MdeModulePkg/Logo/Logo.c`, the driver
 that gives BootLogoLib its logo, in all three builds (OVMF, AAVMF and
 RISCV_VIRT). When the host supplies the fw_cfg file `etc/vmlab/boot-logo.bmp`,
@@ -152,6 +141,17 @@ logo shown. vmlab writes the file only for a VM with its own `boot_logo`: a
 scaled to fit 640x480 (`src/qemu/bootsplash.rs`). A VM without one gets no
 file, so its machine description, and the online snapshots taken under it,
 do not change. Firmware from another source ignores the file.
+
+The patch changes every CODE image. One build in the e2e image's firmware
+stage on helios on 2026-12-21 gave these x86_64 images; BUILDINFO records the
+digests of each build:
+
+| File | SHA256 |
+| --- | --- |
+| `OVMF_CODE_4M.fd` | `ffb029cb845dc8cc5d0ad2f4c83db8b1aa87a874858e1390fb25f108e839aeed` |
+| `OVMF_CODE_4M.secboot.fd` | `c05455f92bfef301fbf15bd7e930a91fe24e2f97a6b2f7f10ee45b7732a5b2d4` |
+| `OVMF_CODE_4M.network.fd` | `6f6ec1ba7e293609afc9fea9cce8fa0ee3b9f259df362aadc1b74fbfe683e8e2` |
+| `OVMF_CODE_4M.secboot.network.fd` | `fa43b83f20c51f1be309319034eee76200cfe21089dccbfe7174e04b23d36eeb` |
 
 ## Diagnose firmware hangs
 
