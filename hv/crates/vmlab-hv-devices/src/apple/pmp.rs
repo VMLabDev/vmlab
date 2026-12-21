@@ -28,6 +28,12 @@
 //!   that the model does not walk.
 //! - `Init1`, `Init2` and 0x100 are acknowledged with their two fields as
 //!   they came.
+//! - The AP's later requests 0x204, 0x208, 0x20a and 0x20c are acknowledged
+//!   with the next type up and their fields as they came, and its notices
+//!   0x20e and 0x20f get no answer (card #2871, from T12 of MC6-REPORT.md:
+//!   the PMP mailbox of a real M1 under m1n1, read by #2815, where each of
+//!   the 85 acknowledgements carries the fields of its request and no
+//!   notice is answered).
 //! - Any other type gets no answer and one warning for each type (KX1's
 //!   third answer: the protocol has no error message in T2).
 
@@ -53,6 +59,12 @@ pub const INIT2: u64 = 0x202;
 pub const INIT2_ACK: u64 = 0x203;
 pub const UNK: u64 = 0x100;
 pub const UNK_ACK: u64 = 0x110;
+/// The AP's requests after `Init2` (T12): each is acknowledged with the
+/// next type up, as `Init1` is.
+pub const REQUESTS: [u64; 4] = [0x204, 0x208, 0x20a, 0x20c];
+/// The AP's notices (T12; 0x20e is `DevPwr` in m1n1's `pmp.py`): the
+/// firmware answers none.
+pub const NOTICES: [u64; 2] = [0x20e, 0x20f];
 
 /// The type of `msg`.
 pub fn kind(msg: u64) -> u64 {
@@ -110,6 +122,11 @@ impl Pmp {
             INIT1 => message(INIT1_ACK, msg),
             INIT2 => message(INIT2_ACK, msg),
             UNK => message(UNK_ACK, msg),
+            request if REQUESTS.contains(&request) => message(request + 1, msg),
+            notice if NOTICES.contains(&notice) => {
+                log::trace!("{}: notice {notice:#x} ({msg:#x})", self.id);
+                return;
+            }
             other => {
                 if self.logged.insert(other) {
                     log::warn!(

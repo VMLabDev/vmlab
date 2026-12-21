@@ -4,8 +4,8 @@
 //! `proxyclient/m1n1/fw/pmp.py`; the fields are made up.
 
 use super::{
-    CONFIGURE, CONFIGURE_ACK, ENDPOINT, INIT1, INIT1_ACK, INIT2, INIT2_ACK, STARTUP, TYPE_SHIFT,
-    UNK, UNK_ACK, message,
+    CONFIGURE, CONFIGURE_ACK, ENDPOINT, INIT1, INIT1_ACK, INIT2, INIT2_ACK, NOTICES, REQUESTS,
+    STARTUP, TYPE_SHIFT, UNK, UNK_ACK, message,
 };
 use crate::BusDevice;
 use crate::Snapshot;
@@ -144,6 +144,34 @@ fn configure_and_the_three_init_messages_are_acknowledged() {
         let fields = 0x0abc_0007;
         send(&mut asc, ENDPOINT, message(ask, fields));
         assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(ack, fields))]);
+    }
+}
+
+/// T12 of MC6-REPORT.md (#2815, the PMP mailbox of a real M1): after
+/// `Init2` the AP asks with 0x204, 0x208, 0x20a and 0x20c, each answered
+/// with the next type up and the request's own fields, and it sends 0x20e
+/// and 0x20f, which nothing answers. The fields here are made up.
+#[test]
+fn the_later_requests_are_acknowledged_with_their_fields_and_the_notices_are_not() {
+    let mut asc = pmp();
+    boot(&mut asc);
+    start_endpoint(&mut asc);
+    poll(&mut asc);
+    send(&mut asc, ENDPOINT, message(CONFIGURE, 0x1_0000));
+    poll(&mut asc);
+    assert_eq!(REQUESTS, [0x204, 0x208, 0x20a, 0x20c]);
+    for (n, ask) in REQUESTS.into_iter().enumerate() {
+        let fields = 0x0003_0000 | n as u64;
+        send(&mut asc, ENDPOINT, message(ask, fields));
+        assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(ask + 1, fields))]);
+    }
+    // A request of 0x204 with no fields, as the real AP sends every other
+    // one, is acknowledged with none.
+    send(&mut asc, ENDPOINT, message(0x204, 0));
+    assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(0x205, 0))]);
+    for notice in NOTICES {
+        send(&mut asc, ENDPOINT, message(notice, 0x5_0001));
+        assert_eq!(poll(&mut asc), vec![], "{notice:#x} has no answer");
     }
 }
 
