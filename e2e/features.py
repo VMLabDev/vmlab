@@ -71,6 +71,9 @@ FEATURES: dict[str, str] = {
     "vm.hw.firmware": "`firmware` selection (OVMF)",
     "vm.boot_logo": "`boot_logo` shows a custom image in place of the vmlab logo at a SeaBIOS boot",
     "vm.boot_logo.snapshot": "a snapshot restore brings back the boot logo the VM had, after the file changed",
+    "vm.boot_logo.ovmf": "`boot_logo` shows in place of the vmlab logo at an x86_64 OVMF boot, read from fw_cfg",
+    "vm.boot_logo.ovmf.default": "an OVMF VM without `boot_logo` shows the vmlab logo compiled into the firmware",
+    "vm.boot_logo.aavmf": "`boot_logo` shows in place of the vmlab logo at an aarch64 AAVMF boot, read from fw_cfg",
     "vm.hw.secure_boot": "`secure_boot = true`",
     "vm.hw.nested": "`nested = true`",
     "vm.hw.tsc": "`tsc = \"host\"` pins an invariant TSC through the selected hypervisor",
@@ -305,7 +308,7 @@ _GROUPS: dict[str, list[str]] = {
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
         "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.console",
-        "app.console.p2", "app.console.restore",
+        "app.console.p2", "app.console.restore", "vm.boot_logo.ovmf", "vm.boot_logo.ovmf.default",
     ],
     "2d": ["vm.hw.gpu"],
     "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio"],
@@ -319,7 +322,9 @@ _GROUPS: dict[str, list[str]] = {
           # and phase asahi's Apple M1 machine (card Z15).
           "vm.raspi", "vm.asahi",
           # Its GPU (GS1-GPU.md, card GZ12).
-          "vm.asahi.gpu"],
+          "vm.asahi.gpu",
+          # AAVMF on the emulated `virt` machine (card #2888).
+          "vm.boot_logo.aavmf"],
 }
 
 # Features in scope on every run, and why (PRD §22): the aarch64 guest runs

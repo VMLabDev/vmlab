@@ -18,6 +18,7 @@ COPY guest/ovmf/boot-without-waits.patch guest/ovmf/host-resolution.patch \
      guest/ovmf/reproducible-source-path.patch guest/ovmf/test-genfw-reproducible.py guest/ovmf/
 COPY guest/aavmf/reproducible-source-path.patch guest/aavmf/
 COPY guest/riscv-virt/reproducible-source-path.patch guest/riscv-virt/
+COPY guest/edk2/boot-logo-fw-cfg.patch guest/edk2/
 COPY guest/secureboot/microsoft-2023.json guest/secureboot/
 COPY guest/logo/Logo.bmp guest/logo/
 COPY guest/seabios/* guest/seabios/

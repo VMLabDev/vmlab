@@ -120,6 +120,39 @@ the input digests and the SHA256 of all four images. Two builds in a fresh
 - `AAVMF_CODE.fd`: `e3393a7e8c0554b26fa4fa051c851defd4e8c7265938e88d8a8a5e446d41e2a1`
 - `AAVMF_CODE.secboot.fd`: `e1febd47a625f85b078afc353baf0ff6fd6437c1098f52badefc565f79243536`
 
+With the boot logo patch (card #2888, `edk2/boot-logo-fw-cfg.patch`), one
+build in the e2e image's firmware stage on helios on 2026-12-21 gave:
+
+- `AAVMF_CODE.fd`: `8fa32389e9f7798a761fa7c8f458238d33738187029431d1ebeba7ee6c046daf`
+- `AAVMF_CODE.secboot.fd`: `9ed86334e5cc7cf90a74148ae5e1b126de6be9b40d6a6eeddf3cb6b4f3490bbd`
+
+## Per-VM boot logo
+
+`edk2/boot-logo-fw-cfg.patch` changes `MdeModulePkg/Logo/Logo.c`, the driver
+that gives BootLogoLib its logo, in all three builds (OVMF, AAVMF and
+RISCV_VIRT). When the host supplies the fw_cfg file `etc/vmlab/boot-logo.bmp`,
+the driver reads it, decodes it with BmpSupportLib and returns it in place of
+the compiled-in `logo/Logo.bmp`. A missing file, a file over 8 MiB, a BMP that
+BmpSupportLib rejects or one larger than 65535 pixels a side falls back to the
+compiled-in logo. BootLogoLib draws whatever the driver returns and hands the
+same pixels and position to the BGRT driver, so the ACPI BGRT table holds the
+logo shown. vmlab writes the file only for a VM with its own `boot_logo`: a
+24-bit uncompressed BMP with a 40-byte header, its black border trimmed and
+scaled to fit 640x480 (`src/qemu/bootsplash.rs`). A VM without one gets no
+file, so its machine description, and the online snapshots taken under it,
+do not change. Firmware from another source ignores the file.
+
+The patch changes every CODE image. One build in the e2e image's firmware
+stage on helios on 2026-12-21 gave these x86_64 images; BUILDINFO records the
+digests of each build:
+
+| File | SHA256 |
+| --- | --- |
+| `OVMF_CODE_4M.fd` | `ffb029cb845dc8cc5d0ad2f4c83db8b1aa87a874858e1390fb25f108e839aeed` |
+| `OVMF_CODE_4M.secboot.fd` | `c05455f92bfef301fbf15bd7e930a91fe24e2f97a6b2f7f10ee45b7732a5b2d4` |
+| `OVMF_CODE_4M.network.fd` | `6f6ec1ba7e293609afc9fea9cce8fa0ee3b9f259df362aadc1b74fbfe683e8e2` |
+| `OVMF_CODE_4M.secboot.network.fd` | `fa43b83f20c51f1be309319034eee76200cfe21089dccbfe7174e04b23d36eeb` |
+
 ## Diagnose firmware hangs
 
 Set `firmware_debug = true` on an x86_64 OVMF VM to select the matching DEBUG
