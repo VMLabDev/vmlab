@@ -1849,8 +1849,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
+        let spec = Spec::new(op, name, (8, 12));
+        // G29 of YC10 (TR, Q9 = O1): bit 30 of `smpf`, below `query_lod`,
+        // in the fragment shaders of the window server's draws.
+        let spec = if op == Op::Smpf {
+            spec.unread("30")
+        } else {
+            spec
+        };
         t.push(
-            Spec::new(op, name, (8, 12))
+            spec
                 .exact("0:5 7", "0110001")
                 .exact("6", intcoord)
                 .dest(Memory, "9:14 72:73 8 48:51")
@@ -2518,6 +2526,43 @@ mod tests {
         // bit 62 of the 8-byte form.
         let e = decode_one(&hex("0901800210fc0043"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    }
+
+    /// A bit the table takes unread: `set` is `plain` with it, reads as
+    /// `plain` does at an offset other than 0, and `other`, `plain` with a
+    /// neighbour of it that no source names, stays refused at that bit.
+    fn taken_unread(plain: &str, set: &str, other: &str, refused: u32) {
+        assert_eq!(line(set), line(plain));
+        let a = decode_one(&hex(&format!("3800{set}")), 2).unwrap();
+        let b = decode_one(&hex(&format!("3800{plain}")), 2).unwrap();
+        assert_eq!(
+            (a.op, &a.dests, &a.srcs, &a.imms, &a.mods),
+            (b.op, &b.dests, &b.srcs, &b.imms, &b.mods)
+        );
+        let e = decode_one(&hex(other), 0).unwrap_err();
+        assert!(
+            matches!(e, DecodeError::UnknownBit { bit, .. } if bit == refused),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn bit_30_of_smpf_is_taken_unread() {
+        // G29 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `smpf r4_r5_r6_r7, ts0,
+        // ss1, r2, u10l, 2d, xyzw, auto_lod_bias, a`, with that bit set.
+        // Bit 86 of the 12-byte form (G36) stays refused: the applegpu
+        // table names it `compare`.
+        taken_unread(
+            "3111041400621f01",
+            "3111045400621f01",
+            "318140000062010000004000",
+            86,
+        );
+        // `smpi`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("7101404000e20100"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 30, .. }), "{e}");
     }
 
     #[test]
