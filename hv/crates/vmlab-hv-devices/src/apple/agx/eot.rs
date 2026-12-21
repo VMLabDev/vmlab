@@ -1281,11 +1281,7 @@ impl Machine<'_, '_> {
 /// `ins` (`translate/flow.rs`): one value where the condition `c` is
 /// known, both outcomes where it gives `None`. The condition is asked only
 /// where it decides.
-fn exec_after(
-    ins: &Instr,
-    v: u32,
-    c: &mut dyn FnMut() -> Step<Option<bool>>,
-) -> Step<Vec<u32>> {
+fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) -> Step<Vec<u32>> {
     let n = ins.immediate("nest").unwrap_or(0) as u32;
     let mut pick = |t: u32, f: u32| -> Step<Vec<u32>> {
         Ok(match c()? {

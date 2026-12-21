@@ -194,8 +194,7 @@ fn the_dispatch_keeps_only_the_case_it_reaches() {
     // The ldimm before its `if` is the case asked for.
     assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
     let jump = &case.main[j];
-    let target =
-        jump.offset as i64 + i64::from(jump.immediate("offset").unwrap() as u32 as i32);
+    let target = jump.offset as i64 + i64::from(jump.immediate("offset").unwrap() as u32 as i32);
     let pop = &case.main[j + 6];
     assert_eq!(pop.op, Op::PopExec);
     assert_eq!(target, pop.offset as i64);
@@ -320,9 +319,12 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
         "the background program",
     )
     .unwrap_err();
-    assert!(short.contains("the code ends inside an instruction") || short.contains("no stop"), "{short}");
-    let bg = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
-        .unwrap();
+    assert!(
+        short.contains("the code ends inside an instruction") || short.contains("no stop"),
+        "{short}"
+    );
+    let bg =
+        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile).unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty(), "{:?}", bg.textures);
 
@@ -342,6 +344,9 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
     let (mut users, fragment, targets, tile) = job(&dispatch_code(), None);
     let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
         .unwrap_err();
-    assert!(e.contains("run as a dispatch, the case it reaches is"), "{e}");
+    assert!(
+        e.contains("run as a dispatch, the case it reaches is"),
+        "{e}"
+    );
     assert!(e.contains("both ways"), "{e}");
 }
