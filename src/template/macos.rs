@@ -721,9 +721,8 @@ impl InstallFolder {
                 continue;
             }
             let path = self.path(name);
-            let found = digest(
-                File::open(&path).with_context(|| format!("reading {}", path.display()))?,
-            )?;
+            let found =
+                digest(File::open(&path).with_context(|| format!("reading {}", path.display()))?)?;
             ensure!(
                 Some(&found) == self.sums.get(name),
                 "the install folder's {name} is not the file its {INSTALL_SUMS} lists"
@@ -753,9 +752,8 @@ impl InstallFolder {
         std::fs::create_dir_all(dest)
             .with_context(|| format!("cannot create {}", dest.display()))?;
         for f in INSTALL_SET {
-            std::fs::copy(self.path(f.file), dest.join(f.file)).with_context(|| {
-                format!("copying the install folder's {} ({})", f.file, f.key)
-            })?;
+            std::fs::copy(self.path(f.file), dest.join(f.file))
+                .with_context(|| format!("copying the install folder's {} ({})", f.file, f.key))?;
         }
         Ok(())
     }
@@ -768,16 +766,20 @@ impl InstallFolder {
 /// [`INSTALL_CRYPTEX`], the root hash file from [`INSTALL_ROOT_HASH`], and
 /// the boot set from `plan.boot_dir`. `plan.os_member` and
 /// `plan.cryptex_member` are not read: the folder names its files.
-pub fn compose_install(folder: &InstallFolder, plan: &DiskPlan<'_>, out: &Path) -> Result<Composed> {
+pub fn compose_install(
+    folder: &InstallFolder,
+    plan: &DiskPlan<'_>,
+    out: &Path,
+) -> Result<Composed> {
     let root_hash = folder.root_hash()?;
     let system_path = folder.path(INSTALL_SYSTEM);
-    let system = File::open(&system_path)
-        .with_context(|| format!("reading {}", system_path.display()))?;
+    let system =
+        File::open(&system_path).with_context(|| format!("reading {}", system_path.display()))?;
     let container = disk::user_container(&system)
         .map_err(|e| anyhow::anyhow!("{INSTALL_SYSTEM} (the system image): {e}"))?;
     let cryptex_path = folder.path(INSTALL_CRYPTEX);
-    let cryptex = File::open(&cryptex_path)
-        .with_context(|| format!("reading {}", cryptex_path.display()))?;
+    let cryptex =
+        File::open(&cryptex_path).with_context(|| format!("reading {}", cryptex_path.display()))?;
     compose_container(
         &container,
         &root_hash,
@@ -1970,7 +1972,10 @@ pub(crate) mod tests {
         let f = InstallFolder::open(&folder).unwrap();
         f.check(false).unwrap();
         let err = format!("{:#}", f.check(true).unwrap_err());
-        assert!(err.contains(INSTALL_SYSTEM) && err.contains(INSTALL_SUMS), "{err}");
+        assert!(
+            err.contains(INSTALL_SYSTEM) && err.contains(INSTALL_SUMS),
+            "{err}"
+        );
 
         // A boot file that differs: refused by either check.
         std::fs::write(folder.join(BOOT_SET[1].file), b"another tree").unwrap();
@@ -1980,7 +1985,10 @@ pub(crate) mod tests {
         // A file that is not there.
         std::fs::remove_file(folder.join(INSTALL_CRYPTEX)).unwrap();
         let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
-        assert!(err.contains("lacks") && err.contains(INSTALL_CRYPTEX), "{err}");
+        assert!(
+            err.contains("lacks") && err.contains(INSTALL_CRYPTEX),
+            "{err}"
+        );
 
         // A list that does not name a file.
         let list = folder.join(INSTALL_SUMS);
@@ -1992,12 +2000,18 @@ pub(crate) mod tests {
             .collect();
         std::fs::write(&list, kept).unwrap();
         let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
-        assert!(err.contains("does not list") && err.contains(INSTALL_ROOT_HASH), "{err}");
+        assert!(
+            err.contains("does not list") && err.contains(INSTALL_ROOT_HASH),
+            "{err}"
+        );
 
         // No list.
         std::fs::remove_file(&list).unwrap();
         let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
-        assert!(err.contains("no install folder") && err.contains(INSTALL_SUMS), "{err}");
+        assert!(
+            err.contains("no install folder") && err.contains(INSTALL_SUMS),
+            "{err}"
+        );
     }
 
     /// The MC14 build of a made-up machine runs through the composer: the
@@ -2506,7 +2520,6 @@ pub(crate) mod tests {
         );
     }
 
-
     /// Card MC12r on the user's files: with `VMLAB_MACOS_VERSION=13.7.8`
     /// the test above composes the install folder `macos/13.7.8` (under
     /// `VMLAB_APPLE_ASSETS`, else the checkout's `hv/apple-assets/`),
@@ -2535,10 +2548,8 @@ pub(crate) mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap_or(DEFAULT_DISK);
         let started = std::time::Instant::now();
-        let prepared = prepare_install(&folder, &agent, size, true, &work, &|line| {
-            print!("{line}")
-        })
-        .unwrap();
+        let prepared =
+            prepare_install(&folder, &agent, size, true, &work, &|line| print!("{line}")).unwrap();
         println!("composed in {} s", started.elapsed().as_secs());
         for (name, size) in &prepared.cache {
             println!("  cache file {name}: {size} bytes");
