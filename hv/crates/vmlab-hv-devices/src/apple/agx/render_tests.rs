@@ -1564,6 +1564,150 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert!(why.contains("names no stored render target"), "{why}");
 }
 
+/// Where the table and the uniforms of the generic end-of-tile program of
+/// [`the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads`]
+/// are: free bytes of the USC page.
+const GENERIC_TABLE_AT: u64 = USC_PAGE + 0x2800;
+const GENERIC_UNIFORMS: u64 = USC_PAGE + 0x2840;
+
+/// Card #2897, GPU YC7, stop G15b: the driver's render job of two targets,
+/// RGBA8 linear and BGRA8 GPU-tiled, whose background program clears both
+/// (two `st_tile`s of our own after the corpus's clear) and whose
+/// end-of-tile program is the generic form of our own
+/// (`tilebuffer_tests::generic_eot`): the offsets and slots loaded from a
+/// table in guest memory in a loop over the targets, the texture slot in a
+/// register. The model runs it as a program, takes the tilebuffer and the
+/// targets from the stores it reaches, and on the software Vulkan both
+/// targets arrive in guest RAM cleared, every pixel, no padding written.
+#[test]
+fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
+    use super::tilebuffer_tests::{GENERIC_TABLE, generic_eot};
+    use vmlab_hv_agx::isa::Op;
+    let scene = render_scene(memfd_memory());
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(
+        params + layout::fragment::BG_USC,
+        (BG_WORDS - fuzzing::UVA) as u32 | 4,
+    );
+    scene.kwrite32(
+        params + 0x348 + layout::fragment::EOT_USC,
+        (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+    );
+    // The corpus's clear of an RGBA8 target from the uniform colour, with
+    // a second `st_tile` of the same registers at tile offset 4 (bit 30,
+    // the third bit of the offset field 28:34 40:41) before its `stop`.
+    let (clear, main, preamble) = corpus_program("r8g8b8a8_unorm", "clear");
+    assert_eq!((main, preamble), (0, None));
+    let mut bg = clear[..0x20].to_vec();
+    let mut second = bg[0x18..0x20].to_vec();
+    second[3] |= 0x40;
+    bg.extend(second);
+    bg.extend([0x88, 0x00]);
+    let decoded = vmlab_hv_agx::program::decode_run(&bg, "main").unwrap();
+    let tiles: Vec<(Op, Option<u64>)> = decoded
+        .iter()
+        .filter(|i| i.op == Op::StTile)
+        .map(|i| (i.op, i.immediate("offset")))
+        .collect();
+    assert_eq!(tiles, [(Op::StTile, Some(0)), (Op::StTile, Some(4))]);
+    write(&scene, BG_CODE, &bg);
+    let colour: Vec<u8> = COLOUR.iter().flat_map(|c| c.to_le_bytes()).collect();
+    write(&scene, CLEAR, &colour);
+    write(
+        &scene,
+        BG_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(4, 8, CLEAR)],
+            BG_CODE,
+            0,
+            None,
+        ),
+    );
+    // The generic end-of-tile program: halves 0 to 3 the table's address,
+    // half 4 the count of targets.
+    write(&scene, EOT_CODE, &generic_eot());
+    let table: Vec<u8> = GENERIC_TABLE.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(&scene, GENERIC_TABLE_AT, &table);
+    let mut uniforms = GENERIC_TABLE_AT.to_le_bytes().to_vec();
+    uniforms.extend(2u16.to_le_bytes());
+    write(&scene, GENERIC_UNIFORMS, &uniforms);
+    write(
+        &scene,
+        EOT_WORDS,
+        &program_words(
+            &[
+                target::encode_texture_word(0, 1, PBE0),
+                target::encode_texture_word(1, 1, PBE1),
+                target::encode_uniform_word(0, 5, GENERIC_UNIFORMS),
+            ],
+            EOT_CODE,
+            0,
+            None,
+        ),
+    );
+
+    // The model's half, with no device: the tilebuffer from the stores
+    // the run reaches, and the check of the end-of-tile program.
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let fragment = super::queue::Fragment {
+        width: WIDTH,
+        height: HEIGHT,
+        usc_base: fuzzing::UVA,
+        eot_usc: (EOT_WORDS - fuzzing::UVA) as u32 | 4,
+        bg_usc: (BG_WORDS - fuzzing::UVA) as u32 | 4,
+        zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
+        multisamplectl: 0,
+        oclqry_base: 0,
+    };
+    let linear = Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+        view: target::View::PLAIN,
+    };
+    let tiled = Target {
+        index: 1,
+        format: Format::Bgra8Unorm,
+        layout: Layout::GpuTiled,
+        address: TILED,
+        ..linear
+    };
+    let slot = fuzzing::VM_SLOT;
+    let mut targets = [linear, tiled];
+    let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
+    assert_eq!(tile.offsets, [(0, 0), (4, 1)]);
+    background::end_of_tile(&mut users, slot, &fragment, &targets, &tile).unwrap();
+    // Checked against the targets swapped, the stores are not theirs.
+    let swapped = [Target { index: 1, ..linear }, Target { index: 0, ..tiled }];
+    let wrong = target::Tilebuffer {
+        offsets: vec![(0, 1), (4, 0)],
+        ..tile.clone()
+    };
+    let why = background::end_of_tile(&mut users, slot, &fragment, &swapped, &wrong).unwrap_err();
+    assert!(
+        why.contains("run as a program, it stores tile offset 0"),
+        "{why}"
+    );
+
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let [r, g, b, a] = COLOUR.map(|c| (c * 255.0).round() as u8);
+    for which in [0, 1] {
+        check_targets_near(&scene, which, |bgra| {
+            if bgra { [b, g, r, a] } else { [r, g, b, a] }
+        });
+    }
+}
+
 /// F3 of `GZ26b-REPORT.md`: the background program's clear or load of an
 /// attachment that the end-of-tile program does not store writes a tile
 /// offset that the job's map does not name. That write goes to a render
