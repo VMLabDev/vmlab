@@ -526,13 +526,20 @@ fn index_list(read: &mut Read, at: u64) -> Result<(Draw, u64), String> {
             restart: hdr.flag("Restart enable"),
         })
     } else {
+        // A draw with no index buffer reads no index: its restart flag,
+        // index size and the high bits of an index buffer's address are
+        // not read. Mesa leaves them zero; Apple's driver of 13.5 sets
+        // some of them on a direct draw (card #2867, GPU YC5, stop G19).
         if hdr.flag("Restart enable")
             || hdr.get("Index buffer hi") != 0
             || hdr.get("Index size") != 0
         {
-            return Err(format!(
-                "a direct draw at {at:#x} with the fields of an index buffer"
-            ));
+            log::debug!(
+                "apple/agx: a direct draw at {at:#x} with the fields of an index buffer it has not (restart {}, size {}, high bits {}): not read",
+                hdr.flag("Restart enable"),
+                hdr.get("Index size"),
+                hdr.get("Index buffer hi") != 0
+            );
         }
         None
     };
