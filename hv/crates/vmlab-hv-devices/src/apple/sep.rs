@@ -115,8 +115,7 @@
 //!   four set-up requests with [`CONTROL_ACK`], and says
 //!   [`CONTROL_FIRST_SET_UP`] once, before the answer to the first set-up's
 //!   last request; HDCP answers its first request with the type 0 and the
-//!   others with 0x8, tag 0; the kext deny list returns 0x1 and 0x6;
-//!   secure biometrics answers each of its 29 types with its own, after
+//!   others with 0x8, tag 0; secure biometrics answers each of its 29 types with its own, after
 //!   one message of the type 0 at the first; the credential manager and
 //!   the boot policy answer by the type ([`credential_answer`],
 //!   [`boot_policy_answer`]); the key store answers in its own layout
@@ -125,7 +124,13 @@
 //!   choice is in the request's data). Every answer keeps the request's
 //!   tag, but HDCP's, and has 0 as its data. Not modelled: the xART
 //!   manager's fetch, which the SEP leads with data the trace does not have
-//!   (MC12h K2), and the six messages that the key store sends by itself.
+//!   (MC12h K2), the six messages that the key store sends by itself, and
+//!   the kext deny list's 0x1 and 0x6 (MC12h T7): the real SEP returns
+//!   them as they are, but an answer of the model to 0x1 holds a driver
+//!   start of the 13.5 kernel without end, the kernel sends no 0x6, and
+//!   the boot panics with the IOKit busy timeout at about 110 s (card
+//!   #2907, boots e1 and i1; without the answer j1 and k1 reach the
+//!   agent). What the real answer carries is not in the trace (K7).
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -278,7 +283,8 @@ pub const STAC_REQUEST_0B: u8 = 0x0b;
 
 /// The endpoints of the services (MC12h, R2): HDCP, secure biometrics, the
 /// credential manager, the boot policy, the kext deny list and the key
-/// store.
+/// store. The kext deny list gets no answer (the module's text, card
+/// #2907, boots e1, i1, j1).
 pub const HDCP_ENDPOINT: u8 = 0x0e;
 pub const SBIO_ENDPOINT: u8 = 0x08;
 pub const SCRD_ENDPOINT: u8 = 0x0a;
@@ -718,7 +724,6 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             };
             Some(vec![unasked(HDCP_ENDPOINT, 0, kind)])
         }
-        SKDL_ENDPOINT if [0x01, 0x06].contains(&kind) => Some(vec![message]),
         SBIO_ENDPOINT if SBIO_TYPES.contains(&kind) => {
             let answer = reply(kind);
             if std::mem::replace(&mut boot.sbio_said, true) {

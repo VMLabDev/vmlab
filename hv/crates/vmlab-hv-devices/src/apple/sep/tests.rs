@@ -710,21 +710,25 @@ fn hdcp_answers_its_eight_requests_as_the_trace_does() {
 }
 
 /// Card #2907: the trusted accessory (MC12h T5, item 11) returns 0xf and
-/// 0xb as they are, and the kext deny list (T7, item 15) 0x1 and 0x6.
+/// 0xb as they are. The kext deny list's 0x1 and 0x6 (T7, item 15), which
+/// the real SEP returns, get no answer: the model's echo of 0x1 holds a
+/// driver start of the 13.5 kernel without end (boots e1 and i1 panic
+/// with the IOKit busy timeout; j1 and k1, without it, reach the agent).
 #[test]
-fn the_trusted_accessory_and_the_kext_deny_list_return_their_requests() {
+fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none() {
     let mut sep = Sep::new("apple/sep");
     boot(&mut sep);
     assert_eq!(
         on_endpoint(&mut sep, STAC_ENDPOINT, &[0x0f, 0x0b]),
         [vec![(0x0f, 0x20)], vec![(0x0b, 0x21)]]
     );
+    let (answered, unanswered) = sep.counts();
     assert_eq!(
-        on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x01, 0x06]),
-        [vec![(0x01, 0x20)], vec![(0x06, 0x21)]]
+        on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x01, 0x06, 0x02]),
+        [vec![], vec![], vec![]]
     );
-    // A type that the trace does not have on either: no answer.
-    assert_eq!(on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x02]), [vec![]]);
+    assert_eq!(sep.counts(), (answered, unanswered + 3));
+    assert_eq!(on_endpoint(&mut sep, STAC_ENDPOINT, &[0x02]), [vec![]]);
 }
 
 /// Card #2907: secure biometrics (MC12h T8, item 19): the trace's 29
