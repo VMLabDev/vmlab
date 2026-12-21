@@ -277,8 +277,6 @@ fn pentium3_cpuid(cpuid: &mut CpuId, id: u8) -> Result<(), VmmError> {
     Ok(())
 }
 
-/// One socket, `count` cores, one thread per core. Preserve KVM's supported
-/// feature set while removing host topology and nested virtualization leaks.
 /// IA32_FEATURE_CONTROL's lock bit.
 pub const FEATURE_CONTROL_LOCKED: u64 = 1;
 /// VMXON allowed outside SMX operation.
@@ -315,6 +313,8 @@ pub(crate) fn feature_control(entries: &[kvm_bindings::kvm_cpuid_entry2]) -> Opt
     Some(value)
 }
 
+/// One socket, `count` cores, one thread per core. Preserve KVM's supported
+/// feature set while removing host topology and nested virtualization leaks.
 fn filter_cpuid(
     cpuid: &mut CpuId,
     id: u8,
