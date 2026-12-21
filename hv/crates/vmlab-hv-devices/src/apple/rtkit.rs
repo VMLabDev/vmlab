@@ -286,6 +286,13 @@ pub const REQUIRED: [u8; 2] = [EP_CRASHLOG, EP_IOREPORT];
 pub const DEFAULT_LABEL: &str = "the test coprocessor";
 
 impl Rtkit {
+    /// A write of `bytes` at the coprocessor's address `at` through its
+    /// DMA, for a firmware that fills memory the AP gave it: false when the
+    /// address is not mapped.
+    pub fn dma(&self, at: u64, bytes: &[u8]) -> bool {
+        (self.dma)(at, bytes)
+    }
+
     /// A coprocessor with the service endpoints and the application
     /// endpoints `apps`, writing guest memory through `dma`.
     pub fn new(name: impl Into<String>, apps: &[u8], dma: Dma) -> Self {
