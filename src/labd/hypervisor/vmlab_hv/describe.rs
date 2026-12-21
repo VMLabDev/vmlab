@@ -2551,7 +2551,11 @@ mod tests {
             Some("ZZZ")
         );
         assert!(d.has_secrets());
-        assert!(!serde_json::to_string(&d.redacted()).unwrap().contains("ZZZ"));
+        assert!(
+            !serde_json::to_string(&d.redacted())
+                .unwrap()
+                .contains("ZZZ")
+        );
 
         let both = VmPaths {
             m1n1: Some("/lab/boot/m1n1.macho".into()),

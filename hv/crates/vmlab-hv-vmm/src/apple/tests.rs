@@ -4783,9 +4783,7 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
 
     for bad in ["ZZ", "ZZZZ", "Z\tZ"] {
         desc.apple_pmp_clpc_name = Some(ApplePmpName::new(bad));
-        let error = pmp_device_information(&adt, &desc)
-            .unwrap_err()
-            .to_string();
+        let error = pmp_device_information(&adt, &desc).unwrap_err().to_string();
         assert!(
             error.contains("apple_pmp_clpc_name is set") && !error.contains(bad),
             "{error}"

@@ -6880,7 +6880,9 @@ lab "l" { vm "mac" { template = "aarch64/macos" arch = "aarch64" board = "j274" 
             let es = vm("macos-m1", r#"board = "j274""#, bad);
             assert!(
                 es.iter().any(|e| e.contains("vm \"mac\"")
-                    && e.contains("apple_pmp_clpc_name is set and must be exactly 3 printable ASCII")),
+                    && e.contains(
+                        "apple_pmp_clpc_name is set and must be exactly 3 printable ASCII"
+                    )),
                 "{es:#?}"
             );
             assert!(!es.iter().any(|e| e.contains(bad)), "{es:#?}");

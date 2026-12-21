@@ -238,7 +238,10 @@ fn apple_pmp_clpc_name_is_a_secret_of_the_private_wire() {
     assert_eq!(json["apple_pmp_clpc_name"], serde_json::json!("ZZZ"));
     let parsed: MachineDescription = serde_json::from_value(json).unwrap();
     assert_eq!(parsed, machine);
-    assert_eq!(parsed.apple_pmp_clpc_name.as_ref().unwrap().bytes(), Some(*b"ZZZ"));
+    assert_eq!(
+        parsed.apple_pmp_clpc_name.as_ref().unwrap().bytes(),
+        Some(*b"ZZZ")
+    );
 
     let redacted = serde_json::to_string(&machine.redacted()).unwrap();
     assert!(!redacted.contains("ZZZ"), "{redacted}");
