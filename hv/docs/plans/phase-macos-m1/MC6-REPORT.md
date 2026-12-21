@@ -13024,8 +13024,12 @@ the trace is in it or in the code.
   22H730, and the 13.7.8 of the trace was installed on `m1` from
   `Install macOS Ventura.app`, not from a restore image (`M1N1-SETUP.md`,
   "The install of macOS 13.7.8 (I)"). The composer takes a restore
-  image only (Q2). And S24 and S27 are fixed on `next` (MC12l, MC12k),
-  and MS5e reached the agent 20 of 20.
+  image only (Q2). The operator chose O1 of Q2 (2026-12-21): the 13.7.8
+  disk is made from the installer on `m1` by card #2911, and this card
+  is judged on 13.5 (the leader's hand-off of 2026-12-21). R6 lists the
+  answers of the trace that the 13.5 boots do not exercise. And S24 and
+  S27 are fixed on `next` (MC12l, MC12k), and MS5e reached the agent 20
+  of 20.
 - R2. **5 of 5 boots reach the agent** (r1 to r5, the tip `f1b162634`,
   8 vCPUs, 8 GiB, no display, no `gpu`, one at a time): `hello` at
   237.0 s to 277.0 s (median 246.6 s), `/bin/echo` exits 0 in each, no
@@ -13048,6 +13052,22 @@ the trace is in it or in the code.
 - R5. **The services answer, and the kernel does not go on as with the
   real SEP**, because the answers carry no data (F4). The kernel needs
   what the answers carry (K7 of MC12h).
+- R6. **What the 13.5 boots do not exercise** (from the model's log of
+  r1 to r5, below). These answers are tested by the unit tests of D1
+  only, until the 13.7.8 boots of #2911:
+  - the shared memory as 0x1c: the 13.5 kernel sends 0x14;
+  - the kext deny list: D3 is measured on 13.5 only, so whether the
+    13.7.8 kernel needs the echo of 0x01 that the real SEP sends is open;
+  - `hdcp`: requests 2 to 8 of T4 (13.5 sends one);
+  - `scrd`: 0x17, 0x18, 0x42 and 0x55 of T10 (13.5 sends 0x08, 0x09 and
+    0x0c);
+  - `pnon`: 0x24, 0x28 and 0x30 of T11 (13.5 sends only 0x20);
+  - `sks `: 8 of the 14 commands of T9, among them 0x48, 0x32 and 0x41
+    (13.5 sends 6);
+  - `sbio`: all 29 types of T8 (13.5 sends no request);
+  - `xarm`: only its first message is modelled (D2), and 13.5 answers it.
+  Some of these may stay away on 13.7.8 too, because the answers carry
+  no data (R5).
 
 ## What the trace gives beyond the list (F)
 
@@ -13158,16 +13178,12 @@ or ask again where the trace's AP went on. That is K7 of MC12h.
   data and buffers (lengths, which words are constant, which are
   addresses), with no value; or the model as it stands, with the
   kernel's own logs as the only check.
-- **Q2.** No restore image of 13.7.8 exists to download (R1). Every
-  boot of this card is of 13.5, and the trace is of 13.7.8: the shared
-  memory's 0x1c is tested in the unit tests only, and the left-out
-  answer of the kext deny list (D3) is measured on 13.5 only. The
-  options: O1, take the 13.7.8 boot files and system from the installer
-  on `m1` to helios and give the composer a reader of the installer's
-  format (a card of its own); O2, compose 13.6 (22G120), the newest
-  restore image of macOS 13, which is still not the trace's kernel; O3,
-  keep 13.5 and the model as it stands. Recommended: O1, since only it
-  boots the trace's kernel.
+- **Q2 (answered).** No restore image of 13.7.8 exists to download
+  (R1). The options were: O1, take the 13.7.8 boot files and system from
+  the installer on `m1` to helios and give the composer a reader of the
+  installer's format; O2, compose 13.6 (22G120); O3, keep 13.5. The
+  operator chose O1 (2026-12-21). It is card #2911, and the 13.7.8 boots
+  of this model follow there, with the answers of R6.
 
 ## F5 step 2, and the handling of the files
 
