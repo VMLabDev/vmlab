@@ -242,7 +242,14 @@ pub fn look_up(table: &[u64], base: u64, va: u64) -> Option<u64> {
 }
 
 /// The render targets a fragment job stores: the PBE of each `Texture`
-/// word of its end-of-tile program's USC words (GD6).
+/// word of its end-of-tile program's USC words (GD6) that the program
+/// stores a tile into. Mesa binds exactly the descriptors its program
+/// stores. Apple's driver of 13.5 binds its whole table of descriptors
+/// with one word, more than there are render targets, and stores into
+/// some of them (card #2867, GPU YC5, stop G13): a descriptor the program
+/// does not store into is no render target, and is not read. Where the
+/// program's stores cannot be read, every descriptor the words bind is a
+/// target, as before; the tilebuffer then says why.
 pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
     let Some(fragment) = job.fragment else {
         return Ok(Vec::new());
@@ -266,22 +273,36 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
         }
         other => other?,
     };
+    let stored = stored_slots(users, slot, fragment.usc_base, &words);
     let mut out = Vec::new();
     for word in list {
-        if word.start + word.count > target::MAX_TARGETS {
+        let bound = word.start..word.start + word.count;
+        if let Err(why) = &stored
+            && bound.end > target::MAX_TARGETS
+        {
             return Err(format!(
-                "a Texture word of render targets {} to {}",
-                word.start,
-                word.start + word.count
+                "a Texture word of render targets {} to {}, and {why}",
+                bound.start, bound.end
             ));
         }
         for n in 0..word.count {
+            let index = word.start + n;
+            match &stored {
+                Ok(stored) if !stored.contains(&index) => continue,
+                _ if index >= target::MAX_TARGETS => {
+                    return Err(format!(
+                        "the end-of-tile program stores into texture slot {index}, past the {} render targets",
+                        target::MAX_TARGETS
+                    ));
+                }
+                _ => {}
+            }
             let at = word.buffer + u64::from(n) * target::PBE_SIZE;
             let mut pbe = [0u8; target::PBE_SIZE as usize];
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
-            let t = target::decode_pbe(word.start + n, &pbe)?;
+            let t = target::decode_pbe(index, &pbe)?;
             host_format(t.format).ok_or_else(|| {
                 format!(
                     "render target {}: {:?}, which the renderer gives no host colour attachment",
@@ -293,6 +314,23 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
     }
     target::job_bytes(&out)?;
     Ok(out)
+}
+
+/// The texture slots the end-of-tile program of USC words `words` stores
+/// a tile into, or why its program or its stores cannot be read.
+fn stored_slots(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    words: &[u8],
+) -> Result<Vec<u32>, String> {
+    let what = "the end-of-tile program";
+    let list = target::usc_list(words).map_err(|why| format!("{what}'s USC words: {why}"))?;
+    let program = background::program(users, slot, base, &list, what)?;
+    let uniforms = background::uniform_halves(users, slot, &list)?;
+    let stores =
+        background::tile_stores(&program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
+    Ok(stores.iter().map(|s| s.slot).collect())
 }
 
 /// The renderer of GZ5: the device opens at the first fragment job.
@@ -625,22 +663,10 @@ impl VulkanRenderer {
 
 impl Renderer for VulkanRenderer {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
-        // GZ4: every address the job names must map in its context, else
-        // the job is a GPU fault, as with the renderer of GZ3.
-        let mut checked = Vec::with_capacity(job.attachments.len() + 1);
-        if job.stream != 0 {
-            checked.push(job.stream);
-        }
-        checked.extend(job.attachments.iter().map(|(address, _)| *address));
-        for va in checked {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| RenderError::Fault {
-                    va,
-                    write: false,
-                    fault,
-                })?;
-        }
+        // GZ4: the stream must map in its context, else the job is a GPU
+        // fault, as with the renderer of GZ3 (card #2867: not the
+        // attachments).
+        super::queue::check_mapped(job, users)?;
         // GD32: the job's deadline runs from here.
         self.job_started = std::time::Instant::now();
         if let Some(gpu) = self.gpu.as_mut() {

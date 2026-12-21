@@ -16,9 +16,22 @@
 //! The reader holds a structure to what Mesa's GL driver emits (GD8): a bit
 //! that no field covers must be zero, a field with a fixed value must hold
 //! it, and an enumerated field must hold a value that has a name. Any other
-//! word is refused by name, and the job that carries it is refused.
+//! word is refused by name, and the job that carries it is refused. The
+//! one exception is `UNREAD`: bits no public source names that Apple's
+//! driver sets, which the operator let the reader take without reading
+//! them.
 
 pub use super::cmdbuf_table::*;
+
+/// Bits that no public source names (Mesa's `cmdbuf.xml` at GW2's pin
+/// covers no field there) and that the reader takes without reading, each
+/// as the structure's name and the bit's number. Mark TR (HM4): a guess
+/// one trace supports, the first place to look when a later stage fails.
+///
+/// - `Cull 2` bit 7: set by Apple's driver in the PPP record of our clear
+///   and triangle passes (macos-m1 GPU YC5, G18, run s4). Q2 of the
+///   operator, 2026-12-20: ignored.
+pub static UNREAD: &[(&str, u32)] = &[("Cull 2", 7)];
 
 /// An enumeration: its name, and each value's name.
 #[derive(Debug)]
@@ -184,6 +197,17 @@ impl Struct {
         out
     }
 
+    /// The bits of the structure that `UNREAD` lets through, one bit per bit.
+    fn unread(&self) -> Vec<u8> {
+        let mut out = vec![0u8; self.size];
+        for (name, bit) in UNREAD {
+            if *name == self.name && (*bit as usize) < self.size * 8 {
+                out[(*bit / 8) as usize] |= 1 << (bit % 8);
+            }
+        }
+        out
+    }
+
     /// Read the structure at the start of `bytes`, held to what Mesa's GL
     /// driver emits (GD8).
     pub fn unpack<'a>(&'static self, bytes: &'a [u8]) -> Result<Unpacked<'a>, String> {
@@ -195,7 +219,9 @@ impl Struct {
                 self.size
             ));
         };
+        let unread = self.unread();
         for (n, (byte, free)) in bytes.iter().zip(self.uncovered()).enumerate() {
+            let free = free & !unread[n];
             if byte & free != 0 {
                 return Err(format!(
                     "a {} with bits {:#04x} of byte {n} set, which no field has",
