@@ -1586,8 +1586,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
     ]);
     for (op, name, opcode) in [(Op::Fadd, "fadd", "101010"), (Op::Fmul, "fmul", "011010")] {
+        let spec = Spec::new(op, name, (4, 6));
+        // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
+        // fragment shaders of the window server's draws.
+        let spec = if op == Op::Fmul {
+            spec.unread("47")
+        } else {
+            spec
+        };
         t.push(
-            Spec::new(op, name, (4, 6))
+            spec
                 .exact("0:5", opcode)
                 .dest(Dalu, DEST1)
                 .src(Float, FSRC1)
@@ -2563,6 +2571,18 @@ mod tests {
         // `smpi`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("7101404000e20100"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 30, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_47_of_fmul_is_taken_unread() {
+        // G30 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`,
+        // with that bit set. Bit 46 stays refused.
+        taken_unread("1a99c6020100", "1a99c6020180", "1a99c6020140", 46);
+        // `fadd`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("aa854802a980"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
     }
 
     #[test]
