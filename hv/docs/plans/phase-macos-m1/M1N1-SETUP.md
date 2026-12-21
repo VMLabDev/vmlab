@@ -2051,6 +2051,42 @@ continuing MC6t. The nos0 build and its patches come from card #2863
   `kmutil configure-boot` with the same stage 1). From the stub only the
   boot conversation and the discovery can be traced. Question 13.
 
+Both are answered (card #2815, 2026-12-20 and 2026-12-21): a udev rule
+on zeus gives the device 1209:316d's ttys to the operator's user, and
+`vmlab-ventura` is Permissive with `m1n1-stage1.bin` as its custom
+kernel, the startup disk staying `Macintosh HD`. m1's macOS 26.6 moved
+from 10.3.0.117 to 10.3.0.143 at that visit.
+
+### The first run (H)
+
+- **H1. The steps** (2026-12-21, 07:29 UTC): the kernel collection sent
+  again as P3 (25,613,998 bytes, the SHA-256 equal on m1 and zeus, the
+  copy on m1 removed), taken from the boot directory of `vmlab-ventura`
+  that holds the custom kernel; `prx1.bin` as `m1n1/boot.bin` on
+  `VMLABBOOT` by G14 (its SHA-256 checked after the copy, `rec.bin` reset);
+  `bless --mount /Volumes/vmlab-ventura --setBoot --nextonly`, with the
+  owner's password through `--stdinpass`; a restart. The proxy came up on
+  zeus 40 s later and stayed up. `run_guest.py` (no `-v`: that option is
+  a 9P volume, not a verbose flag) loaded the Mach-O file set with the
+  boot arguments `serial=3`, the SEP tracer of P4 and a PMP tracer
+  (`pmp_trace.py`: endpoint 0x20 of `/arm-io/pmp`'s mailbox, with the
+  `Configure_Ack` page and the `Configure` memory saved to the work
+  folder when the acknowledgement arrives, for #2871).
+- **H2. The guest stopped 6 s after its start.** The kernel wrote 133
+  lines to the virtual UART (`ttyACM1`) and then nothing for 4 minutes.
+  The hypervisor had started one CPU only, the guest's PC did not move
+  across a resume, and the last trap before the stop was a write to
+  `uart0` +0x20, the transmit register. Neither mailbox was touched: the
+  SEP and PMP logs are empty. The cause is not shown. The candidate is the
+  serial console that `serial=3` turns on, waiting on the virtual UART;
+  the next run starts with no boot arguments.
+- **H3. m1 did not come back at 10.3.0.143.** After `p.reboot()` from the
+  hypervisor's shell (07:38) the proxy left zeus, but m1 did not answer
+  ssh at 10.3.0.143 within 10 minutes. 10.3.0.117 answered ssh with a host
+  key that is not the one accepted for `vmlab-ventura`, which fits m1's
+  macOS 26.6 taking its old address again. The connection needs the
+  operator.
+
 ### Risks (MR)
 
 - **MR33. The Mac stays in m1n1.** The proxy build does not restart with
