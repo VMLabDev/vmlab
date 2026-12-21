@@ -30,8 +30,14 @@
 //!   name. With the field 0, the model's answer before, the AP read nothing
 //!   and the power manager stopped there (S35 of MS5c). m1n1's client also
 //!   reads three tables that the firmware wrote into the shared memory of
-//!   `Configure`. The model writes nothing there (mark D): the memory stays
-//!   as the AP left it.
+//!   `Configure`. The model writes one of them, the device information at
+//!   [`DEVICE_INFO`], before it acknowledges (card #2871, MS5i of
+//!   MS5-REPORT.md): `ApplePMP` reads two lists there when `Configure_Ack`
+//!   comes and sends `Init1` only when each has a record. Their layout is
+//!   that of a real M1's shared memory at `Configure_Ack` (#2815's reading,
+//!   layout only); the names are the guest's own, the perf domains of its
+//!   tree's `/arm-io/pmgr` ([`device_information`]), and the rest is ours
+//!   (mark D). The other parts of the memory stay as the AP left them.
 //! - `Init1`, `Init2` and 0x100 are acknowledged with their two fields as
 //!   they came.
 //! - The AP's later requests 0x204, 0x208, 0x20a and 0x20c are acknowledged
@@ -103,6 +109,88 @@ pub const INFO_NODES: u64 = 4;
 /// each of the real page's is).
 pub const INFO_WORD: u32 = 0x40;
 
+/// Where the firmware writes its device information in the shared memory
+/// of `Configure` (m1n1's `pmp.py` names the part; MS5h F2 of
+/// MS5-REPORT.md: `ApplePMP` reads it when `Configure_Ack` comes), and the
+/// part's size (to +0x5000, MS5i).
+pub const DEVICE_INFO: u64 = 0x4000;
+pub const DEVICE_INFO_SIZE: usize = 0x1000;
+/// The first list of the device information, the performance domains
+/// (MS5i): records of 0x2c bytes from its start, each a name of up to 7
+/// bytes and its NUL, then three entries of 12 bytes from +0x8, each a
+/// 4-byte tag, a zero word and a 16-bit number; the list ends at the first
+/// record whose first byte is 0, and the second list starts at 0xb0, so it
+/// holds four at most. A real M1 has three.
+pub const DOMAIN_RECORD: usize = 0x2c;
+pub const DOMAIN_NAME: usize = 8;
+pub const DOMAIN_ENTRY: usize = 12;
+pub const DOMAIN_ENTRIES: usize = 3;
+pub const DOMAIN_SLOTS: usize = 4;
+/// The second list (MS5i): records of 0x18 bytes from 0xb0, each a name of
+/// up to 11 bytes and its NUL at +0x0, ending at the first empty record.
+pub const NODES: usize = 0xb0;
+pub const NODE_RECORD: usize = 0x18;
+pub const NODE_NAME: usize = 0xc;
+/// The property of the tree's `/arm-io/pmgr` that names the perf domains,
+/// and its layout (the J274's tree, MS5i): records of 0x1c bytes, a name of
+/// up to 15 bytes and its NUL at +0xc, and a 16-bit field at +0x8 that is
+/// nonzero in the domains of the first list (all three of a real M1's) and
+/// 0 in the others, which are records of the second list.
+pub const PERF_DOMAINS: &str = "perf-domains";
+pub const PERF_DOMAIN_RECORD: usize = 0x1c;
+pub const PERF_DOMAIN_FIELD: usize = 0x8;
+pub const PERF_DOMAIN_NAME: usize = 0xc;
+
+/// The device information for a tree whose `/arm-io/pmgr` has the
+/// property [`PERF_DOMAINS`] `perf_domains`: each domain with its field at
+/// +0x8 set a record of the first list, each other one a record of the
+/// second, in the order of the tree, the names cut to their fields. The
+/// tags and numbers of the first list's entries are ours (mark D): `d`,
+/// the record's and the entry's digits and `x`, and 0x100 plus 0x10 times
+/// the record plus the entry. Empty when the property names no domain: the
+/// model then writes nothing.
+pub fn device_information(perf_domains: &[u8]) -> Vec<u8> {
+    let name = |record: &[u8], limit: usize| {
+        let field = &record[PERF_DOMAIN_NAME..];
+        let len = field
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(field.len());
+        field[..len.min(limit - 1)].to_vec()
+    };
+    let (mut domains, mut nodes) = (Vec::new(), Vec::new());
+    for record in perf_domains.chunks_exact(PERF_DOMAIN_RECORD) {
+        let field = &record[PERF_DOMAIN_FIELD..PERF_DOMAIN_FIELD + 2];
+        if field != [0, 0] {
+            domains.push(name(record, DOMAIN_NAME));
+        } else {
+            nodes.push(name(record, NODE_NAME));
+        }
+    }
+    domains.retain(|name| !name.is_empty());
+    nodes.retain(|name| !name.is_empty());
+    if domains.is_empty() && nodes.is_empty() {
+        return Vec::new();
+    }
+    let mut info = vec![0; DEVICE_INFO_SIZE];
+    for (n, name) in domains.iter().take(DOMAIN_SLOTS).enumerate() {
+        let at = n * DOMAIN_RECORD;
+        info[at..at + name.len()].copy_from_slice(name);
+        for e in 0..DOMAIN_ENTRIES {
+            let entry = at + DOMAIN_NAME + e * DOMAIN_ENTRY;
+            info[entry..entry + 4].copy_from_slice(&[b'd', b'0' + n as u8, b'0' + e as u8, b'x']);
+            let number = 0x100 + 0x10 * n as u16 + e as u16;
+            info[entry + 8..entry + 10].copy_from_slice(&number.to_le_bytes());
+        }
+    }
+    let slots = (DEVICE_INFO_SIZE - NODES) / NODE_RECORD - 1;
+    for (n, name) in nodes.iter().take(slots).enumerate() {
+        let at = NODES + n * NODE_RECORD;
+        info[at..at + name.len()].copy_from_slice(name);
+    }
+    info
+}
+
 /// The firmware's information page: the layout of T12 with the model's
 /// nodes, named `pmp0` to `pmp3` (ours).
 pub fn info_page() -> Vec<u8> {
@@ -142,15 +230,20 @@ pub struct Pmp {
     id: String,
     /// The physical page number that `Configure_Ack` names.
     info_page: u64,
+    /// What the model writes at [`DEVICE_INFO`] of the shared memory of
+    /// `Configure` ([`device_information`]); nothing when empty.
+    device_info: Vec<u8>,
 }
 
 impl Pmp {
     /// The firmware, naming the page at the physical address `info_page`
-    /// in `Configure_Ack`.
-    pub fn new(id: impl Into<String>, info_page: u64) -> Self {
+    /// in `Configure_Ack`, and writing `device_info` into the shared memory
+    /// of `Configure` at [`DEVICE_INFO`] before it.
+    pub fn new(id: impl Into<String>, info_page: u64, device_info: Vec<u8>) -> Self {
         Self {
             id: id.into(),
             info_page: info_page / PAGE,
+            device_info,
             ..Self::default()
         }
     }
@@ -173,6 +266,16 @@ impl Pmp {
         let answer = match kind(msg) {
             CONFIGURE => {
                 log::info!("{}: Configure", self.id);
+                // The field is the shared memory's address through
+                // `dart-pmp` (T12 of MC6-REPORT.md).
+                let at = (msg & FIELDS) + DEVICE_INFO;
+                if !self.device_info.is_empty() && !rtkit.dma(at, &self.device_info) {
+                    log::warn!(
+                        "{}: the device information at {at:#x} of the shared memory could \
+                         not be written",
+                        self.id
+                    );
+                }
                 message(CONFIGURE_ACK, self.info_page)
             }
             INIT1 => message(INIT1_ACK, msg),

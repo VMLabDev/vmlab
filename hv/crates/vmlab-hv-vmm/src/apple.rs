@@ -2811,13 +2811,26 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
 /// The images, the address names of the tree, the dock channel's
-/// interrupt and the boot remaps of the display's DARTs ([`dart_remaps`]).
+/// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]) and
+/// the PMP's device information from the tree's perf domains (card #2871,
+/// [`pmp_device_information`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
     Option<usize>,
     Vec<(u64, usize)>,
+    Vec<u8>,
 );
+
+/// The device information that the PMP's firmware writes at
+/// `Configure` (card #2871): from the property `perf-domains` of the
+/// tree's `/arm-io/pmgr`, the guest's own names; empty without one.
+fn pmp_device_information(adt: &Node) -> Vec<u8> {
+    adt.at("/arm-io/pmgr")
+        .and_then(|node| node.property(pmp::PERF_DOMAINS))
+        .map(pmp::device_information)
+        .unwrap_or_default()
+}
 
 fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     match &desc.boot {
@@ -2850,6 +2863,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 },
                 Vec::new(),
                 None,
+                Vec::new(),
                 Vec::new(),
             ))
         }
@@ -3168,6 +3182,7 @@ fn kernel_collection_images(
         })
         .transpose()?;
     let remaps = dart_remaps(&adt);
+    let device_info = pmp_device_information(&adt);
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -3210,6 +3225,7 @@ fn kernel_collection_images(
         node_names,
         dock_irq,
         remaps,
+        device_info,
     ))
 }
 
@@ -4210,7 +4226,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps) = images(desc)?;
+    let (images, node_names, dock_irq, remaps, pmp_device_info) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4902,6 +4918,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 pmp_dart.lock().dma_write(map::PMP_STREAM, iova, bytes)
             }),
             map::PMP_SRAM + pmp::INFO_PAGE,
+            pmp_device_info,
         );
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)

@@ -4,9 +4,11 @@
 //! `proxyclient/m1n1/fw/pmp.py`; the fields are made up.
 
 use super::{
-    CONFIGURE, CONFIGURE_ACK, ENDPOINT, INFO_ADDRESSES, INFO_FLAGS, INFO_NAME_SLOT, INFO_NAMES,
-    INFO_NODES, INFO_PAGE, INFO_WORDS, INIT1, INIT1_ACK, INIT2, INIT2_ACK, NOTICES, PAGE, REQUESTS,
-    SRAM_SIZE, STARTUP, Sram, TYPE_SHIFT, UNK, UNK_ACK, message,
+    CONFIGURE, CONFIGURE_ACK, DEVICE_INFO, DEVICE_INFO_SIZE, DOMAIN_ENTRY, DOMAIN_NAME,
+    DOMAIN_RECORD, ENDPOINT, INFO_ADDRESSES, INFO_FLAGS, INFO_NAME_SLOT, INFO_NAMES, INFO_NODES,
+    INFO_PAGE, INFO_WORDS, INIT1, INIT1_ACK, INIT2, INIT2_ACK, NODE_RECORD, NODES, NOTICES, PAGE,
+    PERF_DOMAIN_FIELD, PERF_DOMAIN_NAME, PERF_DOMAIN_RECORD, REQUESTS, SRAM_SIZE, STARTUP, Sram,
+    TYPE_SHIFT, UNK, UNK_ACK, device_information, message,
 };
 use crate::BusDevice;
 use crate::Snapshot;
@@ -17,7 +19,7 @@ use crate::apple::rtkit::{
     MGMT_EPMAP, MGMT_HELLO_REPLY, MGMT_SET_AP_PWR_STATE, MGMT_STARTEP, PWR_ON, Phase, STARTEP_FLAG,
     with_kind,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const M: u64 = MAILBOX;
 
@@ -25,7 +27,12 @@ const M: u64 = MAILBOX;
 const INFO: u64 = 0x2_0004_0000;
 
 fn pmp() -> Asc {
-    Asc::pmp("apple/pmp-test", Arc::new(|_, _: &[u8]| true), INFO)
+    Asc::pmp(
+        "apple/pmp-test",
+        Arc::new(|_, _: &[u8]| true),
+        INFO,
+        Vec::new(),
+    )
 }
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
@@ -269,4 +276,114 @@ fn the_sram_holds_the_information_page_in_the_layout_of_t12() {
     assert_ne!(read(&mut sram, page + INFO_WORDS, 4), vec![0; 4]);
     // A read that crosses the page's start takes the page's bytes.
     assert_eq!(read(&mut sram, page - 2, 4), vec![0; 4]);
+}
+
+/// A made-up `perf-domains` property in the layout of the J274's (MS5i):
+/// records of 0x1c bytes, a name at +0xc, a 16-bit field at +0x8. The
+/// names and fields are ours.
+fn perf_domains(domains: &[(&str, u16)]) -> Vec<u8> {
+    let mut property = Vec::new();
+    for (name, field) in domains {
+        let mut record = vec![0; PERF_DOMAIN_RECORD];
+        record[PERF_DOMAIN_FIELD..PERF_DOMAIN_FIELD + 2].copy_from_slice(&field.to_le_bytes());
+        record[PERF_DOMAIN_NAME..PERF_DOMAIN_NAME + name.len()].copy_from_slice(name.as_bytes());
+        property.extend(record);
+    }
+    property
+}
+
+fn name_at(info: &[u8], at: usize) -> &[u8] {
+    let len = info[at..].iter().position(|byte| *byte == 0).unwrap();
+    &info[at..at + len]
+}
+
+/// Card #2871 (MS5i of MS5-REPORT.md): the device information in the
+/// layout of a real M1's shared memory at `Configure_Ack` (#2815's
+/// reading, offsets and sizes only), from the tree's perf domains: the
+/// domains with the field at +0x8 make the first list (records of 0x2c
+/// bytes: a name in 8 bytes, three entries of 12 bytes of a tag, a zero
+/// word and a number), the others the second (records of 0x18 bytes from
+/// 0xb0), each list ending at an empty record. Names longer than their
+/// fields are cut.
+#[test]
+fn the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1() {
+    let property = perf_domains(&[
+        ("dom-a", 1),
+        ("node-b", 0),
+        ("dom-c-is-longer", 0x30),
+        ("node-d", 0),
+        ("", 0),
+    ]);
+    let info = device_information(&property);
+    assert_eq!(info.len(), DEVICE_INFO_SIZE);
+    assert_eq!((DOMAIN_RECORD, DOMAIN_NAME, DOMAIN_ENTRY), (0x2c, 8, 12));
+    assert_eq!((NODES, NODE_RECORD), (0xb0, 0x18));
+    assert_eq!(name_at(&info, 0), b"dom-a");
+    assert_eq!(
+        name_at(&info, DOMAIN_RECORD),
+        b"dom-c-i",
+        "cut to 7 and its NUL"
+    );
+    assert_eq!(info[2 * DOMAIN_RECORD], 0, "the first list ends");
+    for (n, record) in [0, DOMAIN_RECORD].into_iter().enumerate() {
+        for e in 0..3 {
+            let entry = record + DOMAIN_NAME + e * DOMAIN_ENTRY;
+            assert!(info[entry..entry + 4].iter().all(u8::is_ascii_alphanumeric));
+            assert_eq!(info[entry + 4..entry + 8], [0; 4]);
+            let number = u16::from_le_bytes([info[entry + 8], info[entry + 9]]);
+            assert_eq!(number, 0x100 + 0x10 * n as u16 + e as u16);
+        }
+    }
+    assert_eq!(name_at(&info, NODES), b"node-b");
+    assert_eq!(name_at(&info, NODES + NODE_RECORD), b"node-d");
+    assert_eq!(info[NODES + 2 * NODE_RECORD], 0, "the second list ends");
+    // A tree with no perf domain gives nothing to write.
+    assert!(device_information(&[]).is_empty());
+    assert!(device_information(&perf_domains(&[("", 1)])).is_empty());
+}
+
+/// Card #2871 (MS5h F2, MS5i): `ApplePMP` reads the device information
+/// when `Configure_Ack` comes, so the model writes it through the DMA at
+/// +0x4000 of the shared memory that `Configure` names, before it
+/// acknowledges. Without device information it writes nothing there.
+#[test]
+fn configure_writes_the_device_information_into_the_shared_memory_first() {
+    let writes: Arc<Mutex<Vec<(u64, Vec<u8>)>>> = Arc::default();
+    let info = device_information(&perf_domains(&[("dom-a", 1), ("node-b", 0)]));
+    for device_info in [info.clone(), Vec::new()] {
+        writes.lock().unwrap().clear();
+        let mut asc = Asc::pmp(
+            "apple/pmp-test",
+            Arc::new({
+                let writes = writes.clone();
+                move |at, bytes: &[u8]| {
+                    writes.lock().unwrap().push((at, bytes.to_vec()));
+                    true
+                }
+            }),
+            INFO,
+            device_info.clone(),
+        );
+        boot(&mut asc);
+        start_endpoint(&mut asc);
+        poll(&mut asc);
+        let shared = 0xc000_4000;
+        send(&mut asc, ENDPOINT, message(CONFIGURE, shared));
+        assert_eq!(
+            poll(&mut asc),
+            vec![(ENDPOINT, message(CONFIGURE_ACK, INFO / PAGE))]
+        );
+        let into_shared: Vec<_> = writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(at, _)| (shared..shared + 0x1_0000).contains(at))
+            .cloned()
+            .collect();
+        if device_info.is_empty() {
+            assert_eq!(into_shared, vec![]);
+        } else {
+            assert_eq!(into_shared, vec![(shared + DEVICE_INFO, info.clone())]);
+        }
+    }
 }
