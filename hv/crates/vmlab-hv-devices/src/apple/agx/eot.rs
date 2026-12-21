@@ -79,6 +79,8 @@ pub fn run(
     let mut m = Machine {
         uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
         regs: [None; REG_HALVES],
+        writers: [None; REG_HALVES],
+        at: (Op::Stop, 0),
         read,
         out: Run::default(),
     };
@@ -92,6 +94,10 @@ pub fn run(
 struct Machine<'r, 'a> {
     uniforms: HashMap<u16, Option<u16>>,
     regs: [Option<u16>; REG_HALVES],
+    /// The instruction that last wrote each half, for a refusal.
+    writers: [Option<(Op, usize)>; REG_HALVES],
+    /// The instruction that runs.
+    at: (Op, usize),
     read: &'r mut Read<'a>,
     out: Run,
 }
@@ -104,6 +110,7 @@ impl Machine<'_, '_> {
         // A part starts with no register known but `r0l`, 0: the thread is
         // active (Mesa's `begin_cf`, as the translation sets it).
         self.regs = [None; REG_HALVES];
+        self.writers = [None; REG_HALVES];
         self.regs[0] = Some(0);
         let index: HashMap<usize, usize> = code
             .iter()
@@ -114,6 +121,7 @@ impl Machine<'_, '_> {
         let mut pc = 0;
         while let Some(ins) = code.get(pc) {
             self.out.steps += 1;
+            self.at = (ins.op, ins.offset);
             if self.out.steps > MAX_STEPS {
                 return Err(format!(
                     "the {part} at +{:#x}: more than {MAX_STEPS} instructions run",
@@ -186,13 +194,12 @@ impl Machine<'_, '_> {
     fn flow(&mut self, ins: &Instr) -> Step<()> {
         let v = u32::from(self.regs[0].ok_or("r0l, the execution counter, is not known")?);
         let n = ins.immediate("nest").unwrap_or(0) as u32;
+        let cond = ins.modifier("cond").unwrap_or(0);
         let c = || match ins.op {
-            Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => self.icmp(
-                ins.modifier("cond").unwrap_or(0),
-                &ins.srcs[0],
-                &ins.srcs[1],
-            ),
-            _ => Err("a float condition, whose value the thread cannot know before it runs".into()),
+            Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
+                self.icmp(cond, &ins.srcs[0], &ins.srcs[1])
+            }
+            _ => self.fcmp(cond, &ins.srcs[0], &ins.srcs[1]),
         };
         let new = match ins.op {
             Op::PopExec => v.saturating_sub(n),
@@ -262,12 +269,13 @@ impl Machine<'_, '_> {
                 let v = self.asr(ins)?;
                 self.write(&ins.dests[0], 0, v)?;
             }
-            Op::Icsel => {
-                let c = self.icmp(
-                    ins.modifier("condition").unwrap_or(0),
-                    &ins.srcs[0],
-                    &ins.srcs[1],
-                );
+            Op::Icsel | Op::Fcsel => {
+                let cond = ins.modifier("condition").unwrap_or(0);
+                let c = if ins.op == Op::Icsel {
+                    self.icmp(cond, &ins.srcs[0], &ins.srcs[1])
+                } else {
+                    self.fcmp(cond, &ins.srcs[0], &ins.srcs[1])
+                };
                 let x = self.read(&ins.srcs[2], 0, false)?;
                 let y = self.read(&ins.srcs[3], 0, false)?;
                 // A condition that is not known gives a value that is not,
@@ -322,6 +330,7 @@ impl Machine<'_, '_> {
             .get_mut(usize::from(h))
             .ok_or_else(|| format!("register half {h}, past the register file"))?;
         *slot = v;
+        self.writers[usize::from(h)] = Some(self.at);
         Ok(())
     }
 
@@ -415,10 +424,8 @@ impl Machine<'_, '_> {
     fn icmp(&self, cond: u32, a: &Operand, b: &Operand) -> Step<bool> {
         let cond = isa::enum_name(isa::ICOND, cond).ok_or("a condition with no name")?;
         let signed = matches!(cond, "seq" | "slt" | "sgt" | "nseq" | "sgte" | "slte");
-        let x = self.read(a, 0, signed)?;
-        let y = self.read(b, 0, signed)?;
-        let (Some(x), Some(y)) = (x, y) else {
-            return Err("a condition on a value the thread cannot know before it runs".into());
+        let (Some(x), Some(y)) = (self.read(a, 0, signed)?, self.read(b, 0, signed)?) else {
+            return Err(self.unknown("a condition on", &[*a, *b]));
         };
         let (sx, sy) = (x as i32, y as i32);
         Ok(match cond {
@@ -433,6 +440,75 @@ impl Machine<'_, '_> {
             "sgte" => sx >= sy,
             _ => sx <= sy,
         })
+    }
+
+    /// A float source as a 32-bit float (the translation's `read_float`):
+    /// a half widened, a minifloat immediate, then `abs` and `neg`.
+    fn read_float(&self, o: &Operand) -> Step<Option<f32>> {
+        let f = match o.kind {
+            Kind::Fimm => isa::minifloat(o.value as u8),
+            Kind::Reg | Kind::Uniform => match (self.read(o, 0, false)?, o.size) {
+                (None, _) => return Ok(None),
+                (Some(bits), 16) => vmlab_hv_agx::exec::f16_to_f32(bits as u16),
+                (Some(bits), _) => f32::from_bits(bits),
+            },
+            other => return Err(format!("a float source of kind {other:?}")),
+        };
+        let f = if o.abs { f.abs() } else { f };
+        Ok(Some(if o.neg { -f } else { f }))
+    }
+
+    /// A float comparison (the translation's `fcmp`): ordered, `ltn` and
+    /// `gtn` also true where the second source is a NaN, an `n` after the
+    /// `f` the negation.
+    fn fcmp(&self, cond: u32, a: &Operand, b: &Operand) -> Step<bool> {
+        let name = isa::enum_name(isa::FCOND, cond).ok_or("a condition with no name")?;
+        let (Some(x), Some(y)) = (self.read_float(a)?, self.read_float(b)?) else {
+            return Err(self.unknown("a float condition on", &[*a, *b]));
+        };
+        let (negate, base) = match name.strip_prefix("fn") {
+            Some(rest) => (true, rest),
+            None => (false, &name[1..]),
+        };
+        let c = match base {
+            "eq" => x == y,
+            "lt" => x < y,
+            "gt" => x > y,
+            "gte" => x >= y,
+            "lte" => x <= y,
+            "ltn" => y.is_nan() || x < y,
+            "gtn" => y.is_nan() || x > y,
+            other => return Err(format!("condition {other}")),
+        };
+        Ok(c != negate)
+    }
+
+    /// The refusal of `what` a value the thread cannot know before it
+    /// runs, naming each source that is not known and what wrote it.
+    fn unknown(&self, what: &str, sources: &[Operand]) -> String {
+        let mut names = Vec::new();
+        for o in sources {
+            let reg = o.kind == Kind::Reg;
+            if !reg && o.kind != Kind::Uniform {
+                continue;
+            }
+            let missing: Vec<u16> = o.halves().filter(|h| self.half(reg, *h).is_none()).collect();
+            let Some(h) = missing.first() else {
+                continue;
+            };
+            names.push(if reg {
+                match self.writers.get(usize::from(*h)).copied().flatten() {
+                    Some((op, at)) => format!("register half {h}, written by {} at +{at:#x}", op.name()),
+                    None => format!("register half {h}, which nothing of the part wrote"),
+                }
+            } else {
+                format!("uniform half {h}, which no uniform word fills")
+            });
+        }
+        format!(
+            "{what} a value the thread cannot know before it runs ({})",
+            names.join("; ")
+        )
     }
 
     /// The two-source bit operations by their truth table.
@@ -669,7 +745,7 @@ impl Machine<'_, '_> {
             _ => return Err("an index that is not a register or an immediate".into()),
         };
         let (Some(base), Some(index)) = (base, index) else {
-            return Err("an address the thread cannot know before it runs".into());
+            return Err(self.unknown("an address from", &[ins.srcs[0], ins.srcs[1]]));
         };
         self.out.loads += 1;
         let shift = u64::from(ins.modifier("shift").unwrap_or(0));
@@ -707,14 +783,15 @@ impl Machine<'_, '_> {
         if offset.kind != Kind::Reg {
             return Err("a tile offset not in a register".into());
         }
-        let offset = self
-            .read(&offset, 0, false)?
-            .ok_or("a tile offset the thread cannot know before it runs")?;
+        let Some(offset_value) = self.read(&offset, 0, false)? else {
+            return Err(self.unknown("a tile offset of", &[offset]));
+        };
         let slot = match texture.kind {
             Kind::Ts => texture.value as u32,
-            Kind::Reg => self.read(&texture, 0, false)?.ok_or(
-                "a texture state slot in a register the thread cannot know before it runs",
-            )?,
+            Kind::Reg => match self.read(&texture, 0, false)? {
+                Some(v) => v,
+                None => return Err(self.unknown("a texture state slot of", &[texture])),
+            },
             other => return Err(format!("a texture of kind {other:?}")),
         };
         let (ms, layered) = match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
@@ -727,7 +804,7 @@ impl Machine<'_, '_> {
         let format =
             isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)).unwrap_or("?");
         let store = TileStore {
-            offset,
+            offset: offset_value,
             slot,
             format,
             ms,

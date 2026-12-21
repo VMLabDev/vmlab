@@ -707,3 +707,72 @@ fn a_run_of_the_generic_end_of_tile_program_refuses_what_it_cannot_know() {
         "{why}"
     );
 }
+
+/// Run m1 of card #2897: the generic program of Apple's driver branches on
+/// a float condition before its stores. The run takes `if` on a float
+/// comparison where both sources are known, as the translation compares
+/// them, and refuses it, naming the source, where one is not. Our own
+/// program: the offset 8, then 4 only where the 16-bit float of uniform
+/// half 0 is below 0.0.
+///
+/// ```text
+///  0: ldimm   r2, 8
+///  6: if      flt u0l, 0.0, nest 1
+/// 12: ldimm   r2, 4
+/// 18: pop_exec 1
+/// 24: imgwblk r2l, ts0, 2d, u8norm
+/// 34: stop
+/// ```
+#[test]
+fn a_run_takes_a_float_condition_on_known_values() {
+    use vmlab_hv_agx::isa::{Kind, Op};
+    let ldimm_r2 = |v: u64| encode(6, 8, &[("0:6 8", 0b1110_0010), ("7:14 -4:-3", 4 << 2 | 2), ("16:47", v)]);
+    let mut code = ldimm_r2(8);
+    // if_fcmp: the first source a 16-bit uniform (0b01 in bits 8 and 9 of
+    // the float encoding), the second the minifloat immediate 0.
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b100_0010),
+            ("9:10", 0b00),
+            ("11:12", 1),
+            ("13:15 8", 1),
+            ("16:27 -6:-5", 1 << 8),
+            ("28:39 -8:-7", 0),
+        ],
+    ));
+    code.extend(ldimm_r2(4));
+    code.extend(encode(6, 6, &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)]));
+    code.extend(encode(
+        10,
+        10,
+        &[
+            ("0:7", 0b1011_0001),
+            ("43 46 67", 0b111),
+            ("15", 1),
+            ("9:14 56:57", 4),
+            ("31", 1),
+            ("40:42 55", 2),
+            ("8 64:66", 4),
+        ],
+    ));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let f = &code.main[1];
+    assert_eq!((f.op, f.offset), (Op::IfFcmp, 6));
+    assert_eq!((f.srcs[0].kind, f.srcs[0].value, f.srcs[0].size), (Kind::Uniform, 0, 16));
+    assert_eq!((f.srcs[1].kind, f.srcs[1].value), (Kind::Fimm, 0));
+    assert_eq!(vmlab_hv_agx::isa::minifloat(0), 0.0);
+    let mut nothing = |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    // -1.0 and 1.0 as halves.
+    for (half, offset) in [(0xbc00u16, 4u32), (0x3c00, 8)] {
+        let run = super::eot::run(&code, &HashMap::from([(0, half)]), &mut nothing).unwrap();
+        assert_eq!(run.stores, [store(offset, 0, "u8norm")], "{half:#x}");
+    }
+    let why = super::eot::run(&code, &none(), &mut nothing).unwrap_err();
+    assert_eq!(
+        why,
+        "the main at +0x6: if_fcmp: a float condition on a value the thread cannot know before it runs (uniform half 0, which no uniform word fills)"
+    );
+}
