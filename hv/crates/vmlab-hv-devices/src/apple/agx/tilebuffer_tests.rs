@@ -644,14 +644,14 @@ fn the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets() {
         (Kind::Reg, 2, false)
     );
     assert_eq!(load.modifier("shift"), Some(1));
-    let store = &code.main[2];
-    assert_eq!((store.srcs[0].kind, store.srcs[0].value), (Kind::Reg, 4));
-    assert_eq!(store.srcs[1].kind, Kind::None);
+    let wb = &code.main[2];
+    assert_eq!((wb.srcs[0].kind, wb.srcs[0].value), (Kind::Reg, 4));
+    assert_eq!(wb.srcs[1].kind, Kind::None);
     assert_eq!(
-        (store.srcs[2].kind, store.srcs[2].value, store.srcs[2].size),
+        (wb.srcs[2].kind, wb.srcs[2].value, wb.srcs[2].size),
         (Kind::Reg, 6, 16)
     );
-    assert_eq!((store.srcs[4].kind, store.srcs[4].value), (Kind::Imm, 0));
+    assert_eq!((wb.srcs[4].kind, wb.srcs[4].value), (Kind::Imm, 0));
     let w = &code.main[4];
     assert_eq!(w.immediate("nest"), Some(1));
     assert_eq!(
