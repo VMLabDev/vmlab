@@ -1338,3 +1338,142 @@ log into the session, and one of its lines names a file of the restore
 image with its size in bytes. It went into the session only, and is in
 no commit, no report and no file off helios. No VM of the card runs after
 the report.
+
+## GPU YC8. Q4 = O1: bit 23 of `st_tile` and `smpf`'s `kill` in background programs (G23, G24, card #2903)
+
+### The change
+
+The operator's answer to Q4 of YC6 is O1. Both forms are marked TR.
+
+- G23: bit 23 of `st_tile` is taken and not read, at any offset
+  (`Spec::unread` in `vmlab-hv-agx/src/isa.rs`). Before, only bits that
+  sit on the first instruction of a part could be taken (`first_only`,
+  Q1 of YC5), and G23 is at offset 0x2d4. Test
+  `bit_23_of_st_tile_is_taken_unread_at_any_offset`: our own `st_tile`
+  word with that bit decodes as the word without it, after another
+  instruction too, and bit 62 of the same word stays refused. Seen in the
+  YC6 run a2 (the window server) and the YC7 run m5 (our first passes).
+- G24: `background::smpf_kill_unread` clears the `kill` flag (bit 69) of
+  each `smpf` of a background program, and only `background()` calls it.
+  A draw's fragment shader and `smpi` still refuse `kill` (GD8). Tests
+  in `agx/bg_kill_tests.rs`, on our own 12-byte `smpf` word: the
+  translation refuses it with `kill` set and takes it after the clear,
+  the instruction then equal to the word without bit 69, and `smpi` is
+  left as it is. Seen in the YC6 run a2 and the YC7 boot b1.
+
+Commits: `20e61667b` (G23), `af5739489` (G24), and a rustfmt and a test
+fix. The merge bar passed on `d9387f114`.
+
+### The runs
+
+On helios in `b2903`, as the account vmlab: the disk composed at
+`d9387f114`. The agent is b2897's macOS build, because the agent's sources
+did not change from `f1bfb87b3` to the tip, and cargo-zigbuild is not on
+the host. The checker accepted the disk. The machine is YC7's, and the
+Metal program and the jobs are YC7's `metal.js` (four jobs of three
+passes). Times are host seconds.
+
+| Run | Build | End |
+|---|---|---|
+| m1, m2, m3 | `d9387f114`, renderD129 | S30 at 108.2 s, 110.7 s and 112.5 s. These runs took the full endpoint list of `dcp.env` (11 names), which W1 of YC1 stops. YC1 to YC7 set `EP` to the five endpoints that boot. Our slip: an hour of runs |
+| x1 | b2897's binary, the same list | S30, as a control: the list, not the build |
+| m4 | `d9387f114`, renderD129, the five endpoints | no agent by 379 s; a panic at 382.9 s whose first lines hold the word `nvme` |
+| m5 | the same | the agent at 267 s, the four jobs done at 417 s, no panic to the stop at about 650 s |
+| s1, s2, s4 | scratch builds (below), software rendering | stopped by us |
+| s3 | a scratch build | S30 at 108.2 s |
+
+The Metal jobs of m5 (bytes in memory order, 4,096 pixels):
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | status 5, error 2, unwritten | status 4, error 0, **unwritten** | 4,096 green |
+| triangle, 70 | status 5, error 2, unwritten | 3,600 blue, 496 red | the same |
+| clear, 80 | status 4, error 0, **unwritten** | 4,096 green | the same |
+| triangle, 80 | status 4, error 0, **unwritten** | 3,600 blue, 496 red | the same |
+
+In the time of the jobs the model refused five passes, each with "the
+background program: ... the code ends inside an instruction", and each
+ended in a channel error. Three of the five were reported to Metal as
+complete with no error, and the buffer was not written. That explains the
+RGBA8 clear of YC7 that failed on all three passes: its second pass met
+the same program. The generic end-of-tile run completed 10 times, 96
+instructions each. The passes the model did not refuse read back right.
+
+The window server, by the model's log:
+
+| What | m4 (to 382.9 s) | m5 (to about 650 s) |
+|---|---|---|
+| G23, G24 refused | 0, 0. G24 taken 11,564 times, one `smpf` a program | 0, 0 |
+| Vertex jobs, each with a channel error (`RecoverChannel`) | 11,671, from 99.2 s to 382.7 s | 16, of which 8 with a channel error |
+| `iterproj`: `kill` in a draw's fragment shader | **11,562** | 2 (188.9 s) |
+| The background program "ends inside an instruction" | 102 | 8 (5 of them ours) |
+| `smpf`: `kill` in a draw's fragment shader (refused, as Q4 says) | 6 | 0 |
+| Others, 2 each | the kernel of a launch at an unknown word, `iterproj`: `elide`, a background program that writes a target as Uint, an unknown bit of `fmul` and of `smpf` in a draw | none |
+| IOMFB | no `A407`, `A408` or other swap call. `A034` 50, `A500` 3 | no swap call. `A034` 102, `A500` 37 |
+| The frame source | 1024 by 768, the boot framebuffer, 2 colours, at 20 s | 1024 by 768, the boot framebuffer, 2 colours, at 20 s, 277 s, 337 s and 457 s |
+
+**No swap yet.** In m4 the window server's draws pass their background
+programs now and stop at their fragment shaders. In m5 it submitted 16
+jobs and then none. The two boots differ that much, and the window
+server's state was not read in either.
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G23, G24 | as above | fixed by O1, 0 refusals in m4 and m5 |
+| G25 | `iterproj` with its `kill` flag (bit 52) in the fragment shaders of the window server's draws, 11,562 times in m4. Mesa's table names the flag, and Mesa's compiler never sets it (`translate/frag.rs` says so) | an operator decision (Q5) |
+| G26 | the generic background program, which Apple's driver gives the first pass of each process. The model reads at most `MAX_CODE` (0x10000) bytes of a part, and that program has no `stop` there | open (Q6) |
+| G26b | with the bound raised in a scratch build: "texture slot # is not the load of a stored render target", 9 times in s4 | open, behind G26 |
+| S30 | the registry's busy timeout. It ended s3 with the five endpoints too (1 of 4 such boots) | as in MS5 |
+| the panic of m4 | its first lines hold `nvme`. It came after 284 s of about 41 jobs a second | not measured further |
+
+G26, measured with scratch builds that were never committed (s1, s2,
+then s4 with `MAX_CODE` at 1 MiB). In its first 0x10000 bytes the
+program decodes to 10,090 instructions with no `stop`. The count holds
+610 each of `smpf`, `st_tile` and `else_fcmp`, 1,527 `jmp_none` and
+1,131 `if_icmp`: a dispatch over cases. Its `st_tile` at 0x2d4 was G23.
+Read whole, the part ends at 0x4d12a: 48,778 instructions, read in 126 ms
+to 173 ms a pass. To raise the bound alone is not enough. A key of a
+computed texture (`translate/computed.rs`, GZ33b) holds the offset of
+its sample in 16 bits, because 64 KiB was the bound. Translating a
+program of 48,778 instructions for each pass is also untried, and G26b
+comes next.
+
+- **Q5. `iterproj` with `kill` (G25) in a draw's fragment shader.** O1:
+  take it as `iterproj` without `kill`, marked TR. A pixel that the flag
+  would end is then drawn, so a draw can write pixels it should not.
+  O2: keep refusing it, until a public source or MD4's reference machine
+  says what it does. O3: first count, on helios, how many of the window
+  server's draws have it, and whether the draws without it complete. My
+  recommendation is O3: m5 met it only twice, so the count tells how
+  near a swap is without it.
+- **Q6. The generic background program (G26).** O1: raise `MAX_CODE`
+  above 0x4d12a for background programs only, refuse by name a computed
+  texture whose sample lies past 64 KiB, and then take G26b. O2: run the
+  dispatch for one thread on the job's uniforms, as the end-of-tile run
+  of YC7 does, and translate only the case it reaches. O3: leave it
+  refused. The window server takes it on its first pass only. My
+  recommendation is O2, because it keeps the translated program small,
+  but it is a card of its own.
+
+### Sources read
+
+Mesa's `AGX2.xml` at `mesa-26.3.1` and the applegpu documentation,
+through the table of `vmlab-hv-agx` as it stands. Nothing new was taken.
+No Apple binary was read for code, disassembled or patched.
+
+### F5 steps 2 and 6, and the slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `d9387f114`, `apple-assets-before.log`, exit
+0). Both are checked again on the last commit. The composed disk, the run
+copies, the frames and the logs stayed in `b2903` and are removed at the
+end. What left helios: host times, counts, our model's refusal lines with
+the numbers replaced, the operation names and counts of our decoder over
+the generic program (no listing and no bytes), its length and offsets,
+IOMFB selector names, which words of a list a panic's first lines hold,
+the status and error codes of our command buffers, and the bytes of the
+pixels our program read back. The slip is the endpoint list of m1 to m3
+(above). No Apple string or byte went into the session. No VM of the card
+runs after the report.
