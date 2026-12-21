@@ -70,9 +70,8 @@ mod tests {
     fn parses_expressions_without_exposing_invalid_values() {
         let value = "FAKE".repeat(16);
         for body in ["apple { smc_osk = secret }", "apple_smc_osk = secret"] {
-            let source = format!(
-                "import <vmlab-host.wcl>\nlet secret = \"{value}\"\nhost {{ {body} }}"
-            );
+            let source =
+                format!("import <vmlab-host.wcl>\nlet secret = \"{value}\"\nhost {{ {body} }}");
             assert_eq!(parse_host_osk(&source).unwrap(), Some(value.clone()));
         }
         assert_eq!(parse_host_osk("host { }").unwrap(), None);

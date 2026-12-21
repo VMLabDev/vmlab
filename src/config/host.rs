@@ -820,9 +820,7 @@ mod tests {
     fn the_apple_block_validates_and_hides_the_pmp_clpc_name() {
         let parse = |value: &str| {
             HostConfig::parse(
-                &format!(
-                    "import <vmlab-host.wcl>\nhost {{ apple {{ pmp_clpc_name = {value} }} }}"
-                ),
+                &format!("import <vmlab-host.wcl>\nhost {{ apple {{ pmp_clpc_name = {value} }} }}"),
                 "<test>",
             )
         };

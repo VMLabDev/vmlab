@@ -80,6 +80,10 @@ fn validates(body: &str, key: &str, warns: bool) {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("ok: lab"));
     let said = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(said.contains("host.apple_smc_osk is deprecated"), warns, "{said}");
+    assert_eq!(
+        said.contains("host.apple_smc_osk is deprecated"),
+        warns,
+        "{said}"
+    );
     assert!(!said.contains(key), "{said}");
 }
