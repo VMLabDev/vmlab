@@ -1,0 +1,16 @@
+// One lab file run as two instances (issue #2507). The SMB share gives each
+// instance an smbd: the process an orphan reap once asked to end with a
+// SIGTERM that smbd passed on to vmlabd and every lab daemon.
+import <vmlab.wcl>
+
+lab "e2einst" {
+  segment "lan" { subnet = "10.86.0.0/24" }
+
+  vm "guest" {
+    template = "x86_64/e2e-alpine"
+    cpus     = 1
+    memory   = 512MiB
+    nic { segment = "lan" }
+    share { host = "./share" guest = "/mnt/smb" transport = "smb" }
+  }
+}

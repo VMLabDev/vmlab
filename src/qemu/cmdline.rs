@@ -70,8 +70,12 @@ pub struct VmPaths {
     /// boots (phase macos-m1, A1, A2): the files its template carries beside
     /// its disk. `None` for every other VM.
     pub macos_boot: Option<crate::template::macos::BootSet>,
-    /// SeaBIOS JPEG splash, staged by the daemon for x86 QEMU guests only.
+    /// SeaBIOS JPEG splash, staged by the daemon for x86 SeaBIOS guests only.
     pub bootsplash: Option<PathBuf>,
+    /// The VM's own boot logo as the 24-bit BMP vmlab's EDK2 builds read
+    /// from fw_cfg (`bootsplash::EDK2_FW_CFG`, card #2888): OVMF, AAVMF and
+    /// RISCV_VIRT. `None` shows the logo compiled into the firmware.
+    pub boot_logo: Option<PathBuf>,
     /// swtpm control socket (when tpm enabled).
     pub tpm_sock: Option<PathBuf>,
     /// Serial console log file.

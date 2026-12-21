@@ -288,7 +288,10 @@ fn what_a_written_image_cannot_be_is_refused_by_name() {
     refuse("Mode", 60, 2, 1, "sparse");
     refuse("Compressed", 59, 1, 1, "compressed");
     refuse("Dimension", 0, 4, 6, "dimension 6");
-    refuse("Layout", 4, 2, 3, "Interchange");
+    // Layout 3 (Interchange) is the GPU-tiled layout (card #2892, G22).
+    let mut three = pbe.clone();
+    super::cmdbuf::set_bits(&mut three, 4, 2, 3);
+    assert_eq!(decode_pbe(&three), decode_pbe(&pbe));
     let mut s3 = shape(Tiling::Gpu, 4, 16, 16, 4);
     s3.mipmapped = true;
     s3.mipmapped_z = true;

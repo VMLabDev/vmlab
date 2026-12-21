@@ -1041,3 +1041,145 @@ and the logs stayed in `b2875` and are removed at the end. What left
 helios: host times, counts, process names, class names, launchd's field
 names and values, which words of a list a log line or a panic line holds,
 and the model's own log lines. No VM of the card runs after the report.
+
+## GPU YC6. Render target layout 3 (`Interchange`) as a layout of our own, Q3 = O1 (card #2892)
+
+### The decision
+
+Stop G22 of YC5: with `gpu` and the display, the window server renders
+into a PBE of layout 3 (`Interchange`), compressed, with its extended
+word, swizzle 2, 1, 0, 3, `R8G8B8A8`, 1920 by 1080, and the model refused
+every one. The operator's answer to Q3 is O1 (technical order, no Apple
+data): layout 3 is a layout of the model's own, the GPU-tiled layout with
+its compression metadata written as "uncompressed", in the GPU model and
+the display model alike, marked TR. It holds only while nothing but the
+GPU model and the display model reads those bytes.
+
+### What was built
+
+- `58d1c34de`: `miptree::tiling_of` gives the tiling of a descriptor's
+  `Layout`, with 3 the GPU-tiled one. The render target PBE
+  (`target.rs`), the written image (`image.rs`) and the texture
+  (`texture.rs`) take it. A compressed target of layout 3 is the compressed
+  GPU-tiled target of GZ28b: its metadata at the extended word, every tile
+  of the rendered level marked uncompressed after the store. The swizzle is
+  read as for layout 2. The guard is `agx/interchange.rs`. The guest CPU's
+  reads cannot be seen by the model. What it can see is a linear or
+  twiddled descriptor whose first layer lies in a layout 3 surface it has
+  decoded (the last 64 kept): such a reader is counted and logged at the
+  first and every power of ten. The layout 3 descriptors are counted and
+  logged the same way. Tests (made-up sizes and addresses, our own
+  encoders): `a_render_target_of_layout_3_is_stored_gpu_tiled_with_its_swizzle_and_marked_uncompressed`,
+  `a_texture_of_layout_3_loads_the_gpu_tiled_layout_with_its_swizzle`,
+  `a_linear_reader_of_a_layout_3_surface_is_counted`, and
+  `the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels`.
+  The last one checks the size of G22's surface: at 1920 by 1080 of 4
+  bytes the GPU-tiled layout spans 30 by 17 pages, the same 8,355,840
+  bytes as the 120 by 68 tiles of 16 by 16 that Asahi Linux's
+  `apple_get_ix_layout` (`drivers/gpu/drm/apple/plane.c`) puts before the
+  metadata. Its metadata is 131,072 bytes, the same as that function's
+  `meta_size`. So the model writes no byte past the window server's
+  surface. Before this card, `texture_refusals` and
+  `what_a_written_image_cannot_be_is_refused_by_name` expected layout 3 to
+  be refused. They now expect it to decode as layout 2 does.
+- `245ef3ddc`: the display model (`iomfb/scanout.rs`) reads the address
+  format of the surface's first plane (`dcp_plane_info.address_fmt` when
+  `has_planes` is set, the layouts of `dcp_surface` and `dcp_addr_fmt` in
+  Asahi Linux's `iomfb_plane.h`). Format 3 (GPU tiled) and 5 (interchange)
+  are read in the GPU model's GPU-tiled layout, the whole surface through
+  `disp0_dart`, and the metadata is not read. Linear (0) stays as before.
+  Twiddled (2) shows nothing, with one warning. Test
+  `a_tiled_surface_is_scanned_out_in_the_gpu_models_layout`: a 96 by 70
+  BGRA surface stored by the GPU model's target is composed right for
+  formats 3 and 5, survives a swap request's encoding there and back, and
+  warns for format 2 and for a surface past what the DART maps.
+- `b47457240`: rustfmt and clippy.
+
+### The end run
+
+On helios in `b2892`, as the account vmlab, alone: the disk
+composed at `b47457240` (the checker accepted it, a copy-on-write copy a
+boot), 8 vCPUs, 8 GiB, `com2`, `-v serial=3`, `gpu = "agx"` with software
+rendering, the display `apple-boot-fb` with the 36 callbacks of #2828 and
+the five endpoints that boot (YC1), up to 600 s. The agent client of YC1
+ran `ps`, `launchctl print`, `ioreg` by class and `log show` of the window
+server. Only counts and words of a list left helios. Times are host
+seconds from the start of vmlab-hv.
+
+| Run | End |
+|---|---|
+| a1 | the registry's busy timeout at 153.0 s (S30) |
+| a2 | the agent at 321.6 s, no panic to 600.4 s |
+
+What a2 measured:
+
+| What | a2 |
+|---|---|
+| Layout 3 | **taken**: more than 1,000 render targets of layout 3 decoded from 155.3 s (the guard logs at 1, 10, 100 and 1,000), and no reader of another layout counted. G22 is gone |
+| The GPU model | 1,358 vertex jobs, from 154.9 s to 257.1 s. 1,357 of them end in a channel error of the renderer, each answered with `RecoverChannel`. No job after 257.1 s |
+| The refusals | G23 695 times (155.4 s to 167.5 s). G24 611 times (246.8 s to 257.1 s). G15b 52 times. "`iterproj`: `kill`" in a fragment shader 3 times (155.3 s) |
+| The window server | launchd's `runs` 2, state running. The second launch starts at about 205 s and is still up at about 461 s. Its log has 1,356 groups of lines with the words Metal, abort and error, then fail and Error, then display, GPU, restart and recover: one group a failed job. After the last group it logs 10 lines and nothing about the GPU |
+| loginwindow | one launch, from about 78 s to the end |
+| IOMFB | the calls of a window server's launch (`A034` and the others of YC1), no swap request (`A407`, `A408`), 0 swaps |
+| The frame source | 1024 by 768, the boot framebuffer, 2 colours, at 20 s, 330 s, 390 s and 510 s |
+
+**The window server does not swap yet.** Every pass it submits now gets
+past its render target and stops in the renderer at a program of Apple's
+driver.
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G22 | the render target of layout 3 | fixed by O1 (above) |
+| G23 | the background program of the window server's passes: `st_tile` at offset 0x2d4 with bit 23 set, which the table does not know. Bits 16 to 21 and 55 are the tile coordinate, 22 the samples and 24 to 27 the format (Mesa's `AGX2.xml`), and no public source names bit 23 | an operator decision (Q4) |
+| G24 | the background program of the second launch: `smpf` at offset 0x40 with its `kill` flag (bit 69) set. Mesa's table names the flag. Mesa's compiler never sets it, and no public source gives what it does | an operator decision (Q4) |
+| G15b | the generic end-of-tile program (YC5) | open, as in YC5. 52 of 1,357 errors, so it does not block the window server's frames |
+
+G23 and G24 are of the kind of G16, G18 and G20. GD8 and YS3 say such a
+form is refused by name and never guessed. The chain stops here for an
+operator decision.
+
+- **Q4. Bit 23 of `st_tile` (G23) and the `kill` flag of `smpf` (G24)
+  in Apple's background programs.** O1: take bit 23 of `st_tile` as
+  unread, as Q1 did for bit 46 of `mov`, marked TR. Treat `smpf` with
+  `kill` as `smpf` without it in a background program only. A background
+  program writes every pixel of the tile once, so the kill can drop a
+  pixel only where the clear would overwrite it. Also marked TR, and
+  refused in any other program (recommended: the shortest path to a swap,
+  measured by the next run). O2: keep refusing both, and wait for a public
+  description or MD4's reference machine. O3: first a measurement on
+  helios: how many of the window server's background programs hold each
+  form, and whether the passes that do not hold them complete. Then O1 or
+  O2.
+
+The display path of the swap (task 2) is covered by its test only: no
+swap came in a2, so the scan-out of a layout 3 surface was not seen live.
+
+### Sources read
+
+Asahi Linux (`asahi` branch, GPL-2.0-only OR MIT):
+`drivers/gpu/drm/apple/iomfb_plane.h` (`dcp_surface`, `dcp_plane_info`,
+`dcp_compression_info`, `dcp_addr_fmt`, `dcp_compression_type`) and
+`plane.c` (`apple_get_ix_layout`: the interchange layout's tiles of 16 by
+16, its row stride, the metadata after the texels and its size).
+Read for facts under D3. Nothing was copied. Mesa at `mesa-26.3.1` as in
+YC5 (`AGX2.xml`, `cmdbuf.xml`). No Apple binary was read, disassembled or
+patched.
+
+### F5 steps 2 and 6, and one slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `b47457240`, `apple-assets-before.log`, exit 0).
+Both are checked again on the last commit. The composed disk, the run
+copies, the frames and the logs stayed in `b2892` and are removed at the
+end. What left helios: host times, counts, our model's refusal lines (op
+names, bit numbers and offsets), IOMFB selector names, which words of a
+list a log line holds, and the frame source's size and colour count.
+**A slip:** one command printed the last 5 lines of the model's log
+into the session. One of those lines is the model's listing of a refused
+background program, and its first three instructions came with their
+words, operation names and register numbers. They went into the session
+only. They are in no commit, no report and no file off helios. The later
+commands of the card filter the log by message kind. No VM of the card
+runs after the report.

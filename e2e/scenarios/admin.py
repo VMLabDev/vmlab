@@ -147,6 +147,128 @@ def down_isolation(h, attempts=1):
     return True
 
 
+INSTANCES = "e2einst"
+
+
+def instances_and_restart(h):
+    """Issue #2507: `lab.instances.isolation` and `daemon.restart`.
+
+    Two instances of one lab file, each in a directory of its own, each with
+    a VM and the smbd of its SMB share. Instance B's lab daemon is killed,
+    which leaves its VM and its smbd running with no daemon, and B is started
+    again: that start reaps B's orphans. It once asked B's smbd to end with
+    SIGTERM, which smbd passes on to its process group, vmlabd's, and vmlabd
+    then released every lab. Instance A's guest must keep its boot ID and
+    vmlabd its pid.
+
+    Then vmlabd itself gets SIGTERM. It exits and leaves both labs running;
+    the next vmlabd, auto-started by the CLI, lists both running, and both
+    guests answer with their boot IDs unchanged.
+    """
+    env = {i: {"VMLAB_INSTANCE": i} for i in ("a", "b", "c")}
+    # A declared name with no hyphen takes the instance as it is.
+    name = {i: f"{INSTANCES}-{i}" for i in env}
+
+    def boot_id(lab, i, **kw):
+        out = sh(h, lab, "guest", "cat /proc/sys/kernel/random/boot_id", env=env[i], **kw).out.strip()
+        assert out, f"instance {i} returned no boot ID"
+        return out
+
+    def wait_ready(lab, i):
+        h.wait_until(
+            lambda: "ready=yes" in h.vmlab("status", "-v", cwd=lab, env=env[i], check=False).out,
+            timeout=300, interval=2, what=f"instance {i}'s guest to report ready")
+
+    def supervisor():
+        sup = [p for p in pids("__supervisord") if alive(p)]
+        assert len(sup) == 1, f"supervisor pids {sup}"
+        return sup[0]
+
+    with h.lab("admin-instances", under="inst-a") as a, h.lab("admin-instances", under="inst-b") as b, \
+            h.lab("admin-instances", under="inst-c") as c:
+        labs = {"a": a, "b": b}
+        try:
+            for i, lab in labs.items():
+                h.vmlab("up", cwd=lab, env=env[i], timeout=300)
+                wait_ready(lab, i)
+            boots = {i: boot_id(lab, i) for i, lab in labs.items()}
+            sup = supervisor()
+
+            def isolation():
+                daemons = [p for p in pids(f"__labd --lab {name['b']} ") if alive(p)]
+                assert len(daemons) == 1, f"instance b's lab daemons: {daemons}"
+                smbd = [p for p in pids(f"smbd .*{b}/") if alive(p)]
+                assert smbd, "instance b runs no smbd"
+                os.kill(daemons[0], 9)
+                h.wait_until(lambda: not alive(daemons[0]), timeout=30, what="instance b's lab daemon to die")
+                h.vmlab("up", cwd=b, env=env["b"], timeout=300)
+                assert alive(sup) and supervisor() == sup, "vmlabd was restarted by instance b's start"
+                state = listed(h)
+                assert state.get(name["a"]) == "running", state
+                assert state.get(name["b"]) == "running", state
+                assert boot_id(a, "a", timeout=30) == boots["a"], "instance a's guest rebooted"
+                return True
+
+            h.check("lab.instances.isolation", isolation,
+                    "a start that reaped instance b's orphans left instance a's guest and vmlabd running")
+
+            def destroy_stale():
+                # Instance c is a stale lab of the same project: its lab daemon
+                # died and left its guest and smbd running. Destroying it reaps
+                # them while instances a and b run (the operator's report on
+                # #2507: a destroy ended vmlabd as the start did).
+                wait_ready(b, "b")
+                before = {i: boot_id(lab, i) for i, lab in labs.items()}
+                h.vmlab("up", cwd=c, env=env["c"], timeout=300)
+                wait_ready(c, "c")
+                sup = supervisor()
+                daemons = [p for p in pids(f"__labd --lab {name['c']} ") if alive(p)]
+                assert len(daemons) == 1, f"instance c's lab daemons: {daemons}"
+                assert [p for p in pids(f"smbd .*{c}/") if alive(p)], "instance c runs no smbd"
+                os.kill(daemons[0], 9)
+                h.wait_until(lambda: not alive(daemons[0]), timeout=30, what="instance c's lab daemon to die")
+                h.vmlab("destroy", "--discard-guest-changes", cwd=c, env=env["c"], timeout=300)
+                assert alive(sup) and supervisor() == sup, "vmlabd was restarted by instance c's destroy"
+                left = [p for p in pids(f"smbd .*{c}/") + pids(f"{name['c']}/vms/guest/") if alive(p)]
+                assert not left, f"instance c's destroy left its processes running: {left}"
+                state = listed(h)
+                assert name["c"] not in state, state
+                for i, lab in labs.items():
+                    assert state.get(name[i]) == "running", state
+                    assert boot_id(lab, i, timeout=30) == before[i], f"instance {i}'s guest rebooted"
+                return True
+
+            h.check("lab.instances.destroy", destroy_stale,
+                    "destroying a stale instance with orphans left instances a and b and vmlabd running")
+
+            def restart():
+                wait_ready(b, "b")
+                before = {i: boot_id(lab, i) for i, lab in labs.items()}
+                daemons = {i: [p for p in pids(f"__labd --lab {name[i]} ") if alive(p)] for i in labs}
+                old = supervisor()
+                os.kill(old, 15)
+                h.wait_until(lambda: not alive(old), timeout=60, what="vmlabd to exit on SIGTERM")
+                for i, ds in daemons.items():
+                    assert ds and all(alive(p) for p in ds), f"instance {i}'s lab daemon ended with vmlabd"
+                # `lab list` reads a running supervisor only; start the next
+                # one as the next `up` or `exec` would.
+                h.vmlab("daemon", "start")
+                assert supervisor() != old, "no new vmlabd"
+                state = listed(h)
+                assert state.get(name["a"]) == "running", state
+                assert state.get(name["b"]) == "running", state
+                for i, lab in labs.items():
+                    assert boot_id(lab, i, timeout=30) == before[i], f"instance {i}'s guest rebooted"
+                return True
+
+            h.check("daemon.restart", restart,
+                    "after SIGTERM vmlabd exited, both instances kept their guests, and the next vmlabd listed both running")
+        finally:
+            for i, lab in {**labs, "c": c}.items():
+                h.run(["vmlab", "destroy", "--discard-guest-changes"], cwd=lab, env=env[i],
+                      check=False, timeout=300)
+
+
 def emulated_aarch64(h):
     """`arch.emulated`: the aarch64 and riscv64 guests of `admin-lab`, in a
     lab of their own. A vmlab run leaves them to automatic selection, which
@@ -342,6 +464,7 @@ def run(h):
     two_roots(h)
     h.check("lab.down.isolation", lambda: down_isolation(h),
             "down released lab A while lab B's same-named guest kept its boot ID")
+    instances_and_restart(h)
 
     # -- the supervisor ---------------------------------------------------------
     def daemon():
