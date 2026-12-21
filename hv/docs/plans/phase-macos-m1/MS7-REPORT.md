@@ -1183,3 +1183,158 @@ words, operation names and register numbers. They went into the session
 only. They are in no commit, no report and no file off helios. The later
 commands of the card filter the log by message kind. No VM of the card
 runs after the report.
+
+## GPU YC7. The generic end-of-tile program run as a program (G15b, card #2897)
+
+### The change
+
+Stop G15b of YC5: Apple's driver first gives each process a generic
+end-of-tile program. It loads the tile offset and the texture state slot
+of each render target from memory, in a loop over the targets, and stores
+through a texture slot held in a register. `background::tile_stores`
+reads only stores whose offset is a constant loaded before them, so pass
+1 of each process ended in a channel error. MS7 named it a change of the
+model's reading, not a decision.
+
+The model now runs such a program for one thread (`agx/eot.rs`), when the
+constant reading refuses it: the register file, the uniform halves the
+job's uniform words fill (the preamble's `uniform_store`s on top), `load`
+from the job's memory, `if`, `else`, `while` and `pop_exec` on `r0l`,
+`jmp_any` and `jmp_none`, and `stop`. Each `imgwblk` it reaches is a store
+with the offset and the slot its registers hold there. What each
+instruction computes is what the translation of `vmlab-hv-agx` computes
+for it (`translate/alu.rs`, `flow.rs`, `vertex.rs`'s `load`), from the
+applegpu documentation and Mesa's `AGX2.xml`. A value the thread cannot
+know before it runs (a special register, a float result, a uniform half
+no word fills) is unknown. A branch, an address, a tile offset or a slot
+that reads one is refused by name, with the instruction that wrote it and
+where it came from. An instruction that writes anything but registers,
+and a jump other than `jmp_any` and `jmp_none`, is refused by name. The
+tilebuffer, the render targets of the job (`stored_slots`) and the check
+of `end_of_tile` take the stores the run reaches. `end_of_tile` checks
+each target stored once, from the offset the tilebuffer gives it, into its
+own slot.
+
+- `6fe92b908`: the run, with tests of our own program in the form of G15b
+  (written from the table's fields by a test encoder, decoded and checked
+  in the test): `the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets`
+  (a table of two targets, offsets 0 and 4, slots 0 and 1, read in a
+  loop, the slot in a register; the constant reading refuses it and names
+  the `load`), `a_run_of_the_generic_end_of_tile_program_refuses_what_it_cannot_know`,
+  and the render test
+  `the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads`:
+  the driver's render job of two targets (RGBA8 linear, BGRA8 GPU-tiled),
+  a background program that clears both, and the generic program, both
+  targets cleared in guest RAM, every pixel, no padding written. On
+  helios the render tests print `SKIP` (no software Vulkan on the host,
+  MD15); this one was also run on lavapipe in a throwaway `archlinux`
+  container as `hv/scripts/asahi-gz11-lavapipe.sh` does, and passed with
+  the control `a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts`.
+- `63022fed5`: the float conditions (`if`, `else`, `while` and `fcsel` on
+  a float comparison) on known values, as the translation's `fcmp`; the
+  refusal names the writer of an unknown source. Test
+  `a_run_takes_a_float_condition_on_known_values`.
+- `fa532edec`: the refusal names where an unknown value came from through
+  the instructions that carried it. Test
+  `a_refusal_of_an_unknown_value_names_where_it_came_from`.
+- `de27f6d68`: `popcnt`, `ffs`, `bitrev` and `intl`, as the translation's
+  `unary` and `interleave`. Test `a_run_counts_bits_as_the_translation_does`.
+- `752c4e654`, `51524682e`, `ed5a37292`, `71aab880a`, `7b3e7a8f1`: rustfmt
+  and a test name.
+
+No form that no public source names was taken: every instruction the run
+computes is one the translation already computes.
+
+### The runs
+
+All on helios in `b2897`, as the account vmlab: the disk composed at
+`next` `f1bfb87b3` with the macOS agent of the merge bar's last build (a
+copy-on-write copy a boot), the machine of YC6 (b2892's harness): 8 vCPUs,
+8 GiB, `com2`, `-v serial=3`, the display `apple-boot-fb` with the 36
+callbacks of #2828 and the five endpoints that boot (YC1), `gpu = "agx"`.
+The Metal runs (m) rendered on renderD129 (RADV) under the lock
+`win3d-gpu-AMD1`, at most 30 minutes a hold. Our program is `metal.js`,
+written again for this card in the form of YC5's (YC5's stayed in `b2867`
+and was removed): a 64 by 64 texture of format 70 (`RGBA8Unorm`) or 80
+(`BGRA8Unorm`) over a buffer of 0x55 bytes, a pass that clears it green,
+or clears it blue and draws one red triangle of our own Metal source,
+three passes a job, each in a new buffer, read back in the guest. Its
+triangle has the vertices (-0.5, -0.5), (0.5, -0.5) and (-0.5, 0.5): 496
+pixels (32 times 31, halved), not YC5's 512. The jobs run in one osascript
+process each, so pass 1 of each job is the first pass of a process. Times
+are host seconds from the start of vmlab-hv.
+
+| Run | Build | End |
+|---|---|---|
+| m1 | `51524682e` | the agent at 270 s, jobs done at 462 s, stopped by us. Pass 1 of each job: the run refused at an `if_fcmp` (a float condition), 9 times |
+| m2 | `ed5a37292` | the agent at 270 s; the job that writes our program timed out at 60 s under the window server's 15,582 G24 refusals, so no pass ran. The run refused at an `if_icmp` on an `and`, 3 times |
+| m3 | `71aab880a` | stopped at the start by us (the job's timeout raised to 300 s), no result |
+| m4 | `71aab880a` | the agent at 282 s. The run refused at an `if_icmp` on an `and` of a `popcnt`, 11 times |
+| m5 | `7b3e7a8f1` | the agent at 229 s, jobs done at 554 s, stopped by us. **No G15b refusal** |
+| b1 | `7b3e7a8f1` | `software` render device, no Metal jobs: the agent at 301 s, no panic to 600.3 s |
+
+What m5 measured, by job (bytes in memory order, of 4,096 pixels):
+
+| Job | Pass 1 | Passes 2 and 3 |
+|---|---|---|
+| clear, 70 | status 5, error 2 | status 5, error 2; status 5, error 4 |
+| triangle, 70 | status 5, error 2 | status 4: 3,600 of 0,0,255,255 (blue) and 496 of 255,0,0,255 (red) |
+| clear, 80 | status 5, error 2 | status 4: 4,096 of 0,255,0,255 (green) |
+| triangle, 80 | status 5, error 2 | status 4: 3,600 of 255,0,0,255 (blue) and 496 of 0,0,255,255 (red) |
+
+The run of the generic program completed 12 times in m5, twice a pass
+that met it (the tilebuffer, then the check of `end_of_tile`): 96
+instructions run, 3 loads, 1 `imgwblk` reached and 1 store each time, for
+our one target. The program is about 1,986 instructions; the run follows
+its branches and so runs a few of them. **Pass 1 still does not write
+its pixels**: at the time of each of the five passes that met the generic
+program (447.6 s, 467.7 s, 521.6 s, 536.3 s and 555.7 s), right after the
+two runs, the background program of that pass is refused at G23 (`st_tile`
+with bit 23 set). Apple's driver gives the first passes a generic
+background program too, and it holds G23. The clear in format 70 met it on
+passes 1 and 2, and pass 3 ended with error 4 with no refusal of ours at
+its time. The completed passes read back right in both formats.
+
+b1, the boot with `gpu` and the display, to 600.3 s:
+
+| What | b1 |
+|---|---|
+| G15b | **0** (YC6's a2: 52). The run completed 38 times, from 105.0 s to 197.1 s, each 96 instructions, 3 loads, 1 store |
+| G23 | 17 times, from 105.0 s to 197.1 s (a2: 695) |
+| G24 | 4,105 times, from 197.1 s to 266.2 s (a2: 611) |
+| "`iterproj`: `kill`" in a fragment shader | 3 times, 196.6 s to 196.7 s (a2: 3) |
+| Channel errors (`RecoverChannel`) | 4,122 of 4,123 vertex jobs, the last at 266.2 s |
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G15b | the generic end-of-tile program | fixed: run as a program, 0 refusals in m5 and b1 |
+| G23 | the first passes of each process: the background program, `st_tile` with bit 23 | an operator decision, Q4 of YC6 (out of the card's scope) |
+| G24 | the window server's background program, `smpf` with `kill` | an operator decision, Q4 of YC6 (out of the card's scope) |
+
+With G15b gone, pass 1 of our program stops at G23, which waits for Q4.
+The clear in format 70 failing on all three passes is not explained by a
+refusal of ours on pass 3; it is left open.
+
+### Sources read
+
+The applegpu documentation (Dougall Johnson, `docs.html`) and Mesa's
+`AGX2.xml` at `mesa-26.3.1`, through the table and the translation of
+`vmlab-hv-agx` as they stand; nothing new was taken. No Apple binary was
+read for code, disassembled or patched.
+
+### F5 steps 2 and 6, and one slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `f1bfb87b3`, `apple-assets-before.log`, exit 0).
+Both are checked again on the last commit. The composed disk, the run
+copies and the logs stayed in `b2897` and are removed at the end. What
+left helios: host times, counts, our model's refusal lines with every
+number replaced, operation names, the status and error codes of our
+command buffers and the bytes of the pixels our program read back.
+**A slip:** one command printed the last 400 bytes of the compose test's
+log into the session, and one of its lines names a file of the restore
+image with its size in bytes. It went into the session only, and is in
+no commit, no report and no file off helios. No VM of the card runs after
+the report.
