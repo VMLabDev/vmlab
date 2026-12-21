@@ -245,7 +245,11 @@ pub fn smpf_kill_unread(program: &mut Program) -> usize {
 /// source says how: the store is refused by name, with its offset in the
 /// code translated (in the case, the offset of the trace).
 pub fn store_of_no_sample(program: &Program, samples: u32) -> Option<(&'static str, usize)> {
-    let pass = if samples >= 8 { 0xff } else { (1u32 << samples) - 1 };
+    let pass = if samples >= 8 {
+        0xff
+    } else {
+        (1u32 << samples) - 1
+    };
     let parts = program
         .preamble
         .iter()
@@ -255,9 +259,7 @@ pub fn store_of_no_sample(program: &Program, samples: u32) -> Option<(&'static s
         for ins in code.iter().filter(|i| i.op == Op::StTile) {
             let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
             let s = ins.srcs.get(2);
-            if bit23
-                && s.is_some_and(|s| s.kind == Kind::Imm && (s.value as u32) & pass == 0)
-            {
+            if bit23 && s.is_some_and(|s| s.kind == Kind::Imm && (s.value as u32) & pass == 0) {
                 return Some((part, ins.offset));
             }
         }
