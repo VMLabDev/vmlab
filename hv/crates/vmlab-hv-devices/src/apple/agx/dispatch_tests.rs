@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 
 use vm_memory::{Bytes, GuestAddress};
-use vmlab_hv_agx::isa::Op;
+use vmlab_hv_agx::isa::{Kind, Op};
 use vmlab_hv_agx::program::{Program, decode_run};
 use vmlab_hv_agx::translate::{Bindings, Stage, translate};
 
@@ -68,6 +68,14 @@ fn body() -> Vec<u8> {
 /// The dispatch of [`CASES`] cases and its `stop`.
 fn dispatch_code() -> Vec<u8> {
     let mut code = Vec::new();
+    cases(&mut code, 4 | 1 << 8);
+    code.extend([0x88, 0x00]);
+    code
+}
+
+/// The cases, each comparing `r1` with the second source `with`, in the
+/// encoding `alu`.
+fn cases(code: &mut Vec<u8>, with: u64) {
     for k in 0..CASES {
         // ldimm32 r1, k: half 2, 32 bits.
         code.extend(encode(
@@ -89,7 +97,7 @@ fn dispatch_code() -> Vec<u8> {
                 ("11:12", 1),
                 ("13:15 8", 0),
                 ("16:25 -6:-5", reg32(2)),
-                ("28:37 -8:-7", 4 | 1 << 8),
+                ("28:37 -8:-7", with),
             ],
         ));
         // jmp_none over the body, to the pop_exec.
@@ -107,8 +115,6 @@ fn dispatch_code() -> Vec<u8> {
             &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
         ));
     }
-    code.extend([0x88, 0x00]);
-    code
 }
 
 fn decoded() -> Program {
@@ -453,4 +459,104 @@ fn a_write_of_r0_in_a_part_with_no_control_flow_leaves_the_thread_active() {
     assert_eq!(case.preamble.as_ref().map(Vec::len), Some(5));
     let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
     assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+}
+
+/// Run m4 of card #2906: the case the generic background program's
+/// dispatch reaches keeps the `load`s the dispatch decided on, which the
+/// translation of a background program refuses (it reads guest memory by
+/// address), and samples a texture whose slot a register holds (`smpf`: a
+/// texture in a register). A `load` whose values the run knew becomes
+/// `ldimm`s of them, and the sample takes the slot its register held. Our
+/// own program: the case and a texture slot loaded from a table at the
+/// address in uniform halves 0 to 3 (the `load` of
+/// `tilebuffer_tests::generic_eot`), a sample through the slot in `r3l`
+/// (the `smpf` of `bg_kill_tests`, its destination moved to `r6` and its
+/// texture to register half 6), then the cases of [`dispatch_code`]
+/// comparing with `r2`.
+///
+/// ```text
+///  0: ldimm   r1, 0
+///  6: load    r2_r3, u0_u1, r1, i32, xy, lsl 1   ; the case, the slot
+/// 14: smpf    r6, r3l, ss0, ^r0, 0, 2d
+/// 26: the cases, `if ieq r1, r2`
+/// ```
+#[test]
+fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
+    const AT: u64 = 0x1_2345_6700;
+    let table: Vec<u8> = [REACHED, 3].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut memory = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        let at = va
+            .checked_sub(AT)
+            .map(|a| a as usize)
+            .filter(|a| a + buf.len() <= table.len())
+            .ok_or_else(|| format!("nothing maps {va:#x}"))?;
+        buf.copy_from_slice(&table[at..at + buf.len()]);
+        Ok(())
+    };
+    let mut code = encode(
+        6,
+        8,
+        &[("0:6 8", 0b1110_0010), ("7:14 -4:-3", 2 << 2 | 2), ("16:47", 0)],
+    );
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:6", 0b000_0101),
+            ("26 46", 0b11),
+            ("10:15 40:41 49 52:55", 4 | 1 << 8 | 0b0011 << 9),
+            ("16:19 36:39 27", 1 << 8),
+            ("20:23 32:35 56:63 24 25", 2 | 1 << 17),
+            ("42:43", 1),
+            ("7:9 48", 2),
+            ("47", 1),
+        ],
+    ));
+    code.extend([
+        0x31, 0x81 | 12 << 1, 0x40, 0x00, 6 | 0x40, 0x62, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    cases(&mut code, reg32(4));
+    code.extend([0x88, 0x00]);
+    let p = Program {
+        preamble: None,
+        main: decode_run(&code, "main").unwrap(),
+    };
+    let ops: Vec<Op> = p.main[..4].iter().map(|i| i.op).collect();
+    assert_eq!(ops, [Op::Ldimm32, Op::Load, Op::Smpf, Op::Ldimm32]);
+    let smpf = &p.main[2];
+    assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Reg, 6));
+    assert_eq!((smpf.dests[0].value, smpf.dests[0].kind), (12, Kind::Reg));
+    let uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
+    let (case, run) = eot::dispatch(&p, &uniforms, &mut memory).unwrap();
+    assert_eq!((run.unknown, run.loads_known, run.textures_known), (None, 1, 1));
+    assert!(case.main.iter().all(|i| i.op != Op::Load));
+    let imms: Vec<(i64, Option<u64>)> = case.main[1..5]
+        .iter()
+        .map(|i| {
+            assert_eq!(i.op, Op::Ldimm16);
+            (i.dests[0].value, i.immediate("imm"))
+        })
+        .collect();
+    assert_eq!(
+        imms,
+        [
+            (4, Some(u64::from(REACHED))),
+            (5, Some(0)),
+            (6, Some(3)),
+            (7, Some(0))
+        ]
+    );
+    let smpf = &case.main[5];
+    assert_eq!(smpf.op, Op::Smpf);
+    assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Ts, 3));
+    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
+    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    let bindings = Bindings {
+        textures: vec![(3, vmlab_hv_agx::translate::Class::Float)],
+        ..bindings()
+    };
+    let t = translate(&case, Stage::Fragment, &bindings).unwrap();
+    assert_eq!(t.interface.push_bytes, 0);
+    let slots: Vec<u32> = t.interface.textures.iter().map(|i| i.slot).collect();
+    assert_eq!(slots, [3]);
 }

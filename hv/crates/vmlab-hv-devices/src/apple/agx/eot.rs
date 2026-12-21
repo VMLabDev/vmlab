@@ -116,6 +116,11 @@ pub fn run(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        seen_loads: HashMap::new(),
+        seen_textures: HashMap::new(),
+        last_load: None,
+        loads_known: 0,
+        textures_known: 0,
     };
     if let Some(code) = &program.preamble {
         m.part(code, "preamble")?;
@@ -139,6 +144,10 @@ pub struct Dispatch {
     /// The first condition the run could not know, where one was met:
     /// from there each thread may take either way.
     pub unknown: Option<String>,
+    /// The `load`s replaced by the values they load, and the samples given
+    /// the texture state slot their register held.
+    pub loads_known: usize,
+    pub textures_known: usize,
 }
 
 /// G26 of card #2903 (GPU YC8, Q6 = O2 of the operator, card #2906): the
@@ -170,6 +179,12 @@ pub struct Dispatch {
 ///   the tile's, the sample mask's and the depth's, which no instruction of
 ///   the program reads back.
 ///
+/// Of what is left, a `load` whose values the run knew on every pass is
+/// replaced by `ldimm`s of those values, and a sample whose texture state
+/// slot a register held, the same on every pass, takes that slot: the
+/// translation of a background program reads no guest memory by address
+/// and no texture from a register (the YC9 run m4 of card #2906).
+///
 /// The instructions left are laid out again with no gap, each jump to the
 /// first instruction left at or after its target: what is taken out is
 /// run by no thread, so the program does what the chip does. The run
@@ -192,6 +207,11 @@ pub fn dispatch(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        seen_loads: HashMap::new(),
+        seen_textures: HashMap::new(),
+        last_load: None,
+        loads_known: 0,
+        textures_known: 0,
     };
     let preamble = match &program.preamble {
         Some(code) => {
@@ -212,28 +232,72 @@ pub fn dispatch(
         steps: m.out.steps,
         loads: m.out.loads,
         unknown: m.unknown_flow,
+        loads_known: m.loads_known,
+        textures_known: m.textures_known,
     };
     Ok((Program { preamble, main }, out))
+}
+
+/// What a run of a dispatch keeps of a part: which instructions some
+/// thread may run, and what replaces some of them.
+struct Kept {
+    kept: Vec<bool>,
+    /// By index: a `load` whose every value the run knew, as `ldimm`s of
+    /// those values; a sample whose texture state slot a register held,
+    /// with that slot (G26b of card #2903; the YC9 run m4 of card #2906).
+    /// The translation of a background program reads no guest memory by
+    /// address and takes no texture from a register.
+    with: HashMap<usize, Vec<Instr>>,
+}
+
+/// One more pass of a run over the instruction at `pc`: what it found,
+/// kept where every pass found the same.
+fn seen<T: PartialEq>(map: &mut HashMap<usize, Option<T>>, pc: usize, now: Option<T>) {
+    match map.get_mut(&pc) {
+        None => {
+            map.insert(pc, now);
+        }
+        Some(was) => {
+            if *was != now {
+                *was = None;
+            }
+        }
+    }
+}
+
+/// `ldimm` of a 16-bit value into register half `half`: the 4-byte
+/// `ldimm16` of `vmlab_hv_agx::isa`'s table (`0x62`, `0x00`, the value),
+/// its destination then set to the half.
+fn ldimm16(half: u16, value: u16) -> Result<Instr, String> {
+    let [lo, hi] = value.to_le_bytes();
+    let mut ins = isa::decode_one(&[0x62, 0x00, lo, hi], 0).map_err(|e| e.to_string())?;
+    if ins.op != Op::Ldimm16 || ins.dests.len() != 1 || ins.dests[0].size != 16 {
+        return Err("the table's ldimm16 is not of the form written".into());
+    }
+    ins.dests[0].value = i64::from(half);
+    Ok(ins)
 }
 
 /// The instructions of `code` that `kept` marks, and its last one, laid
 /// out again with no gap: each jump to the first instruction left at or
 /// after its target, or to the end ([`dispatch`]).
-fn compact(code: &[Instr], kept: &[bool]) -> Vec<Instr> {
+fn compact(code: &[Instr], kept: &Kept) -> Vec<Instr> {
     let last = code.len().saturating_sub(1);
     let mut out: Vec<Instr> = Vec::new();
     // The old offset of each instruction left, and its new one.
     let mut moved: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
     for (n, ins) in code.iter().enumerate() {
-        if !kept[n] && n != last {
+        if !kept.kept[n] && n != last {
             continue;
         }
         moved.push((ins.offset, at));
-        let mut ins = ins.clone();
-        ins.offset = at;
-        at += ins.len();
-        out.push(ins);
+        let with = kept.with.get(&n).cloned().unwrap_or_else(|| vec![ins.clone()]);
+        for mut ins in with {
+            ins.offset = at;
+            at += ins.len();
+            out.push(ins);
+        }
     }
     let end = at;
     let new_of = |old: i64| {
@@ -242,11 +306,17 @@ fn compact(code: &[Instr], kept: &[bool]) -> Vec<Instr> {
             .find(|(o, _)| *o as i64 >= old)
             .map_or(end, |(_, n)| *n)
     };
-    for (k, ins) in out.iter_mut().enumerate() {
+    for ins in out.iter_mut() {
         if !matches!(ins.op, Op::JmpAny | Op::JmpNone) {
             continue;
         }
-        let old = moved[k].0 as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
+        // A jump is never replaced: its old offset is the one moved to its
+        // new one.
+        let from = moved
+            .iter()
+            .find(|(_, n)| *n == ins.offset)
+            .map_or(0, |(o, _)| *o);
+        let old = from as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
         let rel = (new_of(old) as i64 - ins.offset as i64) as i32 as u32;
         for (name, value) in ins.imms.iter_mut() {
             if *name == "offset" {
@@ -289,6 +359,16 @@ struct Machine<'r, 'a> {
     /// where, and where the register's value came from (none where not
     /// every thread ran the store), for a refusal.
     stored: HashMap<u16, (usize, Option<Origin>)>,
+    /// In a run of a dispatch, by the index of the instruction in its part:
+    /// what each `load` loaded, and the texture state slot each sample
+    /// read from a register, where every pass of the run knew it and found
+    /// the same (none where one did not).
+    seen_loads: HashMap<usize, Option<Vec<(u16, u16)>>>,
+    seen_textures: HashMap<usize, Option<u32>>,
+    last_load: Option<Vec<(u16, u16)>>,
+    /// The `load`s and the texture registers so replaced.
+    loads_known: usize,
+    textures_known: usize,
 }
 
 /// A failure of one instruction, to be named with where it is.
@@ -375,7 +455,9 @@ impl Machine<'_, '_> {
 
     /// A part run as a dispatch ([`dispatch`]): which of its instructions
     /// some thread may run.
-    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Vec<bool>, String> {
+    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Kept, String> {
+        self.seen_loads.clear();
+        self.seen_textures.clear();
         self.regs = [None; REG_HALVES];
         self.writers = [None; REG_HALVES];
         self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
@@ -426,7 +508,7 @@ impl Machine<'_, '_> {
                         let target = ins.offset as i64
                             + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
                         if usize::try_from(target).is_ok_and(|t| t == end) {
-                            return Ok(kept);
+                            return Ok(self.kept(code, kept));
                         }
                         next = usize::try_from(target)
                             .ok()
@@ -452,7 +534,7 @@ impl Machine<'_, '_> {
                 }
                 Op::Stop if all => {
                     kept[pc] = true;
-                    return Ok(kept);
+                    return Ok(self.kept(code, kept));
                 }
                 Op::Stop if any => {
                     // The active threads end; the others go on.
@@ -465,13 +547,52 @@ impl Machine<'_, '_> {
                 }
                 _ => {
                     kept[pc] = true;
+                    if matches!(ins.op, Op::Smpf | Op::Smpi) && ins.srcs[1].kind == Kind::Reg {
+                        let slot = self.read(&ins.srcs[1], 0, false).ok().flatten();
+                        seen(&mut self.seen_textures, pc, slot);
+                    }
+                    self.last_load = None;
                     self.instr_dispatch(ins, part == "preamble", all)
                         .map_err(name)?;
+                    if ins.op == Op::Load {
+                        let values = self.last_load.take();
+                        seen(&mut self.seen_loads, pc, values);
+                    }
                 }
             }
             pc = next;
         }
-        Ok(kept)
+        Ok(self.kept(code, kept))
+    }
+
+    /// The [`Kept`] of a part from what its run marked and saw.
+    fn kept(&mut self, code: &[Instr], kept: Vec<bool>) -> Kept {
+        let mut with = HashMap::new();
+        for (pc, values) in self.seen_loads.drain() {
+            let Some(values) = values.filter(|_| kept[pc]) else {
+                continue;
+            };
+            let ldimms: Result<Vec<Instr>, String> =
+                values.iter().map(|(h, v)| ldimm16(*h, *v)).collect();
+            if let Ok(ldimms) = ldimms {
+                self.loads_known += 1;
+                with.insert(pc, ldimms);
+            }
+        }
+        for (pc, slot) in self.seen_textures.drain() {
+            let Some(slot) = slot.filter(|_| kept[pc]) else {
+                continue;
+            };
+            let mut ins = code[pc].clone();
+            ins.srcs[1] = isa::Operand {
+                kind: Kind::Ts,
+                value: i64::from(slot),
+                ..ins.srcs[1]
+            };
+            self.textures_known += 1;
+            with.insert(pc, vec![ins]);
+        }
+        Kept { kept, with }
     }
 
     /// `r0l` after a control flow instruction, for each value it may hold.
@@ -559,6 +680,13 @@ impl Machine<'_, '_> {
                     }
                 }
             }
+        }
+        if ins.op == Op::Load {
+            // What the threads that run it load, where the run knows it.
+            self.last_load = regs
+                .iter()
+                .map(|h| self.regs[usize::from(*h)].map(|v| (*h, v)))
+                .collect();
         }
         if regs.contains(&0) {
             // A write of `r0l` (a break, or `r0` used as any register):

@@ -345,13 +345,15 @@ fn reached_case(
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
     log::debug!(
-        "apple/agx: {what} run as a dispatch (G26): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads",
+        "apple/agx: {what} run as a dispatch (G26): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads, {} loads and {} texture registers known",
         run.kept,
         run.read,
         run.kept_bytes,
         run.read_bytes,
         run.steps,
-        run.loads
+        run.loads,
+        run.loads_known,
+        run.textures_known
     );
     let longest = case
         .preamble
