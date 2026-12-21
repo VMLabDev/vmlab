@@ -1097,7 +1097,7 @@ GPU model and the display model reads those bytes.
 
 ### The end run
 
-On helios in `b2892`, as the account vmlab, alone: the 13.7.8 disk
+On helios in `b2892`, as the account vmlab, alone: the disk
 composed at `b47457240` (the checker accepted it, a copy-on-write copy a
 boot), 8 vCPUs, 8 GiB, `com2`, `-v serial=3`, `gpu = "agx"` with software
 rendering, the display `apple-boot-fb` with the 36 callbacks of #2828 and
