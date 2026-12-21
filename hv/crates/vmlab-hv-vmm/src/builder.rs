@@ -1847,6 +1847,10 @@ pub fn build(
         use vmlab_hv_firmware::smbios::{machine_uuid, swap_uuid_fields};
         options.smbios.uuid = swap_uuid_fields(machine_uuid(&desc.name));
         options.smbios.baseboard = desc.smbios_type2;
+        // Nested VMX needs IA32_FEATURE_CONTROL locked with VMX allowed,
+        // which the firmware writes from this file, as on QEMU (#2508).
+        options.feature_control =
+            kvm.feature_control(desc.vcpus, desc.cpu, desc.cpu_model.as_deref())?;
         if pc || desc.cpu_model.is_some() {
             options.smbios.processor_id =
                 kvm.processor_id(desc.vcpus, desc.cpu, desc.cpu_model.as_deref())?;
