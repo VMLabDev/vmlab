@@ -135,7 +135,7 @@ SRC
   h2 "Shipped profiles"
   p <<DOC
     The `macos` profile enables `apple_smc`. vmlab refuses these machines
-    until `host.apple_smc_osk` is set to the key obtained from your own Apple
+    until `host.apple.smc_osk` is set to the key obtained from your own Apple
     hardware. The public `smc_read` approach reads `OSK0` followed by `OSK1`.
     See [Apple SMC OSK in host configuration](ref_host) for the format and
     setup. The key belongs only in host configuration, never in a profile,
