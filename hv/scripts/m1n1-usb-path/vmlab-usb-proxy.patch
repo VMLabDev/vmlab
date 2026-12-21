@@ -1,0 +1,79 @@
+vmlab: the proxy stays up while a host is attached, on m1n1 v1.9.9 with the screen page, the role, path, replug, record, swuf and nos0 patches (card #2815, MC12h)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch,
+hv/scripts/m1n1-usb-role/vmlab-usb-role.patch and, from
+hv/scripts/m1n1-usb-path, vmlab-usb-path.patch, vmlab-usb-replug.patch,
+vmlab-record.patch, vmlab-usb-swuf.patch and vmlab-usb-nos0.patch (the last
+two from card #2863, MC6u). It is not sent upstream.
+
+Reason. The nos0 build of MC6u reached a host on usb0 (T7), and then, as
+every record build, wrote the record and restarted the Mac 20 s later. The
+m1n1 hypervisor of card #2815 needs the proxy to stay up while zeus drives
+it. With `VMLAB_USB_PROXY=1` as well, a host that gave the device an
+address in the 20 s watch keeps the proxy: the record is written, the
+console says `vmlab: usbN: the proxy stays up, no restart`, and m1n1 goes on
+to `Running proxy...`. A watch with no address restarts as before, and with
+no host at all the 90 s wait and its restart stay, so that the Mac comes
+back to macOS by itself. The page is `vmlab MC12h proxy page`.
+
+Facts only: no source beyond m1n1 itself.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch vmlab-usb-role.patch vmlab-usb-path.patch vmlab-usb-replug.patch vmlab-record.patch vmlab-usb-swuf.patch vmlab-usb-nos0.patch vmlab-usb-proxy.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 VMLAB_USB_PATH=1 VMLAB_USB_REPLUG=1 VMLAB_USB_SWUF=1 VMLAB_USB_NOS0=1 VMLAB_USB_PROXY=1 VMLAB_REBOOT_S=90 VMLAB_RECORD_LBAS=<a>,<b>,<c> VMLAB_RECORD_TAG=<tag> USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 3c83332..ac8bc9d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -101,6 +101,10 @@ ifneq ($(VMLAB_REBOOT_S),)
+ CFLAGS += -DVMLAB_REBOOT_S=$(VMLAB_REBOOT_S)
+ endif
+ 
++ifeq ($(VMLAB_USB_PROXY),1)
++CFG += VMLAB_USB_PROXY
++endif
++
+ ifeq ($(VMLAB_USB_NOS0),1)
+ CFG += VMLAB_USB_NOS0
+ endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index 6ea6c36..ad65869 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -241,7 +241,12 @@ void vmlab_screen_page(void)
+ 
+ #if defined(VMLAB_USB_ROLE) && defined(VMLAB_USB_PATH)
+     /* Card #2840: the role lines and the attempts on the USB 2.0 path. */
+-#if defined(VMLAB_USB_NOS0)
++#if defined(VMLAB_USB_PROXY)
++    /* Card #2815: the nos0 page of the build that stays in the proxy. */
++    printf("vmlab MC12h proxy page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++#elif defined(VMLAB_USB_NOS0)
+     /* Card #2863: the swuf page with hpm0 kept out of power state 0. */
+     printf("vmlab MC6u nos0 page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+diff --git a/src/vmlab_usb_path.c b/src/vmlab_usb_path.c
+index 1246ed5..4ce99ee 100644
+--- a/src/vmlab_usb_path.c
++++ b/src/vmlab_usb_path.c
+@@ -797,6 +797,14 @@ static void enum_watch(int idx)
+     if (addr_ms >= 0)
+         printf("vmlab: USB WORKS on usb%d: the host gave the device an address\n", idx);
+     vmlab_record_write("host");
++#ifdef VMLAB_USB_PROXY
++    /* Card #2815 (MC12h): a host that gave an address keeps the proxy: no
++     * restart; the proxy client restarts the Mac when it is done. */
++    if (addr_ms >= 0) {
++        printf("vmlab: usb%d: the proxy stays up, no restart\n", idx);
++        return;
++    }
++#endif
+     printf("vmlab: restart now\n");
+     reboot();
+ }
