@@ -2387,6 +2387,12 @@ fn build(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
             );
         }
+        let sampled = background::smpf_kill_unread(&mut program);
+        if sampled > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
+            );
+        }
         let elided = iterproj_elide_unread(&mut program);
         if elided > 0 {
             log::debug!(
