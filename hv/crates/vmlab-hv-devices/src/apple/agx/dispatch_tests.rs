@@ -154,7 +154,7 @@ fn the_dispatch_of_our_own_decodes_as_written() {
             (50, Op::PopExec)
         ]
     );
-    let dests: Vec<u64> = p.main[3..7].iter().map(|i| i.dests[0].value).collect();
+    let dests: Vec<i64> = p.main[3..7].iter().map(|i| i.dests[0].value).collect();
     assert_eq!(dests, [4, 6, 8, 10]);
     assert_eq!(p.main[7].srcs[0].value, 4);
     assert_eq!(p.main[7].immediate("offset"), Some(0));
@@ -305,17 +305,18 @@ fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebu
 #[test]
 fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
     let (mut users, fragment, targets, tile) = job(&dispatch_code(), Some(REACHED));
+    let list = background::usc(
+        &mut users,
+        fuzzing::VM_SLOT,
+        target::usc_words(fragment.usc_base, fragment.bg_usc),
+        "the background program",
+    )
+    .unwrap();
     let short = background::program(
         &mut users,
         fuzzing::VM_SLOT,
         fragment.usc_base,
-        &background::usc(
-            &mut users,
-            fuzzing::VM_SLOT,
-            target::usc_words(fragment.usc_base, fragment.bg_usc),
-            "the background program",
-        )
-        .unwrap(),
+        &list,
         "the background program",
     )
     .unwrap_err();
