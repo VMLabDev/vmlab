@@ -233,38 +233,32 @@ pub fn smpf_kill_unread(program: &mut Program) -> usize {
     n
 }
 
-/// G27 (card #2906, runs m14 to m16): the `st_tile` of a background
-/// program that has bit 23 set (G23, taken unread under Q4 = O1) and an
-/// immediate samples source that holds none of the render pass's samples.
-/// The case the generic background program reaches (G26) stores its clear
-/// so: the immediate holds one bit, not bit 0, in a pass of one sample.
-/// Mesa packs that source as the mask of the samples written (0xFF for
-/// all, `agx_pack.c` at `mesa-26.3.1`), and as a mask it writes nothing,
-/// so the translation left the pixel as the tile had it. On the chip the
-/// pass is cleared, so bit 23 changes what the source means, and no public
-/// source says how: the store is refused by name, with its offset in the
-/// code translated (in the case, the offset of the trace).
-pub fn store_of_no_sample(program: &Program, samples: u32) -> Option<(&'static str, usize)> {
-    let pass = if samples >= 8 {
-        0xff
-    } else {
-        (1u32 << samples) - 1
-    };
-    let parts = program
-        .preamble
-        .iter()
-        .map(|p| ("preamble", p))
-        .chain([("main", &program.main)]);
-    for (part, code) in parts {
-        for ins in code.iter().filter(|i| i.op == Op::StTile) {
-            let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
-            let s = ins.srcs.get(2);
-            if bit23 && s.is_some_and(|s| s.kind == Kind::Imm && (s.value as u32) & pass == 0) {
-                return Some((part, ins.offset));
-            }
+/// G27 (card #2906, runs m14 to m16), Q7 = O1 of the operator, mark TR
+/// (HM4): an `st_tile` with bit 23 set (G23, taken unread under Q4 = O1)
+/// is a store of every sample, whatever its samples source holds. The case
+/// the generic background program reaches (G26) stores its clear so, with
+/// a samples immediate of one bit that is not bit 0 in a pass of one
+/// sample. Mesa packs that source as the mask of the samples written (0xFF
+/// for all, `agx_pack.c` at `mesa-26.3.1`), and as a mask it writes
+/// nothing, while on the chip the pass is cleared; no public source says
+/// what bit 23 does to it. The samples source of each such `st_tile` of
+/// both parts is made the immediate 0xFF, and the count of those changed
+/// returned. Only the background program is given to this.
+pub fn st_tile_every_sample(program: &mut Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts.flatten().filter(|i| i.op == Op::StTile) {
+        let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
+        let Some(s) = ins.srcs.get_mut(2) else {
+            continue;
+        };
+        if bit23 && !(s.kind == Kind::Imm && s.value & 0xff == 0xff) {
+            s.kind = Kind::Imm;
+            s.value = 0xff;
+            n += 1;
         }
     }
-    None
+    n
 }
 
 /// The program that a USC word list names, decoded.
@@ -554,11 +548,9 @@ pub fn background(
         .filter(|o| o.kind == Kind::Ts)
         .map(|o| o.value as u32)
         .collect();
-    if let Some((part, at)) = store_of_no_sample(&program, tile.samples) {
-        return Err(format!(
-            "{what}: the st_tile of the {part} at +{at:#x} has bit 23 and a samples immediate that holds none of the pass's {} sample(s) (G27)",
-            tile.samples
-        ));
+    let every = st_tile_every_sample(&mut program);
+    if every > 0 {
+        log::debug!("apple/agx: {what}: {every} st_tile with bit 23 taken as a store of every sample (G27, TR)");
     }
     let killed = smpf_kill_unread(&mut program);
     if killed > 0 {

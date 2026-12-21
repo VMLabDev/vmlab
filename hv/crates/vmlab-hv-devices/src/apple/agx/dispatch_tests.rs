@@ -740,21 +740,24 @@ fn a_loop_of_the_dispatch_is_given_back_a_pass_at_a_time() {
     assert_eq!(slots, [2, 5]);
 }
 
-/// G27 of card #2906 (runs m14 to m16): the case the generic background
-/// program reaches stores its clear with bit 23 of `st_tile` set and a
-/// samples immediate of one bit that is not bit 0, in a pass of one
-/// sample. As a mask that writes nothing, and the pass kept the tile. Our
-/// own clear ([`body`]) in that form: bit 23 set (byte 2, bit 7) and the
-/// samples immediate (bits 42 to 47 and 56 to 57; 0xFF in Mesa's clear)
-/// made 2. It is refused by name. With the immediate 1, which holds the
-/// pass's sample, it is not, and the job fails at its texture slot 5 as
-/// before.
+/// G27 of card #2906 (runs m14 to m16), Q7 = O1 of the operator, mark
+/// TR: the case the generic background program reaches stores its clear
+/// with bit 23 of `st_tile` set and a samples immediate of one bit that is
+/// not bit 0, in a pass of one sample. As a mask that writes nothing, and
+/// the pass kept the tile; bit 23 is now taken as a store of every sample.
+/// Our own clear ([`body`]) in that form: bit 23 set (byte 2, bit 7) and
+/// the samples immediate (bits 42 to 47 and 56 to 57; 0xFF in Mesa's
+/// clear) made 2. Its samples source becomes 0xFF, and the job goes past
+/// the store to fail at its texture slot 5 as before. Without bit 23 the
+/// source is kept as it is.
 #[test]
-fn a_tile_store_whose_samples_hold_none_of_the_pass_is_refused_by_name() {
-    let with = |samples: u8| {
+fn a_tile_store_with_bit_23_stores_every_sample() {
+    let with = |bit23: bool, samples: u8| {
         let mut code = body();
         let st = 24;
-        code[st + 2] |= 0x80;
+        if bit23 {
+            code[st + 2] |= 0x80;
+        }
         code[st + 5] = (code[st + 5] & 0x03) | (samples & 0x3f) << 2;
         code[st + 7] = (code[st + 7] & !0x03) | samples >> 6;
         code.extend([0x88, 0x00]);
@@ -767,27 +770,29 @@ fn a_tile_store_whose_samples_hold_none_of_the_pass_is_refused_by_name() {
         );
         code
     };
-    let (mut users, fragment, targets, tile) = job(&with(2), Some(REACHED));
-    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
-        .unwrap_err();
-    assert!(
-        e.contains("the st_tile of the main at +0x18 has bit 23")
-            && e.contains("none of the pass's 1 sample(s) (G27)"),
-        "{e}"
-    );
-    let (mut users, fragment, targets, tile) = job(&with(1), Some(REACHED));
+    let program = |code: &[u8]| Program {
+        preamble: None,
+        main: decode_run(code, "main").unwrap(),
+    };
+    let store = |p: &Program| p.main.iter().find(|i| i.op == Op::StTile).unwrap().srcs[2];
+    let mut p = program(&with(true, 2));
+    assert_eq!(background::st_tile_every_sample(&mut p), 1);
+    let s = store(&p);
+    assert_eq!((s.kind, s.value), (Kind::Imm, 0xff));
+    assert_eq!(s, store(&program(&with(true, 0xff))));
+    // Already every sample: nothing changed.
+    let mut p = program(&with(true, 0xff));
+    assert_eq!(background::st_tile_every_sample(&mut p), 0);
+    // Without bit 23 the mask is the mask.
+    let mut p = program(&with(false, 2));
+    assert_eq!(background::st_tile_every_sample(&mut p), 0);
+    assert_eq!((store(&p).kind, store(&p).value), (Kind::Imm, 2));
+    // The job of the reached case goes past the store.
+    let (mut users, fragment, targets, tile) = job(&with(true, 2), Some(REACHED));
     let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
         .unwrap_err();
     assert!(
         e.contains("texture slot 5 is not the load of a stored render target"),
         "{e}"
     );
-    // Bit 23 with the immediate 0xFF of Mesa's clear, which holds every
-    // sample: not G27, in a pass of one sample or of four.
-    let p = Program {
-        preamble: None,
-        main: decode_run(&with(0xff), "main").unwrap(),
-    };
-    assert_eq!(background::store_of_no_sample(&p, 1), None);
-    assert_eq!(background::store_of_no_sample(&p, 4), None);
 }
