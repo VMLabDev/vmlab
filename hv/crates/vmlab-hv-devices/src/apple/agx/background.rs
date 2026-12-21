@@ -233,6 +233,38 @@ pub fn smpf_kill_unread(program: &mut Program) -> usize {
     n
 }
 
+/// G27 (card #2906, runs m14 to m16): the `st_tile` of a background
+/// program that has bit 23 set (G23, taken unread under Q4 = O1) and an
+/// immediate samples source that holds none of the render pass's samples.
+/// The case the generic background program reaches (G26) stores its clear
+/// so: the immediate holds one bit, not bit 0, in a pass of one sample.
+/// Mesa packs that source as the mask of the samples written (0xFF for
+/// all, `agx_pack.c` at `mesa-26.3.1`), and as a mask it writes nothing,
+/// so the translation left the pixel as the tile had it. On the chip the
+/// pass is cleared, so bit 23 changes what the source means, and no public
+/// source says how: the store is refused by name, with its offset in the
+/// code translated (in the case, the offset of the trace).
+pub fn store_of_no_sample(program: &Program, samples: u32) -> Option<(&'static str, usize)> {
+    let pass = if samples >= 8 { 0xff } else { (1u32 << samples) - 1 };
+    let parts = program
+        .preamble
+        .iter()
+        .map(|p| ("preamble", p))
+        .chain([("main", &program.main)]);
+    for (part, code) in parts {
+        for ins in code.iter().filter(|i| i.op == Op::StTile) {
+            let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
+            let s = ins.srcs.get(2);
+            if bit23
+                && s.is_some_and(|s| s.kind == Kind::Imm && (s.value as u32) & pass == 0)
+            {
+                return Some((part, ins.offset));
+            }
+        }
+    }
+    None
+}
+
 /// The program that a USC word list names, decoded.
 pub fn program(
     users: &mut UserVm,
@@ -520,6 +552,12 @@ pub fn background(
         .filter(|o| o.kind == Kind::Ts)
         .map(|o| o.value as u32)
         .collect();
+    if let Some((part, at)) = store_of_no_sample(&program, tile.samples) {
+        return Err(format!(
+            "{what}: the st_tile of the {part} at +{at:#x} has bit 23 and a samples immediate that holds none of the pass's {} sample(s) (G27)",
+            tile.samples
+        ));
+    }
     let killed = smpf_kill_unread(&mut program);
     if killed > 0 {
         log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
