@@ -1104,7 +1104,8 @@ No boot of this run went on to the agent: the rate of MS5g stands.
 
 ## Question for the operator (MS5h)
 
-- **Q3 (S38).** `ApplePMP` waits on the device information of the
+- **Q3 (S38), answered: O1 (the leader, hand-off 283; see MS5i).**
+  `ApplePMP` waits on the device information of the
   shared memory (F2), which the firmware writes and the model does not.
   Bytes of ours start the conversation of T12 but do not start the CLPC,
   so the content matters. Options:
@@ -1138,5 +1139,224 @@ No boot of this run went on to the agent: the rate of MS5g stands.
   shared memory (the properties at +0x0, the device information at
   +0x4000, the status at +0xc000) and that the client sends `Init1` right
   after `Configure_Ack`. Read for facts, nothing copied.
+- Our model's logs and the guest trace of the runs, by offsets, names of
+  kernel extensions and counts.
+
+# MS5i: the device information from the O3 reading (card #2871, Q3 = O1)
+
+Card #2871, fourth run, 2026-12-21, after the leader's answer to Q3 of
+MS5h (O1: the second reading of the real M1, hand-off 283). Base: the
+branch at `039a7a0b2` (`next` merged at `557b6325b`, nothing newer on
+`next`). Work folder on helios: `b2871`, the disk composed there from the
+branch (exit 0). Every boot is 8 vCPUs, 8 GiB, `com2`, no display, no
+`gpu`, on a copy-on-write copy of the disk. By V6 and MD10 this section
+holds names of kernel extensions and tree properties, offsets, sizes,
+counts, labels of records and host times; no name or value of an Apple
+file or of the real M1's pages is in it, and the only values are ours.
+
+## The result in short
+
+- R1. **No visit was needed.** #2815's run 6 (M1N1-SETUP.md H10) had
+  saved the shared memory of `Configure` at `Configure_Ack` and at the
+  end, and the `Configure_Ack` page, in `/home/wil/b2815/raw` on zeus.
+  The layout of +0x4000 to +0x5000 was read there (F1). m1 was not
+  started and the 13.7.8 kernel was not fetched again.
+- R2. **The model now writes the device information** (commit
+  `c52357eaa`): the two lists of F1 at +0x4000 of the shared memory,
+  before `Configure_Ack`, with the names of the guest's own tree (F3).
+  `ApplePMP` then sends `Init1` 0.3 s after the acknowledgement, and
+  `Init2`, 0x20e and 0x208 follow (run `c1`). S37 is fixed in the model.
+- R3. **The CLPC needs one more name, which only Apple's files hold**
+  (S38, F4, F5). With the perf domains of the tree and one record of the
+  real page's second list, B0, the CLPC starts, and vCPUs 4 to 7 get
+  threads: 44 s to 77 s of CPU each at 100 s against 2 s to 3 s (runs
+  `u3`, `v2`, `w0`, `z1`, `z4`, `z5`). Without B0 it fails as before.
+  B0 is a constant of `AppleT8103CLPCv3`, `ApplePMGR` and
+  `AppleARMPlatform`, and no whole string of the tree. By Q35 the model
+  cannot hold it, so the chain stops here for a decision (Q4).
+
+## Measured
+
+- F1. **The layout of the device information** (zeus, the page at
+  `Configure_Ack`; scripts `devinfo_layout.py`, `devinfo_rel.py`,
+  `devinfo_late.py` in `/home/wil/b2815/tools`, layout only):
+  - list A from +0x4000: three records of 0x2c bytes, then an empty one.
+    Each is a NUL-terminated name of 3 or 4 characters in 8 bytes, then
+    three entries of 12 bytes from +0x8: a NUL-terminated text of 4
+    characters, a zero word, and a 16-bit number of at least 0x100;
+  - list B from +0x40b0: 22 records of 0x18 bytes, then an empty one.
+    Each is a NUL-terminated name of 3 to 6 characters at +0x0; two of
+    them also have three ascending 16-bit numbers at +0xc, +0x10 and
+    +0x14, and one of these a byte below 16 at +0x8;
+  - nothing else is nonzero up to +0x5000 at `Configure_Ack`. By the end
+    of the run a third list is filled at +0x43b0: four records of 0x28
+    bytes, each a name and numbers, whose names are those of records 4,
+    4, 5 and 6 of list B.
+  - Of list B's names, 7 are names of the `Configure_Ack` page; one name
+    of list A is one too. The texts of list A's entries match no name.
+- F2. **Where the CLPC fails** (run `q4`, scratch, the block trigger over
+  the text from `ApplePMGR` to `AppleT8103PMGR` with six loads, armed when
+  the model gets `Init1`): the CLPC calls `ApplePMGR`, which calls
+  `ApplePMP` (+0x9614, +0x65e4). There `ApplePMP` loops over 22 objects,
+  one for each record of list B, with one short kernel call each, finds
+  none, and returns (+0x68e4, +0x6668). The CLPC then takes its failure
+  path (+0x1c034 to +0x1ac78) and prints its failure line. So `ApplePMP`
+  looks the CLPC's request up among the records of list B: the names
+  matter, and bytes of ours cannot match.
+- F3. **The tree names most of them** (helios, keyed hashes: a random
+  key, the hashes of the real names made on zeus, the strings of the
+  boot set hashed on helios, `hm.py`, `hadt.py`, no name shown). The
+  property `perf-domains` of the tree's `/arm-io/pmgr` holds six records
+  of 0x1c bytes, each a name at +0xc and a 16-bit field at +0x8. The
+  three records with the field set have the names of list A, in its
+  order. The other three have the names of list B's records 1, 2 and 12.
+  Other names of list B are whole strings of `/arm-io/pmgr`'s `clocks`,
+  `power-domains`, `energy-counters` and `devices`, or of
+  `/arm-io/sep`'s `role`. Records 0, 3, 4, 9 and 13 of list B are no
+  whole string of the tree: 0, 3, 4 and 9 are whole strings of
+  `ApplePMGR` and `AppleT8103CLPCv3`, and 13 is the end of a longer string
+  of the boot set. Records 6, 7, 10 and 16 to 21 are in neither.
+- F4. **Which names the CLPC needs** (scratch runs, the names taken on
+  helios from the boot set by their hash, the rest ours):
+
+  | Run | Names of the real page in the lists | CLPC | vCPUs 4 to 7 at 100 s |
+  |---|---|---|---|
+  | `n0` | none | fails | 2.6 s each |
+  | `na`, `nb` | none (all ours, two variants) | fails | 2.4 s |
+  | `u1`, `u2` | the six perf domains of the tree, list B's three first | fails | 1.5 s to 2.0 s |
+  | `u3` | every name the boot set has (list A, its texts, list B but 6, 7, 10, 16 to 21) | starts | 50 s to 72 s |
+  | `v1` | list A, the names of list B that the tree has | fails | 2.8 s |
+  | `v2` | `v1` and list B's 0, 3, 4, 9, 13 | starts | 51 s to 74 s |
+  | `v3` | list A and its texts | fails | 2.7 s |
+  | `w0` | `v1` and B0 | starts | 62 s to 77 s |
+  | `w3`, `w4`, `w9`, `w13` | `v1` and B3, B4, B9 or B13 | fails | 2.5 s to 3.3 s |
+  | `x1` | B0 alone | fails | 1.7 s |
+  | `y1`, `y2`, `y3` | B0 with list A, with list B's perf domains, or with the rest | fails | 1.9 s to 2.9 s |
+  | `z1` | B0 and the six perf domains, at their places | starts | 48 s to 70 s |
+  | `z4` | B0 and the six perf domains, list B in four records in another order | starts | 44 s to 69 s |
+  | `z5` | as `z4`, list B padded with 18 names of ours | starts | 45 s to 70 s |
+
+  So the CLPC needs the six perf domains of the tree, split into the two
+  lists by the field at +0x8, and B0 in list B. The order and the count
+  of the records do not matter, and the texts of list A's entries are
+  not needed.
+- F5. **B0 is no whole string of the tree.** As a part of longer strings
+  (the second to fourth characters of names in `/arm-io/pmgr`'s
+  `events`, a part of one in `bridge-counter-configs` and of one in
+  `ap-wake-sources`) it is everywhere a fragment, so no rule of the tree
+  gives it. It is a 3-character constant of `AppleT8103CLPCv3`,
+  `ApplePMGR` and `AppleARMPlatform`.
+- F6. **The branch's boot** (run `c1`): `Startup` at 8.55 s,
+  `Configure` at 8.57 s, `Init1` 0.32 s after `Configure_Ack`, `Init2`,
+  0x20e and 0x208; the CLPC's failure line at 8.91 s. On the real M1
+  `Init1` follows the acknowledgement in 4 ms, then 0x20c, 0x100 and
+  0x20a, which the model's AP does not send while the CLPC fails.
+
+## The change (one commit and its tests)
+
+- `c52357eaa` fix(hv): the PMP writes the device information from the
+  tree's perf domains at `Configure`. `pmp::device_information` builds
+  the 4 KiB part of F1 from the property `perf-domains` of
+  `/arm-io/pmgr` (list A: the records with the field at +0x8, with
+  entries of ours; list B: the others); the vmm reads the property from
+  the guest's tree and gives it to the PMP; at `Configure` the model
+  writes it through `dart-pmp` at the field's address plus 0x4000, then
+  acknowledges. `Rtkit::dma` is the one new shared method. Tests:
+  `the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1`
+  and `configure_writes_the_device_information_into_the_shared_memory_first`.
+
+## The stops (the chain rule)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S37 | After `Configure_Ack` the AP sends no `Init1` | `ApplePMP`, the device information | 9 s | **Fixed** (`c52357eaa`, run `c1`) |
+| S38 | The CLPC fails; the P cluster gets no thread | `ApplePMP`'s lookup in list B for the CLPC (F2) | 8.9 s (`c1`) | Open: needs B0 (F4, F5), Q4 |
+| S35 | The CLPC fails to start | as S38 | | Open with S38 |
+
+## The runs
+
+Host times from the start of vmlab-hv. "Scratch" is a build of
+`039a7a0b2` with the patches of MS5h (single bytes into the shared memory
+at `Configure`, from an environment variable) and an arming of the trace
+when the model gets `Init1`, never committed. The names of the real page
+were put into such a variable on helios from the boot set, by their
+hashes (F3); they were never shown, and are in no file of the repo.
+
+| Run | Build | What it shows |
+|---|---|---|
+| `n0`, `na`, `nb` | scratch, three at a time | F4: no names of the real page, the CLPC fails |
+| `t0`, `ta` | scratch | the CLPC's failure line 64 ms after `Configure_Ack` (`t0`), 10 ms after `Init2`'s acknowledgement (`ta`) |
+| `q1`, `q2` | scratch, traced | the CLPC's path ends in `ApplePMP` +0x7474 to +0x74c8 and +0x9614 |
+| `q3` | scratch, the whole text traced | the log's cap ended it before `Init2` |
+| `q4` | scratch, traced from `ApplePMGR` to `AppleT8103PMGR` | F2 |
+| `u1` to `z5` | scratch | F4 |
+| `c1` | branch `c52357eaa` | F6 |
+| `c2`, `c3`, `c4` | branch `c52357eaa`, one at a time | the rate (below) |
+| `s1`, `s2`, `s3` | scratch with B0 and the six perf domains (as `z4`), one at a time | the rate with the CLPC started |
+
+The rate, each boot alone to the agent's `exec` answer (`vmlab-exec-ok`),
+host load 5.6 to 12.2 of 32 threads from other users:
+
+| Run | CLPC | Agent hello (host s) | vCPUs 0 to 3 at 100 s | vCPUs 4 to 7 at 100 s | All eight |
+|---|---|---|---|---|---|
+| `c2` | fails | 240.2 | 78 s to 92 s | 2 s | 342 s |
+| `c3` | fails | 223.8 | 79 s to 93 s | 2 s | 342 s |
+| `c4` | fails | 233.6 | 75 s to 89 s | 2 s | 332 s |
+| `s1` | starts | 222.5 | 50 s to 59 s | 28 s to 48 s | 366 s |
+| `s2` | starts | 224.5 | 66 s to 75 s | 45 s to 71 s | 516 s |
+| `s3` | starts | 208.4 | 70 s to 80 s | 57 s to 73 s | 558 s |
+
+All six reach the agent, none panics. With the CLPC started the P
+cluster takes about half of the work, but the agent answers only about
+5 % sooner (median 222.5 s against 233.6 s): the boot to the agent is
+not bound by the number of busy vCPUs. The rate is 3 of 3 for the
+branch, as #2883's 20 of 20 on `next`; the card's 10 boots were not run,
+because the branch changes the PMP's conversation and not the CLPC.
+
+## Question for the operator (MS5i)
+
+- **Q4 (S38).** The CLPC starts only when list B of the device
+  information holds B0, a 3-character name that is a constant of
+  `AppleT8103CLPCv3`, `ApplePMGR` and `AppleARMPlatform` and no whole
+  string of the tree (F4, F5). By Q35 no commit may hold it. Options:
+  - O1: the name reaches vmlab-hv at run time from the user's side, as
+    the Apple SMC key does (a mode-600 pipe, never a file of the repo or
+    an argv): a host setting or a file beside the restore image in
+    `/home/vmlab/apple-assets`, which vmlab passes on and the PMP model
+    adds to list B. A design change.
+  - O2: stop here. The boot reaches the agent without the CLPC (3 of 3
+    here, 20 of 20 in #2883), and the CLPC's P cluster makes it only
+    about 5 % faster (the rate above).
+  - O3: a model rule that picks the name out of the guest's kernel
+    collection at boot. No rule is known that does not hold the name
+    or a hash of it, so this is O1 in another form.
+  Recommendation: O2, because the measured gain is small. O1 if the
+  P cluster is wanted for later work (GPU, user programs).
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets`: exit 0 before this run (at `039a7a0b2`, clean
+  checkout, `git status --porcelain` empty); after: see the card's
+  result.
+- What left zeus: offsets, record sizes, counts, which bytes are zero,
+  text or not, relations between fields by index, the bit lengths of the
+  mailbox's fields, and keyed hashes of the names (8 hex digits, a key
+  that changes each run). What left helios: labels of matched hashes,
+  kernel-extension and tree-property names with offsets, counts, host
+  times and CPU times. No name of the real page or of an Apple file,
+  and no byte of either, is in this report or in a commit.
+- The raw pages stay in `/home/wil/b2815/raw` on zeus with the layout
+  scripts beside them in `tools`. On helios the composed disk, the runs,
+  the scratch build, the hash files and the logs are removed at the end,
+  and no VM or daemon of the card is left.
+
+## Sources read (MS5i)
+
+- The pages of #2815's run 6 on zeus (`pmp-cfg-atack-addr.bin`,
+  `pmp-cfg-late-addr.bin`, `pmp-ack-atack.bin`, `pmp-mbox.jsonl`), for
+  the layout only.
+- The guest's tree of the boot set (the property `perf-domains` of
+  `/arm-io/pmgr`: record size, field and name offsets), and the strings
+  of the boot set by keyed hash only.
 - Our model's logs and the guest trace of the runs, by offsets, names of
   kernel extensions and counts.
