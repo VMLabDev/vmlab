@@ -262,12 +262,12 @@ fn boot(sep: &mut Sep) -> Vec<SepMessage> {
     );
     assert_eq!(
         exchange(sep, rom(ROM_BOOT_TZ0, 0)),
-        [rom(ROM_BOOT_TZ0_DONE, 0), rom(ROM_BOOT_TZ0_DONE_2, 0)]
+        [rom(ROM_BOOT_TZ0_DONE, 0)]
     );
     assert_eq!(sep.boot().stage, Stage::Tz0);
     assert_eq!(
         exchange(sep, rom(ROM_GET_STATUS, 0)),
-        [rom(ROM_STATUS_OK, STATUS_TZ0)]
+        [rom(ROM_BOOT_TZ0_DONE_2, 0), rom(ROM_STATUS_OK, STATUS_TZ0)]
     );
     assert_eq!((STATUS_ROM, STATUS_TZ0), (1, 2));
     // The firmware's page alone: taken, and nothing said yet.
@@ -286,6 +286,7 @@ fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
             stage: Stage::System,
             firmware: Some(0xd_ead0),
             shared_memory: Some(0xb_eef0),
+            ..Boot::default()
         }
     );
     // The answer to boot IMG4 first, then the discovery.
@@ -293,9 +294,7 @@ fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
         replies[0],
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4_DONE, 0, 0)
     );
-    assert_eq!(replies[1..8], discovery());
-    assert_eq!(replies[8], alive());
-    assert_eq!(replies[9..], started());
+    assert_eq!(replies[1..], into_system());
     // Five requests, each with an answer of ours; none without.
     assert_eq!(sep.counts(), (5, 0));
 }
@@ -334,11 +333,14 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
     );
     assert_eq!(
         exchange(&mut sep, rom(ROM_BOOT_TZ0, 0)),
-        [rom(ROM_BOOT_TZ0_DONE, 0), rom(ROM_BOOT_TZ0_DONE_2, 0)]
+        [rom(ROM_BOOT_TZ0_DONE, 0)]
     );
     assert_eq!(
         exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
-        [rom(ROM_STATUS_OK, 2)]
+        [
+            message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0_DONE_2, 0, 0),
+            rom(ROM_STATUS_OK, 2)
+        ]
     );
     assert_eq!(exchange(&mut sep, rom(ROM_BOOT_IMG4, 0x40)), []);
     assert_eq!(SHMEM_SET_13, 0x14);
@@ -347,29 +349,85 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
         message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x6000),
     );
     assert_eq!(replies[0], rom(ROM_BOOT_IMG4_DONE, 0));
-    assert_eq!(replies[1..8], discovery());
-    assert_eq!(replies[8], alive());
-    assert_eq!(replies[9..], started());
+    assert_eq!(replies[1..], into_system());
     assert_eq!(
         sep.boot(),
         Boot {
             stage: Stage::System,
             firmware: Some(0x40),
             shared_memory: Some(0x6000),
+            ..Boot::default()
         }
     );
     assert_eq!(sep.counts(), (5, 0));
 }
 
-/// Card #2837, stop S24: after the discovery the SEP's system says on the
-/// control endpoint that it is up, unasked and once. The type is the one
-/// that the sweep against the 13.5 kernel found (0xd, with tag, parameter
-/// and data 0), and it is the last message of the boot. A message of the
-/// kernel on the control endpoint gets no second one. The two pages are
-/// made up.
+/// The messages of the real SEP after its answer to boot IMG4, as the
+/// trace of MC12h has them (card #2907; T1 to T3, T6, items 6, 7 and 13):
+/// the endpoint, the tag, the type and the parameter of each, in order.
+/// Written from the trace's structure: endpoint numbers and types, no
+/// data. The data of the discovery is the name and the sizes, checked in
+/// their own tests.
+const TRACE_INTO_SYSTEM: [(u8, u8, u8, u8); 27] = [
+    // The first wave: each endpoint named, then started.
+    (0xfd, 0, 0, 0x14),
+    (0xfd, 0, 1, 0x14),
+    (0xfd, 0, 0, 0x18),
+    (0xfd, 0, 1, 0x18),
+    (0xfd, 0, 0, 0x00),
+    (0xfd, 0, 1, 0x00),
+    (0xfd, 0, 0, 0x10),
+    (0xfd, 0, 1, 0x10),
+    (0xfd, 0, 0, 0x13),
+    (0xfd, 0, 1, 0x13),
+    (0xfd, 0, 0, 0x15),
+    (0xfd, 0, 1, 0x15),
+    (0xfd, 0, 0, 0x0e),
+    (0xfd, 0, 1, 0x0e),
+    // The xART manager's first message, tag 2, then the control
+    // endpoint's two.
+    (0x13, 2, 0x0e, 0),
+    (0x00, 0, 0x0d, 0),
+    (0x00, 0, 0x29, 0),
+    // The second wave (in the trace among the xART fetch, which the model
+    // does not have).
+    (0xfd, 0, 0, 0x08),
+    (0xfd, 0, 1, 0x08),
+    (0xfd, 0, 0, 0x17),
+    (0xfd, 0, 1, 0x17),
+    (0xfd, 0, 0, 0x0c),
+    (0xfd, 0, 1, 0x0c),
+    (0xfd, 0, 0, 0x0a),
+    (0xfd, 0, 1, 0x0a),
+    (0xfd, 0, 0, 0x12),
+    (0xfd, 0, 1, 0x12),
+];
+
+/// What the model sends after its answer to boot IMG4, checked against
+/// [`TRACE_INTO_SYSTEM`].
+fn into_system() -> Vec<SepMessage> {
+    let mut sep = Sep::new("apple/sep");
+    let replies = boot(&mut sep);
+    let fields: Vec<_> = replies[1..]
+        .iter()
+        .map(|m| (m.endpoint, m.tag, m.kind, m.param))
+        .collect();
+    assert_eq!(fields, TRACE_INTO_SYSTEM);
+    replies[1..].to_vec()
+}
+
+/// Card #2837, stop S24, and card #2907: after the first wave of the
+/// discovery the SEP's system says on the control endpoint that it is up,
+/// unasked and once (0xd, found by the sweep against the 13.5 kernel, and
+/// the real SEP's type in the trace of MC12h), followed by 0x29, both with
+/// tag, parameter and data 0. A message of the kernel of either type gets
+/// no reply. The two pages are made up.
 #[test]
-fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
-    assert_eq!((CONTROL_ENDPOINT, CONTROL_ALIVE), (0x00, 0xd));
+fn after_the_first_wave_the_control_endpoint_says_that_the_system_is_up() {
+    assert_eq!(
+        (CONTROL_ENDPOINT, CONTROL_ALIVE, CONTROL_ALIVE_2),
+        (0x00, 0xd, 0x29)
+    );
     assert_eq!(alive(), message(0x00, 0, 0xd, 0, 0));
     assert_eq!(alive().encode(), 0xd_0000);
     let mut sep = Sep::new("apple/sep");
@@ -379,27 +437,31 @@ fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0)),
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 7)),
     ];
-    assert!(before.iter().flatten().all(|m| *m != alive()));
+    assert!(
+        before
+            .iter()
+            .flatten()
+            .all(|m| m.endpoint != CONTROL_ENDPOINT)
+    );
     let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x123));
     assert_eq!(sep.boot().stage, Stage::System);
     assert_eq!(replies.iter().filter(|m| **m == alive()).count(), 1);
-    // Every endpoint is named before it, and only the messages that the
-    // endpoints have started follow it (card #2852, stop S30).
     let at = replies.iter().position(|m| *m == alive()).unwrap();
-    assert!(
-        replies[..at]
-            .iter()
-            .all(|m| m.endpoint != DISCOVERY_ENDPOINT || m.kind == DISCOVERY_ADVERTISE)
-    );
-    assert_eq!(replies[at + 1..], started());
+    assert_eq!(replies[at + 1], message(0x00, 0, 0x29, 0, 0));
+    // The first wave is named and started before it, the second after.
+    let params = |part: &[SepMessage]| -> Vec<u8> {
+        part.iter()
+            .filter(|m| m.endpoint == DISCOVERY_ENDPOINT && m.kind == DISCOVERY_ADVERTISE)
+            .map(|m| m.param)
+            .collect()
+    };
+    assert_eq!(params(&replies[..at]), FIRST_WAVE);
+    assert_eq!(params(&replies[at..]), SECOND_WAVE);
     assert_eq!(
         describe(alive()),
         "the control endpoint: the SEP's system is up"
     );
-    // The kernel's own message of that type, or another on the control
-    // endpoint that sets up no buffer (card #2852), gets a log line and
-    // no reply.
-    for kind in [CONTROL_ALIVE, 0x12, 0x6] {
+    for kind in [CONTROL_ALIVE, CONTROL_ALIVE_2, 0x12, 0x6] {
         assert_eq!(
             exchange(&mut sep, message(CONTROL_ENDPOINT, 1, kind, 0, 0)),
             []
@@ -407,16 +469,85 @@ fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
     }
 }
 
+/// Card #2907: the conversation of the 13.7.8 kernel with the real SEP
+/// (MC12h T1, items 1 to 5): the HMAC invalidation first, get status, boot
+/// TZ0 answered with 0x69 alone, get status answered with 0xd2 (tag 0) and
+/// then 0x66, boot IMG4, then the shared memory with the type 0x1c, and
+/// the answer 0x6a. The tags and pages are made up.
 #[test]
-fn the_discovery_names_each_endpoint_that_has_four_characters() {
-    let named = discovery();
-    // T1's table has 15 endpoints. Seven have a name of four characters
-    // in it: sse, xars, xarm, hibe, pnon, skdl and stac.
+fn the_conversation_of_the_13_7_8_kernel_follows_the_real_seps_order() {
+    // (direction, endpoint, type) of the trace, up to the answer to IMG4.
+    const TRACE: [(char, u8, u8); 12] = [
+        ('>', 0xff, 0x1b),
+        ('<', 0xff, 0x7f),
+        ('>', 0xff, 0x02),
+        ('<', 0xff, 0x66),
+        ('>', 0xff, 0x05),
+        ('<', 0xff, 0x69),
+        ('>', 0xff, 0x02),
+        ('<', 0xff, 0xd2),
+        ('<', 0xff, 0x66),
+        ('>', 0xff, 0x06),
+        ('>', 0xfe, 0x1c),
+        ('<', 0xff, 0x6a),
+    ];
+    assert_eq!(SHMEM_SET_1378, 0x1c);
+    let mut sep = Sep::new("apple/sep");
+    let mut seen = Vec::new();
+    let mut replies = Vec::new();
+    for (tag, (direction, endpoint, kind)) in TRACE.into_iter().enumerate() {
+        if direction == '>' {
+            let data = if kind == 0x06 || kind == 0x1c {
+                0x40 + tag as u32
+            } else {
+                0
+            };
+            seen.push((direction, endpoint, kind));
+            replies = exchange(&mut sep, message(endpoint, tag as u8, kind, 0, data));
+            seen.extend(
+                replies
+                    .iter()
+                    .take_while(|m| m.endpoint == ROM_ENDPOINT)
+                    .map(|m| ('<', m.endpoint, m.kind)),
+            );
+        }
+    }
+    assert_eq!(seen, TRACE);
+    assert_eq!(sep.boot().stage, Stage::System);
+    // The 0xd2 has tag 0, the 0x66 after it the request's tag.
+    assert_eq!(replies[0].tag, 10);
+    let mut again = Sep::new("apple/sep");
+    exchange(&mut again, message(ROM_ENDPOINT, 3, ROM_BOOT_TZ0, 0, 0));
+    let status = exchange(&mut again, message(ROM_ENDPOINT, 4, ROM_GET_STATUS, 0, 0));
+    assert_eq!((status[0].tag, status[1].tag), (0, 4));
+    // A third get status has no 0xd2.
+    let status = exchange(&mut again, message(ROM_ENDPOINT, 5, ROM_GET_STATUS, 0, 0));
+    assert_eq!(
+        status,
+        [message(ROM_ENDPOINT, 5, ROM_STATUS_OK, 0, STATUS_TZ0)]
+    );
+}
+
+#[test]
+fn the_discovery_names_the_twelve_endpoints_of_the_trace() {
+    let named: Vec<SepMessage> = wave(&FIRST_WAVE)
+        .into_iter()
+        .chain(wave(&SECOND_WAVE))
+        .filter(|m| m.kind == DISCOVERY_ADVERTISE)
+        .collect();
+    // T1's table has 15 endpoints. The real SEP names twelve (MC12h R2):
+    // all but the three of the boot.
     assert_eq!(ENDPOINTS.len(), 15);
-    assert_eq!(named.len(), 7);
+    assert_eq!(named.len(), 12);
     for (index, e) in ENDPOINTS.iter().enumerate() {
         assert!(index == 0 || ENDPOINTS[index - 1].number < e.number);
         assert_eq!(endpoint_of(e.number), Some(e));
+        assert_eq!(
+            e.fourcc.is_some(),
+            ![0xfd, 0xfe, 0xff].contains(&e.number),
+            "{:#x}",
+            e.number
+        );
     }
     for m in &named {
         assert_eq!((m.endpoint, m.kind, m.tag), (DISCOVERY_ENDPOINT, 0, 0));
@@ -429,60 +560,87 @@ fn the_discovery_names_each_endpoint_that_has_four_characters() {
         let e = endpoint_of(m.param).unwrap();
         assert_eq!(name.as_bytes(), &e.fourcc.unwrap()[..]);
     }
-    assert_eq!(named[2].param, 0x13);
-    assert_eq!(named[2].data, u32::from_be_bytes(*b"xarm"));
-    // The boot endpoints and the endpoints T1 only describes are not
-    // named.
-    for number in [0x00, 0x08, 0x0a, 0x0e, 0x12, 0xfd, 0xfe, 0xff] {
-        assert!(named.iter().all(|m| m.param != number), "{number:#x}");
-    }
+    let names: Vec<String> = named
+        .iter()
+        .map(|m| String::from_utf8(m.data.to_be_bytes().to_vec()).unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "hibe", "stac", "cntl", "xars", "xarm", "pnon", "hdcp", "sbio", "skdl", "sse ", "scrd",
+            "sks "
+        ]
+    );
 }
 
-/// Card #2852, stop S30: the 13.5 kernel publishes the service of a SEP
-/// endpoint only after the discovery says that the endpoint has started,
-/// and kernelmanagerd waits for the boot policy's service before it
-/// checks in. The message has the type 1, the endpoint as its parameter
-/// and the endpoint's OOL buffer sizes as its data: one of T1's four
-/// values, 0x2020202 for the two xART endpoints, whose service panics on
-/// 0x1010101 and on 0x2020404, and 0x1010101 for the rest (the boots).
+/// Card #2852, stop S30, and card #2907: the 13.5 kernel publishes the
+/// service of a SEP endpoint only after the discovery says that the
+/// endpoint has started. The message has the type 1, the endpoint as its
+/// parameter and the endpoint's OOL buffer sizes as its data, each the
+/// real SEP's in the trace of MC12h: 0 for the control endpoint,
+/// 0x2020202 for the two xART endpoints (whose service panics on 0x1010101
+/// and on 0x2020404) and the trusted accessory, one size each for the key
+/// store and the boot policy, and 0x1010101 for the rest. Sizes in pages:
+/// structural numbers.
 #[test]
 fn the_discovery_says_that_each_named_endpoint_has_started() {
     assert_eq!(DISCOVERY_STARTED, 1);
-    let named = discovery();
-    let started = started();
-    assert_eq!(started.len(), named.len());
-    let t1 = [0x0202_0202, 0x0101_0101, 0, 0x0202_0404];
-    for (name, start) in named.iter().zip(&started) {
+    let sizes = [
+        (0x00, 0),
+        (0x08, OOL_ONE),
+        (0x0a, OOL_ONE),
+        (0x0c, OOL_ONE),
+        (0x0e, OOL_ONE),
+        (0x10, OOL_XART),
+        (0x12, 0x0201_0201),
+        (0x13, OOL_XART),
+        (0x14, OOL_ONE),
+        (0x15, 0x0505_0707),
+        (0x17, OOL_ONE),
+        (0x18, OOL_XART),
+    ];
+    assert_eq!((OOL_ONE, OOL_XART), (0x0101_0101, 0x0202_0202));
+    for (number, size) in sizes {
+        let [name, start] = announce(number);
         assert_eq!(
-            (start.endpoint, start.tag, start.kind, start.param),
-            (DISCOVERY_ENDPOINT, 0, 1, name.param)
+            (name.endpoint, name.kind, name.param),
+            (DISCOVERY_ENDPOINT, 0, number)
         );
-        assert!(t1.contains(&start.data), "{:#x}", start.data);
-        let e = endpoint_of(start.param).unwrap();
-        assert_eq!(Some(start.data), e.ool);
-        let xart = [b"xars", b"xarm"].contains(&&e.fourcc.unwrap());
-        assert_eq!(start.data, if xart { OOL_XART } else { OOL_ONE });
+        assert_eq!(
+            (
+                start.endpoint,
+                start.tag,
+                start.kind,
+                start.param,
+                start.data
+            ),
+            (DISCOVERY_ENDPOINT, 0, 1, number, size),
+            "{number:#x}"
+        );
     }
     // The boot policy's endpoint, which kernelmanagerd waits for.
-    let pnon = started.iter().find(|m| m.param == 0x15).unwrap();
-    assert_eq!(pnon.encode(), 0x0101_0101_1501_00fd);
+    assert_eq!(announce(0x15)[1].encode(), 0x0505_0707_1501_00fd);
     // An endpoint that the discovery does not name has no sizes.
     for e in ENDPOINTS.iter().filter(|e| e.fourcc.is_none()) {
         assert_eq!(e.ool, None, "{:#x}", e.number);
     }
     assert_eq!(
-        describe(started[0]),
+        describe(announce(0x15)[1]),
         "the discovery: an endpoint has started"
     );
 }
 
-/// Card #2852, stop S31: in the SEP's system the 13.5 kernel sets up the
-/// buffers of each of three started endpoints with four requests to the
+/// Card #2852, stop S31, and card #2907: in the SEP's system the kernel
+/// sets up the buffers of each started endpoint with four requests to the
 /// control endpoint, the types 4, 2, 5 and 3, each sent after the answer
 /// to the one before, with the endpoint as the parameter and a page or a
 /// length as the data. The control endpoint answers each with the type 1,
 /// the request's tag and data, and 0 as the parameter (T1; the parameter
-/// by the boots). The pages and lengths are made up.
+/// by the boots). Before the first set-up the kernel sends 0x14, answered
+/// with the type 1, and the first set-up's last request gets the unasked
+/// 0x10 before its answer (MC12h T3, items 8, 9 and 14). The set-ups are
+/// those of the trace, in its order of endpoints; the pages and lengths
+/// are made up.
 #[test]
 fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
     assert_eq!((CONTROL_ACK, CONTROL_SETUP), (1, [4, 2, 5, 3]));
@@ -492,24 +650,49 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
     assert_eq!(exchange(&mut sep, early), []);
     assert_eq!(sep.counts(), (0, 1));
     boot(&mut sep);
+    assert_eq!(
+        exchange(&mut sep, message(CONTROL_ENDPOINT, 4, 0x14, 0, 0)),
+        [message(CONTROL_ENDPOINT, 4, CONTROL_ACK, 0, 0)]
+    );
+    // (endpoint, type) of the AP's requests and the SEP's messages on the
+    // control endpoint in the trace, from the first set-up on.
+    let mut trace: Vec<(char, u8)> = Vec::new();
+    let mut seen: Vec<(char, u8)> = Vec::new();
     let mut tag = 5;
-    for endpoint in [0x17, 0x18, 0x13] {
+    // The trace's order: hdcp, xarm, stac, skdl, sbio, sks, scrd, pnon.
+    for (index, endpoint) in [0x0e, 0x13, 0x18, 0x17, 0x08, 0x12, 0x0a, 0x15]
+        .into_iter()
+        .enumerate()
+    {
         for (kind, data) in CONTROL_SETUP
             .into_iter()
             .zip([0x4_0000, 0x1, 0x8_0000, 0x1])
         {
-            let request = message(CONTROL_ENDPOINT, tag, kind, endpoint, data);
-            assert_eq!(
-                exchange(&mut sep, request),
-                [message(CONTROL_ENDPOINT, tag, CONTROL_ACK, 0, data)]
+            trace.push(('>', kind));
+            if index == 0 && kind == 3 {
+                trace.push(('<', 0x10));
+            }
+            trace.push(('<', 0x01));
+            seen.push(('>', kind));
+            let replies = exchange(
+                &mut sep,
+                message(CONTROL_ENDPOINT, tag, kind, endpoint, data),
             );
+            assert_eq!(
+                replies.last(),
+                Some(&message(CONTROL_ENDPOINT, tag, CONTROL_ACK, 0, data))
+            );
+            seen.extend(replies.iter().map(|m| ('<', m.kind)));
             tag += 1;
         }
     }
-    assert_eq!(sep.counts(), (5 + 12, 1));
-    // The control endpoint's other requests still get no answer: the
-    // kernel's type 0x14 among them, which it sends once.
-    for kind in [0x14, 0x6, 0x12] {
+    assert_eq!(seen, trace);
+    // 32 requests, 33 messages of the SEP (MC12h T3).
+    assert_eq!(seen.iter().filter(|m| m.0 == '>').count(), 32);
+    assert_eq!(seen.iter().filter(|m| m.0 == '<').count(), 33);
+    assert_eq!(sep.counts(), (5 + 1 + 32, 1));
+    // The control endpoint's other requests still get no answer.
+    for kind in [0x6, 0x12] {
         assert_eq!(
             exchange(&mut sep, message(CONTROL_ENDPOINT, 1, kind, 0, 0)),
             []
@@ -519,6 +702,215 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
         describe(early),
         "the control endpoint: the set up of an endpoint's buffers, first"
     );
+}
+
+/// Send each of `requests` (type, parameter) on `endpoint` with a rising
+/// tag and data 0, and give back what came for each: (type, tag) of each
+/// message of the SEP on that endpoint.
+fn on_endpoint(sep: &mut Sep, endpoint: u8, requests: &[u8]) -> Vec<Vec<(u8, u8)>> {
+    requests
+        .iter()
+        .enumerate()
+        .map(|(tag, &kind)| {
+            exchange(sep, message(endpoint, 0x20 + tag as u8, kind, 0, 0))
+                .iter()
+                .map(|m| {
+                    assert_eq!((m.endpoint, m.param, m.data), (endpoint, 0, 0), "{m:?}");
+                    (m.kind, m.tag)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Card #2907: HDCP (MC12h T4, item 10): eight requests of the type 0,
+/// the first answered with the type 0 and the seven others with 0x8, each
+/// answer with tag 0.
+#[test]
+fn hdcp_answers_its_eight_requests_as_the_trace_does() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    let got = on_endpoint(&mut sep, HDCP_ENDPOINT, &[0; 8]);
+    let mut trace = vec![vec![(0x00, 0)]];
+    trace.extend(std::iter::repeat_n(vec![(0x08, 0)], 7));
+    assert_eq!(got, trace);
+}
+
+/// Card #2907: the trusted accessory (MC12h T5, item 11) returns 0xf and
+/// 0xb as they are. The kext deny list's 0x1 and 0x6 (T7, item 15), which
+/// the real SEP returns, get no answer: the model's echo of 0x1 holds a
+/// driver start of the 13.5 kernel without end (boots e1 and i1 panic
+/// with the IOKit busy timeout; j1 and k1, without it, reach the agent).
+#[test]
+fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    assert_eq!(
+        on_endpoint(&mut sep, STAC_ENDPOINT, &[0x0f, 0x0b]),
+        [vec![(0x0f, 0x20)], vec![(0x0b, 0x21)]]
+    );
+    let (answered, unanswered) = sep.counts();
+    assert_eq!(
+        on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x01, 0x06, 0x02]),
+        [vec![], vec![], vec![]]
+    );
+    assert_eq!(sep.counts(), (answered, unanswered + 3));
+    assert_eq!(on_endpoint(&mut sep, STAC_ENDPOINT, &[0x02]), [vec![]]);
+}
+
+/// Card #2907: secure biometrics (MC12h T8, item 19): the trace's 29
+/// types, with their counts, each answered with its own type and tag, and
+/// one message of the type 0 that nobody asked for before the first
+/// answer. 60 requests.
+#[test]
+fn secure_biometrics_answers_each_request_with_its_own_type() {
+    // (type, count) of T8.
+    const T8: [(u8, usize); 29] = [
+        (0x01, 2),
+        (0x15, 2),
+        (0x16, 2),
+        (0x17, 2),
+        (0x18, 2),
+        (0x19, 1),
+        (0x1f, 2),
+        (0x28, 1),
+        (0x2b, 2),
+        (0x2d, 1),
+        (0x31, 3),
+        (0x32, 3),
+        (0x33, 1),
+        (0x36, 1),
+        (0x39, 1),
+        (0x42, 2),
+        (0x48, 1),
+        (0x5b, 4),
+        (0x5c, 2),
+        (0x5d, 2),
+        (0x5f, 4),
+        (0x63, 5),
+        (0x6a, 2),
+        (0x6b, 3),
+        (0x6e, 1),
+        (0x6f, 1),
+        (0x73, 1),
+        (0x79, 3),
+        (0x7c, 3),
+    ];
+    assert_eq!(T8.iter().map(|t| t.1).sum::<usize>(), 60);
+    assert_eq!(T8.map(|t| t.0), SBIO_TYPES);
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    // The trace's first request is 0x73.
+    let mut requests = vec![0x73];
+    for (kind, count) in T8 {
+        requests.extend(std::iter::repeat_n(kind, count - usize::from(kind == 0x73)));
+    }
+    let got = on_endpoint(&mut sep, SBIO_ENDPOINT, &requests);
+    assert_eq!(got[0], [(0x00, 0), (0x73, 0x20)]);
+    for (index, (answers, kind)) in got.iter().zip(&requests).enumerate().skip(1) {
+        assert_eq!(answers, &[(*kind, 0x20 + index as u8)]);
+    }
+    assert_eq!(on_endpoint(&mut sep, SBIO_ENDPOINT, &[0x02]), [vec![]]);
+}
+
+/// Card #2907: the credential manager (MC12h T10, item 17) and the boot
+/// policy (T11, item 18), each request in the trace's order of types,
+/// answered with the type that the most of the real SEP's answers to that
+/// type had, and the counts of T10 and T11.
+#[test]
+fn the_credential_manager_and_the_boot_policy_answer_by_type() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    // T10: (request, count, answer).
+    const T10: [(u8, usize, u8); 7] = [
+        (0x08, 2, 0x00),
+        (0x09, 5, 0x01),
+        (0x0c, 8, 0x15),
+        (0x17, 1, 0x00),
+        (0x18, 5, 0x00),
+        (0x42, 2, 0xb0),
+        (0x55, 1, 0xb0),
+    ];
+    assert_eq!(T10.iter().map(|t| t.1).sum::<usize>(), 24);
+    for (kind, count, answer) in T10 {
+        let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &vec![kind; count]);
+        assert!(
+            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
+            "{kind:#x}"
+        );
+    }
+    // T11.
+    const T11: [(u8, usize, u8); 4] = [
+        (0x20, 10, 0x50),
+        (0x24, 1, 0x20),
+        (0x28, 1, 0x24),
+        (0x30, 7, 0x50),
+    ];
+    assert_eq!(T11.iter().map(|t| t.1).sum::<usize>(), 19);
+    for (kind, count, answer) in T11 {
+        let got = on_endpoint(&mut sep, PNON_ENDPOINT, &vec![kind; count]);
+        assert!(
+            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
+            "{kind:#x}"
+        );
+    }
+    assert_eq!(on_endpoint(&mut sep, PNON_ENDPOINT, &[0x21]), [vec![]]);
+    assert_eq!(on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x01]), [vec![]]);
+}
+
+/// Card #2907: the key store (MC12h T9, items 16 and 20) in its own
+/// layout: the command in the second byte, answered with bit 7 set; the
+/// sequence in the third, kept; the status in the fourth. The trace's
+/// order of its first 18 requests, then each of its 14 commands with the
+/// status of the most of its replies.
+#[test]
+fn the_key_store_answers_each_command_with_its_sequence_and_status() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    // T9: (command, requests, status).
+    const T9: [(u8, usize, u8); 14] = [
+        (0x48, 31, 0x00),
+        (0x04, 25, 0xfd),
+        (0x19, 12, 0xfd),
+        (0x41, 7, 0x00),
+        (0x32, 6, 0x00),
+        (0x47, 5, 0x00),
+        (0x10, 5, 0x00),
+        (0x45, 4, 0xfe),
+        (0x22, 3, 0x00),
+        (0x44, 2, 0x00),
+        (0x4d, 1, 0x00),
+        (0x2a, 1, 0x00),
+        (0x0a, 1, 0xff),
+        (0x09, 1, 0x00),
+    ];
+    assert_eq!(T9.iter().map(|t| t.1).sum::<usize>(), 104);
+    // The trace's first runs: 0x4d, 0x2a, 0x22 x2, 0x0a, 0x32, 0x48 x3,
+    // 0x41, 0x48, 0x47, 0x10 x2.
+    let first = [
+        0x4d, 0x2a, 0x22, 0x22, 0x0a, 0x32, 0x48, 0x48, 0x48, 0x41, 0x48, 0x47, 0x10, 0x10,
+    ];
+    let status = |command: u8| T9.iter().find(|t| t.0 == command).unwrap().2;
+    let mut sequence = 0u8;
+    let mut send = |sep: &mut Sep, command: u8| {
+        sequence = sequence.wrapping_add(1);
+        exchange(sep, message(SKS_ENDPOINT, command, sequence, 0, 0x1000))
+            .into_iter()
+            .map(|m| (m.endpoint, m.tag, m.kind, m.param, m.data))
+            .collect::<Vec<_>>()
+            .pop()
+            .map(|reply| (reply, sequence))
+    };
+    for command in first.into_iter().chain(T9.map(|t| t.0)) {
+        let (reply, sequence) = send(&mut sep, command).expect("an answer");
+        assert_eq!(
+            reply,
+            (SKS_ENDPOINT, command | 0x80, sequence, status(command), 0)
+        );
+        assert_eq!(key_store_status(command), Some(status(command)));
+    }
+    // A command that the trace does not have gets no answer.
+    assert_eq!(send(&mut sep, 0x01), None);
 }
 
 #[test]
@@ -573,7 +965,7 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
 fn boot_tz0_is_answered_once() {
     let mut sep = Sep::new("apple/sep");
     let tz0 = message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0);
-    assert_eq!(exchange(&mut sep, tz0).len(), 2);
+    assert_eq!(exchange(&mut sep, tz0).len(), 1);
     assert_eq!(exchange(&mut sep, tz0), []);
     // A second firmware page in the second stage is not taken either.
     exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1));
@@ -715,9 +1107,9 @@ fn a_snapshot_keeps_the_stage_and_the_replies_that_wait() {
         all
     };
     let all = read(&mut other);
-    // TZ0's two, the IMG4's one, the discovery, the message that the
-    // system is up, the endpoints that have started, and the pings.
-    assert_eq!(all.len(), 3 + discovery().len() + 1 + started().len() + 20);
+    // TZ0's one, the IMG4's one, what follows it into the system, and the
+    // pings.
+    assert_eq!(all.len(), 2 + TRACE_INTO_SYSTEM.len() + 20);
     assert_eq!(all, read(&mut sep));
     // A snapshot from before card #2814 has the mailbox only: the model
     // is in its boot ROM.
@@ -746,10 +1138,7 @@ fn a_reset_puts_the_model_back_into_its_boot_rom() {
     assert_eq!(sep.boot(), Boot::default());
     assert_eq!(receive_words(&mut sep), None);
     // And it boots again.
-    assert_eq!(
-        boot(&mut sep).len(),
-        1 + discovery().len() + 1 + started().len()
-    );
+    assert_eq!(boot(&mut sep).len(), 1 + TRACE_INTO_SYSTEM.len());
 }
 
 /// Card #2814, stop S19 (a trace of the 13.5 kernel on the model): in
@@ -776,12 +1165,18 @@ fn the_i2a_control_keeps_bit_0_and_has_the_count_of_the_replies() {
         message(ROM_ENDPOINT, 1, ROM_BOOT_TZ0, 0, 0).encode(),
         0,
     );
-    // Two replies wait: the count is 2, the write pointer 2, and bit 0
+    // Boot TZ0's one reply waits; get status adds two (card #2907).
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 2, ROM_GET_STATUS, 0, 0).encode(),
+        0,
+    );
+    // Three replies wait: the count is 3, the write pointer 3, and bit 0
     // stays.
     let count = |control: u32| control >> mailbox::CONTROL_COUNT_SHIFT & 0xf;
     let control = read32(&mut sep, M + mailbox::I2A_CONTROL);
-    assert_eq!(count(control), 2);
-    assert_eq!(control >> mailbox::CONTROL_WPTR_SHIFT & 0xf, 2);
+    assert_eq!(count(control), 3);
+    assert_eq!(control >> mailbox::CONTROL_WPTR_SHIFT & 0xf, 3);
     assert_eq!(control & mailbox::CONTROL_ENABLE, mailbox::CONTROL_ENABLE);
     assert_eq!(control & mailbox::CONTROL_EMPTY, 0);
     // The high word of the second half has the count before the read.
@@ -790,9 +1185,9 @@ fn the_i2a_control_keeps_bit_0_and_has_the_count_of_the_replies() {
     assert_eq!(second as u32, 0);
     assert_eq!(
         (second >> 32) as u32 >> mailbox::RECV1_OUTCNT_SHIFT & 0xf,
-        2
+        3
     );
-    assert_eq!(count(read32(&mut sep, M + mailbox::I2A_CONTROL)), 1);
+    assert_eq!(count(read32(&mut sep, M + mailbox::I2A_CONTROL)), 2);
 }
 
 /// Card #2814: the node has four interrupts, and the model drives them as
@@ -817,10 +1212,18 @@ fn a_reply_raises_the_line_of_i2a_not_empty_until_the_guest_reads_it() {
     assert_eq!(levels(), [true, false, false, true]);
     assert!(receive_words(&mut sep).is_some());
     assert_eq!(levels(), [true, false, true, false]);
-    // Two replies: the line stays high until the second is read.
+    // Boot TZ0 (one reply), then get status: two replies, and the line
+    // stays high until the second is read.
     send_words(
         &mut sep,
         message(ROM_ENDPOINT, 2, ROM_BOOT_TZ0, 0, 0).encode(),
+        0,
+    );
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, true, false]);
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 4, ROM_GET_STATUS, 0, 0).encode(),
         0,
     );
     assert!(receive_words(&mut sep).is_some());
