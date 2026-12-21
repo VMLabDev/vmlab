@@ -520,6 +520,320 @@ pub const OS_CRYPTEX_MEMBER: &str = "096-62994-081.dmg";
 /// does not fit a disk of 20 GiB (card MC12e, measured on the build).
 pub const DEFAULT_DISK: u64 = 40 << 30;
 
+/// The macOS version a disk is composed of (card MC12r): 13.5, the
+/// default, from the restore image of the manifest; 13.7.8 from an install
+/// folder ([`InstallFolder`]), since Apple publishes no restore image of
+/// it and the trace of the real SEP (MC12h) is of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Version {
+    #[default]
+    V13_5,
+    V13_7_8,
+}
+
+/// The environment variable that selects the [`Version`] of the tests that
+/// compose the user's files; unset or empty is the default.
+pub const VERSION_ENV: &str = "VMLAB_MACOS_VERSION";
+
+impl Version {
+    /// Every version, the default first.
+    pub const ALL: [Version; 2] = [Version::V13_5, Version::V13_7_8];
+
+    /// The version's name, as the selector takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Version::V13_5 => "13.5",
+            Version::V13_7_8 => "13.7.8",
+        }
+    }
+
+    /// The version of `name`; another name is refused with the list.
+    pub fn parse(name: &str) -> Result<Version> {
+        Version::ALL
+            .into_iter()
+            .find(|v| v.name() == name.trim())
+            .with_context(|| {
+                format!(
+                    "macOS {name:?} is not a version the composer takes: {}",
+                    Version::ALL.map(Version::name).join(" or ")
+                )
+            })
+    }
+
+    /// The version [`VERSION_ENV`] selects: the default when it is unset
+    /// or empty.
+    pub fn from_env() -> Result<Version> {
+        match std::env::var(VERSION_ENV) {
+            Ok(v) if !v.trim().is_empty() => {
+                Version::parse(&v).with_context(|| format!("{VERSION_ENV}={v}"))
+            }
+            _ => Ok(Version::default()),
+        }
+    }
+
+    /// The folder of the version's files, relative to the directory of
+    /// the user's Apple files (`hv/apple-assets/`).
+    pub fn folder(self) -> String {
+        format!("macos/{}", self.name())
+    }
+
+    /// Whether the version comes from an install folder rather than from
+    /// the restore image of the manifest.
+    pub fn from_install(self) -> bool {
+        self == Version::V13_7_8
+    }
+}
+
+/// The list of an install folder: a line `<sha256>  <name>` per file, as
+/// `sha256sum` writes it, made on the machine that holds the files.
+pub const INSTALL_SUMS: &str = "SHA256SUMS";
+
+/// The file of an install folder that holds the system volume: a disk
+/// image (raw, or UDIF as `hdiutil` makes a read/write one) of a GPT disk
+/// whose one APFS container holds the installed volume group, replicated
+/// out of the Mac's internal storage, where it is encrypted at rest, into
+/// an image of its own (card MC12r).
+pub const INSTALL_SYSTEM: &str = "system.dmg";
+
+/// The file of an install folder that holds the OS cryptex, as the
+/// install's Preboot volume holds it.
+pub const INSTALL_CRYPTEX: &str = "os-cryptex.dmg";
+
+/// The file of an install folder that holds the root hash file of the
+/// image the installer made the system volume from.
+pub const INSTALL_ROOT_HASH: &str = "os.root_hash";
+
+/// The name an install's system image goes under on the Preboot volume,
+/// for the path of its root hash file ([`disk::root_hash_member`]), where
+/// the boot stage finds it by its suffix.
+pub const INSTALL_OS_MEMBER: &str = "os.dmg";
+
+/// The boot set of an install folder: the four files under the names they
+/// are sealed under ([`BootFile::file`]), and on the Preboot volume at the
+/// paths of [`BOOT_SET`]. Their sizes and digests are in the folder's list
+/// ([`INSTALL_SUMS`]): no fact of the files is in the repository (Q35 =
+/// O2).
+pub const INSTALL_SET: [BootFile; 4] = {
+    let mut set = BOOT_SET;
+    let mut i = 0;
+    while i < set.len() {
+        set[i].size = 0;
+        set[i].sha256 = "";
+        i += 1;
+    }
+    set[2].member = "Firmware/os.dmg.trustcache";
+    set
+};
+
+/// An install folder (card MC12r): the files of a macOS version that has
+/// no restore image, taken from an installer and from a system installed
+/// by it, under fixed names: the boot set ([`INSTALL_SET`]), the root
+/// hash file ([`INSTALL_ROOT_HASH`]), the system image
+/// ([`INSTALL_SYSTEM`]), the OS cryptex ([`INSTALL_CRYPTEX`]) and the list
+/// of their digests ([`INSTALL_SUMS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallFolder {
+    pub dir: PathBuf,
+    /// The digest of each file the list names, by its name.
+    sums: std::collections::BTreeMap<String, String>,
+}
+
+impl InstallFolder {
+    /// The files an install folder holds, the list aside.
+    pub fn files() -> Vec<&'static str> {
+        INSTALL_SET
+            .iter()
+            .map(|f| f.file)
+            .chain([INSTALL_ROOT_HASH, INSTALL_SYSTEM, INSTALL_CRYPTEX])
+            .collect()
+    }
+
+    /// The install folder `dir`: its list read, and each of its files
+    /// there and named by the list. What is missing is refused by name.
+    pub fn open(dir: &Path) -> Result<InstallFolder> {
+        let list = dir.join(INSTALL_SUMS);
+        let text = std::fs::read_to_string(&list).with_context(|| {
+            format!(
+                "{} is no install folder: it has no readable {INSTALL_SUMS}",
+                dir.display()
+            )
+        })?;
+        let mut sums = std::collections::BTreeMap::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (sum, name) = line
+                .split_once(char::is_whitespace)
+                .with_context(|| format!("{}: line {} has no name", list.display(), n + 1))?;
+            let name = name.trim_start().trim_start_matches('*');
+            ensure!(
+                sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{}: line {} has no SHA-256",
+                list.display(),
+                n + 1
+            );
+            ensure!(
+                !name.is_empty() && !name.contains('/'),
+                "{}: line {} names no file of the folder",
+                list.display(),
+                n + 1
+            );
+            sums.insert(name.to_string(), sum.to_ascii_lowercase());
+        }
+        let unlisted: Vec<_> = InstallFolder::files()
+            .into_iter()
+            .filter(|f| !sums.contains_key(*f))
+            .collect();
+        ensure!(
+            unlisted.is_empty(),
+            "{}: {INSTALL_SUMS} does not list {}",
+            dir.display(),
+            unlisted.join(", ")
+        );
+        let absent: Vec<_> = InstallFolder::files()
+            .into_iter()
+            .filter(|f| !dir.join(f).is_file())
+            .collect();
+        ensure!(
+            absent.is_empty(),
+            "the install folder {} lacks {}",
+            dir.display(),
+            absent.join(", ")
+        );
+        Ok(InstallFolder {
+            dir: dir.to_path_buf(),
+            sums,
+        })
+    }
+
+    /// The path of the folder's file `name`.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// Check the folder's files against its list: the boot set and the
+    /// root hash file always, the two images (some GB each) only when
+    /// `full`. A file that differs is refused by its name.
+    pub fn check(&self, full: bool) -> Result<()> {
+        for name in InstallFolder::files() {
+            if !full && (name == INSTALL_SYSTEM || name == INSTALL_CRYPTEX) {
+                continue;
+            }
+            let path = self.path(name);
+            let found = digest(
+                File::open(&path).with_context(|| format!("reading {}", path.display()))?,
+            )?;
+            ensure!(
+                Some(&found) == self.sums.get(name),
+                "the install folder's {name} is not the file its {INSTALL_SUMS} lists"
+            );
+        }
+        Ok(())
+    }
+
+    /// The root hash file, by its path on the Preboot volume and its
+    /// bytes.
+    fn root_hash(&self) -> Result<(String, Vec<u8>)> {
+        let path = self.path(INSTALL_ROOT_HASH);
+        let size = std::fs::metadata(&path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        ensure!(
+            size <= MAX_ROOT_HASH,
+            "{INSTALL_ROOT_HASH} has {size} bytes, more than a root hash file ({MAX_ROOT_HASH})"
+        );
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        Ok((disk::root_hash_member(INSTALL_OS_MEMBER), bytes))
+    }
+
+    /// Copy the boot set into `dest` under its sealed names, as
+    /// [`extract_boot_set`] takes it out of a restore image.
+    pub fn copy_boot_set(&self, dest: &Path) -> Result<()> {
+        std::fs::create_dir_all(dest)
+            .with_context(|| format!("cannot create {}", dest.display()))?;
+        for f in INSTALL_SET {
+            std::fs::copy(self.path(f.file), dest.join(f.file)).with_context(|| {
+                format!("copying the install folder's {} ({})", f.file, f.key)
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Compose the disk of a macOS version from the install folder `folder`
+/// into the raw image `out`, as [`compose_disk`] does from a restore image:
+/// the system volume from [`INSTALL_SYSTEM`], whose one volume of the
+/// system role the composer takes, the OS cryptex's dyld shared cache from
+/// [`INSTALL_CRYPTEX`], the root hash file from [`INSTALL_ROOT_HASH`], and
+/// the boot set from `plan.boot_dir`. `plan.os_member` and
+/// `plan.cryptex_member` are not read: the folder names its files.
+pub fn compose_install(folder: &InstallFolder, plan: &DiskPlan<'_>, out: &Path) -> Result<Composed> {
+    let root_hash = folder.root_hash()?;
+    let system_path = folder.path(INSTALL_SYSTEM);
+    let system = File::open(&system_path)
+        .with_context(|| format!("reading {}", system_path.display()))?;
+    let container = disk::user_container(&system)
+        .map_err(|e| anyhow::anyhow!("{INSTALL_SYSTEM} (the system image): {e}"))?;
+    let cryptex_path = folder.path(INSTALL_CRYPTEX);
+    let cryptex = File::open(&cryptex_path)
+        .with_context(|| format!("reading {}", cryptex_path.display()))?;
+    compose_container(
+        &container,
+        &root_hash,
+        Some((INSTALL_CRYPTEX, &cryptex)),
+        &DiskPlan {
+            os_member: INSTALL_OS_MEMBER,
+            ..*plan
+        },
+        out,
+    )
+}
+
+/// The steps of a build up to the seal on the install folder `folder`, as
+/// [`prepare_from`] runs them on a restore image: the folder checked
+/// against its list (the images only when `full`), the boot set into
+/// `work`, then the disk composed into `work`.
+pub fn prepare_install(
+    folder: &Path,
+    agent: &[u8],
+    size: u64,
+    full: bool,
+    work: &Path,
+    log: &dyn Fn(String),
+) -> Result<Prepared> {
+    let folder = InstallFolder::open(folder)?;
+    log(format!(
+        "macos-m1: checking the install folder {} against its {INSTALL_SUMS}\n",
+        folder.dir.display()
+    ));
+    folder.check(full)?;
+    let dest = work.join("boot-set");
+    folder.copy_boot_set(&dest)?;
+    if let Some(why) = composer_refusal(&COMPOSER) {
+        bail!("{why}");
+    }
+    let disk = work.join("macos-disk.img");
+    log(format!(
+        "macos-m1: composing the disk ({size} bytes) into {}\n",
+        disk.display()
+    ));
+    let composed = compose_install(
+        &folder,
+        &DiskPlan {
+            set: &INSTALL_SET,
+            boot_dir: &dest,
+            os_member: INSTALL_OS_MEMBER,
+            cryptex_member: None,
+            agent,
+            size,
+            work,
+        },
+        &disk,
+    )?;
+    Ok(prepared(composed, &dest, disk, log))
+}
+
 /// What the steps of a macOS build up to the seal leave in the work
 /// directory: the boot set, and the composed disk, a raw image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -547,6 +861,7 @@ pub struct Composed {
 }
 
 /// The inputs of [`compose_disk`] that are not the restore image.
+#[derive(Clone, Copy)]
 pub struct DiskPlan<'a> {
     /// The boot set's table and the directory its files were taken into.
     pub set: &'a [BootFile],
@@ -700,7 +1015,32 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
             ))
         }
     };
-    let cryptex = match &cryptex_file {
+    let composed = compose_container(
+        &container,
+        &root_hash,
+        cryptex_file.as_ref().map(|(name, file)| (*name, file)),
+        plan,
+        out,
+    );
+    if cryptex_file.is_some() {
+        std::fs::remove_file(&cryptex_path).ok();
+    }
+    composed
+}
+
+/// The common half of [`compose_disk`] and [`compose_install`]: the disk
+/// composed from the user's `container` (the one that holds the system
+/// volume), the root hash file `root_hash` (its path on the Preboot volume
+/// and its bytes), the OS cryptex `cryptex` (its name for the words and
+/// the file), and the boot set of `plan`, written to `out`.
+fn compose_container(
+    container: &dyn vmlab_hv_firmware::apple::apfs::Source,
+    root_hash: &(String, Vec<u8>),
+    cryptex: Option<(&str, &File)>,
+    plan: &DiskPlan<'_>,
+    out: &Path,
+) -> Result<Composed> {
+    let cryptex = match cryptex {
         None => None,
         Some((name, file)) => Some(
             disk::user_container(file)
@@ -708,7 +1048,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         ),
     };
     let inputs = disk::Inputs {
-        container: &container,
+        container,
         firmlinks: None,
         boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
@@ -749,9 +1089,6 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         .write_to(&out_file)
         .map_err(|e| anyhow::anyhow!("writing the composed disk {}: {e}", out.display()))?;
     out_file.sync_all()?;
-    if cryptex_file.is_some() {
-        std::fs::remove_file(&cryptex_path).ok();
-    }
     Ok(Composed {
         preboot_dir: content::group_dir(composed.group),
         cache: composed.system.cache.clone(),
@@ -801,6 +1138,11 @@ pub fn prepare_from(
         },
         &disk,
     )?;
+    Ok(prepared(composed, &dest, disk, log))
+}
+
+/// What a composer run made, said by counts and names, as [`Prepared`].
+fn prepared(composed: Composed, boot_dir: &Path, disk: PathBuf, log: &dyn Fn(String)) -> Prepared {
     if !composed.cache.is_empty() {
         log(format!(
             "macos-m1: the system volume holds the dyld shared cache of the OS cryptex: {} files, {} bytes\n",
@@ -814,12 +1156,12 @@ pub fn prepare_from(
             composed.cache_left_out.join(", ")
         ));
     }
-    Ok(Prepared {
-        boot: BootSet::in_dir(&dest),
+    Prepared {
+        boot: BootSet::in_dir(boot_dir),
         disk,
         preboot_dir: composed.preboot_dir,
         cache: composed.cache,
-    })
+    }
 }
 
 /// The macOS step of a build as a value: by default [`prepare`]; a test of
@@ -1472,6 +1814,192 @@ pub(crate) mod tests {
         );
     }
 
+    /// Card MC12r: the version selector takes 13.5, the default, and
+    /// 13.7.8, and refuses another name with the list; 13.7.8 alone comes
+    /// from an install folder, each under `macos/<version>`.
+    #[test]
+    fn the_version_selector_defaults_to_13_5_and_takes_13_7_8() {
+        assert_eq!(Version::default(), Version::V13_5);
+        assert_eq!(Version::parse("13.5").unwrap(), Version::V13_5);
+        assert_eq!(Version::parse(" 13.7.8 ").unwrap(), Version::V13_7_8);
+        let err = format!("{:#}", Version::parse("13.6").unwrap_err());
+        assert!(
+            err.contains("\"13.6\"") && err.contains("13.5 or 13.7.8"),
+            "{err}"
+        );
+        assert!(!Version::V13_5.from_install());
+        assert!(Version::V13_7_8.from_install());
+        assert_eq!(Version::V13_5.folder(), "macos/13.5");
+        assert_eq!(Version::V13_7_8.folder(), "macos/13.7.8");
+    }
+
+    /// The install folder's boot set is [`BOOT_SET`] under the same sealed
+    /// names with no fact of a file: sizes and digests come from the
+    /// folder's list.
+    #[test]
+    fn the_install_set_carries_the_sealed_names_and_no_facts() {
+        for (i, b) in INSTALL_SET.iter().zip(BOOT_SET) {
+            assert_eq!((i.key, i.file), (b.key, b.file));
+            assert_eq!((i.size, i.sha256), (0, ""));
+        }
+        assert_eq!(
+            INSTALL_SET[2].member,
+            format!("Firmware/{INSTALL_OS_MEMBER}.trustcache")
+        );
+    }
+
+    /// A made-up install folder: the boot set of [`bodies`] under its
+    /// sealed names, the made-up root hash file, the system image `system`,
+    /// the OS cryptex `cryptex` and the list of their digests.
+    fn made_up_install(dir: &Path, system: &[u8], cryptex: &[u8]) {
+        let bodies = bodies();
+        let mut files: Vec<(&str, Vec<u8>)> = INSTALL_SET
+            .iter()
+            .zip(bodies)
+            .map(|(f, body)| (f.file, body))
+            .collect();
+        files.push((INSTALL_ROOT_HASH, root_hash()));
+        files.push((INSTALL_SYSTEM, system.to_vec()));
+        files.push((INSTALL_CRYPTEX, cryptex.to_vec()));
+        std::fs::create_dir_all(dir).unwrap();
+        let mut sums = String::new();
+        for (name, bytes) in &files {
+            std::fs::write(dir.join(name), bytes).unwrap();
+            sums.push_str(&format!("{}  {name}\n", hex::encode(Sha256::digest(bytes))));
+        }
+        std::fs::write(dir.join(INSTALL_SUMS), sums).unwrap();
+    }
+
+    /// Card MC12r: a build from an install folder runs through the
+    /// composer as one from a restore image does: the system image raw
+    /// and in UDIF alike, the disk a GPT whose container the checker
+    /// accepts, the system volume the image's, the cryptex's cache on it,
+    /// the boot set beside the disk and on the Preboot volume, and the
+    /// root hash file there under the folder's name for the image.
+    #[test]
+    fn a_build_from_an_install_folder_runs_through_the_composer() {
+        use vmlab_hv_firmware::apple::apfs::volume::{
+            self as rvolume, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM,
+        };
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
+
+        let bodies = bodies();
+        let cache: Vec<u8> = (0..70_000u32).map(|n| (n * 7 + 3) as u8).collect();
+        let cryptex = cryptex_image(&cache);
+        let raw = os_image();
+        for system in [raw.clone(), os_udif(&raw)] {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("13.7.8");
+            made_up_install(&folder, &system, &cryptex);
+            let work = dir.path().join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            let prepared =
+                prepare_install(&folder, b"agent", 3 << 30, true, &work, &|_| {}).unwrap();
+            assert_eq!(
+                prepared.cache,
+                vec![("made-up_cache".to_string(), cache.len() as u64)]
+            );
+            for (f, body) in prepared.boot.files().into_iter().zip(&bodies) {
+                assert_eq!(&std::fs::read(f).unwrap(), body, "{}", f.display());
+            }
+
+            let file = File::open(&prepared.disk).unwrap();
+            let parts = gpt::partitions(&file, 4096).unwrap();
+            assert_eq!(parts.len(), 2);
+            let part = Window {
+                inner: &file,
+                offset: parts[0].offset(4096),
+                len: parts[0].len(4096),
+            };
+            let report = check::check(&part);
+            assert!(report.accepted(), "{report}");
+            let c = Container::open(&part).unwrap();
+            let vols: Vec<_> = rvolume::volumes(&c)
+                .unwrap()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            let role = |r: u16| vols.iter().find(|v| v.sb.role == r).unwrap();
+            let system = role(APFS_VOL_ROLE_SYSTEM);
+            assert_eq!(system.sb.volname, "Made-up HD");
+            assert!(system.sb.sealed());
+            let id = system
+                .lookup(&c, "System/Library/dyld/made-up_cache")
+                .unwrap();
+            assert!(system.read_file(&c, id).unwrap() == cache);
+            let pre = role(APFS_VOL_ROLE_PREBOOT);
+            for (f, body) in INSTALL_SET.iter().zip(&bodies) {
+                let id = pre
+                    .lookup(
+                        &c,
+                        &format!("{}/restore/{}", prepared.preboot_dir, f.member),
+                    )
+                    .unwrap();
+                assert_eq!(&pre.read_file(&c, id).unwrap(), body, "{}", f.member);
+            }
+            let id = pre
+                .lookup(
+                    &c,
+                    &format!(
+                        "{}/restore/{}",
+                        prepared.preboot_dir,
+                        disk::root_hash_member(INSTALL_OS_MEMBER)
+                    ),
+                )
+                .unwrap();
+            assert_eq!(pre.read_file(&c, id).unwrap(), root_hash());
+            let auth = disk::boot_volume(&file).unwrap().auth.unwrap();
+            assert_eq!(auth.snapshot, system.snapshots(&c).unwrap()[0].name);
+        }
+    }
+
+    /// Card MC12r: an install folder without its list, with a file its
+    /// list does not name, without a file, or with a file that differs
+    /// from its list is refused by the file's name; the images are checked
+    /// only when the check is full.
+    #[test]
+    fn an_install_folder_that_lacks_or_differs_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("13.7.8");
+        made_up_install(&folder, b"made-up system image", b"made-up cryptex");
+        InstallFolder::open(&folder).unwrap().check(true).unwrap();
+
+        // A system image that differs: refused by the full check only.
+        std::fs::write(folder.join(INSTALL_SYSTEM), b"another system image").unwrap();
+        let f = InstallFolder::open(&folder).unwrap();
+        f.check(false).unwrap();
+        let err = format!("{:#}", f.check(true).unwrap_err());
+        assert!(err.contains(INSTALL_SYSTEM) && err.contains(INSTALL_SUMS), "{err}");
+
+        // A boot file that differs: refused by either check.
+        std::fs::write(folder.join(BOOT_SET[1].file), b"another tree").unwrap();
+        let err = format!("{:#}", f.check(false).unwrap_err());
+        assert!(err.contains(BOOT_SET[1].file), "{err}");
+
+        // A file that is not there.
+        std::fs::remove_file(folder.join(INSTALL_CRYPTEX)).unwrap();
+        let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
+        assert!(err.contains("lacks") && err.contains(INSTALL_CRYPTEX), "{err}");
+
+        // A list that does not name a file.
+        let list = folder.join(INSTALL_SUMS);
+        let text = std::fs::read_to_string(&list).unwrap();
+        let kept: String = text
+            .lines()
+            .filter(|l| !l.ends_with(INSTALL_ROOT_HASH))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&list, kept).unwrap();
+        let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
+        assert!(err.contains("does not list") && err.contains(INSTALL_ROOT_HASH), "{err}");
+
+        // No list.
+        std::fs::remove_file(&list).unwrap();
+        let err = format!("{:#}", InstallFolder::open(&folder).unwrap_err());
+        assert!(err.contains("no install folder") && err.contains(INSTALL_SUMS), "{err}");
+    }
+
     /// The MC14 build of a made-up machine runs through the composer: the
     /// disk it leaves is a GPT whose container the checker of MC12a
     /// accepts, the system volume is the image's, the agent is on the data
@@ -1749,15 +2277,18 @@ pub(crate) mod tests {
     /// `scripts/macho_signature.py`.
     #[test]
     fn the_users_restore_image_composes_a_disk_the_checker_accepts() {
-        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
-        use vmlab_hv_firmware::apple::apfs::write::gpt;
-        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
         use vmlab_hv_firmware::apple::udif::Udif;
 
         let Some(work) = std::env::var_os("VMLAB_MACOS_COMPOSE_WORK") else {
             eprintln!("skipped: VMLAB_MACOS_COMPOSE_WORK names no work folder");
             return;
         };
+        // Card MC12r: `VMLAB_MACOS_VERSION=13.7.8` composes the install
+        // folder of that version instead.
+        if Version::from_env().unwrap().from_install() {
+            the_users_install_folder_composes(PathBuf::from(work));
+            return;
+        }
         let image = match apple_assets::require(apple_assets::RESTORE_IMAGE) {
             Ok(path) => path,
             Err(skip) => {
@@ -1827,7 +2358,18 @@ pub(crate) mod tests {
         for (name, size) in &prepared.cache {
             println!("  cache file {name}: {size} bytes");
         }
+        composed_disk_report(&prepared, &agent, &work);
+    }
 
+    /// The composed disk of a test on the user's files, judged and said by
+    /// names, counts, sizes and the checker's result only (V6, MD10): its
+    /// two containers, the volumes, the volume group, the data template,
+    /// the agent with its launch description, and the SEP firmware on the
+    /// iSCPreboot volume.
+    fn composed_disk_report(prepared: &Prepared, agent: &[u8], work: &Path) {
+        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
         let disk = File::open(&prepared.disk).unwrap();
         println!("composed disk: {} bytes", disk.metadata().unwrap().len());
         let parts = gpt::partitions(&disk, 4096).unwrap();
@@ -1962,6 +2504,46 @@ pub(crate) mod tests {
             inode.owner,
             inode.group
         );
+    }
+
+
+    /// Card MC12r on the user's files: with `VMLAB_MACOS_VERSION=13.7.8`
+    /// the test above composes the install folder `macos/13.7.8` (under
+    /// `VMLAB_APPLE_ASSETS`, else the checkout's `hv/apple-assets/`),
+    /// checked fully against its list, and judges the disk as it judges
+    /// one of 13.5. Without the folder it skips, naming it.
+    fn the_users_install_folder_composes(work: PathBuf) {
+        let folder = match apple_assets::require_dir(&Version::V13_7_8.folder()) {
+            Ok(path) => path,
+            Err(skip) => {
+                eprintln!("skipped: {skip}");
+                return;
+            }
+        };
+        std::fs::create_dir_all(&work).unwrap();
+        let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        println!(
+            "agent of MC13: {} bytes, stamp {}, from {}",
+            agent.bytes.len(),
+            agent.version,
+            agent.path.display()
+        );
+        let agent = agent.bytes;
+        let size = std::env::var("VMLAB_MACOS_DISK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_DISK);
+        let started = std::time::Instant::now();
+        let prepared = prepare_install(&folder, &agent, size, true, &work, &|line| {
+            print!("{line}")
+        })
+        .unwrap();
+        println!("composed in {} s", started.elapsed().as_secs());
+        for (name, size) in &prepared.cache {
+            println!("  cache file {name}: {size} bytes");
+        }
+        composed_disk_report(&prepared, &agent, &work);
     }
 
     /// A made-up Mach-O of `cpu` and `kind`: the header and, when `signed`,
