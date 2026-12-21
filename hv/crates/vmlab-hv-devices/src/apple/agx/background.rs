@@ -204,6 +204,29 @@ fn read_parsed_bytes<T>(
     }
 }
 
+/// G24 of YC6 (card #2903, GPU YC8, Q4 = O1 of the operator), mark TR
+/// (HM4): `smpf` with its `kill` flag (bit 69) in a background program is
+/// taken as `smpf` without it. Mesa's table names the flag, its compiler
+/// never sets it, and no public source gives what it does. A background
+/// program writes every pixel of the tile once, so a kill could drop a
+/// pixel only where the clear overwrites it. The flag is cleared on each
+/// `smpf` of both parts, and the count returned. Only the background
+/// program is given to this: in any other program the translation still
+/// refuses `kill` (GD8), and so does it on `smpi`.
+pub fn smpf_kill_unread(program: &mut Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts.flatten().filter(|i| i.op == Op::Smpf) {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// The program that a USC word list names, decoded.
 pub fn program(
     users: &mut UserVm,
@@ -389,7 +412,11 @@ pub fn background(
         target::usc_words(fragment.usc_base, fragment.bg_usc),
         what,
     )?;
-    let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let mut program = program(users, slot, fragment.usc_base, &list, what)?;
+    let killed = smpf_kill_unread(&mut program);
+    if killed > 0 {
+        log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
+    }
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
     let unmapped = unmapped_writes(&program, tile);
     let (map, mut discarded) =
