@@ -1668,7 +1668,7 @@ fn configure_ack_names_the_information_page_in_the_pmps_sram() {
     for (n, ep) in SERVICES.into_iter().enumerate() {
         send(
             ep,
-            with_kind(BUFFER_REQUEST, (1 << 44) | (n as u64 + 1) * 0x4000),
+            with_kind(BUFFER_REQUEST, (1 << 44) | ((n as u64 + 1) * 0x4000)),
         );
     }
     send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
