@@ -1283,18 +1283,23 @@ mod tests {
         };
         let mut creds = HashMap::new();
         creds.insert(user.to_string(), "TestPass123abc".to_string());
-        let mut server =
-            match spawn_on_a_free_port(std::iter::repeat_with(free_high_port), config_for, &creds)
-            {
-                Ok(server) => server,
-                Err(e) => {
-                    eprintln!("SKIP: could not spawn smbd: {e}");
-                    return;
-                }
-            };
+        let mut server = match spawn_on_a_free_port(
+            std::iter::repeat_with(free_high_port),
+            config_for,
+            &creds,
+        ) {
+            Ok(server) => server,
+            Err(e) => {
+                eprintln!("SKIP: could not spawn smbd: {e}");
+                return;
+            }
+        };
         let pid = nix::unistd::Pid::from_raw(server.child.as_ref().unwrap().id() as i32);
         assert_eq!(nix::unistd::getpgid(Some(pid)).unwrap(), pid);
-        assert_ne!(nix::unistd::getpgid(Some(pid)).unwrap(), nix::unistd::getpgrp());
+        assert_ne!(
+            nix::unistd::getpgid(Some(pid)).unwrap(),
+            nix::unistd::getpgrp()
+        );
         nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while server.try_wait().unwrap().is_none() {

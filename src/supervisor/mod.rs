@@ -3034,7 +3034,10 @@ mod tests {
                 .shutting_down
                 .load(std::sync::atomic::Ordering::SeqCst)
         );
-        assert!(daemon.try_wait().unwrap().is_none(), "the lab daemon was ended");
+        assert!(
+            daemon.try_wait().unwrap().is_none(),
+            "the lab daemon was ended"
+        );
         let reg = supervisor.registry.lock().await;
         let entry = reg.get(name).expect("the lab stays registered");
         assert_eq!(entry.state, super::registry::LabState::Running);

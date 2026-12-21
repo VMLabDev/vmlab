@@ -130,10 +130,7 @@ impl Registry {
     /// smbd there cannot be shown to be `name`'s, and the reap leaves every
     /// smbd alone (issue #2507).
     pub fn reap_root(&self, name: &str, root: &Path) -> Option<PathBuf> {
-        let shared = self
-            .labs
-            .iter()
-            .any(|l| l.name != name && l.root == root);
+        let shared = self.labs.iter().any(|l| l.name != name && l.root == root);
         (!shared).then(|| root.to_path_buf())
     }
 

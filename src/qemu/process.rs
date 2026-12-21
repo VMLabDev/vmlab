@@ -1378,8 +1378,11 @@ mod tests {
             for (pid, lab, root) in [(300, a, root_a), (301, b, root_b)] {
                 table.push((
                     pid,
-                    format!("/usr/bin/vmlab\0__labd\0--lab\0{lab}\0--root\0{}\0", root.display())
-                        .into_bytes(),
+                    format!(
+                        "/usr/bin/vmlab\0__labd\0--lab\0{lab}\0--root\0{}\0",
+                        root.display()
+                    )
+                    .into_bytes(),
                 ));
             }
             table.push((302, b"/usr/bin/vmlab\0__supervisord\0".to_vec()));
@@ -1415,7 +1418,11 @@ mod tests {
         assert!(!picked.is_empty());
         for pid in picked {
             let argv = &table.iter().find(|(p, _)| *p == pid).unwrap().1;
-            assert!(!argv.starts_with(b"smbd"), "{}", String::from_utf8_lossy(argv));
+            assert!(
+                !argv.starts_with(b"smbd"),
+                "{}",
+                String::from_utf8_lossy(argv)
+            );
             assert!(LabIdentity::new("demo-b", None).started(argv));
             assert!(!LabIdentity::new("demo", None).started(argv));
         }
@@ -1432,8 +1439,15 @@ mod tests {
             } else {
                 Signal::SIGTERM
             };
-            assert_eq!(reap_signal(argv.as_bytes(), Signal::SIGTERM), expected, "{what}");
-            assert_eq!(reap_signal(argv.as_bytes(), Signal::SIGKILL), Signal::SIGKILL);
+            assert_eq!(
+                reap_signal(argv.as_bytes(), Signal::SIGTERM),
+                expected,
+                "{what}"
+            );
+            assert_eq!(
+                reap_signal(argv.as_bytes(), Signal::SIGKILL),
+                Signal::SIGKILL
+            );
         }
     }
 
