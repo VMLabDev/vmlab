@@ -350,3 +350,44 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
     );
     assert!(e.contains("both ways"), "{e}");
 }
+
+/// Run m1 of card #2906: the generic background program's preamble stores
+/// uniforms, which the run of the dispatch refused as a write of something
+/// other than registers. The preamble's `uniform_store` is computed, and
+/// the main part's dispatch reads the case it stored. Our own preamble:
+/// `ldimm r1, 1250`, `uniform_store u2, r1` (the 8-byte `mov u9, r0` of
+/// Mesa's scaled vertex shader in `vmlab-hv-agx`'s `vertex_tests`, its
+/// destination moved to uniform half 4 and its source to half 2), `stop`.
+#[test]
+fn a_dispatch_reads_the_case_its_preamble_stores() {
+    let mut pre = encode(
+        6,
+        8,
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", u64::from(REACHED)),
+        ],
+    );
+    pre.extend([0xc5, 0x08, 0x40, 0x3d, 0x00, 0x80, 0x30, 0x00]);
+    pre.extend([0x88, 0x00]);
+    let preamble = decode_run(&pre, "preamble").unwrap();
+    let store = &preamble[1];
+    assert_eq!(store.op, Op::UniformStore);
+    assert_eq!(
+        (store.dests[0].value, store.dests[0].size),
+        (4, 32),
+        "{store:?}"
+    );
+    assert_eq!((store.srcs[0].value, store.srcs[0].size), (2, 32));
+    let p = Program {
+        preamble: Some(preamble),
+        main: decoded().main,
+    };
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    assert_eq!(run.unknown, None);
+    assert_eq!(case.preamble.as_ref().map(Vec::len), Some(3));
+    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
+    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    assert_eq!(case.main.iter().filter(|i| i.op == Op::StTile).count(), 1);
+}

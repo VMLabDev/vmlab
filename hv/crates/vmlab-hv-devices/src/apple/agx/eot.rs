@@ -447,7 +447,7 @@ impl Machine<'_, '_> {
                     self.sync_exec();
                 }
                 _ if !any => {
-                    refused_dispatch(ins).map_err(name)?;
+                    refused_dispatch(ins, part == "preamble").map_err(name)?;
                 }
                 _ => {
                     kept[pc] = true;
@@ -513,7 +513,7 @@ impl Machine<'_, '_> {
     /// instruction reads back (the tile, the sample mask, the depth, an
     /// `imgwblk`) is passed.
     fn instr_dispatch(&mut self, ins: &Instr, preamble: bool, all: bool) -> Step<()> {
-        refused_dispatch(ins)?;
+        refused_dispatch(ins, preamble)?;
         let regs: Vec<u16> = ins
             .dests
             .iter()
@@ -552,9 +552,15 @@ impl Machine<'_, '_> {
             }
         }
         if !all {
-            // Not every thread writes: what a register holds differs.
+            // Not every thread writes: what a register holds differs, and
+            // so does a uniform the preamble stores.
             for h in regs.iter().filter(|h| **h != 0) {
                 self.set(*h, None)?;
+            }
+            if ins.op == Op::UniformStore {
+                for h in ins.dests[0].halves() {
+                    self.uniforms.insert(h, None);
+                }
             }
         }
         self.sync_exec();
@@ -1305,10 +1311,13 @@ fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) ->
 }
 
 /// [`refused`], in a run of a dispatch: the writes of the tile, the
-/// sample mask and the depth, and `imgwblk`, are passed.
-fn refused_dispatch(ins: &Instr) -> Step<()> {
+/// sample mask and the depth, and `imgwblk`, are passed, and so is the
+/// preamble's `uniform_store`, which the run computes (G26 of the YC9
+/// run m1: the generic background program's preamble stores uniforms).
+fn refused_dispatch(ins: &Instr, preamble: bool) -> Step<()> {
     match ins.op {
         Op::StTile | Op::ZsEmit | Op::SampleMask | Op::Imgwblk => Ok(()),
+        Op::UniformStore if preamble => Ok(()),
         _ => refused(ins),
     }
 }
