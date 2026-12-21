@@ -325,6 +325,13 @@ pub mod map {
     pub const AES_IRQ: usize = 625;
     pub const AES_DART: &str = "dart-sio";
     pub const AES_STREAM: usize = 1;
+    /// The DART of the power manager's coprocessor and the stream its
+    /// RTKit writes its buffers through (card #2876, MS5d; F6 of MS5c,
+    /// measured): the macOS kernel maps the PMP's buffers in the tables of
+    /// stream 0 of `dart-pmp` and does not enable the stream in
+    /// STREAMS_ENABLE, as for `dart-sio` (stop Y2 of MC6y).
+    pub const PMP_DART: &str = "dart-pmp";
+    pub const PMP_STREAM: usize = 0;
     /// The frequency control of the E and the P cluster, from the base that
     /// m1n1 uses (`src/cpufreq.c`); Linux's nodes are 0x20000 above.
     pub const CPUFREQ: [u64; 2] = [0x2_10e0_0000, 0x2_11e0_0000];
@@ -3319,6 +3326,7 @@ fn user_tree(
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         gpu: has_agx(desc),
+        vcpus: desc.vcpus,
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -3327,6 +3335,7 @@ fn user_tree(
         chip_id: CHIP_ID,
     };
     let missing = macos_tree::check(&filled.tree, &model_map(desc), &machine).map_err(failed)?;
+    macos_tree::check_cpus(&filled.tree, desc.vcpus).map_err(failed)?;
     // A node that the removal table took out is named below with its
     // reason, not as a node the file lacks.
     for node in missing
@@ -3346,6 +3355,9 @@ fn user_tree(
     );
     for (removed, reason) in &filled.removed {
         log::info!("apple: {}", macos_tree::removal_line(removed, reason));
+    }
+    for (node, name, reason) in &filled.recounted {
+        log::info!("apple: {}", macos_tree::recount_line(node, name, reason));
     }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
@@ -3413,6 +3425,66 @@ impl DisplayDma {
             }
         }
     }
+}
+
+/// An EPIC endpoint of the DCP that the machine leaves out of the DCP's map
+/// under a macOS kernel collection although the description lists it
+/// (phase macos-m1, card #2878, MS6b). The rows are the endpoints whose
+/// client in that kernel waits without end at its start for a service
+/// that this machine does not have, so that its nub holds the IOKit
+/// registry busy and the kernel panics with a busy timeout. The boot log
+/// names each with its reason, as it names a row of
+/// [`macos_tree::REMOVALS`]. Under m1n1 the list is taken as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcpEndpointRemoval {
+    pub endpoint: vmlab_hv_proto::machine::AppleDcpEndpoint,
+    /// Why the endpoint is outside the goal line.
+    pub reason: &'static str,
+}
+
+/// The endpoints of [`DcpEndpointRemoval`].
+///
+/// `hdcp` (MS6b, runs h1 to h10 of card #2878): its client, the HDCP
+/// session proxy of the DisplayPort, never ends its start. It waits in the
+/// kernel before it sends anything, also with the DPTX port's proxy
+/// registered and with `hdcp-parent` taken off both DCP nodes. With the
+/// SEP model's endpoint `0x0e` named `hdcp` the SEP's HDCP manager starts
+/// and asks the SEP with messages that no open text describes, and the
+/// proxy still waits. HDCP, the content protection of a display link, is
+/// no part of a stage up to the goal line.
+pub const DCP_ENDPOINT_REMOVALS: &[DcpEndpointRemoval] = &[DcpEndpointRemoval {
+    endpoint: vmlab_hv_proto::machine::AppleDcpEndpoint::Hdcp,
+    reason: "the HDCP session proxy of the macOS kernel waits at its start without end for \
+             the HDCP service of the SEP, which the SEP model does not have and no open text \
+             describes, and holds the registry busy (MS6b): the content protection of a \
+             display link is no part of a stage up to the goal line",
+}];
+
+/// The endpoints of `listed` that the DCP maps, in their order, and the
+/// rows of [`DCP_ENDPOINT_REMOVALS`] that took one out. `macos` is a boot
+/// of a macOS kernel collection: without it every listed endpoint stays.
+pub fn dcp_endpoints(
+    listed: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
+    macos: bool,
+) -> (
+    Vec<vmlab_hv_proto::machine::AppleDcpEndpoint>,
+    Vec<&'static DcpEndpointRemoval>,
+) {
+    let removal = |endpoint| {
+        DCP_ENDPOINT_REMOVALS
+            .iter()
+            .find(|row| macos && row.endpoint == endpoint)
+    };
+    let kept = listed
+        .iter()
+        .copied()
+        .filter(|endpoint| removal(*endpoint).is_none())
+        .collect();
+    let removed = listed
+        .iter()
+        .filter_map(|endpoint| removal(*endpoint))
+        .collect();
+    (kept, removed)
 }
 
 /// The display's two DARTs on their shared interrupt, each translating its
@@ -3521,7 +3593,17 @@ fn display_parts(
     }
     let (dma, read) = (dcp.write(), dcp.read());
     // The endpoints that the description lists beside the four are in the
-    // DCP's map and refuse every command (phase macos-m1, card YC4).
+    // DCP's map and refuse every command (phase macos-m1, card YC4), but
+    // those of [`DCP_ENDPOINT_REMOVALS`] under a macOS kernel collection.
+    let (unserved, removed) = dcp_endpoints(unserved, iboot.is_some());
+    for row in removed {
+        log::info!(
+            "apple: the DCP leaves the listed endpoint `{}` out of its map (MS6b): {}",
+            row.endpoint.name(),
+            row.reason
+        );
+    }
+    let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
     // Under a macOS kernel collection iBoot leaves both DCPs running
@@ -4502,6 +4584,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // one does not answer with the tree's page size. Each is a DART at
     // reset, which translates nothing.
     let mut aes_dart = None;
+    let mut pmp_dart = None;
     for (name, blocks, irq) in map::IDLE_DARTS {
         let line = Arc::new(SharedLine {
             line: Aic::irq_line(&aic, irq),
@@ -4524,6 +4607,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             if name == map::AES_DART {
                 dart.set_streams_enabled_at_power_on(1 << map::AES_STREAM);
             }
+            // The PMP's RTKit writes its system log through stream 0 of
+            // `dart-pmp` (card #2876, MS5d), enabled from power-on the same
+            // way.
+            if name == map::PMP_DART {
+                dart.set_streams_enabled_at_power_on(1 << map::PMP_STREAM);
+            }
             if map::IDLE_DART_PROTECTED.contains(&name) {
                 dart.set_access_region_protection();
             }
@@ -4545,6 +4634,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             let dart = Arc::new(Mutex::new(dart));
             if name == map::AES_DART {
                 aes_dart = Some(dart.clone());
+            }
+            if name == map::PMP_DART {
+                pmp_dart = Some(dart.clone());
             }
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
@@ -4793,12 +4885,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The power manager's coprocessor under a macOS kernel collection
     // (card #2802, GPU YC3, stop G1): the 13.5 kernel's power manager
     // driver waits for it before it serves the GPU's driver. RTKit's
-    // buffers sit behind `dart-pmp`, which the model does not walk, so
-    // the coprocessor writes none of them (its system log is lost).
+    // buffers sit behind stream 0 of `dart-pmp`, through whose tables as
+    // they are at each access it writes them (card #2876, MS5d): its
+    // system log reaches the kernel.
     if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        let pmp_dart = pmp_dart.expect("dart-pmp is one of the idle DARTs");
         let mut pmp = Asc::pmp(
             format!("apple/pmp@{:x}", map::PMP),
-            Arc::new(|_, _: &[u8]| false),
+            Arc::new(move |iova, bytes: &[u8]| {
+                pmp_dart.lock().dma_write(map::PMP_STREAM, iova, bytes)
+            }),
         );
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)

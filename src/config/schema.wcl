@@ -290,6 +290,8 @@ type Vm {
   @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5", "j274"]) board: utf8?
   @doc("The m1n1 Mach-O, with its payloads appended (the kernel, the device trees, an initramfs or U-Boot, and m1n1's variables), that vmlab-hv's boot stage loads in place of iBoot on a `board = \"j274\"` machine; relative to the lab root; required there and refused elsewhere; never inherited")
   m1n1: utf8?
+  @doc("A boot logo shown in place of vmlab's: a PNG, JPEG or 24-bit BMP (judged by content) of at most 1920x1080 pixels and 4 MiB, relative to the lab root; converted on the host and kept with snapshots; shown by SeaBIOS and vmlab's OVMF, AAVMF and RISCV_VIRT (fw_cfg etc/vmlab/boot-logo.bmp), refused on a `board` machine; unset = the template's stored logo, else vmlab's")
+  boot_logo: utf8?
   @doc("Firmware: `ovmf` | `seabios`; inherited from template→profile")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Use the bundled OVMF native HTTP/PXE stack; default false uses the reproducible iPXE option ROM. Per VM, not inherited; x86 OVMF only")
@@ -641,6 +643,8 @@ type TemplateDef {
   @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5", "j274"]) board: utf8?
   @doc("The m1n1 Mach-O, with its payloads appended, that boots a `board = \"j274\"` build VM (relative to the template root); stored with the template, so its clones boot it unless they name their own; required on a `j274` template that does not layer on another, refused elsewhere")
   m1n1: utf8?
+  @doc("A boot logo for the build VM, with the limits of the vm block's (relative to the template root); converted and stored with the template, so its clones and templates layered on it show it unless they name their own")
+  boot_logo: utf8?
   @doc("Firmware: `ovmf` | `seabios`")
   @options(["ovmf", "seabios"]) firmware: utf8?
   @doc("Enable a TPM 2.0 device")

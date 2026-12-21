@@ -500,6 +500,16 @@ impl Registry {
             meta.name,
             meta.version
         );
+        // The boot logo is a file beside the disk too (card #2887).
+        anyhow::ensure!(
+            crate::template::store::template_boot_logo(template_dir).is_none(),
+            "{}/{}@{} carries a boot logo ({}), which a registry push does not carry yet — \
+             move it with `vmlab template export` and `import`, or build it without `boot_logo`",
+            meta.arch,
+            meta.name,
+            meta.version,
+            crate::template::store::BOOT_LOGO_FILE
+        );
         // No registry template carries a file licensed by Apple (PRD §22.9,
         // rule C2, hv/apple-assets/MANIFEST.toml).
         if let Some(why) = crate::template::apple_assets::template_refusal(template_dir)? {

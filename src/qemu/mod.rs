@@ -2,6 +2,7 @@
 //! QEMU: hardware resolution, launch inputs, firmware lookup, host GPUs and
 //! process management (PRD §3, §5.2). QEMU runs no machine (phase 3d C16).
 
+pub mod baseline_jpeg;
 pub mod bootsplash;
 pub mod cmdline;
 pub mod container;

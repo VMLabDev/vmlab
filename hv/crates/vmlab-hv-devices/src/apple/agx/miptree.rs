@@ -54,13 +54,36 @@ pub const MAX_LEVELS: u32 = 16;
 /// takes (GR8).
 pub const MAX_IMAGE_BYTES: u64 = 256 << 20;
 
-/// The layout of an image (the `Layout` enumeration of the genxml, less
-/// `Interchange`, which Mesa's GL driver does not emit).
+/// The layout of an image (the `Layout` enumeration of the genxml).
+/// `Interchange` has no layout of its own here: it is the GPU-tiled one
+/// ([`tiling_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tiling {
     Linear,
     Twiddled,
     Gpu,
+}
+
+/// The `Layout` value `Interchange` of the genxml.
+pub const INTERCHANGE: u64 = 3;
+
+/// The tiling of a descriptor's `Layout` (a texture's or a PBE's): 0
+/// linear, 1 twiddled, 2 GPU-tiled, and 3, `Interchange`, the GPU-tiled
+/// layout as a layout of the model's own (card #2892, GPU YC6, stop G22,
+/// the operator's Q3 = O1, mark TR). No public source gives the memory
+/// layout of `Interchange` or its compression, so the model lays it out
+/// as it lays out layout 2, its metadata marked uncompressed as for a
+/// compressed GPU-tiled image (GZ28b). That holds while only the GPU model
+/// and the display model (`iomfb::scanout`) read those bytes; what the
+/// model can see of another reader is counted by `interchange`. Every
+/// other value has no tiling.
+pub fn tiling_of(layout: u64) -> Option<Tiling> {
+    match layout {
+        0 => Some(Tiling::Linear),
+        1 => Some(Tiling::Twiddled),
+        2 | INTERCHANGE => Some(Tiling::Gpu),
+        _ => None,
+    }
 }
 
 /// The element of a format: a pixel, or a block of a block-compressed

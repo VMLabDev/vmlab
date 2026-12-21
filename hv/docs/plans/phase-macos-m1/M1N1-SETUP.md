@@ -1897,6 +1897,100 @@ purpose: build the `replug` mode with the fix instead), copied by G13
 and G14, and zeus runs the proxy client of MZ3 on `/dev/ttyACM0` as the
 read script of "What is on zeus" does.
 
+## The wire, the data role, and USB WORKS (card #2863, MC6u)
+
+Card #2863, 2026-12-20. Codes continue MC6t: `T` (a try), `R` (a
+reading), `C` (a cause), `MR` (a risk); `W` is the DFU test. The page
+values of each try stay in the card's worklog and on m1
+(`/Users/vmlab/m1n1-stub/b2863/`), not here (Q35 = O2).
+
+### The DFU test (W)
+
+- **W1.** The operator put the Mac in DFU mode (shut down, then the
+  power button with the left Control, the left Option and the right
+  Shift for about 10 s, then the power button alone), and a zeus reader
+  ran `lsusb`, `lsusb -t` and `journalctl -k`, read only. The serial
+  string of the DFU device holds identity values: it is never written
+  down.
+- **W2. On the USB-A to USB-C cable** (zeus port 3-7) zeus showed no
+  Apple device and no USB kernel line; a phone on the same cable and
+  port showed nothing either. **That path carries no data**, so tries 1
+  to 4 (#2857, #2861) had no working wire.
+- **W3. On a USB-C to USB-C cable** from the Mac's port nearest the
+  hinge (`hpm0`, `usb0`) to zeus usb **3-6**, zeus enumerated the Apple
+  DFU device at high speed. The wires of `hpm0` carry USB 2.0 data on
+  that cable.
+
+### The tries on the USB-C to USB-C cable (T)
+
+| Try | Build (`m1n1/boot.bin`, SHA-256) | Cause tried | Result |
+|---|---|---|---|
+| T5, 11:29 (overseer) | kis, `3ebfb139` (#2861) | the wire alone | `hpm0`'s data status was the USB 2.0 device before m1n1 and the data host after `usb_init()`: no attempt (the gate wants the device role) |
+| T6, 11:40 | swuf, `b35a5d6a` | C13, the data role | the role step's `SWUF` and three more of the swuf watch were rejected; the port stayed the data host; no attempt |
+| T7, 11:54 | nos0, `4ef05eb4` | C14, power state 0 | `hpm0` stayed the USB 2.0 device; A0 (m1n1 as it is) got a bus reset at once; the host gave the device **address 11**; `vmlab: USB WORKS on usb0` |
+
+Each try was copied, checked and started as G13 and G14 of MC6t, and
+each came back to macOS by itself within 2 minutes.
+
+### What the tries say (R, C)
+
+- **R19.** Before m1n1's `usb_init()` the port controller of `hpm0` is
+  the data device of zeus (data status bits 0, 4 and 7) on both
+  cables. On the USB-C to USB-C cable, once `usb_init()` takes it to the
+  system power state 0 (`SSPS`), it becomes the data host (status bit
+  6 on, data status bit 7 off) within milliseconds. A USB-A cable has
+  no power delivery partner to swap with, which is why tries 1 to 4
+  kept the device role.
+- **R20.** macOS 26.6 is the data host on the USB-C to USB-C cable too
+  (`ioreg`, `Port-USB-C@1`, `DataRole` "Host", CC only), so the
+  controller's power state 0 behaves as macOS's policy. R16 of MC6t
+  (the device role under macOS) was read on the USB-A cable.
+- **C13. The data role after power state 0.** `SWUF` (the swap to the
+  upstream facing port of Linux's `tps6598x_dr_set`) is answered
+  "rejected" on this link (T6), so the swap cannot be asked back.
+- **C14. Keep `hpm0` out of power state 0.** With `usb_init()` sending
+  `SSPS` to every controller but `hpm0` (`vmlab-usb-nos0.patch`), the
+  port stays the data device, and m1n1's own USB path works with no
+  other change: A0 is m1n1 v1.9.9's bring-up of the PHY and the DWC3.
+  **The fix is C14 alone.**
+
+### What this corrects in MC6s and MC6t
+
+Every try before T5 ran with a cable that carries no data. So the
+results of MC6q, MC6s and MC6t on the Mac ("no host", "sof still none",
+the DWC3 in suspend with no event) say nothing about m1n1 or the SoC,
+and their causes are not shown either way: L8 (the repeater, MC6s), C10
+(macOS's restriction held in the controller) and C11 (the wires as far
+as the Mac's port, MC6t) are withdrawn as conclusions. The model work
+of those cards (the PHY and repeater gates, the record) stands as
+model work. T7 shows that none of the attempts A1 to A7 is needed.
+
+### The proxy setup
+
+- **The wire.** A USB-C to USB-C cable from the Mac's port nearest the
+  hinge (`hpm0`, the DFU port, `usb0`) to zeus usb 3-6; the charger in
+  the other port. The USB-A cable of zeus 3-7 carries no data.
+- **The build.** m1n1 v1.9.9 with `usb_init()` leaving `hpm0` in the
+  power state iBoot left (`vmlab-usb-nos0.patch`, `VMLAB_USB_NOS0=1`).
+  The `nos0` mode of `build.sh` is the try build: it records, watches
+  the enumeration for 20 s and restarts the Mac. A build that stays in
+  the proxy for #2815 is the same change without the record and the
+  restart; that needs a hand at the Mac (or the proxy client's reboot)
+  to get back to macOS, and it is not built by this card.
+- **On zeus**, the device is m1n1's proxy (`ttyACM` and the USB id of
+  m1n1's gadget); the proxy client of MZ3 runs on it as the read script
+  of "What is on zeus" does. This card had no lease of zeus, so T7's
+  enumeration is read from the m1n1 side only (the address the host
+  gave).
+
+### Risks of the MC6u builds (MR)
+
+- **MR31. `hpm0` out of power state 0.** The controller stays in the
+  state iBoot left while m1n1 runs; the charger is on `hpm1`, which
+  still gets `SSPS`. The Mac came back to macOS normally after T7.
+- **MR32. The swuf watch** sends at most three `SWUF` per port, and
+  only on a port with a USB 2.0 connection without the device role.
+
 ## The proxy that stays up, and the setup of the SEP trace (card #2815, MC12h)
 
 Card #2815, 2026-12-20. The trace of the real SEP under the m1n1

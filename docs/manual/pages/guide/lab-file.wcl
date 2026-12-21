@@ -122,6 +122,7 @@ page guide_lab_file {
     li "A `scratch` VM missing `arch`, `profile` or `disk`, and a `disk` size on a cloned VM."
     li "`secure_boot = true` on a VM whose firmware resolves to SeaBIOS. Either value may have been inherited, so the message names the layer each came from."
     li "`secure_boot_keys` or `secure_boot_vars` where secure boot resolves off, named the same way; both on one block; or a `secure_boot_vars` file that does not exist."
+    li "A `boot_logo` on a VM or a template that does not exist, is not a PNG, a JPEG or a 24-bit BMP by its content, or is over 1920x1080 pixels or 4 MiB, or one on a `board` machine (a Raspberry Pi or the Apple M1). The message names the block, the file and the rule."
     li "`nested = true` on a VM whose `cpu_model` resolves to a named model, which decides the CPU features itself. The model may have been inherited, so the message names the layer it came from."
     li "`nested = true` on a VM whose `accel` resolves to `tcg`, since nested virtualisation needs KVM. The `accel` may have been inherited, so the message names the layer it came from."
     li "A machine with no NIC that declares a `share` without explicit virtiofs, a container `volume` that falls back to SMB, or a container `port`."

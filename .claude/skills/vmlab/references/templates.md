@@ -416,6 +416,7 @@ template "<name>" {
 | `secure_boot` | bool | from profile | Enable secure boot; OVMF only. |
 | `secure_boot_keys` | utf8 | from profile, else `microsoft` | Key store for the build's secure boot: `microsoft` or `setup`. Recorded for clones. A variant may override it. |
 | `secure_boot_vars` | utf8 | none | Pre-enrolled UEFI VARS file (relative to the template root) the build boots with; stored beside the sealed disk as `OVMF_VARS.fd` and recorded as `secure_boot_keys = "vars"`, so clones start from it; carried by export, import, push and pull. Needs `secure_boot = true`; exclusive with `secure_boot_keys`. |
+| `boot_logo` | utf8 | source template's, else none | Image the build VM shows at boot in place of the vmlab logo (relative to the template root), with the vm block's limits: PNG, JPEG or 24-bit BMP by content, at most 1920x1080 pixels and 4 MiB. Sealed, converted, beside the disk as `bootsplash.jpg`; clones and layered templates that name none show it. Carried by export and import; `push` refuses a template that carries one. |
 | `nested` | bool | `false` | Enable nested virtualisation for the build VM. |
 | `gui` | bool | `false` | Watch the build VM in a VNC viewer. |
 | `qemu_args` | list<utf8> | none | Raw QEMU flags for the build VM. The escape hatch. |
@@ -479,6 +480,8 @@ How long the build waits for the agent depends on the source:
   compile.
 - A `playbook` on a template whose `arch` is not `x86_64` is rejected.
 - Every `media` and `disk` source folder exists.
+- `boot_logo`, if set, is a PNG, JPEG or 24-bit BMP by content, at most
+  1920x1080 pixels and 4 MiB, on a template with no `board`.
 
 ## source {}
 

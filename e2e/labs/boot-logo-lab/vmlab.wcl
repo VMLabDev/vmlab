@@ -1,0 +1,51 @@
+// A per-VM boot logo (card #2887): a SeaBIOS VM on a blank disk shows the
+// image of `boot_logo` in place of the vmlab logo at power-on. The scenario
+// copies kestrel.png or osprey.png over logo.png before each start.
+// Card #2888: vmlab's EDK2 builds show it too — an x86_64 VM on OVMF and an
+// aarch64 VM on AAVMF, each on a blank disk, show KESTREL, and an OVMF VM
+// without boot_logo shows the vmlab logo compiled into the firmware.
+import <vmlab.wcl>
+
+lab "e2e-boot-logo" {
+  vm "logo" {
+    template  = "scratch"
+    arch      = "x86_64"
+    profile   = "linux-generic"
+    firmware  = "seabios"
+    disk      = 1GiB
+    cpus      = 1
+    memory    = 256MiB
+    boot_logo = "./logo.png"
+  }
+
+  vm "ovmf" {
+    template  = "scratch"
+    arch      = "x86_64"
+    profile   = "linux-generic"
+    firmware  = "ovmf"
+    disk      = 1GiB
+    cpus      = 1
+    memory    = 512MiB
+    boot_logo = "./kestrel.png"
+  }
+
+  vm "ovmf-plain" {
+    template = "scratch"
+    arch     = "x86_64"
+    profile  = "linux-generic"
+    firmware = "ovmf"
+    disk     = 1GiB
+    cpus     = 1
+    memory   = 512MiB
+  }
+
+  vm "arm" {
+    template  = "scratch"
+    arch      = "aarch64"
+    profile   = "linux-modern"
+    disk      = 1GiB
+    cpus      = 1
+    memory    = 512MiB
+    boot_logo = "./kestrel.png"
+  }
+}

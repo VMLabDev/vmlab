@@ -96,6 +96,8 @@ main() {
   patch -d "$work" -p1 <"$SCRIPT_DIR/ovmf/reproducible-debug-path.patch"
   sed -i 's/\r$//' "$work/ArmVirtPkg/ArmVirt.dsc.inc"
   patch -d "$work" -p1 <"$SCRIPT_DIR/aavmf/reproducible-source-path.patch"
+  sed -i 's/\r$//' "$work/MdeModulePkg/Logo/Logo.c" "$work/MdeModulePkg/Logo/LogoDxe.inf"
+  patch -d "$work" -p1 <"$SCRIPT_DIR/edk2/boot-logo-fw-cfg.patch"
   [ -n "$SCRIPT_DIR" ] && [ "$SCRIPT_DIR" != / ] || { echo "VML-88: SCRIPT_DIR is empty or /" >&2; exit 1; }
   cp "$SCRIPT_DIR/logo/Logo.bmp" "$work/MdeModulePkg/Logo/Logo.bmp"
 
@@ -190,6 +192,7 @@ PY
     sha256sum "$SCRIPT_DIR/ovmf/reproducible-debug-path.patch" | sed "s|$SCRIPT_DIR/||"
     sha256sum "$SCRIPT_DIR/aavmf/reproducible-source-path.patch" | sed "s|$SCRIPT_DIR/||"
     sha256sum "$SCRIPT_DIR/ovmf/test-genfw-reproducible.py" | sed "s|$SCRIPT_DIR/||"
+    sha256sum "$SCRIPT_DIR/edk2/boot-logo-fw-cfg.patch" | sed "s|$SCRIPT_DIR/||"
     sha256sum "$SCRIPT_DIR/logo/Logo.bmp" | sed "s|$SCRIPT_DIR/||"
     (cd "$OUT" && sha256sum AAVMF_CODE.fd AAVMF_CODE.secboot.fd AAVMF_VARS.fd AAVMF_VARS.ms.fd)
   } >"$OUT/BUILDINFO"

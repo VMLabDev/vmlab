@@ -46,6 +46,9 @@ FEATURES: dict[str, str] = {
     "lab.stop": "`vmlab lab stop`",
     "lab.down.release": "a full `vmlab down` releases the lab name, so another checkout declaring it can `up`",
     "lab.down.isolation": "a full `vmlab down` leaves a guest in another lab running",
+    "lab.instances.isolation": "the start of one instance, after its lab daemon was killed, ends no process of another instance nor vmlabd",
+    "lab.instances.destroy": "destroying a stale instance whose lab daemon died ends its orphans and no process of another instance nor vmlabd",
+    "daemon.restart": "a vmlabd that gets SIGTERM leaves every lab running, and the next one manages them again",
     "lab.move": "`vmlab lab move` hands a stopped lab's clones to another checkout declaring its name, and refuses while it runs",
     "lab.status.conflict": "`vmlab status` (and `down`) in a checkout whose lab name is registered from another root exit 5 naming it",
     "lab.restart": "`vmlab lab restart` (and its refusal while running)",
@@ -66,6 +69,11 @@ FEATURES: dict[str, str] = {
     "vm.hw.floppy": "a `floppy` attachment",
     "vm.hw.tpm": "`tpm = true` (swtpm)",
     "vm.hw.firmware": "`firmware` selection (OVMF)",
+    "vm.boot_logo": "`boot_logo` shows a custom image in place of the vmlab logo at a SeaBIOS boot",
+    "vm.boot_logo.snapshot": "a snapshot restore brings back the boot logo the VM had, after the file changed",
+    "vm.boot_logo.ovmf": "`boot_logo` shows in place of the vmlab logo at an x86_64 OVMF boot, read from fw_cfg",
+    "vm.boot_logo.ovmf.default": "an OVMF VM without `boot_logo` shows the vmlab logo compiled into the firmware",
+    "vm.boot_logo.aavmf": "`boot_logo` shows in place of the vmlab logo at an aarch64 AAVMF boot, read from fw_cfg",
     "vm.hw.secure_boot": "`secure_boot = true`",
     "vm.hw.nested": "`nested = true`",
     "vm.hw.tsc": "`tsc = \"host\"` pins an invariant TSC through the selected hypervisor",
@@ -279,7 +287,7 @@ _GROUPS: dict[str, list[str]] = {
         "vision.screenshot", "vision.ocr", "vision.find-image", "vision.sendkeys", "vision.mouse",
         "console.tcp", "record.status", "record.up-from-boot", "record.probe", "record.timeline",
         "record.ocr", "record.ripple", "record.compress-idle", "record.webm", "record.refusals",
-        "record.restart", "record.script", "record.wscript",
+        "record.restart", "record.script", "record.wscript", "vm.boot_logo", "vm.boot_logo.snapshot",
     ],
     # Modern x86_64 VMs that need OVMF, a TPM, Windows, S3, or a lab that
     # declares one of them.
@@ -289,7 +297,7 @@ _GROUPS: dict[str, list[str]] = {
         "lab.up.partial", "lab.depends_on", "lab.depends_on_provision", "lab.provision.parallel",
         "lab.status", "lab.down", "lab.up.reload", "lab.reload.stopped", "lab.reload.network",
         "lab.up.template-changed", "lab.destroy", "lab.list", "lab.info", "lab.stop", "lab.down.release",
-        "lab.down.isolation", "lab.move", "lab.status.conflict", "lab.restart", "lab.destroy.named", "vm.start", "vm.stop",
+        "lab.down.isolation", "lab.instances.isolation", "lab.instances.destroy", "daemon.restart", "lab.move", "lab.status.conflict", "lab.restart", "lab.destroy.named", "vm.start", "vm.stop",
         "vm.restart", "vm.destroy", "vm.ip", "vm.sleep", "vm.prevent_sleep", "vm.hw.cpus-memory",
         "vm.hw.disk", "vm.hw.disk-from", "vm.hw.cdrom", "vm.hw.tpm", "vm.hw.firmware", "vm.hw.secure_boot",
         "vm.hw.nested", "vm.scratch", "vm.media.iso", "agent.eventlog", "login.elevated", "console.viewer",
@@ -300,7 +308,7 @@ _GROUPS: dict[str, list[str]] = {
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
         "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.console",
-        "app.console.p2", "app.console.restore",
+        "app.console.p2", "app.console.restore", "vm.boot_logo.ovmf", "vm.boot_logo.ovmf.default",
     ],
     "2d": ["vm.hw.gpu"],
     "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio"],
@@ -314,7 +322,9 @@ _GROUPS: dict[str, list[str]] = {
           # and phase asahi's Apple M1 machine (card Z15).
           "vm.raspi", "vm.asahi",
           # Its GPU (GS1-GPU.md, card GZ12).
-          "vm.asahi.gpu"],
+          "vm.asahi.gpu",
+          # AAVMF on the emulated `virt` machine (card #2888).
+          "vm.boot_logo.aavmf"],
 }
 
 # Features in scope on every run, and why (PRD §22): the aarch64 guest runs

@@ -890,3 +890,119 @@ fn a_render_target_takes_only_the_components_its_shader_writes() {
     assert_eq!(vulkan::write_mask(&writes, 2), C::RGBA);
     assert_eq!(vulkan::write_mask(&[(0, 0)], 0), C::empty());
 }
+
+/// Card #2867 (GPU YC5, stop G14): a linear PBE's stride field is the
+/// stride less 4 as Mesa writes it and less 16 as Apple's driver of 13.5
+/// writes it; both decode to the row, a whole number of 16 bytes. The
+/// 1920 pixels of 4 bytes are the measured target's width (a structural
+/// number: its row is 7680 bytes).
+#[test]
+fn a_linear_stride_less_4_or_less_16_decodes_to_its_row() {
+    let pbe = |field: u32| {
+        let mut bytes = target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            [0, 1, 2, 3],
+            1920,
+            16,
+            0,
+            Layout::Linear { stride: 7680 },
+        );
+        let mut raw = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+        raw &= !(((1u128 << 21) - 1) << 104);
+        raw |= u128::from(field) << 104;
+        bytes[..16].copy_from_slice(&raw.to_le_bytes());
+        bytes
+    };
+    for field in [7680 - 4, 7680 - 16] {
+        let t = target::decode_pbe(0, &pbe(field)).unwrap_or_else(|why| panic!("{field}: {why}"));
+        assert_eq!(linear_stride(&t), 7680, "{field}");
+    }
+    // A row wider than the field gives is still refused by name.
+    let why = target::decode_pbe(0, &pbe(7680 - 32)).unwrap_err();
+    assert!(why.contains("a stride of 7664 bytes"), "{why}");
+}
+
+/// Card #2867 (GPU YC5, stop G13): Apple's driver of 13.5 binds its whole
+/// table of descriptors with one `Texture` word, more than there are
+/// render targets, and its end-of-tile program stores into one of them.
+/// The render targets are the descriptors the program stores into: the
+/// others are not read (here, zeros, which no PBE decodes from). A word
+/// past the render targets whose program cannot be read is refused as
+/// before.
+#[test]
+fn the_render_targets_are_the_descriptors_the_end_of_tile_program_stores_into() {
+    use super::fuzzing::{self, SHADER_PAGE, Scene, UVA, VM_SLOT};
+    use super::queue::{Fragment, Job, pipe};
+    use super::uat::UserVm;
+    use vm_memory::{Bytes, GuestAddress};
+    const WORDS: u64 = 0x100;
+    const CODE: u64 = 0x800;
+    const TABLE: u64 = 0x1000;
+    // The store of render target 0 by Mesa's compiler (the corpus of GD5).
+    const STORE: [u8; 18] = fuzzing::STORE_CODE;
+    let words = |count: u32, code: u64| {
+        let mut w = target::encode_texture_word(0, count, SHADER_PAGE + TABLE).to_vec();
+        w.extend_from_slice(&[target::usc::SHADER, 0]);
+        w.extend_from_slice(&((SHADER_PAGE - UVA + code) as u32).to_le_bytes());
+        w.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        w.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        w
+    };
+    let scene = Scene::new();
+    let write = |at: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(SHADER_PAGE + at)))
+            .unwrap();
+    };
+    write(CODE, &STORE);
+    // 22 descriptors, of which only the first is a PBE.
+    write(TABLE, &[0u8; 22 * target::PBE_SIZE as usize]);
+    write(
+        TABLE,
+        &target::encode_pbe(
+            values::R8G8B8A8,
+            values::UNORM,
+            [0, 1, 2, 3],
+            64,
+            64,
+            SHADER_PAGE,
+            Layout::GpuTiled,
+        ),
+    );
+    write(WORDS, &words(22, CODE));
+    let job = Job {
+        pipe: pipe::FRAGMENT,
+        command: 0,
+        vm_slot: VM_SLOT,
+        stream: 0,
+        usc_base: 0,
+        attachments: vec![],
+        fragment: Some(Fragment {
+            width: 64,
+            height: 64,
+            usc_base: UVA,
+            eot_usc: (SHADER_PAGE - UVA + WORDS) as u32 | 4,
+            ..Fragment::default()
+        }),
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let targets = vulkan::targets(&job, &mut users).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        (targets[0].index, targets[0].format),
+        (0, Format::Rgba8Unorm)
+    );
+    // The same word with a program that is no program: refused by name.
+    write(CODE, &[0xff; 18]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let why = vulkan::targets(&job, &mut users).unwrap_err();
+    assert!(
+        why.contains("a Texture word of render targets 0 to 22"),
+        "{why}"
+    );
+}

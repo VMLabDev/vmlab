@@ -18,7 +18,9 @@
 //! write runs the commands it makes visible before it returns, so a saved
 //! state never holds a command in flight. The only commands that stay
 //! outstanding are asynchronous event requests, and the controller has no
-//! event to complete them with.
+//! event to complete them with, and a flush whose sync runs on a thread of
+//! its own ([`Nvme::set_flush_wake`], the ANS2's linear queues), which its
+//! owner completes before a snapshot.
 
 #[cfg(test)]
 mod tests;
@@ -278,6 +280,20 @@ pub struct Nvme {
     /// ans.rs`): the submission doorbells of the ring are ignored, and a
     /// command runs when [`Nvme::linear_submit`] names its slot.
     linear: bool,
+    /// What the thread of a flush calls when its sync returned
+    /// ([`Nvme::set_flush_wake`]). Without it a flush syncs in place.
+    flush_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The flush whose sync runs on a thread of its own.
+    flushing: Option<Flushing>,
+}
+
+/// A flush command whose sync of the image runs on a thread of its own
+/// (card #2865): the queue and the command id that its completion names.
+struct Flushing {
+    sqid: usize,
+    cid: u16,
+    result: Arc<Mutex<Option<std::io::Result<()>>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// What [`Nvme::linear_submit`] did with a slot.
@@ -291,6 +307,9 @@ pub(crate) enum Linear {
     Full,
     /// No enabled controller, no such queue or no such slot.
     Ignored,
+    /// A flush is in flight and the command is not a read: it waits for
+    /// the flush to end, and nothing was run. Submit it again then.
+    Wait,
 }
 
 /// The NVMMU's copy of a command (card Z11): the PRPs that the command may
@@ -388,6 +407,8 @@ impl Nvme {
             apple_vendor: false,
             lba_format: 0,
             linear: false,
+            flush_wake: None,
+            flushing: None,
         };
         nvme.power_on();
         Ok(nvme)
@@ -443,6 +464,111 @@ impl Nvme {
         }
         self.lba_format = 4;
         Ok(self)
+    }
+
+    /// Make the flush on the linear queues sync the image on a thread of
+    /// its own, which calls `wake` when the sync returned (card #2865).
+    /// The owner then calls [`Nvme::advance_flush`], which posts the
+    /// completion. Until then the reads of the I/O queues run, and every
+    /// other I/O command waits ([`Linear::Wait`]): the image sees nothing
+    /// but reads between the steps of its flush
+    /// ([`vmlab_disk::DiskImage::flush_start`]). A sync of the host's
+    /// storage can take seconds, and a guest whose processes all wait for
+    /// a read behind it sleeps meanwhile with every CPU idle, as
+    /// virtio-blk's did before card #1625.
+    pub(crate) fn set_flush_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.flush_wake = Some(wake);
+    }
+
+    /// Take the flush in flight on once its sync has returned, or, with
+    /// `wait`, once it returns: its next sync, or its completion. `true`
+    /// when a flush completed.
+    pub(crate) fn advance_flush(&mut self, wait: bool) -> bool {
+        loop {
+            let Some(flushing) = self.flushing.as_mut() else {
+                return false;
+            };
+            if wait && let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
+            }
+            let Some(synced) = flushing.result.lock().take() else {
+                return false;
+            };
+            if let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
+            }
+            let status = match synced
+                .map_err(vmlab_disk::Error::from)
+                .and_then(|()| self.disk.flush_continue())
+            {
+                Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                    self.run_sync(job);
+                    continue;
+                }
+                Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
+                Err(_) => status::INTERNAL,
+            };
+            let Some(Flushing { sqid, cid, .. }) = self.flushing.take() else {
+                return false;
+            };
+            if let Some(sq) = self.sqs[sqid] {
+                self.complete(usize::from(sq.cqid), sqid as u16, sq.head, cid, 0, status);
+            }
+            return true;
+        }
+    }
+
+    /// Start the flush of command `cid` of queue `sqid` in steps: `None`
+    /// when its sync went to a thread of its own, else its status now.
+    fn start_flush(&mut self, sqid: usize, cid: u16) -> Option<u16> {
+        match self.disk.flush_start() {
+            Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                self.flushing = Some(Flushing {
+                    sqid,
+                    cid,
+                    result: Arc::default(),
+                    thread: None,
+                });
+                self.run_sync(job);
+                None
+            }
+            Ok(vmlab_disk::FlushStep::Done) => Some(status::SUCCESS),
+            Err(_) => Some(status::INTERNAL),
+        }
+    }
+
+    /// Run the sync of the flush in flight on a thread of its own, which
+    /// calls the wake when the sync returned. Where no thread starts, it
+    /// runs here.
+    fn run_sync(&mut self, job: vmlab_disk::SyncJob) {
+        let Some(flushing) = self.flushing.as_mut() else {
+            return;
+        };
+        let result = flushing.result.clone();
+        let wake = self.flush_wake.clone();
+        let job = Arc::new(Mutex::new(Some(job)));
+        let run = {
+            let job = job.clone();
+            move || {
+                if let Some(job) = job.lock().take() {
+                    *result.lock() = Some(job.run());
+                }
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        };
+        match std::thread::Builder::new()
+            .name("nvme-flush".into())
+            .spawn(run)
+        {
+            Ok(thread) => flushing.thread = Some(thread),
+            Err(_) => {
+                if let Some(job) = job.lock().take() {
+                    *flushing.result.lock() = Some(job.run());
+                }
+            }
+        }
     }
 
     // ---- the platform front of card Z11 --------------------------------
@@ -521,6 +647,9 @@ impl Nvme {
             return Linear::Done;
         }
         let mut command = Command::parse(&entry);
+        if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
+            return Linear::Wait;
+        }
         let outcome = match tcb {
             None => done(status::INTERNAL),
             Some(tcb) if null_check && (tcb.prp1 == 0 || tcb.prp2 == 0) => {
@@ -532,7 +661,7 @@ impl Nvme {
                 if qid == 0 {
                     self.admin(&command)
                 } else {
-                    self.io(&command)
+                    self.io(qid, &command)
                 }
             }
         };
@@ -557,6 +686,9 @@ impl Nvme {
     /// CC.EN cleared: the queues, the held commands, INTMS, CC and CSTS go.
     /// AQA, ASQ and ACQ stay, and so do the features.
     fn controller_reset(&mut self) {
+        // A flush in flight is abandoned: its thread ends on its own, and
+        // the next flush starts the steps again.
+        self.flushing = None;
         self.sqs = [None; IO_QUEUES + 1];
         self.cqs.lock().queues = [None; IO_QUEUES + 1];
         self.events = 0;
@@ -913,7 +1045,7 @@ impl Nvme {
                 let outcome = if sqid == 0 {
                     self.admin(&command)
                 } else {
-                    self.io(&command)
+                    self.io(sqid, &command)
                 };
                 if let Outcome::Done(result, status) = outcome {
                     finished.push((command.cid, result, status));
@@ -1369,7 +1501,7 @@ impl Nvme {
 
     // ---- NVM commands --------------------------------------------------
 
-    fn io(&mut self, command: &Command) -> Outcome {
+    fn io(&mut self, sqid: usize, command: &Command) -> Outcome {
         if !matches!(command.opcode, 0x00 | 0x01 | 0x02 | 0x08 | 0x09) {
             return done(status::INVALID_OPCODE);
         }
@@ -1379,19 +1511,29 @@ impl Nvme {
             n if n >= 2 && n <= self.namespaces => return done(status::INVALID_FIELD),
             _ => return done(status::INVALID_NAMESPACE),
         }
+        if command.opcode == 0x00 {
+            return match self.flush(sqid, command.cid) {
+                Some(status) => done(status),
+                None => Outcome::Held,
+            };
+        }
         done(match command.opcode {
-            0x00 => self.flush(),
             0x01 | 0x02 => self.read_write(command),
             0x08 => self.write_zeroes(command),
             _ => self.dataset_management(command),
         })
     }
 
-    fn flush(&mut self) -> u16 {
-        match self.disk.flush() {
+    /// A flush: in steps on the linear queues of a controller with a
+    /// wake (`None`: it completes later), else at once.
+    fn flush(&mut self, sqid: usize, cid: u16) -> Option<u16> {
+        if self.linear && self.flush_wake.is_some() {
+            return self.start_flush(sqid, cid);
+        }
+        Some(match self.disk.flush() {
             Ok(()) => status::SUCCESS,
             Err(_) => status::INTERNAL,
-        }
+        })
     }
 
     /// The start and the count of the blocks of a command, checked against
@@ -1695,6 +1837,9 @@ impl Nvme {
         }
         let f: Vec<u32> = (0..8).map(|_| le32(take(4))).collect();
         let c: Vec<u64> = (0..4).map(|_| le64(take(8))).collect();
+        // A saved state holds no flush in flight (its owner completed it
+        // before the save), and one in flight here is abandoned.
+        self.flushing = None;
         self.config = config;
         [self.intms, self.cc, self.csts, self.aqa, self.events] = [
             words[0],

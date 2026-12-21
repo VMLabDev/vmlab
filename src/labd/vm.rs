@@ -320,6 +320,9 @@ pub struct TemplateParts {
     /// The macOS boot set a `macos-m1` template carries beside its disk
     /// (phase macos-m1, A2): what its clone boots, with no m1n1.
     pub template_macos: Option<crate::template::macos::BootSet>,
+    /// The converted boot logo a template carries beside its disk (card
+    /// #2887): what a clone that names no `boot_logo` of its own shows.
+    pub template_boot_logo: Option<PathBuf>,
 }
 
 /// Whether an agent connect waits on a replacement of the agent in progress
@@ -1084,6 +1087,134 @@ impl VmInstance {
         }
     }
 
+    /// Which firmware shows this VM's boot logo, and so the form it is
+    /// staged in: SeaBIOS on x86_64 (card #2887), vmlab's EDK2 builds on
+    /// x86_64 OVMF, aarch64 AAVMF and riscv64 RISCV_VIRT (card #2888).
+    /// `None` for a board machine, whose boot stage draws its own: the
+    /// Raspberry Pi's firmware and the Apple M1's m1n1, which the user
+    /// supplies and vmlab does not build.
+    fn boot_logo_kind(&self, t: &TemplateParts) -> Option<qemu::bootsplash::Kind> {
+        use qemu::bootsplash::Kind;
+        if t.resolved.board.is_some() {
+            return None;
+        }
+        match qemu::qemu_arch(&t.resolved.arch) {
+            "x86_64" if t.resolved.firmware == Some(crate::profiles::FirmwareKind::Ovmf) => {
+                Some(Kind::Edk2)
+            }
+            "x86_64" => Some(Kind::Seabios),
+            "aarch64" | "riscv64" => Some(Kind::Edk2),
+            _ => None,
+        }
+    }
+
+    /// The logo this VM's settings ask for, in `kind`'s form (cards #2887,
+    /// #2888): its own `boot_logo` converted, else the splash its template
+    /// sealed (converted again for EDK2); `None` for this build's vmlab logo.
+    fn wanted_boot_logo(
+        &self,
+        t: &TemplateParts,
+        kind: qemu::bootsplash::Kind,
+    ) -> Result<Option<Vec<u8>>> {
+        let owner = format!("vm \"{}\"", self.cfg.name);
+        if let Some(path) = &self.cfg.boot_logo {
+            return qemu::bootsplash::convert_file_for(kind, &owner, path).map(Some);
+        }
+        let Some(path) = &t.template_boot_logo else {
+            return Ok(None);
+        };
+        let sealed = std::fs::read(path).with_context(|| {
+            format!(
+                "{owner}: reading its template's boot logo {}",
+                path.display()
+            )
+        })?;
+        match kind {
+            qemu::bootsplash::Kind::Seabios => Ok(Some(sealed)),
+            qemu::bootsplash::Kind::Edk2 => kind.convert(&sealed).map(Some).map_err(|why| {
+                anyhow::anyhow!("{owner}: its template's boot logo {} {why}", path.display())
+            }),
+        }
+    }
+
+    /// The logo a restore of snapshot `snap` puts back, when it has one to
+    /// put back (card #2887): `Some(Some(logo))` the one the snapshot kept,
+    /// `Some(None)` vmlab's for a snapshot that kept none of a VM that has
+    /// since shown its own.
+    fn restored_boot_logo(&self, snap: &str) -> Option<(qemu::bootsplash::Kind, Option<Vec<u8>>)> {
+        let kind = self.boot_logo_kind(&self.template())?;
+        qemu::bootsplash::for_restore(
+            kind,
+            &self.dirs.local,
+            self.dirs.firmware_state().kept_logo(snap, kind),
+        )
+        .map(|logo| (kind, logo))
+    }
+
+    /// Whether the logo the VM runs differs from `logo` (`None`: this
+    /// build's), so that a snapshot of `logo` cannot be loaded into it.
+    fn runs_another_boot_logo(&self, kind: qemu::bootsplash::Kind, logo: Option<&[u8]>) -> bool {
+        qemu::bootsplash::staged(kind, &self.dirs.local).as_deref() != logo.or(kind.default_logo())
+    }
+
+    /// Stage `logo` (`None`: this build's) as the logo the VM boots next,
+    /// kept until its settings ask for another logo than they do now (card
+    /// #2887).
+    fn pin_boot_logo(&self, kind: qemu::bootsplash::Kind, logo: Option<&[u8]>) -> Result<()> {
+        let wanted = match self.wanted_boot_logo(&self.template(), kind) {
+            Ok(wanted) => wanted,
+            Err(error) => {
+                // The next start reports it; the restore still puts the
+                // snapshot's logo back.
+                tracing::warn!(vm = %self.cfg.name, "{error:#}");
+                logo.map(<[u8]>::to_vec)
+            }
+        };
+        qemu::bootsplash::pin(kind, &self.dirs.local, logo, wanted.as_deref())
+            .with_context(|| format!("{}: putting back the snapshot's boot logo", self.cfg.name))
+    }
+
+    /// Keep the logo the VM boots with snapshot `name` (card #2887).
+    fn keep_boot_logo(&self, name: &str) {
+        let Some(kind) = self.boot_logo_kind(&self.template()) else {
+            return;
+        };
+        let logo = qemu::bootsplash::custom(kind, &self.dirs.local);
+        if let Err(error) = self
+            .dirs
+            .firmware_state()
+            .keep_logo(name, kind, logo.as_deref())
+        {
+            tracing::warn!(vm = %self.cfg.name, snapshot = name, "{error:#}");
+        }
+    }
+
+    /// The logo a start stages, as (SeaBIOS splash, EDK2 BMP): at most one
+    /// of them (cards #2887, #2888). A `boot_logo` on a machine no firmware
+    /// of vmlab's shows it on is refused (lab load refuses a declared
+    /// `board`; this is the board a template brings).
+    fn stage_boot_logo(&self, t: &TemplateParts) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+        let Some(kind) = self.boot_logo_kind(t) else {
+            if self.cfg.boot_logo.is_some() {
+                bail!(
+                    "vm \"{}\": {}",
+                    self.cfg.name,
+                    crate::qemu::bootsplash::BOARD_REFUSAL
+                );
+            }
+            return Ok((None, None));
+        };
+        let staged = qemu::bootsplash::stage(
+            kind,
+            &self.dirs.local,
+            self.wanted_boot_logo(t, kind)?.as_deref(),
+        )?;
+        Ok(match kind {
+            qemu::bootsplash::Kind::Seabios => (staged, None),
+            qemu::bootsplash::Kind::Edk2 => (None, staged),
+        })
+    }
+
     fn build_paths(
         &self,
         t: &TemplateParts,
@@ -1103,6 +1234,7 @@ impl VmInstance {
                 self.cfg.name
             );
         }
+        let (bootsplash, boot_logo) = self.stage_boot_logo(t)?;
         Ok(VmPaths {
             apple_smc_osk: if t.resolved.apple_smc {
                 (self.host_config)()?.apple_smc_osk
@@ -1149,13 +1281,8 @@ impl VmInstance {
             } else {
                 None
             },
-            bootsplash: if qemu::qemu_arch(&t.resolved.arch) == "x86_64"
-                && t.resolved.firmware != Some(crate::profiles::FirmwareKind::Ovmf)
-            {
-                Some(qemu::bootsplash::install(&self.dirs.local)?)
-            } else {
-                None
-            },
+            bootsplash,
+            boot_logo,
             tpm_sock: t.resolved.tpm.then(|| self.dirs.tpm_sock()),
             serial_log: Some(self.dirs.logs.join("serial.log")),
             hypervisor_shares,
@@ -2258,6 +2385,7 @@ impl VmInstance {
                     .save(name, "disk0", &refs)
                     .await
                     .map_err(super::machine::SnapshotCaptureError::of_save)?;
+                self.keep_boot_logo(name);
                 Ok(true)
             }
             PowerState::Stopped => {
@@ -2273,18 +2401,19 @@ impl VmInstance {
                     .into());
                 }
                 let state = self.dirs.firmware_state();
-                let name = name.to_owned();
+                let snap = name.to_owned();
                 super::machine::finish_offline_snapshot(guard, async move {
                     // Read-only, so what it refuses is no attempt: a pending
                     // entry would ask for a delete, and the delete of a name
                     // a disk already holds removes that older snapshot.
-                    if let Err(refusal) = refuse_held_name(&disks, &name).await {
+                    if let Err(refusal) = refuse_held_name(&disks, &snap).await {
                         return Ok(Err(refusal));
                     }
-                    capture_offline(&disks, &state, &name).await.map(Ok)
+                    capture_offline(&disks, &state, &snap).await.map(Ok)
                 })
                 .await
                 .map_err(Attempted)??;
+                self.keep_boot_logo(name);
                 Ok(false)
             }
             // Capturing must not change the guest, and waking it would.
@@ -2309,18 +2438,41 @@ impl VmInstance {
         if online && let Some(why) = self.online_snapshot_refusal().await {
             bail!("{why}");
         }
+        // The boot logo is a firmware input the snapshot holds by digest, so
+        // a machine running another one cannot load it (card #2887): it is
+        // stopped, and started again on the snapshot's for the load.
+        let logo = self.restored_boot_logo(snap);
+        if online
+            && let Some((kind, logo)) = &logo
+            && self.power_state().await != PowerState::Stopped
+            && self.runs_another_boot_logo(*kind, logo.as_deref())
+        {
+            self.stop_ladder(true).await?;
+            self.settle_stopped(Duration::from_secs(60))
+                .await
+                .with_context(|| format!("{} did not stop for restore", self.cfg.name))?;
+        }
         // A stopped VM is started for the load through the normal start, so
         // the NIC wiring and the lifecycle events stay in one place, but
         // quiescent: its CPUs stay paused until the load has replaced what
         // they would run, so no guest boots from the present disks and goes
         // on the lab network first (snapshots N4, snapshots-2 N17).
         let fresh = online && self.power_state().await == PowerState::Stopped;
+        if online && let Some((kind, logo)) = &logo {
+            self.pin_boot_logo(*kind, logo.as_deref())?;
+        }
         if fresh {
             Arc::clone(&self)
                 .launch(Arc::clone(&lab), None, Startup::Quiescent)
                 .await?;
         }
         let loaded = self.load_snapshot(snap, online, hold, fresh).await;
+        if !online
+            && loaded.is_ok()
+            && let Some((kind, logo)) = &logo
+        {
+            self.pin_boot_logo(*kind, logo.as_deref())?;
+        }
         if fresh && let Err(error) = loaded {
             // It was stopped, and the guest it was started for never ran:
             // it goes back to stopped rather than boot the present disks.

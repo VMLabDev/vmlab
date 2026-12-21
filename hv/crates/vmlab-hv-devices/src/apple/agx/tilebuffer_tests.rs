@@ -4,6 +4,8 @@
 //! end-of-tile program (F4, F5 of `GZ26-REPORT.md`), the samples of the
 //! job and its sample locations (GX18). None of them needs a device.
 
+use std::collections::HashMap;
+
 use ash::vk;
 use vmlab_hv_agx::program::{Program, decode_run};
 
@@ -48,6 +50,18 @@ fn imgwblk(slot: u8, format: u8) -> String {
     format!("b1800080{slot:02x}4a0000{format:02x}00")
 }
 
+/// No uniform half whose value is known.
+fn none() -> HashMap<u16, u16> {
+    HashMap::new()
+}
+
+/// `mov r0l, u2l`: the 16-bit `mov` of `vmlab_hv_agx::isa` (opcode
+/// `1111110`, `mov` in bits 26:27 and 38:39) with destination field 0
+/// (`r0l`) and source field 0x104 (a 16-bit uniform, half 4), the fields
+/// as that table decodes them. Written from our table, not taken from a
+/// program of Apple's (YS2).
+const MOV_R0L_U2L: &str = "7e0004098000";
+
 fn program(main: &str) -> Program {
     Program {
         preamble: None,
@@ -66,11 +80,72 @@ fn the_stores_of_an_end_of_tile_program_are_its_offsets_and_formats() {
         ldimm(8),
         imgwblk(1, 0x0d)
     );
-    let stores = background::tile_stores(&program(&code)).unwrap();
+    let stores = background::tile_stores(&program(&code), &none()).unwrap();
     assert_eq!(stores, [store(0, 0, "i32"), store(8, 1, "srgba8")]);
     // An offset that is no constant loaded before the store.
-    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
+    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
     assert!(why.contains("not a constant"), "{why}");
+}
+
+/// Card #2867, GPU YC5, stop G15: Apple's driver of 13.5 moves the tile
+/// offset from a uniform half its USC words fill (`mov r0l, u<n>`, then
+/// the store). That half's value is the store's offset; a half no word
+/// fills is no constant, and the refusal names what wrote the register.
+#[test]
+fn a_tile_offset_moved_from_a_known_uniform_half_is_the_stores_offset() {
+    let code = program(&format!("{MOV_R0L_U2L}{}8800", imgwblk(0, 0x0d)));
+    let mov = &code.main[0];
+    assert_eq!(mov.op, vmlab_hv_agx::isa::Op::Mov);
+    assert_eq!(
+        (mov.srcs[0].kind, mov.srcs[0].value, mov.srcs[0].size),
+        (vmlab_hv_agx::isa::Kind::Uniform, 4, 16)
+    );
+    assert_eq!((mov.dests[0].value, mov.dests[0].size), (0, 16));
+    let uniforms = HashMap::from([(4, 8), (5, 0)]);
+    let stores = background::tile_stores(&code, &uniforms).unwrap();
+    assert_eq!(stores, [store(8, 0, "srgba8")]);
+    // The half is not filled by any uniform word.
+    let why = background::tile_stores(&code, &HashMap::from([(5, 8)])).unwrap_err();
+    assert!(why.contains("not a constant"), "{why}");
+    assert!(why.contains("Mov at +0x0 wrote it"), "{why}");
+    // A load of the offset from memory is named by its writer too.
+    let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
+    assert!(
+        why.contains("nothing before it in its part wrote it"),
+        "{why}"
+    );
+}
+
+/// G15 in the translation of the end-of-tile program (the check of
+/// `background::end_of_tile`): the store whose offset a `mov` from a
+/// uniform half gives translates when the bindings give that half's value,
+/// to a store of the target behind that offset, and is refused without it.
+#[test]
+fn an_end_of_tile_store_of_an_offset_from_a_known_uniform_half_translates() {
+    use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+    let code = program(&format!("{MOV_R0L_U2L}{}8800", imgwblk(0, 0x0d)));
+    let mut bindings = Bindings {
+        tile: vec![(8, 0)],
+        samples: 1,
+        ..Bindings::default()
+    };
+    let why = translate(&code, Stage::Compute, &bindings)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("not a known constant"), "{why}");
+    bindings.uniform_values = vec![(4, 8)];
+    let t = translate(&code, Stage::Compute, &bindings).unwrap();
+    let tiles: Vec<u32> = t.interface.tiles.iter().map(|i| i.slot).collect();
+    let images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();
+    assert_eq!((tiles, images), (vec![0], vec![0]));
+    // Another value of the half is another offset, here of no target.
+    bindings.uniform_values = vec![(4, 16)];
+    let why = translate(&code, Stage::Compute, &bindings)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("no render target at tile offset 16"), "{why}");
 }
 
 /// Reviewer note F1 of #1845: the main program does not start with the
@@ -83,14 +158,13 @@ fn a_main_program_store_of_an_offset_the_preamble_set_is_refused() {
         preamble: Some(decode_run(&hex(&format!("{}8800", ldimm(8))), "preamble").unwrap()),
         main: decode_run(&hex(&main), "main").unwrap(),
     };
-    let why =
-        background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09)))).unwrap_err();
+    let why = background::tile_stores(&with_preamble(format!("{}8800", imgwblk(0, 0x09))), &none())
+        .unwrap_err();
     assert!(why.contains("set only in the preamble"), "{why}");
-    let stores = background::tile_stores(&with_preamble(format!(
-        "{}{}8800",
-        ldimm(4),
-        imgwblk(0, 0x09)
-    )))
+    let stores = background::tile_stores(
+        &with_preamble(format!("{}{}8800", ldimm(4), imgwblk(0, 0x09))),
+        &none(),
+    )
     .unwrap();
     assert_eq!(stores, [store(4, 0, "i32")]);
 }
@@ -318,4 +392,573 @@ fn a_render_of_no_render_target_draws_the_layers_of_its_vertex_job() {
         "a render of 6 layers whose end-of-tile program stores one layer"
     );
     assert_eq!(render_layers(&[one], false, Some(1)), Ok(1));
+}
+
+/// Card #2867, GPU YC5, stop G16: a program whose code goes on past its
+/// first page, into a page that does not map, is refused naming why the
+/// bytes before it were not a whole program and the page that failed,
+/// not the program's start alone. Eight `ldimm r0, 0` end the first page
+/// with no `stop`; the next page has no entry.
+#[test]
+fn a_program_that_runs_into_a_page_that_does_not_map_names_that_page() {
+    use vm_memory::{Bytes, GuestAddress};
+
+    use super::uat::{PAGE, UserVm};
+    use crate::GuestMemory;
+
+    const RAM: u64 = 0x8_0000_0000;
+    const TTBS: u64 = RAM;
+    const SLOT: u32 = 1;
+    const VALID: u64 = 3;
+    const BASE: u64 = 0x2_0000_0000;
+    let memory = GuestMemory::from_ranges(&[(GuestAddress(RAM), 1 << 20)]).unwrap();
+    // The tables: the first at RAM + 1 page, then one table a level, then
+    // the code's page.
+    let (l2, l1, l0, code) = (RAM + PAGE, RAM + 2 * PAGE, RAM + 3 * PAGE, RAM + 4 * PAGE);
+    let at = |table: u64, shift: u32| GuestAddress(table + ((BASE >> shift) & 0x7ff) * 8);
+    memory
+        .write_obj(l2 | 1, GuestAddress(TTBS + u64::from(SLOT) * 16))
+        .unwrap();
+    memory.write_obj(l1 | VALID, at(l2, 36)).unwrap();
+    memory.write_obj(l0 | VALID, at(l1, 25)).unwrap();
+    memory
+        .write_obj(code | VALID | (1 << 10), at(l0, 14))
+        .unwrap();
+    let start = PAGE - 0x30;
+    memory
+        .write_slice(&hex(&ldimm(0).repeat(8)), GuestAddress(code + start))
+        .unwrap();
+    let mut users = UserVm::new(memory, TTBS);
+    let list = target::UscList {
+        shader: Some(start as u32),
+        ..Default::default()
+    };
+    let why = background::program(&mut users, SLOT, BASE, &list, "the background program")
+        .err()
+        .unwrap();
+    assert!(why.contains("the code ends with no stop"), "{why}");
+    assert!(
+        why.contains(&format!(
+            "in its first 0x30 bytes, and the page at {:#x}",
+            BASE + PAGE
+        )),
+        "{why}"
+    );
+}
+
+// ---------------------------------------------------------------------
+// Card #2897, GPU YC7, stop G15b: the generic end-of-tile program.
+
+/// An instruction of `len` bytes, whose long form has `long` bytes, from
+/// its fields in the notation of `vmlab_hv_agx::isa`'s table (bit ranges
+/// gathered low first, a negative bound counted back from the end of the
+/// long form) and their values. Our own encoder of that table, so that a
+/// test program is written from the table and not taken from a program
+/// of Apple's (YS2); each test decodes what it wrote and checks it.
+pub(super) fn encode(len: usize, long: usize, fields: &[(&str, u64)]) -> Vec<u8> {
+    let mut word = 0u128;
+    for (spec, value) in fields {
+        let mut n = 0;
+        for range in spec.split(' ') {
+            let (a, b) = range.split_once(':').unwrap_or((range, range));
+            let at = |s: &str| s.parse::<i32>().unwrap().rem_euclid(long as i32 * 8) as u32;
+            let (a, b) = (at(a), at(b));
+            let size = b - a + 1;
+            word |= u128::from((value >> n) & ((1u64 << size) - 1)) << a;
+            n += size;
+        }
+    }
+    word.to_le_bytes()[..len].to_vec()
+}
+
+/// The table at the address in uniform halves 0 to 3: the tile offset and
+/// the texture state slot of each render target, 32 bits each.
+pub(super) const GENERIC_TABLE: [u32; 4] = [0, 0, 4, 1];
+
+/// A generic end-of-tile program of our own in the form of G15b: the
+/// offsets and slots loaded from memory in a loop over the targets, and
+/// the store through a texture slot in a register. Uniform halves 0 to 3
+/// hold the table's address ([`GENERIC_TABLE`]), half 4 the count of
+/// targets.
+///
+/// ```text
+///  0: ldimm   r1, 0
+///  6: load    r2_r3, u0_u1, r1, i32, xy, lsl 1   ; table + 8 * r1
+/// 14: imgwblk r2l, r3l (a texture slot in a register), 2d, u8norm
+/// 24: iadd    r1, r1, 1
+/// 32: while   ult r1, u2l, nest 1
+/// 38: jmp_any 6
+/// 44: pop_exec 1
+/// 50: stop
+/// ```
+pub(super) fn generic_eot() -> Vec<u8> {
+    // A 32-bit register `r<half / 2>` in the encodings `alu` and `add`:
+    // the low bits, the hint "none" (1) in bits 6 and 7, 32 bits in bit 9.
+    let reg32 = |half: u64| half | 1 << 6 | 1 << 9;
+    let mut code = Vec::new();
+    // ldimm32 (6 bytes): r1 is half 2, 32 bits (bit 1 of the dalu field).
+    code.extend(encode(
+        6,
+        8,
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", 0),
+        ],
+    ));
+    // load (8 bytes, the length bit 47): into halves 4 to 7, 32 bits, mask
+    // xy; base uniform half 0 (bit 8 of membase); index half 2 zero-extended
+    // (bit 17 of memindex); format i32 (2); lsl 1.
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:6", 0b000_0101),
+            ("26 46", 0b11),
+            ("10:15 40:41 49 52:55", 4 | 1 << 8 | 0b0011 << 9),
+            ("16:19 36:39 27", 1 << 8),
+            ("20:23 32:35 56:63 24 25", 2 | 1 << 17),
+            ("42:43", 1),
+            ("7:9 48", 2),
+            ("47", 1),
+        ],
+    ));
+    // imgwblk (10 bytes, the length bit 15): offset half 4, the texture a
+    // 16-bit register (kind 0b01) half 6, lod an immediate 0 (bit 31),
+    // 2d (2), u8norm (4).
+    code.extend(encode(
+        10,
+        10,
+        &[
+            ("0:7", 0b1011_0001),
+            ("43 46 67", 0b111),
+            ("15", 1),
+            ("9:14 56:57", 4),
+            ("32:37 62:63 38:39", 6 | 0b01 << 8),
+            ("31", 1),
+            ("40:42 55", 2),
+            ("8 64:66", 4),
+        ],
+    ));
+    // iadd (8 bytes): r1 = r1 + 1, 32 bits (dalu64 0b01 in bits 1 and 2).
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:5 15", 0b000_1110),
+            ("7:14 44:45", 1 << 3 | 0b01 << 1),
+            ("16:26 42:43", reg32(2)),
+            ("28:38 40:41", 1),
+        ],
+    ));
+    // while ult (1) r1, u2l (a 16-bit uniform: 0b01 in bits 8 and 9), nest 1.
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b101_0010),
+            ("9:10", 0b10),
+            ("11:12", 1),
+            ("13:15 8", 1),
+            ("16:25 -6:-5", reg32(2)),
+            ("28:37 -8:-7", 4 | 1 << 8),
+        ],
+    ));
+    // jmp_any back to the load.
+    code.extend(encode(
+        6,
+        6,
+        &[("0:15", 0xc000), ("16:47", (-32i32) as u32 as u64)],
+    ));
+    // pop_exec 1.
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+    ));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    code
+}
+
+/// The uniform halves of [`generic_eot`]: the table at `table`, `count`
+/// targets.
+pub(super) fn generic_uniforms(table: u64, count: u16) -> HashMap<u16, u16> {
+    let mut u: HashMap<u16, u16> = (0..4).map(|k| (k, (table >> (16 * k)) as u16)).collect();
+    u.insert(4, count);
+    u
+}
+
+/// The table of [`GENERIC_TABLE`] at `TABLE` in a memory of our own.
+const TABLE: u64 = 0x1_2345_6700;
+
+fn table_memory(va: u64, buf: &mut [u8]) -> Result<(), String> {
+    let bytes: Vec<u8> = GENERIC_TABLE.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let at = va
+        .checked_sub(TABLE)
+        .map(|a| a as usize)
+        .filter(|a| a + buf.len() <= bytes.len())
+        .ok_or_else(|| format!("nothing maps {va:#x}"))?;
+    buf.copy_from_slice(&bytes[at..at + buf.len()]);
+    Ok(())
+}
+
+/// G15b: the generic end-of-tile program of our own, its offsets loaded
+/// from memory in a loop over two targets and its texture slot in a
+/// register, decodes as written; the constant reading refuses it, and run
+/// as a program it stores each target once, from the offset and into the
+/// slot its table gives.
+#[test]
+fn the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets() {
+    use vmlab_hv_agx::isa::{Kind, Op};
+    let code = program(
+        &generic_eot()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    );
+    let ops: Vec<(usize, Op)> = code.main.iter().map(|i| (i.offset, i.op)).collect();
+    assert_eq!(
+        ops,
+        [
+            (0, Op::Ldimm32),
+            (6, Op::Load),
+            (14, Op::Imgwblk),
+            (24, Op::Iadd),
+            (32, Op::WhileIcmp),
+            (38, Op::JmpAny),
+            (44, Op::PopExec),
+            (50, Op::Stop)
+        ]
+    );
+    let load = &code.main[1];
+    assert_eq!(
+        (load.dests[0].value, load.dests[0].size, load.dests[0].count),
+        (4, 32, 2)
+    );
+    assert_eq!(
+        (load.srcs[0].kind, load.srcs[0].value, load.srcs[0].size),
+        (Kind::Uniform, 0, 64)
+    );
+    assert_eq!(
+        (load.srcs[1].kind, load.srcs[1].value, load.srcs[1].sx),
+        (Kind::Reg, 2, false)
+    );
+    assert_eq!(load.modifier("shift"), Some(1));
+    let wb = &code.main[2];
+    assert_eq!((wb.srcs[0].kind, wb.srcs[0].value), (Kind::Reg, 4));
+    assert_eq!(wb.srcs[1].kind, Kind::None);
+    assert_eq!(
+        (wb.srcs[2].kind, wb.srcs[2].value, wb.srcs[2].size),
+        (Kind::Reg, 6, 16)
+    );
+    assert_eq!((wb.srcs[4].kind, wb.srcs[4].value), (Kind::Imm, 0));
+    let w = &code.main[4];
+    assert_eq!(w.immediate("nest"), Some(1));
+    assert_eq!(
+        (w.srcs[0].kind, w.srcs[0].value, w.srcs[0].size),
+        (Kind::Reg, 2, 32)
+    );
+    assert_eq!(
+        (w.srcs[1].kind, w.srcs[1].value, w.srcs[1].size),
+        (Kind::Uniform, 4, 16)
+    );
+
+    let uniforms = generic_uniforms(TABLE, 2);
+    let why = background::tile_stores(&code, &uniforms).unwrap_err();
+    assert!(why.contains("Load at +0x6 wrote it"), "{why}");
+    let run = super::eot::run(&code, &uniforms, &mut table_memory).unwrap();
+    assert_eq!(run.stores, [store(0, 0, "u8norm"), store(4, 1, "u8norm")]);
+    assert_eq!((run.loads, run.reached), (2, 2));
+    // The stores give the tilebuffer of the two targets.
+    let mut targets = [at(0, Format::Rgba8Unorm), at(1, Format::Bgra8Unorm)];
+    let tile = target::tilebuffer(&mut targets, &run.stores).unwrap();
+    assert_eq!(tile.offsets, [(0, 0), (4, 1)]);
+    // One target: the loop runs once.
+    let run = super::eot::run(&code, &generic_uniforms(TABLE, 1), &mut table_memory).unwrap();
+    assert_eq!(run.stores, [store(0, 0, "u8norm")]);
+}
+
+/// What a run of the generic program refuses by name: a table that does
+/// not read, and a loop whose count is a uniform half that no word fills,
+/// which the thread cannot know before it runs.
+#[test]
+fn a_run_of_the_generic_end_of_tile_program_refuses_what_it_cannot_know() {
+    let code = program(
+        &generic_eot()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    );
+    let why = super::eot::run(
+        &code,
+        &generic_uniforms(TABLE + 0x100, 2),
+        &mut table_memory,
+    )
+    .unwrap_err();
+    assert!(
+        why.starts_with("the main at +0x6: load: a read of 4 byte(s) at "),
+        "{why}"
+    );
+    let mut uniforms = generic_uniforms(TABLE, 2);
+    uniforms.remove(&4);
+    let why = super::eot::run(&code, &uniforms, &mut table_memory).unwrap_err();
+    assert!(
+        why.starts_with("the main at +0x20: while_icmp: a condition on a value"),
+        "{why}"
+    );
+}
+
+/// Run m1 of card #2897: the generic program of Apple's driver branches on
+/// a float condition before its stores. The run takes `if` on a float
+/// comparison where both sources are known, as the translation compares
+/// them, and refuses it, naming the source, where one is not. Our own
+/// program: the offset 8, then 4 only where the 16-bit float of uniform
+/// half 0 is below 0.0.
+///
+/// ```text
+///  0: ldimm   r2, 8
+///  6: if      flt u0l, 0.0, nest 1
+/// 12: ldimm   r2, 4
+/// 18: pop_exec 1
+/// 24: imgwblk r2l, ts0, 2d, u8norm
+/// 34: stop
+/// ```
+#[test]
+fn a_run_takes_a_float_condition_on_known_values() {
+    use vmlab_hv_agx::isa::{Kind, Op};
+    let ldimm_r2 = |v: u64| {
+        encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", 4 << 2 | 2),
+                ("16:47", v),
+            ],
+        )
+    };
+    let mut code = ldimm_r2(8);
+    // if_fcmp: the first source a 16-bit uniform (0b01 in bits 8 and 9 of
+    // the float encoding), the second the minifloat immediate 0.
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b100_0010),
+            ("9:10", 0b00),
+            ("11:12", 1),
+            ("13:15 8", 1),
+            ("16:27 -6:-5", 1 << 8),
+            ("28:39 -8:-7", 0),
+        ],
+    ));
+    code.extend(ldimm_r2(4));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+    ));
+    code.extend(encode(
+        10,
+        10,
+        &[
+            ("0:7", 0b1011_0001),
+            ("43 46 67", 0b111),
+            ("15", 1),
+            ("9:14 56:57", 4),
+            ("31", 1),
+            ("40:42 55", 2),
+            ("8 64:66", 4),
+        ],
+    ));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let f = &code.main[1];
+    assert_eq!((f.op, f.offset), (Op::IfFcmp, 6));
+    assert_eq!(
+        (f.srcs[0].kind, f.srcs[0].value, f.srcs[0].size),
+        (Kind::Uniform, 0, 16)
+    );
+    assert_eq!((f.srcs[1].kind, f.srcs[1].value), (Kind::Fimm, 0));
+    assert_eq!(vmlab_hv_agx::isa::minifloat(0), 0.0);
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    // -1.0 and 1.0 as halves.
+    for (half, offset) in [(0xbc00u16, 4u32), (0x3c00, 8)] {
+        let run = super::eot::run(&code, &HashMap::from([(0, half)]), &mut nothing).unwrap();
+        assert_eq!(run.stores, [store(offset, 0, "u8norm")], "{half:#x}");
+    }
+    let why = super::eot::run(&code, &none(), &mut nothing).unwrap_err();
+    assert_eq!(
+        why,
+        "the main at +0x6: if_fcmp: a float condition on a value the thread cannot know before it runs (uniform half 0, which no uniform word fills)"
+    );
+}
+
+/// Run m2 of card #2897: a refusal of a value the thread cannot know
+/// names where it came from through the instructions that carried it, so
+/// that a stop of Apple's program is named by what it reads. Our own
+/// program: a special register, moved, then used as the tile offset.
+///
+/// ```text
+///  0: mov     r3l, thread_in_grid_x
+///  4: mov     r2l, r3l
+/// 10: imgwblk r2l, ts0, 2d, u8norm
+/// 20: stop
+/// ```
+#[test]
+fn a_refusal_of_an_unknown_value_names_where_it_came_from() {
+    use vmlab_hv_agx::isa::Op;
+    // mfsr: r3l (half 6, 16 bits) from special register 80.
+    let mut code = encode(
+        4,
+        4,
+        &[
+            ("0:6 15", 0b0111_0010),
+            ("7:14 -4:-3", 6 << 2),
+            ("16:21 26:27", 80),
+        ],
+    );
+    // mov (16 bits): r2l (half 4) from r3l, hint "none".
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b111_1110),
+            ("26:27 38:39", 0b1010),
+            ("7:14 -4:-3", 4 << 2),
+            ("16:25 -6:-5", 6 | 1 << 6),
+        ],
+    ));
+    code.extend(encode(
+        10,
+        10,
+        &[
+            ("0:7", 0b1011_0001),
+            ("43 46 67", 0b111),
+            ("15", 1),
+            ("9:14 56:57", 4),
+            ("31", 1),
+            ("40:42 55", 2),
+            ("8 64:66", 4),
+        ],
+    ));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let ops: Vec<(usize, Op)> = code.main.iter().map(|i| (i.offset, i.op)).collect();
+    assert_eq!(
+        ops,
+        [
+            (0, Op::Mfsr),
+            (4, Op::Mov),
+            (10, Op::Imgwblk),
+            (20, Op::Stop)
+        ]
+    );
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    let why = super::eot::run(&code, &none(), &mut nothing).unwrap_err();
+    assert_eq!(
+        why,
+        "the main at +0xa: imgwblk: a tile offset of a value the thread cannot know before it runs (register half 4, written by mov at +0x4, from the special register thread_in_grid_x read at +0x0)"
+    );
+}
+
+/// Run m4 of card #2897: the generic program of Apple's driver counts with
+/// `popcnt` before its first branch. The run computes `popcnt`, `ffs`,
+/// `bitrev` and `intl` as the translation does. Our own program: three
+/// stores whose offsets are the count of the set bits of uniform half 0,
+/// the index of its highest set bit, and the interleave of halves 0 and 2.
+///
+/// ```text
+///  0: popcnt  r2l, u0l
+///  6: ffs     r3l, u0l
+/// 12: intl    r4l, u0l, u1l
+/// 18: imgwblk r2l, ts0
+/// 28: imgwblk r3l, ts1
+/// 38: imgwblk r4l, ts2
+/// 48: stop
+/// ```
+#[test]
+fn a_run_counts_bits_as_the_translation_does() {
+    use vmlab_hv_agx::isa::Op;
+    let unary = |kind: u64, dest: u64| {
+        encode(
+            6,
+            6,
+            &[
+                ("0:6", 0b011_1110),
+                ("26:27", kind),
+                ("7:14 -4:-3", dest << 2),
+                ("16:25 42:43", 1 << 8),
+            ],
+        )
+    };
+    let wb = |half: u64, slot: u64| {
+        encode(
+            10,
+            10,
+            &[
+                ("0:7", 0b1011_0001),
+                ("43 46 67", 0b111),
+                ("15", 1),
+                ("9:14 56:57", half),
+                ("32:37 62:63 38:39", slot),
+                ("31", 1),
+                ("40:42 55", 2),
+                ("8 64:66", 4),
+            ],
+        )
+    };
+    let mut code = unary(0b10, 4);
+    code.extend(unary(0b11, 6));
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b011_1110),
+            ("7:14 -4:-3", 8 << 2),
+            ("16:25 42:43", 1 << 8),
+            ("28:37 40:41", 2 | 1 << 8),
+        ],
+    ));
+    code.extend(wb(4, 0));
+    code.extend(wb(6, 1));
+    code.extend(wb(8, 2));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let ops: Vec<Op> = code.main.iter().map(|i| i.op).collect();
+    assert_eq!(
+        ops,
+        [
+            Op::Popcnt,
+            Op::Ffs,
+            Op::Intl,
+            Op::Imgwblk,
+            Op::Imgwblk,
+            Op::Imgwblk,
+            Op::Stop
+        ]
+    );
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    let run = super::eot::run(&code, &HashMap::from([(0, 0x00f0), (2, 1)]), &mut nothing).unwrap();
+    assert_eq!(
+        run.stores,
+        [
+            store(4, 0, "u8norm"),
+            store(7, 1, "u8norm"),
+            store(0x5502, 2, "u8norm")
+        ]
+    );
+    // No bit set: `ffs` gives -1, whose low half is the offset.
+    let run = super::eot::run(&code, &HashMap::from([(0, 0), (2, 0)]), &mut nothing).unwrap();
+    assert_eq!(
+        run.stores,
+        [
+            store(0, 0, "u8norm"),
+            store(0xffff, 1, "u8norm"),
+            store(0, 2, "u8norm")
+        ]
+    );
 }
