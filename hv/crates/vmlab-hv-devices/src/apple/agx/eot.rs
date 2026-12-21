@@ -49,6 +49,9 @@ use super::target::TileStore;
 /// about 2,000 instructions and loops once a render target, at most 8.
 pub const MAX_STEPS: usize = 1 << 18;
 
+/// A counter `r0l` of a run of a dispatch that the run does not know.
+const UNKNOWN: u16 = u16::MAX;
+
 /// The register file: 256 halves (r0l to r127h).
 const REG_HALVES: usize = 256;
 
@@ -110,12 +113,132 @@ pub fn run(
         cause: None,
         read,
         out: Run::default(),
+        exec: Vec::new(),
+        unknown_flow: None,
+        stored: HashMap::new(),
+        last_load: None,
+        loads_known: 0,
+        textures_known: 0,
     };
     if let Some(code) = &program.preamble {
         m.part(code, "preamble")?;
     }
     m.part(&program.main, "main")?;
     Ok(m.out)
+}
+
+/// What a run of a dispatch did ([`dispatch`]), for the log of the renderer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dispatch {
+    /// The instructions of both parts as read, and as given back.
+    pub read: usize,
+    pub kept: usize,
+    /// The bytes of the main part as read, and as given back.
+    pub read_bytes: usize,
+    pub kept_bytes: usize,
+    /// The instructions run, and the `load`s among them.
+    pub steps: usize,
+    pub loads: usize,
+    /// The first condition the run could not know, where one was met:
+    /// from there each thread may take either way.
+    pub unknown: Option<String>,
+    /// The passes of a `load` given as the values it loaded, and of a
+    /// sample given the texture state slot its register held.
+    pub loads_known: usize,
+    pub textures_known: usize,
+}
+
+/// G26 of card #2903 (GPU YC8, Q6 = O2 of the operator, card #2906): the
+/// generic background program that Apple's driver gives the first pass of
+/// a process is a dispatch over cases, longer than the model translates.
+/// Here it is run for one thread on the job's uniforms and memory, as
+/// [`run`] runs the generic end-of-tile program, and the program given back
+/// is what the run went through, in its order: the case the dispatch
+/// reaches, with the same effect for every thread.
+///
+/// The run follows the control flow of every thread at once: each state a
+/// thread may be in, its counter `r0l` and its execution flag. A condition
+/// on values the run knows (immediates, uniforms, loads from addresses it
+/// knows, what it computes of them) is the same for every thread; a
+/// condition on any other value (a sample, a special register) may go
+/// either way, and both outcomes are kept. The program given back holds:
+///
+/// - each control flow instruction the run passes (`if`, `else`, `while`,
+///   `pop_exec`, `update_exec`), as it counts for every thread;
+/// - each other instruction the run passes where some thread may be
+///   active; one it passes where none can be writes nothing;
+/// - no jump: a forward `jmp_none` that the run takes, where no thread can
+///   be active, skips code for every thread, and one it does not take
+///   changes nothing; a backward `jmp_any` that closes a loop is taken
+///   exactly where every thread is active and not taken where none is, so
+///   the loop's passes follow one another as the run made them (the loop
+///   is unrolled). A `jmp_any` where the run cannot tell whether a thread
+///   is active is refused by name, as is every write the run refuses
+///   ([`refused`]) but the tile's, the sample mask's and the depth's, which
+///   no instruction of the program reads back;
+/// - the `stop` that ends it.
+///
+/// A `load` whose values the run knew on that pass is given as `ldimm`s of
+/// those values, and a sample whose texture state slot a register held as
+/// that slot: the translation of a background program reads no guest
+/// memory by address and no texture from a register (the YC9 runs m4 and
+/// m6 of card #2906, where the loads of a loop differ from pass to pass).
+///
+/// The run reads past [`MAX_CODE`](super::background::MAX_CODE) for this
+/// purpose only; the program given back must fit in it.
+pub fn dispatch(
+    program: &Program,
+    uniforms: &HashMap<u16, u16>,
+    read: &mut Read,
+) -> Result<(Program, Dispatch), String> {
+    let mut m = Machine {
+        uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
+        regs: [None; REG_HALVES],
+        writers: [None; REG_HALVES],
+        origins: [None; REG_HALVES],
+        at: (Op::Stop, 0),
+        cause: None,
+        read,
+        out: Run::default(),
+        exec: Vec::new(),
+        unknown_flow: None,
+        stored: HashMap::new(),
+        last_load: None,
+        loads_known: 0,
+        textures_known: 0,
+    };
+    let preamble = match &program.preamble {
+        Some(code) => Some(m.part_dispatch(code, "preamble")?),
+        None => None,
+    };
+    let main = m.part_dispatch(&program.main, "main")?;
+    let bytes = |code: &[Instr]| code.last().map_or(0, |i| i.offset + i.len());
+    let parts = |p: &Option<Vec<Instr>>, m: &Vec<Instr>| p.as_ref().map_or(0, Vec::len) + m.len();
+    let out = Dispatch {
+        read: parts(&program.preamble, &program.main),
+        kept: parts(&preamble, &main),
+        read_bytes: bytes(&program.main),
+        kept_bytes: bytes(&main),
+        steps: m.out.steps,
+        loads: m.out.loads,
+        unknown: m.unknown_flow,
+        loads_known: m.loads_known,
+        textures_known: m.textures_known,
+    };
+    Ok((Program { preamble, main }, out))
+}
+
+/// `ldimm` of a 16-bit value into register half `half`: the 4-byte
+/// `ldimm16` of `vmlab_hv_agx::isa`'s table (`0x62`, `0x00`, the value),
+/// its destination then set to the half.
+fn ldimm16(half: u16, value: u16) -> Result<Instr, String> {
+    let [lo, hi] = value.to_le_bytes();
+    let mut ins = isa::decode_one(&[0x62, 0x00, lo, hi], 0).map_err(|e| e.to_string())?;
+    if ins.op != Op::Ldimm16 || ins.dests.len() != 1 || ins.dests[0].size != 16 {
+        return Err("the table's ldimm16 is not of the form written".into());
+    }
+    ins.dests[0].value = i64::from(half);
+    Ok(ins)
 }
 
 struct Machine<'r, 'a> {
@@ -131,6 +254,28 @@ struct Machine<'r, 'a> {
     cause: Option<Origin>,
     read: &'r mut Read<'a>,
     out: Run,
+    /// In a run of a dispatch, each state a thread may be in: its counter
+    /// `r0l` ([`UNKNOWN`] where an instruction wrote it with a value the
+    /// run does not know) and its execution flag, sorted. The flag is
+    /// recomputed only by the control flow instructions (`translate/flow.rs`):
+    /// another instruction that writes `r0l` changes the counter alone, as
+    /// a program with no control flow uses `r0` as any register (G26 of the
+    /// YC9 run m3: the generic background program's preamble loads into it).
+    exec: Vec<(u16, bool)>,
+    /// The first control flow instruction whose condition the run of a
+    /// dispatch could not know, for a refusal.
+    unknown_flow: Option<String>,
+    /// Each uniform half the preamble stored with no value the run knows:
+    /// where, and where the register's value came from (none where not
+    /// every thread ran the store), for a refusal.
+    stored: HashMap<u16, (usize, Option<Origin>)>,
+    /// What the `load` the run of a dispatch just ran loaded, where the
+    /// run knew all of it.
+    last_load: Option<Vec<(u16, u16)>>,
+    /// The `load`s and the texture registers the run of a dispatch gave as
+    /// values.
+    loads_known: usize,
+    textures_known: usize,
 }
 
 /// A failure of one instruction, to be named with where it is.
@@ -215,6 +360,248 @@ impl Machine<'_, '_> {
         Ok(())
     }
 
+    /// A part run as a dispatch ([`dispatch`]): what the run went through.
+    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Vec<Instr>, String> {
+        self.regs = [None; REG_HALVES];
+        self.writers = [None; REG_HALVES];
+        self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
+        self.regs[0] = Some(0);
+        self.exec = vec![(0, true)];
+        let index: HashMap<usize, usize> = code
+            .iter()
+            .enumerate()
+            .map(|(n, i)| (i.offset, n))
+            .collect();
+        let end = code.last().map_or(0, |i| i.offset + i.len());
+        let mut trace: Vec<Instr> = Vec::new();
+        let mut pc = 0;
+        while let Some(ins) = code.get(pc) {
+            self.out.steps += 1;
+            self.at = (ins.op, ins.offset);
+            self.cause = Some(self.cause_of(ins));
+            if self.out.steps > MAX_STEPS {
+                return Err(format!(
+                    "the {part} at +{:#x}: more than {MAX_STEPS} instructions run",
+                    ins.offset
+                ));
+            }
+            let name =
+                |why: String| format!("the {part} at +{:#x}: {}: {why}", ins.offset, ins.op.name());
+            let any = self.exec.iter().any(|(_, a)| *a);
+            let all = self.exec.iter().all(|(_, a)| *a);
+            let mut next = pc + 1;
+            match ins.op {
+                Op::JmpAny | Op::JmpNone => {
+                    let taken = match ins.op {
+                        Op::JmpNone => !any,
+                        _ if all => true,
+                        _ if !any => false,
+                        _ => {
+                            return Err(name(format!(
+                                "a jmp_any where the run cannot tell whether a thread is active ({})",
+                                self.unknown_flow.as_deref().unwrap_or("?")
+                            )));
+                        }
+                    };
+                    if taken {
+                        let target = ins.offset as i64
+                            + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
+                        if usize::try_from(target).is_ok_and(|t| t == end) {
+                            break;
+                        }
+                        next = usize::try_from(target)
+                            .ok()
+                            .and_then(|t| index.get(&t))
+                            .copied()
+                            .ok_or_else(|| {
+                                name(format!(
+                                    "a jump to {target:#x}, not an instruction of the part"
+                                ))
+                            })?;
+                    }
+                }
+                Op::PopExec
+                | Op::IfIcmp
+                | Op::ElseIcmp
+                | Op::WhileIcmp
+                | Op::UpdateExec
+                | Op::IfFcmp
+                | Op::ElseFcmp
+                | Op::WhileFcmp => {
+                    trace.push(ins.clone());
+                    self.flow_all(ins, part).map_err(name)?;
+                }
+                Op::Stop if all => break,
+                Op::Stop if any => {
+                    // The active threads end; the others go on.
+                    trace.push(ins.clone());
+                    self.exec.retain(|(_, a)| !*a);
+                    self.sync_exec();
+                }
+                _ if !any => {
+                    refused_dispatch(ins, part == "preamble").map_err(name)?;
+                }
+                _ => {
+                    let mut given = ins.clone();
+                    if matches!(ins.op, Op::Smpf | Op::Smpi)
+                        && ins.srcs[1].kind == Kind::Reg
+                        && let Ok(Some(slot)) = self.read(&ins.srcs[1], 0, false)
+                    {
+                        given.srcs[1] = Operand {
+                            kind: Kind::Ts,
+                            value: i64::from(slot),
+                            ..ins.srcs[1]
+                        };
+                        self.textures_known += 1;
+                    }
+                    self.last_load = None;
+                    self.instr_dispatch(ins, part == "preamble", all)
+                        .map_err(name)?;
+                    match self.last_load.take() {
+                        Some(values) if ins.op == Op::Load => {
+                            for (h, v) in values {
+                                trace.push(ldimm16(h, v).map_err(name)?);
+                            }
+                            self.loads_known += 1;
+                        }
+                        _ => trace.push(given),
+                    }
+                }
+            }
+            pc = next;
+        }
+        // The part ends with its `stop`, laid out with no gap.
+        if let Some(stop) = code.last().filter(|i| i.op == Op::Stop) {
+            trace.push(stop.clone());
+        }
+        let mut at = 0;
+        for ins in &mut trace {
+            ins.offset = at;
+            at += ins.len();
+        }
+        Ok(trace)
+    }
+
+    /// `r0l` after a control flow instruction, for each value it may hold.
+    fn flow_all(&mut self, ins: &Instr, part: &str) -> Step<()> {
+        let mut memo: Option<Option<bool>> = None;
+        let mut first: Option<String> = None;
+        let mut new: Vec<(u16, bool)> = Vec::new();
+        for (v, _) in self.exec.clone() {
+            if v == UNKNOWN {
+                return Err(
+                    "r0l, which an instruction wrote with a value the run does not know".into(),
+                );
+            }
+            let mut c = || -> Step<Option<bool>> {
+                if memo.is_none() {
+                    memo = Some(match self.condition(ins) {
+                        Ok(b) => Some(b),
+                        Err(why) => {
+                            first = Some(format!(
+                                "the {part} at +{:#x}: {}: {why}",
+                                ins.offset,
+                                ins.op.name()
+                            ));
+                            None
+                        }
+                    });
+                }
+                Ok(memo.flatten())
+            };
+            for n in exec_after(ins, u32::from(v), &mut c)? {
+                let n = u16::try_from(n)
+                    .ok()
+                    .filter(|n| *n != UNKNOWN)
+                    .ok_or("r0l past 16 bits")?;
+                if !new.contains(&(n, n == 0)) {
+                    new.push((n, n == 0));
+                }
+            }
+        }
+        if self.unknown_flow.is_none() {
+            self.unknown_flow = first;
+        }
+        new.sort_unstable();
+        self.exec = new;
+        self.sync_exec();
+        Ok(())
+    }
+
+    /// `r0l` as a register: known where every thread holds one value.
+    fn sync_exec(&mut self) {
+        self.exec.sort_unstable();
+        self.exec.dedup();
+        let first = self.exec.first().map(|(v, _)| *v);
+        self.regs[0] = first.filter(|v| *v != UNKNOWN && self.exec.iter().all(|(w, _)| w == v));
+    }
+
+    /// One instruction other than control flow that some thread may run
+    /// (`all`: every thread runs it), in a run of a dispatch: the run
+    /// needs what it computes only for the control flow, so a value it
+    /// cannot compute is unknown rather than refused, and a write that no
+    /// instruction reads back (the tile, the sample mask, the depth, an
+    /// `imgwblk`) is passed.
+    fn instr_dispatch(&mut self, ins: &Instr, preamble: bool, all: bool) -> Step<()> {
+        refused_dispatch(ins, preamble)?;
+        let regs: Vec<u16> = ins
+            .dests
+            .iter()
+            .filter(|d| d.kind == Kind::Reg)
+            .flat_map(|d| d.halves().collect::<Vec<_>>())
+            .collect();
+        match ins.op {
+            Op::StTile | Op::ZsEmit | Op::SampleMask => {}
+            Op::Imgwblk => self.out.reached += 1,
+            _ => {
+                if let Err(why) = self.instr(ins, preamble) {
+                    if ins
+                        .dests
+                        .iter()
+                        .any(|d| !matches!(d.kind, Kind::Reg | Kind::None))
+                    {
+                        return Err(why);
+                    }
+                    for h in &regs {
+                        self.set(*h, None)?;
+                    }
+                }
+            }
+        }
+        if ins.op == Op::Load {
+            // What the threads that run it load, where the run knows it.
+            self.last_load = regs
+                .iter()
+                .map(|h| self.regs[usize::from(*h)].map(|v| (*h, v)))
+                .collect();
+        }
+        if regs.contains(&0) {
+            // A write of `r0l` (a break, or `r0` used as any register):
+            // the counter of the threads that run it, not their flag.
+            let v = self.regs[0].unwrap_or(UNKNOWN);
+            for (c, active) in self.exec.iter_mut() {
+                if *active {
+                    *c = v;
+                }
+            }
+        }
+        if !all {
+            // Not every thread writes: what a register holds differs, and
+            // so does a uniform the preamble stores.
+            for h in regs.iter().filter(|h| **h != 0) {
+                self.set(*h, None)?;
+            }
+            if ins.op == Op::UniformStore {
+                for h in ins.dests[0].halves() {
+                    self.uniforms.insert(h, None);
+                    self.stored.insert(h, (ins.offset, None));
+                }
+            }
+        }
+        self.sync_exec();
+        Ok(())
+    }
+
     /// Whether the thread is active: `r0l` is 0.
     fn active(&self) -> Step<bool> {
         self.regs[0]
@@ -226,45 +613,21 @@ impl Machine<'_, '_> {
     /// The condition is read only where it decides.
     fn flow(&mut self, ins: &Instr) -> Step<()> {
         let v = u32::from(self.regs[0].ok_or("r0l, the execution counter, is not known")?);
-        let n = ins.immediate("nest").unwrap_or(0) as u32;
+        let mut c = || self.condition(ins).map(Some);
+        let new = exec_after(ins, v, &mut c)?;
+        self.regs[0] = Some(new[0] as u16);
+        Ok(())
+    }
+
+    /// The condition of a control flow instruction.
+    fn condition(&self, ins: &Instr) -> Step<bool> {
         let cond = ins.modifier("cond").unwrap_or(0);
-        let c = || match ins.op {
+        match ins.op {
             Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
                 self.icmp(cond, &ins.srcs[0], &ins.srcs[1])
             }
             _ => self.fcmp(cond, &ins.srcs[0], &ins.srcs[1]),
-        };
-        let new = match ins.op {
-            Op::PopExec => v.saturating_sub(n),
-            Op::UpdateExec => v,
-            Op::IfIcmp | Op::IfFcmp if v != 0 => v + n,
-            Op::IfIcmp | Op::IfFcmp => {
-                if c()? {
-                    v
-                } else {
-                    1
-                }
-            }
-            Op::ElseIcmp | Op::ElseFcmp if v == 0 => n,
-            Op::ElseIcmp | Op::ElseFcmp if v == 1 => {
-                if c()? {
-                    0
-                } else {
-                    1
-                }
-            }
-            Op::ElseIcmp | Op::ElseFcmp => v,
-            _ if v < n => {
-                if c()? {
-                    0
-                } else {
-                    n
-                }
-            }
-            _ => v,
-        };
-        self.regs[0] = Some(new as u16);
-        Ok(())
+        }
     }
 
     fn instr(&mut self, ins: &Instr, preamble: bool) -> Step<()> {
@@ -352,6 +715,12 @@ impl Machine<'_, '_> {
                 for (u, r) in to.into_iter().zip(from) {
                     let v = self.reg(r);
                     self.uniforms.insert(u, v);
+                    if v.is_none() {
+                        let from = self.origins.get(usize::from(r)).copied().flatten();
+                        self.stored.insert(u, (ins.offset, from));
+                    } else {
+                        self.stored.remove(&u);
+                    }
                 }
             }
             Op::Imgwblk => self.imgwblk(ins)?,
@@ -611,6 +980,31 @@ impl Machine<'_, '_> {
         })
     }
 
+    /// [`Origin::describe`], a uniform half the preamble stored named by
+    /// that store.
+    fn describe(&self, o: Origin) -> String {
+        match o {
+            Origin::Uniform(h) => self.uniform_name(h),
+            other => other.describe(),
+        }
+    }
+
+    /// A uniform half the run does not know: one no uniform word fills, or
+    /// one the preamble stored with a value the run did not know (G26 of
+    /// the YC9 run m2).
+    fn uniform_name(&self, h: u16) -> String {
+        match self.stored.get(&h) {
+            Some((at, Some(from))) => format!(
+                "uniform half {h}, stored by the preamble at +{at:#x} from {}",
+                from.describe()
+            ),
+            Some((at, None)) => format!(
+                "uniform half {h}, stored by the preamble at +{at:#x}, which not every thread ran"
+            ),
+            None => format!("uniform half {h}, which no uniform word fills"),
+        }
+    }
+
     fn unknown(&self, what: &str, sources: &[Operand]) -> String {
         let mut names = Vec::new();
         for o in sources {
@@ -627,7 +1021,7 @@ impl Machine<'_, '_> {
             };
             names.push(if reg {
                 let since = self.origin_of(o).map_or_else(String::new, |origin| {
-                    format!(", from {}", origin.describe())
+                    format!(", from {}", self.describe(origin))
                 });
                 match self.writers.get(usize::from(*h)).copied().flatten() {
                     Some((op, at)) => {
@@ -639,7 +1033,7 @@ impl Machine<'_, '_> {
                     None => format!("register half {h}, which nothing of the part wrote"),
                 }
             } else {
-                format!("uniform half {h}, which no uniform word fills")
+                self.uniform_name(*h)
             });
         }
         format!(
@@ -952,6 +1346,45 @@ impl Machine<'_, '_> {
             self.out.stores.push(store);
         }
         Ok(())
+    }
+}
+
+/// The counter `r0l` of a thread at `v` after the control flow instruction
+/// `ins` (`translate/flow.rs`): one value where the condition `c` is
+/// known, both outcomes where it gives `None`. The condition is asked only
+/// where it decides.
+fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) -> Step<Vec<u32>> {
+    let n = ins.immediate("nest").unwrap_or(0) as u32;
+    let mut pick = |t: u32, f: u32| -> Step<Vec<u32>> {
+        Ok(match c()? {
+            Some(true) => vec![t],
+            Some(false) => vec![f],
+            None if t == f => vec![t],
+            None => vec![t, f],
+        })
+    };
+    match ins.op {
+        Op::PopExec => Ok(vec![v.saturating_sub(n)]),
+        Op::UpdateExec => Ok(vec![v]),
+        Op::IfIcmp | Op::IfFcmp if v != 0 => Ok(vec![v + n]),
+        Op::IfIcmp | Op::IfFcmp => pick(v, 1),
+        Op::ElseIcmp | Op::ElseFcmp if v == 0 => Ok(vec![n]),
+        Op::ElseIcmp | Op::ElseFcmp if v == 1 => pick(0, 1),
+        Op::ElseIcmp | Op::ElseFcmp => Ok(vec![v]),
+        _ if v < n => pick(0, n),
+        _ => Ok(vec![v]),
+    }
+}
+
+/// [`refused`], in a run of a dispatch: the writes of the tile, the
+/// sample mask and the depth, and `imgwblk`, are passed, and so is the
+/// preamble's `uniform_store`, which the run computes (G26 of the YC9
+/// run m1: the generic background program's preamble stores uniforms).
+fn refused_dispatch(ins: &Instr, preamble: bool) -> Step<()> {
+    match ins.op {
+        Op::StTile | Op::ZsEmit | Op::SampleMask | Op::Imgwblk => Ok(()),
+        Op::UniformStore if preamble => Ok(()),
+        _ => refused(ins),
     }
 }
 
