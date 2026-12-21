@@ -609,6 +609,10 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let accel = r.keyword("accel", ACCELS).unspan();
     let board = r.keyword("board", BOARDS).unspan();
     let m1n1 = r.path("m1n1").unspan();
+    let apple_pmp_clpc_name = r
+        .string("apple_pmp_clpc_name")
+        .unspan()
+        .map(vmlab_hv_proto::machine::ApplePmpName::new);
     let boot_logo = r.path("boot_logo").unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let firmware_network_stack = r.bool("firmware_network_stack").unspan().unwrap_or(false);
@@ -715,6 +719,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         m1n1,
         boot_logo,
         root_ramdisk,
+        apple_pmp_clpc_name,
         firmware,
         firmware_network_stack,
         firmware_debug,

@@ -40,6 +40,8 @@ pub struct ResolvedVm {
     /// card.
     pub board: Option<Board>,
     pub root_ramdisk: Option<crate::config::model::RootRamDisk>,
+    /// The VM's own `apple_pmp_clpc_name` (card #2915), never inherited.
+    pub apple_pmp_clpc_name: Option<vmlab_hv_proto::machine::ApplePmpName>,
     pub firmware: Option<FirmwareKind>,
     pub secure_boot: bool,
     /// The VM boots the UEFI build that can do secure boot: under
@@ -771,6 +773,7 @@ pub fn resolve_vm(
         machine,
         board,
         root_ramdisk: lab_vm.root_ramdisk.clone(),
+        apple_pmp_clpc_name: lab_vm.apple_pmp_clpc_name.clone(),
         firmware: firmware_choice.firmware,
         secure_boot: firmware_choice.secure_boot,
         secure_boot_firmware: firmware_choice.secure_boot

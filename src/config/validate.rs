@@ -2514,6 +2514,23 @@ fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
             }
         }
     }
+    // The CLPC's PMP device name (card #2915): its form, and macOS on the
+    // M1 alone. The value is a secret of the user's: no message shows it.
+    if let Some(clpc) = &vm.apple_pmp_clpc_name {
+        if clpc.bytes().is_none() {
+            why.push(format!(
+                "vm \"{name}\": apple_pmp_clpc_name is set and must be exactly {} printable \
+                 ASCII characters (the value is not shown)",
+                vmlab_hv_proto::machine::ApplePmpName::LEN
+            ));
+        }
+        if !is_macos_m1(board, profile.as_deref()) {
+            why.push(format!(
+                "vm \"{name}\": apple_pmp_clpc_name is set and is a setting of the macos-m1 \
+                 profile on board j274 only"
+            ));
+        }
+    }
     if profile.as_deref() != Some(MACOS_M1_PROFILE) {
         return why;
     }
@@ -6836,6 +6853,45 @@ lab "l" { vm "other" { template = "x86_64/t"
 } }"#,
             "root_ramdisk requires",
         );
+    }
+
+    /// Card #2915 (MS5j): `apple_pmp_clpc_name` is exactly 3 printable ASCII
+    /// characters on a macos-m1 VM; else the error names the VM and the
+    /// rule and never the value. "ZZZ" and the bad values are placeholders
+    /// of ours, not the real name, which vmlab never ships.
+    #[test]
+    fn apple_pmp_clpc_name_is_three_printable_characters_on_macos_m1_only() {
+        let vm = |profile: &str, board: &str, value: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "mac" {{ template = "aarch64/macos" arch = "aarch64" {board} profile = "{profile}" apple_pmp_clpc_name = "{value}" }}"#
+                ),
+            )
+        };
+        let es = vm("macos-m1", r#"board = "j274""#, "ZZZ");
+        assert!(es.is_empty(), "{es:#?}");
+        let f = lab(r#"import <vmlab.wcl>
+lab "l" { vm "mac" { template = "aarch64/macos" arch = "aarch64" board = "j274" profile = "macos-m1" apple_pmp_clpc_name = "ZZZ" } }"#);
+        let declared = f.lab.vms[0].apple_pmp_clpc_name.as_ref().unwrap();
+        assert_eq!(declared.bytes(), Some(*b"ZZZ"));
+        assert!(!format!("{:?}", f.lab.vms[0]).contains("ZZZ"));
+        for bad in ["QQ", "QQQQ", "Q\u{e9}"] {
+            let es = vm("macos-m1", r#"board = "j274""#, bad);
+            assert!(
+                es.iter().any(|e| e.contains("vm \"mac\"")
+                    && e.contains("apple_pmp_clpc_name is set and must be exactly 3 printable ASCII")),
+                "{es:#?}"
+            );
+            assert!(!es.iter().any(|e| e.contains(bad)), "{es:#?}");
+        }
+        let es = vm("asahi", r#"board = "j274""#, "ZZZ");
+        assert!(
+            es.iter()
+                .any(|e| e.contains("apple_pmp_clpc_name is set and is a setting of the macos-m1")),
+            "{es:#?}"
+        );
+        assert!(!es.iter().any(|e| e.contains("ZZZ")), "{es:#?}");
     }
 
     /// Phase macos-m1, A1 and A7: a VM on the `macos-m1` profile is macOS on

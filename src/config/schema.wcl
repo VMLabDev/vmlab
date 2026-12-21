@@ -290,6 +290,8 @@ type Vm {
   @options(["pi3b", "pi3bplus", "pi3aplus", "cm3", "cm3plus", "zero2w", "pi4b", "pi400", "cm4", "pi5", "pi500", "cm5", "j274"]) board: utf8?
   @doc("The m1n1 Mach-O, with its payloads appended (the kernel, the device trees, an initramfs or U-Boot, and m1n1's variables), that vmlab-hv's boot stage loads in place of iBoot on a `board = \"j274\"` machine; relative to the lab root; required there and refused elsewhere; never inherited")
   m1n1: utf8?
+  @doc("The PMP device name that macOS's CLPC asks the power manager for (phase macos-m1): exactly 3 printable ASCII characters, taken from your own Mac or restore image; vmlab ships no value. Set, vmlab-hv's PMP model lists it and the second CPU cluster takes work; unset, the CLPC stays off. A secret: handed to vmlab-hv through the private description pipe, never shown in errors or logs, never kept in a template or snapshot; macos-m1 profile on board j274 only; never inherited")
+  apple_pmp_clpc_name: utf8?
   @doc("A boot logo shown in place of vmlab's: a PNG, JPEG or 24-bit BMP (judged by content) of at most 1920x1080 pixels and 4 MiB, relative to the lab root; converted on the host and kept with snapshots; shown by SeaBIOS and vmlab's OVMF, AAVMF and RISCV_VIRT (fw_cfg etc/vmlab/boot-logo.bmp), refused on a `board` machine; unset = the template's stored logo, else vmlab's")
   boot_logo: utf8?
   @doc("Firmware: `ovmf` | `seabios`; inherited from template→profile")
