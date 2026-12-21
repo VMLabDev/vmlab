@@ -112,6 +112,7 @@ pub fn run(
         out: Run::default(),
         exec: Vec::new(),
         unknown_flow: None,
+        stored: HashMap::new(),
     };
     if let Some(code) = &program.preamble {
         m.part(code, "preamble")?;
@@ -187,6 +188,7 @@ pub fn dispatch(
         out: Run::default(),
         exec: Vec::new(),
         unknown_flow: None,
+        stored: HashMap::new(),
     };
     let preamble = match &program.preamble {
         Some(code) => {
@@ -275,6 +277,10 @@ struct Machine<'r, 'a> {
     /// The first control flow instruction whose condition the run of a
     /// dispatch could not know, for a refusal.
     unknown_flow: Option<String>,
+    /// Each uniform half the preamble stored with no value the run knows:
+    /// where, and where the register's value came from (none where not
+    /// every thread ran the store), for a refusal.
+    stored: HashMap<u16, (usize, Option<Origin>)>,
 }
 
 /// A failure of one instruction, to be named with where it is.
@@ -560,6 +566,7 @@ impl Machine<'_, '_> {
             if ins.op == Op::UniformStore {
                 for h in ins.dests[0].halves() {
                     self.uniforms.insert(h, None);
+                    self.stored.insert(h, (ins.offset, None));
                 }
             }
         }
@@ -680,6 +687,12 @@ impl Machine<'_, '_> {
                 for (u, r) in to.into_iter().zip(from) {
                     let v = self.reg(r);
                     self.uniforms.insert(u, v);
+                    if v.is_none() {
+                        let from = self.origins.get(usize::from(r)).copied().flatten();
+                        self.stored.insert(u, (ins.offset, from));
+                    } else {
+                        self.stored.remove(&u);
+                    }
                 }
             }
             Op::Imgwblk => self.imgwblk(ins)?,
@@ -939,6 +952,31 @@ impl Machine<'_, '_> {
         })
     }
 
+    /// [`Origin::describe`], a uniform half the preamble stored named by
+    /// that store.
+    fn describe(&self, o: Origin) -> String {
+        match o {
+            Origin::Uniform(h) => self.uniform_name(h),
+            other => other.describe(),
+        }
+    }
+
+    /// A uniform half the run does not know: one no uniform word fills, or
+    /// one the preamble stored with a value the run did not know (G26 of
+    /// the YC9 run m2).
+    fn uniform_name(&self, h: u16) -> String {
+        match self.stored.get(&h) {
+            Some((at, Some(from))) => format!(
+                "uniform half {h}, stored by the preamble at +{at:#x} from {}",
+                from.describe()
+            ),
+            Some((at, None)) => format!(
+                "uniform half {h}, stored by the preamble at +{at:#x}, which not every thread ran"
+            ),
+            None => format!("uniform half {h}, which no uniform word fills"),
+        }
+    }
+
     fn unknown(&self, what: &str, sources: &[Operand]) -> String {
         let mut names = Vec::new();
         for o in sources {
@@ -955,7 +993,7 @@ impl Machine<'_, '_> {
             };
             names.push(if reg {
                 let since = self.origin_of(o).map_or_else(String::new, |origin| {
-                    format!(", from {}", origin.describe())
+                    format!(", from {}", self.describe(origin))
                 });
                 match self.writers.get(usize::from(*h)).copied().flatten() {
                     Some((op, at)) => {
@@ -967,7 +1005,7 @@ impl Machine<'_, '_> {
                     None => format!("register half {h}, which nothing of the part wrote"),
                 }
             } else {
-                format!("uniform half {h}, which no uniform word fills")
+                self.uniform_name(*h)
             });
         }
         format!(

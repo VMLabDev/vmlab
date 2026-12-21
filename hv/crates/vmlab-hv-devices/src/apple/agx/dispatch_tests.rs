@@ -391,3 +391,27 @@ fn a_dispatch_reads_the_case_its_preamble_stores() {
     assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
     assert_eq!(case.main.iter().filter(|i| i.op == Op::StTile).count(), 1);
 }
+
+/// Run m2 of card #2906: the generic background program's first condition
+/// reads a uniform half the run does not know, and the refusal named it as
+/// one no uniform word fills. A half the preamble stored from a register
+/// the run does not know is named by that store and where the register's
+/// value came from: our preamble of
+/// [`a_dispatch_reads_the_case_its_preamble_stores`] with no `ldimm`.
+#[test]
+fn a_uniform_the_preamble_stored_unknown_is_named_by_its_store() {
+    let mut pre = vec![0xc5, 0x08, 0x40, 0x3d, 0x00, 0x80, 0x30, 0x00];
+    pre.extend([0x88, 0x00]);
+    let p = Program {
+        preamble: Some(decode_run(&pre, "preamble").unwrap()),
+        main: decoded().main,
+    };
+    let (_, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let why = run.unknown.unwrap();
+    assert!(
+        why.contains(
+            "uniform half 4, stored by the preamble at +0x0 from register half 2, which nothing of the part wrote"
+        ),
+        "{why}"
+    );
+}
