@@ -2329,6 +2329,31 @@ pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usi
     n
 }
 
+/// G28 (card #2914, GPU YC10, Q8 = O1 of the operator), mark TR (HM4):
+/// `iterproj` with its `elide` flag (bit 46) in a draw's fragment shader is
+/// taken as `iterproj` without it, as G25 takes `kill`. Seen in the
+/// fragment shaders of the window server's draws (YC9 run n1: refused by
+/// name 742 times, once G25 was taken). Mesa's table names the flag, its
+/// compiler never sets it, and no public source gives what it does. The
+/// flag is cleared on each `iterproj` of both parts, and the count
+/// returned. `iter` with `elide` stays refused by the translation.
+pub fn iterproj_elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts
+        .flatten()
+        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+    {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "elide" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// The shader of `source`, translated, with its uniforms, textures and
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
@@ -2360,6 +2385,12 @@ fn build(
         if killed > 0 {
             log::debug!(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
+            );
+        }
+        let elided = iterproj_elide_unread(&mut program);
+        if elided > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {elided} iterproj with elide taken without it (G28, TR)"
             );
         }
     }
