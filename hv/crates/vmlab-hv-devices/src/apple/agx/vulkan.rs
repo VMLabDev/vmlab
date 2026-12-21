@@ -329,7 +329,7 @@ fn stored_slots(
     let program = background::program(users, slot, base, &list, what)?;
     let uniforms = background::uniform_halves(users, slot, &list)?;
     let stores =
-        background::tile_stores(&program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
+        background::stores(users, slot, &program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
     Ok(stores.iter().map(|s| s.slot).collect())
 }
 

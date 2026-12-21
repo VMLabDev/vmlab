@@ -88,6 +88,7 @@ pub mod cmdbuf;
 pub mod cmdbuf_table;
 pub mod compute;
 pub mod draw;
+pub mod eot;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
