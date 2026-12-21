@@ -68,7 +68,15 @@ fn a_render_target_of_layout_3_is_stored_gpu_tiled_with_its_swizzle_and_marked_u
     t.store(&packed, &mut guest);
     let tree = t.tree().unwrap();
     assert_eq!(tree.shape.tiling, Tiling::Gpu);
-    for (x, y) in [(0, 0), (1, 0), (0, 1), (63, 63), (64, 0), (95, 69), (40, 66)] {
+    for (x, y) in [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (63, 63),
+        (64, 0),
+        (95, 69),
+        (40, 66),
+    ] {
         let at = tree.offset(0, 0, x, y) as usize;
         let host = ((y * 96 + x) * 4) as usize;
         assert_eq!(guest[at..at + 4], packed[host..host + 4], "({x}, {y})");
@@ -169,7 +177,11 @@ fn a_linear_reader_of_a_layout_3_surface_is_counted() {
     assert!(interchange::reader(inside, 0, "a test's texture"));
     assert!(interchange::reader(inside, 1, "a test's texture"));
     assert!(!interchange::reader(inside, 2, "a test's texture"));
-    assert!(!interchange::reader(t.address + t.span() as u64, 0, "a test's texture"));
+    assert!(!interchange::reader(
+        t.address + t.span() as u64,
+        0,
+        "a test's texture"
+    ));
     let counts = interchange::counts();
     assert!(counts.surfaces >= 1 && counts.readers >= 2, "{counts:?}");
 }
@@ -189,4 +201,5 @@ fn the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels() {
     };
     assert_eq!(t.span(), 30 * 17 * 0x4000);
     assert_eq!(t.span(), 120 * 68 * 16 * 16 * 4);
+    eprintln!("meta bytes {}", t.meta_bytes());
 }
