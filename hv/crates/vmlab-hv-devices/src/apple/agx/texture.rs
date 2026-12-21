@@ -18,8 +18,8 @@
 //! each format Mesa samples). Read for facts under D3, nothing copied.
 //!
 //! What Mesa's GL driver does not emit is refused by name (GD8):
-//! multisampled images, the image modes 1 and 2, the `Interchange` layout, the channels
-//! that no format of Mesa's table names, and a `Compression` other than 0.
+//! multisampled images, the image modes 1 and 2, the channels that no
+//! format of Mesa's table names, and a `Compression` other than 0.
 
 use super::cmdbuf::by_name;
 use super::miptree::{Element, Miptree, Shape, Tiling};
@@ -211,12 +211,8 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         d => return Err(name(format!("dimension {d}"))),
     };
     let ms = matches!(s.get("Dimension"), 4 | 8);
-    let tiling = match s.get("Layout") {
-        0 => Tiling::Linear,
-        1 => Tiling::Twiddled,
-        2 => Tiling::Gpu,
-        l => return Err(name(format!("layout {l} (Interchange)"))),
-    };
+    let tiling = super::miptree::tiling_of(s.get("Layout"))
+        .ok_or_else(|| name(format!("layout {}", s.get("Layout"))))?;
     let channels = s.get("Channels");
     let element = element(channels)
         .ok_or_else(|| name(format!("channels {channels:#x}, not sampled by Mesa")))?;
@@ -321,6 +317,15 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         last_level = 0;
     }
     let acceleration = compressed.then(|| s.get("Acceleration buffer"));
+    let address = s.get("Address");
+    if sparse {
+        // The address names a sparse page table, not the image.
+    } else if s.get("Layout") == super::miptree::INTERCHANGE {
+        let bytes = Miptree::new(shape).map_or(0, |t| t.size);
+        super::interchange::surface(address, bytes, "a texture");
+    } else {
+        super::interchange::reader(address, s.get("Layout"), "a texture");
+    }
     Ok(Texture {
         dimension,
         channels,
@@ -329,7 +334,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         srgb: s.flag("sRGB"),
         first_level,
         last_level,
-        address: s.get("Address"),
+        address,
         acceleration,
         sparse,
         shape,

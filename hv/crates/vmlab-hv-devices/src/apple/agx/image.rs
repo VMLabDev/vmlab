@@ -96,12 +96,8 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         d => return Err(name(format!("dimension {d}, which Mesa does not write"))),
     };
     let ms = matches!(s.get("Dimension"), 4 | 8);
-    let tiling = match s.get("Layout") {
-        0 => Tiling::Linear,
-        1 => Tiling::Twiddled,
-        2 => Tiling::Gpu,
-        l => return Err(name(format!("layout {l} (Interchange)"))),
-    };
+    let tiling = super::miptree::tiling_of(s.get("Layout"))
+        .ok_or_else(|| name(format!("layout {}", s.get("Layout"))))?;
     let channels = s.get("Channels");
     let element = texture::element(channels)
         .ok_or_else(|| name(format!("channels {channels:#x}, which Mesa does not name")))?;
@@ -205,7 +201,12 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
             image.shape.min_levels = levels;
         }
     }
-    image.miptree()?;
+    let tree = image.miptree()?;
+    if s.get("Layout") == super::miptree::INTERCHANGE {
+        super::interchange::surface(image.address, tree.size, "a written image");
+    } else {
+        super::interchange::reader(image.address, s.get("Layout"), "a written image");
+    }
     let compressed = match meta {
         Some(meta) => {
             let c = Compressed { image, meta };
