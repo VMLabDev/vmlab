@@ -28,6 +28,9 @@ pub(super) async fn check(
         if let Some(path) = &def.m1n1 {
             file(root, "m1n1", path)?;
         }
+        if let Some(path) = &def.boot_logo {
+            file(root, "boot_logo", path)?;
+        }
         check_steps(root, BuildSpec::base(def), &mut folders)?;
         if let Some(path) = super::base_first_boot(def) {
             file(root, "first_boot", path)?;

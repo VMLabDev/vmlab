@@ -50,6 +50,7 @@ SCENARIOS = [
     "worktree",
     "scripting",
     "record",
+    "boot_logo",
     "playbooks",
     "dev",
     "worktree_clone",

@@ -294,6 +294,7 @@ fn vm_with_floppy(
             template_vars: None,
             template_m1n1: None,
             template_macos: None,
+            template_boot_logo: None,
         },
     );
     let on_vmlab = script.vmlab_hv;
@@ -702,6 +703,7 @@ login "stock" { user = "dev" password = "never-in-status" default = true }
         template_vars: parts.template_vars.clone(),
         template_m1n1: parts.template_m1n1.clone(),
         template_macos: parts.template_macos.clone(),
+        template_boot_logo: parts.template_boot_logo.clone(),
     });
     let logins = m.logins();
     assert!(crate::config::model::default_login(&logins).is_none());
@@ -781,6 +783,7 @@ async fn a_vms_status_reports_its_resolved_hardware() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
 
     let m: Arc<dyn Machine> = vm.clone();
@@ -2322,6 +2325,7 @@ async fn a_seal_right_after_the_first_handshake_asks_the_agent() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
     assert!(!vm.template().resolved.acpi_shutdown);
     crate::qemu::tsc::write_pin(&vm.dirs.tsc_pin(), 3_000_000_000).expect("pin");
@@ -2623,6 +2627,7 @@ async fn an_agentless_clone_is_ready_once_it_is_running() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
         logins: parts.logins.clone(),
     });
 
@@ -2663,6 +2668,7 @@ async fn a_clone_with_an_agent_still_waits_for_the_handshake() {
         template_vars: None,
         template_m1n1: None,
         template_macos: None,
+        template_boot_logo: None,
     });
 
     let (cbs, _observed) = callbacks();
@@ -3609,6 +3615,78 @@ async fn an_offline_restore_returns_the_firmware_variables() {
     assert!(
         !vm.dirs.snapshot_state().join("snap-cold").exists(),
         "deleting the snapshot deletes what it held beside the disks"
+    );
+}
+
+/// Card #2887: a VM's `boot_logo` is converted and staged at its start, an
+/// offline snapshot keeps it, and a restore puts it back after the file has
+/// changed: the next start boots the snapshot's logo, until the file changes
+/// again.
+#[tokio::test]
+async fn a_boot_logo_is_staged_and_comes_back_with_a_restore() {
+    use crate::template::qimg::{self, Backend, testing};
+
+    let _tool = testing::select(Backend::VmlabDisk).unwrap();
+    let dirs = Dirs::new();
+    let logo = dirs.root.join("logo.png");
+    let paint = |rgb: [u8; 3]| {
+        image::RgbImage::from_pixel(64, 32, image::Rgb(rgb))
+            .save(&logo)
+            .unwrap();
+        crate::qemu::bootsplash::convert(&std::fs::read(&logo).unwrap()).unwrap()
+    };
+    let red = paint([255, 0, 0]);
+    let decl = format!(
+        r#"vm "dc01" {{ template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 10GiB boot_logo = "{}" }}"#,
+        logo.display()
+    );
+    let (vm, _) = vm(&dirs, &decl, Script::healthy());
+    qimg::create_blank(&vm.dirs.primary_disk(), 1 << 20)
+        .await
+        .unwrap();
+    let splash = vm.dirs.local.join(crate::qemu::bootsplash::FILE);
+    let (events, _) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab: Arc<dyn LabServices> = Arc::new(TestLab::new(events));
+    let machine: Arc<dyn Machine> = vm.clone();
+    let boot = || async {
+        machine.clone().start(lab.clone(), None).await.unwrap();
+        machine.stop(true).await.unwrap();
+        std::fs::read(&splash).unwrap()
+    };
+
+    assert_eq!(boot().await, red, "the start stages the converted logo");
+    assert!(!machine.snapshot("red").await.expect("offline capture"));
+    let blue = paint([0, 0, 255]);
+    assert_eq!(boot().await, blue, "a changed file shows at the next start");
+
+    machine
+        .clone()
+        .restore(lab.clone(), "red", false)
+        .await
+        .expect("offline restore");
+    assert_eq!(std::fs::read(&splash).unwrap(), red);
+    assert_eq!(
+        boot().await,
+        red,
+        "the restored logo stays over the same file"
+    );
+    let green = paint([0, 255, 0]);
+    assert_eq!(
+        boot().await,
+        green,
+        "a file changed after the restore shows"
+    );
+
+    machine.delete_snapshot("red").await.expect("delete");
+    assert!(
+        std::fs::read_dir(vm.dirs.snapshot_state())
+            .unwrap()
+            .all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("logo-")),
+        "deleting the snapshot deletes its logo"
     );
 }
 
