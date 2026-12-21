@@ -13014,10 +13014,18 @@ the trace is in it or in the code.
 ## The result in short
 
 - R1. **The premise of the card differs in two points.** Helios has only
-  the 13.5 restore image (`apple-assets/macos/13.5`), so there is no
-  composed disk of 13.7.8: the boots ran the 13.5 composed disk, whose
-  kernel is not the kernel of the trace. And S24 and S27 are fixed on
-  `next` (MC12l, MC12k), and MS5e reached the agent 20 of 20.
+  the 13.5 restore image (`apple-assets/macos/13.5`), so the boots ran
+  the 13.5 composed disk, whose kernel is not the kernel of the trace.
+  The operator allowed a download of the 13.7.8 (22H730) restore image
+  (worklog, 10:44), but Apple published no restore image of it: for the
+  J293, the J274 and the J313 the newest macOS 13 restore image that
+  api.ipsw.me lists is 13.6 (22G120), Apple's macOS restore image feed
+  on `mesu.apple.com` and its software update catalog have no build
+  22H730, and the 13.7.8 of the trace was installed on `m1` from
+  `Install macOS Ventura.app`, not from a restore image (`M1N1-SETUP.md`,
+  "The install of macOS 13.7.8 (I)"). The composer takes a restore
+  image only (Q2). And S24 and S27 are fixed on `next` (MC12l, MC12k),
+  and MS5e reached the agent 20 of 20.
 - R2. **5 of 5 boots reach the agent** (r1 to r5, the tip `f1b162634`,
   8 vCPUs, 8 GiB, no display, no `gpu`, one at a time): `hello` at
   237.0 s to 277.0 s (median 246.6 s), `/bin/echo` exits 0 in each, no
@@ -13150,16 +13158,22 @@ or ask again where the trace's AP went on. That is K7 of MC12h.
   data and buffers (lengths, which words are constant, which are
   addresses), with no value; or the model as it stands, with the
   kernel's own logs as the only check.
-- **Q2.** A 13.7.8 restore image on helios, or the decision that the
-  model keeps the 13.5 kernel. Every boot of this card is of 13.5, and
-  the trace is of 13.7.8: the shared memory's 0x1c is tested in the unit
-  tests only.
+- **Q2.** No restore image of 13.7.8 exists to download (R1). Every
+  boot of this card is of 13.5, and the trace is of 13.7.8: the shared
+  memory's 0x1c is tested in the unit tests only, and the left-out
+  answer of the kext deny list (D3) is measured on 13.5 only. The
+  options: O1, take the 13.7.8 boot files and system from the installer
+  on `m1` to helios and give the composer a reader of the installer's
+  format (a card of its own); O2, compose 13.6 (22G120), the newest
+  restore image of macOS 13, which is still not the trace's kernel; O3,
+  keep 13.5 and the model as it stands. Recommended: O1, since only it
+  boots the trace's kernel.
 
 ## F5 step 2, and the handling of the files
 
 - `just ci::apple-assets` before the work: exit 0 at `35b119dc4`, the
-  clean checkout's `git status --porcelain` empty. After: see the card's
-  result.
+  clean checkout's `git status --porcelain` empty. After the work: exit
+  0 at `a6c94795a`, `git status --porcelain` empty.
 - The composed disk, the boot set, the runs and their logs stayed in
   `b2907` on helios and are removed at the end; no VM of the card is
   left. The raw trace stayed in `b2815` on zeus; only the summaries of
