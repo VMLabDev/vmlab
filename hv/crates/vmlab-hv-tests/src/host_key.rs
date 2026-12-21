@@ -19,15 +19,21 @@ pub fn parse_host_osk(source: &str) -> Result<Option<String>, &'static str> {
     let Some(host) = doc.blocks().find(|block| block.kind() == "host") else {
         return Ok(None);
     };
-    let Some(field) = host.fields().find(|field| field.name() == "apple_smc_osk") else {
+    // `apple { smc_osk }`, or the deprecated `apple_smc_osk` beside it.
+    let apple = host.blocks().find(|block| block.kind() == "apple");
+    let new = apple
+        .as_ref()
+        .and_then(|apple| apple.fields().find(|field| field.name() == "smc_osk"));
+    let old = || host.fields().find(|field| field.name() == "apple_smc_osk");
+    let Some(field) = new.or_else(old) else {
         return Ok(None);
     };
     match field
         .value()
-        .map_err(|_| "cannot evaluate host.apple_smc_osk")?
+        .map_err(|_| "cannot evaluate host.apple.smc_osk")?
     {
         Value::Utf8(value) | Value::Ascii(value) => checked(value.to_string()).map(Some),
-        _ => Err("host.apple_smc_osk must be a string"),
+        _ => Err("host.apple.smc_osk must be a string"),
     }
 }
 
@@ -63,13 +69,15 @@ mod tests {
     #[test]
     fn parses_expressions_without_exposing_invalid_values() {
         let value = "FAKE".repeat(16);
-        let source = format!(
-            "import <vmlab-host.wcl>\nlet secret = \"{value}\"\nhost {{ apple_smc_osk = secret }}"
-        );
-        assert_eq!(parse_host_osk(&source).unwrap(), Some(value));
+        for body in ["apple { smc_osk = secret }", "apple_smc_osk = secret"] {
+            let source = format!(
+                "import <vmlab-host.wcl>\nlet secret = \"{value}\"\nhost {{ {body} }}"
+            );
+            assert_eq!(parse_host_osk(&source).unwrap(), Some(value.clone()));
+        }
         assert_eq!(parse_host_osk("host { }").unwrap(), None);
         assert!(
-            parse_host_osk("host { apple_smc_osk = \"BAD-KEY\" }")
+            parse_host_osk("host { apple { smc_osk = \"BAD-KEY\" } }")
                 .unwrap_err()
                 .contains("64 printable")
         );

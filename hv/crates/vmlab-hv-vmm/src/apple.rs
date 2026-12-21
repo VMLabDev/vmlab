@@ -2833,7 +2833,8 @@ fn pmp_device_information(adt: &Node, desc: &MachineDescription) -> Result<Vec<u
     let clpc = match &desc.apple_pmp_clpc_name {
         None => {
             log::info!(
-                "PMP: CLPC device name unset; the second CPU cluster stays idle (see the manual)"
+                "PMP: CLPC device name unset in the host config; the second CPU cluster stays idle \
+                 (see the manual)"
             );
             None
         }

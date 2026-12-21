@@ -38,7 +38,7 @@ fn missing_osk_refuses_validate_and_up_before_daemons_or_disks() {
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
         for part in [
-            "apple_smc = true requires host.apple_smc_osk",
+            "apple_smc = true requires host.apple.smc_osk",
             "obtain it from your own Apple hardware.",
             "host-config.wcl (Apple SMC OSK)",
         ] {
@@ -51,13 +51,27 @@ fn missing_osk_refuses_validate_and_up_before_daemons_or_disks() {
 
 #[test]
 fn a_fake_host_key_allows_macos_validation() {
+    let key = "TEST".repeat(16);
+    // The key's place in the apple block says nothing; its old place works
+    // and warns on stderr, without the key (card #2915).
+    for (body, warns) in [
+        (format!("apple {{ smc_osk = \"{key}\" }}"), false),
+        (format!("apple_smc_osk = \"{key}\""), true),
+    ] {
+        validates(&body, &key, warns);
+    }
+}
+
+fn validates(body: &str, key: &str, warns: bool) {
     let scratch = tempfile::tempdir().unwrap();
     lab(scratch.path());
     let config = scratch.path().join("config/vmlab");
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("config.wcl"),
-        "import <vmlab-host.wcl>\nhost { apple_smc_osk = \"TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST\" }\n"
-    ).unwrap();
+    std::fs::write(
+        config.join("config.wcl"),
+        format!("import <vmlab-host.wcl>\nhost {{ {body} }}\n"),
+    )
+    .unwrap();
     let output = run(scratch.path(), "validate");
     assert!(
         output.status.success(),
@@ -65,4 +79,7 @@ fn a_fake_host_key_allows_macos_validation() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("ok: lab"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(said.contains("host.apple_smc_osk is deprecated"), warns, "{said}");
+    assert!(!said.contains(key), "{said}");
 }

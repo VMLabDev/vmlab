@@ -203,11 +203,6 @@ fn secret_fields<'a>(block: &wcl_lang::Block<'a>, out: &mut Vec<(&'a str, model:
     if let Some(span) = r.field_span("password") {
         out.push(("password", span));
     }
-    // The CLPC's PMP device name (card #2915), a constant of Apple's that
-    // the user supplies and vmlab never shows.
-    if let Some(span) = r.field_span("apple_pmp_clpc_name") {
-        out.push(("apple_pmp_clpc_name", span));
-    }
     // A `url` is printed but for what can carry a credential: see
     // [`url_secrets`].
     if let Some(span) = r.field_span("url") {
@@ -1531,26 +1526,6 @@ lab "l" {
         ] {
             assert!(out.contains(kept), "{kept}: {out}");
         }
-    }
-
-    /// Card #2915: a diagnostic's excerpt of a vm block stars out its
-    /// `apple_pmp_clpc_name`, which a vm-wide issue would else print. "ZZZ"
-    /// is a placeholder of ours, not the real name.
-    #[test]
-    fn redaction_stars_the_pmp_clpc_name() {
-        let source = r#"import <vmlab.wcl>
-lab "l" {
-  vm "mac" {
-    template = "aarch64/macos"
-    apple_pmp_clpc_name = "ZZZ"
-  }
-}
-"#;
-        let out = redacted(source);
-        assert_eq!(out.len(), source.len());
-        assert!(!out.contains("ZZZ"), "{out}");
-        assert!(out.contains("apple_pmp_clpc_name = *"), "{out}");
-        assert!(out.contains(r#"template = "aarch64/macos""#), "{out}");
     }
 
     /// Review config-2 N30: a `url` in an excerpt keeps its scheme, host and

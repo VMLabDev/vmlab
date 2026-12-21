@@ -37,7 +37,7 @@
 //!   that of a real M1's shared memory at `Configure_Ack` (#2815's reading,
 //!   layout only); the names are the guest's own, the perf domains of its
 //!   tree's `/arm-io/pmgr` ([`device_information`]), with the CLPC's
-//!   device name that the user sets in the lab file (card #2915) as one
+//!   device name that the user sets in the host config (card #2915) as one
 //!   more record of the second list, and the rest is ours (mark D). The
 //!   other parts of the memory stay as the AP left them.
 //! - `Init1`, `Init2` and 0x100 are acknowledged with their two fields as

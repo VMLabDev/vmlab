@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
+use vmlab_hv_proto::machine::ApplePmpName;
 use wcl_lang::Value;
 
 use super::block::{Reader, Unspan, finish};
@@ -19,9 +20,44 @@ pub const HOST_SCHEMA_WCL: &str = include_str!("host_schema.wcl");
 /// happens to be large, and that warns rather than refuses.
 pub const DEFAULT_WORKSPACE_MAX_FILE: u64 = 256 << 20;
 
-pub const APPLE_SMC_OSK_REQUIRED: &str = "apple_smc = true requires host.apple_smc_osk in \
+pub const APPLE_SMC_OSK_REQUIRED: &str = "apple_smc = true requires host.apple.smc_osk in \
     ~/.config/vmlab/config.wcl; obtain it from your own Apple hardware. \
     See docs/manual/pages/reference/host-config.wcl (Apple SMC OSK)";
+
+/// What a host config that still names the SMC key by its old place earns
+/// (card #2915): the key works, and the warning says where it goes.
+pub const APPLE_SMC_OSK_MOVED: &str = "host.apple_smc_osk is deprecated: move the key into the \
+    apple block of ~/.config/vmlab/config.wcl, as host { apple { smc_osk = ... } }";
+
+/// The `apple {}` block of the host config (card #2915): the values of
+/// Apple's that a macOS guest needs and vmlab cannot ship. The user takes
+/// each from their own Mac or restore image. Each is optional and a secret:
+/// its type redacts `Debug`, errors and logs say only set or unset, no lab
+/// file or template names it, and a launch hands it to vmlab-hv in the
+/// description that goes through the private pipe
+/// ([`vmlab_hv_proto::MachineDescription::has_secrets`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppleHost {
+    /// The SMC key of `apple_smc = true`; `host.apple_smc_osk` is its old
+    /// place.
+    pub smc_osk: Option<AppleSmcOsk>,
+    /// The PMP device name that macOS's CLPC asks for on the M1 machine
+    /// (phase macos-m1, MS5j): every macos-m1 VM on this host gets it.
+    /// `None` = the CLPC stays off.
+    pub pmp_clpc_name: Option<ApplePmpName>,
+}
+
+/// The PMP device name `value` is, else the rule it breaks. The message
+/// never quotes it.
+fn parse_pmp_clpc_name(value: String) -> Result<ApplePmpName> {
+    let name = ApplePmpName::new(value);
+    anyhow::ensure!(
+        name.bytes().is_some(),
+        "host.apple.pmp_clpc_name must be exactly {} printable ASCII characters",
+        ApplePmpName::LEN
+    );
+    Ok(name)
+}
 
 /// A host-supplied key. Debug output must never expose its contents.
 #[derive(Clone, PartialEq, Eq)]
@@ -37,7 +73,7 @@ impl AppleSmcOsk {
     pub fn parse(value: String) -> Result<Self> {
         anyhow::ensure!(
             value.len() == 64 && value.bytes().all(|b| (b' '..=b'~').contains(&b)),
-            "host.apple_smc_osk must be exactly 64 printable ASCII characters"
+            "host.apple.smc_osk must be exactly 64 printable ASCII characters"
         );
         Ok(Self(value))
     }
@@ -99,7 +135,8 @@ pub struct HostConfig {
     pub dns_upstream: Option<String>,
     pub disk_low_percent: u8,
     pub psk: Option<TrunkPsk>,
-    pub apple_smc_osk: Option<AppleSmcOsk>,
+    /// Apple's values that vmlab cannot ship, from the user (card #2915).
+    pub apple: AppleHost,
     /// TCP listen port for inbound cross-host segment trunks (§9.2).
     pub trunk_port: u16,
     pub viewer: Option<String>,
@@ -233,7 +270,7 @@ impl Default for HostConfig {
             dns_upstream: None,
             disk_low_percent: 10,
             psk: None,
-            apple_smc_osk: None,
+            apple: AppleHost::default(),
             trunk_port: 13947,
             viewer: None,
             waypipe: None,
@@ -332,7 +369,27 @@ impl HostConfig {
         })
     }
 
+    /// The deprecated settings the host config names, one warning each, for
+    /// whoever reports to a person or a log. A file that does not load says
+    /// nothing here: loading it already did.
+    pub fn deprecations() -> Vec<String> {
+        let path = crate::paths::config_dir().join("config.wcl");
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|source| Self::parse_warned(&source, &path.display().to_string()).ok())
+            .map(|(_, warnings)| warnings)
+            .unwrap_or_default()
+    }
+
     pub fn parse(source: &str, name: &str) -> Result<Self> {
+        Self::parse_warned(source, name).map(|(cfg, _)| cfg)
+    }
+
+    /// [`HostConfig::parse`], with the deprecation warnings it earns. They
+    /// are no part of the config: a value that moves to its new place is no
+    /// change that a running lab must be restarted for.
+    fn parse_warned(source: &str, name: &str) -> Result<(Self, Vec<String>)> {
+        let mut warnings = Vec::new();
         let doc = super::open_schema(
             source,
             name,
@@ -402,10 +459,34 @@ impl HostConfig {
                     Err(why) => r.issue_at(v.span, why.to_string()),
                 }
             }
+            let old_osk = r.field_span("apple_smc_osk");
             if let Some(v) = r.string("apple_smc_osk") {
+                warnings.push(APPLE_SMC_OSK_MOVED.to_string());
                 match AppleSmcOsk::parse(v.value) {
-                    Ok(key) => cfg.apple_smc_osk = Some(key),
+                    Ok(key) => cfg.apple.smc_osk = Some(key),
                     Err(why) => r.issue_at(v.span, why.to_string()),
+                }
+            }
+            for child in r.children().filter(|c| c.kind() == "apple") {
+                let mut a = Reader::new(&child, r.issues());
+                if let Some(v) = a.string("smc_osk") {
+                    if old_osk.is_some() {
+                        a.issue_at(
+                            v.span,
+                            "host.apple.smc_osk and the deprecated host.apple_smc_osk are both \
+                             set: remove host.apple_smc_osk",
+                        );
+                    }
+                    match AppleSmcOsk::parse(v.value) {
+                        Ok(key) => cfg.apple.smc_osk = Some(key),
+                        Err(why) => a.issue_at(v.span, why.to_string()),
+                    }
+                }
+                if let Some(v) = a.string("pmp_clpc_name") {
+                    match parse_pmp_clpc_name(v.value) {
+                        Ok(name) => cfg.apple.pmp_clpc_name = Some(name),
+                        Err(why) => a.issue_at(v.span, why.to_string()),
+                    }
                 }
             }
             if let Some(v) = r.port("trunk_port").unspan() {
@@ -585,7 +666,8 @@ impl HostConfig {
         // source excerpts in diagnostics, of this file or of one it imports.
         super::block::place(&doc, &mut issues, false);
         let diagnostic_source = super::sources::blank(source);
-        Ok(finish(name, &diagnostic_source, issues, Some(cfg))?)
+        let cfg = finish(name, &diagnostic_source, issues, Some(cfg))?;
+        Ok((cfg, warnings))
     }
 
     /// The host GPU named `name`, matched case-insensitively.
@@ -699,14 +781,14 @@ mod tests {
 
     #[test]
     fn apple_smc_osk_is_optional_validated_and_hidden() {
-        assert!(HostConfig::default().apple_smc_osk.is_none());
+        assert!(HostConfig::default().apple.smc_osk.is_none());
         for value in ["T".repeat(64), " ".repeat(64), ",\"\\".repeat(21) + "~"] {
             let source = format!(
-                "import <vmlab-host.wcl>\nhost {{ apple_smc_osk = {} }}",
+                "import <vmlab-host.wcl>\nhost {{ apple {{ smc_osk = {} }} }}",
                 serde_json::to_string(&value).unwrap()
             );
             let host = HostConfig::parse(&source, "<test>").unwrap();
-            assert_eq!(host.apple_smc_osk.as_ref().unwrap().expose(), value);
+            assert_eq!(host.apple.smc_osk.as_ref().unwrap().expose(), value);
             assert!(!format!("{host:?}").contains(&value));
         }
         for value in [
@@ -718,7 +800,7 @@ mod tests {
             "\u{7f}".repeat(64),
         ] {
             let source = format!(
-                "import <vmlab-host.wcl>\nhost {{ apple_smc_osk = {} }}",
+                "import <vmlab-host.wcl>\nhost {{ apple {{ smc_osk = {} }} }}",
                 serde_json::to_string(&value).unwrap()
             );
             let error = HostConfig::parse(&source, "<test>").unwrap_err();
@@ -728,6 +810,71 @@ mod tests {
             );
             assert!(!format!("{error:?}").contains(&source));
         }
+    }
+
+    /// Card #2915: the PMP device name of the `apple` block is optional,
+    /// exactly 3 printable ASCII characters, and hidden from `Debug` and
+    /// from the errors. "ZZZ" and the bad values are placeholders of ours,
+    /// not the real name, which vmlab never ships.
+    #[test]
+    fn the_apple_block_validates_and_hides_the_pmp_clpc_name() {
+        let parse = |value: &str| {
+            HostConfig::parse(
+                &format!(
+                    "import <vmlab-host.wcl>\nhost {{ apple {{ pmp_clpc_name = {value} }} }}"
+                ),
+                "<test>",
+            )
+        };
+        assert_eq!(HostConfig::default().apple, AppleHost::default());
+        let host = HostConfig::parse("import <vmlab-host.wcl>\nhost { apple { } }", "<test>");
+        assert_eq!(host.unwrap().apple, AppleHost::default());
+        let host = parse("\"ZZZ\"").unwrap();
+        assert_eq!(host.apple.pmp_clpc_name.as_ref().unwrap().expose(), "ZZZ");
+        assert!(host.apple.smc_osk.is_none());
+        assert!(!format!("{host:?}").contains("ZZZ"));
+        for bad in ["\"\"", "\"QQ\"", "\"QQQQ\"", "\"Q\\tQ\"", "\"Q\u{e9}\""] {
+            let error = parse(bad).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("host.apple.pmp_clpc_name must be exactly 3 printable ASCII"),
+                "{error}"
+            );
+            let value = bad.trim_matches('"');
+            assert!(value.is_empty() || !format!("{error:?}").contains(value));
+        }
+        // Not a string: refused, and the value is not quoted either.
+        let error = parse("987").unwrap_err();
+        assert!(!format!("{error:?}").contains("987"), "{error:?}");
+    }
+
+    /// Card #2915: the SMC key's old place still works and earns a warning
+    /// that does not show it; its new place earns none; the move is no
+    /// change of the config; both at once are refused.
+    #[test]
+    fn the_old_apple_smc_osk_works_with_a_deprecation_warning() {
+        let key = "T".repeat(64);
+        let parse = |body: &str| {
+            HostConfig::parse_warned(
+                &format!("import <vmlab-host.wcl>\nhost {{ {body} }}"),
+                "<test>",
+            )
+        };
+        let old = format!("apple_smc_osk = \"{key}\"");
+        let new = format!("apple {{ smc_osk = \"{key}\" }}");
+        let (from_old, warnings) = parse(&old).unwrap();
+        assert_eq!(warnings, [APPLE_SMC_OSK_MOVED]);
+        let (from_new, warnings) = parse(&new).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(from_new.apple.smc_osk.as_ref().unwrap().expose(), key);
+        assert_eq!(from_old, from_new);
+        let error = parse(&format!("{old}\n{new}")).unwrap_err();
+        assert!(
+            error.to_string().contains("remove host.apple_smc_osk"),
+            "{error}"
+        );
+        assert!(!format!("{error:?}").contains(&key));
     }
 
     /// The trunk PSK is a secret like the OSK (config review F6).

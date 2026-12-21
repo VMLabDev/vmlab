@@ -183,7 +183,7 @@ pub struct MachineDescription {
     /// information for (phase macos-m1, MS5j, card #2915): three printable
     /// ASCII characters that the PMP model adds as a record of the second
     /// list. It is a constant of Apple's kernel extensions, so it comes
-    /// from the user's lab file and is a secret as the SMC key is: it
+    /// from the user's host config and is a secret as the SMC key is: it
     /// reaches vmlab-hv only in the description handed over through the
     /// private pipe, and [`MachineDescription::redacted`] hides it.
     /// Absent, the default: the CLPC does not start. Only the macOS boot of

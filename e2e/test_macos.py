@@ -13,7 +13,7 @@ class MacosScenario(unittest.TestCase):
     def test_the_key_lands_escaped_inside_the_host_block(self):
         config = 'import <vmlab-host.wcl>\n\nhost {\n  hypervisor { container = "vmlab" vm = "vmlab" }\n}\n'
         got = with_key(config, KEY)
-        self.assertIn('host {\n  apple_smc_osk = "' + "k" * 63 + '\\""\n  hypervisor', got)
+        self.assertIn('host {\n  apple { smc_osk = "' + "k" * 63 + '\\"" }\n  hypervisor', got)
 
     def test_a_key_of_the_wrong_shape_is_refused_without_echoing_it(self):
         for key in ("short", "k" * 63 + "\n", "k" * 65):

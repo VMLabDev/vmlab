@@ -533,13 +533,6 @@ pub struct Vm {
     /// ([`crate::qemu::bootsplash`]).
     pub boot_logo: Option<PathBuf>,
     pub root_ramdisk: Option<RootRamDisk>,
-    /// The PMP device name that macOS's CLPC asks for (phase macos-m1,
-    /// MS5j, card #2915): three printable ASCII characters from the user's
-    /// own Mac or restore image, which vmlab never ships. A secret: its
-    /// `Debug` is redacted, no error or log shows it, it reaches vmlab-hv
-    /// only through the private description pipe, and no template,
-    /// snapshot or cache keeps it. None = the CLPC stays off.
-    pub apple_pmp_clpc_name: Option<vmlab_hv_proto::machine::ApplePmpName>,
     pub firmware: Option<Firmware>,
     /// Use edk2's native HTTP/PXE stack instead of the default external iPXE ROM.
     pub firmware_network_stack: bool,
