@@ -42,8 +42,9 @@ use super::uat::UserVm;
 /// The bytes of one case.
 const CASE: usize = 56;
 /// The cases of the long program, and the one its job asks for: case
-/// 1,250 starts at 70,000 bytes, past `MAX_CODE`.
-const CASES: u32 = 1300;
+/// 1,250 starts at 70,000 bytes, past `MAX_CODE`; with every body and no
+/// jump, the cases are 70,000 bytes too.
+const CASES: u32 = 1400;
 const REACHED: u32 = 1250;
 
 /// A 32-bit register `r<half / 2>` in the encoding `alu`: the hint "none"
@@ -177,34 +178,28 @@ fn the_dispatch_of_our_own_decodes_as_written() {
 }
 
 /// Run for one thread on the uniforms of a job that asks for case 1,250,
-/// the dispatch keeps that case's body and no other: every other jump over
-/// a body is taken where no thread is active, and goes with the body it
-/// skips. What is left is laid out again under 64 KiB, its one jump landing
-/// on the `pop_exec` after the body, and translates.
+/// the dispatch gives back that case's body and no other: every other jump
+/// over a body is taken where no thread is active, and the run does not
+/// pass the body it skips. What is given back has no jump, is laid out
+/// under 64 KiB, and translates.
 #[test]
 fn the_dispatch_keeps_only_the_case_it_reaches() {
     let p = decoded();
     let (case, run) = eot::dispatch(&p, &asking(REACHED), &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(run.read, p.main.len());
-    // Each case's ldimm, if and pop_exec; the reached one's jump and body;
-    // the stop.
-    assert_eq!(case.main.len(), CASES as usize * 3 + 6 + 1);
+    // Each case's ldimm, if and pop_exec; the reached one's body; the stop.
+    assert_eq!(case.main.len(), CASES as usize * 3 + 5 + 1);
     assert_eq!(run.kept, case.main.len());
     let ops = |op: Op| case.main.iter().filter(|i| i.op == op).count();
     assert_eq!(ops(Op::StTile), 1);
-    assert_eq!(ops(Op::JmpNone), 1);
+    assert_eq!(ops(Op::JmpNone), 0);
     assert_eq!(ops(Op::Mov), 4);
     assert_eq!(ops(Op::IfIcmp), CASES as usize);
-    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
-    // The ldimm before its `if` is the case asked for.
-    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
-    let jump = &case.main[j];
-    let target = jump.offset as i64 + i64::from(jump.immediate("offset").unwrap() as u32 as i32);
-    let pop = &case.main[j + 6];
-    assert_eq!(pop.op, Op::PopExec);
-    assert_eq!(target, pop.offset as i64);
-    assert_eq!(jump.bytes[2..6], (38u32).to_le_bytes());
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    // The ldimm before its `if` is the case asked for; its pop_exec follows.
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
+    assert_eq!(case.main[s + 1].op, Op::PopExec);
     // No gap: each offset follows the last.
     let mut at = 0;
     for i in &case.main {
@@ -236,8 +231,9 @@ fn a_dispatch_on_a_value_the_run_cannot_know_keeps_every_case() {
         "{why}"
     );
     assert!(why.contains("uniform half 4"), "{why}");
-    assert_eq!(case.main.len(), p.main.len());
-    assert!(run.kept_bytes > MAX_CODE);
+    // Every instruction but the jumps.
+    assert_eq!(case.main.len(), p.main.len() - CASES as usize);
+    assert!(run.kept_bytes > MAX_CODE, "{:#x}", run.kept_bytes);
 }
 
 // ---------------------------------------------------------------------
@@ -393,8 +389,8 @@ fn a_dispatch_reads_the_case_its_preamble_stores() {
     let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(case.preamble.as_ref().map(Vec::len), Some(3));
-    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
-    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
     assert_eq!(case.main.iter().filter(|i| i.op == Op::StTile).count(), 1);
 }
 
@@ -457,8 +453,8 @@ fn a_write_of_r0_in_a_part_with_no_control_flow_leaves_the_thread_active() {
     let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(case.preamble.as_ref().map(Vec::len), Some(5));
-    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
-    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
 }
 
 /// Run m4 of card #2906: the case the generic background program's
@@ -567,8 +563,8 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     let smpf = &case.main[5];
     assert_eq!(smpf.op, Op::Smpf);
     assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Ts, 3));
-    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
-    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
     let bindings = Bindings {
         textures: vec![(3, vmlab_hv_agx::translate::Class::Float)],
         ..bindings()
@@ -577,4 +573,166 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     assert_eq!(t.interface.push_bytes, 0);
     let slots: Vec<u32> = t.interface.textures.iter().map(|i| i.slot).collect();
     assert_eq!(slots, [3]);
+}
+
+/// Run m6 of card #2906: the generic background program is one loop, and
+/// the loads in its body give a value a pass: a `load` cannot be one
+/// value for every pass. The run's passes follow one another in what it
+/// gives back (the loop unrolled), each `load` as the values of its pass
+/// and each sample with the slot of its pass. Our own loop, in the form of
+/// `tilebuffer_tests::generic_eot` (its `ldimm`, `load`, `iadd`, `while`,
+/// `jmp_any` and `pop_exec`), a sample in place of its store:
+///
+/// ```text
+///  0: ldimm   r1, 0
+///  6: load    r8_r9, u0_u1, r1, i32, xy, lsl 1   ; the slot of the pass
+/// 14: smpf    r6, r8l, ss0, ^r0, 0, 2d
+/// 26: iadd    r1, r1, 1
+/// 34: while   ult r1, u2l, nest 1
+/// 40: jmp_any 6
+/// 46: pop_exec 1
+/// 52: stop
+/// ```
+#[test]
+fn a_loop_of_the_dispatch_is_given_back_a_pass_at_a_time() {
+    const AT: u64 = 0x1_2345_6700;
+    let table: Vec<u8> = [2u32, 0, 5, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut memory = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        let at = va
+            .checked_sub(AT)
+            .map(|a| a as usize)
+            .filter(|a| a + buf.len() <= table.len())
+            .ok_or_else(|| format!("nothing maps {va:#x}"))?;
+        buf.copy_from_slice(&table[at..at + buf.len()]);
+        Ok(())
+    };
+    let mut code = encode(
+        6,
+        8,
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", 0),
+        ],
+    );
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:6", 0b000_0101),
+            ("26 46", 0b11),
+            ("10:15 40:41 49 52:55", 16 | 1 << 8 | 0b0011 << 9),
+            ("16:19 36:39 27", 1 << 8),
+            ("20:23 32:35 56:63 24 25", 2 | 1 << 17),
+            ("42:43", 1),
+            ("7:9 48", 2),
+            ("47", 1),
+        ],
+    ));
+    code.extend([
+        0x31,
+        0x81 | 12 << 1,
+        0x40,
+        0x00,
+        16 | 0x40,
+        0x62,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+    ]);
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:5 15", 0b000_1110),
+            ("7:14 44:45", 1 << 3 | 0b01 << 1),
+            ("16:26 42:43", reg32(2)),
+            ("28:38 40:41", 1),
+        ],
+    ));
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b101_0010),
+            ("9:10", 0b10),
+            ("11:12", 1),
+            ("13:15 8", 1),
+            ("16:25 -6:-5", reg32(2)),
+            ("28:37 -8:-7", 4 | 1 << 8),
+        ],
+    ));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:15", 0xc000), ("16:47", (-34i32) as u32 as u64)],
+    ));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+    ));
+    code.extend([0x88, 0x00]);
+    let p = Program {
+        preamble: None,
+        main: decode_run(&code, "main").unwrap(),
+    };
+    let ops: Vec<(usize, Op)> = p.main.iter().map(|i| (i.offset, i.op)).collect();
+    assert_eq!(
+        ops,
+        [
+            (0, Op::Ldimm32),
+            (6, Op::Load),
+            (14, Op::Smpf),
+            (26, Op::Iadd),
+            (34, Op::WhileIcmp),
+            (40, Op::JmpAny),
+            (46, Op::PopExec),
+            (52, Op::Stop)
+        ]
+    );
+    let mut uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
+    uniforms.insert(4, 2);
+    let (pass, run) = eot::dispatch(&p, &uniforms, &mut memory).unwrap();
+    assert_eq!(
+        (run.unknown, run.loads_known, run.textures_known),
+        (None, 2, 2)
+    );
+    let ops: Vec<Op> = pass.main.iter().map(|i| i.op).collect();
+    let one = [
+        Op::Ldimm16,
+        Op::Ldimm16,
+        Op::Ldimm16,
+        Op::Ldimm16,
+        Op::Smpf,
+        Op::Iadd,
+        Op::WhileIcmp,
+    ];
+    let mut want = vec![Op::Ldimm32];
+    want.extend(one);
+    want.extend(one);
+    want.extend([Op::PopExec, Op::Stop]);
+    assert_eq!(ops, want);
+    let slots: Vec<(Kind, i64)> = pass
+        .main
+        .iter()
+        .filter(|i| i.op == Op::Smpf)
+        .map(|i| (i.srcs[1].kind, i.srcs[1].value))
+        .collect();
+    assert_eq!(slots, [(Kind::Ts, 2), (Kind::Ts, 5)]);
+    let bindings = Bindings {
+        textures: vec![
+            (2, vmlab_hv_agx::translate::Class::Float),
+            (5, vmlab_hv_agx::translate::Class::Float),
+        ],
+        ..bindings()
+    };
+    let t = translate(&pass, Stage::Fragment, &bindings).unwrap();
+    assert_eq!(t.interface.push_bytes, 0);
+    let mut slots: Vec<u32> = t.interface.textures.iter().map(|i| i.slot).collect();
+    slots.sort_unstable();
+    assert_eq!(slots, [2, 5]);
 }

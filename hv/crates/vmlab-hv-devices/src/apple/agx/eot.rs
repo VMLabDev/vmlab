@@ -116,8 +116,6 @@ pub fn run(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
-        seen_loads: HashMap::new(),
-        seen_textures: HashMap::new(),
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -132,10 +130,10 @@ pub fn run(
 /// What a run of a dispatch did ([`dispatch`]), for the log of the renderer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dispatch {
-    /// The instructions of both parts as read, and as kept.
+    /// The instructions of both parts as read, and as given back.
     pub read: usize,
     pub kept: usize,
-    /// The bytes of the main part as read, and as kept.
+    /// The bytes of the main part as read, and as given back.
     pub read_bytes: usize,
     pub kept_bytes: usize,
     /// The instructions run, and the `load`s among them.
@@ -144,8 +142,8 @@ pub struct Dispatch {
     /// The first condition the run could not know, where one was met:
     /// from there each thread may take either way.
     pub unknown: Option<String>,
-    /// The `load`s replaced by the values they load, and the samples given
-    /// the texture state slot their register held.
+    /// The passes of a `load` given as the values it loaded, and of a
+    /// sample given the texture state slot its register held.
     pub loads_known: usize,
     pub textures_known: usize,
 }
@@ -154,42 +152,40 @@ pub struct Dispatch {
 /// generic background program that Apple's driver gives the first pass of
 /// a process is a dispatch over cases, longer than the model translates.
 /// Here it is run for one thread on the job's uniforms and memory, as
-/// [`run`] runs the generic end-of-tile program, and what no thread can
-/// reach is taken out: the program that is left is the case the dispatch
+/// [`run`] runs the generic end-of-tile program, and the program given back
+/// is what the run went through, in its order: the case the dispatch
 /// reaches, with the same effect for every thread.
 ///
-/// The run follows the control flow of every thread at once: `r0l` is the
-/// set of values it may hold in some thread. A condition on values the run
-/// knows (immediates, uniforms, loads from addresses it knows, what it
-/// computes of them) is the same for every thread; a condition on any
-/// other value (a sample, a special register) may go either way, and both
-/// outcomes are kept. Then:
+/// The run follows the control flow of every thread at once: each state a
+/// thread may be in, its counter `r0l` and its execution flag. A condition
+/// on values the run knows (immediates, uniforms, loads from addresses it
+/// knows, what it computes of them) is the same for every thread; a
+/// condition on any other value (a sample, a special register) may go
+/// either way, and both outcomes are kept. The program given back holds:
 ///
-/// - A forward `jmp_none` that the run takes where no thread can be
-///   active skips its code for every thread: the jump and the code it
-///   skips are taken out, as the chip skips them.
-/// - An instruction other than control flow that the run passes only where
-///   no thread can be active writes nothing: it is taken out. A control
-///   flow instruction the run passes is kept, as it counts for the
-///   threads that are not active.
-/// - What the run never passes (after the `stop` that ends every thread)
-///   is taken out, but the part's last instruction, which ends it.
-/// - A `jmp_any` where the run cannot tell whether a thread is active is
-///   refused by name, as is every write the run refuses ([`refused`]) but
-///   the tile's, the sample mask's and the depth's, which no instruction of
-///   the program reads back.
+/// - each control flow instruction the run passes (`if`, `else`, `while`,
+///   `pop_exec`, `update_exec`), as it counts for every thread;
+/// - each other instruction the run passes where some thread may be
+///   active; one it passes where none can be writes nothing;
+/// - no jump: a forward `jmp_none` that the run takes, where no thread can
+///   be active, skips code for every thread, and one it does not take
+///   changes nothing; a backward `jmp_any` that closes a loop is taken
+///   exactly where every thread is active and not taken where none is, so
+///   the loop's passes follow one another as the run made them (the loop
+///   is unrolled). A `jmp_any` where the run cannot tell whether a thread
+///   is active is refused by name, as is every write the run refuses
+///   ([`refused`]) but the tile's, the sample mask's and the depth's, which
+///   no instruction of the program reads back;
+/// - the `stop` that ends it.
 ///
-/// Of what is left, a `load` whose values the run knew on every pass is
-/// replaced by `ldimm`s of those values, and a sample whose texture state
-/// slot a register held, the same on every pass, takes that slot: the
-/// translation of a background program reads no guest memory by address
-/// and no texture from a register (the YC9 run m4 of card #2906).
+/// A `load` whose values the run knew on that pass is given as `ldimm`s of
+/// those values, and a sample whose texture state slot a register held as
+/// that slot: the translation of a background program reads no guest
+/// memory by address and no texture from a register (the YC9 runs m4 and
+/// m6 of card #2906, where the loads of a loop differ from pass to pass).
 ///
-/// The instructions left are laid out again with no gap, each jump to the
-/// first instruction left at or after its target: what is taken out is
-/// run by no thread, so the program does what the chip does. The run
-/// reads past [`MAX_CODE`](super::background::MAX_CODE) for this purpose
-/// only; the program left must fit in it.
+/// The run reads past [`MAX_CODE`](super::background::MAX_CODE) for this
+/// purpose only; the program given back must fit in it.
 pub fn dispatch(
     program: &Program,
     uniforms: &HashMap<u16, u16>,
@@ -207,21 +203,15 @@ pub fn dispatch(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
-        seen_loads: HashMap::new(),
-        seen_textures: HashMap::new(),
         last_load: None,
         loads_known: 0,
         textures_known: 0,
     };
     let preamble = match &program.preamble {
-        Some(code) => {
-            let kept = m.part_dispatch(code, "preamble")?;
-            Some(compact(code, &kept))
-        }
+        Some(code) => Some(m.part_dispatch(code, "preamble")?),
         None => None,
     };
-    let kept = m.part_dispatch(&program.main, "main")?;
-    let main = compact(&program.main, &kept);
+    let main = m.part_dispatch(&program.main, "main")?;
     let bytes = |code: &[Instr]| code.last().map_or(0, |i| i.offset + i.len());
     let parts = |p: &Option<Vec<Instr>>, m: &Vec<Instr>| p.as_ref().map_or(0, Vec::len) + m.len();
     let out = Dispatch {
@@ -238,33 +228,6 @@ pub fn dispatch(
     Ok((Program { preamble, main }, out))
 }
 
-/// What a run of a dispatch keeps of a part: which instructions some
-/// thread may run, and what replaces some of them.
-struct Kept {
-    kept: Vec<bool>,
-    /// By index: a `load` whose every value the run knew, as `ldimm`s of
-    /// those values; a sample whose texture state slot a register held,
-    /// with that slot (G26b of card #2903; the YC9 run m4 of card #2906).
-    /// The translation of a background program reads no guest memory by
-    /// address and takes no texture from a register.
-    with: HashMap<usize, Vec<Instr>>,
-}
-
-/// One more pass of a run over the instruction at `pc`: what it found,
-/// kept where every pass found the same.
-fn seen<T: PartialEq>(map: &mut HashMap<usize, Option<T>>, pc: usize, now: Option<T>) {
-    match map.get_mut(&pc) {
-        None => {
-            map.insert(pc, now);
-        }
-        Some(was) => {
-            if *was != now {
-                *was = None;
-            }
-        }
-    }
-}
-
 /// `ldimm` of a 16-bit value into register half `half`: the 4-byte
 /// `ldimm16` of `vmlab_hv_agx::isa`'s table (`0x62`, `0x00`, the value),
 /// its destination then set to the half.
@@ -276,63 +239,6 @@ fn ldimm16(half: u16, value: u16) -> Result<Instr, String> {
     }
     ins.dests[0].value = i64::from(half);
     Ok(ins)
-}
-
-/// The instructions of `code` that `kept` marks, and its last one, laid
-/// out again with no gap: each jump to the first instruction left at or
-/// after its target, or to the end ([`dispatch`]).
-fn compact(code: &[Instr], kept: &Kept) -> Vec<Instr> {
-    let last = code.len().saturating_sub(1);
-    let mut out: Vec<Instr> = Vec::new();
-    // The old offset of each instruction left, and its new one.
-    let mut moved: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0;
-    for (n, ins) in code.iter().enumerate() {
-        if !kept.kept[n] && n != last {
-            continue;
-        }
-        moved.push((ins.offset, at));
-        let with = kept
-            .with
-            .get(&n)
-            .cloned()
-            .unwrap_or_else(|| vec![ins.clone()]);
-        for mut ins in with {
-            ins.offset = at;
-            at += ins.len();
-            out.push(ins);
-        }
-    }
-    let end = at;
-    let new_of = |old: i64| {
-        moved
-            .iter()
-            .find(|(o, _)| *o as i64 >= old)
-            .map_or(end, |(_, n)| *n)
-    };
-    for ins in out.iter_mut() {
-        if !matches!(ins.op, Op::JmpAny | Op::JmpNone) {
-            continue;
-        }
-        // A jump is never replaced: its old offset is the one moved to its
-        // new one.
-        let from = moved
-            .iter()
-            .find(|(_, n)| *n == ins.offset)
-            .map_or(0, |(o, _)| *o);
-        let old = from as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
-        let rel = (new_of(old) as i64 - ins.offset as i64) as i32 as u32;
-        for (name, value) in ins.imms.iter_mut() {
-            if *name == "offset" {
-                *value = u64::from(rel);
-            }
-        }
-        // The offset is bits 16 to 47 of the jump (`isa`'s table).
-        if let Some(b) = ins.bytes.get_mut(2..6) {
-            b.copy_from_slice(&rel.to_le_bytes());
-        }
-    }
-    out
 }
 
 struct Machine<'r, 'a> {
@@ -363,14 +269,11 @@ struct Machine<'r, 'a> {
     /// where, and where the register's value came from (none where not
     /// every thread ran the store), for a refusal.
     stored: HashMap<u16, (usize, Option<Origin>)>,
-    /// In a run of a dispatch, by the index of the instruction in its part:
-    /// what each `load` loaded, and the texture state slot each sample
-    /// read from a register, where every pass of the run knew it and found
-    /// the same (none where one did not).
-    seen_loads: HashMap<usize, Option<Vec<(u16, u16)>>>,
-    seen_textures: HashMap<usize, Option<u32>>,
+    /// What the `load` the run of a dispatch just ran loaded, where the
+    /// run knew all of it.
     last_load: Option<Vec<(u16, u16)>>,
-    /// The `load`s and the texture registers so replaced.
+    /// The `load`s and the texture registers the run of a dispatch gave as
+    /// values.
     loads_known: usize,
     textures_known: usize,
 }
@@ -457,11 +360,8 @@ impl Machine<'_, '_> {
         Ok(())
     }
 
-    /// A part run as a dispatch ([`dispatch`]): which of its instructions
-    /// some thread may run.
-    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Kept, String> {
-        self.seen_loads.clear();
-        self.seen_textures.clear();
+    /// A part run as a dispatch ([`dispatch`]): what the run went through.
+    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Vec<Instr>, String> {
         self.regs = [None; REG_HALVES];
         self.writers = [None; REG_HALVES];
         self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
@@ -473,7 +373,7 @@ impl Machine<'_, '_> {
             .map(|(n, i)| (i.offset, n))
             .collect();
         let end = code.last().map_or(0, |i| i.offset + i.len());
-        let mut kept = vec![false; code.len()];
+        let mut trace: Vec<Instr> = Vec::new();
         let mut pc = 0;
         while let Some(ins) = code.get(pc) {
             self.out.steps += 1;
@@ -503,16 +403,11 @@ impl Machine<'_, '_> {
                             )));
                         }
                     };
-                    // A jmp_none some thread may pass is kept; so is a
-                    // jmp_any the run takes.
-                    if any {
-                        kept[pc] = true;
-                    }
                     if taken {
                         let target = ins.offset as i64
                             + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);
                         if usize::try_from(target).is_ok_and(|t| t == end) {
-                            return Ok(self.kept(code, kept));
+                            break;
                         }
                         next = usize::try_from(target)
                             .ok()
@@ -533,16 +428,13 @@ impl Machine<'_, '_> {
                 | Op::IfFcmp
                 | Op::ElseFcmp
                 | Op::WhileFcmp => {
-                    kept[pc] = true;
+                    trace.push(ins.clone());
                     self.flow_all(ins, part).map_err(name)?;
                 }
-                Op::Stop if all => {
-                    kept[pc] = true;
-                    return Ok(self.kept(code, kept));
-                }
+                Op::Stop if all => break,
                 Op::Stop if any => {
                     // The active threads end; the others go on.
-                    kept[pc] = true;
+                    trace.push(ins.clone());
                     self.exec.retain(|(_, a)| !*a);
                     self.sync_exec();
                 }
@@ -550,53 +442,44 @@ impl Machine<'_, '_> {
                     refused_dispatch(ins, part == "preamble").map_err(name)?;
                 }
                 _ => {
-                    kept[pc] = true;
-                    if matches!(ins.op, Op::Smpf | Op::Smpi) && ins.srcs[1].kind == Kind::Reg {
-                        let slot = self.read(&ins.srcs[1], 0, false).ok().flatten();
-                        seen(&mut self.seen_textures, pc, slot);
+                    let mut given = ins.clone();
+                    if matches!(ins.op, Op::Smpf | Op::Smpi)
+                        && ins.srcs[1].kind == Kind::Reg
+                        && let Ok(Some(slot)) = self.read(&ins.srcs[1], 0, false)
+                    {
+                        given.srcs[1] = Operand {
+                            kind: Kind::Ts,
+                            value: i64::from(slot),
+                            ..ins.srcs[1]
+                        };
+                        self.textures_known += 1;
                     }
                     self.last_load = None;
                     self.instr_dispatch(ins, part == "preamble", all)
                         .map_err(name)?;
-                    if ins.op == Op::Load {
-                        let values = self.last_load.take();
-                        seen(&mut self.seen_loads, pc, values);
+                    match self.last_load.take() {
+                        Some(values) if ins.op == Op::Load => {
+                            for (h, v) in values {
+                                trace.push(ldimm16(h, v).map_err(name)?);
+                            }
+                            self.loads_known += 1;
+                        }
+                        _ => trace.push(given),
                     }
                 }
             }
             pc = next;
         }
-        Ok(self.kept(code, kept))
-    }
-
-    /// The [`Kept`] of a part from what its run marked and saw.
-    fn kept(&mut self, code: &[Instr], kept: Vec<bool>) -> Kept {
-        let mut with = HashMap::new();
-        for (pc, values) in self.seen_loads.drain() {
-            let Some(values) = values.filter(|_| kept[pc]) else {
-                continue;
-            };
-            let ldimms: Result<Vec<Instr>, String> =
-                values.iter().map(|(h, v)| ldimm16(*h, *v)).collect();
-            if let Ok(ldimms) = ldimms {
-                self.loads_known += 1;
-                with.insert(pc, ldimms);
-            }
+        // The part ends with its `stop`, laid out with no gap.
+        if let Some(stop) = code.last().filter(|i| i.op == Op::Stop) {
+            trace.push(stop.clone());
         }
-        for (pc, slot) in self.seen_textures.drain() {
-            let Some(slot) = slot.filter(|_| kept[pc]) else {
-                continue;
-            };
-            let mut ins = code[pc].clone();
-            ins.srcs[1] = isa::Operand {
-                kind: Kind::Ts,
-                value: i64::from(slot),
-                ..ins.srcs[1]
-            };
-            self.textures_known += 1;
-            with.insert(pc, vec![ins]);
+        let mut at = 0;
+        for ins in &mut trace {
+            ins.offset = at;
+            at += ins.len();
         }
-        Kept { kept, with }
+        Ok(trace)
     }
 
     /// `r0l` after a control flow instruction, for each value it may hold.
