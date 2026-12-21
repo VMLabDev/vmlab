@@ -31,7 +31,14 @@ pub use super::cmdbuf_table::*;
 /// - `Cull 2` bit 7: set by Apple's driver in the PPP record of our clear
 ///   and triangle passes (macos-m1 GPU YC5, G18, run s4). Q2 of the
 ///   operator, 2026-12-20: ignored.
-pub static UNREAD: &[(&str, u32)] = &[("Cull 2", 7)];
+/// - `Fragment control` bits 20 and 23 (G31): set in the PPP records of the
+///   window server's draws (macos-m1 GPU YC10, run r3). Q9 of the operator,
+///   2026-12-21, O1: ignored.
+pub static UNREAD: &[(&str, u32)] = &[
+    ("Cull 2", 7),
+    ("Fragment control", 20),
+    ("Fragment control", 23),
+];
 
 /// An enumeration: its name, and each value's name.
 #[derive(Debug)]

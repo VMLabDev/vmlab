@@ -532,5 +532,41 @@ fn bit_7_of_cull_2_is_taken_unread() {
         put(&mut bytes, bit, 1, 1);
         assert!(s.unpack(&bytes).is_err(), "Cull 2 bit {bit}");
     }
-    assert_eq!(cmdbuf::UNREAD, &[("Cull 2", 7)]);
+}
+
+/// G31 (card #2918, GPU YC12, Q9 = O1), mark TR: bits 20 and 23 of
+/// `Fragment control`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC10 run r3. The word is our own: the table's `Fragment control`
+/// with `Scissor enable` and those bits set.
+#[test]
+fn bits_20_and_23_of_fragment_control_are_taken_unread() {
+    let s = by_name("Fragment control");
+    let plain = s.pack(&[("Scissor enable", 1)]);
+    let mut bytes = plain.clone();
+    put(&mut bytes, 20, 1, 1);
+    put(&mut bytes, 23, 1, 1);
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    for f in s.fields {
+        assert_eq!(u.get(f.name), p.get(f.name), "{}", f.name);
+    }
+    // The bits beside them that no field covers stay refused.
+    for bit in [22, 24] {
+        let mut bytes = plain.clone();
+        put(&mut bytes, bit, 1, 1);
+        assert!(s.unpack(&bytes).is_err(), "Fragment control bit {bit}");
+    }
+}
+
+/// The bits taken unread, all of them: a new one is a decision.
+#[test]
+fn the_unread_bits_are_those_the_operator_took() {
+    assert_eq!(
+        cmdbuf::UNREAD,
+        &[
+            ("Cull 2", 7),
+            ("Fragment control", 20),
+            ("Fragment control", 23)
+        ]
+    );
 }
