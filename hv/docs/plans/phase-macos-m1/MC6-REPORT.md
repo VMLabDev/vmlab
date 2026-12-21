@@ -12997,3 +12997,171 @@ m1n1 v1.9.9 and its main branch at `1c6e5d8` (MIT):
 8796.141.3 (open source), `osfmk/arm64/arm_vm_init.c` (`phystokv`).
 `sep.rs` of this repo and MC12g and MC12o of this report. Nothing was
 copied.
+
+# MC12r (card #2911): a 13.7.8 disk composed on helios from the Ventura install on m1. All three boots reach the agent, with no stop
+
+Card #2911, 2026-12-21, Q2 of #2907 = O1. Base: `next` at `5ae1bbd97`.
+Work folder on helios: `b2911`. By Q35 = O2, V6 and MD10 this section
+holds names, counts, sizes and host times only: no digest, no identity
+value, no part number of an Apple file, no byte or string of one. Apple
+publishes no restore image of 13.7.8, so the composer now also reads an
+**install folder**: the files of a version taken from its installer and
+from a system that installer installed.
+
+## The result in short
+
+- R1. **The map** (task 1): of the five things the composer reads from
+  the 13.5 restore image, the installer app on m1 holds the boot set and
+  the root hash file; the system volume and the OS cryptex exist only in
+  the installed `vmlab-ventura` (M1 to M5).
+- R2. **The copy** (task 2): `/home/vmlab/apple-assets/macos/13.7.8` on
+  helios holds the seven files of an install folder and their
+  `SHA256SUMS`, read-only, beside `13.5`, which is unchanged. Each file
+  taken as a file is equal on helios to the digest m1 took of its source.
+- R3. **The reader and the selector** (task 3): `template::macos`'s
+  `Version` (13.5, the default, or 13.7.8; `VMLAB_MACOS_VERSION` in the
+  tests), `InstallFolder` and `compose_install`/`prepare_install`, with
+  four unit tests on made-up files.
+- R4. **The disk** (task 4): composed on helios in 296 s, 48 GiB, the
+  checker of MC12a accepts it (0 violations), 18 cache files of the OS
+  cryptex on the system volume (10.9 GB), the four DriverKit ones among
+  them.
+- R5. **The boots**: three boots, 8 vCPUs, 8 GiB, `com2`, no display and
+  no `gpu`. Each reaches the agent: hello at 241.9 s, 185.0 s and 194.8 s
+  after the start of the boot, `ps` through the agent counts 142, 137
+  and 133 processes, and no boot writes a panic line (r1 to 900 s, r2
+  and r3 to 600 s). No stop was found.
+
+## The map (task 1)
+
+| | What the composer reads | 13.5: the restore image | 13.7.8: the source on m1 |
+|---|---|---|---|
+| M1 | The boot set of the J274 (kernel file, device tree, static trust cache, SEP firmware) | members of the IPSW | `AssetData/boot` of the zip in the installer's `SharedSupport.dmg`: the same four members of the J274's build identity |
+| M2 | The root hash file of the OS image | a member of the IPSW | `AssetData/boot/Firmware` of the same zip, the file of the identity's `OS` image |
+| M3 | The system volume, an APFS container | the `OS` member, a UDIF image | **not in the installer**: its `OS` image is not in the zip, which carries the system as `payloadv2` archives. Taken from the installed `vmlab-ventura` (T2) |
+| M4 | The OS cryptex, an APFS container | a member of the IPSW | **not in the installer** as an image. Taken from `cryptex1/current` of `vmlab-ventura`'s folder on the shared Preboot volume, a raw APFS container (4.5 GB) |
+| M5 | The agent of MC13 | the build's | the same |
+
+The source of each file: the installer app (`/Applications/Install macOS
+Ventura.app`, its `SharedSupport.dmg` attached read-only) for M1 and M2;
+the installed system `vmlab-ventura` for M3 and its Preboot for M4.
+
+## The copy (task 2)
+
+- T1. **The route.** m1 reaches helios directly. An unprivileged `smbd`
+  of the vmlab account on helios (`10.3.0.2:4911`, allowed from m1's two
+  addresses only, one share in `b2911/xfer`, one account with a password
+  made for the card) was mounted on m1 with `mount_smbfs` at
+  `/tmp/b2911m`. Every file went from m1 to that share and to no other
+  machine; zeus was not used.
+- T2. **The system volume is encrypted at rest** (`diskutil apfs list`:
+  `FileVault: No (Encrypted at rest)`), so a copy of the raw blocks of
+  the container gives no readable volume, and the container also holds
+  the volumes of 26.6. The volume group was read through APFS instead:
+  `hdiutil create` made a UDIF read/write image of 40 GiB (GPT, one APFS
+  container) on the share, and `asr restore --source
+  /Volumes/vmlab-ventura --target <the image's volume> --erase` (as root)
+  replicated the group into it: `Restore completed successfully`. A
+  sparse bundle on the share failed (`RPC version wrong`); a UDIF
+  read/write image works and stays sparse on helios (26 GB allocated).
+  The replica's container has four volumes (System, Data, Preboot,
+  Recovery), none encrypted; its system volume says `Sealed: Broken`,
+  which the composer does not need, since it seals the volume again
+  (`reseal.rs`).
+- T3. **The checks**, on helios: each of the five boot files and the
+  cryptex is equal by SHA-256 to the digest m1 computed of its source
+  (the zip member, the Preboot file) as it sent it. The replica is a
+  written target with no source file, so it has no such check; the
+  composer's reader and the checker judge it. `SHA256SUMS` of the folder
+  was made on helios and is checked by every compose. The SEP firmware
+  of 13.7.8 has the size of 13.5's, and is another file.
+- T4. **The rate**: about 4 MB/s for the replica over the share, 75
+  minutes for 26 GB; the cryptex went faster once alone.
+
+## The reader and the selector (task 3)
+
+- D1. `Version` in `src/template/macos.rs`: `13.5` (the default) or
+  `13.7.8`, `parse` refusing another name with the list, `from_env` for
+  `VMLAB_MACOS_VERSION`, `folder` (`macos/<version>`) and `from_install`
+  (13.7.8). The template build (`prepare`) stays on 13.5.
+- D2. `InstallFolder`: the folder's files under fixed names of ours
+  (`macos-kernelcache.im4p`, `macos-devicetree.im4p`,
+  `macos-static.trustcache`, `macos-sep-firmware.im4p`, the names the
+  boot set is sealed under; `os.root_hash`; `system.dmg`;
+  `os-cryptex.dmg`) and the list `SHA256SUMS`. `open` refuses a folder
+  without its list, a file its list does not name and an absent file, by
+  name; `check` compares each file with the list (the two images only in
+  a full check). No size or digest of a 13.7.8 file is in the repository:
+  the folder carries them. `INSTALL_SET` is `BOOT_SET` without facts, the
+  trust cache on the Preboot volume under the folder's own image name.
+- D3. `compose_install` reads the system image through
+  `disk::user_container` (raw or UDIF, a GPT with one APFS container),
+  takes its one volume of the system role, and the cryptex and the root
+  hash file from the folder; `compose_disk` and it share
+  `compose_container`. `prepare_install` checks the folder, copies the
+  boot set beside the disk and composes it.
+- D4. The tests: `the_version_selector_defaults_to_13_5_and_takes_13_7_8`,
+  `the_install_set_carries_the_sealed_names_and_no_facts`,
+  `a_build_from_an_install_folder_runs_through_the_composer` (the system
+  image raw and in UDIF; the checker, the system volume, the cryptex's
+  cache, the boot set and the root hash file on the Preboot volume, the
+  boot volume's seal), `an_install_folder_that_lacks_or_differs_is_refused_by_name`.
+  On the user's files, `the_users_restore_image_composes_a_disk_the_checker_accepts`
+  composes the install folder with `VMLAB_MACOS_VERSION=13.7.8`
+  (`VMLAB_MACOS_DISK` gives its size), and its checks after the compose
+  are shared by both versions.
+
+## The boots (task 4)
+
+The disk of R4, a copy-on-write copy a boot, the boot set of the folder,
+the harness of b2906 (`mboot.py`, `agent2.py`, the jobs `ps` and
+`echo`), vmlab-hv of the card's tip, stop at a panic line or at the time.
+
+| Run | Hello of the agent | `ps` count | End |
+|---|---|---|---|
+| r1 | 241.9 s | 142 | the time, 900 s, no panic line |
+| r2 | 185.0 s | 137 | the time, 600 s, no panic line |
+| r3 | 194.8 s | 133 | the time, 600 s, no panic line |
+
+Times are host seconds after the start of the boot. No first stop was
+seen, so none is named; the SEP, PMP and GPU work of #2907, #2871 and
+#2906 is outside this card.
+
+## Questions for the operator (MC12r)
+
+- Q1. The 13.7.8 folder is not an entry of `hv/apple-assets/MANIFEST.toml`:
+  it is a folder made on a Mac by a route, not a file a user downloads,
+  and the manifest's check wants each entry's path named in the manual
+  and PRD §22.9. O1: leave it out until 13.7.8 is a version users build
+  (recommended). O2: an entry for the folder now, with the manual's and
+  the PRD's lines.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `5ae1bbd97`,
+  `git status --porcelain` of the clean checkout empty. After: see the
+  card's result.
+- On m1 nothing was written to a volume of 26.6, to `vmlab-ventura` or
+  to a recovery container but the mount point `/tmp/b2911m` (removed)
+  and two small lists in `/tmp` (removed). The installer's image was
+  attached read-only and detached; the replica's image was detached.
+- On helios the Apple files are in `/home/vmlab/apple-assets/macos/13.7.8`
+  and, while the card ran, in `b2911/xfer` and `b2911/compose`; the share,
+  `smbd` and its account are gone, and the composed disk and the runs are
+  removed at the end. No VM or daemon of the card is left.
+- What left helios and m1: names, counts, sizes, host times, `diskutil`'s
+  role, seal and encryption words, `asr`'s progress lines, and equal or
+  different for each digest.
+- Slips, none in a commit: (S1) a `diskutil apfs list` printed the
+  volume identifiers of m1's container into the session. (S2) a listing
+  of `cryptex1/current` printed its file names into the session. Neither
+  is in this section.
+
+## Sources read (MC12r)
+
+The composer of this repo (`template/macos.rs`,
+`apfs/write/disk.rs`, `reseal.rs`, `udif.rs`) and its tests;
+`smb/config.rs` of this repo for an unprivileged `smbd`. `hdiutil`,
+`asr`, `mount_smbfs`, `diskutil` and `plutil` on m1 were used with their
+common options, from memory; no text of them was read. Nothing was
+copied.
