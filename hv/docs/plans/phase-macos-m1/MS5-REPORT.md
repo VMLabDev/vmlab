@@ -1369,3 +1369,152 @@ open. If the operator picks O1, that is a card of its own.
   of the boot set by keyed hash only.
 - Our model's logs and the guest trace of the runs, by offsets, names of
   kernel extensions and counts.
+
+# MS5j: the PMP device name for the CLPC, from the user's lab file (card #2915, Q4 = O1)
+
+Card #2915, 2026-12-21/22, after the operator's answer to Q4 of MS5i (O1,
+the value set by the user in the lab file). Base: `next` at `fda4a90e7`.
+Work folder on helios: `b2915`. Every boot is 8 vCPUs, 8 GiB, `com2`, no
+display, no `gpu`, on a copy-on-write copy of a disk composed there from
+the branch (13.5 and 13.7.8, both compose tests exit 0). By V6 and MD10
+this section holds names of kernel extensions and tree properties,
+counts, CPU seconds and host times; B0 is not in it, in a commit, or in
+any output that left helios.
+
+## The result in short
+
+- R1. **A field of the vm block, `apple_pmp_clpc_name`**, carries B0 from
+  the user's lab file to the PMP model, which adds it as one more record
+  of list B after the tree's perf domains. vmlab ships no value: not in
+  the code, the schema, the docs or the tests, which use `ZZZ`, a
+  placeholder of ours.
+- R2. **With the name, the CLPC starts and vCPUs 4 to 7 work** on both
+  disks: 9 of 9 boots with the name show no CLPC failure line and give
+  vCPUs 4 to 7 36 s to 75 s of CPU each at 100 s, against 1.8 s to 2.1 s
+  unset. 7 of 9 reach the agent, at a median of 202 s against 283 s for
+  the 3 unset boots (which vary from 202 s to 299 s).
+- R3. **Two of the six 13.5 boots with the name panic** (a1 at 13 s, a
+  spinlock timeout; a2 at 117 s, a busy timeout): see "The runs" and Q5.
+  The three 13.7.8 boots reach the agent.
+
+## The design (the choices the card asked to write down)
+
+- D1. **The field.** `apple_pmp_clpc_name` on the vm block, beside
+  `m1n1` and `root_ramdisk`, never inherited and on no template block, so
+  no template can hold it. Validation at lab load: exactly 3 printable
+  ASCII characters, and a macos-m1 VM on board j274 only. The errors name
+  the VM and the rule, and say "set", never the value.
+- D2. **The pass-through.** `MachineDescription::apple_pmp_clpc_name`, an
+  `ApplePmpName` whose `Debug` is redacted. `has_secrets()` is true with
+  it, so vmlab hands the description to vmlab-hv through the mode-600
+  FIFO that the SMC key uses (`SecretHandover`), never a file and never an
+  argv. `redacted()` stars it for every dump.
+- D3. **Snapshots and restore.** The snapshot digest is computed on the
+  redacted description, so it records only whether the name is set: a
+  snapshot taken with it does not restore without it, and any name
+  restores as any other. No device state keeps the name (`PmpState` holds
+  only the RTKit context of `Startup`), so vmlab-hv's snapshot has no
+  field with it, and a restore gets it again from the lab file, through
+  the description of that launch. Guest RAM of an online snapshot holds
+  what the guest holds, which includes the kernel collection, where B0 is
+  a constant already. vmlab keeps no copy of the description beside a
+  snapshot (only the digest).
+- D4. **vmlab-hv.** The vmm refuses the field off the macOS boot of an
+  apple machine, checks its form again, and logs one line at boot:
+  `PMP: CLPC device name set; ...` or, unset, `PMP: CLPC device name
+  unset; the second CPU cluster stays idle (see the manual)`.
+- D5. **Diagnostics.** A vm-wide issue renders an excerpt of the whole vm
+  block; the field is now one of the secrets that `diagnostic_source`
+  stars out (found with `vmlab validate` on helios with a 4-character
+  placeholder, fixed in `5afaedca0`).
+
+## How B0 was taken on helios
+
+`b0find.py` (helios only) took the 3-character whole strings that the
+kernel extensions `AppleT8103CLPCv3`, `ApplePMGR` and `AppleARMPlatform`
+of the 13.5 boot set have in common (1150), dropped those that are a whole
+string of the device tree (1148 left), and kept those that are the second
+to fourth characters of a name in `/arm-io/pmgr`'s `events` (MS5i F5):
+2 candidates, written to a mode-600 file and never shown. One short boot
+each (stop at 45 s or at the CLPC's failure line): `k0` no failure line
+in 45 s, `k1` the failure line at 12.7 s. `k0`'s value went into the lab
+file `b2915/lab/vmlab.wcl` (mode 600), from which the boot harness read
+it. The harness built the machine description itself (vmlab has no
+macOS template in its store on helios) and handed it to vmlab-hv through
+a mode-600 FIFO, as vmlab does. The branch's `vmlab validate` on that lab
+file reports only the missing template; on a copy with `QQQQ` it gives the
+rule's error, with the value starred out of the excerpt.
+
+## The runs
+
+Branch build `db046c999` (vmlab-hv; `5afaedca0` changes only vmlab's
+diagnostics). Host times from the start of vmlab-hv; the agent hello is
+the first answer of the agent client, the job its `exec` of `/bin/echo`
+(exit 0, the expected output, in every boot that reached the agent). Host
+load 11 to 17 of 32 threads from other users.
+
+| Run | Disk | Name | CLPC failure line | Agent hello (s) | vCPUs 0 to 3 at 100 s | vCPUs 4 to 7 at 100 s | All eight |
+|---|---|---|---|---|---|---|---|
+| `a1` | 13.5 | set | none | panic at 13.4 s | | | |
+| `a2` | 13.5 | set | none | panic at 116.8 s | 53 s to 61 s | 36 s to 52 s | 403 s |
+| `a3` | 13.5 | set | none | 202.3 | 62 s to 70 s | 43 s to 66 s | 483 s |
+| `a4` | 13.5 | set | none | 203.5 | 68 s to 77 s | 47 s to 70 s | 522 s |
+| `a5` | 13.5 | set | none | 192.0 | 69 s to 79 s | 49 s to 71 s | 538 s |
+| `a6` | 13.5 | set | none | 199.7 | 71 s to 80 s | 42 s to 68 s | 522 s |
+| `b1` | 13.7.8 | set | none | 208.9 | 69 s to 78 s | 56 s to 75 s | 552 s |
+| `b2` | 13.7.8 | set | none | 201.7 | 69 s to 78 s | 50 s to 71 s | 537 s |
+| `b3` | 13.7.8 | set | none | 222.8 | 68 s to 78 s | 48 s to 72 s | 527 s |
+| `u1` | 13.5 | unset | at 10.0 s | 283.1 | 76 s to 89 s | 2.0 s to 2.1 s | 333 s |
+| `u2` | 13.5 | unset | at 9.6 s | 299.3 | 77 s to 91 s | 1.8 s to 1.9 s | 339 s |
+| `u3` | 13.5 | unset | at 9.3 s | 201.6 | 76 s to 90 s | 2.0 s to 2.1 s | 337 s |
+
+Each boot with the name logged the PMP's "set" line once and no "unset"
+line; each unset boot logged the unset line once, as before reached the
+agent with the CLPC failed, and so shows no regression. The card asked
+for 3 boots per disk and one unset; `a4` to `a6`, `u2` and `u3` were added
+to tell the panics of `a1` and `a2` from the rate.
+
+The panics, by which words of a fixed list of ours the panic line and the
+six lines after it hold (no text shown): `a1` "Spinlock", "timeout",
+"owner", cpu 1 and cpu 6, at 13.4 s, about 4 s after the CLPC starts;
+`a2` "busy", "timeout", "kernelmanagerd", the class of MS5c. With the
+CLPC off, vCPUs 4 to 7 sleep and the host runs four busy threads; with it
+on, eight, on a host that other users load to 11 to 17 of 32 threads: a
+vCPU that holds a spinlock while the host does not run it is the likely
+cause of `a1`, and it is new with the CLPC. 7 of 9 is below #2883's 20 of
+20 on `next`, on a small count.
+
+## Question for the operator (MS5j)
+
+- **Q5.** With the name set, 2 of 6 13.5 boots panicked (one spinlock
+  timeout 4 s after the CLPC starts, one busy timeout), and 3 of 3
+  13.7.8 boots reached the agent. Options:
+  - O1: keep the field as built (unset is the default, and unset boots are
+    as before); measure the rate with the name in a card of its own
+    (10 to 20 boots, on a quieter host), and look at the spinlock timeout
+    there if it repeats.
+  - O2: hold the field off until the rate with it is measured.
+  Recommendation: O1, because the field changes nothing for a lab that
+  does not set it, and the agent comes about 30 % sooner when it works.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets`: exit 0 before (at `db046c999`, clean checkout,
+  `git status --porcelain` empty); after: see the card's result.
+- The search for B0 printed counts only; its value was in two mode-600
+  files of `b2915` (the candidates and the lab file), read by our scripts
+  and never shown. The diff and every commit of the branch were searched
+  for it on helios before the end (see the card's result).
+- What left helios: counts, host times, CPU seconds, names of kernel
+  extensions and tree properties, and which words of our own list a panic
+  line holds. At the end the composed disks, the runs, the candidates,
+  the lab files and the builds are removed, and no VM or daemon of the
+  card is left.
+
+## Sources read (MS5j)
+
+- MS5i of this report (F1 to F5): the layout of list B and where B0 is.
+- The boot set of the 13.5 restore image on helios, by count only (the
+  three kernel extensions' strings, the tree's strings and `events`).
+- Our model's logs, the console by counts and fixed words, and
+  `/proc/<pid>/task/*/schedstat` of our own vmlab-hv.
