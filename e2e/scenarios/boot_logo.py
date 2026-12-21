@@ -49,14 +49,17 @@ def boot_texts(h, lab, name: str):
     return texts
 
 
-def sparse_ocr(png) -> str:
-    """tesseract's sparse-text pass: it finds the centred logo also in a
-    frame whose top lines carry the firmware's boot messages, which the
-    block pass (`record.ocr`) reads as one paragraph."""
-    return subprocess.run(
-        ["tesseract", str(png), "stdout", "--psm", "11"],
-        capture_output=True, text=True,
-    ).stdout
+def centre_ocr(png) -> str:
+    """OCR of the middle half of a frame's height, where EDK2 centres its
+    logo: the firmware prints its boot messages over the logo from the top
+    line down, and tesseract reads a frame of both as the messages alone."""
+    crop = png.with_name(png.stem + ".centre.png")
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i", str(png),
+         "-vf", "crop=iw:ih/2:0:ih/4", str(crop)],
+        check=True, capture_output=True,
+    )
+    return ocr(crop)
 
 
 # The lit frames of each EDK2 boot kept with the results, for a failure.
@@ -91,7 +94,7 @@ def firmware_texts(h, lab, vm: str, name: str, patience: float):
                 kept.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(png, kept / f"{at:07.2f}.png")
             texts.append((at, ocr(png).upper()))
-            texts.append((at, sparse_ocr(png).upper()))
+            texts.append((at, centre_ocr(png).upper()))
     return texts
 
 
@@ -107,7 +110,7 @@ def vmlab_logo(texts) -> bool:
 
 def edk2_logo(texts) -> bool:
     """The vmlab logo on an EDK2 screen: a line that is the logo alone, as
-    the sparse pass reads it also under the firmware's boot messages."""
+    the centre pass reads it also under the firmware's boot messages."""
     return any(
         LOGO.fullmatch(line.strip()) for _, text in texts for line in text.splitlines()
     )
