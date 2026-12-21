@@ -1398,9 +1398,8 @@ times, and nothing about B0 beyond MS5i.
   13 s, a spinlock timeout; `a2` at 117 s, a busy timeout): see "The runs"
   and Q5. The three 13.7.8 boots reach the agent.
 - R4. **The whole path works through vmlab's own CLI**: with the name only in a host config,
-  `vmlab up --wait` starts the CLPC and `vmlab exec` answers (`v2`, `v4`),
-  the first time that a report of this phase has the agent through the
-  CLI. That path also stalls in some boots, set or unset, and it does so
+  `vmlab up --wait` starts the CLPC and `vmlab exec` answers (`v2`, `v4`).
+  That path also stalls in some boots, set or unset, and it does so
   on the vmlab-hv of `next` as well (F1).
 
 ## The design (the choices the card asked to write down)
@@ -1467,7 +1466,8 @@ the expected output in every boot that reached it. Host load 11 to 17 of
 The card asked for 3 boots per disk and one unset; `a4` to `a6`, `u2` and
 `u3` were added to tell the panics of `a1` and `a2` from the rate.
 
-**Through vmlab** (`3bcd67cd4` and its parents, the host config version). `vmlab up --wait` of a lab whose VM clones a
+**Through vmlab** (vmlab and vmlab-hv of `e94ec7405`, the host config version; only
+formatting and documents changed after it). `vmlab up --wait` of a lab whose VM clones a
 local 13.5 template, staged in a private store from the composed disk and
 its boot set, with a private host config; then `vmlab exec` and `vmlab
 down`. This boot has the board's frame buffer, as every VM of vmlab has.
