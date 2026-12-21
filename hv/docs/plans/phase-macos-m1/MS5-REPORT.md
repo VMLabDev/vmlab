@@ -693,7 +693,7 @@ not start on a state of the PMP's firmware that no public text describes
   time and its failure line at about 9.6 s (run `a1`, the console by host
   time). A guest trace with the load trigger on the failure text (run
   `t2`) and the ring sorted by the collection's entries: the CLPC calls
-  `ApplePMGR`, which sends `ApplePMP` a request (code 0xa in run `q4`),
+  `ApplePMGR`, which sends `ApplePMP` a request (run `q4`),
   and `ApplePMP` answers it from a field of its own that reads 0. The
   CLPC fails right after the second such call. The field is never
   nonzero in any run of this card.
@@ -701,8 +701,8 @@ not start on a state of the PMP's firmware that no public text describes
   PMP's messages logged (runs `t3`, `r5`): `Startup`, then the AP's
   `Configure`, then the model's `Configure_Ack`, and the AP sends nothing
   more: no `Init1`, `Init2` or 0x100 (T2's order). The field of
-  `Configure` is a 4K page number (0x1c000 in every run), not an
-  address.
+  `Configure` is a 4K page number, the same in every run. It names
+  the shared memory as an address through `dart-pmp` (MS5i, run `c1`).
 - **F4. The field of `Configure_Ack` is a page the AP reads.** Scratch
   builds (no commit) answered it with other values. 0, the model's
   answer: the AP reads nothing. Any other value: the AP reads the
@@ -735,7 +735,7 @@ not start on a state of the PMP's firmware that no public text describes
 
 | Stop | What | Where | Host time | State |
 |---|---|---|---|---|
-| S35 | The CLPC fails to start; the P cluster gets no thread | `AppleT8103CLPCv3` through `ApplePMGR` to `ApplePMP` (request 0xa), on a field of `ApplePMP` that the PMP's firmware would set | 9.6 s (a1) | Open: Q1 |
+| S35 | The CLPC fails to start; the P cluster gets no thread | `AppleT8103CLPCv3` through `ApplePMGR` to `ApplePMP` (one request), on a field of `ApplePMP` that the PMP's firmware would set | 9.6 s (a1) | Open: Q1 |
 | S35a | ApplePMGR panics at the PMP start on the memory map of an energy node | the page of `Configure_Ack` with its word at +0x800 zero | at the PMP's start (p9 to p13) | Only with a scratch answer, not in `next` |
 | S35b | `ApplePMP`'s message handler panics: no command pending for the domain | an unasked message of the firmware | at the PMP's start (s1, s2) | Only with a scratch answer, not in `next` |
 
@@ -774,9 +774,10 @@ would measure the same tree.
   in `b2871` on helios. No VM and no daemon of the card is left.
 - What left helios: counts, host times, names of kernel extensions,
   classes, functions of panic texts and tree properties, offsets inside
-  the page of F4 and of the scratch tables, the request code 0xa, the
-  page number of `Configure`, and the register offsets and values of our
-  own models.
+  the page of F4 and of the scratch tables, and the register offsets and
+  values of our own models. The request code of F2 and the page number
+  of `Configure` were read in the session, and this report holds
+  neither.
 - Slips, none in a commit: (S1) one instruction word of the guest, from
   vmlab-hv's undefined-instruction warning, was printed into the session.
   (S2) seven short names from the CLPC's constant data, and a few other
@@ -1057,7 +1058,7 @@ offsets, counts and host times only; the only values in it are ours.
 - F4. **The CLPC and the P cluster do not change** (runs `m0`, `m1`, two
   boots at a time, one with the two bytes of F2): the CLPC's start and
   failure lines are at about the same console lines in both, and the CPU
-  times at 100 s are those of R2. The CLPC's request 0xa (MS5c) is
+  times at 100 s are those of R2. The CLPC's request (MS5c F2) is
   answered from state that the device information or a later firmware
   message would fill.
 - F5. **The power manager driver reads the SRAM before the PMP starts**
@@ -1116,7 +1117,7 @@ No boot of this run went on to the agent: the rate of MS5g stands.
     are nonzero, text or not), and the SRAM ranges of F5, for the layout
     only. Values of ours in the model, as before.
   - O2: probe the content with values of ours (record by record, with
-    the trace on the CLPC's request 0xa). Open-ended.
+    the trace on the CLPC's request). Open-ended.
   - O3: stop here: the boot reaches the agent without the CLPC.
   Recommendation: O1, the step the hand-off names for this case.
 
