@@ -1570,6 +1570,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.extend([
         Spec::new(Op::Ffma, "ffma", (6, 8))
             .exact("0:5", "111010")
+            // G32 of YC10 (TR, Q9 = O1): bit 52 of the 8-byte form, in the
+            // fragment shaders of the window server's draws.
+            .unread("52")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -2583,6 +2586,20 @@ mod tests {
         // `fadd`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("aa854802a980"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_52_of_ffma_is_taken_unread() {
+        // G32 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `ffma r4, u11, r1, r8`,
+        // with that bit set. Bit 53 stays refused.
+        taken_unread(
+            "3a91962124500200",
+            "3a91962124501200",
+            "3a91962124502200",
+            53,
+        );
     }
 
     #[test]
