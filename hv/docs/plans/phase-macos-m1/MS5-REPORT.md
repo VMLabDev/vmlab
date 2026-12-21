@@ -943,8 +943,8 @@ the base alone: 2 of 2. MS5e had 10 of 10 alone at 181.6 s to 248.5 s
 
 ## Question for the operator (MS5g)
 
-- **Q2 (S37).** What makes `ApplePMP` send `Init1` is not in the page,
-  not in the firmware's parts of the shared memory as far as a pattern
+- **Q2 (S37).** Answered by the leader as O1; see MS5h. What makes
+  `ApplePMP` send `Init1` is not in the page, not in the firmware's parts of the shared memory as far as a pattern
   shows, and not in a trace of the vCPU that parses the page. Options:
   - O1: a card that traces `ApplePMP` itself: its message handler and
     the work loop that would send `Init1`, by the guest trace on each
@@ -979,5 +979,164 @@ the base alone: 2 of 2. MS5e had 10 of 10 alone at 181.6 s to 248.5 s
 - m1n1 (proxyclient `m1n1/fw/pmp.py`, GPL-2.0-or-later): the message
   types, the shared memory's parts and the client's order. Read for
   facts, nothing copied.
+- Our model's logs and the guest trace of the runs, by offsets, names of
+  kernel extensions and counts.
+
+# MS5h: what `ApplePMP` waits on before `Init1` (card #2871, Q2 = O1)
+
+Card #2871, third run, 2026-12-21, after the leader's answer to Q2 of
+MS5g (O1: trace `ApplePMP`, then O2 only if the wait is on the shared
+memory). Base: `next` merged into the branch at `557b6325b`. Work folder
+on helios: `b2871`, the disk composed there from the branch (exit 0).
+Every boot is 8 vCPUs, 8 GiB, `com2`, no display, no `gpu`, on a
+copy-on-write copy of the disk. The traces used the block trigger over
+the text of `ApplePMP` and `ApplePMPFirmware` (and, in one run, of
+`ApplePMGR`) on every vCPU. Two scratch builds, never committed, armed
+the trace only from the PMP's first RTKit message (so that a boot reaches
+the PMP in about 80 s of host time), raised the cap of the stderr log,
+logged the AP's reads of the PMP's SRAM, and wrote single bytes of ours
+into the shared memory of `Configure` through `dart-pmp` when the AP
+sends it. By V6 and MD10 this section holds names of kernel extensions,
+offsets, counts and host times only; the only values in it are ours.
+
+## The result in short
+
+- R1. **The wait is on the shared memory** (step 3 of the hand-off):
+  `ApplePMP` decides at `Configure_Ack` from the device information that
+  the firmware writes at +0x4000 of the shared memory of `Configure`,
+  which the model leaves zero. With two bytes of ours there, the AP sends
+  `Init1` 154 ms after `Configure_Ack` (run `pb`, no trace), then `Init2`
+  and the later requests and notices of T12. S37 is that wait.
+- R2. **The CLPC still fails with those two bytes, and the P cluster
+  still gets no thread** (run `m1` against `m0`): the CLPC's two console
+  lines are at the same places, and at 100 s vCPUs 4 to 7 have about
+  2.5 s of CPU time each against 72 s to 90 s for vCPUs 0 to 3, in both.
+  What the device information must hold is the next question (Q3), and
+  no public text gives it.
+- R3. No model change is committed: by the hand-off, a wait on the shared
+  memory goes to O2 (a reading of the real M1).
+
+## Measured
+
+- F1. **`ApplePMP` handles `Configure_Ack` itself** (runs `p3`, `p8`).
+  On one vCPU, 20 ms after the acknowledgement, its handler
+  (`ApplePMP`+0x60e4 to +0x6448) reads the information page of MS5g's D8
+  (the first byte of each name from +0x400 and the word at +0x800, four
+  nodes, the list ending at the empty slot +0x440) and keeps the count
+  of nodes. It then reads two lists of another page (F2), keeps a count
+  of each, logs, and returns through +0x4bc8 and +0x64b4 to +0x4d74. No
+  block of it sends a message: with both counts 0 the handler ends there,
+  and nothing of `ApplePMP` runs after it but the polled request path of
+  MS5c (+0x9614 to +0x74cc, eleven blocks) and a helper (+0x402c). The
+  power manager's parse of the page (MS5g F3) comes later, from its own
+  work loop.
+- F2. **That page is the device information at +0x4000 of the shared
+  memory** (runs `p8`, `pa`, `pb` to `pf`). It is not the SRAM (the
+  model's log of the AP's SRAM reads shows none at those offsets after
+  `Configure`) and not +0x0 of the shared memory (run `p8`: bytes of ours
+  at +0x0 and +0xb0 change nothing). With a byte of ours at +0x4000 and
+  one at +0x40b0, the handler takes the other path (run `pa`):
+  - the first list starts at +0x4000, with records of 0x2c bytes: the
+    handler reads one byte at +0x0 of each record and stops at the first
+    0 (four records fill the 0xb0 bytes before the second list), and
+    reads one byte at +0x8 of a record;
+  - the second list starts at +0x40b0, with records of 0x18 bytes: one
+    byte at +0x0 of each, ending at the first 0;
+  - with one record in each list, the handler goes on, and the AP sends
+    `Init1`.
+  One byte at +0x4000 alone, or at +0x40b0 alone, is not enough (runs
+  `pe`, `pf`: no `Init1`); both are (runs `pb`, `pa`). Bytes of ours at
+  +0x8000 and +0xc000 (runs `pc`, `pd`) change nothing. MS5g's runs
+  `e4` and `e6` filled these parts with a 32-bit pattern whose byte at
+  +0x4000 is 0, which is why they showed no change.
+- F3. **After `Init1`** (run `pa`, under the trace; run `pb`, without):
+  `Init1` and `Init2` are acknowledged by the model with their fields
+  (D7), and the AP then sends 0x20e notices and one 0x208 request,
+  acknowledged with 0x209, as on the real M1 in T12. The AP sends no
+  0x100 in these runs.
+- F4. **The CLPC and the P cluster do not change** (runs `m0`, `m1`, two
+  boots at a time, one with the two bytes of F2): the CLPC's start and
+  failure lines are at about the same console lines in both, and the CPU
+  times at 100 s are those of R2. The CLPC's request 0xa (MS5c) is
+  answered from state that the device information or a later firmware
+  message would fill.
+- F5. **The power manager driver reads the SRAM before the PMP starts**
+  (run `p9`): at about 9.7 s, before `Startup`, five passes each read
+  32-bit words at +0x20 to +0x100, +0x204 to +0x244, +0xc00 to +0xc40,
+  +0x1020 to +0x1060, +0x1204 to +0x1244, +0x4020 to +0x4060 and +0x4204
+  to +0x4244 of the SRAM, all 0 in the model. Nothing waits on them as
+  far as these runs show; they are what a reading of the real SRAM would
+  have to cover too.
+
+## The stops (the chain rule)
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S35 | The CLPC fails to start; the P cluster gets no thread | `AppleT8103CLPCv3` through `ApplePMGR` to `ApplePMP` | 9 s to 14 s | Open: it waits on S38 |
+| S37 | After `Configure_Ack` the AP sends no `Init1` | `ApplePMP`'s handler of `Configure_Ack` (F1), from the device information at +0x4000 of the shared memory (F2) | 20 ms after `Configure_Ack` | Found: two lists of records there must each have one; with bytes of ours `Init1` comes |
+| S38 | With `Init1`, `Init2` and the requests, the CLPC still fails | the content of the device information (F2, F4) | 9 s to 14 s | Open: Q3 |
+
+## The runs
+
+Host times from the start of vmlab-hv. "Scratch" is the scratch build of
+the branch (`557b6325b` with the patches above, not committed).
+
+| Run | Build | Trace | Bytes of ours in the shared memory | What it shows |
+|---|---|---|---|---|
+| p1 | branch | `ApplePMP`, from the start | none | the trace from the start is too slow (45 console lines in 40 s) |
+| p2 | branch | none | none | the PMP's messages: `Startup` at 9.55 s, `Configure` at 9.58 s, no `Init1` |
+| p3 | branch | `ApplePMP` and `ApplePMPFirmware` | none | F1 |
+| p4 | branch | with `ApplePMGR` | none | the stderr cap ended the log before the PMP |
+| p5 | scratch | with `ApplePMGR`, armed | none | the power manager's blocks on all eight vCPUs; a spinlock timeout panic under the trace |
+| p6, p7 | scratch | armed too late | +0x0, +0xb0 | none (the handler ran before the arming) |
+| p8 | scratch | armed | +0x0, +0xb0 | F2: not that page |
+| p9 | scratch | none, SRAM reads logged | none | F5 |
+| pa | scratch | armed | +0x4000, +0x40b0, +0x8000, +0x80b0, +0xc000, +0xc0b0 | `Init1`, `Init2`, 0x20e, 0x208; the lists of F2 |
+| pb | scratch | none | +0x4000, +0x40b0 | `Init1` 154 ms after `Configure_Ack` |
+| pc | scratch | none | +0x8000, +0x80b0 | no `Init1` |
+| pd | scratch | none | +0xc000, +0xc0b0 | no `Init1` |
+| pe | scratch | none | +0x4000 | no `Init1` |
+| pf | scratch | none | +0x40b0 | no `Init1` |
+| m0 | scratch | none | none | CLPC fails, P cluster 2.5 s each at 100 s (two boots at a time) |
+| m1 | scratch | none | +0x4000, +0x40b0 | the same as m0 (F4) |
+
+No boot of this run went on to the agent: the rate of MS5g stands.
+
+## Question for the operator (MS5h)
+
+- **Q3 (S38).** `ApplePMP` waits on the device information of the
+  shared memory (F2), which the firmware writes and the model does not.
+  Bytes of ours start the conversation of T12 but do not start the CLPC,
+  so the content matters. Options:
+  - O1: O2 of MS5g, a reading of the real M1 (#2815's set-up), now
+    narrowed: the shared memory of `Configure` at `Configure_Ack`, its
+    part +0x4000 to +0x5000 (the two lists of F2: records of 0x2c bytes
+    from +0x4000 and of 0x18 bytes from +0x40b0, how many, which bytes
+    are nonzero, text or not), and the SRAM ranges of F5, for the layout
+    only. Values of ours in the model, as before.
+  - O2: probe the content with values of ours (record by record, with
+    the trace on the CLPC's request 0xa). Open-ended.
+  - O3: stop here: the boot reaches the agent without the CLPC.
+  Recommendation: O1, the step the hand-off names for this case.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets`: exit 0 before this run (at `557b6325b`, clean
+  checkout, `git status --porcelain` empty); after: see the card's
+  result.
+- What left helios: offsets, record strides, counts, kernel-extension
+  names with code offsets, host times, the model's own log lines, whether
+  a console line holds a given word, and the bytes of ours. No byte of
+  the guest's memory other than ours, no console text, no guest address.
+- The composed disk, the runs, the scratch builds and their logs stayed
+  in `b2871` on helios and are removed at the end. No VM and no daemon
+  of the card is left.
+
+## Sources read (MS5h)
+
+- m1n1 (proxyclient `m1n1/fw/pmp.py`, GPL-2.0-or-later): the parts of the
+  shared memory (the properties at +0x0, the device information at
+  +0x4000, the status at +0xc000) and that the client sends `Init1` right
+  after `Configure_Ack`. Read for facts, nothing copied.
 - Our model's logs and the guest trace of the runs, by offsets, names of
   kernel extensions and counts.
