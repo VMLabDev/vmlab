@@ -403,12 +403,6 @@ fn reap_leftover_build(
     kill(&lab, &saved_runtime)
 }
 
-/// Stop every template operation (a build stops its own build VM), release
-/// every lab daemon (each stops its own machines), then the GPUs held awake
-/// for them, and join the supervisor's background tasks.
-///
-/// It closes the supervisor to requests first, whoever started it: the server
-/// keeps serving while this runs.
 /// How long a supervisor that leaves its labs running waits for a
 /// `lab.ensure` in flight, which registers the daemon it spawned so the next
 /// supervisor adopts it. A reap after a daemon's exit holds the same lock for
@@ -446,8 +440,15 @@ async fn detach(sup: &Arc<Supervisor>, tasks: &crate::lifecycle::TaskGroup) {
     tasks.shutdown(std::time::Duration::from_secs(5)).await;
 }
 
-/// What the `shutdown` request (`vmlab daemon stop`) does: release every lab,
-/// each daemon stopping its machines, before this process exits.
+/// Stop every template operation (a build stops its own build VM), release
+/// every lab daemon (each stops its own machines), then the GPUs held awake
+/// for them, and join the supervisor's background tasks.
+///
+/// It closes the supervisor to requests first, whoever started it: the server
+/// keeps serving while this runs.
+///
+/// What the `shutdown` request (`vmlab daemon stop`) does, before this
+/// process exits.
 async fn teardown(sup: &Arc<Supervisor>, tasks: &crate::lifecycle::TaskGroup) {
     sup.shutting_down
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2986,11 +2987,6 @@ mod tests {
         }
     }
 
-    /// F9 (docs/reviews/lab-lifecycle.md): two labs share the global
-    /// segment `corp`. The supervisor they attached to dies, and its
-    /// segments with it. The supervisor that replaces it must hold `corp`
-    /// again with both labs as members, on the subnet their guests have
-    /// leases in, and a frame from one lab must reach the other.
     /// Issue #2507: a termination signal ends vmlabd and leaves its labs
     /// running. The lab daemon here is a process that has no socket, which a
     /// release would end with SIGTERM: after the detach it still runs, and
@@ -3044,6 +3040,11 @@ mod tests {
         assert_eq!(entry.pid, pid);
     }
 
+    /// F9 (docs/reviews/lab-lifecycle.md): two labs share the global
+    /// segment `corp`. The supervisor they attached to dies, and its
+    /// segments with it. The supervisor that replaces it must hold `corp`
+    /// again with both labs as members, on the subnet their guests have
+    /// leases in, and a frame from one lab must reach the other.
     #[tokio::test]
     async fn adopted_labs_attach_their_global_segments_again() {
         use crate::net::frame::{MAC_BROADCAST, eth_build};

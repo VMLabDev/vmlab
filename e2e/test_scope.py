@@ -27,7 +27,7 @@ class ScenarioScopeTests(unittest.TestCase):
         self.addCleanup(h.log.close)
         return h
 
-    def test_all_40_delivered_core_and_admin_features_follow_vmlab(self):
+    def test_all_41_delivered_core_and_admin_features_follow_vmlab(self):
         h = self.new_harness("vmlab")
         delivered = set()
         for name in ("core", "admin"):
@@ -44,9 +44,10 @@ class ScenarioScopeTests(unittest.TestCase):
         self.assertIn("vm.hw.tsc", delivered)
         self.assertIn("lab.down.isolation", delivered)
         self.assertIn("lab.instances.isolation", delivered)
+        self.assertIn("lab.instances.destroy", delivered)
         self.assertIn("daemon.restart", delivered)
         self.assertIn("arch.emulated", delivered)
-        self.assertEqual(len(delivered), 40)
+        self.assertEqual(len(delivered), 41)
 
     def test_worktree_base_runs_with_the_ovmf_template(self):
         self.assertIn("worktree_base", SCENARIOS)
