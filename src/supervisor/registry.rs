@@ -124,6 +124,19 @@ impl Registry {
         self.labs.iter().find(|l| l.name == name)
     }
 
+    /// The root an orphan reap of `name` may know the lab's `smbd` by:
+    /// `root`, unless another registered lab runs from the same directory.
+    /// Two instances of one directory share its smb state directory, so an
+    /// smbd there cannot be shown to be `name`'s, and the reap leaves every
+    /// smbd alone (issue #2507).
+    pub fn reap_root(&self, name: &str, root: &Path) -> Option<PathBuf> {
+        let shared = self
+            .labs
+            .iter()
+            .any(|l| l.name != name && l.root == root);
+        (!shared).then(|| root.to_path_buf())
+    }
+
     /// Decide whether `name` may identify a lab at `requested_root`.
     ///
     /// Both roots must be canonical before this pure decision is made.
@@ -207,6 +220,40 @@ mod tests {
             assert!(error.message.contains("vmlab lab stop mylab"));
             assert!(error.message.contains("--instance <id>"));
         }
+    }
+
+    /// Issue #2507: an orphan reap knows a lab's smbd by its directory, which
+    /// two instances run from one directory share. The reap of one of them
+    /// then has no root to match an smbd by; a lab alone in its directory
+    /// keeps it.
+    #[test]
+    fn a_reap_matches_smbd_only_in_a_directory_no_other_lab_runs_from() {
+        let entry = |name: &str, root: &str| LabEntry {
+            name: name.into(),
+            root: PathBuf::from(root),
+            pid: 42,
+            started: None,
+            state: LabState::Running,
+        };
+        let registry = Registry {
+            labs: vec![
+                entry("demo", "/src/shared"),
+                entry("demo-b", "/src/shared"),
+                entry("other", "/src/other"),
+            ],
+        };
+        let shared = Path::new("/src/shared");
+        assert_eq!(registry.reap_root("demo-b", shared), None);
+        assert_eq!(registry.reap_root("demo", shared), None);
+        assert_eq!(registry.reap_root("demo-c", shared), None);
+        assert_eq!(
+            registry.reap_root("other", Path::new("/src/other")),
+            Some(PathBuf::from("/src/other"))
+        );
+        assert_eq!(
+            registry.reap_root("new", Path::new("/src/new")),
+            Some(PathBuf::from("/src/new"))
+        );
     }
 
     const UNPARSED_REGISTRY_HELPER: &str = "VMLAB_TEST_UNPARSED_REGISTRY";

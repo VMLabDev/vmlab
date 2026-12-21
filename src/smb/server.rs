@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -143,7 +144,12 @@ impl SmbServer {
 
         // 4. Spawn smbd foregrounded.
         //    -F                 : run in the foreground (we own the child)
-        //    --no-process-group : don't make a new pgrp, so our kill reaches it
+        //    --no-process-group : smbd makes no session of its own; the
+        //                         spawn gives it a process group instead
+        //                         (`process_group(0)`). On SIGTERM smbd
+        //                         signals its whole process group, and in
+        //                         the spawner's group that was every lab
+        //                         daemon and vmlabd itself (issue #2507).
         //    -s <conf>          : our lab-local config (this smbd build only
         //                         accepts the `-s` form, not `--configfile X`)
         //    -l <lab_dir>       : log basename under the lab dir, so smbd's
@@ -165,6 +171,7 @@ impl SmbServer {
         let startup_logs = startup_logs(&config);
 
         let mut child = Command::new("smbd")
+            .process_group(0)
             .arg("-F")
             .arg("--no-process-group")
             .arg("-s")
@@ -391,6 +398,7 @@ fn remove_run_dir(config: &SmbConfig) {
 /// its last word. Bounded: a re-run that does come up is killed.
 fn diagnose_start_failure(config: &SmbConfig) -> Option<String> {
     let mut child = Command::new("smbd")
+        .process_group(0)
         .arg("-F")
         .arg("--no-process-group")
         .arg("-s")
@@ -1242,6 +1250,61 @@ mod tests {
             Some("messaging_dgm_ref failed: File name too long")
         );
         assert_eq!(last_reason("smbd version 4.24.6 started.\n"), None);
+    }
+
+    /// Issue #2507: smbd answers SIGTERM by signalling its whole process
+    /// group. It ran in the group of whoever spawned it, which for a lab is
+    /// vmlabd's, so the orphan reap's SIGTERM to one smbd ended vmlabd and
+    /// every lab. smbd leads a group of its own, and a SIGTERM to it ends
+    /// smbd and leaves this test process (its spawner's group) running.
+    #[test]
+    fn smbd_leads_its_own_process_group() {
+        if which("smbd").is_none() {
+            eprintln!("SKIP: smbd not found");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let smb_dir = tmp.path().join("lab/.vmlab/smb");
+        let shared = tmp.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let user = super::super::config::current_unix_user().unwrap();
+        let config_for = |port| SmbConfig {
+            listen_port: port,
+            run_dir: crate::paths::smb_runtime_dir(&smb_dir),
+            lab_dir: smb_dir.clone(),
+            any_smb1: false,
+            shares: vec![ShareDef {
+                name: "ro".to_string(),
+                host_path: shared.clone(),
+                readonly: true,
+                smb1: false,
+                allowed_user: user.to_string(),
+            }],
+        };
+        let mut creds = HashMap::new();
+        creds.insert(user.to_string(), "TestPass123abc".to_string());
+        let mut server =
+            match spawn_on_a_free_port(std::iter::repeat_with(free_high_port), config_for, &creds)
+            {
+                Ok(server) => server,
+                Err(e) => {
+                    eprintln!("SKIP: could not spawn smbd: {e}");
+                    return;
+                }
+            };
+        let pid = nix::unistd::Pid::from_raw(server.child.as_ref().unwrap().id() as i32);
+        assert_eq!(nix::unistd::getpgid(Some(pid)).unwrap(), pid);
+        assert_ne!(nix::unistd::getpgid(Some(pid)).unwrap(), nix::unistd::getpgrp());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while server.try_wait().unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "smbd did not end on SIGTERM"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        server.stop();
     }
 
     /// A guest logs in with an ordinary Samba account, and Samba lets an

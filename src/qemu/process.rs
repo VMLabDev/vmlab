@@ -775,6 +775,7 @@ fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<Orphan>, b
         if !crate::supervisor::daemon_running(pid as u32, Some(started)) {
             continue;
         }
+        let signal = reap_signal(&cmdline, signal);
         if let Err(error) = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal)
             && error != nix::errno::Errno::ESRCH
         {
@@ -789,6 +790,23 @@ fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<Orphan>, b
         }
     }
     (processes, all_signalled)
+}
+
+/// The signal a reap sends the process of `cmdline` when it would send
+/// `signal`. An smbd takes SIGKILL in place of SIGTERM: it holds no guest disk
+/// to flush, and it answers SIGTERM by signalling its whole process group. An
+/// smbd spawned before issue #2507 was fixed is in the group of vmlabd and
+/// every lab daemon, so a SIGTERM to it ended vmlabd and the machines of
+/// every lab.
+fn reap_signal(cmdline: &[u8], signal: Signal) -> Signal {
+    let smbd = split_cmdline(cmdline)
+        .first()
+        .is_some_and(|argv0| LabExecutable::of(argv0) == Some(LabExecutable::Smbd));
+    if smbd && signal == Signal::SIGTERM {
+        Signal::SIGKILL
+    } else {
+        signal
+    }
 }
 
 /// The pids in `table` that vmlab started for the lab `identity` names.
@@ -1333,6 +1351,90 @@ mod tests {
         let picked = lab_orphans(&table, &LabIdentity::new("mylab", Some(root)));
         assert_eq!(picked, vec![100, 101, 102, 103, 104]);
         assert!(lab_orphans(&table, &LabIdentity::new("some-other-lab", None)).is_empty());
+    }
+
+    /// Issue #2507: the start of lab `demo-b` beside a running `demo` (two
+    /// instances of one lab file) takes no process of `demo`, nor vmlabd or a
+    /// lab daemon, whose argv names the lab too. With long names the runtime
+    /// directories are hashed, and still told apart.
+    #[test]
+    fn a_lab_start_takes_no_process_of_another_instance() {
+        let long_a = format!("{}-a", "x".repeat(55));
+        let long_b = format!("{}-b", "x".repeat(55));
+        for (a, b) in [("demo", "demo-b"), ("demo-b", "demo"), (&*long_a, &*long_b)] {
+            let (root_a, root_b) = (Path::new("/src/demo"), Path::new("/src/demo-b"));
+            let mut table: Vec<(i32, Vec<u8>)> = lab_argvs(a, root_a)
+                .into_iter()
+                .zip(100..)
+                .map(|((_, argv), pid)| (pid, argv.into_bytes()))
+                .collect();
+            let first_b = 200;
+            table.extend(
+                lab_argvs(b, root_b)
+                    .into_iter()
+                    .zip(first_b..)
+                    .map(|((_, argv), pid)| (pid, argv.into_bytes())),
+            );
+            for (pid, lab, root) in [(300, a, root_a), (301, b, root_b)] {
+                table.push((
+                    pid,
+                    format!("/usr/bin/vmlab\0__labd\0--lab\0{lab}\0--root\0{}\0", root.display())
+                        .into_bytes(),
+                ));
+            }
+            table.push((302, b"/usr/bin/vmlab\0__supervisord\0".to_vec()));
+
+            let of_b: Vec<i32> = (first_b..).take(lab_argvs(b, root_b).len()).collect();
+            assert_eq!(
+                lab_orphans(&table, &LabIdentity::new(b, Some(root_b))),
+                of_b,
+                "{b} beside {a}"
+            );
+            let of_a: Vec<i32> = (100..).take(lab_argvs(a, root_a).len()).collect();
+            assert_eq!(
+                lab_orphans(&table, &LabIdentity::new(a, Some(root_a))),
+                of_a,
+                "{a} beside {b}"
+            );
+        }
+    }
+
+    /// Two instances run from one directory share its smb state directory,
+    /// so an smbd there cannot be told to be one lab's: the supervisor reaps
+    /// such a lab without its root, which takes no smbd at all.
+    #[test]
+    fn without_its_root_a_reap_takes_no_smbd() {
+        let root = Path::new("/src/demo");
+        let table: Vec<(i32, Vec<u8>)> = lab_argvs("demo", root)
+            .into_iter()
+            .chain(lab_argvs("demo-b", root))
+            .zip(100..)
+            .map(|((_, argv), pid)| (pid, argv.into_bytes()))
+            .collect();
+        let picked = lab_orphans(&table, &LabIdentity::new("demo-b", None));
+        assert!(!picked.is_empty());
+        for pid in picked {
+            let argv = &table.iter().find(|(p, _)| *p == pid).unwrap().1;
+            assert!(!argv.starts_with(b"smbd"), "{}", String::from_utf8_lossy(argv));
+            assert!(LabIdentity::new("demo-b", None).started(argv));
+            assert!(!LabIdentity::new("demo", None).started(argv));
+        }
+    }
+
+    /// An smbd answers SIGTERM by signalling its process group, so a reap
+    /// never asks one with SIGTERM: it is killed. Everything else is asked.
+    #[test]
+    fn a_reap_kills_an_smbd_rather_than_asking_it() {
+        let root = Path::new("/labs/mylab");
+        for (what, argv) in lab_argvs("mylab", root) {
+            let expected = if what == "smbd" {
+                Signal::SIGKILL
+            } else {
+                Signal::SIGTERM
+            };
+            assert_eq!(reap_signal(argv.as_bytes(), Signal::SIGTERM), expected, "{what}");
+            assert_eq!(reap_signal(argv.as_bytes(), Signal::SIGKILL), Signal::SIGKILL);
+        }
     }
 
     /// F5: the lab name is unique only inside one environment. A QEMU of a

@@ -34,8 +34,8 @@ pub struct Supervisor {
     ensure_locks: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// In-flight template builds/pushes (web Templates page, PRD §6).
     template_ops: templates::TemplateOps,
-    /// Set once a teardown begins, by the `shutdown` request or by a
-    /// termination signal ([`teardown`]). From then on every request is
+    /// Set once a teardown begins, by the `shutdown` request ([`teardown`])
+    /// or by a termination signal ([`detach`]). From then on every request is
     /// refused, and a `lab.ensure` accepted earlier spawns nothing: a lab
     /// daemon spawned during teardown would outlive this process, carrying
     /// its environment, and be adopted by the next supervisor as if it were
@@ -274,12 +274,12 @@ async fn run_async() -> Result<()> {
     );
     tasks.adopt("disk-watchdog", watchdog);
 
-    // A termination signal runs the same teardown as the `shutdown` command,
-    // so a `systemctl stop` or host shutdown releases the lab daemons (which
-    // in turn stop their VMs) instead of leaving them running unmanaged.
+    // A termination signal ends this process and leaves every lab running,
+    // for the next supervisor to adopt (issue #2507). `vmlab daemon stop`
+    // (the `shutdown` request) is what releases them.
     crate::lifecycle::termination_signal().await;
-    tracing::info!("vmlabd caught a termination signal; releasing labs");
-    teardown(&supervisor, &tasks).await;
+    tracing::info!("vmlabd caught a termination signal; exiting and leaving the labs running");
+    detach(&supervisor, &tasks).await;
     drop(server);
     Ok(())
 }
@@ -409,6 +409,45 @@ fn reap_leftover_build(
 ///
 /// It closes the supervisor to requests first, whoever started it: the server
 /// keeps serving while this runs.
+/// How long a supervisor that leaves its labs running waits for a
+/// `lab.ensure` in flight, which registers the daemon it spawned so the next
+/// supervisor adopts it. A reap after a daemon's exit holds the same lock for
+/// up to `ORPHAN_TERM_WAIT` plus its kill wait (35 s).
+const DETACH_ENSURE_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// What a termination signal does: end this process and leave every lab
+/// daemon, and so every machine, running. A lab daemon outlives its
+/// supervisor, and the next one adopts it from the registry
+/// ([`Supervisor::adopt_existing_labs`]), so a restart of vmlabd stops no
+/// guest (issue #2507). A stop of the whole systemd scope signals each lab
+/// daemon too, and each one stops its own machines.
+///
+/// What runs in this process ends with it: template builds, whose machines
+/// are its children, are stopped as [`teardown`] stops them, and the GPU
+/// keepers with them.
+async fn detach(sup: &Arc<Supervisor>, tasks: &crate::lifecycle::TaskGroup) {
+    sup.shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    templates::stop_all(&sup.template_ops, templates::STOP_DEADLINE).await;
+    let locks: Vec<_> = sup.ensure_locks.lock().await.values().cloned().collect();
+    let settled = tokio::time::timeout(DETACH_ENSURE_WAIT, async {
+        for lock in locks {
+            drop(lock.lock().await);
+        }
+    })
+    .await;
+    if settled.is_err() {
+        tracing::warn!(
+            "a lab start or reap was still running after {}s; exiting without it",
+            DETACH_ENSURE_WAIT.as_secs()
+        );
+    }
+    sup.keepers.stop_all().await;
+    tasks.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
+/// What the `shutdown` request (`vmlab daemon stop`) does: release every lab,
+/// each daemon stopping its machines, before this process exits.
 async fn teardown(sup: &Arc<Supervisor>, tasks: &crate::lifecycle::TaskGroup) {
     sup.shutting_down
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -669,16 +708,14 @@ impl Supervisor {
             // by itself and drops the entry.
             let lock = self.ensure_lock(lab).await;
             let _name = lock.lock().await;
-            if self
-                .registry
-                .lock()
-                .await
-                .get(lab)
-                .is_none_or(|entry| entry.pid != pid)
-            {
-                return;
-            }
-            let reaped = crate::qemu::process::reap_lab_orphans(lab, Some(&root)).await;
+            let root = {
+                let reg = self.registry.lock().await;
+                if reg.get(lab).is_none_or(|entry| entry.pid != pid) {
+                    return;
+                }
+                reg.reap_root(lab, &root)
+            };
+            let reaped = crate::qemu::process::reap_lab_orphans(lab, root.as_deref()).await;
             let mut reg = self.registry.lock().await;
             if reg.get(lab).is_none_or(|entry| entry.pid != pid) {
                 return;
@@ -799,7 +836,7 @@ impl Supervisor {
                  longer shows it"
             )));
         }
-        let running = {
+        let (running, reap_root) = {
             let reg = self.registry.lock().await;
             reg.check_name(name, &root)?;
             if self.template_ops.owns_build_lab(name) {
@@ -808,9 +845,11 @@ impl Supervisor {
                      input only; use `vmlab template stop` to stop the build"
                 )));
             }
-            reg.get(name)
+            let running = reg
+                .get(name)
                 .filter(|entry| entry.state == LabState::Running)
-                .map(|entry| (entry.pid, entry.started))
+                .map(|entry| (entry.pid, entry.started));
+            (running, reg.reap_root(name, &root))
         };
         // Asked with the registry free: every request reads it, for every
         // lab, and this daemon may never answer. The name's lock keeps the
@@ -852,7 +891,7 @@ impl Supervisor {
             }
         };
         ended.extend(
-            crate::qemu::process::reap_lab_orphans(name, Some(&root))
+            crate::qemu::process::reap_lab_orphans(name, reap_root.as_deref())
                 .await
                 .map_err(CommandError::failed)?,
         );
@@ -1080,7 +1119,11 @@ impl Supervisor {
         let _guard = crate::proto::server::SocketGuard::acquire(&sock)
             .await
             .map_err(|e| format!("cannot reap processes for lab {name}: {e}"))?;
-        crate::qemu::process::reap_lab_orphans(name, entry.as_ref().map(|e| e.root.as_path()))
+        let root = match &entry {
+            Some(entry) => self.registry.lock().await.reap_root(name, &entry.root),
+            None => None,
+        };
+        crate::qemu::process::reap_lab_orphans(name, root.as_deref())
             .await
             .map(|_| ())
     }
@@ -2633,7 +2676,7 @@ mod tests {
             let inflight_lock = supervisor.ensure_lock(inflight).await;
             let inflight_guard = inflight_lock.lock().await;
 
-            // What `run_async` does once `termination_signal` returns.
+            // What the `shutdown` request does.
             let teardown = tokio::spawn({
                 let (supervisor, tasks) = (supervisor.clone(), tasks.clone());
                 async move { super::teardown(&supervisor, &tasks).await }
@@ -2948,6 +2991,56 @@ mod tests {
     /// segments with it. The supervisor that replaces it must hold `corp`
     /// again with both labs as members, on the subnet their guests have
     /// leases in, and a frame from one lab must reach the other.
+    /// Issue #2507: a termination signal ends vmlabd and leaves its labs
+    /// running. The lab daemon here is a process that has no socket, which a
+    /// release would end with SIGTERM: after the detach it still runs, and
+    /// its entry stays for the next supervisor to adopt.
+    #[tokio::test]
+    async fn a_termination_signal_leaves_the_labs_running() {
+        let mut daemon = tokio::process::Command::new("sleep")
+            .arg("1000")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = daemon.id().unwrap();
+        let (supervisor, _) = bare_supervisor();
+        let name = "detach-2507";
+        supervisor
+            .registry
+            .lock()
+            .await
+            .upsert(super::registry::LabEntry {
+                name: name.into(),
+                root: std::path::PathBuf::from("/labs/detach-2507"),
+                pid,
+                started: process_start_time(pid),
+                state: super::registry::LabState::Running,
+            })
+            .unwrap();
+        // A start that finishes while the detach waits for it.
+        let lock = supervisor.ensure_lock("starting").await;
+        let held = lock.clone().lock_owned().await;
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            drop(held);
+        });
+
+        let tasks = crate::lifecycle::TaskGroup::new();
+        super::detach(&supervisor, &tasks).await;
+        release.await.unwrap();
+
+        assert!(
+            supervisor
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(daemon.try_wait().unwrap().is_none(), "the lab daemon was ended");
+        let reg = supervisor.registry.lock().await;
+        let entry = reg.get(name).expect("the lab stays registered");
+        assert_eq!(entry.state, super::registry::LabState::Running);
+        assert_eq!(entry.pid, pid);
+    }
+
     #[tokio::test]
     async fn adopted_labs_attach_their_global_segments_again() {
         use crate::net::frame::{MAC_BROADCAST, eth_build};
