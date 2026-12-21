@@ -3,8 +3,13 @@
 //! behind it, a model of the SEP as far as the open texts describe one
 //! (card #2814, MC12g, EO2 of `DESIGN.md`): the boot conversation of its
 //! boot ROM, the endpoint discovery, and a table of the endpoints that the
-//! texts name. No SEP firmware runs (KX2), and the model has no service
-//! yet: a message to a service gets a log line.
+//! texts name. No SEP firmware runs (KX2). Card #2907 (MC12q) makes it
+//! answer as the real SEP does in the trace of MC12h (a boot of 13.7.8 on
+//! a real M1 under the m1n1 hypervisor): the order and the types of the
+//! boot conversation and the discovery, and an answer of the trace's type
+//! to each request of the services. The answers carry structure only (the
+//! types, the tags, the key store's sequences and statuses): the trace has
+//! no data word (Q35 = O2), and no value of it is in this file.
 //!
 //! **The decisions.** Q14 of `MC6-REPORT.md`, answered O1 by the operator
 //! on 2026-12-17 (`DESIGN.md`, S5 "E5"): the mailbox and the answer to the
@@ -33,15 +38,16 @@
 //! - **The boot conversation (E: T2 `SEP.boot`, T4 `start` and its
 //!   replies).** The model has three stages ([`Stage`]). In the boot ROM,
 //!   [`ROM_GET_STATUS`] is answered with [`ROM_STATUS_OK`], and
-//!   [`ROM_BOOT_TZ0`] with [`ROM_BOOT_TZ0_DONE`] and then
-//!   [`ROM_BOOT_TZ0_DONE_2`]: the second stage. There the status is
-//!   answered the same way. The data of the status is the stage
+//!   [`ROM_BOOT_TZ0`] with [`ROM_BOOT_TZ0_DONE`]: the second stage. There
+//!   the first status is answered with [`ROM_BOOT_TZ0_DONE_2`], tag 0, and
+//!   then the status, as the real SEP does (MC12h items 3 and 4); a later
+//!   one with the status alone. The data of the status is the stage
 //!   ([`STATUS_ROM`], [`STATUS_TZ0`]; mark TR: the kernel reads it, and
 //!   no text has it). In the second stage the model takes [`ROM_BOOT_IMG4`], whose
 //!   data is the page of the firmware, and [`SHMEM_SET`] on
 //!   [`SHMEM_ENDPOINT`], whose data is the page of the shared memory, in
 //!   either order. The 13.5 kernel sends [`SHMEM_SET_13`] in its place
-//!   (mark TR). When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
+//!   (mark TR), the 13.7.8 kernel [`SHMEM_SET_1378`] (MC12h item 5). When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
 //!   the third stage, the SEP's system.
 //! - **The answer to the IMG4 is the model's own statement (mark D).** A
 //!   SEP reads the firmware, checks its manifest and runs it (T1). The
@@ -52,18 +58,21 @@
 //!   per machine in the machine folder and serve them. No key is built
 //!   yet, since the formats of key store requests are in no open text.
 //! - **The discovery (E: T2 `_handle_ep_discovery`, T4
-//!   `MSG_ADVERTISE_EP`).** After that answer the model sends one message
-//!   on [`DISCOVERY_ENDPOINT`] for each endpoint of [`ENDPOINTS`] that has
-//!   a four-character name: the type [`DISCOVERY_ADVERTISE`], the
-//!   endpoint's number as the parameter, the name as the data, first
-//!   character in the high byte.
+//!   `MSG_ADVERTISE_EP`; the order and the names, MC12h T2).** After that
+//!   answer the model names the endpoints of [`FIRST_WAVE`] on
+//!   [`DISCOVERY_ENDPOINT`], each with the type [`DISCOVERY_ADVERTISE`],
+//!   the endpoint's number as the parameter, the name as the data, first
+//!   character in the high byte, at once followed by the message that it
+//!   has started. Then the xART manager's [`XARM_START`], the control
+//!   endpoint's [`CONTROL_ALIVE`] and [`CONTROL_ALIVE_2`], then the
+//!   [`SECOND_WAVE`] the same way. The real SEP names the second wave
+//!   among the messages of its xART fetch, whose content the trace does
+//!   not have (MC12h K2, K7); the model has no fetch and names it at once.
 //! - **The endpoints have started (T1: the message and its data; mark
-//!   TR: its type and each endpoint's value, card #2852, stop S30).**
-//!   After the message that the system is up the model sends, for each
-//!   endpoint that it named, the message [`DISCOVERY_STARTED`] on
-//!   [`DISCOVERY_ENDPOINT`] with the endpoint as the parameter and the
-//!   endpoint's OOL buffer sizes in pages as the data ([`Endpoint::ool`],
-//!   one of the four values that T1 gives). Without it the 13.5 kernel
+//!   TR: its type, card #2852, stop S30; each endpoint's value, MC12h).**
+//!   The message [`DISCOVERY_STARTED`] on [`DISCOVERY_ENDPOINT`] with the
+//!   endpoint as the parameter and the endpoint's OOL buffer sizes in
+//!   pages as the data ([`Endpoint::ool`]). Without it the 13.5 kernel
 //!   publishes no service of a SEP endpoint, its boot policy waits for
 //!   the service of `pnon`, kernelmanagerd waits in the boot policy and
 //!   never checks in, and the registry stays busy until watchdogd panics.
@@ -99,7 +108,24 @@
 //!   hibernation image and no key of one.
 //! - **The ping of the trusted accessory endpoint (T1: a trace with its
 //!   meaning).** In the third stage a message of the type [`STAC_PING`]
-//!   to the endpoint 0x18 comes back as it is.
+//!   to the endpoint 0x18 comes back as it is, and so does
+//!   [`STAC_REQUEST_0B`] (MC12h T5).
+//! - **The services (MC12h T3 to T11, items 8 to 19).** In the third
+//!   stage: the control endpoint answers [`CONTROL_REQUEST_14`] and the
+//!   four set-up requests with [`CONTROL_ACK`], and says
+//!   [`CONTROL_FIRST_SET_UP`] once, before the answer to the first set-up's
+//!   last request; HDCP answers its first request with the type 0 and the
+//!   others with 0x8, tag 0; the kext deny list returns 0x1 and 0x6;
+//!   secure biometrics answers each of its 29 types with its own, after
+//!   one message of the type 0 at the first; the credential manager and
+//!   the boot policy answer by the type ([`credential_answer`],
+//!   [`boot_policy_answer`]); the key store answers in its own layout
+//!   ([`key_store_status`]). Where the trace has more than one answer to a
+//!   type, the model gives the one that most of them were (mark D: the
+//!   choice is in the request's data). Every answer keeps the request's
+//!   tag, but HDCP's, and has 0 as its data. Not modelled: the xART
+//!   manager's fetch, which the SEP leads with data the trace does not have
+//!   (MC12h K2), and the six messages that the key store sends by itself.
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -161,6 +187,9 @@ pub const SHMEM_SET: u8 = 0x18;
 /// the answer to boot IMG4 and panics without it after 60 s, so the
 /// model takes it as the shared memory message.
 pub const SHMEM_SET_13: u8 = 0x14;
+/// The same request as the 13.7.8 kernel sends it to the real SEP (mark
+/// TR, card #2907: the trace of MC12h, T1 and item 5 of its list).
+pub const SHMEM_SET_1378: u8 = 0x1c;
 /// The replies of the boot ROM (T2 `BootRomStatus`, T4).
 pub const ROM_STATUS_OK: u8 = 0x66;
 pub const ROM_BOOT_TZ0_DONE: u8 = 0x69;
@@ -220,26 +249,70 @@ pub const ROM_INVALIDATE_HMAC_DONE: u8 = 0x7f;
 pub const STAC_ENDPOINT: u8 = 0x18;
 pub const STAC_PING: u8 = 0xf;
 
-/// One endpoint that an open text names.
+/// The control endpoint's second message after the system is up, unasked,
+/// right after [`CONTROL_ALIVE`], with tag, parameter and data 0 (mark TR,
+/// card #2907: the trace of MC12h, T3 and item 7; in no text).
+pub const CONTROL_ALIVE_2: u8 = 0x29;
+/// The control endpoint's request that the AP sends once, before the first
+/// set-up, with parameter and data 0 (mark TR, card #2907: MC12h T3, item
+/// 8). The real SEP answers it with [`CONTROL_ACK`] with the same tag and
+/// parameter 0, and a small word as the data whose meaning no text gives;
+/// the model's data is 0 (mark D).
+pub const CONTROL_REQUEST_14: u8 = 0x14;
+/// The control endpoint's message that comes once, unasked, between the
+/// last request of the first set-up and its answer, with tag, parameter
+/// and data 0 (mark TR, card #2907: MC12h T3).
+pub const CONTROL_FIRST_SET_UP: u8 = 0x10;
+/// The xART manager's endpoint, and the message with which the SEP starts
+/// its conversation, unasked, right after the first wave of the discovery,
+/// with tag 2, parameter and data 0 (mark TR, card #2907: MC12h T6, item
+/// 12). The rest of that conversation the SEP leads with data that the
+/// trace does not have (MC12h K2, K7): the model sends this one message.
+pub const XARM_ENDPOINT: u8 = 0x13;
+pub const XARM_START: u8 = 0x0e;
+pub const XARM_START_TAG: u8 = 2;
+/// The trusted accessory endpoint's request that the real SEP answers with
+/// its own type, after its xART fetch (MC12h T5, item 11). The model has
+/// no fetch and answers at once (mark D).
+pub const STAC_REQUEST_0B: u8 = 0x0b;
+
+/// The endpoints of the services (MC12h, R2): HDCP, secure biometrics, the
+/// credential manager, the boot policy, the kext deny list and the key
+/// store.
+pub const HDCP_ENDPOINT: u8 = 0x0e;
+pub const SBIO_ENDPOINT: u8 = 0x08;
+pub const SCRD_ENDPOINT: u8 = 0x0a;
+pub const PNON_ENDPOINT: u8 = 0x15;
+pub const SKDL_ENDPOINT: u8 = 0x17;
+pub const SKS_ENDPOINT: u8 = 0x12;
+
+/// The first wave of the discovery, in its order (MC12h T2, item 6): the
+/// real SEP names these right after the answer to boot IMG4.
+pub const FIRST_WAVE: [u8; 7] = [0x14, STAC_ENDPOINT, CONTROL_ENDPOINT, 0x10, XARM_ENDPOINT, PNON_ENDPOINT, HDCP_ENDPOINT];
+/// The second wave, in its order (MC12h T2, item 13). The real SEP names
+/// these among the messages of its xART fetch, the last one later still;
+/// the model has no fetch (MC12h K2) and names them right after the
+/// control endpoint's two messages (mark D).
+pub const SECOND_WAVE: [u8; 5] = [SBIO_ENDPOINT, SKDL_ENDPOINT, 0x0c, SCRD_ENDPOINT, SKS_ENDPOINT];
+
+/// One endpoint that an open text or the trace of MC12h names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub number: u8,
     /// What T1's table calls it.
     pub name: &'static str,
-    /// The four characters the discovery names it by, where T1 gives
-    /// them: the names its table has in lower case, which it takes from
-    /// the tracer, and `xarm`, the name in the tracer's lines of the xART
-    /// manager. `None`: T1 has a description and no such name, and the
-    /// model does not make one up.
+    /// The four characters the discovery names it by: those that the real
+    /// SEP announces in the trace of MC12h (R2), twelve endpoints, the
+    /// same characters as T1's table for the seven that it names.
     pub fourcc: Option<[u8; 4]>,
-    /// The messages the texts name, by type: for the log.
+    /// The messages the texts and the trace name, by type: for the log.
     pub messages: &'static [(u8, &'static str)],
     /// The data of the message [`DISCOVERY_STARTED`] for the endpoint:
-    /// its OOL buffer sizes in pages, one of the four values that T1
-    /// gives, or `None` for an endpoint that the discovery does not name.
-    /// Which value an endpoint has is in no text (mark TR, card #2852,
-    /// stop S30): the 13.5 kernel's services check theirs at their start,
-    /// and the values are those that the boots took.
+    /// its OOL buffer sizes in pages, or `None` for an endpoint that the
+    /// discovery does not name. Each is the real SEP's in the trace of
+    /// MC12h (card #2907): [`OOL_ONE`] and [`OOL_XART`], two of T1's four
+    /// values, for nine endpoints, 0 for the control endpoint, and two
+    /// sizes that T1 does not list for the key store and the boot policy.
     pub ool: Option<u32>,
 }
 
@@ -265,65 +338,94 @@ const fn endpoint(
 }
 
 /// The OOL buffer sizes of a named endpoint: 0x1010101, the value of T1
-/// that each named endpoint but the two of the xART has.
+/// that most named endpoints have.
 pub const OOL_ONE: u32 = 0x0101_0101;
-/// The OOL buffer sizes of the two xART endpoints: 0x2020202 of T1. With
-/// [`OOL_ONE`] the kernel's xART service panics at its start because its
-/// buffer is larger than the pages that the sizes allow, and with
-/// 0x2020404 because it is smaller (stop S30, two boots).
+/// The OOL buffer sizes of the two xART endpoints and of the trusted
+/// accessory: 0x2020202 of T1. With [`OOL_ONE`] the kernel's xART service
+/// panics at its start because its buffer is larger than the pages that
+/// the sizes allow, and with 0x2020404 because it is smaller (stop S30,
+/// two boots). The trusted accessory has it in the trace of MC12h.
 pub const OOL_XART: u32 = 0x0202_0202;
+/// The sizes of the key store in the trace of MC12h: 2, 1, 2 and 1 pages.
+pub const OOL_SKS: u32 = 0x0201_0201;
+/// The sizes of the boot policy in the trace of MC12h: 5, 5, 7 and 7 pages.
+pub const OOL_PNON: u32 = 0x0505_0707;
 
-const fn xart(endpoint: Endpoint) -> Endpoint {
+const fn ool(endpoint: Endpoint, sizes: u32) -> Endpoint {
     Endpoint {
-        ool: Some(OOL_XART),
+        ool: Some(sizes),
         ..endpoint
     }
 }
 
 /// The 15 endpoints of T1's table, in its order, with the messages that
-/// T1 and T2 name for each. T1 marks most purposes as guesses. The types
-/// of the xART manager are those of T1's "xART init flow" and "xART fetch
-/// notes", which T1 calls incomplete: they name a message in the log and
-/// the model answers none of them.
+/// T1, T2 and the trace of MC12h name for each.
 pub const ENDPOINTS: [Endpoint; 15] = [
-    endpoint(
-        CONTROL_ENDPOINT,
-        "the control endpoint",
-        None,
-        &[
-            (CONTROL_ACK, "the acknowledgement of a request"),
-            (0x4, "the set up of an endpoint's buffers, first"),
-            (0x2, "the set up of an endpoint's buffers, second"),
-            (0x5, "the set up of an endpoint's buffers, third"),
-            (0x3, "the set up of an endpoint's buffers, fourth"),
-            (CONTROL_ALIVE, "the SEP's system is up"),
-        ],
+    ool(
+        endpoint(
+            CONTROL_ENDPOINT,
+            "the control endpoint",
+            Some(b"cntl"),
+            &[
+                (CONTROL_ACK, "the acknowledgement of a request"),
+                (0x4, "the set up of an endpoint's buffers, first"),
+                (0x2, "the set up of an endpoint's buffers, second"),
+                (0x5, "the set up of an endpoint's buffers, third"),
+                (0x3, "the set up of an endpoint's buffers, fourth"),
+                (CONTROL_ALIVE, "the SEP's system is up"),
+                (CONTROL_FIRST_SET_UP, "the first set up has come"),
+                (CONTROL_REQUEST_14, "the request before the first set up"),
+                (CONTROL_ALIVE_2, "the second message after the system is up"),
+            ],
+        ),
+        0,
     ),
-    endpoint(0x08, "secure biometrics", None, &[]),
-    endpoint(0x0a, "the credential manager", None, &[]),
+    endpoint(SBIO_ENDPOINT, "secure biometrics", Some(b"sbio"), &[]),
+    endpoint(SCRD_ENDPOINT, "the credential manager", Some(b"scrd"), &[]),
     endpoint(0x0c, "sse", Some(b"sse "), &[]),
-    endpoint(0x0e, "HDCP", None, &[]),
-    xart(endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[])),
-    endpoint(0x12, "the key store", None, &[]),
-    xart(endpoint(
-        0x13,
-        "the xART manager",
-        Some(b"xarm"),
-        &[
-            (0x0, "a fetch request"),
-            (0x5, "the answer to a fetch: done"),
-            (0x7, "the answer to a fetch: an error"),
-            (0x13, "in the trace of the gigalocker's start"),
-        ],
-    )),
-    endpoint(0x14, "hibe, hibernation", Some(b"hibe"), &[]),
-    endpoint(0x15, "pnon, the boot policy", Some(b"pnon"), &[]),
-    endpoint(0x17, "skdl, the kext deny list", Some(b"skdl"), &[]),
     endpoint(
-        STAC_ENDPOINT,
-        "stac, the trusted accessory",
-        Some(b"stac"),
-        &[(STAC_PING, "a ping")],
+        HDCP_ENDPOINT,
+        "HDCP",
+        Some(b"hdcp"),
+        &[(0x0, "a request, and the first answer"), (0x8, "an answer")],
+    ),
+    ool(
+        endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[]),
+        OOL_XART,
+    ),
+    ool(
+        endpoint(SKS_ENDPOINT, "the key store", Some(b"sks "), &[]),
+        OOL_SKS,
+    ),
+    ool(
+        endpoint(
+            XARM_ENDPOINT,
+            "the xART manager",
+            Some(b"xarm"),
+            &[
+                (0x0, "a fetch request"),
+                (0x5, "the answer to a fetch: done"),
+                (0x7, "the answer to a fetch: an error"),
+                (XARM_START, "the start of the SEP's conversation"),
+                (0x13, "in the trace of the gigalocker's start"),
+            ],
+        ),
+        OOL_XART,
+    ),
+    endpoint(0x14, "hibe, hibernation", Some(b"hibe"), &[]),
+    ool(
+        endpoint(PNON_ENDPOINT, "pnon, the boot policy", Some(b"pnon"), &[]),
+        OOL_PNON,
+    ),
+    endpoint(SKDL_ENDPOINT, "skdl, the kext deny list", Some(b"skdl"), &[]),
+    ool(
+        endpoint(
+            STAC_ENDPOINT,
+            "stac, the trusted accessory",
+            Some(b"stac"),
+            &[(STAC_PING, "a ping"), (STAC_REQUEST_0B, "a request")],
+        ),
+        OOL_XART,
     ),
     endpoint(
         DISCOVERY_ENDPOINT,
@@ -343,6 +445,10 @@ pub const ENDPOINTS: [Endpoint; 15] = [
             (
                 SHMEM_SET_13,
                 "set the shared memory, as the 13.5 kernel does",
+            ),
+            (
+                SHMEM_SET_1378,
+                "set the shared memory, as the 13.7.8 kernel does",
             ),
         ],
     ),
@@ -428,23 +534,57 @@ pub struct Boot {
     pub firmware: Option<u32>,
     /// The data of the shared memory message, the same way.
     pub shared_memory: Option<u32>,
+    /// Boot TZ0 is answered and its second reply waits for the next get
+    /// status (MC12h items 3 and 4). Absent in a snapshot from before card
+    /// #2907.
+    #[serde(default)]
+    pub tz0_owed: bool,
+    /// The control endpoint has said [`CONTROL_FIRST_SET_UP`].
+    #[serde(default)]
+    pub set_up_said: bool,
+    /// Secure biometrics has had its first request.
+    #[serde(default)]
+    pub sbio_said: bool,
+    /// HDCP has had its first request.
+    #[serde(default)]
+    pub hdcp_said: bool,
 }
 
-/// The messages that name the endpoints (T2, T4): one for each endpoint
-/// of [`ENDPOINTS`] with a four-character name.
-pub fn discovery() -> Vec<SepMessage> {
-    ENDPOINTS
-        .iter()
-        .filter_map(|e| {
-            Some(SepMessage {
-                endpoint: DISCOVERY_ENDPOINT,
-                tag: 0,
-                kind: DISCOVERY_ADVERTISE,
-                param: e.number,
-                data: u32::from_be_bytes(e.fourcc?),
-            })
-        })
-        .collect()
+/// The messages with which the discovery names `number` and says that it
+/// has started, one at once after the other (MC12h T2): the type
+/// [`DISCOVERY_ADVERTISE`] with the endpoint as the parameter and its name
+/// as the data, first character in the high byte, then
+/// [`DISCOVERY_STARTED`] with the endpoint's OOL sizes.
+pub fn announce(number: u8) -> [SepMessage; 2] {
+    let e = endpoint_of(number).expect("an endpoint of the table");
+    let message = |kind, data| SepMessage {
+        endpoint: DISCOVERY_ENDPOINT,
+        tag: 0,
+        kind,
+        param: number,
+        data,
+    };
+    [
+        message(DISCOVERY_ADVERTISE, u32::from_be_bytes(e.fourcc.expect("a named endpoint"))),
+        message(DISCOVERY_STARTED, e.ool.expect("a named endpoint")),
+    ]
+}
+
+/// The discovery of `wave`, in its order.
+pub fn wave(wave: &[u8]) -> Vec<SepMessage> {
+    wave.iter().flat_map(|&n| announce(n)).collect()
+}
+
+/// A message of the SEP that nobody asked for: tag, parameter and data 0
+/// unless `tag` says otherwise.
+fn unasked(endpoint: u8, tag: u8, kind: u8) -> SepMessage {
+    SepMessage {
+        endpoint,
+        tag,
+        kind,
+        param: 0,
+        data: 0,
+    }
 }
 
 /// What the model says to `message` in the state `boot`, which it moves
@@ -464,68 +604,158 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             data: STATUS_ROM,
             ..rom(ROM_STATUS_OK)
         }]),
-        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Tz0) => Some(vec![SepMessage {
-            data: STATUS_TZ0,
-            ..rom(ROM_STATUS_OK)
-        }]),
+        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Tz0) => {
+            let status = SepMessage {
+                data: STATUS_TZ0,
+                ..rom(ROM_STATUS_OK)
+            };
+            if std::mem::take(&mut boot.tz0_owed) {
+                Some(vec![unasked(ROM_ENDPOINT, 0, ROM_BOOT_TZ0_DONE_2), status])
+            } else {
+                Some(vec![status])
+            }
+        }
         (ROM_ENDPOINT, ROM_BOOT_TZ0, Stage::Rom) => {
             boot.stage = Stage::Tz0;
-            Some(vec![rom(ROM_BOOT_TZ0_DONE), rom(ROM_BOOT_TZ0_DONE_2)])
+            boot.tz0_owed = true;
+            Some(vec![rom(ROM_BOOT_TZ0_DONE)])
         }
         (ROM_ENDPOINT, ROM_BOOT_IMG4, Stage::Tz0) if boot.firmware.is_none() => {
             boot.firmware = Some(message.data);
             Some(system(boot, message.tag))
         }
-        (SHMEM_ENDPOINT, SHMEM_SET | SHMEM_SET_13, Stage::Tz0) if boot.shared_memory.is_none() => {
+        (SHMEM_ENDPOINT, SHMEM_SET | SHMEM_SET_13 | SHMEM_SET_1378, Stage::Tz0)
+            if boot.shared_memory.is_none() =>
+        {
             boot.shared_memory = Some(message.data);
             Some(system(boot, message.tag))
         }
-        (STAC_ENDPOINT, STAC_PING, Stage::System) => Some(vec![message]),
-        (CONTROL_ENDPOINT, kind, Stage::System) if CONTROL_SETUP.contains(&kind) => {
-            Some(vec![SepMessage {
-                kind: CONTROL_ACK,
-                param: 0,
-                ..message
-            }])
-        }
+        (_, _, Stage::System) => service(boot, message),
         _ => None,
     }
 }
 
-/// The messages that say that each named endpoint has started (stop
-/// S30), in the order of [`ENDPOINTS`]: the endpoint's number as the
-/// parameter, as in [`discovery`], and its OOL buffer sizes as the data.
-pub fn started() -> Vec<SepMessage> {
-    ENDPOINTS
-        .iter()
-        .filter_map(|e| {
-            Some(SepMessage {
-                endpoint: DISCOVERY_ENDPOINT,
-                tag: 0,
-                kind: DISCOVERY_STARTED,
-                param: e.number,
-                data: e.ool?,
-            })
-        })
-        .collect()
+/// The answer of the key store to `command` (MC12h T9, item 16): the status
+/// of the real SEP's reply. A command whose replies had more than one
+/// status in the trace takes the one most of them had (mark D: what
+/// decides it is in the request's data, which the trace does not have).
+/// `None`: a command that the trace does not have.
+pub fn key_store_status(command: u8) -> Option<u8> {
+    Some(match command {
+        0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
+        0x04 | 0x19 => 0xfd,
+        0x45 => 0xfe,
+        0x0a => 0xff,
+        _ => return None,
+    })
+}
+
+/// The type with which the credential manager answers `kind` (MC12h T10,
+/// item 17), where the trace had more than one, the one most of its
+/// replies had (mark D).
+pub fn credential_answer(kind: u8) -> Option<u8> {
+    Some(match kind {
+        0x08 | 0x17 | 0x18 => 0x00,
+        0x09 => 0x01,
+        0x0c => 0x15,
+        0x42 | 0x55 => 0xb0,
+        _ => return None,
+    })
+}
+
+/// The type with which the boot policy answers `kind` (MC12h T11, item
+/// 18), the same way.
+pub fn boot_policy_answer(kind: u8) -> Option<u8> {
+    Some(match kind {
+        0x20 | 0x30 => 0x50,
+        0x24 => 0x20,
+        0x28 => 0x24,
+        _ => return None,
+    })
+}
+
+/// The 29 request types of secure biometrics in the trace (MC12h T8, item
+/// 19): each is answered with its own type.
+pub const SBIO_TYPES: [u8; 29] = [
+    0x01, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1f, 0x28, 0x2b, 0x2d, 0x31, 0x32, 0x33, 0x36, 0x39,
+    0x42, 0x48, 0x5b, 0x5c, 0x5d, 0x5f, 0x63, 0x6a, 0x6b, 0x6e, 0x6f, 0x73, 0x79, 0x7c,
+];
+
+/// A message of the AP in the SEP's system (MC12h items 8 to 19). Each
+/// answer keeps the request's tag (but those of HDCP, which have tag 0)
+/// and carries no data: the trace has the types, the order and the
+/// statuses, and not what a request or an answer carries (MC12h, K7).
+fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
+    let reply = |kind| SepMessage {
+        kind,
+        param: 0,
+        data: 0,
+        ..message
+    };
+    let kind = message.kind;
+    match message.endpoint {
+        CONTROL_ENDPOINT if CONTROL_SETUP.contains(&kind) => {
+            let ack = SepMessage {
+                kind: CONTROL_ACK,
+                param: 0,
+                ..message
+            };
+            if kind == CONTROL_SETUP[3] && !boot.set_up_said {
+                boot.set_up_said = true;
+                Some(vec![unasked(CONTROL_ENDPOINT, 0, CONTROL_FIRST_SET_UP), ack])
+            } else {
+                Some(vec![ack])
+            }
+        }
+        CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
+        STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
+        HDCP_ENDPOINT if kind == 0 => {
+            // The first answer has the type 0, the others 0x8 (MC12h T4).
+            let kind = if std::mem::replace(&mut boot.hdcp_said, true) {
+                0x8
+            } else {
+                0x0
+            };
+            Some(vec![unasked(HDCP_ENDPOINT, 0, kind)])
+        }
+        SKDL_ENDPOINT if [0x01, 0x06].contains(&kind) => Some(vec![message]),
+        SBIO_ENDPOINT if SBIO_TYPES.contains(&kind) => {
+            let answer = reply(kind);
+            if std::mem::replace(&mut boot.sbio_said, true) {
+                Some(vec![answer])
+            } else {
+                Some(vec![unasked(SBIO_ENDPOINT, 0, 0x00), answer])
+            }
+        }
+        SCRD_ENDPOINT => credential_answer(kind).map(|k| vec![reply(k)]),
+        PNON_ENDPOINT => boot_policy_answer(kind).map(|k| vec![reply(k)]),
+        // The key store's own layout (MC12h T9): the command in the tag's
+        // byte, answered with bit 7 set, the sequence in the type's byte,
+        // kept, and the status in the parameter's byte.
+        SKS_ENDPOINT => key_store_status(message.tag).map(|status| {
+            vec![SepMessage {
+                endpoint: SKS_ENDPOINT,
+                tag: message.tag | 0x80,
+                kind: message.kind,
+                param: status,
+                data: 0,
+            }]
+        }),
+        _ => None,
+    }
 }
 
 /// The message with which the SEP's system says that it is up (stop
 /// S24).
 pub fn alive() -> SepMessage {
-    SepMessage {
-        endpoint: CONTROL_ENDPOINT,
-        tag: 0,
-        kind: CONTROL_ALIVE,
-        param: 0,
-        data: 0,
-    }
+    unasked(CONTROL_ENDPOINT, 0, CONTROL_ALIVE)
 }
 
 /// The step into the SEP's system, once the model has the firmware's page
-/// and the shared memory's: the answer to boot IMG4, then the discovery,
-/// then the message that the system is up, then the messages that the
-/// endpoints have started (the order of the boot that passed stop S30).
+/// and the shared memory's, in the order of the real SEP (MC12h T1 to T3,
+/// T6, items 5 to 7 and 13): the answer to boot IMG4, the first wave of
+/// the discovery, the xART manager's first message, the control
+/// endpoint's two messages that the system is up, then the second wave.
 /// With one of the two pages it says nothing yet.
 fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
     if boot.firmware.is_none() || boot.shared_memory.is_none() {
@@ -539,9 +769,11 @@ fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
         param: 0,
         data: 0,
     }];
-    replies.extend(discovery());
+    replies.extend(wave(&FIRST_WAVE));
+    replies.push(unasked(XARM_ENDPOINT, XARM_START_TAG, XARM_START));
     replies.push(alive());
-    replies.extend(started());
+    replies.push(unasked(CONTROL_ENDPOINT, 0, CONTROL_ALIVE_2));
+    replies.extend(wave(&SECOND_WAVE));
     replies
 }
 
