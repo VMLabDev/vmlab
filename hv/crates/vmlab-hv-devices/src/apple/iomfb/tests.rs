@@ -2058,7 +2058,15 @@ fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
         let mut scene = scanout::Scene::new(96, 70);
         scene.apply(&parsed);
         let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
-        for (x, y) in [(0, 0), (1, 0), (0, 1), (63, 63), (64, 0), (95, 69), (40, 66)] {
+        for (x, y) in [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (63, 63),
+            (64, 0),
+            (95, 69),
+            (40, 66),
+        ] {
             let at = (y * 96 + x) * 4;
             assert_eq!(
                 pixels[at..at + 3],

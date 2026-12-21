@@ -409,7 +409,12 @@ fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), St
         compressed: false,
         samples: 1,
     })
-    .map_err(|e| format!("a tiled surface of {} by {}: {e}", layer.width, layer.height))?;
+    .map_err(|e| {
+        format!(
+            "a tiled surface of {} by {}: {e}",
+            layer.width, layer.height
+        )
+    })?;
     let mut bytes = vec![0u8; tree.size as usize];
     if !read(layer.iova, &mut bytes) {
         return Err(format!(
@@ -458,7 +463,9 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
                 }
             },
             other => {
-                warn(format!("surface {l}: the address format {other} is not shown"));
+                warn(format!(
+                    "surface {l}: the address format {other} is not shown"
+                ));
                 continue;
             }
         };

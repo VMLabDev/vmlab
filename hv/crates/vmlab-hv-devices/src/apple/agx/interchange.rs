@@ -42,7 +42,7 @@ pub struct Counts {
 }
 
 fn logged(n: u64) -> bool {
-    n == 1 || (n % 10 == 0 && 10u64.pow(n.ilog10()) == n)
+    n > 0 && 10u64.pow(n.ilog10()) == n
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
