@@ -726,7 +726,17 @@ fn a_run_of_the_generic_end_of_tile_program_refuses_what_it_cannot_know() {
 #[test]
 fn a_run_takes_a_float_condition_on_known_values() {
     use vmlab_hv_agx::isa::{Kind, Op};
-    let ldimm_r2 = |v: u64| encode(6, 8, &[("0:6 8", 0b1110_0010), ("7:14 -4:-3", 4 << 2 | 2), ("16:47", v)]);
+    let ldimm_r2 = |v: u64| {
+        encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", 4 << 2 | 2),
+                ("16:47", v),
+            ],
+        )
+    };
     let mut code = ldimm_r2(8);
     // if_fcmp: the first source a 16-bit uniform (0b01 in bits 8 and 9 of
     // the float encoding), the second the minifloat immediate 0.
@@ -743,7 +753,11 @@ fn a_run_takes_a_float_condition_on_known_values() {
         ],
     ));
     code.extend(ldimm_r2(4));
-    code.extend(encode(6, 6, &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)]));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+    ));
     code.extend(encode(
         10,
         10,
@@ -761,10 +775,14 @@ fn a_run_takes_a_float_condition_on_known_values() {
     let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let f = &code.main[1];
     assert_eq!((f.op, f.offset), (Op::IfFcmp, 6));
-    assert_eq!((f.srcs[0].kind, f.srcs[0].value, f.srcs[0].size), (Kind::Uniform, 0, 16));
+    assert_eq!(
+        (f.srcs[0].kind, f.srcs[0].value, f.srcs[0].size),
+        (Kind::Uniform, 0, 16)
+    );
     assert_eq!((f.srcs[1].kind, f.srcs[1].value), (Kind::Fimm, 0));
     assert_eq!(vmlab_hv_agx::isa::minifloat(0), 0.0);
-    let mut nothing = |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
     // -1.0 and 1.0 as halves.
     for (half, offset) in [(0xbc00u16, 4u32), (0x3c00, 8)] {
         let run = super::eot::run(&code, &HashMap::from([(0, half)]), &mut nothing).unwrap();

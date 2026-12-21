@@ -492,13 +492,18 @@ impl Machine<'_, '_> {
             if !reg && o.kind != Kind::Uniform {
                 continue;
             }
-            let missing: Vec<u16> = o.halves().filter(|h| self.half(reg, *h).is_none()).collect();
+            let missing: Vec<u16> = o
+                .halves()
+                .filter(|h| self.half(reg, *h).is_none())
+                .collect();
             let Some(h) = missing.first() else {
                 continue;
             };
             names.push(if reg {
                 match self.writers.get(usize::from(*h)).copied().flatten() {
-                    Some((op, at)) => format!("register half {h}, written by {} at +{at:#x}", op.name()),
+                    Some((op, at)) => {
+                        format!("register half {h}, written by {} at +{at:#x}", op.name())
+                    }
                     None => format!("register half {h}, which nothing of the part wrote"),
                 }
             } else {
