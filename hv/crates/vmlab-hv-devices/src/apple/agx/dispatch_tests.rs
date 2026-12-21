@@ -596,7 +596,10 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
 #[test]
 fn a_loop_of_the_dispatch_is_given_back_a_pass_at_a_time() {
     const AT: u64 = 0x1_2345_6700;
-    let table: Vec<u8> = [2u32, 0, 5, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+    let table: Vec<u8> = [2u32, 0, 5, 0]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
     let mut memory = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         let at = va
             .checked_sub(AT)
