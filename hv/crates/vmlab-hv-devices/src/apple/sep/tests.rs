@@ -737,12 +737,10 @@ fn hdcp_answers_its_eight_requests_as_the_trace_does() {
 }
 
 /// Card #2907: the trusted accessory (MC12h T5, item 11) returns 0xf and
-/// 0xb as they are. The kext deny list's 0x1 and 0x6 (T7, item 15), which
-/// the real SEP returns, get no answer: the model's echo of 0x1 holds a
-/// driver start of the 13.5 kernel without end (boots e1 and i1 panic
-/// with the IOKit busy timeout; j1 and k1, without it, reach the agent).
+/// 0xb as they are. Card #2913: so does the kext deny list its 0x1 and 0x6
+/// (T7, item 15), as the real SEP does; another type gets none.
 #[test]
-fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none() {
+fn the_trusted_accessory_and_the_kext_deny_list_return_their_requests() {
     let mut sep = Sep::new("apple/sep");
     boot(&mut sep);
     assert_eq!(
@@ -752,9 +750,9 @@ fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none()
     let (answered, unanswered) = sep.counts();
     assert_eq!(
         on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x01, 0x06, 0x02]),
-        [vec![], vec![], vec![]]
+        [vec![(0x01, 0x20)], vec![(0x06, 0x21)], vec![]]
     );
-    assert_eq!(sep.counts(), (answered, unanswered + 3));
+    assert_eq!(sep.counts(), (answered + 2, unanswered + 1));
     assert_eq!(on_endpoint(&mut sep, STAC_ENDPOINT, &[0x02]), [vec![]]);
 }
 
@@ -821,7 +819,7 @@ fn secure_biometrics_answers_each_request_with_its_own_type() {
 fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     let mut sep = Sep::new("apple/sep");
     boot(&mut sep);
-    // T10: (request, count, answer).
+    // T10: (request, count, the answer most of its answers had).
     const T10: [(u8, usize, u8); 7] = [
         (0x08, 2, 0x00),
         (0x09, 5, 0x01),
@@ -833,11 +831,10 @@ fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     ];
     assert_eq!(T10.iter().map(|t| t.1).sum::<usize>(), 24);
     for (kind, count, answer) in T10 {
-        let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &vec![kind; count]);
-        assert!(
-            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
-            "{kind:#x}"
-        );
+        // Card #2913: in the order of the trace, its count of answers each.
+        assert_eq!(credential_answer(kind), Some(answer), "{kind:#x}");
+        let order = CREDENTIAL_ORDER.iter().find(|t| t.0 == kind).unwrap().1;
+        assert_eq!(order.len(), count, "{kind:#x}");
     }
     // T11.
     const T11: [(u8, usize, u8); 4] = [
@@ -856,6 +853,56 @@ fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     }
     assert_eq!(on_endpoint(&mut sep, PNON_ENDPOINT, &[0x21]), [vec![]]);
     assert_eq!(on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x01]), [vec![]]);
+}
+
+/// Card #2913: the credential manager answers the 24 requests of the trace
+/// (MC12h T10), sent in the trace's order, with the types of the real SEP's
+/// answers in their order: the first 0x0c with 0x01, the second 0x08 with
+/// 0x43. Past the trace's count of a type the answer is the one most of
+/// its answers had. The order and the types are those of the trace, read
+/// on zeus by card #2913 (types and counts only).
+#[test]
+fn the_credential_manager_answers_in_the_order_of_the_trace() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    // (request, answer) of T10, in the trace's order.
+    const ORDER: [(u8, u8); 24] = [
+        (0x08, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x01),
+        (0x08, 0x43),
+        (0x09, 0x01),
+        (0x0c, 0x15),
+        (0x09, 0x01),
+        (0x18, 0x00),
+        (0x18, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x00),
+        (0x0c, 0x00),
+        (0x0c, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x15),
+        (0x0c, 0x15),
+        (0x42, 0xb0),
+        (0x42, 0xb0),
+        (0x18, 0x00),
+        (0x18, 0x00),
+        (0x0c, 0x15),
+        (0x55, 0xb0),
+        (0x18, 0x00),
+        (0x17, 0x00),
+    ];
+    let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &ORDER.map(|t| t.0));
+    for (index, (answers, (_, answer))) in got.iter().zip(ORDER).enumerate() {
+        assert_eq!(answers, &[(answer, 0x20 + index as u8)], "request {index}");
+    }
+    // A ninth 0x0c and a third 0x08: the answer most of the trace's had.
+    assert_eq!(
+        on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x0c, 0x08]),
+        [vec![(0x15, 0x20)], vec![(0x00, 0x21)]]
+    );
+    // The counts are in the boot's state, which a snapshot keeps.
+    assert_eq!(sep.boot().scrd_counts, [3, 5, 9, 1, 5, 2, 1]);
 }
 
 /// Card #2907: the key store (MC12h T9, items 16 and 20) in its own

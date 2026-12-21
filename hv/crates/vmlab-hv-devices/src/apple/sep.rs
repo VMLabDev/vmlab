@@ -117,20 +117,22 @@
 //!   last request; HDCP answers its first request with the type 0 and the
 //!   others with 0x8, tag 0; secure biometrics answers each of its 29 types with its own, after
 //!   one message of the type 0 at the first; the credential manager and
-//!   the boot policy answer by the type ([`credential_answer`],
+//!   the boot policy answer by the type (the credential manager in the
+//!   trace's order of the answers to each type, [`CREDENTIAL_ORDER`], card
+//!   #2913; [`credential_answer`],
 //!   [`boot_policy_answer`]); the key store answers in its own layout
 //!   ([`key_store_status`]). Where the trace has more than one answer to a
 //!   type, the model gives the one that most of them were (mark D: the
 //!   choice is in the request's data). Every answer keeps the request's
-//!   tag, but HDCP's, and has 0 as its data. Not modelled: the xART
-//!   manager's fetch, which the SEP leads with data the trace does not have
-//!   (MC12h K2), the six messages that the key store sends by itself, and
-//!   the kext deny list's 0x1 and 0x6 (MC12h T7): the real SEP returns
-//!   them as they are, but an answer of the model to 0x1 holds a driver
-//!   start of the 13.5 kernel without end, the kernel sends no 0x6, and
-//!   the boot panics with the IOKit busy timeout at about 110 s (card
-//!   #2907, boots e1 and i1; without the answer j1 and k1 reach the
-//!   agent). What the real answer carries is not in the trace (K7).
+//!   tag, but HDCP's, and has 0 as its data. The kext deny list returns
+//!   its 0x1 and 0x6 as they are, as the real SEP does (MC12h T7). Card
+//!   #2907 left that answer out because boots e1 and i1 of 13.5 panicked
+//!   with the IOKit busy timeout at about 110 s; card #2913 found that
+//!   timeout on a boot without the answer too (r5, under load), and with
+//!   the answer three boots of 13.5 (e1 to e3) and three of 13.7.8 (x2,
+//!   x2b, x2c) reached the agent. Not modelled: the xART manager's fetch,
+//!   which the SEP leads with data the trace does not have (MC12h K2), and
+//!   the six messages that the key store sends by itself.
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -283,14 +285,17 @@ pub const STAC_REQUEST_0B: u8 = 0x0b;
 
 /// The endpoints of the services (MC12h, R2): HDCP, secure biometrics, the
 /// credential manager, the boot policy, the kext deny list and the key
-/// store. The kext deny list gets no answer (the module's text, card
-/// #2907, boots e1, i1, j1).
+/// store.
 pub const HDCP_ENDPOINT: u8 = 0x0e;
 pub const SBIO_ENDPOINT: u8 = 0x08;
 pub const SCRD_ENDPOINT: u8 = 0x0a;
 pub const PNON_ENDPOINT: u8 = 0x15;
 pub const SKDL_ENDPOINT: u8 = 0x17;
 pub const SKS_ENDPOINT: u8 = 0x12;
+
+/// The kext deny list's two requests, which the real SEP returns as they
+/// are (MC12h T7, item 15; card #2913).
+pub const SKDL_REQUESTS: [u8; 2] = [0x01, 0x06];
 
 /// The first wave of the discovery, in its order (MC12h T2, item 6): the
 /// real SEP names these right after the answer to boot IMG4.
@@ -573,6 +578,11 @@ pub struct Boot {
     /// HDCP has had its first request.
     #[serde(default)]
     pub hdcp_said: bool,
+    /// How many requests of each type of [`CREDENTIAL_ORDER`] the credential
+    /// manager has answered (card #2913). Absent in a snapshot from before
+    /// that card: none.
+    #[serde(default)]
+    pub scrd_counts: [u8; 7],
 }
 
 /// The messages with which the discovery names `number` and says that it
@@ -691,6 +701,41 @@ pub fn credential_answer(kind: u8) -> Option<u8> {
     })
 }
 
+/// The credential manager's requests and the types of the real SEP's
+/// answers to each, in the order of the trace (MC12h T10, the trace's
+/// order read again by card #2913): the n-th request of a type takes the
+/// n-th answer. The 13.7.8 kernel on the model sends 0x08, 0x09 and 0x0c,
+/// the trace's first three requests, and the trace answers that 0x0c with
+/// 0x01, not with the 0x15 that most of its answers to 0x0c are (card
+/// #2913, boots r1 to r5). Past the end of a list the model gives
+/// [`credential_answer`] (mark D).
+pub const CREDENTIAL_ORDER: [(u8, &[u8]); 7] = [
+    (0x08, &[0x00, 0x43]),
+    (0x09, &[0x01; 5]),
+    (0x0c, &[0x01, 0x15, 0x00, 0x00, 0x00, 0x15, 0x15, 0x15]),
+    (0x17, &[0x00]),
+    (0x18, &[0x00; 5]),
+    (0x42, &[0xb0; 2]),
+    (0x55, &[0xb0]),
+];
+
+/// The type with which the credential manager answers a request `kind`,
+/// with `counts` the requests of each type of [`CREDENTIAL_ORDER`] answered
+/// so far, which it moves on: the order of [`CREDENTIAL_ORDER`], then
+/// [`credential_answer`].
+pub fn credential_answer_in_order(counts: &mut [u8; 7], kind: u8) -> Option<u8> {
+    let Some(index) = CREDENTIAL_ORDER.iter().position(|t| t.0 == kind) else {
+        return credential_answer(kind);
+    };
+    let nth = usize::from(counts[index]);
+    counts[index] = counts[index].saturating_add(1);
+    CREDENTIAL_ORDER[index]
+        .1
+        .get(nth)
+        .copied()
+        .or(credential_answer(kind))
+}
+
 /// The type with which the boot policy answers `kind` (MC12h T11, item
 /// 18), the same way.
 pub fn boot_policy_answer(kind: u8) -> Option<u8> {
@@ -740,6 +785,7 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         }
         CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
         STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
+        SKDL_ENDPOINT if SKDL_REQUESTS.contains(&kind) => Some(vec![message]),
         HDCP_ENDPOINT if kind == 0 => {
             // The first answer has the type 0, the others 0x8 (MC12h T4).
             let kind = if std::mem::replace(&mut boot.hdcp_said, true) {
@@ -757,7 +803,9 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
                 Some(vec![unasked(SBIO_ENDPOINT, 0, 0x00), answer])
             }
         }
-        SCRD_ENDPOINT => credential_answer(kind).map(|k| vec![reply(k)]),
+        SCRD_ENDPOINT => {
+            credential_answer_in_order(&mut boot.scrd_counts, kind).map(|k| vec![reply(k)])
+        }
         PNON_ENDPOINT => boot_policy_answer(kind).map(|k| vec![reply(k)]),
         // The key store's own layout (MC12h T9): the command in the tag's
         // byte, answered with bit 7 set, the sequence in the type's byte,

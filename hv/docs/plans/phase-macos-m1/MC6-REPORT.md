@@ -13370,3 +13370,177 @@ The composer of this repo (`template/macos.rs`,
 `asr`, `mount_smbfs`, `diskutil` and `plutil` on m1 were used with their
 common options, from memory; no text of them was read. Nothing was
 copied.
+
+# MC12s (card #2913): the SEP model on the 13.7.8 disk. Of the answers that 13.5 did not exercise, 13.7.8 exercises two: the credential manager's first 0x0c now has the trace's answer, and the kext deny list's echo, which the real SEP sends, is back, because D3 of MC12q was the load-bound IOKit busy timeout
+
+Card #2913, 2026-12-21, R6 of MC12q (card #2907). Base: `next` at
+`fdd3c4937`. Work folder on helios: `b2913`; the trace's structure was
+read on zeus by our own scripts in `/home/wil/b2913`, which print endpoint
+numbers, types, counts, orders and yes or no answers only (Q35 = O2). By
+V6 and MD10 this section holds those, host times and the model's own log:
+no data word, no value of an Apple file.
+
+## The result in short
+
+- R1. **The 13.7.8 disk on `next`'s model** (r1 to r5, task 1): 4 of 5
+  boots reach the agent, hello at 246.9 s to 269.4 s (median 260.2 s),
+  `/bin/echo` exits 0 in each. r5 panics with the IOKit busy timeout at
+  106.4 s (stop S1 below).
+- R2. **13.7.8 sends on the model what 13.5 sends**, request for request,
+  on every endpoint of R6 (the table below), so none of the answers that
+  13.5 left untested comes into use: no 0x1c, no second HDCP request, no
+  fourth credential request, no 0x24, 0x28 or 0x30, none of the 8 key
+  store commands, no biometrics request, no xART fetch. The kernel's
+  clients stop at the same requests as 13.5's: the answers carry no data
+  (R5 and Q1 of MC12q, K7 of MC12h).
+- R3. **The shared memory comes as 0x14 from 13.7.8 too.** The boot set
+  is the 13.7.8 folder's (`cmp` of the kernel collection, the SEP
+  firmware and the device tree: equal), and the kernel sends 0x14 on the
+  model, where it sent 0x1c to the real SEP under the m1n1 hypervisor
+  (MC12h T1). The type is not the version's. The model takes both.
+- R4. **Two answers differed from the trace, and are fixed** (task 2,
+  D1 and D2): the credential manager's answer to its first 0x0c (0x15,
+  the most frequent of the trace's; the trace's first is 0x01), and the
+  kext deny list's echo of 0x01, which MC12q's D3 left out.
+- R5. **D3 of MC12q does not hold.** With the echo of 0x01, three boots
+  of 13.5 (e1 to e3) and three of 13.7.8 (x2, x2b, x2c) reach the agent,
+  and the kernel sends no 0x06 after it. The IOKit busy timeout at about
+  105 s, which MC12q's e1 and i1 took for the echo's, also comes without
+  the echo when helios is loaded (r5, load 11; x1, load 12.6).
+- R6. **The key store does not go on with a data word of ours** (x3:
+  0x10000 in each successful answer, the trace's answers having one of at
+  least 0x10000): the kernel sends the same commands as without it.
+
+## The R6 items on 13.7.8 (task 1)
+
+From the model's log of r1 to r5 (`morder.py`, the AP's requests per
+endpoint in order) and the trace's order (`order.py` on zeus over
+`b2815/raw/sep-mmio.jsonl`, types and counts only):
+
+| R6 item | 13.7.8 on the model sends | The model answered (`next`) | The trace |
+|---|---|---|---|
+| The shared memory | 0x14, once | 0x6a after boot IMG4 | 0x1c, once (R3) |
+| The kext deny list | 0x01, no 0x06 | nothing (D3) | `>` 0x01 `<` 0x01, `>` 0x06 `<` 0x06 |
+| HDCP | one 0x00 | 0x00, tag 0 | eight 0x00: 0x00, then 0x08 seven times |
+| The credential manager | 0x08, 0x09, 0x0c, then nothing | 0x00, 0x01, 0x15 | 0x08 0x00, 0x09 0x01, 0x0c **0x01**, then 0x08 again (0x43) and 20 more |
+| The boot policy | 0x20 15 times | 0x50 each | 0x20 0x50, then 0x28 0x24, then 0x20 and 0x30 alternating |
+| The key store | 0x4d, 0x2a, 0x22 twice, then 0x04, 0x19, 0x44 from 159 s (6 of 14 commands) | each with the trace's status | 0x4d, 0x2a, 0x22 twice, then **0x0a, 0x32, 0x48** three times, 0x41, 0x47, 0x10 |
+| Secure biometrics | no request | | 60 requests from 7.6 s |
+| The xART manager | `>` 0x00 after the SEP's 0x0e | nothing (D2 of MC12q) | `<` 0x0e `>` 0x00, then `<` 0x13 and the fetch |
+
+The commands of the key store that 13.7.8 does not send on the model are
+those 13.5 did not: 0x48, 0x32, 0x41, 0x47, 0x10, 0x45, 0x0a and 0x09.
+The order of the other endpoints is the trace's up to the request after
+which the kernel stops.
+
+## What the trace gives beyond MC12q's F (G)
+
+Read on zeus (`probe.py`, `probe2.py`, `probe3.py`; yes or no and counts):
+
+- G1. Every message of the SEP has a second half whose low word is 0 and
+  whose high word is not; every message of the AP has 0 as its second
+  half. The high word is no clock (247 rises and 54 falls in 317
+  messages, and it does not follow host time). The model sends 0 there.
+  What it means is in no text read.
+- G2. The key store's successful answers carry 11 distinct data words in
+  104 answers; the 31 answers to 0x48 have one word, as have those to
+  0x32, 0x44 and 0x47. None is a word of a set-up request of the control
+  endpoint. The credential manager's and the boot policy's answers carry
+  data 0, and their requests too.
+
+## The stops
+
+- S1. **The IOKit busy timeout under load** (r5, x1): the boot panics at
+  about 105 s with the IOKit busy timeout; the console's lines around the
+  panic name the NVMe driver among the words of a fixed list. The boot ran
+  slow: the boot policy's first request came 78 s after the SEP's first
+  message, against 58 s in r1. Load at the end: 11 (r5), 12.6 (x1);
+  boots at 6 to 9 reach the agent. This is the busy timeout of MS5c
+  (half speed). It is the cause of D3 of MC12q (R5).
+
+## The changes (`sep.rs`; the tests in `sep/tests.rs`)
+
+- D1. `70b8a77a6`: the credential manager answers each type in the
+  trace's order (`CREDENTIAL_ORDER`, seven types, the counts of T10),
+  past the trace's count with the most frequent answer as before; the
+  counts are in the boot's state and its snapshot. Test
+  `the_credential_manager_answers_in_the_order_of_the_trace` (the 24
+  requests of T10 in the trace's order). On 13.7.8 the first 0x0c now
+  gets 0x01; the kernel still sends no fourth request (x1, x1b).
+- D2. `f7233e344`: the kext deny list returns 0x01 and 0x06 as they are
+  (`SKDL_REQUESTS`, T7), test
+  `the_trusted_accessory_and_the_kext_deny_list_return_their_requests`.
+- Not changed: HDCP, the boot policy, the key store and secure biometrics
+  answer as the trace does the requests that come; the requests the trace
+  has and 13.7.8 does not send cannot be checked on the model. The boot
+  policy's answers to 0x30 in the trace's order (0x24 twice, 0x20, then
+  0x50) were in scratch x1 and are not committed: 13.7.8 sends no 0x30.
+
+## The runs
+
+The 13.7.8 disk composed on helios from the install folder by MC12r's
+selector (the checker: 0 violations), the 13.5 disk from the restore
+image (0 violations), a copy-on-write copy a boot, 8 vCPUs, 8 GiB,
+`com2`, no display, no `gpu`, one boot at a time. The client of MS5e says
+`hello` from 8 s and runs `/bin/echo`. x and e runs use scratch switches
+of the model (never committed). Times are host seconds from the start of
+vmlab-hv; load is helios's 1-minute load at the end.
+
+| Run | Disk | Model | Hello | End | Load |
+|---|---|---|---|---|---|
+| r1 | 13.7.8 | `next` `fdd3c4937` | 259.8 s | exit 0, no panic | 8.1 |
+| r2 | 13.7.8 | `next` | 260.6 s | exit 0, no panic | 8.0 |
+| r3 | 13.7.8 | `next` | 246.9 s | exit 0, no panic | 6.9 |
+| r4 | 13.7.8 | `next` | 269.4 s | exit 0, no panic | 8.3 |
+| r5 | 13.7.8 | `next` | none | IOKit busy timeout, 106.4 s | 11.0 |
+| x1 | 13.7.8 | scrd and pnon in the trace's order | none | IOKit busy timeout, 105.3 s | 12.6 |
+| x2 | 13.7.8 | the skdl echo | 365.6 s | exit 0, no panic | 9.2 |
+| x3 | 13.7.8 | sks data 0x10000 | 318.9 s | exit 0, no panic | 7.6 |
+| x1b | 13.7.8 | as x1 | 224.0 s | exit 0, no panic | 7.8 |
+| x2b | 13.7.8 | as x2 | 235.0 s | exit 0, no panic | 7.1 |
+| x2c | 13.7.8 | as x2 | 241.1 s | exit 0, no panic | 6.8 |
+| e1 | 13.5 | as x2 | 268.2 s | exit 0, no panic | 6.8 |
+| e2 | 13.5 | as x2 | 271.5 s | exit 0, no panic | 6.9 |
+| e3 | 13.5 | as x2 | 182.4 s | exit 0, no panic | 6.6 |
+| n1 | 13.5 | `next` | 295.6 s | exit 0, no panic | 8.0 |
+| f1 | 13.7.8 | the tip `f7233e344` (D1, D2) | 283.3 s | exit 0, no panic | 7.8 |
+| f2 | 13.7.8 | the tip | 300.4 s | exit 0, no panic | 7.9 |
+| f3 | 13.7.8 | the tip | 221.4 s | exit 0, no panic | 7.5 |
+| f4 | 13.7.8 | the tip | 294.5 s | exit 0, no panic | 7.8 |
+| f5 | 13.7.8 | the tip | 189.0 s | exit 0, no panic | 7.4 |
+
+In f1 to f5 the kext deny list answers 0x01 and gets no 0x06, the
+credential manager answers 0x08, 0x09 and 0x0c and gets no fourth
+request, and the other endpoints send what they sent in r1 to r5.
+
+**The hello times** (task 3): the tip's 13.7.8 boots f1 to f5 had 189.0 s to
+300.4 s (median 283.3 s, 5 of 5), `next`'s r1 to r4 246.9 s to 269.4 s. MC12q's 13.5 boots had 237.0 s
+to 277.0 s (median 246.6 s), MS5e's 181.6 s to 248.5 s (median 216.0 s),
+MC12r's 13.7.8 boots 185.0 s to 241.9 s. The boot rate on `next` was 4
+of 5, and the one stop is the load's (S1).
+
+## For the operator
+
+- Q1 (as Q1 of MC12q, K7 of MC12h). 13.7.8 stops at the same requests as
+  13.5, so a second kernel gives the model nothing more without what the
+  answers carry: the key store's data words and out-of-line buffers, the
+  credential manager's and the boot policy's buffers, HDCP's first data
+  word, the xART fetch, and the second half of each SEP message (G1).
+  The options stay those of K7.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `fdd3c4937`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's result.
+- The composed disks, the boot sets, the runs and their logs stayed in
+  `b2913` on helios and are removed at the end; no VM of the card is
+  left. The raw trace stayed in `b2815` on zeus; only the counts and yes
+  or no answers above left it. The console was read for the panic line
+  and for words of a fixed list in the lines around it, as yes or no.
+- No Apple binary was read for code, disassembled or patched (MD2, MD3),
+  and no setting turns a check of the guest off (ST5).
+
+## Sources read (MC12s)
+
+None outside the repo: `sep.rs`, sections MC12h, MC12q, MC12r and MS5e of
+this report, and the trace's structure through our own scripts.
