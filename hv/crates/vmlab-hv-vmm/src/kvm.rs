@@ -86,14 +86,7 @@ impl KvmVm {
         policy: vmlab_hv_proto::machine::CpuPolicy,
         model: Option<&str>,
     ) -> Result<[u8; 8], VmmError> {
-        let mut cpuid = self.cpuid.clone();
-        filter_cpuid(&mut cpuid, 0, count, policy)?;
-        if model == Some("pentium3") {
-            pentium3_cpuid(&mut cpuid, 0)?;
-        }
-        if model == Some("Skylake-Client-v4") {
-            cpuid = crate::macos::skylake_cpuid(0, count)?;
-        }
+        let cpuid = self.guest_cpuid(0, count, policy, model)?;
         let leaf = cpuid
             .as_slice()
             .iter()
@@ -103,6 +96,41 @@ impl KvmVm {
         bytes[..4].copy_from_slice(&leaf.eax.to_le_bytes());
         bytes[4..].copy_from_slice(&leaf.edx.to_le_bytes());
         Ok(bytes)
+    }
+
+    /// The value of `etc/msr_feature_control`, which the firmware writes to
+    /// IA32_FEATURE_CONTROL on every CPU: `None` unless the machine is
+    /// nested and its vCPUs see VMX.
+    pub fn feature_control(
+        &self,
+        count: u32,
+        policy: vmlab_hv_proto::machine::CpuPolicy,
+        model: Option<&str>,
+    ) -> Result<Option<u64>, VmmError> {
+        if policy != vmlab_hv_proto::machine::CpuPolicy::Nested {
+            return Ok(None);
+        }
+        let cpuid = self.guest_cpuid(0, count, policy, model)?;
+        Ok(feature_control(cpuid.as_slice()))
+    }
+
+    /// The CPUID vCPU `id` of `count` is given under `policy` and `model`.
+    pub(crate) fn guest_cpuid(
+        &self,
+        id: u8,
+        count: u32,
+        policy: vmlab_hv_proto::machine::CpuPolicy,
+        model: Option<&str>,
+    ) -> Result<CpuId, VmmError> {
+        let mut cpuid = self.cpuid.clone();
+        filter_cpuid(&mut cpuid, id, count, policy)?;
+        if model == Some("pentium3") {
+            pentium3_cpuid(&mut cpuid, id)?;
+        }
+        if model == Some("Skylake-Client-v4") {
+            cpuid = crate::macos::skylake_cpuid(id, count)?;
+        }
+        Ok(cpuid)
     }
 
     pub fn physical_address_bits(&self, model: Option<&str>) -> u8 {
@@ -175,14 +203,7 @@ impl KvmVm {
             .vm
             .create_vcpu(id as u64)
             .map_err(|e| E::ioctl("KVM_CREATE_VCPU", e))?;
-        let mut cpuid = self.cpuid.clone();
-        filter_cpuid(&mut cpuid, id, count, policy)?;
-        if model == Some("pentium3") {
-            pentium3_cpuid(&mut cpuid, id)?;
-        }
-        if model == Some("Skylake-Client-v4") {
-            cpuid = crate::macos::skylake_cpuid(id, count)?;
-        }
+        let cpuid = self.guest_cpuid(id, count, policy, model)?;
         vcpu.set_cpuid2(&cpuid)
             .map_err(|e| E::ioctl("KVM_SET_CPUID2", e))?;
         Ok(vcpu)
@@ -258,6 +279,42 @@ fn pentium3_cpuid(cpuid: &mut CpuId, id: u8) -> Result<(), VmmError> {
 
 /// One socket, `count` cores, one thread per core. Preserve KVM's supported
 /// feature set while removing host topology and nested virtualization leaks.
+/// IA32_FEATURE_CONTROL's lock bit.
+pub const FEATURE_CONTROL_LOCKED: u64 = 1;
+/// VMXON allowed outside SMX operation.
+pub const FEATURE_CONTROL_VMX_OUTSIDE_SMX: u64 = 1 << 2;
+/// SGX launch control writable (IA32_SGXLEPUBKEYHASHn).
+pub const FEATURE_CONTROL_SGX_LC: u64 = 1 << 17;
+/// SGX enabled.
+pub const FEATURE_CONTROL_SGX: u64 = 1 << 18;
+
+/// What a firmware writes to IA32_FEATURE_CONTROL for a vCPU of this
+/// CPUID: locked, with VMX outside SMX, and the SGX bits only where CPUID
+/// leaf 7 shows SGX. A vCPU without VMX gets `None` and no fw_cfg file:
+/// Windows reads an unlocked MSR, or a locked one without VMX, as
+/// virtualization turned off in the firmware. LMCE stays clear: vmlab-hv
+/// never sets up MCE with `KVM_X86_SETUP_MCE`, so MCG_CAP lacks LMCE_P.
+pub(crate) fn feature_control(entries: &[kvm_bindings::kvm_cpuid_entry2]) -> Option<u64> {
+    let leaf = |function, index| {
+        entries
+            .iter()
+            .find(|entry| entry.function == function && entry.index == index)
+    };
+    if leaf(1, 0).is_none_or(|entry| entry.ecx & (1 << 5) == 0) {
+        return None;
+    }
+    let mut value = FEATURE_CONTROL_LOCKED | FEATURE_CONTROL_VMX_OUTSIDE_SMX;
+    if let Some(entry) = leaf(7, 0) {
+        if entry.ebx & (1 << 2) != 0 {
+            value |= FEATURE_CONTROL_SGX;
+        }
+        if entry.ecx & (1 << 30) != 0 {
+            value |= FEATURE_CONTROL_SGX_LC;
+        }
+    }
+    Some(value)
+}
+
 fn filter_cpuid(
     cpuid: &mut CpuId,
     id: u8,
@@ -656,6 +713,67 @@ mod tests {
         assert_ne!(cpuid.as_slice()[0].ecx & (1 << 5), 0);
         assert_ne!(cpuid.as_slice()[1].ecx & (1 << 2), 0);
         assert_eq!(cpuid.as_slice()[0].edx & (1 << 28), 0);
+    }
+
+    /// `etc/msr_feature_control` (#2508): locked with VMX outside SMX when
+    /// the vCPU sees VMX, the SGX bits only where leaf 7 shows SGX, and no
+    /// value at all without VMX.
+    #[test]
+    fn feature_control_needs_vmx_and_adds_sgx_only_when_exposed() {
+        use kvm_bindings::kvm_cpuid_entry2;
+        let entries = |vmx: bool, sgx: bool, sgx_lc: bool| {
+            [
+                kvm_cpuid_entry2 {
+                    function: 1,
+                    ecx: if vmx { 1 << 5 } else { 0 },
+                    ..Default::default()
+                },
+                kvm_cpuid_entry2 {
+                    function: 7,
+                    index: 0,
+                    ebx: if sgx { 1 << 2 } else { 0 },
+                    ecx: if sgx_lc { 1 << 30 } else { 0 },
+                    ..Default::default()
+                },
+            ]
+        };
+        assert_eq!(feature_control(&entries(false, true, true)), None);
+        assert_eq!(feature_control(&[]), None);
+        assert_eq!(feature_control(&entries(true, false, false)), Some(0x5));
+        assert_eq!(
+            feature_control(&entries(true, true, false)),
+            Some(0x5 | 1 << 18)
+        );
+        assert_eq!(
+            feature_control(&entries(true, true, true)),
+            Some(0x5 | 1 << 17 | 1 << 18)
+        );
+    }
+
+    /// Only a nested machine whose vCPUs see VMX gets the value: the host
+    /// policy clears VMX, and an AMD host has none.
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn feature_control_only_for_nested_vmx() {
+        use vmlab_hv_proto::machine::CpuPolicy;
+        let Some(kvm) = kvm_or_skip() else {
+            return;
+        };
+        assert_eq!(kvm.feature_control(2, CpuPolicy::Host, None).unwrap(), None);
+        let vmx = kvm
+            .guest_cpuid(0, 2, CpuPolicy::Nested, None)
+            .unwrap()
+            .as_slice()
+            .iter()
+            .any(|entry| entry.function == 1 && entry.ecx & (1 << 5) != 0);
+        let value = kvm.feature_control(2, CpuPolicy::Nested, None).unwrap();
+        assert_eq!(value.is_some(), vmx);
+        if let Some(value) = value {
+            assert_eq!(
+                value & (FEATURE_CONTROL_LOCKED | FEATURE_CONTROL_VMX_OUTSIDE_SMX),
+                FEATURE_CONTROL_LOCKED | FEATURE_CONTROL_VMX_OUTSIDE_SMX
+            );
+        }
     }
 
     fn kvm_or_skip() -> Option<KvmVm> {
