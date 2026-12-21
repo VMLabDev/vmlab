@@ -30,10 +30,15 @@ page guide_architecture {
   }
 
   p <<DOC
-    SIGTERM, SIGINT or SIGHUP asks either daemon to shut down cleanly.
-    When the whole scope receives the signal, managed hypervisors wait for
-    their daemon to stop the guests. If shutdown hangs, sending a second
-    signal forces the daemon to exit and can interrupt pending writes.
+    SIGTERM, SIGINT or SIGHUP asks a lab daemon to stop its machines and
+    exit. The same signal to `vmlabd` restarts it rather than stopping the
+    labs: it exits and leaves every lab daemon and its machines running, and
+    the next `vmlabd`, which the next `vmlab` command starts, manages them
+    again. `vmlab daemon stop` is what stops every lab with the supervisor.
+    When the whole scope receives the signal, each lab daemon receives it
+    too, and managed hypervisors wait for their daemon to stop the guests.
+    If shutdown hangs, sending a second signal forces the daemon to exit and
+    can interrupt pending writes.
   DOC
 
   diagram {

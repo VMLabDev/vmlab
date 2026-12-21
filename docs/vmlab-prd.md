@@ -105,7 +105,7 @@ All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vm
 
 The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
 
-SIGTERM, SIGINT or SIGHUP starts orderly shutdown in either daemon. A second such signal during teardown forces daemon exit with status 128 plus the signal number. A managed `vmlab-hv` defers the first of these signals while its launching daemon remains its parent, so a scope stop leaves time for guest shutdown. Another termination signal or loss of that parent ends the deferral.
+SIGTERM, SIGINT or SIGHUP starts orderly shutdown of a lab daemon. The supervisor takes such a signal as a restart: it stops its template builds and exits, and leaves every lab daemon and its machines running for the next supervisor to adopt (issue #2507). Only `vmlab daemon stop` releases every lab before the supervisor exits. A second such signal during teardown forces daemon exit with status 128 plus the signal number. A managed `vmlab-hv` defers the first of these signals while its launching daemon remains its parent, so a scope stop leaves time for guest shutdown. Another termination signal or loss of that parent ends the deferral.
 
 ### 3.2 Lab identity and instances
 
