@@ -863,3 +863,76 @@ fn a_refusal_of_an_unknown_value_names_where_it_came_from() {
         "the main at +0xa: imgwblk: a tile offset of a value the thread cannot know before it runs (register half 4, written by mov at +0x4, from the special register thread_in_grid_x read at +0x0)"
     );
 }
+
+/// Run m4 of card #2897: the generic program of Apple's driver counts with
+/// `popcnt` before its first branch. The run computes `popcnt`, `ffs`,
+/// `bitrev` and `intl` as the translation does. Our own program: three
+/// stores whose offsets are the count of the set bits of uniform half 0,
+/// the index of its highest set bit, and the interleave of halves 0 and 2.
+///
+/// ```text
+///  0: popcnt  r2l, u0l
+///  6: ffs     r3l, u0l
+/// 12: intl    r4l, u0l, u1l
+/// 18: imgwblk r2l, ts0
+/// 28: imgwblk r3l, ts1
+/// 38: imgwblk r4l, ts2
+/// 48: stop
+/// ```
+#[test]
+fn a_run_counts_bits_as_the_translation_does() {
+    use vmlab_hv_agx::isa::Op;
+    let unary = |kind: u64, dest: u64| {
+        encode(
+            6,
+            6,
+            &[("0:6", 0b011_1110), ("26:27", kind), ("7:14 -4:-3", dest << 2), ("16:25 42:43", 1 << 8)],
+        )
+    };
+    let wb = |half: u64, slot: u64| {
+        encode(
+            10,
+            10,
+            &[
+                ("0:7", 0b1011_0001),
+                ("43 46 67", 0b111),
+                ("15", 1),
+                ("9:14 56:57", half),
+                ("32:37 62:63 38:39", slot),
+                ("31", 1),
+                ("40:42 55", 2),
+                ("8 64:66", 4),
+            ],
+        )
+    };
+    let mut code = unary(0b10, 4);
+    code.extend(unary(0b11, 6));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b011_1110), ("7:14 -4:-3", 8 << 2), ("16:25 42:43", 1 << 8), ("28:37 40:41", 2 | 1 << 8)],
+    ));
+    code.extend(wb(4, 0));
+    code.extend(wb(6, 1));
+    code.extend(wb(8, 2));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let ops: Vec<Op> = code.main.iter().map(|i| i.op).collect();
+    assert_eq!(
+        ops,
+        [Op::Popcnt, Op::Ffs, Op::Intl, Op::Imgwblk, Op::Imgwblk, Op::Imgwblk, Op::Stop]
+    );
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    let run = super::eot::run(&code, &HashMap::from([(0, 0x00f0), (2, 1)]), &mut nothing).unwrap();
+    assert_eq!(
+        run.stores,
+        [store(4, 0, "u8norm"), store(7, 1, "u8norm"), store(0x5502, 2, "u8norm")]
+    );
+    // No bit set: `ffs` gives -1, whose low half is the offset.
+    let run = super::eot::run(&code, &HashMap::from([(0, 0), (2, 0)]), &mut nothing).unwrap();
+    assert_eq!(
+        run.stores,
+        [store(0, 0, "u8norm"), store(0xffff, 1, "u8norm"), store(0, 2, "u8norm")]
+    );
+}

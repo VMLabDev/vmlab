@@ -302,6 +302,26 @@ impl Machine<'_, '_> {
                 let v = self.asr(ins)?;
                 self.write(&ins.dests[0], 0, v)?;
             }
+            // `bitrev`, `popcnt` and `ffs` of a zero-extended source (the
+            // translation's `unary`): `ffs` is the index of the highest set
+            // bit, -1 for none.
+            Op::Bitrev | Op::Popcnt | Op::Ffs => {
+                let v = self.read(&ins.srcs[0], 0, false)?.map(|a| match ins.op {
+                    Op::Bitrev => a.reverse_bits(),
+                    Op::Popcnt => a.count_ones(),
+                    _ => a.checked_ilog2().unwrap_or(u32::MAX),
+                });
+                self.write(&ins.dests[0], 0, v)?;
+            }
+            // `intl` (the translation's `interleave`): the low 16 bits of
+            // the first source at the even bits, the second's at the odd.
+            Op::Intl => {
+                let spread = |v: u32| (0..16).fold(0u32, |r, b| r | ((v >> b) & 1) << (2 * b));
+                let a = self.read(&ins.srcs[0], 0, false)?;
+                let b = self.read(&ins.srcs[1], 0, false)?;
+                let v = a.zip(b).map(|(a, b)| spread(a) | spread(b) << 1);
+                self.write(&ins.dests[0], 0, v)?;
+            }
             Op::Icsel | Op::Fcsel => {
                 let cond = ins.modifier("condition").unwrap_or(0);
                 let c = if ins.op == Op::Icsel {
@@ -555,6 +575,10 @@ impl Machine<'_, '_> {
                 | Op::Shrhi
                 | Op::Asr
                 | Op::Asrh
+                | Op::Bitrev
+                | Op::Popcnt
+                | Op::Ffs
+                | Op::Intl
                 | Op::Icsel
                 | Op::Fcsel
                 | Op::UniformStore
