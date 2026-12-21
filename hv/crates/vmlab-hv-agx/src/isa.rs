@@ -1308,6 +1308,8 @@ struct Spec {
     /// Bits the decoder takes, unread, only on the first instruction of a
     /// part (offset 0), and refuses anywhere else (`Spec::first_only`).
     first_only: u128,
+    /// Bits the decoder takes, unread, at any offset (`Spec::unread`).
+    unread: u128,
 }
 
 impl Spec {
@@ -1322,7 +1324,17 @@ impl Spec {
             exact_value: 0,
             parts: Vec::new(),
             first_only: 0,
+            unread: 0,
         }
+    }
+
+    /// A bit that no public source names, seen set in programs of Apple's
+    /// driver at offsets other than the first (macos-m1 GPU YC8, Q4 of the
+    /// operator, O1). The decoder takes it anywhere and does not read it.
+    /// Mark TR (HM4): a guess one trace supports.
+    fn unread(mut self, spec: &str) -> Spec {
+        self.unread |= self.field(spec).mask();
+        self
     }
 
     /// A bit that no public source names, seen set only on the first
@@ -1830,6 +1842,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("explicit_coords", "35")
             .enumerated("format", FORMAT, "24:27")
             .enumerated("mask", MASK, "36:39")
+            // G23 of YC6 (TR, Q4 = O1): bit 23, between the samples' high
+            // bit and the format, in the background programs Apple's
+            // driver made for the window server's passes and for ours.
+            .unread("23")
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
@@ -2302,7 +2318,7 @@ pub fn decode_one(code: &[u8], offset: usize) -> Result<Instr, DecodeError> {
             return Err(DecodeError::Truncated { offset });
         }
         let first = if offset == 0 { s.first_only } else { 0 };
-        let unknown = masked & !s.known() & !first;
+        let unknown = masked & !s.known() & !first & !s.unread;
         if unknown != 0 {
             return Err(DecodeError::UnknownBit {
                 offset,
@@ -2478,6 +2494,33 @@ mod tests {
         // Only that bit: bit 47 of the mov stays refused at offset 0.
         let e = decode_one(&hex("7e0184098080"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_23_of_st_tile_is_taken_unread_at_any_offset() {
+        // YC6 Q4 = O1 (operator), mark TR: bit 23 of `st_tile` (G23, seen
+        // in the background programs of the window server's passes in the
+        // YC6 run a2, and of our own first passes in the YC7 run m5).
+        // Neither Mesa's AGX2.xml nor the applegpu documentation names it.
+        // The word is our own: the table's `st_tile r0, 0, 255, 0, i32, x`
+        // with that one bit set.
+        let plain = "0901000210fc0003";
+        let set = "0901800210fc0003";
+        assert_eq!(line(set), line(plain));
+        let code = hex(&format!("3800{set}"));
+        let ins = decode_one(&code, 2).unwrap();
+        assert_eq!(ins.op, Op::StTile);
+        let plain_ins = decode_one(&hex(plain), 0).unwrap();
+        assert_eq!(ins.srcs, plain_ins.srcs);
+        assert_eq!(ins.imms, plain_ins.imms);
+        assert_eq!(ins.mods, plain_ins.mods);
+        // Only that bit: another unnamed bit of `st_tile` stays refused,
+        // bit 62 of the 8-byte form.
+        let e = decode_one(&hex("0901800210fc0043"), 0).unwrap_err();
+        assert!(
+            matches!(e, DecodeError::UnknownBit { bit: 62, .. }),
+            "{e}"
+        );
     }
 
     #[test]
