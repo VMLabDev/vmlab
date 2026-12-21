@@ -415,3 +415,42 @@ fn a_uniform_the_preamble_stored_unknown_is_named_by_its_store() {
         "{why}"
     );
 }
+
+/// Run m3 of card #2906: the generic background program's preamble, which
+/// has no control flow, loads and moves into `r0` as into any register,
+/// and the run of the dispatch took that as the thread made inactive: it
+/// passed the preamble's `uniform_store`s and the dispatch read uniforms it
+/// did not know. The execution flag is recomputed only by a control flow
+/// instruction (`translate/flow.rs`): a write of `r0l` changes the counter
+/// alone. Our preamble of [`a_dispatch_reads_the_case_its_preamble_stores`]
+/// with `ldimm r0, 7` before its `stop`, and its `ldimm` into `r0`.
+#[test]
+fn a_write_of_r0_in_a_part_with_no_control_flow_leaves_the_thread_active() {
+    let ldimm = |half: u64, value: u64| {
+        encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", half << 2 | 2),
+                ("16:47", value),
+            ],
+        )
+    };
+    let mut pre = ldimm(0, 7);
+    pre.extend(ldimm(2, u64::from(REACHED)));
+    pre.extend([0xc5, 0x08, 0x40, 0x3d, 0x00, 0x80, 0x30, 0x00]);
+    pre.extend(ldimm(0, 9));
+    pre.extend([0x88, 0x00]);
+    let preamble = decode_run(&pre, "preamble").unwrap();
+    assert_eq!(preamble[0].dests[0].value, 0);
+    let p = Program {
+        preamble: Some(preamble),
+        main: decoded().main,
+    };
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    assert_eq!(run.unknown, None);
+    assert_eq!(case.preamble.as_ref().map(Vec::len), Some(5));
+    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
+    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+}

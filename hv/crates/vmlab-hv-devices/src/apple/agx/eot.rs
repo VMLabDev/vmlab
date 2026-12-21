@@ -49,6 +49,9 @@ use super::target::TileStore;
 /// about 2,000 instructions and loops once a render target, at most 8.
 pub const MAX_STEPS: usize = 1 << 18;
 
+/// A counter `r0l` of a run of a dispatch that the run does not know.
+const UNKNOWN: u16 = u16::MAX;
+
 /// The register file: 256 halves (r0l to r127h).
 const REG_HALVES: usize = 256;
 
@@ -271,9 +274,14 @@ struct Machine<'r, 'a> {
     cause: Option<Origin>,
     read: &'r mut Read<'a>,
     out: Run,
-    /// In a run of a dispatch, each value `r0l` may hold in some thread,
-    /// sorted.
-    exec: Vec<u16>,
+    /// In a run of a dispatch, each state a thread may be in: its counter
+    /// `r0l` ([`UNKNOWN`] where an instruction wrote it with a value the
+    /// run does not know) and its execution flag, sorted. The flag is
+    /// recomputed only by the control flow instructions (`translate/flow.rs`):
+    /// another instruction that writes `r0l` changes the counter alone, as
+    /// a program with no control flow uses `r0` as any register (G26 of the
+    /// YC9 run m3: the generic background program's preamble loads into it).
+    exec: Vec<(u16, bool)>,
     /// The first control flow instruction whose condition the run of a
     /// dispatch could not know, for a refusal.
     unknown_flow: Option<String>,
@@ -372,7 +380,7 @@ impl Machine<'_, '_> {
         self.writers = [None; REG_HALVES];
         self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
         self.regs[0] = Some(0);
-        self.exec = vec![0];
+        self.exec = vec![(0, true)];
         let index: HashMap<usize, usize> = code
             .iter()
             .enumerate()
@@ -393,8 +401,8 @@ impl Machine<'_, '_> {
             }
             let name =
                 |why: String| format!("the {part} at +{:#x}: {}: {why}", ins.offset, ins.op.name());
-            let any = self.exec.contains(&0);
-            let all = self.exec == [0];
+            let any = self.exec.iter().any(|(_, a)| *a);
+            let all = self.exec.iter().all(|(_, a)| *a);
             let mut next = pc + 1;
             match ins.op {
                 Op::JmpAny | Op::JmpNone => {
@@ -449,7 +457,7 @@ impl Machine<'_, '_> {
                 Op::Stop if any => {
                     // The active threads end; the others go on.
                     kept[pc] = true;
-                    self.exec.retain(|v| *v != 0);
+                    self.exec.retain(|(_, a)| !*a);
                     self.sync_exec();
                 }
                 _ if !any => {
@@ -470,8 +478,13 @@ impl Machine<'_, '_> {
     fn flow_all(&mut self, ins: &Instr, part: &str) -> Step<()> {
         let mut memo: Option<Option<bool>> = None;
         let mut first: Option<String> = None;
-        let mut new: Vec<u16> = Vec::new();
-        for v in self.exec.clone() {
+        let mut new: Vec<(u16, bool)> = Vec::new();
+        for (v, _) in self.exec.clone() {
+            if v == UNKNOWN {
+                return Err(
+                    "r0l, which an instruction wrote with a value the run does not know".into(),
+                );
+            }
             let mut c = || -> Step<Option<bool>> {
                 if memo.is_none() {
                     memo = Some(match self.condition(ins) {
@@ -489,9 +502,12 @@ impl Machine<'_, '_> {
                 Ok(memo.flatten())
             };
             for n in exec_after(ins, u32::from(v), &mut c)? {
-                let n = u16::try_from(n).map_err(|_| "r0l past 16 bits")?;
-                if !new.contains(&n) {
-                    new.push(n);
+                let n = u16::try_from(n)
+                    .ok()
+                    .filter(|n| *n != UNKNOWN)
+                    .ok_or("r0l past 16 bits")?;
+                if !new.contains(&(n, n == 0)) {
+                    new.push((n, n == 0));
                 }
             }
         }
@@ -506,10 +522,10 @@ impl Machine<'_, '_> {
 
     /// `r0l` as a register: known where every thread holds one value.
     fn sync_exec(&mut self) {
-        self.regs[0] = match self.exec.as_slice() {
-            [v] => Some(*v),
-            _ => None,
-        };
+        self.exec.sort_unstable();
+        self.exec.dedup();
+        let first = self.exec.first().map(|(v, _)| *v);
+        self.regs[0] = first.filter(|v| *v != UNKNOWN && self.exec.iter().all(|(w, _)| w == v));
     }
 
     /// One instruction other than control flow that some thread may run
@@ -545,16 +561,13 @@ impl Machine<'_, '_> {
             }
         }
         if regs.contains(&0) {
-            // A write of `r0l` (a break): the threads that run it hold
-            // the value written.
-            let v = self.regs[0].ok_or("r0l written with a value the run cannot know")?;
-            self.exec.retain(|x| *x != 0);
-            if !self.exec.contains(&v) {
-                self.exec.push(v);
-                self.exec.sort_unstable();
-            }
-            if all {
-                self.exec = vec![v];
+            // A write of `r0l` (a break, or `r0` used as any register):
+            // the counter of the threads that run it, not their flag.
+            let v = self.regs[0].unwrap_or(UNKNOWN);
+            for (c, active) in self.exec.iter_mut() {
+                if *active {
+                    *c = v;
+                }
             }
         }
         if !all {
