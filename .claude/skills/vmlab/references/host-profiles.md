@@ -90,6 +90,8 @@ host {
 | `config_weave_bin_dir` | utf8 | `~/.local/share/config-weave/bin` | Directory holding the config-weave guest binaries playbooks push (see automation.md). |
 | `workspace_max_file` | ByteSize | `256MiB` | Workspace syncer per-file size guard. A larger file is refused by name (see dev-machines.md). |
 | `vmlab_hv` | utf8 | `vmlab-hv` on PATH | The vmlab-hv binary machines on `hypervisor = "vmlab"` run (PRD §22). |
+| `apple {}` | child | none | Apple's values that vmlab cannot ship, `smc_osk` and `pmp_clpc_name` (see "`apple {}`" below). |
+| `apple_smc_osk` | utf8 | none | Deprecated: the old place of `apple { smc_osk }`. Still read, with a warning; an error when both are set. |
 | `hypervisor {}` | child | `qemu` for both | Default hypervisor per machine kind, `container` and `vm`, each `qemu` or `vmlab`; a machine's own `hypervisor` wins. |
 | `btrfs_nocow` | bool | `true` | On btrfs, the lab daemon sets NOCOW (`chattr +C`) on a machine's disk directory (`.vmlab/vms/<vm>/`, `.vmlab/containers/<name>/`) before its first disk, at `up`, `vm start` or a freeze clone, and prints one line; `validate` prints what `up` will do. Only files created afterwards inherit it, and existing files are never touched, so older disks stay copy-on-write and are named in the line. NOCOW files lose btrfs checksums and compression. `false` keeps copy-on-write. Ignored off btrfs. |
 | `firmware_dir` | utf8 | none | UEFI firmware override, `<dir>/<arch>/` with the bundled set's file names; searched before vmlab's bundled firmware and the host's (see "UEFI firmware" below). |
@@ -112,6 +114,32 @@ variable and the XDG default.
 `workspace_max_file` is host config rather than a `@dev` argument because the cap
 is about this developer's link to the guest, not the lab everyone shares; the
 refusal message names the field.
+
+### `apple {}`
+
+Child of `host {}`, at most one: Apple's values that a macOS guest needs and
+vmlab cannot ship. The user takes each from their own Mac or restore image.
+Every field is optional, none has a default, and no example may carry a real
+value. They are host-wide: a lab file, a profile and a template have no field
+for them, so labs stay shareable.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `smc_osk` | utf8 | none | The Apple SMC key, exactly 64 printable ASCII characters. Required for any machine resolving `apple_smc = true` (the `macos` profile); `validate`, `up` and the launch refuse one without it. |
+| `pmp_clpc_name` | utf8 | none | The PMP device name macOS's CLPC asks for on the M1 machine, exactly 3 printable ASCII characters. Every `macos-m1` VM on the host gets it. Set: the CLPC starts and the second CPU cluster (vCPUs 4 to 7) takes work. Unset: that cluster stays idle, the guest still boots, and vmlab-hv logs `PMP: CLPC device name unset in the host config; the second CPU cluster stays idle (see the manual)`. |
+
+- Secrets: errors name the field and the rule, never the value, and logs say
+  set or unset. vmlab-hv gets them through a private pipe, never argv or a file.
+- `host.apple_smc_osk` is the deprecated old place of `smc_osk`. It works with a
+  warning from `validate`, `up` and the lab daemon's log. Migrate by moving the
+  line into `apple {}` and renaming it; the move alone does not make a running
+  lab stale. Both set is an error.
+- Read at each launch. After changing a value run `vmlab down` and `vmlab up`:
+  a lab that is up refuses to launch on a changed host config.
+- A snapshot records only whether `pmp_clpc_name` was set, and a restore takes
+  the value from the host config again. Online snapshots of `macos-m1` VMs
+  restore only while it is set or unset as it was then, for every such VM on
+  the host. Offline snapshots are not affected.
 
 ### `hypervisor {}`
 

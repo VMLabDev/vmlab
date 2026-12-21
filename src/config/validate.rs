@@ -3028,7 +3028,8 @@ pub(crate) mod tests {
         }
         fn check_apple_smc_osk(&self) -> Result<(), String> {
             self.host
-                .apple_smc_osk
+                .apple
+                .smc_osk
                 .as_ref()
                 .map(|_| ())
                 .ok_or_else(|| super::super::host::APPLE_SMC_OSK_REQUIRED.into())
@@ -3116,7 +3117,7 @@ lab "l" { vm "v" { template = "x86_64/t" } }"#;
         assert!(hw_errs(&inherited, source).iter().any(|e| e == refusal));
         let mut configured = Hardware::with_meta(inherited.meta.clone().unwrap());
         configured.host = crate::config::host::HostConfig::parse(
-            "import <vmlab-host.wcl>\nhost { apple_smc_osk = \"TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST\" }",
+            "import <vmlab-host.wcl>\nhost { apple { smc_osk = \"TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST\" } }",
             "<test>",
         ).unwrap();
         assert!(!hw_errs(&configured, source).iter().any(|e| e == refusal));

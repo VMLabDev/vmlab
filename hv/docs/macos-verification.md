@@ -253,7 +253,8 @@ One earlier CI repeat passed reset but exited unsuccessfully after
 
 ## Secret handling and safety
 
-The live test loads `host.apple_smc_osk` with the WCL parser at runtime.
+The live test loads `host.apple.smc_osk` (or the deprecated
+`host.apple_smc_osk`) with the WCL parser at runtime.
 `VMLAB_HV_TEST_APPLE_SMC_OSK` is the environment alternative. Missing keys,
 templates, or KVM access produce explicit skip reasons.
 

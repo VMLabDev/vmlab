@@ -314,7 +314,7 @@ fn the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1(
         ("node-d", 0),
         ("", 0),
     ]);
-    let info = device_information(&property);
+    let info = device_information(&property, None);
     assert_eq!(info.len(), DEVICE_INFO_SIZE);
     assert_eq!((DOMAIN_RECORD, DOMAIN_NAME, DOMAIN_ENTRY), (0x2c, 8, 12));
     assert_eq!((NODES, NODE_RECORD), (0xb0, 0x18));
@@ -338,8 +338,29 @@ fn the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1(
     assert_eq!(name_at(&info, NODES + NODE_RECORD), b"node-d");
     assert_eq!(info[NODES + 2 * NODE_RECORD], 0, "the second list ends");
     // A tree with no perf domain gives nothing to write.
-    assert!(device_information(&[]).is_empty());
-    assert!(device_information(&perf_domains(&[("", 1)])).is_empty());
+    assert!(device_information(&[], None).is_empty());
+    assert!(device_information(&perf_domains(&[("", 1)]), None).is_empty());
+}
+
+/// Card #2915 (MS5j): the user's PMP device name for the CLPC is one more
+/// record of the second list, after the tree's, and changes nothing else.
+/// "ZZZ" is a placeholder of ours, not the real name, which vmlab never
+/// ships. Without perf domains there is still nothing to write.
+#[test]
+fn the_clpc_name_is_one_more_record_of_the_second_list() {
+    let property = perf_domains(&[("dom-a", 1), ("node-b", 0), ("node-d", 0)]);
+    let without = device_information(&property, None);
+    let info = device_information(&property, Some(*b"ZZZ"));
+    assert_eq!(info.len(), DEVICE_INFO_SIZE);
+    assert_eq!(name_at(&info, NODES), b"node-b");
+    assert_eq!(name_at(&info, NODES + NODE_RECORD), b"node-d");
+    assert_eq!(name_at(&info, NODES + 2 * NODE_RECORD), b"ZZZ");
+    assert_eq!(info[NODES + 3 * NODE_RECORD], 0, "the second list ends");
+    let at = NODES + 2 * NODE_RECORD;
+    let mut back = info.clone();
+    back[at..at + 3].fill(0);
+    assert_eq!(back, without, "nothing else changes");
+    assert!(device_information(&[], Some(*b"ZZZ")).is_empty());
 }
 
 /// The DMA writes of a test: the address and the bytes of each.
@@ -352,7 +373,7 @@ type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
 #[test]
 fn configure_writes_the_device_information_into_the_shared_memory_first() {
     let writes: Writes = Arc::default();
-    let info = device_information(&perf_domains(&[("dom-a", 1), ("node-b", 0)]));
+    let info = device_information(&perf_domains(&[("dom-a", 1), ("node-b", 0)]), None);
     for device_info in [info.clone(), Vec::new()] {
         writes.lock().unwrap().clear();
         let mut asc = Asc::pmp(

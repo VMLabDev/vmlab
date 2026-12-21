@@ -40,6 +40,17 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 .into(),
         ));
     }
+    // The CLPC's PMP device name (card #2915) is for macOS on the Apple
+    // M1 machine; the error says only that it is set, never the value.
+    if desc.apple_pmp_clpc_name.is_some()
+        && !(matches!(desc.machine, Machine::Apple(_))
+            && matches!(desc.boot, Boot::AppleKernelCollection { .. }))
+    {
+        return Err(VmmError::InvalidMachine(
+            "apple_pmp_clpc_name is set, and it is a setting of macOS on an apple machine only"
+                .into(),
+        ));
+    }
     if desc.apple_typec_host.is_some() && !matches!(desc.machine, Machine::Apple(_)) {
         return Err(VmmError::InvalidMachine(
             "apple_typec_host names a type C port of an apple machine only".into(),
@@ -2444,6 +2455,7 @@ mod tests {
             apple_typec_host: None,
             apple_usb2_phy_gate: false,
             apple_usb2_repeater_gate: false,
+            apple_pmp_clpc_name: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -2470,6 +2482,24 @@ mod tests {
             shares: vec![],
             audio: None,
             rtc_base: None,
+        }
+    }
+
+    /// Card #2915: the CLPC's PMP device name is refused off macOS on the
+    /// apple machine, and the error says that it is set and never shows
+    /// it. "ZZZ" is a placeholder of ours, not the real name.
+    #[test]
+    fn the_pmp_clpc_name_is_refused_off_the_macos_boot_of_an_apple_machine() {
+        use vmlab_hv_proto::machine::{AppleBoard, ApplePmpName};
+        let mut machine = desc();
+        machine.apple_pmp_clpc_name = Some(ApplePmpName::new("ZZZ"));
+        for board in [Machine::Microvm, Machine::Apple(AppleBoard::J274)] {
+            machine.machine = board;
+            let error = validate(&machine).unwrap_err().to_string();
+            assert!(
+                error.contains("apple_pmp_clpc_name is set") && !error.contains("ZZZ"),
+                "{error}"
+            );
         }
     }
 

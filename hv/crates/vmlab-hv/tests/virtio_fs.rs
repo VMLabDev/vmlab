@@ -313,6 +313,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

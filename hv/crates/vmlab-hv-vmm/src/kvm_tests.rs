@@ -1056,6 +1056,7 @@ fn real_kernel_boots_and_resets() {
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
