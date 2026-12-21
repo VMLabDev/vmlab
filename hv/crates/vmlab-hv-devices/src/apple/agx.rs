@@ -105,6 +105,9 @@ mod image_ms_tests;
 #[cfg(test)]
 mod image_tests;
 pub mod initdata;
+pub mod interchange;
+#[cfg(test)]
+mod interchange_tests;
 pub mod miptree;
 pub mod probe_set;
 #[cfg(test)]
