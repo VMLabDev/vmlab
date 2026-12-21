@@ -642,7 +642,8 @@ the card's base (a copy-on-write copy a boot), 8 vCPUs, 8 GiB, `com2`,
 `win3d-gpu-AMD1`, at most 30 minutes a hold). Times are host seconds from
 the start of vmlab-hv. Our program is `metal.js`, a JavaScript program of
 ours run by `osascript -l JavaScript` through the agent's `exec`: a 64x64
-`BGRA8Unorm` texture over a buffer filled with bytes of 0x55, a render pass
+`RGBA8Unorm` texture (`MTLPixelFormat` 70; the requeue adds 80,
+`BGRA8Unorm`) over a buffer filled with bytes of 0x55, a render pass
 whose load action clears it (green), and for the triangle the same pass
 with a pipeline of our Metal source drawing one triangle (red on blue),
 then the buffer read back in the guest and counted by colour. It prints only
@@ -676,7 +677,7 @@ and a `memset` bind (the buffer is made from bytes now).
 | G17 | q1 (bit 46 taken in a scratch build), 45 passes | the background program's `st_tile`: "only the invocation's own pixel" | its coordinate is a register (bit 55) with `explicit_coords` (bit 35) clear, the register being the colour it stores; Mesa sets the two bits together (`agx_pack.c`) | `89a0c89bd`: with `explicit_coords` clear the field is not read |
 | G18 | s4 (G15 to G17, bit 46 in scratch), 25 passes | the vertex stream of our passes: "a Cull 2 with bits 0x80 of byte 0 set, which no field has" | bit 7 of `Cull 2`, which Mesa's `cmdbuf.xml` does not name (it names bits 5, 9, 12 and 17) | not fixed (Q2) |
 | G19 | t1 (bit 46 and `Cull 2` bit 7 in scratch), 36 passes | "a direct draw with the fields of an index buffer" | a draw with no index buffer whose header sets the restart flag, the index size or the high bits of the buffer's address; Mesa leaves them zero | `4312039f5`: with no index buffer present they are not read (a debug line names them) |
-| G20 | v2 (the same scratch), 17 passes of the triangle | the fragment shader of our triangle (ours, made by Apple's compiler): `ldimm32` at offset 0 with bit 62 set | the same kind as G16 (Q1) | not fixed |
+| G20 | v2 (the same scratch), 17 passes of the triangle | the fragment shader of our triangle (ours, made by Apple's compiler): `ldimm32` at offset 0 with bit 62 set | the same kind as G16 (Q1) | `dcec22bc0` after Q1 (see "The requeue") |
 
 Every fix has a test with made-up words of our own table (P3):
 `a_pipe_message_with_no_doorbell_is_taken_at_the_firmwares_next_look`,
@@ -690,7 +691,8 @@ Every fix has a test with made-up words of our own table (P3):
 and `a_direct_draw_with_index_fields_set_reads_no_index`.
 
 Also seen, not of our passes: the window server's specialised passes stop
-at "render target 0: layout 3" (1,801 in i1; Mesa names layouts 0 to 2),
+at "render target 0: layout 3" (1,801 in i1; Mesa's `cmdbuf.xml` names
+layout 3 `Interchange` and gives no memory layout for it),
 and compute launches on pipe 2 stop at "a local size of [0, 0, 1]" (40 in
 s4) and once at an instruction the table does not know.
 
@@ -700,7 +702,7 @@ s4) and once at an instruction the table does not know.
 (G11 to G19) with a scratch build that takes bit 46 of `unbitop` (G16) and
 bit 7 of `Cull 2` (G18) as unnamed and unread: pass 1 met the generic
 end-of-tile program (G15b), pass 2 completed (command buffer status 4, no
-error, 1,554 ms) and all 4,096 pixels read back as 0,255,0,255 (BGRA, the
+error, 1,554 ms) and all 4,096 pixels read back as 0,255,0,255 (RGBA, the
 green of the clear). On the branch alone the clear stops at G16 and no
 pass completes. **The triangle does not draw**: every pass stops at G20.
 What the model and the renderer did for the completed clear pass: one
@@ -777,11 +779,99 @@ were read on helios by operation names, operand kinds and register numbers
 only; nothing of them is in a commit or in this report beyond names and
 counts. No Apple binary was disassembled or patched.
 
+### The requeue: Q1 and Q2 answered, the first frame on the branch
+
+The operator answered on 2026-12-20: Q1 = O1 (take bit 46 of a 6-byte
+`mov` and bit 62 of an 8-byte `ldimm32` on the first instruction of a
+program only) and Q2 = O1 (ignore bit 7 of `Cull 2`), in commits bit
+positions only, each with a test that names where it was seen, marked
+TR. The branch merged `next` (`172d3951b`) and took both:
+
+- `dcec22bc0` (Q1, G16 and G20): `isa::Spec::first_only`, a bit the
+  decoder takes unread at offset 0 of a part and refuses anywhere else,
+  on `mov` (bit 46) and `ldimm32` (bit 62). Test
+  `the_unnamed_bit_of_a_programs_first_mov_or_ldimm32_is_taken_there_only`
+  (our own words: the table's `mov r0, u2` and `ldimm $r0, 65535` with
+  that bit set, refused after another instruction, bit 47 still refused).
+- `2d13d8015` (Q2, G18): `cmdbuf::UNREAD`, the list of bits no public
+  source names that the reader takes unread, with `Cull 2` bit 7 its one
+  entry; the per-structure check of `cmdbuf_tests.rs` expects exactly
+  those to pass. Test `bit_7_of_cull_2_is_taken_unread`.
+
+The runs, on the disk composed at `2d13d8015`, the same machine and
+script, the four jobs one after another in one boot:
+
+| Run | Build | End |
+|---|---|---|
+| w1 | `2d13d8015` alone, no scratch | the agent at 198.4 s; clear and triangle read back right (below); the two `blit` jobs: every pass ended in status 5, no pixel written |
+| x1, y1 | the same with a scratch log (PBE fields, end-of-tile stores; y: program listings by name) | timing panics at 100.9 s and 114.0 s (#2865's S30) |
+| x2 | as x1 | the agent at 354.8 s; w1 again |
+| y2 | as y1, jobs for `RGBA8Unorm` and `BGRA8Unorm` | the agent at 391.0 s, no panic; both formats right |
+
+**The clear and the triangle read back right in the guest, on the
+branch with no scratch build.** In each linear job pass 1 meets G15b
+(status 5, error 2) and pass 2 completes (status 4, no error):
+
+| Job | Pass 2 read back (bytes in memory order, by count of 4,096) |
+|---|---|
+| clear, `RGBA8Unorm` (w1, x2) | 4,096 of 0,255,0,255: green |
+| triangle, `RGBA8Unorm` (w1, x2, y2) | 3,584 of 0,0,255,255 (blue, the clear) and 512 of 255,0,0,255 (red, the fragment) |
+| clear, `BGRA8Unorm` (y2) | 4,096 of 0,255,0,255: green |
+| triangle, `BGRA8Unorm` (y2) | 3,584 of 255,0,0,255 (blue) and 512 of 0,0,255,255 (red) |
+
+512 pixels is the area of our triangle (vertices at x = -0.5 and 0.5,
+y = -0.5 and 0.5 in clip space, on 64 by 64 pixels: 32 by 32 halved).
+At first the triangle looked as if red and blue were swapped; that was
+our own misreading: format 70 is `RGBA8Unorm`, not `BGRA8Unorm`, and the
+y2 jobs with 80 show the model writes both orders right. The scratch
+log of y2 agrees: our RGBA target is a linear PBE of `R8G8B8A8`,
+`unorm`, swizzle identity; the window server's BGRA targets have the
+swizzle 2, 1, 0, 3; our fragment shader (Apple's compiler) loads four
+immediates and stores them with one `st_tile` in `u8norm`, red in `x`.
+
+What the model and the renderer did for one completed triangle pass
+(y2, 652.6 s to 657.9 s): 1 vertex job and 1 fragment job on pipe 1, 1
+direct draw of 3 vertices with its index fields not read (G19), 1
+render on the host, the end-of-tile program's one store `u8norm` at
+offset 0 (G15) and the write-back of the linear target (G14). Pass 1
+before it: 1 channel error of the renderer (G15b) answered with
+`RecoverChannel`.
+
+### The stops after the requeue
+
+| Stop | Run, host time | What | Kind |
+|---|---|---|---|
+| G15b | every job, pass 1; y2 588.7 s | the generic end-of-tile program (loads its offsets from memory in a loop) | open, a change of the model's reading of the end-of-tile program, not a decision. In y2 the driver answered the error and still reported the clear's pass 1 complete (status 4) with no pixel written, so a pass that meets it can look done |
+| G22 | y2, 217 s on, 11,665 refusals (window server) | "render target 0: layout 3": a PBE of layout 3, compressed, with its extended word, swizzle 2, 1, 0, 3, `R8G8B8A8`, 1920 by 1080 | an operator decision (Q3) |
+
+G21 (red and blue swapped) is withdrawn: our misreading of format 70,
+above. Q3 asks what G22 needs. Mesa's `cmdbuf.xml` names layout 3
+`Interchange`, and neither Mesa's `ail` nor the applegpu documentation
+gives its memory layout or its compression. The window server renders
+into it, and on hardware the display reads it; here both the GPU and the
+display are models of ours.
+
+- **Q3. Layout 3 (`Interchange`) of a render target and a texture
+  (G22).** O1: treat it as a layout of the model's own, the GPU-tiled
+  layout with its compression metadata written as "uncompressed", in the
+  GPU model and in the display model alike, marked TR. It needs no Apple
+  data, holds only while no guest code reads those bytes but the GPU and
+  the display, and is the shortest way to the login window
+  (recommended). O2: keep refusing it, and wait for a public description
+  or MD4's reference machine. O3: a measurement first on helios: what the
+  window server's surfaces of layout 3 hold in their extended word and
+  who reads them (names and sizes only), then O1 or O2.
+
+The chain stops at Q3 for the window server. For our own passes the next
+stop is G15b, which the driver works around for us by giving its
+specialised program on pass 2.
+
 ### F5 steps 2 and 6
 
 `git status --porcelain` was empty and `just ci::apple-assets` passed
 before the work (`apple-assets-before.log`, exit 0), and both are checked
-again on the last commit. The composed disk, the run copies and the logs
+again on the last commit. For the requeue: before on `2d13d8015`
+(`apple-assets-before2.log`, exit 0, porcelain 0). The composed disk, the run copies and the logs
 stayed in `b2867` and are removed at the end. What left helios: host
 times, counts, our model's refusal lines, operation names, operand kinds,
 register numbers, bit numbers and offsets, and the bytes of the pixels
