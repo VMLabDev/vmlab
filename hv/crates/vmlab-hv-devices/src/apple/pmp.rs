@@ -21,11 +21,17 @@
 //!
 //! - When the AP starts endpoint 0x20, the firmware sends `Startup`: once
 //!   for each context of RTKit (a new `HELLO` loses it, `Rtkit::epoch`).
-//! - `Configure` is acknowledged at once with `Configure_Ack` and no other
-//!   field. m1n1's client then reads three tables that the firmware wrote
-//!   into the shared memory. The model writes nothing there (mark D): the
-//!   memory stays as the AP left it, and the address goes through a DART
-//!   that the model does not walk.
+//! - `Configure` is acknowledged at once with `Configure_Ack`, whose field
+//!   is the physical page number of the firmware's information page (card
+//!   #2871; T12 of MC6-REPORT.md: on a real M1 a page of the PMP's SRAM,
+//!   the third `reg` of `/arm-io/pmp`). The page is [`Sram`]'s, in the
+//!   layout of T12 with values of ours (mark D): the power manager driver
+//!   reads its node table from it at once and builds an energy node for each
+//!   name. With the field 0, the model's answer before, the AP read nothing
+//!   and the power manager stopped there (S35 of MS5c). m1n1's client also
+//!   reads three tables that the firmware wrote into the shared memory of
+//!   `Configure`. The model writes nothing there (mark D): the memory stays
+//!   as the AP left it.
 //! - `Init1`, `Init2` and 0x100 are acknowledged with their two fields as
 //!   they came.
 //! - The AP's later requests 0x204, 0x208, 0x20a and 0x20c are acknowledged
@@ -40,6 +46,7 @@
 use std::collections::BTreeSet;
 
 use crate::apple::rtkit::Rtkit;
+use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
 /// The firmware's application endpoint.
 pub const ENDPOINT: u8 = 0x20;
@@ -66,6 +73,50 @@ pub const REQUESTS: [u64; 4] = [0x204, 0x208, 0x20a, 0x20c];
 /// firmware answers none.
 pub const NOTICES: [u64; 2] = [0x20e, 0x20f];
 
+/// The size of the PMP's SRAM, the third `reg` of `/arm-io/pmp` in the
+/// J274's tree. The kernel maps it, and the page that `Configure_Ack` names
+/// is one of its pages on a real M1 (T12).
+pub const SRAM_SIZE: u64 = 0x8_0000;
+/// Where in the SRAM the model keeps that page (ours, mark D).
+pub const INFO_PAGE: u64 = 0x4_0000;
+pub const PAGE: u64 = 0x1000;
+/// The page's table of nodes, as the 13.5 power manager reads it (run `e2`
+/// of card #2871, the model's log of the offsets it read) and as T12 lays
+/// it out on a real M1: a name of up to 15 bytes and its NUL in a slot of
+/// 16 bytes from 0x400, the list ending at the first empty slot; a 32-bit
+/// word for each node from 0x800, a 64-bit word for each from 0x20 that
+/// the driver reads only where the 32-bit word is 0, and a 32-bit word for
+/// each from 0xa00 whose upper half it reads. The page's first word is 0.
+pub const INFO_NAMES: u64 = 0x400;
+pub const INFO_NAME_SLOT: u64 = 0x10;
+pub const INFO_WORDS: u64 = 0x800;
+pub const INFO_ADDRESSES: u64 = 0x20;
+pub const INFO_FLAGS: u64 = 0xa00;
+/// The nodes of the model's page (ours, mark D). Each has a nonzero word
+/// at 0x800, as the first four of a real M1 have (T12): a node whose word is
+/// 0 is one whose 64-bit word is an address in the AP's own map of the
+/// PMP's registers (T12: in the table that the AP writes at 0xe000 of the
+/// shared memory), and without that address the power manager panics on the
+/// node's memory map (S35a of MS5c).
+pub const INFO_NODES: u64 = 4;
+/// The word at 0x800 of each node (ours, mark D: nonzero, below 0x100, as
+/// each of the real page's is).
+pub const INFO_WORD: u32 = 0x40;
+
+/// The firmware's information page: the layout of T12 with the model's
+/// nodes, named `pmp0` to `pmp3` (ours).
+pub fn info_page() -> Vec<u8> {
+    let mut page = vec![0; PAGE as usize];
+    for n in 0..INFO_NODES {
+        let name = format!("pmp{n}");
+        let at = (INFO_NAMES + n * INFO_NAME_SLOT) as usize;
+        page[at..at + name.len()].copy_from_slice(name.as_bytes());
+        let at = (INFO_WORDS + n * 4) as usize;
+        page[at..at + 4].copy_from_slice(&INFO_WORD.to_le_bytes());
+    }
+    page
+}
+
 /// The type of `msg`.
 pub fn kind(msg: u64) -> u64 {
     msg >> TYPE_SHIFT & TYPE_MASK
@@ -89,12 +140,17 @@ pub struct Pmp {
     state: PmpState,
     logged: BTreeSet<u64>,
     id: String,
+    /// The physical page number that `Configure_Ack` names.
+    info_page: u64,
 }
 
 impl Pmp {
-    pub fn new(id: impl Into<String>) -> Self {
+    /// The firmware, naming the page at the physical address `info_page`
+    /// in `Configure_Ack`.
+    pub fn new(id: impl Into<String>, info_page: u64) -> Self {
         Self {
             id: id.into(),
+            info_page: info_page / PAGE,
             ..Self::default()
         }
     }
@@ -117,7 +173,7 @@ impl Pmp {
         let answer = match kind(msg) {
             CONFIGURE => {
                 log::info!("{}: Configure", self.id);
-                message(CONFIGURE_ACK, 0)
+                message(CONFIGURE_ACK, self.info_page)
             }
             INIT1 => message(INIT1_ACK, msg),
             INIT2 => message(INIT2_ACK, msg),
@@ -146,6 +202,65 @@ impl Pmp {
 
     pub fn restore(&mut self, state: PmpState) {
         self.state = state;
+    }
+}
+
+/// The PMP's SRAM as the AP sees it (card #2871): read-only, the
+/// information page at [`INFO_PAGE`], zero elsewhere. A write is lost, as
+/// the kernel's mapping of it takes none. It keeps no state.
+pub struct Sram {
+    page: Vec<u8>,
+    id: String,
+}
+
+impl Sram {
+    /// The SRAM, with the key `id` for the machine's files.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            page: info_page(),
+            id: id.into(),
+        }
+    }
+}
+
+impl BusDevice for Sram {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        for (n, byte) in data.iter_mut().enumerate() {
+            *byte = (offset + n as u64)
+                .checked_sub(INFO_PAGE)
+                .and_then(|at| self.page.get(at as usize))
+                .copied()
+                .unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, offset: u64, data: &[u8]) {
+        log::debug!(
+            "{}: a write of {} bytes at {offset:#x}, which the SRAM drops",
+            self.id,
+            data.len()
+        );
+    }
+}
+
+impl Resettable for Sram {
+    fn reset(&mut self) -> Result<(), DeviceError> {
+        Ok(())
+    }
+}
+
+/// The SRAM keeps nothing: its page is the same in every run.
+impl Snapshot for Sram {
+    fn state_id(&self) -> String {
+        self.id.clone()
+    }
+
+    fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        Ok(Vec::new())
+    }
+
+    fn restore_state(&mut self, _state: &[u8]) -> Result<(), DeviceError> {
+        Ok(())
     }
 }
 

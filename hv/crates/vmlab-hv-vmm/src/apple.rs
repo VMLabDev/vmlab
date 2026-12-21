@@ -235,6 +235,7 @@ use vmlab_hv_devices::apple::iomfb::lead::Lead;
 use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
+use vmlab_hv_devices::apple::pmp;
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::sep::{self, Sep};
@@ -489,6 +490,11 @@ pub mod map {
     /// in the tree's order (mark TR). Only under a macOS kernel collection.
     pub const PMP: u64 = 0x2_3bc0_0000;
     pub const PMP_MBOX_IRQ: usize = 511;
+    /// The PMP's SRAM (card #2871): the third `reg` of `/arm-io/pmp` in the
+    /// J274's tree of 13.5, 512 KiB, 2 MiB below the power manager. The
+    /// page that the firmware's `Configure_Ack` names is in it (T12 of
+    /// MC6-REPORT.md). Only under a macOS kernel collection.
+    pub const PMP_SRAM: u64 = 0x2_3b50_0000;
     /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
     /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
     /// NVMe block, and their interrupts: the four of the mailbox and the
@@ -4895,6 +4901,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             Arc::new(move |iova, bytes: &[u8]| {
                 pmp_dart.lock().dma_write(map::PMP_STREAM, iova, bytes)
             }),
+            map::PMP_SRAM + pmp::INFO_PAGE,
         );
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
@@ -4902,6 +4909,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let pmp = Arc::new(Mutex::new(pmp));
         place(map::PMP, asc::SIZE, pmp.clone())?;
         files.push(pmp);
+        // Its SRAM, with the page that `Configure_Ack` names (card #2871):
+        // the power manager builds its energy nodes from it.
+        place(
+            map::PMP_SRAM,
+            pmp::SRAM_SIZE,
+            Arc::new(Mutex::new(pmp::Sram::new(format!(
+                "apple/pmp-sram@{:x}",
+                map::PMP_SRAM
+            )))),
+        )?;
     }
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's

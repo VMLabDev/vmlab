@@ -4,8 +4,9 @@
 //! `proxyclient/m1n1/fw/pmp.py`; the fields are made up.
 
 use super::{
-    CONFIGURE, CONFIGURE_ACK, ENDPOINT, INIT1, INIT1_ACK, INIT2, INIT2_ACK, NOTICES, REQUESTS,
-    STARTUP, TYPE_SHIFT, UNK, UNK_ACK, message,
+    CONFIGURE, CONFIGURE_ACK, ENDPOINT, INFO_ADDRESSES, INFO_FLAGS, INFO_NAME_SLOT, INFO_NAMES,
+    INFO_NODES, INFO_PAGE, INFO_WORDS, INIT1, INIT1_ACK, INIT2, INIT2_ACK, NOTICES, PAGE, REQUESTS,
+    SRAM_SIZE, STARTUP, Sram, TYPE_SHIFT, UNK, UNK_ACK, message,
 };
 use crate::BusDevice;
 use crate::Snapshot;
@@ -20,8 +21,11 @@ use std::sync::Arc;
 
 const M: u64 = MAILBOX;
 
+/// A made-up physical address of the information page.
+const INFO: u64 = 0x2_0004_0000;
+
 fn pmp() -> Asc {
-    Asc::pmp("apple/pmp-test", Arc::new(|_, _: &[u8]| true))
+    Asc::pmp("apple/pmp-test", Arc::new(|_, _: &[u8]| true), INFO)
 }
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
@@ -139,7 +143,12 @@ fn configure_and_the_three_init_messages_are_acknowledged() {
     poll(&mut asc);
     // A made-up address of shared memory.
     send(&mut asc, ENDPOINT, message(CONFIGURE, 0xc000_4000));
-    assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(CONFIGURE_ACK, 0))]);
+    // The acknowledgement names the information page by its page number
+    // (card #2871, T12).
+    assert_eq!(
+        poll(&mut asc),
+        vec![(ENDPOINT, message(CONFIGURE_ACK, INFO / PAGE))]
+    );
     for (ask, ack) in [(INIT1, INIT1_ACK), (INIT2, INIT2_ACK), (UNK, UNK_ACK)] {
         let fields = 0x0abc_0007;
         send(&mut asc, ENDPOINT, message(ask, fields));
@@ -218,4 +227,46 @@ fn the_type_is_bits_56_to_44() {
         UNK << 44,
         "the fields end below bit 44"
     );
+}
+
+/// Card #2871: the information page in the layout that the 13.5 power
+/// manager read in run `e2` and that T12 of MC6-REPORT.md gives for a real
+/// M1 (the offsets come from there, the values are ours): a first word of
+/// 0, the names in 16-byte slots from 0x400 ending at an empty slot, a
+/// nonzero word for each node from 0x800, the 64-bit words from 0x20 and
+/// the flags from 0xa00 zero. The SRAM around it reads 0 and drops a write.
+#[test]
+fn the_sram_holds_the_information_page_in_the_layout_of_t12() {
+    let mut sram = Sram::new("apple/pmp-sram-test");
+    let read = |sram: &mut Sram, offset: u64, len: usize| {
+        let mut data = vec![0xff; len];
+        sram.read(offset, &mut data);
+        data
+    };
+    let page = INFO_PAGE;
+    assert_eq!(read(&mut sram, page, 8), vec![0; 8]);
+    for n in 0..INFO_NODES {
+        let slot = read(&mut sram, page + INFO_NAMES + n * INFO_NAME_SLOT, 16);
+        let len = slot.iter().position(|byte| *byte == 0).unwrap();
+        assert!((1..16).contains(&len), "node {n}: a name and its NUL");
+        assert!(slot[..len].iter().all(u8::is_ascii_alphanumeric));
+        let word = read(&mut sram, page + INFO_WORDS + n * 4, 4);
+        let word = u32::from_le_bytes(word.try_into().unwrap());
+        assert!(word != 0 && word < 0x100, "node {n}: its word");
+        assert_eq!(
+            read(&mut sram, page + INFO_ADDRESSES + n * 8, 8),
+            vec![0; 8]
+        );
+        assert_eq!(read(&mut sram, page + INFO_FLAGS + n * 4, 4), vec![0; 4]);
+    }
+    // The list ends at the first empty slot.
+    let end = page + INFO_NAMES + INFO_NODES * INFO_NAME_SLOT;
+    assert_eq!(read(&mut sram, end, 16), vec![0; 16]);
+    // The rest of the SRAM reads 0, and a write is lost.
+    assert_eq!(read(&mut sram, 0, 8), vec![0; 8]);
+    assert_eq!(read(&mut sram, SRAM_SIZE - 8, 8), vec![0; 8]);
+    sram.write(page + INFO_WORDS, &[0; 4]);
+    assert_ne!(read(&mut sram, page + INFO_WORDS, 4), vec![0; 4]);
+    // A read that crosses the page's start takes the page's bytes.
+    assert_eq!(read(&mut sram, page - 2, 4), vec![0; 4]);
 }
