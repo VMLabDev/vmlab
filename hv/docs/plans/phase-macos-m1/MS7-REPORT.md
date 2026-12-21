@@ -1597,8 +1597,9 @@ leaves the window server at no frame.
 |---|---|---|
 | G26 | the generic background program, past `MAX_CODE` | fixed: run as a dispatch (Q6 = O2), no refusal in m8 and f1 |
 | G26b | its texture slots | fixed: the slots the case does not sample are not bound, a known texture register becomes its slot |
-| G27 | the case's `st_tile`: bit 23 and an immediate samples source of one bit, not bit 0, in a pass of one sample. Read as Mesa's mask, it writes nothing | refused by name; an operator decision (Q7) |
-| G25 | `iterproj` with `kill` | counted above (Q5) |
+| G27 | the case's `st_tile`: bit 23 and an immediate samples source of one bit, not bit 0, in a pass of one sample. Read as Mesa's mask, it writes nothing | fixed under Q7 = O1 (below): a store of every sample, TR |
+| G25 | `iterproj` with `kill` | counted above (Q5); fixed under Q5 = O1 (below): taken without it, TR |
+| G28 | `iterproj` with `elide` (bit 46) in the window server's draws | new in n1 (below); refused by name, an operator decision (Q8) |
 | S30 | the registry's busy timeout, about 110 s | 4 of 20 boots (b1, m5, m7, m15) |
 
 - **Q7. Bit 23 of `st_tile` with an immediate samples source (G27).**
@@ -1639,3 +1640,74 @@ Apple program's op names, with no operands and no bytes. It was removed
 from the scratch patch at once, and no later run printed one. No Apple
 string or byte went into the session. No VM of the card runs after the
 report.
+
+### Q7 = O1 and Q5 = O1 (operator, 2026-12-21), and the run n1
+
+The change, one commit and one test each, both marked TR:
+
+- G27, Q7 = O1: an `st_tile` with bit 23 set in a background program is
+  a store of every sample. Its samples source is made the immediate 0xFF
+  (`background::st_tile_every_sample`), in place of the refusal of
+  `76f0abf0e`. Test `a_tile_store_with_bit_23_stores_every_sample` in
+  `agx/dispatch_tests.rs`, on our own clear with bit 23 and the samples
+  immediate 2: the source becomes 0xFF, the same immediate without bit 23
+  is kept, and the job goes past the store. Commit `68780817e`.
+- G25, Q5 = O1: `iterproj` with its `kill` flag (bit 52) in a draw's
+  fragment shader is taken as `iterproj` without it
+  (`draw::iterproj_kill_unread`, called in `draw::build` for the fragment
+  stage). `iter` with `kill`, and `elide` on either, stay refused. Test
+  `agx/draw_kill_tests.rs`, on the 8-byte `iterproj` of Mesa's
+  `varying_array` program with and without bit 52. Commit `dbbfda57d`.
+
+Run n1 on helios in `b2906`: `ef65314e3` built with no scratch patch,
+the disk composed again at that commit with b2897's macOS agent and
+accepted by the checker, renderD129 under the GPU's lock, the five
+endpoints that boot, `gpu` and the display on, YC7's Metal program and
+jobs, 600 s.
+
+- The agent at 289.2 s, no panic to the stop at 600.3 s.
+- All 12 passes of the 4 jobs status 4, error 0, and read back right,
+  pass 1 of each job and clear70 passes 2 and 3 included:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | 4,096 green | 4,096 green |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+- The model's counts: G27 taken 11 times, G24 731, G25 741; 14
+  end-of-tile runs; 754 vertex jobs, 741 `RecoverChannel`, 13 fragment
+  jobs done. No `ChannelError` line.
+- Refusals by name: one kind, 742 times, G28 below. No background
+  refusal.
+- Swap calls to IOMFB: none. No `A407` and no other swap selector;
+  `A034` 102, `A500` 37, 18 other `A` selectors 4 to 16 times each. With
+  no swap there was no layout 3 surface to check on the scan-out. The
+  frame tool had been removed at the end of the first part of the card,
+  so n1 took no frames.
+
+### G28, the next stop
+
+G28: `iterproj` with its `elide` flag (bit 46) in the fragment shaders of
+the window server's draws, refused by name ("elide, which Mesa's
+compiler does not set") 742 times. The translation checks `kill` before
+`elide`, so G25 hid it until Q5 = O1. The count of G28 refusals (742)
+and of draws whose `kill` was taken (741) are near equal: the window
+server submits the same draw again after each channel error, as in f1.
+Mesa's table names the flag and its compiler never sets it; no public
+source gives what it does.
+
+- **Q8. `iterproj` with `elide` (G28).** O1: take it as `iterproj`
+  without `elide` in a draw's fragment shader, marked TR, as G24 and G25.
+  O2: keep the refusal until a public source or MD4's reference machine
+  says what the flag does. My recommendation is O1: it is the stop in
+  front of the window server's first frame, on the same draws as G25.
+
+Rules: `git status --porcelain` was empty and `just ci::apple-assets`
+exited 0 at `ef65314e3` before n1, and both are checked again on the
+card's last commit. The disk, the run and its logs stayed in `b2906` and
+are removed at the end. What left helios: host times, counts, the
+model's refusal words with the numbers replaced, IOMFB selector names,
+the status and error codes of our command buffers, and the bytes of the
+pixels our program read back.
