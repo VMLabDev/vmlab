@@ -502,6 +502,10 @@ minutes to boot. Nested virtualisation inside a
 guest is separate: a KVM guest on x86 sees VMX or SVM only when its VM sets
 `nested = true`, and only when the host's own `kvm_intel` or `kvm_amd` module
 has nested virtualisation on. `vmlab up` warns with the fix when it is off.
+On an Intel host the guest's firmware (OVMF or SeaBIOS) locks the
+`IA32_FEATURE_CONTROL` MSR with VMX enabled, so Windows sees virtualisation
+enabled in the firmware. The guest's CPU also leaves out XSAVES, which stops the
+Windows hypervisor under nested KVM. With both, Hyper-V, WSL 2 and VBS start.
 DOC
 
   h2 "QEMU or vmlab-hv"

@@ -12,6 +12,10 @@ pub struct FirmwareOptions {
     pub boot_menu: bool,
     pub nographic: bool,
     pub smbios: SmbiosConfig,
+    /// The value the firmware writes to IA32_FEATURE_CONTROL (MSR 0x3a) on
+    /// every CPU, offered as `etc/msr_feature_control`. OVMF and SeaBIOS both
+    /// read it. `None` offers no file, and the MSR stays as reset left it.
+    pub feature_control: Option<u64>,
 }
 
 impl Default for FirmwareOptions {
@@ -22,6 +26,7 @@ impl Default for FirmwareOptions {
             boot_menu: false,
             nographic: false,
             smbios: SmbiosConfig::default(),
+            feature_control: None,
         }
     }
 }
@@ -159,7 +164,7 @@ pub(crate) fn common_files(
     if !bootorder.is_empty() {
         bootorder.push(0);
     }
-    Ok(vec![
+    let mut files = vec![
         ("etc/e820".into(), e820),
         ("bootorder".into(), bootorder),
         (
@@ -173,5 +178,12 @@ pub(crate) fn common_files(
         ("etc/smbios/smbios-anchor".into(), smbios.anchor),
         ("etc/smbios/smbios-tables".into(), smbios.tables),
         ("bios-geometry".into(), Vec::new()),
-    ])
+    ];
+    if let Some(value) = options.feature_control {
+        files.push((
+            "etc/msr_feature_control".into(),
+            value.to_le_bytes().to_vec(),
+        ));
+    }
+    Ok(files)
 }
