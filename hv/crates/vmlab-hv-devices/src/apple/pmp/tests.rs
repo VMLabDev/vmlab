@@ -342,13 +342,16 @@ fn the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1(
     assert!(device_information(&perf_domains(&[("", 1)])).is_empty());
 }
 
+/// The DMA writes of a test: the address and the bytes of each.
+type Writes = Arc<Mutex<Vec<(u64, Vec<u8>)>>>;
+
 /// Card #2871 (MS5h F2, MS5i): `ApplePMP` reads the device information
 /// when `Configure_Ack` comes, so the model writes it through the DMA at
 /// +0x4000 of the shared memory that `Configure` names, before it
 /// acknowledges. Without device information it writes nothing there.
 #[test]
 fn configure_writes_the_device_information_into_the_shared_memory_first() {
-    let writes: Arc<Mutex<Vec<(u64, Vec<u8>)>>> = Arc::default();
+    let writes: Writes = Arc::default();
     let info = device_information(&perf_domains(&[("dom-a", 1), ("node-b", 0)]));
     for device_info in [info.clone(), Vec::new()] {
         writes.lock().unwrap().clear();

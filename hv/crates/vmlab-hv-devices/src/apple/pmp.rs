@@ -159,12 +159,12 @@ pub fn device_information(perf_domains: &[u8]) -> Vec<u8> {
         field[..len.min(limit - 1)].to_vec()
     };
     let (mut domains, mut nodes) = (Vec::new(), Vec::new());
-    for record in perf_domains.chunks_exact(PERF_DOMAIN_RECORD) {
+    for record in perf_domains.as_chunks::<PERF_DOMAIN_RECORD>().0 {
         let field = &record[PERF_DOMAIN_FIELD..PERF_DOMAIN_FIELD + 2];
         if field != [0, 0] {
-            domains.push(name(record, DOMAIN_NAME));
+            domains.push(name(&record[..], DOMAIN_NAME));
         } else {
-            nodes.push(name(record, NODE_NAME));
+            nodes.push(name(&record[..], NODE_NAME));
         }
     }
     domains.retain(|name| !name.is_empty());
