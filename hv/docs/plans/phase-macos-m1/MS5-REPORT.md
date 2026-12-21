@@ -1264,6 +1264,9 @@ file or of the real M1's pages is in it, and the only values are ours.
   acknowledges. `Rtkit::dma` is the one new shared method. Tests:
   `the_device_information_puts_the_perf_domains_into_the_two_lists_of_a_real_m1`
   and `configure_writes_the_device_information_into_the_shared_memory_first`.
+- `50906d57e` style(hv): clippy fixes in the test of `c52357eaa`.
+- `30aab40d1` test(hv): a boot without a user's tree gives the PMP no
+  device information.
 
 ## The stops (the chain rule)
 
@@ -1332,6 +1335,11 @@ because the branch changes the PMP's conversation and not the CLPC.
     or a hash of it, so this is O1 in another form.
   Recommendation: O2, because the measured gain is small. O1 if the
   P cluster is wanted for later work (GPU, user programs).
+
+State (the leader, hand-off 286): Q4 is open with the operator, sent
+with the recommendation O2. This card closes at S37: the S37 fix
+(`c52357eaa`, `50906d57e`, `30aab40d1`) merges, and S38 and S35 stay
+open. If the operator picks O1, that is a card of its own.
 
 ## F5 step 2, and the handling of the files
 
