@@ -886,7 +886,12 @@ fn a_run_counts_bits_as_the_translation_does() {
         encode(
             6,
             6,
-            &[("0:6", 0b011_1110), ("26:27", kind), ("7:14 -4:-3", dest << 2), ("16:25 42:43", 1 << 8)],
+            &[
+                ("0:6", 0b011_1110),
+                ("26:27", kind),
+                ("7:14 -4:-3", dest << 2),
+                ("16:25 42:43", 1 << 8),
+            ],
         )
     };
     let wb = |half: u64, slot: u64| {
@@ -910,7 +915,12 @@ fn a_run_counts_bits_as_the_translation_does() {
     code.extend(encode(
         6,
         6,
-        &[("0:6", 0b011_1110), ("7:14 -4:-3", 8 << 2), ("16:25 42:43", 1 << 8), ("28:37 40:41", 2 | 1 << 8)],
+        &[
+            ("0:6", 0b011_1110),
+            ("7:14 -4:-3", 8 << 2),
+            ("16:25 42:43", 1 << 8),
+            ("28:37 40:41", 2 | 1 << 8),
+        ],
     ));
     code.extend(wb(4, 0));
     code.extend(wb(6, 1));
@@ -920,19 +930,35 @@ fn a_run_counts_bits_as_the_translation_does() {
     let ops: Vec<Op> = code.main.iter().map(|i| i.op).collect();
     assert_eq!(
         ops,
-        [Op::Popcnt, Op::Ffs, Op::Intl, Op::Imgwblk, Op::Imgwblk, Op::Imgwblk, Op::Stop]
+        [
+            Op::Popcnt,
+            Op::Ffs,
+            Op::Intl,
+            Op::Imgwblk,
+            Op::Imgwblk,
+            Op::Imgwblk,
+            Op::Stop
+        ]
     );
     let mut nothing =
         |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
     let run = super::eot::run(&code, &HashMap::from([(0, 0x00f0), (2, 1)]), &mut nothing).unwrap();
     assert_eq!(
         run.stores,
-        [store(4, 0, "u8norm"), store(7, 1, "u8norm"), store(0x5502, 2, "u8norm")]
+        [
+            store(4, 0, "u8norm"),
+            store(7, 1, "u8norm"),
+            store(0x5502, 2, "u8norm")
+        ]
     );
     // No bit set: `ffs` gives -1, whose low half is the offset.
     let run = super::eot::run(&code, &HashMap::from([(0, 0), (2, 0)]), &mut nothing).unwrap();
     assert_eq!(
         run.stores,
-        [store(0, 0, "u8norm"), store(0xffff, 1, "u8norm"), store(0, 2, "u8norm")]
+        [
+            store(0, 0, "u8norm"),
+            store(0xffff, 1, "u8norm"),
+            store(0, 2, "u8norm")
+        ]
     );
 }
