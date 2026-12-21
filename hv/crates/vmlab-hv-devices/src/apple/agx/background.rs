@@ -550,7 +550,9 @@ pub fn background(
         .collect();
     let every = st_tile_every_sample(&mut program);
     if every > 0 {
-        log::debug!("apple/agx: {what}: {every} st_tile with bit 23 taken as a store of every sample (G27, TR)");
+        log::debug!(
+            "apple/agx: {what}: {every} st_tile with bit 23 taken as a store of every sample (G27, TR)"
+        );
     }
     let killed = smpf_kill_unread(&mut program);
     if killed > 0 {
