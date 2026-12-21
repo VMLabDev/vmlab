@@ -3,7 +3,7 @@
 // SIGTERM that smbd passed on to vmlabd and every lab daemon.
 import <vmlab.wcl>
 
-lab "e2e-inst" {
+lab "e2einst" {
   segment "lan" { subnet = "10.86.0.0/24" }
 
   vm "guest" {

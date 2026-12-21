@@ -147,7 +147,7 @@ def down_isolation(h, attempts=1):
     return True
 
 
-INSTANCES = "e2e-inst"
+INSTANCES = "e2einst"
 
 
 def instances_and_restart(h):
@@ -166,6 +166,7 @@ def instances_and_restart(h):
     guests answer with their boot IDs unchanged.
     """
     env = {"a": {"VMLAB_INSTANCE": "a"}, "b": {"VMLAB_INSTANCE": "b"}}
+    # A declared name with no hyphen takes the instance as it is.
     name = {i: f"{INSTANCES}-{i}" for i in env}
 
     def boot_id(lab, i, **kw):
