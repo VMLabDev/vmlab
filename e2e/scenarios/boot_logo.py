@@ -11,7 +11,10 @@ logo compiled into the firmware."""
 import contextlib
 import re
 import shutil
+import subprocess
 import time
+
+from harness import RESULTS
 
 from scenarios.record import LOGO, early_frames, ocr, png_read
 
@@ -46,6 +49,20 @@ def boot_texts(h, lab, name: str):
     return texts
 
 
+def sparse_ocr(png) -> str:
+    """tesseract's sparse-text pass: it finds the centred logo also in a
+    frame whose top lines carry the firmware's boot messages, which the
+    block pass (`record.ocr`) reads as one paragraph."""
+    return subprocess.run(
+        ["tesseract", str(png), "stdout", "--psm", "11"],
+        capture_output=True, text=True,
+    ).stdout
+
+
+# The lit frames of each EDK2 boot kept with the results, for a failure.
+KEPT_FRAMES = 24
+
+
 def firmware_texts(h, lab, vm: str, name: str, patience: float):
     """The upper-cased OCR text of every distinct lit frame from an EDK2
     VM's power-on until its firmware has given up on the blank disk (the
@@ -64,12 +81,17 @@ def firmware_texts(h, lab, vm: str, name: str, patience: float):
     h.vmlab("record", "stop", vm, cwd=lab)
     h.vmlab("vm", "stop", vm, "--force", cwd=lab, timeout=120)
     texts = []
+    kept = RESULTS / "boot_logo" / name
     with contextlib.closing(early_frames(video, window, lab / "rec" / f"{name}.frames")) as frames:
         for at, png in frames:
             _, _, rows = png_read(png, step=8)
             if sum(1 for row in rows for px in row if max(px) > 60) <= 20:
                 continue
+            if len(texts) < KEPT_FRAMES:
+                kept.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(png, kept / f"{at:07.2f}.png")
             texts.append((at, ocr(png).upper()))
+            texts.append((at, sparse_ocr(png).upper()))
     return texts
 
 
@@ -81,6 +103,14 @@ def vmlab_logo(texts) -> bool:
     """The vmlab logo is the whole text of its frame (see `record.LOGO`):
     the SeaBIOS banner says `-vmlab` too, and does not count."""
     return any(LOGO.fullmatch(text.strip()) for _, text in texts)
+
+
+def edk2_logo(texts) -> bool:
+    """The vmlab logo on an EDK2 screen: a line that is the logo alone, as
+    the sparse pass reads it also under the firmware's boot messages."""
+    return any(
+        LOGO.fullmatch(line.strip()) for _, text in texts for line in text.splitlines()
+    )
 
 
 def summary(texts) -> str:
@@ -123,20 +153,20 @@ def run(h):
             ovmf = firmware_texts(h, lab, "ovmf", "ovmf", 120)
             h.ok(
                 "vm.boot_logo.ovmf",
-                shows(ovmf, "KESTREL") and not vmlab_logo(ovmf),
+                shows(ovmf, "KESTREL") and not edk2_logo(ovmf),
                 f"the OVMF boot of a VM with boot_logo = kestrel.png shows KESTREL and not the "
                 f"vmlab logo: {summary(ovmf)}",
             )
             plain = firmware_texts(h, lab, "ovmf-plain", "ovmf-plain", 120)
             h.ok(
                 "vm.boot_logo.ovmf.default",
-                vmlab_logo(plain) and not shows(plain, "KESTREL"),
+                edk2_logo(plain) and not shows(plain, "KESTREL"),
                 f"the OVMF boot of a VM without boot_logo shows the vmlab logo: {summary(plain)}",
             )
             arm = firmware_texts(h, lab, "arm", "arm", 420)
             h.ok(
                 "vm.boot_logo.aavmf",
-                shows(arm, "KESTREL") and not vmlab_logo(arm),
+                shows(arm, "KESTREL") and not edk2_logo(arm),
                 f"the AAVMF boot of an aarch64 VM with boot_logo = kestrel.png shows KESTREL and "
                 f"not the vmlab logo: {summary(arm)}",
             )
