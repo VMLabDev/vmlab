@@ -191,7 +191,8 @@ fn a_linear_reader_of_a_layout_3_surface_is_counted() {
 /// 16 by 16 pixels that Asahi Linux's `apple_get_ix_layout`
 /// (`drivers/gpu/drm/apple/plane.c`, the interchange layout it gives the
 /// display) puts before the metadata, so the model's layout of the window
-/// server's surface writes no byte past the surface's texels.
+/// server's surface writes no byte past the surface's texels, and its
+/// metadata is as long as that function's.
 #[test]
 fn the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels() {
     let t = Target {
@@ -201,5 +202,8 @@ fn the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels() {
     };
     assert_eq!(t.span(), 30 * 17 * 0x4000);
     assert_eq!(t.span(), 120 * 68 * 16 * 16 * 4);
-    eprintln!("meta bytes {}", t.meta_bytes());
+    // Its metadata: 2048 by 2048 (the sides rounded up to powers of two)
+    // in tiles of 16 by 16, 8 bytes a tile, `meta_size` of the same
+    // function.
+    assert_eq!(t.meta_bytes(), 128 * 128 * 8);
 }

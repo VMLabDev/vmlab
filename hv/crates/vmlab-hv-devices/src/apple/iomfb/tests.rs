@@ -853,6 +853,7 @@ fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
 /// at (`x`, `y`) in its own size.
 fn layer(format: u32, width: u32, height: u32, x: u32, y: u32) -> scanout::Layer {
     scanout::Layer {
+        address_format: scanout::ADDRESS_LINEAR,
         iova: SURFACE,
         format,
         stride: width * 4,
@@ -2020,4 +2021,73 @@ fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
     assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(SHMEM));
     assert_eq!(ap.call("A411", &[], 4), 0u32.to_le_bytes());
     assert!(ap.asc.scanout().unwrap().lock().is_none());
+}
+
+/// Card #2892 (GPU YC6, stop G22, Q3 = O1, mark TR): a surface whose
+/// first plane names the interchange address format (5) or the GPU's
+/// tiled one (3) is read in the GPU-tiled layout the GPU model stores a
+/// render target of layout 3 in, with the swizzle of a BGRA target, and
+/// the twiddled format (2) shows nothing with a warning. The request
+/// carries the address format there and back. A surface of our own: 96 by
+/// 70 pixels, each a different colour.
+#[test]
+fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
+    use crate::apple::agx::target::{Format, Layout, Target};
+    let t = Target::plain(0, Format::Bgra8Unorm, Layout::GpuTiled, 96, 70, SURFACE);
+    let packed: Vec<u8> = (0..96 * 70u32)
+        .flat_map(|n| [n as u8, (n >> 8) as u8, (n * 7) as u8, 0xff])
+        .collect();
+    let mut tiled = vec![0u8; t.span()];
+    t.store(&packed, &mut tiled);
+    let memory: Memory = Arc::new(Mutex::new(vec![0; SURFACE as usize + t.span()]));
+    memory.lock().unwrap()[SURFACE as usize..].copy_from_slice(&tiled);
+    let read = surfaces(&memory);
+
+    for format in [scanout::ADDRESS_INTERCHANGE, scanout::ADDRESS_GPU_TILED] {
+        let mut surface = layer(scanout::FORMAT_BGRA, 96, 70, 0, 0);
+        surface.address_format = format;
+        let swap = scanout::Swap {
+            id: 1,
+            mask: 1,
+            background: 0,
+            layers: [Some(surface), None, None, None],
+            clear: false,
+        };
+        let parsed = scanout::Swap::parse(&swap.encode()).unwrap();
+        assert_eq!(parsed, swap, "address format {format} there and back");
+        let mut scene = scanout::Scene::new(96, 70);
+        scene.apply(&parsed);
+        let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (63, 63), (64, 0), (95, 69), (40, 66)] {
+            let at = (y * 96 + x) * 4;
+            assert_eq!(
+                pixels[at..at + 3],
+                packed[at..at + 3],
+                "address format {format}: ({x}, {y}) blue, green, red"
+            );
+        }
+        // Read as linear rows, the same bytes are another picture.
+        let mut linear = surface;
+        linear.address_format = scanout::ADDRESS_LINEAR;
+        scene.layers[0] = Some(linear);
+        let rows = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+        assert!(rows != pixels);
+    }
+
+    let mut twiddled = layer(scanout::FORMAT_BGRA, 96, 70, 0, 0);
+    twiddled.address_format = scanout::ADDRESS_GPU_TWIDDLED;
+    let mut scene = scanout::Scene::new(96, 70);
+    scene.layers[0] = Some(twiddled);
+    let mut warned = Vec::new();
+    scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("address format 2"), "{warned:?}");
+    // A tiled surface past what `disp0_dart` maps warns too.
+    let mut gone = layer(scanout::FORMAT_BGRA, 96, 70, 0, 0);
+    gone.address_format = scanout::ADDRESS_INTERCHANGE;
+    gone.iova = SURFACE + 0x4000;
+    scene.layers[0] = Some(gone);
+    let mut warned = Vec::new();
+    scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(warned.len(), 1, "{warned:?}");
 }
