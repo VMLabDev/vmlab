@@ -1601,8 +1601,7 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             spec
         };
         t.push(
-            spec
-                .exact("0:5", opcode)
+            spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
                 .src(Float, FSRC1)
                 .src(Float, FSRC2)
@@ -1874,8 +1873,7 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             spec
         };
         t.push(
-            spec
-                .exact("0:5 7", "0110001")
+            spec.exact("0:5 7", "0110001")
                 .exact("6", intcoord)
                 .dest(Memory, "9:14 72:73 8 48:51")
                 .exact("45:46", "11")

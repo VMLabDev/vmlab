@@ -8140,7 +8140,11 @@ fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
     }
     // The quad holds the level query's green, not the clear.
     let unorm = (1.5f32.log2() * 255.0).round() as i32;
-    assert!((i32::from(drawn[0][1]) - unorm).abs() <= 3, "{}", drawn[0][1]);
+    assert!(
+        (i32::from(drawn[0][1]) - unorm).abs() <= 3,
+        "{}",
+        drawn[0][1]
+    );
     assert!(drawn[0] == drawn[1], "the flag changed a pixel");
 }
 
