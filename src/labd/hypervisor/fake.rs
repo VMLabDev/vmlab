@@ -298,6 +298,7 @@ pub struct FakeHypervisor {
     launched_disks: std::sync::Mutex<Vec<Vec<PathBuf>>>,
     launched_cdroms: std::sync::Mutex<Vec<Vec<PathBuf>>>,
     launched_floppies: std::sync::Mutex<Vec<Option<PathBuf>>>,
+    launched_boot_logos: std::sync::Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>,
     /// What happened to every machine's hot-plugged devices and to the
     /// machine itself, in order: `attach <id>`, `detach <id>`, `kill`.
     journal: Journal,
@@ -327,6 +328,7 @@ impl FakeHypervisor {
             launched_disks: std::sync::Mutex::new(Vec::new()),
             launched_cdroms: std::sync::Mutex::new(Vec::new()),
             launched_floppies: std::sync::Mutex::new(Vec::new()),
+            launched_boot_logos: std::sync::Mutex::new(Vec::new()),
             journal: Journal::default(),
             cpu_log: Journal::default(),
             saved: Default::default(),
@@ -355,6 +357,14 @@ impl FakeHypervisor {
     /// The floppy image of each VM launch so far.
     pub fn launched_floppies(&self) -> Vec<Option<PathBuf>> {
         self.launched_floppies
+            .lock()
+            .expect("fake launch lock")
+            .clone()
+    }
+
+    /// The boot logos of each VM launch so far: (SeaBIOS splash, EDK2 BMP).
+    pub fn launched_boot_logos(&self) -> Vec<(Option<PathBuf>, Option<PathBuf>)> {
+        self.launched_boot_logos
             .lock()
             .expect("fake launch lock")
             .clone()
@@ -470,6 +480,10 @@ impl Hypervisor for FakeHypervisor {
                 .lock()
                 .expect("fake launch lock")
                 .push(paths.floppy.clone());
+            self.launched_boot_logos
+                .lock()
+                .expect("fake launch lock")
+                .push((paths.bootsplash.clone(), paths.boot_logo.clone()));
         }
         let run = self.next_run();
         if let Some(hold) = &self.script.start_hold {

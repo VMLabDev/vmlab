@@ -481,7 +481,7 @@ How long the build waits for the agent depends on the source:
 - A `playbook` on a template whose `arch` is not `x86_64` is rejected.
 - Every `media` and `disk` source folder exists.
 - `boot_logo`, if set, is a PNG, JPEG or 24-bit BMP by content, at most
-  1920x1080 pixels and 4 MiB.
+  1920x1080 pixels and 4 MiB, on a template with no `board`.
 
 ## source {}
 

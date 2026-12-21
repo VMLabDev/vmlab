@@ -280,6 +280,17 @@ const AHCI: PciAddress = PciAddress {
 
 /// SeaBIOS's device path for a virtio-blk disk at `at` — the `bootorder`
 /// entry QEMU writes for a `bootindex`.
+/// The fw_cfg file of a VM's own boot logo, which vmlab's EDK2 builds
+/// (OVMF, AAVMF, RISCV_VIRT) show in place of the logo compiled into them
+/// (card #2888). None without one: the firmware shows its own, and the
+/// description stays the one an online snapshot was taken under.
+fn boot_logo_fw_cfg(paths: &VmPaths) -> Option<FwCfgFile> {
+    paths.boot_logo.as_ref().map(|path| FwCfgFile {
+        name: crate::qemu::bootsplash::EDK2_FW_CFG.into(),
+        source: FwCfgSource::File { path: path.clone() },
+    })
+}
+
 fn virtio_boot_path(at: PciAddress) -> String {
     match at.function {
         0 => format!("/pci@i0cf8/scsi@{:x}/disk@0,0", at.device),
@@ -426,6 +437,7 @@ pub(crate) fn vm(
 
     let mut fw_cfg = Vec::new();
     if ovmf {
+        fw_cfg.extend(boot_logo_fw_cfg(paths));
         if let Some((width, height)) = paths.firmware_resolution {
             for (name, dimension) in [
                 ("opt/vmlab/gop-width", width),
@@ -1095,7 +1107,7 @@ fn virt(
     Ok(MachineDescription {
         virtual_display: None,
         window_display: None,
-        fw_cfg: Vec::new(),
+        fw_cfg: boot_logo_fw_cfg(paths).into_iter().collect(),
         exit_on_reset: false,
         ksm: false,
         machine: Machine::Virt,
@@ -1319,7 +1331,7 @@ fn riscv_virt(
     Ok(MachineDescription {
         virtual_display: None,
         window_display: None,
-        fw_cfg: Vec::new(),
+        fw_cfg: boot_logo_fw_cfg(paths).into_iter().collect(),
         exit_on_reset: false,
         ksm: false,
         machine: Machine::Virt,
@@ -3174,6 +3186,61 @@ mod tests {
                 ..
             }
         ));
+        let json = serde_json::to_string(&d).unwrap();
+        assert_eq!(
+            serde_json::from_str::<MachineDescription>(&json).unwrap(),
+            d
+        );
+    }
+
+    /// Card #2888: a VM's own boot logo reaches vmlab's EDK2 builds as the
+    /// fw_cfg file they read it from, on x86_64 OVMF, aarch64 AAVMF and
+    /// riscv64 RISCV_VIRT; without one the description carries no file, and
+    /// the firmware shows its compiled-in logo.
+    #[test]
+    fn an_edk2_boot_logo_is_its_fw_cfg_file_on_each_architecture() {
+        let logo = FwCfgFile {
+            name: "etc/vmlab/boot-logo.bmp".into(),
+            source: FwCfgSource::File {
+                path: "/lab/.vmlab/vms/v/bootlogo.bmp".into(),
+            },
+        };
+        let with_logo = |mut p: VmPaths| {
+            p.boot_logo = Some("/lab/.vmlab/vms/v/bootlogo.bmp".into());
+            p
+        };
+
+        let x86 = declared(r#"profile = "windows-11""#, None);
+        let d = vm("l", &x86, &ovmf_paths(true), QemuAccel::Kvm, &roms()).unwrap();
+        assert!(d.fw_cfg.is_empty());
+        let mut p = with_logo(ovmf_paths(true));
+        let d = vm("l", &x86, &p, QemuAccel::Kvm, &roms()).unwrap();
+        assert_eq!(d.fw_cfg, vec![logo.clone()]);
+        p.firmware_resolution = Some((1024, 768));
+        let d = vm("l", &x86, &p, QemuAccel::Kvm, &roms()).unwrap();
+        assert_eq!(d.fw_cfg[0], logo);
+        assert_eq!(d.fw_cfg.len(), 3);
+
+        let arm = aarch64(r#"profile = "linux-modern""#);
+        let d = vm("l", &arm, &aavmf_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert!(d.fw_cfg.is_empty());
+        let d = vm(
+            "l",
+            &arm,
+            &with_logo(aavmf_paths()),
+            QemuAccel::Tcg,
+            &roms(),
+        )
+        .unwrap();
+        assert_eq!((d.machine, d.arch), (Machine::Virt, Arch::Aarch64));
+        assert_eq!(d.fw_cfg, vec![logo.clone()]);
+
+        let rv = riscv64(r#"profile = "linux-modern""#);
+        let d = vm("l", &rv, &riscv_paths(), QemuAccel::Tcg, &roms()).unwrap();
+        assert!(d.fw_cfg.is_empty());
+        let d = vm("l", &rv, &with_logo(riscv_paths()), QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!((d.machine, d.arch), (Machine::Virt, Arch::Riscv64));
+        assert_eq!(d.fw_cfg, vec![logo]);
         let json = serde_json::to_string(&d).unwrap();
         assert_eq!(
             serde_json::from_str::<MachineDescription>(&json).unwrap(),

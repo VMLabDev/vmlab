@@ -1871,6 +1871,12 @@ empty `firmware/riscv64/` and in its own temporary edk2 tree:
 
 `cmp` found `VERSION` and `BUILDINFO` the same too.
 
+Card #2888 later added `guest/edk2/boot-logo-fw-cfg.patch` (the boot logo
+from fw_cfg). One build in the e2e image's firmware stage on helios on
+2026-12-21 gave `RISCV_VIRT_CODE.fd`
+`47257c6a7b165737dbf6ebc80e1667cb3fbb54c734c0edfd4053f4a72681e049`, with
+`RISCV_VIRT_VARS.fd` unchanged.
+
 ## The unit tests
 
 - `config::hypervisor`: `automatic_selection_puts_riscv64_on_vmlab_hv_and_migrates_existing_qemu`,
