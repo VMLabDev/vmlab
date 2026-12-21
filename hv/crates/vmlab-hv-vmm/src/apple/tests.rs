@@ -4742,3 +4742,53 @@ fn a_type_c_port_with_a_usb_host_on_its_cable_has_the_gadget_nodes_and_a_device_
     assert_eq!(id(0), vmlab_hv_devices::usb::dwc3::SNPSID);
     assert_eq!(id(1), vmlab_hv_devices::usb::dwc3::SNPSID_USB31);
 }
+
+/// Card #2915 (MS5j of MS5-REPORT.md): the description's
+/// `apple_pmp_clpc_name` reaches the PMP's device information as one more
+/// record of list B, after the tree's perf domains; unset, list B holds
+/// the tree's alone; a name not of 3 printable ASCII characters is refused
+/// by an error that never shows it. "ZZZ" is a placeholder of ours, not
+/// the real name, which vmlab never ships.
+#[test]
+fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
+    use vmlab_hv_proto::machine::ApplePmpName;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    let record = |name: &str, field: u16| {
+        let mut bytes = vec![0; pmp::PERF_DOMAIN_RECORD];
+        bytes[pmp::PERF_DOMAIN_FIELD..pmp::PERF_DOMAIN_FIELD + 2]
+            .copy_from_slice(&field.to_le_bytes());
+        bytes[pmp::PERF_DOMAIN_NAME..pmp::PERF_DOMAIN_NAME + name.len()]
+            .copy_from_slice(name.as_bytes());
+        bytes
+    };
+    let domains = [record("dom-a", 1), record("node-b", 0)].concat();
+    let adt = Node::new("device-tree")
+        .with(Node::new("arm-io").with(Node::new("pmgr").bytes(pmp::PERF_DOMAINS, &domains)));
+    let b = |info: &[u8], n: usize| {
+        let at = pmp::NODES + n * pmp::NODE_RECORD;
+        let len = info[at..].iter().position(|byte| *byte == 0).unwrap();
+        info[at..at + len].to_vec()
+    };
+
+    let unset = pmp_device_information(&adt, &desc).unwrap();
+    assert_eq!(b(&unset, 0), b"node-b");
+    assert_eq!(b(&unset, 1), b"");
+
+    desc.apple_pmp_clpc_name = Some(ApplePmpName::new("ZZZ"));
+    let set = pmp_device_information(&adt, &desc).unwrap();
+    assert_eq!(b(&set, 0), b"node-b");
+    assert_eq!(b(&set, 1), b"ZZZ");
+    assert_eq!(b(&set, 2), b"");
+
+    for bad in ["ZZ", "ZZZZ", "Z\tZ"] {
+        desc.apple_pmp_clpc_name = Some(ApplePmpName::new(bad));
+        let error = pmp_device_information(&adt, &desc)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("apple_pmp_clpc_name is set") && !error.contains(bad),
+            "{error}"
+        );
+    }
+}

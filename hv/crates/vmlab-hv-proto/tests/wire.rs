@@ -220,6 +220,42 @@ fn apple_typec_host_stays_off_the_wire_when_absent() {
     assert_eq!(parsed, machine);
 }
 
+/// The PMP device name for the CLPC (phase macos-m1 MS5j, card #2915):
+/// off the wire when absent, on the private wire when set, and never in a
+/// redacted dump, a `Debug` or the snapshot digest's input. "ZZZ" is a
+/// placeholder of ours, not the real name, which vmlab never ships.
+#[test]
+fn apple_pmp_clpc_name_is_a_secret_of_the_private_wire() {
+    use vmlab_hv_proto::machine::ApplePmpName;
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_pmp_clpc_name").is_none());
+    assert!(!machine.has_secrets());
+
+    machine.apple_pmp_clpc_name = Some(ApplePmpName::new("ZZZ"));
+    assert!(machine.has_secrets());
+    let json = serde_json::to_value(&machine).unwrap();
+    assert_eq!(json["apple_pmp_clpc_name"], serde_json::json!("ZZZ"));
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, machine);
+    assert_eq!(parsed.apple_pmp_clpc_name.as_ref().unwrap().bytes(), Some(*b"ZZZ"));
+
+    let redacted = serde_json::to_string(&machine.redacted()).unwrap();
+    assert!(!redacted.contains("ZZZ"), "{redacted}");
+    assert!(!format!("{machine:?}").contains("ZZZ"));
+    let mut unset = machine.clone();
+    unset.apple_pmp_clpc_name = None;
+    let mut other = machine.clone();
+    other.apple_pmp_clpc_name = Some(ApplePmpName::new("YYY"));
+    // The digest tells set from unset, and not one name from another.
+    assert_eq!(machine.snapshot_digest(), other.snapshot_digest());
+    assert_ne!(machine.snapshot_digest(), unset.snapshot_digest());
+
+    for bad in ["ZZ", "ZZZZ", "Z\u{7f}Z", "Z\u{e9}"] {
+        assert_eq!(ApplePmpName::new(bad).bytes(), None, "{bad:?}");
+    }
+}
+
 /// The gate of that port on its USB 2.0 PHY (phase macos-m1 MC6q, card
 /// #2840): off the wire when false.
 #[test]
@@ -314,6 +350,7 @@ fn sample_machine() -> MachineDescription {
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
