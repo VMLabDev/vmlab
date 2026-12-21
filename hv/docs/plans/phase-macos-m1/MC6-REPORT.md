@@ -12750,6 +12750,254 @@ written anywhere.
   the m1n1 device on zeus (`lsusb`, `ls /dev/ttyACM*`) and run the proxy
   client; this card had none and read T7 from the m1n1 side.
 
+# MC12h (card #2815): the real SEP under the m1n1 hypervisor. macOS 13.7.8 reaches its login window, the SEP speaks 600 messages on twelve endpoints, and the list of requests that the SEP model must answer
+
+Card #2815, 2026-12-21. The trace of the real SEP that the operator's
+answer O1 to Q1 of MC12f asks for (MQ9, MQ11): macOS 13.7.8 (the
+volume `vmlab-ventura` of the Mac `m1`) booted under the m1n1 v1.9.9
+hypervisor, driven from zeus over m1n1's USB proxy (MC6u), with every
+access to the SEP's mailbox page and to the PMP's mailbox taken in sync
+mode. How the boot was made to work (a panic and a trapped `msr` of the
+hypervisor's own setup, both fixed in the run tooling) is in
+`M1N1-SETUP.md`, section MC12h, H7 to H11. By Q35 = O2, V6 and MD10 this
+section holds endpoint numbers, endpoint names as the discovery
+announces them, message types, directions, counts, host times and
+offsets only: no data word, no payload byte, no key, no identity value.
+The raw logs stay in the work folder on zeus.
+
+The fields are those of the model's `sep.rs` (T1, T2, T4): the endpoint
+in bits 7 to 0, a tag in bits 15 to 8, the type in bits 23 to 16, a
+parameter in bits 31 to 24 and data in bits 63 to 32. `>` is a message
+of the AP to the SEP, `<` one of the SEP to the AP. Times are seconds
+after the first SEP message, on the host, with every mailbox access
+trapped, so they are stretched against a boot without the hypervisor.
+
+## The result in short
+
+- R1. **The trace is taken**: one boot of 13.7.8 to its login window
+  (run 6, 08:59 UTC; ssh to the guest at five minutes showed
+  `loginwindow` running), 2,113 accesses of the SEP's mailbox, 600
+  messages over 372 s, and the PMP page of #2871 at `Configure_Ack` and
+  again at the end.
+- R2. **Twelve endpoints are announced**, in two waves: `hibe`, `stac`,
+  `cntl`, `xars`, `xarm`, `pnon`, `hdcp` at 1.49 s, after the answer to
+  boot IMG4; `sbio`, `skdl`, `sse `, `scrd` at 3.63 s to 3.66 s and
+  `sks ` at 4.06 s, after the xART manager's first exchanges. Nine of
+  them carry traffic; `xars`, `sse ` and `hibe` carry none in this boot.
+- R3. **The key store (`sks `, endpoint 0x12) is the largest service**:
+  104 requests of 14 kinds, each answered, plus 6 messages the SEP sends
+  by itself. Its layout differs from the other endpoints' (T9).
+- R4. **The model differs from the real SEP** in the order of the boot
+  conversation, the second wave of the discovery, the set-up of eight
+  endpoints rather than three, and every service; the list in "The
+  requests that the SEP model must answer" has each step, and "The cards
+  that follow" the work.
+
+## The trace (T)
+
+- T1. **The boot conversation** (endpoints 0xff and 0xfe, 0 s to
+  1.11 s), in order: `>` 0x1b, `<` 0x7f; `>` 0x02, `<` 0x66; `>` 0x05,
+  `<` 0x69; `>` 0x02, `<` 0xd2, `<` 0x66; `>` 0x06 (boot IMG4);
+  `>` 0x1c on endpoint 0xfe (the shared memory); `<` 0x6a. The
+  invalidation of the HMAC (0x1b and 0x7f) is the first message of the
+  boot, not the last step of the lockdown as on the model with 13.5
+  (MC6g). The shared memory goes on endpoint 0xfe with the type 0x1c,
+  where Linux uses 0x18 and the 13.5 kernel on the model 0x14.
+- T2. **The discovery** (endpoint 0xfd, 24 messages): for each endpoint
+  the type 0 (the name, the endpoint as the parameter) at once followed
+  by the type 1 (started), in the order of R2. There is no third type.
+- T3. **The control endpoint** (`cntl`, 0x00): right after the first
+  wave the SEP sends `<` 0x0d (the system is up, the model's
+  `CONTROL_ALIVE`) and `<` 0x29; then the AP sends `>` 0x14, answered
+  `<` 0x01, and `<` 0x10 comes once with the first set-up. Before the
+  first message to each of eight endpoints the AP sets up its buffers
+  with `>` 0x04, 0x02, 0x05, 0x03, each answered `<` 0x01, in this
+  order of endpoints: `hdcp` 1.75 s, `xarm` 1.85 s, `stac` 1.87 s,
+  `skdl` 3.68 s, `sbio` 3.71 s, `sks ` 4.07 s, `scrd` 6.00 s, `pnon`
+  6.94 s. 32 set-up requests, 33 acknowledgements.
+- T4. **HDCP** (`hdcp`, 0x0e, 1.78 s to 1.83 s): eight requests
+  `>` 0x00; the first is answered `<` 0x00, the seven others `<` 0x08.
+- T5. **The trusted accessory endpoint** (`stac`, 0x18): `>` 0x0f is
+  returned as it is (the model's `STAC_PING`), then `>` 0x0b at 1.92 s,
+  answered `<` 0x0b only at 3.76 s, after the xART manager has fetched.
+- T6. **The xART manager** (`xarm`, 0x13, 1.52 s to 7.02 s; the xART
+  and its gigalocker). The SEP sends `<` 0x0e once by itself (1.52 s,
+  before the control's `alive`). From 3.25 s the AP sends `>` 0x00 (a
+  fetch request in the model's table) 20 times, and the SEP answers
+  with `<` 0x05 (done) 15 times, `<` 0x00 twice, `<` 0x13 once and
+  `<` 0x07 (an error) once. The SEP also sends `<` 0x1d five times at
+  3.63 s to 3.66 s, among the four names `sbio`, `skdl`, `sse `,
+  `scrd` of the second wave, and the AP sends `>` 0x16 five times
+  between 3.64 s and 3.75 s. `xars` (0x10) is announced and never
+  used.
+- T7. **`skdl`** (0x17): the AP
+  sends `>` 0x01 at 3.74 s, the SEP answers `<` 0x01 at 4.06 s, then
+  `>` 0x06 and `<` 0x06.
+- T8. **Secure biometrics** (`sbio`, 0x08, 7.56 s to 8.99 s): 60
+  requests of 29 types, each answered with the type of its request, and
+  one `<` 0x00 that nobody asked for. The types and their counts: 0x01
+  2, 0x15 2, 0x16 2, 0x17 2, 0x18 2, 0x19 1, 0x1f 2, 0x28 1, 0x2b 2,
+  0x2d 1, 0x31 3, 0x32 3, 0x33 1, 0x36 1, 0x39 1, 0x42 2, 0x48 1, 0x5b
+  4, 0x5c 2, 0x5d 2, 0x5f 4, 0x63 5, 0x6a 2, 0x6b 3, 0x6e 1, 0x6f 1,
+  0x73 1, 0x79 3, 0x7c 3. The run from 0x17 to 0x1f comes twice.
+- T9. **The key store** (`sks `, 0x12, 4.10 s to 372 s). In this
+  endpoint the second byte is the command (the reply has it with bit 7
+  set), the third byte a sequence number that rises by one per request
+  and is the same in its reply, and the fourth byte of the reply its
+  status (0 for success). The 14 commands, with their requests and the
+  status of their replies: 0x48 31 (all 0), 0x04 25 (all 0xfd), 0x19
+  12 (all 0xfd), 0x41 7 (5 0, 2 0xfb), 0x32 6 (0), 0x47 5 (0), 0x10 5
+  (4 0, 1 0xfe), 0x45 4 (3 0xfe, 1 0xed), 0x22 3 (0), 0x44 2 (0), 0x4d
+  1 (0), 0x2a 1 (0), 0x0a 1 (0xff), 0x09 1 (0). The SEP sends six
+  messages by itself with the command 0 (four with status 1, one with
+  0) or 0x09.
+  The order, as runs of one command: 0x4d, 0x2a, 0x22 x2, 0x0a, 0x32,
+  0x48 x3 (4.10 s to 4.17 s); 0x41, 0x48, 0x47, 0x10 x2 (4.78 s); then
+  to 9.2 s 0x48 and 0x32 alternate several times, and the group 0x41,
+  0x48, 0x47, a message of the SEP, then 0x10 comes three times (6.79 s
+  to 7.33 s); 0x22 once;
+  the first 0x04 and 0x19 at 7.33 s and 7.93 s; 0x44 x2, 0x41 x2 (0xfb)
+  and 0x19 x4 at 8.9 s to 9.2 s. From 41 s on 0x04 comes about every
+  30 s. At 124 s and 312 s two bursts: 0x19, 0x04 and 0x45 (0xfe) at
+  124 s, 0x48 at 135 s, 0x09 at 145 s; 0x41, three messages of the SEP,
+  0x19 x6 and 0x04 x6, 0x48 and 0x45 (0xed) at 312 s.
+  The guest's console names the same kind of work in the key store's
+  driver: the data volume's mapping (four times), a command answered 0
+  (four times), and refusals of its user client to processes that ask
+  with no user session, as a login window has none.
+- T10. **The credential manager** (`scrd`, 0x0a, 6.02 s to 9.90 s): 24
+  requests (`>` 0x08 2, 0x09 5, 0x0c 8, 0x17 1, 0x18 5, 0x42 2, 0x55 1)
+  and 24 messages of the SEP (`<` 0x00 10, 0x01 6, 0x15 4, 0x43 1, 0xb0
+  3).
+- T11. **The boot policy** (`pnon`, 0x15, 6.96 s to 11.09 s): 19
+  requests (`>` 0x20 10, 0x24 1, 0x28 1, 0x30 7) and 19 messages of the
+  SEP (`<` 0x20 2, 0x24 3, 0x50 14).
+- T12. **The PMP page of #2871** (its O3, the layout only): the page
+  that `Configure_Ack` names, read at the acknowledgement (93 nonzero
+  words) and at the end (126): +0x0 is zero both times; of +0x400 to
+  +0x413 the words at +0x400 and +0x410 are nonzero, +0x404 to +0x40f
+  zero; +0x800 to +0x80f nonzero; +0xa00 to +0xa03 zero, so +0xa02 is
+  0. The nonzero words of the first read lie at +0x20 to +0xab, +0x400
+  to +0x557, +0x800 to +0x80f, +0x848 to +0x957, +0xa38 to +0xa57 and
+  +0xb0c to +0xc0b; between the two reads only words in +0x8 to +0xaf,
+  +0x208 to +0x21f, +0x270 to +0x2a7 changed. The `Configure` message's
+  value is an I/O address through `dart-pmp`, not a page number: read
+  as an address it gives 64 KiB (1,063 nonzero words, of which only
+  +0x43b0 to +0x444f changed by the end), read as a page it faults. The
+  PMP mailbox had 352 messages on endpoint 0x20, among them 153 of the
+  type 0x20f and 72 pairs 0x204 and 0x205 (the type as bits 44 to 56 of
+  the message, as `pmp_trace.py` reads it).
+
+## The requests that the SEP model must answer
+
+In the order of the trace. Each step names the request, the answer the
+real SEP gave, and what the model does today (`sep.rs` at `next`).
+
+1. `>` 0xff 0x1b (HMAC invalidation) as the first message: `<` 0x7f.
+   The model answers it in every stage, so the order needs no change.
+2. `>` 0xff 0x02 (status): `<` 0x66. Model: the same.
+3. `>` 0xff 0x05 (boot TZ0): `<` 0x69. Model: `<` 0x69 then `<` 0xd2
+   at once. The real SEP sends 0xd2 only after the next status request,
+   followed by a second 0x66.
+4. `>` 0xff 0x02: `<` 0xd2, `<` 0x66. Model: `<` 0x66.
+5. `>` 0xff 0x06 (boot IMG4) and `>` 0xfe 0x1c (shared memory): `<`
+   0x6a. Model: takes 0x18 and 0x14, not 0x1c (the 13.5 kernel on the
+   model sends 0x14; 13.7.8 sends 0x1c).
+6. The discovery of the first wave, the type 0 and the type 1 per
+   endpoint: `hibe`, `stac`, `cntl`, `xars`, `xarm`, `pnon`, `hdcp`.
+   Model: announces every endpoint with a name in one wave.
+7. `<` 0x13 0x0e, then `<` 0x00 0x0d (alive) and `<` 0x00 0x29.
+   Model: sends 0x0d only.
+8. `>` 0x00 0x14: `<` 0x01. Model: no answer (a log line).
+9. The set-up of `hdcp`, `xarm`, `stac` (four requests each, each `<`
+   0x01). Model: answers the four set-up requests on any endpoint.
+10. `hdcp`: eight `>` 0x00, answered `<` 0x08 (seven) and `<` 0x00
+    (one). Model: no answer.
+11. `stac`: `>` 0x0f returned; `>` 0x0b answered `<` 0x0b after the
+    xART fetch. Model: answers 0x0f only.
+12. `xarm`: the SEP's `<` 0x0e at the start; the AP's 20 fetch
+    requests `>` 0x00, answered 0x05, 0x00, 0x13 or 0x07 as in T6; the
+    five `<` 0x1d among the names of the second wave, and the AP's five
+    `>` 0x16. Model: answers nothing on `xarm`.
+13. The second wave: `sbio`, `skdl`, `sse `, `scrd` (among the five
+    0x1d of `xarm`), then `sks ` after more `xarm` fetches.
+14. The set-up of `skdl`, `sbio`, `sks `, `scrd`, `pnon`, each before
+    its first request.
+15. `skdl`: `>` 0x01, `<` 0x01; `>` 0x06, `<` 0x06.
+16. `sks `: the 104 requests of T9, each answered with its command
+    and bit 7, the same sequence number and a status.
+17. `scrd`: the 24 requests of T10.
+18. `pnon`: the 19 requests of T11.
+19. `sbio`: the 60 requests of T8, each answered with its own type.
+20. `sks ` again from 41 s: 0x04 about every 30 s, and the bursts of
+    124 s and 312 s.
+
+The trace gives the order, the types, the counts and the statuses. It
+does not give what a request carries or what an answer must carry: the
+data words and the out-of-line buffers were not read out (Q35 = O2).
+
+## The cards that follow (for the leader to file)
+
+- K1. **The boot conversation and the discovery of 13.7.8** (steps 1
+  to 9, 13 and 14): the order of 0xd2, the shared memory's 0x1c, the
+  discovery in two waves with the second after the xART fetch, the
+  control's 0x29 and its answer to 0x14. It needs the model's kernel
+  version decided first: the model boots 13.5 and the trace is of
+  13.7.8 (K7).
+- K2. **The xART manager and its storage** (step 12): the fetch
+  conversation on `xarm` and the five 0x1d around the second wave.
+  The model must keep the xART's store per machine (MQ6 = O1). It
+  needs the content of the fetch, which this trace does not have (K7).
+- K3. **The key store** (steps 16 and 20): the 14 commands of `sks `
+  with the trace's statuses, the sequence byte and the six messages of
+  the SEP, so that the data volume mounts and the data protection
+  starts. The largest card; it needs the formats of the requests (K7).
+- K4. **The small services** (steps 10, 11, 15): `hdcp`'s eight
+  requests, `stac`'s 0x0b and `skdl`'s two pairs, answered with the
+  trace's types.
+- K5. **The boot policy, the credential manager and secure
+  biometrics** (steps 17 to 19): `pnon`, `scrd` and `sbio` with the
+  trace's types and counts. `pnon` first: kernelmanagerd waits on it
+  (MC12o, S30).
+- K6. **The m1n1 hypervisor fixes as a patch** (H9, H10 of
+  `M1N1-SETUP.md`): the guest's `phys_base` below m1n1 with iBoot's
+  data mapped through, the shadow of a trapped `msr` that m1n1 cannot
+  pass, and no disassembly in the context print, in the repo beside the
+  proxy build, so that the next trace runs from the repo.
+- K7. **A question for the operator**: the model needs what the
+  requests carry (K2, K3). Q35 = O2 keeps payload bytes on zeus and
+  helios. The options are a second trace whose summary gives the
+  structure of each request's data and buffers (lengths, which words
+  are constant, which are addresses) and no value, or a run of the
+  model against the trace's order with the kernel's own logs as the
+  only check.
+
+## The handling of the files
+
+The 13.7.8 kernel collection went from m1 to zeus as before (Q11, P3 of
+`M1N1-SETUP.md`), SHA-256 equal on both sides, the copy on m1 removed;
+it and its two unpacked forms were removed from zeus at the end. The raw
+logs (the mailbox accesses, the hypervisor's log, the guest's console,
+the PMP pages) stay in `/home/wil/b2815/raw*` on zeus and left it for no
+other machine; only the summaries above came into the session. No
+Apple binary was disassembled or patched. The guest's console was read
+for the panic line, the names at the start of its lines and the counts
+of its key store lines. The panic's address was compared with the
+hypervisor's layout on zeus, and only the result came out. No 26.6
+volume was written; `bless --nextonly` to `vmlab-ventura` before each
+run, and macOS 26.6 started after each.
+
+## Sources read (MC12h)
+
+m1n1 v1.9.9 and its main branch at `1c6e5d8` (MIT):
+`proxyclient/m1n1/hv/__init__.py` (`load_raw`, `handle_msr`,
+`handle_impdef`, `bt`), `proxyclient/tools/run_guest.py`,
+`proxyclient/m1n1/adt.py`, `proxyclient/m1n1/proxyutils.py`,
+`src/heapblock.c`, `src/cpu_regs.h` (the CTRR register names). XNU
+8796.141.3 (open source), `osfmk/arm64/arm_vm_init.c` (`phystokv`).
+`sep.rs` of this repo and MC12g and MC12o of this report. Nothing was
+copied.
+
 # MC12q (card #2907): the SEP model answers in the order and with the types of the real SEP's trace (MC12h); the answer of the kext deny list is left out because it holds a driver start, and 5 of 5 boots reach the agent
 
 Card #2907, 2026-12-21. Base: `next` at `1f6336f6f`. The list "The

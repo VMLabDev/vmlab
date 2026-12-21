@@ -1991,6 +1991,174 @@ model work. T7 shows that none of the attempts A1 to A7 is needed.
 - **MR32. The swuf watch** sends at most three `SWUF` per port, and
   only on a port with a USB 2.0 connection without the device role.
 
+## The proxy that stays up, and the setup of the SEP trace (card #2815, MC12h)
+
+Card #2815, 2026-12-20. The trace of the real SEP under the m1n1
+hypervisor needs m1n1's proxy to stay up while zeus drives it, the
+guest's kernel on zeus, and a boot of macOS 13.7.8 that iBoot prepared.
+Codes: `P` (a part of the setup), `B` (a blocker), `MR` (a risk),
+continuing MC6t. The nos0 build and its patches come from card #2863
+(MC6u), copied from its branch without a merge.
+
+### The setup (P)
+
+- **P1. The proxy build** (`build.sh <dir> proxy`, with the record's
+  `M1N1_RECORD_LBAS` and `M1N1_RECORD_TAG` as for nos0): the nos0 build
+  with `vmlab-usb-proxy.patch` and `VMLAB_USB_PROXY=1`. When the host
+  gave the device an address in the 20 s watch, m1n1 writes the record
+  and stays in its proxy, with the console line `vmlab: usbN: the proxy
+  stays up, no restart`. A watch with no address, or no host at all,
+  restarts the Mac as nos0 does. Built on helios in `b2815/prx1`:
+  3,932,160 bytes, SHA-256 beginning `e6c7308e`; copied to m1 in
+  `/Users/vmlab/m1n1-stub/b2815/prx1.bin`. Not started yet (B1).
+- **P2. A copy from helios to m1 needs no base64 pieces.** m1 reads a
+  file from a short-lived `python3 -m http.server` of the vmlab account
+  on helios's LAN address (one minute, one file of our own build). The
+  other way, macOS 26.6 has no working `python3` (no developer tools)
+  and no `timeout`: m1 sends a file with `nc -l`, and zeus reads it with
+  `nc -d`.
+- **P3. The guest's kernel** (operator's answer to question 11: yes):
+  the one kernel collection of `vmlab-ventura` in the shared Preboot,
+  sent from m1 to zeus by P2, in `/home/wil/b2815/apple` only, its
+  SHA-256 equal on both sides, the copy on m1 removed at once. On zeus
+  `pyimg4` (in a venv of the work folder) takes the payload out of the
+  Image4 file and decompresses it: an arm64 Mach-O file set. It is
+  removed at the end of the trace.
+- **P4. The tracer** (`/home/wil/b2815/tools` on zeus, not in the repo):
+  `sep_trace.py`, loaded by `run_guest.py -m`, records every access to
+  the page of the SEP's mailbox (`reg` 0 of `/arm-io/sep`, +0x8000 to
+  +0x8fff) in sync mode into `raw/` of the work folder; `sep_sum.py`
+  turns that log into the messages in their order (direction, endpoint,
+  type, count) and the names of the discovery, and prints no data word
+  but a name's four characters. The raw log stays in the work folder.
+
+### What stops the trace (B)
+
+- **B1. zeus does not let `wil` open the proxy.** With the nos02 build
+  started once (12:11 UTC), `/dev/ttyACM0` and `ttyACM1` came 43 s after
+  the restart as `root:uucp`, mode 0660, with no ACL for `wil` (S6 had
+  the operator's `setfacl` each time). The card allows no sudo on zeus.
+  The proxy build must not start before this is fixed: m1n1 would stay
+  in its proxy with no client to restart it (MR33). Question 12 of the
+  card asks for a udev rule for 1209:316d.
+- **B2. m1n1 is the custom kernel of the stub only.** The stub (`m1n1
+  proxy`, its own container) has a system of 4 MB. Started from it,
+  iBoot hands over the stub's SEP firmware, trust cache and device
+  tree, which name the stub's volume group, so 13.7.8 cannot mount its
+  own sealed system and never reaches its data volume or the login
+  window. The full trace needs m1n1 in the boot policy of
+  `vmlab-ventura` (a visit: its paired recoveryOS, Permissive Security,
+  `kmutil configure-boot` with the same stage 1). From the stub only the
+  boot conversation and the discovery can be traced. Question 13.
+
+Both are answered (card #2815, 2026-12-20 and 2026-12-21): a udev rule
+on zeus gives the device 1209:316d's ttys to the operator's user, and
+`vmlab-ventura` is Permissive with `m1n1-stage1.bin` as its custom
+kernel, the startup disk staying `Macintosh HD`. m1's macOS 26.6 moved
+from 10.3.0.117 to 10.3.0.143 at that visit.
+
+### The runs (H)
+
+- **H1. The steps** (2026-12-21, 07:29 UTC): the kernel collection sent
+  again as P3 (25,613,998 bytes, the SHA-256 equal on m1 and zeus, the
+  copy on m1 removed), taken from the boot directory of `vmlab-ventura`
+  that holds the custom kernel; `prx1.bin` as `m1n1/boot.bin` on
+  `VMLABBOOT` by G14 (its SHA-256 checked after the copy, `rec.bin` reset);
+  `bless --mount /Volumes/vmlab-ventura --setBoot --nextonly`, with the
+  owner's password through `--stdinpass`; a restart. The proxy came up on
+  zeus 40 s later and stayed up. `run_guest.py` (no `-v`: that option is
+  a 9P volume, not a verbose flag) loaded the Mach-O file set with the
+  boot arguments `serial=3`, the SEP tracer of P4 and a PMP tracer
+  (`pmp_trace.py`: endpoint 0x20 of `/arm-io/pmp`'s mailbox, with the
+  `Configure_Ack` page and the `Configure` memory saved to the work
+  folder when the acknowledgement arrives, for #2871).
+- **H2. The guest stopped 6 s after its start.** The kernel wrote 133
+  lines to the virtual UART (`ttyACM1`) and then nothing for 4 minutes.
+  The hypervisor had started one CPU only, the guest's PC did not move
+  across a resume, and the last trap before the stop was a write to
+  `uart0` +0x20, the transmit register. Neither mailbox was touched: the
+  SEP and PMP logs are empty.
+- **H3. m1 came back, at its old address.** After `p.reboot()` from the
+  hypervisor's shell (07:38) macOS 26.6 started at once (its uptime says
+  so), but it took 10.3.0.117 again: zeus had no route to 10.3.0.143,
+  and 10.3.0.117 answered ssh with 26.6's host key, not the one accepted
+  for `vmlab-ventura`. The factory's connection reached it after about 25
+  minutes. The kernel route of P3 then pulls from 10.3.0.117.
+- **H4. Run 2, no boot arguments** (08:10): the same stop. The guest made
+  the same few system register accesses of its first instructions, then
+  no trap that the hypervisor logs, one CPU, no mailbox access, and its
+  context the same across three resumes. So `serial=3` is not the cause.
+- **H5. Run 3, one CPU in the tree** (`-C 0`, 08:18): the same stop, so
+  the guest does not wait for a second CPU that the hypervisor fails to
+  start.
+- **H6. Where it stands.** In three boots the guest stops before its SEP
+  driver sends a first message, so the trace of the card is not taken:
+  no endpoint, no discovery name, no key store request, and no PMP page.
+  Each run went back to macOS 26.6 by `p.reboot()`. What is left to try,
+  each one boot: the kernel collection from the other boot directory of
+  the volume group (the two differ by 125 bytes), m1n1's hypervisor from
+  a newer m1n1 than v1.9.9, and a trace of the guest's stop by symbol
+  names inside the work folder (MD2), which the run of card #2815 did not
+  finish: `hv.bt()` in the shell needs the aarch64 cross compiler on zeus.
+- **H7. The cause of the stop was a panic** (2026-12-21, card #2815,
+  the next run of the card). The guest's console of run 1 (`raw1` in the
+  work folder) ends with a panic log and the kernel's reboot line, not a
+  wait: the kernel's `phystokv` refused a physical address in its early
+  boot, and the guest then sat in its reboot path, where the
+  hypervisor logs no trap. The address lies 0.7 MiB below m1n1's own
+  image, in the data that iBoot placed between its `phys_base` and the
+  image: the `segment-ranges` of the IOP nodes (`aop`, `sio`, `dcp`,
+  `dcpext`, `ave`, `isp`, `ane`, `gfx-asc`) and the `/defaults`
+  `pmap-io-ranges` point there. `load_raw` of m1n1 v1.9.9 (and of its
+  main branch at `1c6e5d8`) gives the guest m1n1's heap top as its
+  `phys_base`, so every address below it is illegal to the kernel. The
+  release kernel collection has no symbols of the kernel's functions,
+  so the panic's backtrace gave no names (MD2: none were sought by
+  other means).
+- **H8. Run 4** (08:45, all eight CPUs, `serial=3`): a script that
+  drops the `AuxKC` entries of `/chosen/memory-map` below the base
+  found none (all of `memory-map` is moved by `load_raw` or empty), and
+  the same panic came. So the entries are not the cause.
+- **H9. Run 5** (08:53) with `lowbase.py` (work folder, loaded by
+  `run_guest.py -m`): the guest's boot arguments get iBoot's
+  `phys_base` back (331 MiB lower), `mem_size` and `virt_base` to match
+  (the virtual base keeps its relation to the physical one modulo
+  32 MiB, as `load_raw` keeps it), the device tree's address is set
+  again, and the stage 2 tables map the 37 MiB of iBoot's data below
+  m1n1's image through to the guest. m1n1's image and heap stay
+  unmapped. The panic is gone; the kernel runs on to its CTRR lockdown,
+  whose `msr` to `CTRR_A_LWR_EL1` traps (`TRAP_CTRR`) and faults when
+  m1n1 passes it through in GL2. The client then died: printing the
+  guest's context disassembles its code, which needs a cross compiler
+  that zeus does not have, and MD2 does not allow it anyway. A small
+  client (`reboot.py`, the proxy's `reboot` alone) restarted the Mac.
+- **H10. Run 6** (08:59) with `hvfix.py` before `lowbase.py`: an `msr`
+  that m1n1 cannot pass through is kept in a shadow register for the
+  guest (a write is stored, a read gives the stored value) with its name
+  in the hypervisor's log, and the guest's context is printed without
+  disassembly. Only the four CTRR registers went to the shadow:
+  `CTRR_A_LWR_EL1`, `CTRR_A_UPR_EL1`, `CTRR_CTL_EL1` and
+  `CTRR_LOCK_EL1`, one write each. The guest's text is then not locked
+  by the hardware; no check of the guest is turned off (ST5), since the
+  guest reads back what it wrote. **macOS 13.7.8 reached its login
+  window** under the hypervisor: five minutes after the start, ssh to
+  the guest answered with 13.7.8 and a running `loginwindow`. The SEP
+  tracer took 2,113 accesses of the mailbox (600 messages over 372 s),
+  the PMP tracer 651 lines with its two page reads. The trace is in
+  `MC6-REPORT.md`, section MC12h.
+- **H11. The end.** Ctrl-C into the hypervisor's shell, a late PMP read,
+  `p.reboot()`: macOS 26.6 was back at 10.3.0.117 at 09:09 UTC. The
+  kernel collection and its two unpacked forms were removed from zeus
+  (Q11); the raw logs stay in `/home/wil/b2815/raw*` on zeus. Each run
+  took about 6 minutes from `bless --nextonly` to the guest's start,
+  and m1 kept its address.
+
+### Risks (MR)
+
+- **MR33. The Mac stays in m1n1.** The proxy build does not restart with
+  a host, so only the proxy client (`p.reboot()`) or a hand at the Mac
+  brings macOS back. It starts only when zeus can open the port.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
