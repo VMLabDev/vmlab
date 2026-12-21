@@ -471,14 +471,14 @@ fn a_write_of_r0_in_a_part_with_no_control_flow_leaves_the_thread_active() {
 /// address in uniform halves 0 to 3 (the `load` of
 /// `tilebuffer_tests::generic_eot`), a sample through the slot in `r3l`
 /// (the `smpf` of `bg_kill_tests`, its destination moved to `r6` and its
-/// texture to register half 6), then the cases of [`dispatch_code`]
-/// comparing with `r2`.
+/// texture to register half 18), then the cases of [`dispatch_code`]
+/// comparing with `r8`, which no case body writes.
 ///
 /// ```text
 ///  0: ldimm   r1, 0
-///  6: load    r2_r3, u0_u1, r1, i32, xy, lsl 1   ; the case, the slot
-/// 14: smpf    r6, r3l, ss0, ^r0, 0, 2d
-/// 26: the cases, `if ieq r1, r2`
+///  6: load    r8_r9, u0_u1, r1, i32, xy, lsl 1   ; the case, the slot
+/// 14: smpf    r6, r9l, ss0, ^r0, 0, 2d
+/// 26: the cases, `if ieq r1, r8`
 /// ```
 #[test]
 fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
@@ -504,7 +504,7 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
         &[
             ("0:6", 0b000_0101),
             ("26 46", 0b11),
-            ("10:15 40:41 49 52:55", 4 | 1 << 8 | 0b0011 << 9),
+            ("10:15 40:41 49 52:55", 16 | 1 << 8 | 0b0011 << 9),
             ("16:19 36:39 27", 1 << 8),
             ("20:23 32:35 56:63 24 25", 2 | 1 << 17),
             ("42:43", 1),
@@ -513,9 +513,20 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
         ],
     ));
     code.extend([
-        0x31, 0x81 | 12 << 1, 0x40, 0x00, 6 | 0x40, 0x62, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x31,
+        0x81 | 12 << 1,
+        0x40,
+        0x00,
+        18 | 0x40,
+        0x62,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
     ]);
-    cases(&mut code, reg32(4));
+    cases(&mut code, reg32(16));
     code.extend([0x88, 0x00]);
     let p = Program {
         preamble: None,
@@ -524,11 +535,14 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     let ops: Vec<Op> = p.main[..4].iter().map(|i| i.op).collect();
     assert_eq!(ops, [Op::Ldimm32, Op::Load, Op::Smpf, Op::Ldimm32]);
     let smpf = &p.main[2];
-    assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Reg, 6));
+    assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Reg, 18));
     assert_eq!((smpf.dests[0].value, smpf.dests[0].kind), (12, Kind::Reg));
     let uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
     let (case, run) = eot::dispatch(&p, &uniforms, &mut memory).unwrap();
-    assert_eq!((run.unknown, run.loads_known, run.textures_known), (None, 1, 1));
+    assert_eq!(
+        (run.unknown, run.loads_known, run.textures_known),
+        (None, 1, 1)
+    );
     assert!(case.main.iter().all(|i| i.op != Op::Load));
     let imms: Vec<(i64, Option<u64>)> = case.main[1..5]
         .iter()
@@ -540,10 +554,10 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     assert_eq!(
         imms,
         [
-            (4, Some(u64::from(REACHED))),
-            (5, Some(0)),
-            (6, Some(3)),
-            (7, Some(0))
+            (16, Some(u64::from(REACHED))),
+            (17, Some(0)),
+            (18, Some(3)),
+            (19, Some(0))
         ]
     );
     let smpf = &case.main[5];

@@ -292,7 +292,11 @@ fn compact(code: &[Instr], kept: &Kept) -> Vec<Instr> {
             continue;
         }
         moved.push((ins.offset, at));
-        let with = kept.with.get(&n).cloned().unwrap_or_else(|| vec![ins.clone()]);
+        let with = kept
+            .with
+            .get(&n)
+            .cloned()
+            .unwrap_or_else(|| vec![ins.clone()]);
         for mut ins in with {
             ins.offset = at;
             at += ins.len();
