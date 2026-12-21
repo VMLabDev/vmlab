@@ -1477,3 +1477,393 @@ the status and error codes of our command buffers, and the bytes of the
 pixels our program read back. The slip is the endpoint list of m1 to m3
 (above). No Apple string or byte went into the session. No VM of the card
 runs after the report.
+
+## GPU YC9. The generic background program run as a dispatch (G26, Q6 = O2), and the G25 count (Q5 = O3, card #2906)
+
+### The change
+
+- G26: a background program whose part has no `stop` within `MAX_CODE`
+  (0x10000) is read again to `MAX_RUN_CODE` (0x10_0000), for this only,
+  and run for one thread on the job's uniforms and memory
+  (`eot::dispatch`, beside YC7's `eot::run`). The run keeps the set of
+  states a thread can be in, each a counter `r0l` and whether the thread
+  is active, and follows the jumps it can decide. What it gives back is
+  the run as it went: the jumps left out, each loop given a pass at a
+  time, each load whose values it knows as `ldimm16`s, and each `smpf` or
+  `smpi` whose texture register it knows with that texture slot. Only
+  that case is translated, and it must fit in `MAX_CODE`, so the 16-bit
+  offset of GZ33b is untouched. A condition the run cannot know keeps
+  both ways, and a case past `MAX_CODE` is refused with the value that
+  made it so, by name (the uniform half and the preamble store that
+  wrote it). Tests in `agx/dispatch_tests.rs`, on a dispatch of our own
+  in the same form (1,400 cases of 56 bytes, Mesa's clear as the body,
+  the case reached at 70,000 bytes).
+- Fixes from the runs, one commit and one test each: the preamble's
+  `uniform_store` is computed (m1); a uniform that the preamble stored
+  with a value the run does not know is named by its store (m2); a write
+  of `r0l` in a part with no control flow leaves the thread active (m3);
+  the known loads and texture registers (m4, m6); the loop given back a
+  pass at a time (m6).
+- G26b: the case reaches only some of the texture slots that the USC
+  words of the generic program name. The slots it does not sample are not
+  bound (`background()`), and a texture register the run knows becomes
+  its slot. G26b did not come back after m4.
+- G27, new, found in this card: the case's one `st_tile` has bit 23 set
+  (G23) and an immediate samples source of one bit, not bit 0, in a pass
+  of one sample. Mesa packs that source as the mask of the samples the
+  store writes (0xFF for all, `agx_pack.c`). As a mask it writes nothing,
+  so the translation left the pixel as the tile held it. The store is now
+  refused by name (`background::store_of_no_sample`, test
+  `a_tile_store_whose_samples_hold_none_of_the_pass_is_refused_by_name`).
+
+Commits: `c6877a05f` (G26), `da2908bb2` (m1), `6ce954261` (m2),
+`05f638392` (m3), `4cce0590e` (m4, G26b), `d7d13149e` (m6), `76f0abf0e`
+(G27), and tests, a refactor and rustfmt commits. The merge bar runs
+on the card's last commit, and its result is in the card's worklog.
+
+### The runs
+
+On helios in `b2906`, as the account vmlab: the disk composed at
+`fb6c189e5` with b2897's macOS agent (the agent's sources did not change
+from `f1bfb87b3`), the checker accepted it. renderD129 under the GPU's
+lock, the five endpoints that boot, YC7's Metal program and jobs (four
+jobs of three passes). Scratch builds (s) were never committed: they add
+log lines only, or, where marked, a probe. Times are host seconds.
+
+| Run | Build | What it showed |
+|---|---|---|
+| m1 | `fb6c189e5` | the agent at 271.6 s. The run refused the preamble's `uniform_store` 11 times, so pass 1 and clear70 pass 2 failed (status 5) |
+| m2, m3 | `da2908bb2`, `6ce954261` | a `jmp_any` the run could not decide, 45 times. The cause: the preamble writes `r0l` as a plain register, which the run took as an inactive thread |
+| b1 | s | S30 at 110.65 s |
+| b2 | s, 600 s, no Metal jobs | the agent at 329.3 s, 31 vertex jobs, 30 `RecoverChannel`, G26 refused 29 times, G25 3, no fragment job done, no swap call, no panic to 600.65 s |
+| b3 | s | the generic program's USC words: two uniform words, one texture word of 8 slots, one sampler, a preshader. Its preamble (17 instructions) stores uniform halves 8 to 17 |
+| m4 | the `r0l` fix | the dispatch passes: 55 to 160 of 48,795 instructions kept. Next: a texture in a register 10, a read of memory by address 3 |
+| m5, m7 | committed tip | S30 at 114.92 s and 109.89 s |
+| m6 | loads and textures | textures resolved, 2 of 5 loads still unknown, because each pass of a loop loads other values |
+| m8 | the trace (`d7d13149e`) | no background refusal. All 12 passes status 4 error 0. Pass 1 of each job and clear70 pass 2, the passes that met the generic program, read 255,0,0,0 (RGBA8) or 0,0,255,0 (BGRA8) whatever the clear colour |
+| m9 to m12 | s | at our clears' `st_tile` the run knows the colour exactly (green, blue). The translated case run by `vmlab-hv-agx`'s SPIR-V interpreter gave 0 in every channel. A first bisection was not conclusive |
+| m13 | s, probe | each 32-bit register that the case writes, read back after each instruction through the translation and the interpreter: 53 of 53 and 76 of 76 equal to the run, in 12 cases. The registers are right |
+| m14, m16 | s, probe | the case has one `st_tile` (u8norm, mask xyzw), bit 23 set, and an immediate samples source of one bit that is not bit 0. With that source taken as all samples, the interpreter gives our green. m15 was S30 at 102.19 s |
+| f1 | `24e30ae66` with the G25 count (s, logging only), 600 s, gpu, the display on | below |
+
+f1: the agent at 213.8 s, no panic to the stop at 600.46 s. The Metal
+jobs (bytes in memory order, 4,096 pixels; 85,85,85,85 is the fill our
+program writes before a pass):
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | status 5, error 2, unwritten | status 5, error 2, unwritten | status 5, error 4, unwritten |
+| triangle, 70 | status 4, error 0, **unwritten** | 3,600 blue, 496 red | the same |
+| clear, 80 | status 5, error 2, unwritten | 4,096 green | the same |
+| triangle, 80 | status 5, error 2, unwritten | 3,600 red, 496 blue | the same |
+
+The model refused the generic program's case 10 times, each with G27, in
+our first passes and the window server's. The dispatch ran with 103, 125
+or 172 of 48,795 instructions kept (0x200 to 0x3a4 bytes). Clear70's
+pass 3 failed too, after the refusals of its passes 1 and 2; in m8 it
+read back right. The passes that do not meet the generic program read
+back right.
+
+### The G25 count (Q5 = O3)
+
+From f1's scratch count, per VDM stream of the window server (draws walked
+to the end of the stream, though the job fails at the first refusal):
+
+| What | Count |
+|---|---|
+| Streams with a draw that has `iterproj` with `kill` | 2,670 |
+| Draws in those streams | 2,670, each with `kill`, none without |
+| Streams with no such draw | 6, with 4 draws, all 4 taken |
+| Vertex jobs, `RecoverChannel` | 2,685, 2,678 |
+| Fragment jobs done | 7 |
+| Swap calls to IOMFB | none: no `A407` and no other swap selector. `A034` 102, `A500` 37, 19 other selectors 4 to 16 times each |
+
+Each stream that holds a G25 draw holds only that one draw, and the
+window server submits it again after each channel error. The draws
+without `kill` complete. The boot b2 (600 s, no Metal jobs) met G25 3
+times, and f1 2,671 times, so the count depends on how often the window
+server retries, not on how many draws it has.
+
+**Recommendation for Q5: O1**, take `iterproj` with `kill` as `iterproj`
+without it, marked TR, in a card of its own. Every stream that fails
+fails on that one draw, and every draw without the flag completes, so
+G25 is the stop in front of the window server's first frame. A pixel
+that the flag would end is drawn, which a first frame can show; O2
+leaves the window server at no frame.
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G26 | the generic background program, past `MAX_CODE` | fixed: run as a dispatch (Q6 = O2), no refusal in m8 and f1 |
+| G26b | its texture slots | fixed: the slots the case does not sample are not bound, a known texture register becomes its slot |
+| G27 | the case's `st_tile`: bit 23 and an immediate samples source of one bit, not bit 0, in a pass of one sample. Read as Mesa's mask, it writes nothing | fixed under Q7 = O1 (below): a store of every sample, TR |
+| G25 | `iterproj` with `kill` | counted above (Q5); fixed under Q5 = O1 (below): taken without it, TR |
+| G28 | `iterproj` with `elide` (bit 46) in the window server's draws | new in n1 (below); refused by name, an operator decision (Q8) |
+| S30 | the registry's busy timeout, about 110 s | 4 of 20 boots (b1, m5, m7, m15) |
+
+- **Q7. Bit 23 of `st_tile` with an immediate samples source (G27).**
+  O1: when bit 23 is set, take the store as one of every sample of the
+  pixel, marked TR. m14 and m16 show that the case then gives our clear
+  colour, and on the chip the pass is cleared, so this is the effect the
+  driver asks for. O2: keep the refusal until a public source or MD4's
+  reference machine says what the bit does to the source. My
+  recommendation is O1, under the same mark as G23 and G24, because
+  pass 1 of every process waits on it.
+
+### Sources read
+
+Mesa at `mesa-26.3.1` on helios: `src/asahi/isa/AGX2.xml` (the `samples`
+encoding and `st_tile`) and `src/asahi/compiler/agx_pack.c` (how
+`st_tile` and `sample_mask` pack their samples source). The applegpu
+documentation, through the table of `vmlab-hv-agx`. No Apple binary was
+read for code, disassembled or patched.
+
+### F5 steps 2 and 6, and the slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `fb6c189e5`, `apple-assets-before.log`, exit
+0). Both are checked again on the card's last commit. The composed disk, the run copies, the frames and the logs
+stayed in `b2906` and are removed at the end. What left helios: host
+times, counts, our model's refusal lines with the numbers replaced, the
+operation names of single instructions at which our probes stopped, the
+format and mask names of the case's `st_tile`, which bits of its samples
+immediate are set by class (zero or not, how many, bit 0, bit 23), the
+special register names the case reads, IOMFB selector names, the status
+and error codes of our command buffers, and the bytes of the pixels our
+program read back.
+
+The slip: a scratch log (G26OPS), in the runs before m4, printed the op names, with
+their offsets, of the generic program's 17-instruction preamble and its
+first 12 main instructions into the session. That is a listing of an
+Apple program's op names, with no operands and no bytes. It was removed
+from the scratch patch at once, and no later run printed one. No Apple
+string or byte went into the session. No VM of the card runs after the
+report.
+
+### Q7 = O1 and Q5 = O1 (operator, 2026-12-21), and the run n1
+
+The change, one commit and one test each, both marked TR:
+
+- G27, Q7 = O1: an `st_tile` with bit 23 set in a background program is
+  a store of every sample. Its samples source is made the immediate 0xFF
+  (`background::st_tile_every_sample`), in place of the refusal of
+  `76f0abf0e`. Test `a_tile_store_with_bit_23_stores_every_sample` in
+  `agx/dispatch_tests.rs`, on our own clear with bit 23 and the samples
+  immediate 2: the source becomes 0xFF, the same immediate without bit 23
+  is kept, and the job goes past the store. Commit `68780817e`.
+- G25, Q5 = O1: `iterproj` with its `kill` flag (bit 52) in a draw's
+  fragment shader is taken as `iterproj` without it
+  (`draw::iterproj_kill_unread`, called in `draw::build` for the fragment
+  stage). `iter` with `kill`, and `elide` on either, stay refused. Test
+  `agx/draw_kill_tests.rs`, on the 8-byte `iterproj` of Mesa's
+  `varying_array` program with and without bit 52. Commit `dbbfda57d`.
+
+Run n1 on helios in `b2906`: `ef65314e3` built with no scratch patch,
+the disk composed again at that commit with b2897's macOS agent and
+accepted by the checker, renderD129 under the GPU's lock, the five
+endpoints that boot, `gpu` and the display on, YC7's Metal program and
+jobs, 600 s.
+
+- The agent at 289.2 s, no panic to the stop at 600.3 s.
+- All 12 passes of the 4 jobs status 4, error 0, and read back right,
+  pass 1 of each job and clear70 passes 2 and 3 included:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | 4,096 green | 4,096 green |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+- The model's counts: G27 taken 11 times, G24 731, G25 741; 14
+  end-of-tile runs; 754 vertex jobs, 741 `RecoverChannel`, 13 fragment
+  jobs done. No `ChannelError` line.
+- Refusals by name: one kind, 742 times, G28 below. No background
+  refusal.
+- Swap calls to IOMFB: none. No `A407` and no other swap selector;
+  `A034` 102, `A500` 37, 18 other `A` selectors 4 to 16 times each. With
+  no swap there was no layout 3 surface to check on the scan-out. The
+  frame tool had been removed at the end of the first part of the card,
+  so n1 took no frames.
+
+### G28, the next stop
+
+G28: `iterproj` with its `elide` flag (bit 46) in the fragment shaders of
+the window server's draws, refused by name ("elide, which Mesa's
+compiler does not set") 742 times. The translation checks `kill` before
+`elide`, so G25 hid it until Q5 = O1. The count of G28 refusals (742)
+and of draws whose `kill` was taken (741) are near equal: the window
+server submits the same draw again after each channel error, as in f1.
+Mesa's table names the flag and its compiler never sets it; no public
+source gives what it does.
+
+- **Q8. `iterproj` with `elide` (G28).** O1: take it as `iterproj`
+  without `elide` in a draw's fragment shader, marked TR, as G24 and G25.
+  O2: keep the refusal until a public source or MD4's reference machine
+  says what the flag does. My recommendation is O1: it is the stop in
+  front of the window server's first frame, on the same draws as G25.
+
+Rules: `git status --porcelain` was empty and `just ci::apple-assets`
+exited 0 at `ef65314e3` before n1, and both are checked again on the
+card's last commit. The disk, the run and its logs stayed in `b2906` and
+are removed at the end. What left helios: host times, counts, the
+model's refusal words with the numbers replaced, IOMFB selector names,
+the status and error codes of our command buffers, and the bytes of the
+pixels our program read back.
+
+## GPU YC10. Q8 = O1: `iterproj` with `elide` in a draw's fragment shader (G28, card #2914)
+
+### The change
+
+G28, Q8 = O1, marked TR: `iterproj` with its `elide` flag (bit 46) in a
+draw's fragment shader is taken as `iterproj` without it
+(`draw::iterproj_elide_unread`, called in `draw::build` for the fragment
+stage after G25's `iterproj_kill_unread`). `iter` with `elide` stays
+refused. Tests in `agx/draw_elide_tests.rs`, on the 8-byte `iterproj` of
+Mesa's `varying_array` program with and without bit 46, with bits 46 and
+52 together, and `iter` with bit 46; bit 46 was seen in the YC9 run n1
+(742 refusals). Commit `5f83a4c35`. The merge bar passed on it.
+
+### The runs
+
+On helios in `b2914`, as the account vmlab: vmlab-hv and the disk at
+`5f83a4c35`, b2897's macOS agent, the disk accepted by the checker,
+renderD129 under the GPU's lock, the five endpoints that boot, YC7's
+Metal program and jobs, 600 s unless marked. P1 and P2 are scratch
+probes, never committed (below). Times are host seconds.
+
+| Run | Build | What it showed |
+|---|---|---|
+| r1, r2 | `5f83a4c35` | S30 at 206.3 s and 111.8 s |
+| r3 | `5f83a4c35`, the display on | below |
+| m1 | `5f83a4c35`, the display off | a watchdog panic whose line names `configd` and `userspace`, at 224.5 s |
+| m2 | `5f83a4c35`, the display off | as r3: the same refusals within 12 %, the Metal job not ended |
+| p1, s1 | P1, P2 | S30 at 112.0 s and 109.6 s |
+| t1, t2, t3 | `5f83a4c35`, 1,500 s | S30 at 129.8 s, 103.2 s and 111.2 s |
+| t4 | `5f83a4c35`, 1,500 s, stopped by us at about 650 s | a quiet boot: the agent at 328.4 s, no refusal, 15 vertex jobs, 15 fragment jobs, 16 end-of-tile runs, no `RecoverChannel`, all 12 passes right (below), no swap call, the frame source the boot framebuffer at 20 s, 339 s, 399 s and 519 s |
+| p2 | P1 | no refusal, 15 vertex jobs, 15 fragment jobs, no `RecoverChannel`, all 12 passes right, no swap call |
+| q1 | P1, and the state of the window server | below |
+| s2 | P2, and the state of the window server | below |
+
+r3: the agent at 304.8 s, no panic to the stop at 600.6 s. No `elide`
+refusal. 35,186 vertex jobs, 35,121 `RecoverChannel`, 100 fragment jobs,
+12 end-of-tile runs. From 270 s the window server submits about 110
+vertex jobs a second, each refused and each followed by a channel
+recovery. The refusals, by our words and bit positions:
+
+| Refusal | Count |
+|---|---|
+| G29: `smpf` with bit 30 set, in a draw's fragment shader | 27,872 |
+| G30: `fmul` with bit 47 set, in a draw's fragment shader | 4,680 |
+| G31: a PPP `Fragment control` with bits 20 and 23 (byte 2) set, which no field has | 2,349 |
+| G32: `ffma` with bit 52 set, in a draw's fragment shader | 200 |
+| G37: a kernel launch's image slot with a linear stride not a multiple of 16 (26 at or above the row, 12 below it) | 38 |
+| `smpf` with `kill` in a draw's fragment shader (G33 below) | 9 |
+| a background program that writes a target as Uint | 4 |
+| a kernel launch at an instruction the table does not know | 2 |
+
+Mesa 26.3.1's `AGX2.xml` and `cmdbuf.xml` name none of the bits of G29
+to G32. Swap calls to IOMFB: none, no `A407` and no other swap selector
+(`A034` 50, `A500` 3). The frame source: 1024 by 768, the boot
+framebuffer, 2 colours, at 20 s, 314 s, 374 s and 494 s. The Metal job
+`clear70` started at 355.8 s and had not ended at 600 s: in the flood
+our program's passes did not complete. m2 shows the flood with the
+display off too.
+
+P1 takes G29 to G32 without reading them (`unread`, as G23 does, and the
+`Fragment control` bits in `cmdbuf::UNREAD`). P2 adds what q1 met: `hfma`
+bit 51, `smpf` bit 86, `smpf`'s `kill` cleared in a draw's fragment
+shader as G24 does in a background program, and `Fragment control`'s
+`Unk 1` (bit 9) not held to 1. Both are only to see what the window
+server does past these stops.
+
+| Run | p2 (P1) | q1 (P1) | s2 (P2) |
+|---|---|---|---|
+| The agent | 303.8 s | 317.8 s | 293.5 s |
+| Vertex jobs, `RecoverChannel` | 15, 0 | 21,769, 21,744 | 1,103, 246 |
+| Fragment jobs | 15 | 60 | 892 |
+| Refusals | none | G33 `smpf` with `kill` in a draw 18,066; G34 `hfma` bit 51 2,172; G35 `Fragment control` `Unk 1` 0 where Mesa holds it at 1, 1,414; G36 `smpf` bit 86 115; G37 38 | G38 a PPP `Fragment face` with bits 28 to 30 (byte 3) set 88; G39 `mov` bit 46 75; G40 a draw's fragment shader whose code ends inside an instruction 57; G37 38; G41 a sampler of unnormalised coordinates with a depth comparison 5 |
+| The window server | not read | one `WindowServer`, state R, 2:35.87 of CPU (at 339 to 514 s); one `loginwindow`, state R, 0:01.38; no `WindowServer` crash report | one `WindowServer`, state R, 2:26.08 of CPU (at 300 to 480 s) |
+| Metal passes | all 12 right | not run (the flood) | `clear70`'s 3 right, the rest not run by 600 s |
+| Swap calls | none | none | none |
+| The frame source | the boot framebuffer, 2 colours | the same | the same |
+
+The Metal jobs of t4, on the committed build (bytes in memory order,
+4,096 pixels), all 12 passes status 4, error 0:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | the same | the same |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+**No swap yet.** The boots fall in two kinds, whatever the build. In a
+quiet boot (p2 under P1, t4 on the committed build) the window server
+submits about 15 jobs, nothing is refused, and our passes complete. In
+a boot that draws (r3, m2, q1, s2) it submits draws that are refused,
+again after each channel recovery. Each probe removed the stops it was
+made for and met the next ones. The window server is alive and on the
+CPU in q1 and s2 and has not crashed. In none of the 14 boots did it
+make a swap call.
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G28 | `iterproj` with `elide` | fixed under Q8 = O1, TR: none in r3, m2 |
+| G29 to G32 | `smpf` bit 30, `fmul` bit 47, `ffma` bit 52, `Fragment control` bits 20 and 23 | new in r3: bits no public source names; an operator decision (Q9) |
+| G33 to G36 | `smpf` with `kill` in a draw, `hfma` bit 51, `Fragment control` `Unk 1` = 0, `smpf` bit 86 | new in q1, behind G29 to G32; an operator decision (Q10) |
+| G37 | a kernel launch's linear stride not a multiple of 16, 12 of them below the row | new in r3, 38 in each boot that drew; a rule of our model, to look at in a card of its own |
+| G38 to G41 | `Fragment face` bits 28 to 30, `mov` bit 46, fragment code that ends inside an instruction, an unnormalised sampler with a comparison | new in s2, behind G33 to G36, not studied |
+| The flood | about 110 refused vertex jobs a second from about 270 s, each with a channel recovery; our Metal job does not complete in it | in the boots that draw, and with the refusals: 246 in s2 |
+| S30 | the registry's busy timeout | 7 of 14 boots (r1, r2, p1, s1, t1, t2, t3) |
+
+- **Q9. G29 to G32.** O1: take each bit without reading it, marked TR,
+  as G23 (an `unread` bit in the instruction table, a bit in
+  `cmdbuf::UNREAD`), one commit and one test each. O2: keep the
+  refusals until a public source or MD4's reference machine says what
+  the bits do. My recommendation is O1: in r3 and m2 they are 99 % of
+  the refusals, and with them taken (q1) the same draws go on to the
+  later instructions of G33 to G36. Our own passes do not have these
+  bits: they read back right on the committed build (t4) and under P1
+  (p2).
+- **Q10. G33 to G36.** O1: as Q9, and for G33 take `smpf`'s `kill` in a
+  draw's fragment shader as G24 does in a background program, which
+  revisits Q4 (Q4 kept it refused in draws), and for G35 do not hold
+  `Unk 1` to Mesa's 1. O2: keep them refused. My recommendation is O1
+  for G34 and G36 with Q9, and G33 and G35 as separate answers, because
+  both undo a rule Mesa's driver states (GD8): in s2, with all four
+  taken, the refusals fell from 21,811 (q1) to 269 and the channel
+  recoveries to 246.
+
+### Sources read
+
+Mesa at `mesa-26.3.1` on helios: `src/asahi/isa/AGX2.xml` (`smp`,
+`ffma`, `fmul`, `hfma`, `iterproj`), `src/asahi/genxml/cmdbuf.xml`
+(`Fragment control`, the texture and PBE `Stride`),
+`src/asahi/layout/layout.h`, and the stride packing in
+`src/asahi/vulkan/hk_image_view.c`, `hk_buffer_view.c` and
+`src/gallium/drivers/asahi/agx_state.c`. No Apple binary was read for
+code, disassembled or patched.
+
+### F5 steps 2 and 6, and the slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` exited 0
+at `5f83a4c35` before the runs (`apple-assets-before.log`); both are
+checked again on the card's last commit. The composed disk, the run
+copies, the frames and the logs stayed in `b2914` and are removed at the
+end. What left helios: host times, counts, our model's refusal words
+with the numbers replaced, bit and byte positions, the class of a
+stride (below the row or not, a multiple of 16 or not), IOMFB selector
+names, the status and error codes of our command buffers, the bytes of
+the pixels our program read back, and the names, state letters and CPU
+times of two guest processes and a count of crash reports by name.
+
+The slip: the first count of r3 masked hex values of eight digits or
+more only, so one refusal line ("no instruction of the table matches
+...") printed four hex digits, two bytes of an instruction word of a
+kernel launch's program, into the session. The counter now masks every
+token of hex digits, and no later count printed one. No other Apple
+string or byte left helios.

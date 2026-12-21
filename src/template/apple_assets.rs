@@ -121,6 +121,27 @@ pub fn require(name: &str) -> std::result::Result<std::path::PathBuf, String> {
     ))
 }
 
+/// The directory `rel` of the user's Apple files for a test, as [`require`]
+/// looks a file up: under `VMLAB_APPLE_ASSETS`, else under this checkout's
+/// `hv/apple-assets/`. `Err` holds the words of the skip, which name the
+/// path (card MC12r: the install folder of a version with no restore
+/// image).
+pub fn require_dir(rel: &str) -> std::result::Result<std::path::PathBuf, String> {
+    let dirs = std::env::var_os("VMLAB_APPLE_ASSETS")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("hv/apple-assets")]);
+    for dir in dirs {
+        let path = dir.join(rel);
+        if path.is_dir() {
+            return Ok(path);
+        }
+    }
+    Err(format!(
+        "needs the folder hv/apple-assets/{rel} of the user's Apple files, absent"
+    ))
+}
+
 fn parse_manifest(text: &str) -> Result<Vec<Asset>> {
     let manifest: Manifest = toml::from_str(text).context("hv/apple-assets/MANIFEST.toml")?;
     anyhow::ensure!(

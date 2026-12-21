@@ -223,13 +223,16 @@ impl Asc {
     }
 
     /// The PMP (card #2802): its firmware on endpoint 0x20 (`pmp.rs`),
-    /// its RTKit's buffers through `dma`. Its CPU is stopped until the AP
+    /// its RTKit's buffers through `dma`, its information page at the
+    /// physical address `info_page` and the device information it writes
+    /// into the shared memory of `Configure` (card #2871,
+    /// [`pmp::device_information`]). Its CPU is stopped until the AP
     /// starts it.
-    pub fn pmp(id: impl Into<String>, dma: Dma) -> Self {
+    pub fn pmp(id: impl Into<String>, dma: Dma, info_page: u64, device_info: Vec<u8>) -> Self {
         let id = id.into();
         let rtkit = Rtkit::new(id.clone(), &[pmp::ENDPOINT], dma).labelled("the PMP");
         Self {
-            function: Function::Pmp(Pmp::new(id.clone())),
+            function: Function::Pmp(Pmp::new(id.clone(), info_page, device_info)),
             ..Self::new(id, rtkit)
         }
     }

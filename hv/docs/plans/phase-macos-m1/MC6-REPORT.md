@@ -12749,3 +12749,798 @@ written anywhere.
 - **Q8.** A read-only zeus lease for the next worker on #2815, to read
   the m1n1 device on zeus (`lsusb`, `ls /dev/ttyACM*`) and run the proxy
   client; this card had none and read T7 from the m1n1 side.
+
+# MC12h (card #2815): the real SEP under the m1n1 hypervisor. macOS 13.7.8 reaches its login window, the SEP speaks 600 messages on twelve endpoints, and the list of requests that the SEP model must answer
+
+Card #2815, 2026-12-21. The trace of the real SEP that the operator's
+answer O1 to Q1 of MC12f asks for (MQ9, MQ11): macOS 13.7.8 (the
+volume `vmlab-ventura` of the Mac `m1`) booted under the m1n1 v1.9.9
+hypervisor, driven from zeus over m1n1's USB proxy (MC6u), with every
+access to the SEP's mailbox page and to the PMP's mailbox taken in sync
+mode. How the boot was made to work (a panic and a trapped `msr` of the
+hypervisor's own setup, both fixed in the run tooling) is in
+`M1N1-SETUP.md`, section MC12h, H7 to H11. By Q35 = O2, V6 and MD10 this
+section holds endpoint numbers, endpoint names as the discovery
+announces them, message types, directions, counts, host times and
+offsets only: no data word, no payload byte, no key, no identity value.
+The raw logs stay in the work folder on zeus.
+
+The fields are those of the model's `sep.rs` (T1, T2, T4): the endpoint
+in bits 7 to 0, a tag in bits 15 to 8, the type in bits 23 to 16, a
+parameter in bits 31 to 24 and data in bits 63 to 32. `>` is a message
+of the AP to the SEP, `<` one of the SEP to the AP. Times are seconds
+after the first SEP message, on the host, with every mailbox access
+trapped, so they are stretched against a boot without the hypervisor.
+
+## The result in short
+
+- R1. **The trace is taken**: one boot of 13.7.8 to its login window
+  (run 6, 08:59 UTC; ssh to the guest at five minutes showed
+  `loginwindow` running), 2,113 accesses of the SEP's mailbox, 600
+  messages over 372 s, and the PMP page of #2871 at `Configure_Ack` and
+  again at the end.
+- R2. **Twelve endpoints are announced**, in two waves: `hibe`, `stac`,
+  `cntl`, `xars`, `xarm`, `pnon`, `hdcp` at 1.49 s, after the answer to
+  boot IMG4; `sbio`, `skdl`, `sse `, `scrd` at 3.63 s to 3.66 s and
+  `sks ` at 4.06 s, after the xART manager's first exchanges. Nine of
+  them carry traffic; `xars`, `sse ` and `hibe` carry none in this boot.
+- R3. **The key store (`sks `, endpoint 0x12) is the largest service**:
+  104 requests of 14 kinds, each answered, plus 6 messages the SEP sends
+  by itself. Its layout differs from the other endpoints' (T9).
+- R4. **The model differs from the real SEP** in the order of the boot
+  conversation, the second wave of the discovery, the set-up of eight
+  endpoints rather than three, and every service; the list in "The
+  requests that the SEP model must answer" has each step, and "The cards
+  that follow" the work.
+
+## The trace (T)
+
+- T1. **The boot conversation** (endpoints 0xff and 0xfe, 0 s to
+  1.11 s), in order: `>` 0x1b, `<` 0x7f; `>` 0x02, `<` 0x66; `>` 0x05,
+  `<` 0x69; `>` 0x02, `<` 0xd2, `<` 0x66; `>` 0x06 (boot IMG4);
+  `>` 0x1c on endpoint 0xfe (the shared memory); `<` 0x6a. The
+  invalidation of the HMAC (0x1b and 0x7f) is the first message of the
+  boot, not the last step of the lockdown as on the model with 13.5
+  (MC6g). The shared memory goes on endpoint 0xfe with the type 0x1c,
+  where Linux uses 0x18 and the 13.5 kernel on the model 0x14.
+- T2. **The discovery** (endpoint 0xfd, 24 messages): for each endpoint
+  the type 0 (the name, the endpoint as the parameter) at once followed
+  by the type 1 (started), in the order of R2. There is no third type.
+- T3. **The control endpoint** (`cntl`, 0x00): right after the first
+  wave the SEP sends `<` 0x0d (the system is up, the model's
+  `CONTROL_ALIVE`) and `<` 0x29; then the AP sends `>` 0x14, answered
+  `<` 0x01, and `<` 0x10 comes once with the first set-up. Before the
+  first message to each of eight endpoints the AP sets up its buffers
+  with `>` 0x04, 0x02, 0x05, 0x03, each answered `<` 0x01, in this
+  order of endpoints: `hdcp` 1.75 s, `xarm` 1.85 s, `stac` 1.87 s,
+  `skdl` 3.68 s, `sbio` 3.71 s, `sks ` 4.07 s, `scrd` 6.00 s, `pnon`
+  6.94 s. 32 set-up requests, 33 acknowledgements.
+- T4. **HDCP** (`hdcp`, 0x0e, 1.78 s to 1.83 s): eight requests
+  `>` 0x00; the first is answered `<` 0x00, the seven others `<` 0x08.
+- T5. **The trusted accessory endpoint** (`stac`, 0x18): `>` 0x0f is
+  returned as it is (the model's `STAC_PING`), then `>` 0x0b at 1.92 s,
+  answered `<` 0x0b only at 3.76 s, after the xART manager has fetched.
+- T6. **The xART manager** (`xarm`, 0x13, 1.52 s to 7.02 s; the xART
+  and its gigalocker). The SEP sends `<` 0x0e once by itself (1.52 s,
+  before the control's `alive`). From 3.25 s the AP sends `>` 0x00 (a
+  fetch request in the model's table) 20 times, and the SEP answers
+  with `<` 0x05 (done) 15 times, `<` 0x00 twice, `<` 0x13 once and
+  `<` 0x07 (an error) once. The SEP also sends `<` 0x1d five times at
+  3.63 s to 3.66 s, among the four names `sbio`, `skdl`, `sse `,
+  `scrd` of the second wave, and the AP sends `>` 0x16 five times
+  between 3.64 s and 3.75 s. `xars` (0x10) is announced and never
+  used.
+- T7. **`skdl`** (0x17): the AP
+  sends `>` 0x01 at 3.74 s, the SEP answers `<` 0x01 at 4.06 s, then
+  `>` 0x06 and `<` 0x06.
+- T8. **Secure biometrics** (`sbio`, 0x08, 7.56 s to 8.99 s): 60
+  requests of 29 types, each answered with the type of its request, and
+  one `<` 0x00 that nobody asked for. The types and their counts: 0x01
+  2, 0x15 2, 0x16 2, 0x17 2, 0x18 2, 0x19 1, 0x1f 2, 0x28 1, 0x2b 2,
+  0x2d 1, 0x31 3, 0x32 3, 0x33 1, 0x36 1, 0x39 1, 0x42 2, 0x48 1, 0x5b
+  4, 0x5c 2, 0x5d 2, 0x5f 4, 0x63 5, 0x6a 2, 0x6b 3, 0x6e 1, 0x6f 1,
+  0x73 1, 0x79 3, 0x7c 3. The run from 0x17 to 0x1f comes twice.
+- T9. **The key store** (`sks `, 0x12, 4.10 s to 372 s). In this
+  endpoint the second byte is the command (the reply has it with bit 7
+  set), the third byte a sequence number that rises by one per request
+  and is the same in its reply, and the fourth byte of the reply its
+  status (0 for success). The 14 commands, with their requests and the
+  status of their replies: 0x48 31 (all 0), 0x04 25 (all 0xfd), 0x19
+  12 (all 0xfd), 0x41 7 (5 0, 2 0xfb), 0x32 6 (0), 0x47 5 (0), 0x10 5
+  (4 0, 1 0xfe), 0x45 4 (3 0xfe, 1 0xed), 0x22 3 (0), 0x44 2 (0), 0x4d
+  1 (0), 0x2a 1 (0), 0x0a 1 (0xff), 0x09 1 (0). The SEP sends six
+  messages by itself with the command 0 (four with status 1, one with
+  0) or 0x09.
+  The order, as runs of one command: 0x4d, 0x2a, 0x22 x2, 0x0a, 0x32,
+  0x48 x3 (4.10 s to 4.17 s); 0x41, 0x48, 0x47, 0x10 x2 (4.78 s); then
+  to 9.2 s 0x48 and 0x32 alternate several times, and the group 0x41,
+  0x48, 0x47, a message of the SEP, then 0x10 comes three times (6.79 s
+  to 7.33 s); 0x22 once;
+  the first 0x04 and 0x19 at 7.33 s and 7.93 s; 0x44 x2, 0x41 x2 (0xfb)
+  and 0x19 x4 at 8.9 s to 9.2 s. From 41 s on 0x04 comes about every
+  30 s. At 124 s and 312 s two bursts: 0x19, 0x04 and 0x45 (0xfe) at
+  124 s, 0x48 at 135 s, 0x09 at 145 s; 0x41, three messages of the SEP,
+  0x19 x6 and 0x04 x6, 0x48 and 0x45 (0xed) at 312 s.
+  The guest's console names the same kind of work in the key store's
+  driver: the data volume's mapping (four times), a command answered 0
+  (four times), and refusals of its user client to processes that ask
+  with no user session, as a login window has none.
+- T10. **The credential manager** (`scrd`, 0x0a, 6.02 s to 9.90 s): 24
+  requests (`>` 0x08 2, 0x09 5, 0x0c 8, 0x17 1, 0x18 5, 0x42 2, 0x55 1)
+  and 24 messages of the SEP (`<` 0x00 10, 0x01 6, 0x15 4, 0x43 1, 0xb0
+  3).
+- T11. **The boot policy** (`pnon`, 0x15, 6.96 s to 11.09 s): 19
+  requests (`>` 0x20 10, 0x24 1, 0x28 1, 0x30 7) and 19 messages of the
+  SEP (`<` 0x20 2, 0x24 3, 0x50 14).
+- T12. **The PMP page of #2871** (its O3, the layout only): the page
+  that `Configure_Ack` names, read at the acknowledgement (93 nonzero
+  words) and at the end (126): +0x0 is zero both times; of +0x400 to
+  +0x413 the words at +0x400 and +0x410 are nonzero, +0x404 to +0x40f
+  zero; +0x800 to +0x80f nonzero; +0xa00 to +0xa03 zero, so +0xa02 is
+  0. The nonzero words of the first read lie at +0x20 to +0xab, +0x400
+  to +0x557, +0x800 to +0x80f, +0x848 to +0x957, +0xa38 to +0xa57 and
+  +0xb0c to +0xc0b; between the two reads only words in +0x8 to +0xaf,
+  +0x208 to +0x21f, +0x270 to +0x2a7 changed. The `Configure` message's
+  value is an I/O address through `dart-pmp`, not a page number: read
+  as an address it gives 64 KiB (1,063 nonzero words, of which only
+  +0x43b0 to +0x444f changed by the end), read as a page it faults. The
+  PMP mailbox had 352 messages on endpoint 0x20, among them 153 of the
+  type 0x20f and 72 pairs 0x204 and 0x205 (the type as bits 44 to 56 of
+  the message, as `pmp_trace.py` reads it).
+
+## The requests that the SEP model must answer
+
+In the order of the trace. Each step names the request, the answer the
+real SEP gave, and what the model does today (`sep.rs` at `next`).
+
+1. `>` 0xff 0x1b (HMAC invalidation) as the first message: `<` 0x7f.
+   The model answers it in every stage, so the order needs no change.
+2. `>` 0xff 0x02 (status): `<` 0x66. Model: the same.
+3. `>` 0xff 0x05 (boot TZ0): `<` 0x69. Model: `<` 0x69 then `<` 0xd2
+   at once. The real SEP sends 0xd2 only after the next status request,
+   followed by a second 0x66.
+4. `>` 0xff 0x02: `<` 0xd2, `<` 0x66. Model: `<` 0x66.
+5. `>` 0xff 0x06 (boot IMG4) and `>` 0xfe 0x1c (shared memory): `<`
+   0x6a. Model: takes 0x18 and 0x14, not 0x1c (the 13.5 kernel on the
+   model sends 0x14; 13.7.8 sends 0x1c).
+6. The discovery of the first wave, the type 0 and the type 1 per
+   endpoint: `hibe`, `stac`, `cntl`, `xars`, `xarm`, `pnon`, `hdcp`.
+   Model: announces every endpoint with a name in one wave.
+7. `<` 0x13 0x0e, then `<` 0x00 0x0d (alive) and `<` 0x00 0x29.
+   Model: sends 0x0d only.
+8. `>` 0x00 0x14: `<` 0x01. Model: no answer (a log line).
+9. The set-up of `hdcp`, `xarm`, `stac` (four requests each, each `<`
+   0x01). Model: answers the four set-up requests on any endpoint.
+10. `hdcp`: eight `>` 0x00, answered `<` 0x08 (seven) and `<` 0x00
+    (one). Model: no answer.
+11. `stac`: `>` 0x0f returned; `>` 0x0b answered `<` 0x0b after the
+    xART fetch. Model: answers 0x0f only.
+12. `xarm`: the SEP's `<` 0x0e at the start; the AP's 20 fetch
+    requests `>` 0x00, answered 0x05, 0x00, 0x13 or 0x07 as in T6; the
+    five `<` 0x1d among the names of the second wave, and the AP's five
+    `>` 0x16. Model: answers nothing on `xarm`.
+13. The second wave: `sbio`, `skdl`, `sse `, `scrd` (among the five
+    0x1d of `xarm`), then `sks ` after more `xarm` fetches.
+14. The set-up of `skdl`, `sbio`, `sks `, `scrd`, `pnon`, each before
+    its first request.
+15. `skdl`: `>` 0x01, `<` 0x01; `>` 0x06, `<` 0x06.
+16. `sks `: the 104 requests of T9, each answered with its command
+    and bit 7, the same sequence number and a status.
+17. `scrd`: the 24 requests of T10.
+18. `pnon`: the 19 requests of T11.
+19. `sbio`: the 60 requests of T8, each answered with its own type.
+20. `sks ` again from 41 s: 0x04 about every 30 s, and the bursts of
+    124 s and 312 s.
+
+The trace gives the order, the types, the counts and the statuses. It
+does not give what a request carries or what an answer must carry: the
+data words and the out-of-line buffers were not read out (Q35 = O2).
+
+## The cards that follow (for the leader to file)
+
+- K1. **The boot conversation and the discovery of 13.7.8** (steps 1
+  to 9, 13 and 14): the order of 0xd2, the shared memory's 0x1c, the
+  discovery in two waves with the second after the xART fetch, the
+  control's 0x29 and its answer to 0x14. It needs the model's kernel
+  version decided first: the model boots 13.5 and the trace is of
+  13.7.8 (K7).
+- K2. **The xART manager and its storage** (step 12): the fetch
+  conversation on `xarm` and the five 0x1d around the second wave.
+  The model must keep the xART's store per machine (MQ6 = O1). It
+  needs the content of the fetch, which this trace does not have (K7).
+- K3. **The key store** (steps 16 and 20): the 14 commands of `sks `
+  with the trace's statuses, the sequence byte and the six messages of
+  the SEP, so that the data volume mounts and the data protection
+  starts. The largest card; it needs the formats of the requests (K7).
+- K4. **The small services** (steps 10, 11, 15): `hdcp`'s eight
+  requests, `stac`'s 0x0b and `skdl`'s two pairs, answered with the
+  trace's types.
+- K5. **The boot policy, the credential manager and secure
+  biometrics** (steps 17 to 19): `pnon`, `scrd` and `sbio` with the
+  trace's types and counts. `pnon` first: kernelmanagerd waits on it
+  (MC12o, S30).
+- K6. **The m1n1 hypervisor fixes as a patch** (H9, H10 of
+  `M1N1-SETUP.md`): the guest's `phys_base` below m1n1 with iBoot's
+  data mapped through, the shadow of a trapped `msr` that m1n1 cannot
+  pass, and no disassembly in the context print, in the repo beside the
+  proxy build, so that the next trace runs from the repo.
+- K7. **A question for the operator**: the model needs what the
+  requests carry (K2, K3). Q35 = O2 keeps payload bytes on zeus and
+  helios. The options are a second trace whose summary gives the
+  structure of each request's data and buffers (lengths, which words
+  are constant, which are addresses) and no value, or a run of the
+  model against the trace's order with the kernel's own logs as the
+  only check.
+
+## The handling of the files
+
+The 13.7.8 kernel collection went from m1 to zeus as before (Q11, P3 of
+`M1N1-SETUP.md`), SHA-256 equal on both sides, the copy on m1 removed;
+it and its two unpacked forms were removed from zeus at the end. The raw
+logs (the mailbox accesses, the hypervisor's log, the guest's console,
+the PMP pages) stay in `/home/wil/b2815/raw*` on zeus and left it for no
+other machine; only the summaries above came into the session. No
+Apple binary was disassembled or patched. The guest's console was read
+for the panic line, the names at the start of its lines and the counts
+of its key store lines. The panic's address was compared with the
+hypervisor's layout on zeus, and only the result came out. No 26.6
+volume was written; `bless --nextonly` to `vmlab-ventura` before each
+run, and macOS 26.6 started after each.
+
+## Sources read (MC12h)
+
+m1n1 v1.9.9 and its main branch at `1c6e5d8` (MIT):
+`proxyclient/m1n1/hv/__init__.py` (`load_raw`, `handle_msr`,
+`handle_impdef`, `bt`), `proxyclient/tools/run_guest.py`,
+`proxyclient/m1n1/adt.py`, `proxyclient/m1n1/proxyutils.py`,
+`src/heapblock.c`, `src/cpu_regs.h` (the CTRR register names). XNU
+8796.141.3 (open source), `osfmk/arm64/arm_vm_init.c` (`phystokv`).
+`sep.rs` of this repo and MC12g and MC12o of this report. Nothing was
+copied.
+
+# MC12q (card #2907): the SEP model answers in the order and with the types of the real SEP's trace (MC12h); the answer of the kext deny list is left out because it holds a driver start, and 5 of 5 boots reach the agent
+
+Card #2907, 2026-12-21. Base: `next` at `1f6336f6f`. The list "The
+requests that the SEP model must answer" of MC12h (card #2815, read
+from that branch's checkout on helios, as it is not yet on `next`) gives
+the requests, and this card made `sep.rs` answer them where the trace
+gives enough. Work folder on helios: `b2907`; the pairs of request and
+reply were read from the raw trace on zeus by our own scripts in
+`/home/wil/b2907`, which print endpoint numbers, tags, types, counts,
+orders and yes or no answers only (Q35 = O2). By V6 and MD10 this
+section holds those, host times and the model's own log. No data word of
+the trace is in it or in the code.
+
+## The result in short
+
+- R1. **The premise of the card differs in two points.** Helios has only
+  the 13.5 restore image (`apple-assets/macos/13.5`), so the boots ran
+  the 13.5 composed disk, whose kernel is not the kernel of the trace.
+  The operator allowed a download of the 13.7.8 (22H730) restore image
+  (worklog, 10:44), but Apple published no restore image of it: for the
+  J293, the J274 and the J313 the newest macOS 13 restore image that
+  api.ipsw.me lists is 13.6 (22G120), Apple's macOS restore image feed
+  on `mesu.apple.com` and its software update catalog have no build
+  22H730, and the 13.7.8 of the trace was installed on `m1` from
+  `Install macOS Ventura.app`, not from a restore image (`M1N1-SETUP.md`,
+  "The install of macOS 13.7.8 (I)"). The composer takes a restore
+  image only (Q2). The operator chose O1 of Q2 (2026-12-21): the 13.7.8
+  disk is made from the installer on `m1` by card #2911, and this card
+  is judged on 13.5 (the leader's hand-off of 2026-12-21). R6 lists the
+  answers of the trace that the 13.5 boots do not exercise. And S24 and
+  S27 are fixed on `next` (MC12l, MC12k), and MS5e reached the agent 20
+  of 20.
+- R2. **5 of 5 boots reach the agent** (r1 to r5, the tip `f1b162634`,
+  8 vCPUs, 8 GiB, no display, no `gpu`, one at a time): `hello` at
+  237.0 s to 277.0 s (median 246.6 s), `/bin/echo` exits 0 in each, no
+  panic line. S24 and S27 do not come. MS5e had 181.6 s to 248.5 s (median
+  216.0 s) at a host load of 3 to 9; this card's boots ran at 10 to 13,
+  and the baseline of `next` (n1, alone, load 14 to 16) had no agent by
+  330 s.
+- R3. **The model now follows the trace** in the boot conversation (the
+  0xd2 after the next get status, the shared memory as 0x1c), the
+  discovery (twelve names in two waves, each name at once followed by
+  its start, the sizes of the trace), the control endpoint (0x0d and
+  0x29, the answer to 0x14, the 0x10 of the first set-up), the xART
+  manager's first message, and an answer of the trace's type to each
+  request of `hdcp`, `stac`, `sbio`, `scrd`, `pnon` and `sks `.
+- R4. **One answer is left out (D3):** the kext deny list's echo of
+  0x01, which the real SEP sends, holds a driver start of the 13.5 kernel
+  without end, and the boot panics with the IOKit busy timeout at about
+  110 s (e1, i1). Without it (j1, k1, r1 to r5) the boot reaches the
+  agent.
+- R5. **The services answer, and the kernel does not go on as with the
+  real SEP**, because the answers carry no data (F4). The kernel needs
+  what the answers carry (K7 of MC12h).
+- R6. **What the 13.5 boots do not exercise** (from the model's log of
+  r1 to r5, below). These answers are tested by the unit tests of D1
+  only, until the 13.7.8 boots of #2911:
+  - the shared memory as 0x1c: the 13.5 kernel sends 0x14;
+  - the kext deny list: D3 is measured on 13.5 only, so whether the
+    13.7.8 kernel needs the echo of 0x01 that the real SEP sends is open;
+  - `hdcp`: requests 2 to 8 of T4 (13.5 sends one);
+  - `scrd`: 0x17, 0x18, 0x42 and 0x55 of T10 (13.5 sends 0x08, 0x09 and
+    0x0c);
+  - `pnon`: 0x24, 0x28 and 0x30 of T11 (13.5 sends only 0x20);
+  - `sks `: 8 of the 14 commands of T9, among them 0x48, 0x32 and 0x41
+    (13.5 sends 6);
+  - `sbio`: all 29 types of T8 (13.5 sends no request);
+  - `xarm`: only its first message is modelled (D2), and 13.5 answers it.
+  Some of these may stay away on 13.7.8 too, because the answers carry
+  no data (R5).
+
+## What the trace gives beyond the list (F)
+
+Read on zeus from `b2815/raw/sep-mmio.jsonl` (run 6 of MC12h):
+
+- F1. Every reply of the SEP keeps the tag of its request, except
+  HDCP's, whose replies have tag 0, and the xART manager, where the SEP
+  sends and the AP answers with the type 0 and the SEP's tag: the SEP
+  leads that conversation (tags 1 to 0x14).
+- F2. The 0xd2 of the boot ROM has tag 0. The control endpoint's 0x0d,
+  0x29 and 0x10 have tag, parameter and data 0. The xART manager's 0x0e
+  has tag 2 and data 0.
+- F3. The sizes of the discovery's start message: 0 for `cntl`, T1's
+  0x2020202 for `xars`, `xarm` and `stac`, T1's 0x1010101 for `hibe`,
+  `sse `, `hdcp`, `sbio`, `scrd` and `skdl`, and two sizes T1 does not
+  list: 2, 1, 2, 1 pages for `sks ` and 5, 5, 7, 7 for `pnon`.
+- F4. Where the trace has data: the answer to the control's 0x14 has a
+  small nonzero word; HDCP's first answer has one; every successful
+  answer of `sks ` has a word of at least 0x10000, every failed one 0.
+  `sbio`, `scrd` and `pnon` answer with data 0. The model's answers have
+  data 0 throughout (mark D).
+- F5. Answers by type: `pnon` 0x20 to 0x50, 0x24 to 0x20, 0x28 to 0x24,
+  0x30 to 0x50 (4 of 7; the others 0x24 and 0x20); `scrd` 0x08 to 0x00
+  (one of two; the other 0x43), 0x09 to 0x01, 0x0c to 0x15 (4 of 8; 3
+  0x00, 1 0x01), 0x17 and 0x18 to 0x00, 0x42 and 0x55 to 0xb0. `sbio`
+  answers each type with its own. Where the trace has more than one
+  answer to a type the model gives the most frequent one (mark D).
+
+## The changes (`sep.rs`; the tests in `sep/tests.rs`)
+
+- D1. `4d991b5b7` and `35b119dc4`: the order and types of MC12h items 1 to
+  19, as R3 says, each with a test written from the trace's structure:
+  `the_conversation_of_the_13_7_8_kernel_follows_the_real_seps_order`
+  (the 12 messages of T1), the table `TRACE_INTO_SYSTEM` (the 27
+  messages after the answer to boot IMG4),
+  `the_discovery_names_the_twelve_endpoints_of_the_trace`,
+  `the_discovery_says_that_each_named_endpoint_has_started` (F3),
+  `the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers`
+  (32 requests and 33 messages of T3, the trace's order of endpoints),
+  `hdcp_answers_its_eight_requests_as_the_trace_does` (T4),
+  `secure_biometrics_answers_each_request_with_its_own_type` (T8, 29
+  types, 60 requests),
+  `the_credential_manager_and_the_boot_policy_answer_by_type` (T10,
+  T11) and
+  `the_key_store_answers_each_command_with_its_sequence_and_status`
+  (T9, 14 commands, 104 requests, the first 14 in the trace's order).
+- D2. Not modelled: the xART manager's fetch after its first message (the
+  SEP leads it with data the trace does not have, K2), the second wave's
+  wait for that fetch (the model names the second wave at once), and the
+  six messages the key store sends by itself.
+- D3. `f1b162634`: the kext deny list gets no answer (R4), test
+  `the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none`.
+
+## The runs
+
+The 13.5 disk composed on helios from the branch (the checker: 0
+violations), a copy-on-write copy a boot, 8 vCPUs, 8 GiB, `com2`, no
+display, no `gpu`. The client of MS5e says `hello` from 8 s and runs
+`/bin/echo`. Scratch switches of the model (never committed) for the
+bisection. Times are host seconds from the start of vmlab-hv.
+
+| Run | Model | Alone | End |
+|---|---|---|---|
+| a1 | D1 (`35b119dc4`) | yes | no agent by 330 s, no panic, 5,240 console lines |
+| n1 | `next` at `5ae1bbd97` | yes | no agent by 330 s, no panic, 6,664 console lines (load 14 to 16) |
+| c1, c2, d1, d2 | D1 with parts off | two at a time | IOKit busy timeout at 116 to 129 s; not comparable |
+| e1 | D1, the old 7 names, no service answers | yes | IOKit busy timeout, 109.6 s |
+| f1 | e1 without stac 0x0b, the skdl echo, the 0x14 answer, 0x10, 0x29, the xART 0x0e | yes | agent at 261.3 s |
+| g1, h1 | e1 without (stac 0x0b, skdl, 0x14), without (skdl, 0x14) | yes | no panic at 200 s and 170 s, stopped |
+| i1 | e1 without the 0x14 answer | yes | IOKit busy timeout, 102.6 s |
+| j1 | e1 without the skdl echo | yes | agent at 248.2 s |
+| k1 | D1 without the skdl echo | yes | agent at 226.9 s |
+| r1 | D3 (`f1b162634`) | yes | agent at 277.0 s, exit 0, no panic |
+| r2 | D3 | yes | agent at 244.8 s, exit 0, no panic |
+| r3 | D3 | yes | agent at 237.0 s, exit 0, no panic |
+| r4 | D3 | yes | agent at 254.5 s, exit 0, no panic |
+| r5 | D3 | yes | agent at 246.6 s, exit 0, no panic |
+
+## The SEP's endpoints in r1 to r5 (the model's log)
+
+The same in each run but the counts of `sks ` and `pnon`:
+
+- The boot ROM: 0x1b, 0x02 twice, 0x05, 0x06, each answered; the shared
+  memory as 0x14 (the 13.5 kernel), answered with 0x6a.
+- The control endpoint: 0x14 answered, 8 set-ups of 4 requests, each
+  answered.
+- `stac`: 0x0f and 0x0b, answered. `skdl`: 0x01, no answer (D3).
+  `xarm`: the AP's answer to the SEP's 0x0e, one message, taken.
+- `hdcp`: one request, answered with 0x00; no second request.
+- `scrd`: 0x08, 0x09, 0x0c, answered; no fourth.
+- `pnon`: 0x20 15 or 16 times, each answered with 0x50; never 0x28 or
+  0x30 as in the trace.
+- `sks `: 9 to 12 requests of the commands 0x4d, 0x2a, 0x22, 0x04, 0x44
+  and 0x19, each answered; never 0x48, 0x32 or 0x41, which come early in
+  the trace.
+- `sbio`: no request.
+
+So with answers of the right type and no data the kernel's clients stop
+or ask again where the trace's AP went on. That is K7 of MC12h.
+
+## For the operator
+
+- **Q1 (K7 of MC12h).** The services need what the answers carry: the
+  data word of the control's 0x14, of HDCP's first answer, of each
+  successful `sks ` answer, the out-of-line buffers, and the xART
+  fetch. The trace of Q35 = O2 has none of it. The options are those of
+  K7: a second trace whose summary gives the structure of each answer's
+  data and buffers (lengths, which words are constant, which are
+  addresses), with no value; or the model as it stands, with the
+  kernel's own logs as the only check.
+- **Q2 (answered).** No restore image of 13.7.8 exists to download
+  (R1). The options were: O1, take the 13.7.8 boot files and system from
+  the installer on `m1` to helios and give the composer a reader of the
+  installer's format; O2, compose 13.6 (22G120); O3, keep 13.5. The
+  operator chose O1 (2026-12-21). It is card #2911, and the 13.7.8 boots
+  of this model follow there, with the answers of R6.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `35b119dc4`, the
+  clean checkout's `git status --porcelain` empty. After the work: exit
+  0 at `a6c94795a`, `git status --porcelain` empty.
+- The composed disk, the boot set, the runs and their logs stayed in
+  `b2907` on helios and are removed at the end; no VM of the card is
+  left. The raw trace stayed in `b2815` on zeus; only the summaries of
+  F1 to F5 left it.
+- No Apple binary was read for code, disassembled or patched (MD2, MD3),
+  and no setting turns a check of the guest off (ST5).
+
+## Sources read (MC12q)
+
+None outside the repo: `sep.rs`, sections MC12g, MC12l, MC12o and MS5e
+of the reports, MC12h on the branch of card #2815, and the trace's
+structure through our own scripts.
+
+# MC12r (card #2911): a 13.7.8 disk composed on helios from the Ventura install on m1. All three boots reach the agent, with no stop
+
+Card #2911, 2026-12-21, Q2 of #2907 = O1. Base: `next` at `5ae1bbd97`.
+Work folder on helios: `b2911`. By Q35 = O2, V6 and MD10 this section
+holds names, counts, sizes and host times only: no digest, no identity
+value, no part number of an Apple file, no byte or string of one. Apple
+publishes no restore image of 13.7.8, so the composer now also reads an
+**install folder**: the files of a version taken from its installer and
+from a system that installer installed.
+
+## The result in short
+
+- R1. **The map** (task 1): of the five things the composer reads from
+  the 13.5 restore image, the installer app on m1 holds the boot set and
+  the root hash file; the system volume and the OS cryptex exist only in
+  the installed `vmlab-ventura` (M1 to M5).
+- R2. **The copy** (task 2): `/home/vmlab/apple-assets/macos/13.7.8` on
+  helios holds the seven files of an install folder and their
+  `SHA256SUMS`, read-only, beside `13.5`, which is unchanged. Each file
+  taken as a file is equal on helios to the digest m1 took of its source.
+- R3. **The reader and the selector** (task 3): `template::macos`'s
+  `Version` (13.5, the default, or 13.7.8; `VMLAB_MACOS_VERSION` in the
+  tests), `InstallFolder` and `compose_install`/`prepare_install`, with
+  four unit tests on made-up files.
+- R4. **The disk** (task 4): composed on helios in 296 s, 48 GiB, the
+  checker of MC12a accepts it (0 violations), 18 cache files of the OS
+  cryptex on the system volume (10.9 GB), the four DriverKit ones among
+  them.
+- R5. **The boots**: three boots, 8 vCPUs, 8 GiB, `com2`, no display and
+  no `gpu`. Each reaches the agent: hello at 241.9 s, 185.0 s and 194.8 s
+  after the start of the boot, `ps` through the agent counts 142, 137
+  and 133 processes, and no boot writes a panic line (r1 to 900 s, r2
+  and r3 to 600 s). No stop was found.
+
+## The map (task 1)
+
+| | What the composer reads | 13.5: the restore image | 13.7.8: the source on m1 |
+|---|---|---|---|
+| M1 | The boot set of the J274 (kernel file, device tree, static trust cache, SEP firmware) | members of the IPSW | `AssetData/boot` of the zip in the installer's `SharedSupport.dmg`: the same four members of the J274's build identity |
+| M2 | The root hash file of the OS image | a member of the IPSW | `AssetData/boot/Firmware` of the same zip, the file of the identity's `OS` image |
+| M3 | The system volume, an APFS container | the `OS` member, a UDIF image | **not in the installer**: its `OS` image is not in the zip, which carries the system as `payloadv2` archives. Taken from the installed `vmlab-ventura` (T2) |
+| M4 | The OS cryptex, an APFS container | a member of the IPSW | **not in the installer** as an image. Taken from `cryptex1/current` of `vmlab-ventura`'s folder on the shared Preboot volume, a raw APFS container (4.5 GB) |
+| M5 | The agent of MC13 | the build's | the same |
+
+The source of each file: the installer app (`/Applications/Install macOS
+Ventura.app`, its `SharedSupport.dmg` attached read-only) for M1 and M2;
+the installed system `vmlab-ventura` for M3 and its Preboot for M4.
+
+## The copy (task 2)
+
+- T1. **The route.** m1 reaches helios directly. An unprivileged `smbd`
+  of the vmlab account on helios (`10.3.0.2:4911`, allowed from m1's two
+  addresses only, one share in `b2911/xfer`, one account with a password
+  made for the card) was mounted on m1 with `mount_smbfs` at
+  `/tmp/b2911m`. Every file went from m1 to that share and to no other
+  machine; zeus was not used.
+- T2. **The system volume is encrypted at rest** (`diskutil apfs list`:
+  `FileVault: No (Encrypted at rest)`), so a copy of the raw blocks of
+  the container gives no readable volume, and the container also holds
+  the volumes of 26.6. The volume group was read through APFS instead:
+  `hdiutil create` made a UDIF read/write image of 40 GiB (GPT, one APFS
+  container) on the share, and `asr restore --source
+  /Volumes/vmlab-ventura --target <the image's volume> --erase` (as root)
+  replicated the group into it: `Restore completed successfully`. A
+  sparse bundle on the share failed (`RPC version wrong`); a UDIF
+  read/write image works and stays sparse on helios (26 GB allocated).
+  The replica's container has four volumes (System, Data, Preboot,
+  Recovery), none encrypted; its system volume says `Sealed: Broken`,
+  which the composer does not need, since it seals the volume again
+  (`reseal.rs`).
+- T3. **The checks**, on helios: each of the five boot files and the
+  cryptex is equal by SHA-256 to the digest m1 computed of its source
+  (the zip member, the Preboot file) as it sent it. The replica is a
+  written target with no source file, so it has no such check; the
+  composer's reader and the checker judge it. `SHA256SUMS` of the folder
+  was made on helios and is checked by every compose. The SEP firmware
+  of 13.7.8 has the size of 13.5's, and is another file.
+- T4. **The rate**: about 4 MB/s for the replica over the share, 75
+  minutes for 26 GB; the cryptex went faster once alone.
+
+## The reader and the selector (task 3)
+
+- D1. `Version` in `src/template/macos.rs`: `13.5` (the default) or
+  `13.7.8`, `parse` refusing another name with the list, `from_env` for
+  `VMLAB_MACOS_VERSION`, `folder` (`macos/<version>`) and `from_install`
+  (13.7.8). The template build (`prepare`) stays on 13.5.
+- D2. `InstallFolder`: the folder's files under fixed names of ours
+  (`macos-kernelcache.im4p`, `macos-devicetree.im4p`,
+  `macos-static.trustcache`, `macos-sep-firmware.im4p`, the names the
+  boot set is sealed under; `os.root_hash`; `system.dmg`;
+  `os-cryptex.dmg`) and the list `SHA256SUMS`. `open` refuses a folder
+  without its list, a file its list does not name and an absent file, by
+  name; `check` compares each file with the list (the two images only in
+  a full check). No size or digest of a 13.7.8 file is in the repository:
+  the folder carries them. `INSTALL_SET` is `BOOT_SET` without facts, the
+  trust cache on the Preboot volume under the folder's own image name.
+- D3. `compose_install` reads the system image through
+  `disk::user_container` (raw or UDIF, a GPT with one APFS container),
+  takes its one volume of the system role, and the cryptex and the root
+  hash file from the folder; `compose_disk` and it share
+  `compose_container`. `prepare_install` checks the folder, copies the
+  boot set beside the disk and composes it.
+- D4. The tests: `the_version_selector_defaults_to_13_5_and_takes_13_7_8`,
+  `the_install_set_carries_the_sealed_names_and_no_facts`,
+  `a_build_from_an_install_folder_runs_through_the_composer` (the system
+  image raw and in UDIF; the checker, the system volume, the cryptex's
+  cache, the boot set and the root hash file on the Preboot volume, the
+  boot volume's seal), `an_install_folder_that_lacks_or_differs_is_refused_by_name`.
+  On the user's files, `the_users_restore_image_composes_a_disk_the_checker_accepts`
+  composes the install folder with `VMLAB_MACOS_VERSION=13.7.8`
+  (`VMLAB_MACOS_DISK` gives its size), and its checks after the compose
+  are shared by both versions.
+
+## The boots (task 4)
+
+The disk of R4, a copy-on-write copy a boot, the boot set of the folder,
+the harness of b2906 (`mboot.py`, `agent2.py`, the jobs `ps` and
+`echo`), vmlab-hv of the card's tip, stop at a panic line or at the time.
+
+| Run | Hello of the agent | `ps` count | End |
+|---|---|---|---|
+| r1 | 241.9 s | 142 | the time, 900 s, no panic line |
+| r2 | 185.0 s | 137 | the time, 600 s, no panic line |
+| r3 | 194.8 s | 133 | the time, 600 s, no panic line |
+
+Times are host seconds after the start of the boot. No first stop was
+seen, so none is named; the SEP, PMP and GPU work of #2907, #2871 and
+#2906 is outside this card.
+
+## Questions for the operator (MC12r)
+
+- Q1. The 13.7.8 folder is not an entry of `hv/apple-assets/MANIFEST.toml`:
+  it is a folder made on a Mac by a route, not a file a user downloads,
+  and the manifest's check wants each entry's path named in the manual
+  and PRD §22.9. O1: leave it out until 13.7.8 is a version users build
+  (recommended). O2: an entry for the folder now, with the manual's and
+  the PRD's lines.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `5ae1bbd97`,
+  `git status --porcelain` of the clean checkout empty. After: see the
+  card's result.
+- On m1 nothing was written to a volume of 26.6, to `vmlab-ventura` or
+  to a recovery container but the mount point `/tmp/b2911m` (removed)
+  and two small lists in `/tmp` (removed). The installer's image was
+  attached read-only and detached; the replica's image was detached.
+- On helios the Apple files are in `/home/vmlab/apple-assets/macos/13.7.8`
+  and, while the card ran, in `b2911/xfer` and `b2911/compose`; the share,
+  `smbd` and its account are gone, and the composed disk and the runs are
+  removed at the end. No VM or daemon of the card is left.
+- What left helios and m1: names, counts, sizes, host times, `diskutil`'s
+  role, seal and encryption words, `asr`'s progress lines, and equal or
+  different for each digest.
+- Slips, none in a commit: (S1) a `diskutil apfs list` printed the
+  volume identifiers of m1's container into the session. (S2) a listing
+  of `cryptex1/current` printed its file names into the session. Neither
+  is in this section.
+
+## Sources read (MC12r)
+
+The composer of this repo (`template/macos.rs`,
+`apfs/write/disk.rs`, `reseal.rs`, `udif.rs`) and its tests;
+`smb/config.rs` of this repo for an unprivileged `smbd`. `hdiutil`,
+`asr`, `mount_smbfs`, `diskutil` and `plutil` on m1 were used with their
+common options, from memory; no text of them was read. Nothing was
+copied.
+
+# MC12s (card #2913): the SEP model on the 13.7.8 disk. Of the answers that 13.5 did not exercise, 13.7.8 exercises two: the credential manager's first 0x0c now has the trace's answer, and the kext deny list's echo, which the real SEP sends, is back, because D3 of MC12q was the load-bound IOKit busy timeout
+
+Card #2913, 2026-12-21, R6 of MC12q (card #2907). Base: `next` at
+`fdd3c4937`. Work folder on helios: `b2913`; the trace's structure was
+read on zeus by our own scripts in `/home/wil/b2913`, which print endpoint
+numbers, types, counts, orders and yes or no answers only (Q35 = O2). By
+V6 and MD10 this section holds those, host times and the model's own log:
+no data word, no value of an Apple file.
+
+## The result in short
+
+- R1. **The 13.7.8 disk on `next`'s model** (r1 to r5, task 1): 4 of 5
+  boots reach the agent, hello at 246.9 s to 269.4 s (median 260.2 s),
+  `/bin/echo` exits 0 in each. r5 panics with the IOKit busy timeout at
+  106.4 s (stop S1 below).
+- R2. **13.7.8 sends on the model what 13.5 sends**, request for request,
+  on every endpoint of R6 (the table below), so none of the answers that
+  13.5 left untested comes into use: no 0x1c, no second HDCP request, no
+  fourth credential request, no 0x24, 0x28 or 0x30, none of the 8 key
+  store commands, no biometrics request, no xART fetch. The kernel's
+  clients stop at the same requests as 13.5's: the answers carry no data
+  (R5 and Q1 of MC12q, K7 of MC12h).
+- R3. **The shared memory comes as 0x14 from 13.7.8 too.** The boot set
+  is the 13.7.8 folder's (`cmp` of the kernel collection, the SEP
+  firmware and the device tree: equal), and the kernel sends 0x14 on the
+  model, where it sent 0x1c to the real SEP under the m1n1 hypervisor
+  (MC12h T1). The type is not the version's. The model takes both.
+- R4. **Two answers differed from the trace, and are fixed** (task 2,
+  D1 and D2): the credential manager's answer to its first 0x0c (0x15,
+  the most frequent of the trace's; the trace's first is 0x01), and the
+  kext deny list's echo of 0x01, which MC12q's D3 left out.
+- R5. **D3 of MC12q does not hold.** With the echo of 0x01, three boots
+  of 13.5 (e1 to e3) and three of 13.7.8 (x2, x2b, x2c) reach the agent,
+  and the kernel sends no 0x06 after it. The IOKit busy timeout at about
+  105 s, which MC12q's e1 and i1 took for the echo's, also comes without
+  the echo when helios is loaded (r5, load 11; x1, load 12.6).
+- R6. **The key store does not go on with a data word of ours** (x3:
+  0x10000 in each successful answer, the trace's answers having one of at
+  least 0x10000): the kernel sends the same commands as without it.
+
+## The R6 items on 13.7.8 (task 1)
+
+From the model's log of r1 to r5 (`morder.py`, the AP's requests per
+endpoint in order) and the trace's order (`order.py` on zeus over
+`b2815/raw/sep-mmio.jsonl`, types and counts only):
+
+| R6 item | 13.7.8 on the model sends | The model answered (`next`) | The trace |
+|---|---|---|---|
+| The shared memory | 0x14, once | 0x6a after boot IMG4 | 0x1c, once (R3) |
+| The kext deny list | 0x01, no 0x06 | nothing (D3) | `>` 0x01 `<` 0x01, `>` 0x06 `<` 0x06 |
+| HDCP | one 0x00 | 0x00, tag 0 | eight 0x00: 0x00, then 0x08 seven times |
+| The credential manager | 0x08, 0x09, 0x0c, then nothing | 0x00, 0x01, 0x15 | 0x08 0x00, 0x09 0x01, 0x0c **0x01**, then 0x08 again (0x43) and 20 more |
+| The boot policy | 0x20 15 times | 0x50 each | 0x20 0x50, then 0x28 0x24, then 0x20 and 0x30 alternating |
+| The key store | 0x4d, 0x2a, 0x22 twice, then 0x04, 0x19, 0x44 from 159 s (6 of 14 commands) | each with the trace's status | 0x4d, 0x2a, 0x22 twice, then **0x0a, 0x32, 0x48** three times, 0x41, 0x47, 0x10 |
+| Secure biometrics | no request | | 60 requests from 7.6 s |
+| The xART manager | `>` 0x00 after the SEP's 0x0e | nothing (D2 of MC12q) | `<` 0x0e `>` 0x00, then `<` 0x13 and the fetch |
+
+The commands of the key store that 13.7.8 does not send on the model are
+those 13.5 did not: 0x48, 0x32, 0x41, 0x47, 0x10, 0x45, 0x0a and 0x09.
+The order of the other endpoints is the trace's up to the request after
+which the kernel stops.
+
+## What the trace gives beyond MC12q's F (G)
+
+Read on zeus (`probe.py`, `probe2.py`, `probe3.py`; yes or no and counts):
+
+- G1. Every message of the SEP has a second half whose low word is 0 and
+  whose high word is not; every message of the AP has 0 as its second
+  half. The high word is no clock (247 rises and 54 falls in 317
+  messages, and it does not follow host time). The model sends 0 there.
+  What it means is in no text read.
+- G2. The key store's successful answers carry 11 distinct data words in
+  104 answers; the 31 answers to 0x48 have one word, as have those to
+  0x32, 0x44 and 0x47. None is a word of a set-up request of the control
+  endpoint. The credential manager's and the boot policy's answers carry
+  data 0, and their requests too.
+
+## The stops
+
+- S1. **The IOKit busy timeout under load** (r5, x1): the boot panics at
+  about 105 s with the IOKit busy timeout; the console's lines around the
+  panic name the NVMe driver among the words of a fixed list. The boot ran
+  slow: the boot policy's first request came 78 s after the SEP's first
+  message, against 58 s in r1. Load at the end: 11 (r5), 12.6 (x1);
+  boots at 6 to 9 reach the agent. This is the busy timeout of MS5c
+  (half speed). It is the cause of D3 of MC12q (R5).
+
+## The changes (`sep.rs`; the tests in `sep/tests.rs`)
+
+- D1. `70b8a77a6`: the credential manager answers each type in the
+  trace's order (`CREDENTIAL_ORDER`, seven types, the counts of T10),
+  past the trace's count with the most frequent answer as before; the
+  counts are in the boot's state and its snapshot. Test
+  `the_credential_manager_answers_in_the_order_of_the_trace` (the 24
+  requests of T10 in the trace's order). On 13.7.8 the first 0x0c now
+  gets 0x01; the kernel still sends no fourth request (x1, x1b).
+- D2. `f7233e344`: the kext deny list returns 0x01 and 0x06 as they are
+  (`SKDL_REQUESTS`, T7), test
+  `the_trusted_accessory_and_the_kext_deny_list_return_their_requests`.
+- Not changed: HDCP, the boot policy, the key store and secure biometrics
+  answer as the trace does the requests that come; the requests the trace
+  has and 13.7.8 does not send cannot be checked on the model. The boot
+  policy's answers to 0x30 in the trace's order (0x24 twice, 0x20, then
+  0x50) were in scratch x1 and are not committed: 13.7.8 sends no 0x30.
+
+## The runs
+
+The 13.7.8 disk composed on helios from the install folder by MC12r's
+selector (the checker: 0 violations), the 13.5 disk from the restore
+image (0 violations), a copy-on-write copy a boot, 8 vCPUs, 8 GiB,
+`com2`, no display, no `gpu`, one boot at a time. The client of MS5e says
+`hello` from 8 s and runs `/bin/echo`. x and e runs use scratch switches
+of the model (never committed). Times are host seconds from the start of
+vmlab-hv; load is helios's 1-minute load at the end.
+
+| Run | Disk | Model | Hello | End | Load |
+|---|---|---|---|---|---|
+| r1 | 13.7.8 | `next` `fdd3c4937` | 259.8 s | exit 0, no panic | 8.1 |
+| r2 | 13.7.8 | `next` | 260.6 s | exit 0, no panic | 8.0 |
+| r3 | 13.7.8 | `next` | 246.9 s | exit 0, no panic | 6.9 |
+| r4 | 13.7.8 | `next` | 269.4 s | exit 0, no panic | 8.3 |
+| r5 | 13.7.8 | `next` | none | IOKit busy timeout, 106.4 s | 11.0 |
+| x1 | 13.7.8 | scrd and pnon in the trace's order | none | IOKit busy timeout, 105.3 s | 12.6 |
+| x2 | 13.7.8 | the skdl echo | 365.6 s | exit 0, no panic | 9.2 |
+| x3 | 13.7.8 | sks data 0x10000 | 318.9 s | exit 0, no panic | 7.6 |
+| x1b | 13.7.8 | as x1 | 224.0 s | exit 0, no panic | 7.8 |
+| x2b | 13.7.8 | as x2 | 235.0 s | exit 0, no panic | 7.1 |
+| x2c | 13.7.8 | as x2 | 241.1 s | exit 0, no panic | 6.8 |
+| e1 | 13.5 | as x2 | 268.2 s | exit 0, no panic | 6.8 |
+| e2 | 13.5 | as x2 | 271.5 s | exit 0, no panic | 6.9 |
+| e3 | 13.5 | as x2 | 182.4 s | exit 0, no panic | 6.6 |
+| n1 | 13.5 | `next` | 295.6 s | exit 0, no panic | 8.0 |
+| f1 | 13.7.8 | the tip `f7233e344` (D1, D2) | 283.3 s | exit 0, no panic | 7.8 |
+| f2 | 13.7.8 | the tip | 300.4 s | exit 0, no panic | 7.9 |
+| f3 | 13.7.8 | the tip | 221.4 s | exit 0, no panic | 7.5 |
+| f4 | 13.7.8 | the tip | 294.5 s | exit 0, no panic | 7.8 |
+| f5 | 13.7.8 | the tip | 189.0 s | exit 0, no panic | 7.4 |
+
+In f1 to f5 the kext deny list answers 0x01 and gets no 0x06, the
+credential manager answers 0x08, 0x09 and 0x0c and gets no fourth
+request, and the other endpoints send what they sent in r1 to r5.
+
+**The hello times** (task 3): the tip's 13.7.8 boots f1 to f5 had 189.0 s to
+300.4 s (median 283.3 s, 5 of 5), `next`'s r1 to r4 246.9 s to 269.4 s. MC12q's 13.5 boots had 237.0 s
+to 277.0 s (median 246.6 s), MS5e's 181.6 s to 248.5 s (median 216.0 s),
+MC12r's 13.7.8 boots 185.0 s to 241.9 s. The boot rate on `next` was 4
+of 5, and the one stop is the load's (S1).
+
+## For the operator
+
+- Q1 (as Q1 of MC12q, K7 of MC12h). 13.7.8 stops at the same requests as
+  13.5, so a second kernel gives the model nothing more without what the
+  answers carry: the key store's data words and out-of-line buffers, the
+  credential manager's and the boot policy's buffers, HDCP's first data
+  word, the xART fetch, and the second half of each SEP message (G1).
+  The options stay those of K7.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `fdd3c4937`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's result.
+- The composed disks, the boot sets, the runs and their logs stayed in
+  `b2913` on helios and are removed at the end; no VM of the card is
+  left. The raw trace stayed in `b2815` on zeus; only the counts and yes
+  or no answers above left it. The console was read for the panic line
+  and for words of a fixed list in the lines around it, as yes or no.
+- No Apple binary was read for code, disassembled or patched (MD2, MD3),
+  and no setting turns a check of the guest off (ST5).
+
+## Sources read (MC12s)
+
+None outside the repo: `sep.rs`, sections MC12h, MC12q, MC12r and MS5e of
+this report, and the trace's structure through our own scripts.

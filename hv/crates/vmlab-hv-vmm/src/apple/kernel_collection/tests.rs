@@ -522,12 +522,15 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq, _) =
+    let (images, names, irq, _, device_info) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
     assert!(names.is_empty());
     assert_eq!(irq, None);
+    // Nor perf domains of `/arm-io/pmgr`: the PMP writes no device
+    // information (card #2871).
+    assert!(device_info.is_empty());
     assert!(images.entry_state.is_some());
     assert_eq!(images.x0 % PAGE, 0);
 
@@ -1587,6 +1590,106 @@ fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word()
         super::super::model_map(&linux)
             .iter()
             .all(|expect| expect.path != "/arm-io/pmp")
+    );
+}
+
+/// Card #2871: under a macOS kernel collection the PMP's SRAM is at the
+/// third `reg` of `/arm-io/pmp`, and the page that `Configure_Ack` names
+/// is in it with the node table of T12 (values of ours): the names from
+/// 0x400 and a nonzero word for each from 0x800. The acknowledgement names
+/// that page by its number.
+#[test]
+fn configure_ack_names_the_information_page_in_the_pmps_sram() {
+    use vmlab_hv_devices::apple::asc::{self, CPU_CTRL, CPU_CTRL_START};
+    use vmlab_hv_devices::apple::mailbox;
+    use vmlab_hv_devices::apple::pmp;
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read = |address: u64, len: usize| {
+        let mut data = vec![0xffu8; len];
+        bus.read(address, &mut data);
+        data
+    };
+    let read32 = |address: u64| u32::from_le_bytes(read(address, 4).try_into().unwrap());
+    let read64 = |address: u64| u64::from_le_bytes(read(address, 8).try_into().unwrap());
+    let info = map::PMP_SRAM + pmp::INFO_PAGE;
+    assert_eq!(read64(info), 0, "the page's first word");
+    for n in 0..pmp::INFO_NODES {
+        let name = read(info + pmp::INFO_NAMES + n * pmp::INFO_NAME_SLOT, 16);
+        assert_ne!(name[0], 0, "node {n} has a name");
+        assert_ne!(read32(info + pmp::INFO_WORDS + n * 4), 0, "node {n}'s word");
+    }
+    assert_eq!(
+        read(
+            info + pmp::INFO_NAMES + pmp::INFO_NODES * pmp::INFO_NAME_SLOT,
+            1
+        ),
+        vec![0],
+        "the list ends"
+    );
+    // The SRAM's start and end read 0: the page is the model's only content.
+    assert_eq!(read64(map::PMP_SRAM), 0);
+    assert_eq!(read64(map::PMP_SRAM + pmp::SRAM_SIZE - 8), 0);
+
+    // The conversation to Configure, as the 13.5 kernel's RTBuddy has it.
+    let base = map::PMP + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(base + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(base + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(base + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let msg0 = read64(base + mailbox::I2A_RECV0);
+            let msg1 = read64(base + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    bus.write(map::PMP + CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+    poll();
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    // Buffers at bus addresses the DART does not translate: nothing lands,
+    // and the conversation goes on.
+    for (n, ep) in SERVICES.into_iter().enumerate() {
+        send(
+            ep,
+            with_kind(BUFFER_REQUEST, (1 << 44) | ((n as u64 + 1) * 0x4000)),
+        );
+    }
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    poll();
+    send(
+        EP_MGMT,
+        with_kind(
+            MGMT_STARTEP,
+            (u64::from(pmp::ENDPOINT) << 32) | STARTEP_FLAG,
+        ),
+    );
+    let started = poll();
+    assert!(
+        started.contains(&(pmp::ENDPOINT, pmp::message(pmp::STARTUP, 0))),
+        "Startup: {started:x?}"
+    );
+    // A made-up address of the shared memory.
+    send(pmp::ENDPOINT, pmp::message(pmp::CONFIGURE, 0x1_0000));
+    assert_eq!(
+        poll(),
+        vec![(
+            pmp::ENDPOINT,
+            pmp::message(pmp::CONFIGURE_ACK, info / pmp::PAGE)
+        )]
     );
 }
 
