@@ -496,7 +496,11 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     let mut code = encode(
         6,
         8,
-        &[("0:6 8", 0b1110_0010), ("7:14 -4:-3", 2 << 2 | 2), ("16:47", 0)],
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", 0),
+        ],
     );
     code.extend(encode(
         8,
