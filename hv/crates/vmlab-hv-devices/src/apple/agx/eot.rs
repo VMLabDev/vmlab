@@ -110,7 +110,6 @@ pub fn run(
         cause: None,
         read,
         out: Run::default(),
-        dispatch: false,
         exec: Vec::new(),
         unknown_flow: None,
     };
@@ -186,7 +185,6 @@ pub fn dispatch(
         cause: None,
         read,
         out: Run::default(),
-        dispatch: true,
         exec: Vec::new(),
         unknown_flow: None,
     };
@@ -271,9 +269,6 @@ struct Machine<'r, 'a> {
     cause: Option<Origin>,
     read: &'r mut Read<'a>,
     out: Run,
-    /// A run of a dispatch ([`dispatch`]): it follows the control flow
-    /// alone, for every thread at once.
-    dispatch: bool,
     /// In a run of a dispatch, each value `r0l` may hold in some thread,
     /// sorted.
     exec: Vec<u16>,
