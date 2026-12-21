@@ -65,7 +65,9 @@
 //! entry is what the paths above ask of their own hits: a read entry for a
 //! page of RAM with the read permission of the level, a write entry also
 //! for a page with a watch word that is even, which no translated code of
-//! this CPU is in (H11a), and only while no exclusive mark is set. An
+//! this CPU is in (H11a). An exclusive mark of this CPU changes nothing
+//! here (card #2916): a straight store moves no stamp, so there is nothing
+//! to carry over it, and the exclusive store compares the value. An
 //! inlined access hits wherever its bytes are in the page of the entry,
 //! aligned or not (N10, card T3-D1). So while blocks are lifted without
 //! `Context::strict`, a page of Device memory gets no entry: only the
@@ -698,9 +700,8 @@ impl Side {
             return;
         }
         if write
-            && (self.exclusive.is_some()
-                || entry_watch(entry)
-                    .is_none_or(|watch| watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0)
+            && (entry_watch(entry)
+                .is_none_or(|watch| watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0)
                 || self.holds_code(entry.phys))
         {
             return;
@@ -723,6 +724,24 @@ impl Side {
                 entry.span,
                 entry.global,
             );
+        }
+    }
+
+    /// A straight store of this CPU found the watch word of its page odd:
+    /// its stamps move. The exclusive mark of this CPU is carried over them,
+    /// as `store` carries it over a stamped write.
+    #[cold]
+    fn wrote_watched<M: Memory>(&mut self, memory: &mut M, phys: u64, bytes: usize) {
+        let intact = self.exclusive.filter(|mark| {
+            memory.reservation_generation(mark.phys, usize::from(mark.bytes)) == mark.generation
+        });
+        memory.wrote_straight(phys, bytes);
+        self.own_writes += 1;
+        if let Some(mark) = intact {
+            self.exclusive = Some(Reservation {
+                generation: memory.reservation_generation(mark.phys, usize::from(mark.bytes)),
+                ..mark
+            });
         }
     }
 
@@ -2657,13 +2676,13 @@ fn store<M: Memory, const N: usize>(
     let user = side.user || op.aux & UNPRIVILEGED != 0;
     let need = side.mmu.need(Kind::Write, user);
     // The common case: the TLB holds the page with the permission, the page
-    // holds no translated code, there is no exclusive mark to carry over
-    // the store, and nothing keeps the accesses.
+    // holds no translated code, and nothing keeps the accesses.
     let aligned =
         |flags: u8| flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0;
-    if side.exclusive.is_none() && side.log.is_none() {
+    if side.log.is_none() {
         // RAM that the host reaches straight, which no CPU holds code of:
-        // the store needs no stamp (card S3).
+        // the store needs no stamp (card S3), and an exclusive mark nothing
+        // to carry over it.
         if let Some(&entry) = side.mmu.hit_host(at, N as u64, need)
             && aligned(entry.flags as u8)
             && let Some(watch) = entry_watch(&entry)
@@ -2680,17 +2699,18 @@ fn store<M: Memory, const N: usize>(
             // `Memory::watch_code` of `GuestBus`).
             compiler_fence(Ordering::SeqCst);
             if watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0 {
-                memory.wrote_straight(entry.phys | offset, N);
-                side.own_writes += 1;
+                side.wrote_watched(memory, entry.phys | offset, N);
                 side.tell_code(memory);
             } else if side.mmu.fast().is_some() {
                 side.fill_fast(at, &entry, true, user);
             }
             return Ok(());
         }
-        // A page that the memory serves itself. A write that fails has
-        // changed nothing, and the general path writes again to say why.
-        if let Some((phys, flags)) = side.mmu.hit(at, N as u64, need)
+        // A page that the memory serves itself, which stamps the write: an
+        // exclusive mark is carried by the general path. A write that fails
+        // has changed nothing, and the general path writes again to say why.
+        if side.exclusive.is_none()
+            && let Some((phys, flags)) = side.mmu.hit(at, N as u64, need)
             && aligned(flags)
             && !side.maybe_code(phys)
             && side
@@ -3078,17 +3098,8 @@ struct Env<'a, M> {
     state: *mut State,
     memory: &'a mut M,
     side: &'a mut Side,
-    /// The context of the run. The thunk spends its budget, and takes its
-    /// write table away when an exclusive load sets a mark (H7a).
+    /// The context of the run, whose budget the thunk spends.
     context: *mut jit::Context,
-    /// The write table of the fast TLB for the level of the run, which the
-    /// thunk gives back to the context when the mark ends (card #1216),
-    /// or null when the run has none (a replay of K3, memory through the
-    /// thunk, no fast TLB).
-    writes: *const jit::tlb::Entry,
-    /// The write table of EL0, which the unprivileged stores of compiled
-    /// code look up (card #1221), given back with `writes`. Null with it.
-    user_writes: *const jit::tlb::Entry,
     /// The inlined loads and stores that missed the fast TLB.
     misses: u64,
     /// Why the block left, when an effect did not complete.
@@ -3486,35 +3497,19 @@ unsafe fn serve_next<M: Memory>(
     let user = context.el == 0;
     env.side.user = user;
     // The tables as `run_chained` sets them for a run that starts here:
-    // those of the level now, and the write table again once no exclusive
-    // mark is set. The thunk took the write table away at an exclusive
-    // load until the run ends, and a run that goes on past its last
-    // instructions can be thousands of instructions long: kept away, every
-    // store of the rest of the run missed (the first rows of card T3-D2).
+    // those of the level now. One of the level that the run started at
+    // would let EL0 store through EL1's entries after an `ERET`, and EL1
+    // skip PAN through EL0's after an `SVC`.
     if jit.memory() != jit::Memory::Thunk
         && let Some(fast) = env.side.mmu.fast()
     {
         let level = usize::from(!user);
-        // The write table that the thunk gives back when a mark ends is
-        // that of the level now too (card #1216): one of the level that the
-        // run started at would let EL0 store through EL1's entries after an
-        // `ERET`, and EL1 skip PAN through EL0's after an `SVC`. A run that
-        // has none (a replay of K3) keeps none.
-        if !env.writes.is_null() {
-            env.writes = fast.table(level, true);
-            env.user_writes = fast.table(0, true);
-        }
         // SAFETY: as above.
         unsafe {
             (*env.context).reads = fast.table(level, false);
             (*env.context).user_reads = fast.table(0, false);
-            if env.side.exclusive.is_none() {
-                (*env.context).writes = fast.table(level, true);
-                (*env.context).user_writes = fast.table(0, true);
-            } else {
-                (*env.context).writes = jit::tlb::EMPTY_TABLE.as_ptr();
-                (*env.context).user_writes = jit::tlb::EMPTY_TABLE.as_ptr();
-            }
+            (*env.context).writes = fast.table(level, true);
+            (*env.context).user_writes = fast.table(0, true);
         }
     }
     let pc = state.pc();
@@ -3640,9 +3635,11 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
                 .and_then(|fast| fast.lookup(level, true, at, bytes.min(8)))
                 .map(|entry| entry.phys)
             {
-                env.memory
-                    .wrote_straight(phys | (at & 0xfff), usize::from(bytes));
-                env.side.own_writes += 1;
+                env.side.wrote_watched(
+                    env.memory,
+                    phys | (at & 0xfff),
+                    usize::from(bytes),
+                );
                 let changes = env.side.mmu.changes();
                 env.side.tell_code(env.memory);
                 // Code mail, or an invalidation of the TLB, that the CPU
@@ -3716,27 +3713,6 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         env.side,
         compiled.instructions == 1,
     );
-    // A store with a mark set must carry it (`Side::store`), so the
-    // compiled code writes through the thunk while the mark is set. When
-    // the operation ended the mark (an exclusive store, `CLREX`), the
-    // inlined stores take the write table again at once, as the next run
-    // would (card #1216): `fill_fast` kept it current meanwhile, filling
-    // no write entry while the mark was set.
-    let (writes, user_writes) = if env.side.exclusive.is_some() {
-        let empty = jit::tlb::EMPTY_TABLE.as_ptr();
-        (empty, empty)
-    } else {
-        (env.writes, env.user_writes)
-    };
-    if !writes.is_null() {
-        // SAFETY: the context of the run, which compiled code reads its
-        // tables from again at each access, and does not hold while it
-        // calls.
-        unsafe {
-            (*env.context).writes = writes;
-            (*env.context).user_writes = user_writes;
-        }
-    }
     match done {
         Ok(()) => {
             // A block of one instruction made a store into a page of
@@ -4412,8 +4388,6 @@ unsafe fn run_chained<M: Memory>(
         memory,
         side,
         context: std::ptr::null_mut(),
-        writes: std::ptr::null(),
-        user_writes: std::ptr::null(),
         misses: 0,
         failed: None,
         stop: None,
@@ -4434,8 +4408,7 @@ unsafe fn run_chained<M: Memory>(
     let env_pointer = &raw mut env;
     let mut fresh = jit.context(budget, thunk, env_pointer.cast());
     // The tables of the fast TLB for the level of the blocks (H7). A replay
-    // of K3 keeps the empty ones, so that every access comes to its thunk,
-    // and so does a run while an exclusive mark is set, for the stores.
+    // of K3 keeps the empty ones, so that every access comes to its thunk.
     if env.replay.is_none()
         && jit.memory() != jit::Memory::Thunk
         && let Some(fast) = env.side.mmu.fast()
@@ -4443,12 +4416,8 @@ unsafe fn run_chained<M: Memory>(
         let level = usize::from(context_el != 0);
         fresh.reads = fast.table(level, false);
         fresh.user_reads = fast.table(0, false);
-        env.writes = fast.table(level, true);
-        env.user_writes = fast.table(0, true);
-        if env.side.exclusive.is_none() {
-            fresh.writes = env.writes;
-            fresh.user_writes = env.user_writes;
-        }
+        fresh.writes = fast.table(level, true);
+        fresh.user_writes = fast.table(0, true);
     }
     // The context of a CPU of a machine is in its seat, where the other
     // threads kick it (H10c). Another run has it on the stack.
