@@ -2517,10 +2517,7 @@ mod tests {
         // Only that bit: another unnamed bit of `st_tile` stays refused,
         // bit 62 of the 8-byte form.
         let e = decode_one(&hex("0901800210fc0043"), 0).unwrap_err();
-        assert!(
-            matches!(e, DecodeError::UnknownBit { bit: 62, .. }),
-            "{e}"
-        );
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
     }
 
     #[test]
