@@ -221,8 +221,11 @@ def instances_and_restart(h):
                 h.wait_until(lambda: not alive(old), timeout=60, what="vmlabd to exit on SIGTERM")
                 for i, ds in daemons.items():
                     assert ds and all(alive(p) for p in ds), f"instance {i}'s lab daemon ended with vmlabd"
-                state = listed(h)  # auto-starts the next vmlabd
+                # `lab list` reads a running supervisor only; start the next
+                # one as the next `up` or `exec` would.
+                h.vmlab("daemon", "start")
                 assert supervisor() != old, "no new vmlabd"
+                state = listed(h)
                 assert state.get(name["a"]) == "running", state
                 assert state.get(name["b"]) == "running", state
                 for i, lab in labs.items():
