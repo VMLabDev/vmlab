@@ -1194,6 +1194,70 @@ fn paused_snapshots_stay_paused() {
     assert!(m.observed().len() > before, "machine runs after resume");
 }
 
+/// IA32_FEATURE_CONTROL, as the firmware locks it from
+/// `etc/msr_feature_control` on a nested VMX machine (#2508), comes back from
+/// a snapshot: Windows reads it to decide whether Hyper-V can run.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_feature_control() {
+    use kvm_bindings::{Msrs, kvm_msr_entry};
+    use vmlab_hv_proto::{client::Client, control::Command, machine::CpuPolicy};
+
+    let mut vmx = false;
+    let Some(m) = machine_with_setup(&[0xeb, 0xfe], 8, false, |kvm, vcpu| {
+        let cpuid = kvm.guest_cpuid(0, 1, CpuPolicy::Nested, None).unwrap();
+        vmx = crate::kvm::feature_control(cpuid.as_slice()).is_some();
+        vcpu.set_cpuid2(&cpuid).unwrap();
+    }) else {
+        return;
+    };
+    if !vmx {
+        eprintln!("skipping IA32_FEATURE_CONTROL snapshot: the host has no VMX");
+        return;
+    }
+    m.handle.pause().unwrap();
+    m.handle
+        .shared()
+        .wait_quiesced(Duration::from_secs(5))
+        .unwrap();
+    let socket = m._dir.path().join("control.sock");
+    crate::control::serve(&socket, &m.handle).unwrap();
+    let mut client = Client::connect(socket).unwrap();
+    let call = |client: &mut Client, command| {
+        assert!(matches!(
+            client.call(command).unwrap(),
+            vmlab_hv_proto::control::Outcome::Ok { .. }
+        ));
+    };
+    let cpus = m.handle.shared().vcpus.lock().clone();
+    let cpu = &cpus[0].1;
+    let set = |data| {
+        let msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index: 0x3a,
+            data,
+            ..Default::default()
+        }])
+        .unwrap();
+        assert_eq!(cpu.lock().set_msrs(&msrs).unwrap(), 1);
+    };
+    let read = || {
+        let mut msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index: 0x3a,
+            ..Default::default()
+        }])
+        .unwrap();
+        assert_eq!(cpu.lock().get_msrs(&mut msrs).unwrap(), 1);
+        msrs.as_slice()[0].data
+    };
+    let locked = crate::kvm::FEATURE_CONTROL_LOCKED | crate::kvm::FEATURE_CONTROL_VMX_OUTSIDE_SMX;
+    set(locked);
+    call(&mut client, Command::SnapshotSave { name: "fc".into() });
+    set(0);
+    assert_eq!(read(), 0);
+    call(&mut client, Command::SnapshotLoad { name: "fc".into() });
+    assert_eq!(read(), locked, "IA32_FEATURE_CONTROL must roll back");
+}
+
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn control_snapshot_restores_extended_cpu_state() {
