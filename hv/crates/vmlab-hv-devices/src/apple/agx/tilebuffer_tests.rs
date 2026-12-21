@@ -794,3 +794,59 @@ fn a_run_takes_a_float_condition_on_known_values() {
         "the main at +0x6: if_fcmp: a float condition on a value the thread cannot know before it runs (uniform half 0, which no uniform word fills)"
     );
 }
+
+/// Run m2 of card #2897: a refusal of a value the thread cannot know
+/// names where it came from through the instructions that carried it, so
+/// that a stop of Apple's program is named by what it reads. Our own
+/// program: a special register, moved, then used as the tile offset.
+///
+/// ```text
+///  0: mov     r3l, thread_in_grid_x
+///  4: mov     r2l, r3l
+/// 10: imgwblk r2l, ts0, 2d, u8norm
+/// 20: stop
+/// ```
+#[test]
+fn a_refusal_of_an_unknown_value_names_where_it_came_from() {
+    use vmlab_hv_agx::isa::Op;
+    // mfsr: r3l (half 6, 16 bits) from special register 80.
+    let mut code = encode(4, 4, &[("0:6 15", 0b0111_0010), ("7:14 -4:-3", 6 << 2), ("16:21 26:27", 80)]);
+    // mov (16 bits): r2l (half 4) from r3l, hint "none".
+    code.extend(encode(
+        6,
+        6,
+        &[
+            ("0:6", 0b111_1110),
+            ("26:27 38:39", 0b1010),
+            ("7:14 -4:-3", 4 << 2),
+            ("16:25 -6:-5", 6 | 1 << 6),
+        ],
+    ));
+    code.extend(encode(
+        10,
+        10,
+        &[
+            ("0:7", 0b1011_0001),
+            ("43 46 67", 0b111),
+            ("15", 1),
+            ("9:14 56:57", 4),
+            ("31", 1),
+            ("40:42 55", 2),
+            ("8 64:66", 4),
+        ],
+    ));
+    code.extend(encode(2, 2, &[("0:15", 0x88)]));
+    let code = program(&code.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let ops: Vec<(usize, Op)> = code.main.iter().map(|i| (i.offset, i.op)).collect();
+    assert_eq!(
+        ops,
+        [(0, Op::Mfsr), (4, Op::Mov), (10, Op::Imgwblk), (20, Op::Stop)]
+    );
+    let mut nothing =
+        |va: u64, _: &mut [u8]| -> Result<(), String> { Err(format!("nothing maps {va:#x}")) };
+    let why = super::eot::run(&code, &none(), &mut nothing).unwrap_err();
+    assert_eq!(
+        why,
+        "the main at +0xa: imgwblk: a tile offset of a value the thread cannot know before it runs (register half 4, written by mov at +0x4, from the special register thread_in_grid_x read at +0x0)"
+    );
+}

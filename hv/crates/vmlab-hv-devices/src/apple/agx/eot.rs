@@ -52,6 +52,31 @@ pub const MAX_STEPS: usize = 1 << 18;
 /// The register file: 256 halves (r0l to r127h).
 const REG_HALVES: usize = 256;
 
+/// Where a value the thread cannot know came from, for a refusal: an
+/// instruction the run does not compute (a special register with its code),
+/// a uniform half no word fills, or a register the part never wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Op(Op, usize, Option<u32>),
+    Uniform(u16),
+    Unwritten(u16),
+}
+
+impl Origin {
+    fn describe(self) -> String {
+        match self {
+            Origin::Op(Op::Mfsr, at, sr) => format!(
+                "the special register {} read at +{at:#x}",
+                sr.and_then(|v| isa::enum_name(isa::SR, v))
+                    .map_or_else(|| format!("{sr:?}"), str::to_string)
+            ),
+            Origin::Op(op, at, _) => format!("{} at +{at:#x}", op.name()),
+            Origin::Uniform(h) => format!("uniform half {h}, which no uniform word fills"),
+            Origin::Unwritten(h) => format!("register half {h}, which nothing of the part wrote"),
+        }
+    }
+}
+
 /// What a run did, for the log of the renderer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Run {
@@ -80,7 +105,9 @@ pub fn run(
         uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
         regs: [None; REG_HALVES],
         writers: [None; REG_HALVES],
+        origins: [None; REG_HALVES],
         at: (Op::Stop, 0),
+        cause: None,
         read,
         out: Run::default(),
     };
@@ -96,8 +123,12 @@ struct Machine<'r, 'a> {
     regs: [Option<u16>; REG_HALVES],
     /// The instruction that last wrote each half, for a refusal.
     writers: [Option<(Op, usize)>; REG_HALVES],
-    /// The instruction that runs.
+    /// Where each half that is not known came from.
+    origins: [Option<Origin>; REG_HALVES],
+    /// The instruction that runs, and where a value it cannot compute
+    /// comes from.
     at: (Op, usize),
+    cause: Option<Origin>,
     read: &'r mut Read<'a>,
     out: Run,
 }
@@ -111,6 +142,7 @@ impl Machine<'_, '_> {
         // active (Mesa's `begin_cf`, as the translation sets it).
         self.regs = [None; REG_HALVES];
         self.writers = [None; REG_HALVES];
+        self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
         self.regs[0] = Some(0);
         let index: HashMap<usize, usize> = code
             .iter()
@@ -122,6 +154,7 @@ impl Machine<'_, '_> {
         while let Some(ins) = code.get(pc) {
             self.out.steps += 1;
             self.at = (ins.op, ins.offset);
+            self.cause = Some(self.cause_of(ins));
             if self.out.steps > MAX_STEPS {
                 return Err(format!(
                     "the {part} at +{:#x}: more than {MAX_STEPS} instructions run",
@@ -331,6 +364,7 @@ impl Machine<'_, '_> {
             .ok_or_else(|| format!("register half {h}, past the register file"))?;
         *slot = v;
         self.writers[usize::from(h)] = Some(self.at);
+        self.origins[usize::from(h)] = if v.is_some() { None } else { self.cause };
         Ok(())
     }
 
@@ -485,6 +519,74 @@ impl Machine<'_, '_> {
 
     /// The refusal of `what` a value the thread cannot know before it
     /// runs, naming each source that is not known and what wrote it.
+    /// Where a value that `ins` cannot compute comes from: the first
+    /// source that is not known, for an instruction the run computes, else
+    /// the instruction itself.
+    fn cause_of(&self, ins: &Instr) -> Origin {
+        let computed = matches!(
+            ins.op,
+            Op::Ldimm16
+                | Op::Ldimm32
+                | Op::Mov
+                | Op::Not
+                | Op::Zero
+                | Op::And
+                | Op::Andn1
+                | Op::Andn2
+                | Op::Xor
+                | Op::Or
+                | Op::Nor
+                | Op::Xnor
+                | Op::Orn1
+                | Op::Orn2
+                | Op::Nand
+                | Op::One
+                | Op::Iadd
+                | Op::Isub
+                | Op::Imul
+                | Op::Imadd
+                | Op::Imsub
+                | Op::Shl
+                | Op::Shr
+                | Op::Bfi
+                | Op::Bfeil
+                | Op::Extr
+                | Op::Shlhi
+                | Op::Shrhi
+                | Op::Asr
+                | Op::Asrh
+                | Op::Icsel
+                | Op::Fcsel
+                | Op::UniformStore
+        );
+        let own = Origin::Op(ins.op, ins.offset, ins.modifier("sr"));
+        if !computed {
+            return own;
+        }
+        ins.srcs
+            .iter()
+            .find_map(|o| self.origin_of(o))
+            .unwrap_or(own)
+    }
+
+    /// Where the first half of `o` that is not known came from.
+    fn origin_of(&self, o: &Operand) -> Option<Origin> {
+        let reg = o.kind == Kind::Reg;
+        if !reg && o.kind != Kind::Uniform {
+            return None;
+        }
+        let h = o.halves().find(|h| self.half(reg, *h).is_none())?;
+        Some(if reg {
+            self.origins
+                .get(usize::from(h))
+                .copied()
+                .flatten()
+                .unwrap_or(Origin::Unwritten(h))
+        } else {
+            Origin::Uniform(h)
+        })
+    }
+
     fn unknown(&self, what: &str, sources: &[Operand]) -> String {
         let mut names = Vec::new();
         for o in sources {
@@ -500,9 +602,12 @@ impl Machine<'_, '_> {
                 continue;
             };
             names.push(if reg {
+                let since = self
+                    .origin_of(o)
+                    .map_or_else(String::new, |origin| format!(", from {}", origin.describe()));
                 match self.writers.get(usize::from(*h)).copied().flatten() {
                     Some((op, at)) => {
-                        format!("register half {h}, written by {} at +{at:#x}", op.name())
+                        format!("register half {h}, written by {} at +{at:#x}{since}", op.name())
                     }
                     None => format!("register half {h}, which nothing of the part wrote"),
                 }
