@@ -1855,7 +1855,7 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     jit.clear_jumps();
     assert_eq!(jit.jump_target(pc, 9), None);
     // The largest space keeps the bits of the key and of the generation.
-    jit.set_jump_space(u16::MAX);
+    jit.set_jump_space((1 << 17) - 1);
     jit.fill(pc, 9, &entry);
     assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
     assert_eq!(jit.jump_target(pc, 8), None);

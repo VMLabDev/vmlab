@@ -542,11 +542,7 @@ impl Side {
                 regime,
             } => self.mmu.flush_range(regime, argument, asid),
             Invalidation::Regime(regime) => self.mmu.flush_regime(regime),
-            Invalidation::CodePage(phys) => {
-                if let Some(fast) = self.mmu.fast_mut() {
-                    fast.drop_writes(phys);
-                }
-            }
+            Invalidation::CodePage(phys) => self.mmu.drop_writes(phys),
         }
     }
 
@@ -642,9 +638,7 @@ impl Side {
     fn mark_code(&mut self, address: u64) {
         if self.code_set.insert(address >> 12) {
             // No store of compiled code reaches the page straight (H11a).
-            if let Some(fast) = self.mmu.fast_mut() {
-                fast.drop_writes(address);
-            }
+            self.mmu.drop_writes(address);
             let (word, bit) = Self::page_bit(address);
             self.code_pages[word] |= bit;
             let count = &mut self.code_counts[(address >> 12) as usize & (CODE_PAGE_BITS - 1)];
@@ -3476,7 +3470,7 @@ unsafe fn serve_next<M: Memory>(
             env.clears += 1;
             *seen = jumps;
         }
-        if jit.set_jump_space_shared(env.side.mmu.asid()) {
+        if jit.set_jump_space_shared(env.side.mmu.jump_space()) {
             env.spaces += 1;
         }
         // SAFETY: the context of the run, which compiled code does not
@@ -5132,7 +5126,7 @@ unsafe fn execute<M: Memory>(
         jit.clear_jumps();
         chaining.seen = jumps;
     }
-    jit.set_jump_space(side.mmu.asid());
+    jit.set_jump_space(side.mmu.jump_space());
     let mmu = side.mmu.changes();
     // Inline over the fast TLB, and with every hit kept while the CPU keeps
     // its accesses (H7, K1). A change drops the code of the region.
@@ -5549,8 +5543,8 @@ pub struct Cpu<M> {
     pub translations: u64,
     /// The `genter` and `gexit` that ran since the CPU was made, and the
     /// flushes of the whole TLB that they caused (phase macos-m1, card MC6,
-    /// MR5): the guarded level changes the SPRR rights that the entries
-    /// hold.
+    /// MR5). The TLB keeps entries for each guarded state (`Mmu::sync`, card
+    /// #2916), so none is expected.
     pub gxf_entries: u64,
     pub gxf_exits: u64,
     pub gxf_flushes: u64,

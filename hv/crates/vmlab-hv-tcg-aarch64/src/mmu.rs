@@ -339,6 +339,11 @@ impl Controls {
         }
     }
 
+    /// The regime's privileged level runs guarded (GXF), with SPRR on.
+    pub fn guarded(&self) -> bool {
+        self.sprr.is_some_and(|sprr| sprr.guarded)
+    }
+
     /// Whether an access of EL0 to `va`, which is untagged already, takes a
     /// translation fault at level 0 before any walk (E0PD, N15): the MMU is
     /// on and TCR.E0PD of the half of `va` is set (the bits 55 and 56).
@@ -998,6 +1003,31 @@ pub fn range_of(argument: u64) -> Option<(u64, u64)> {
     Some((first, pages << (shift - PAGE_BITS)))
 }
 
+/// The translations of the guarded state of the regime that does not run
+/// now (MR5 of phase macos-m1, card #2916): the guarded level's while the
+/// normal one runs, and the other way round. SPRR gives a page other rights
+/// at each of the two, so no entry serves both. A `genter` or a `gexit`
+/// swaps them with those in use (`Mmu::flip`), and every invalidation
+/// reaches both.
+struct Twin {
+    tlb: Tlb,
+    fast: Option<Box<FastTlb>>,
+    /// The controls that the entries were made under.
+    made: Controls,
+    /// `Mmu::pan_dirty` of `fast`.
+    pan_dirty: bool,
+}
+
+impl Twin {
+    fn flush(&mut self) {
+        self.tlb.flush();
+        self.pan_dirty = false;
+        if let Some(fast) = &mut self.fast {
+            fast.flush();
+        }
+    }
+}
+
 /// The translation state of one CPU: the TLB of each regime, and the
 /// controls that its entries were made under.
 pub struct Mmu {
@@ -1030,6 +1060,8 @@ pub struct Mmu {
     mapping: Option<(u64, u64)>,
     /// The fast TLB of compiled code, while the JIT is on.
     fast: Option<Box<FastTlb>>,
+    /// The other guarded state of `regime`, once the CPU changed it.
+    twin: Option<Box<Twin>>,
     /// PSTATE.PAN as the accesses see it (N1): the need of a privileged data
     /// access has `PAN` while it is set (`need`).
     pan: bool,
@@ -1064,6 +1096,7 @@ impl Mmu {
             flushes: 0,
             mapping: None,
             fast: None,
+            twin: None,
             pan: state.pan,
             pan_dirty: false,
             pan_changes: 0,
@@ -1106,6 +1139,16 @@ impl Mmu {
             }
             self.pan_dirty = false;
         }
+        if pan
+            && let Some(twin) = &mut self.twin
+            && twin.pan_dirty
+        {
+            if let Some(fast) = &mut twin.fast {
+                fast.flush();
+                self.pan_drops += 1;
+            }
+            twin.pan_dirty = false;
+        }
         self.pan = pan;
     }
 
@@ -1128,6 +1171,7 @@ impl Mmu {
     pub fn set_fast(&mut self, on: bool) {
         if on != self.fast.is_some() {
             self.fast = on.then(FastTlb::new);
+            self.twin = None;
             if let Some(fast) = &mut self.fast {
                 fast.switch(self.asid);
             }
@@ -1143,6 +1187,20 @@ impl Mmu {
     #[inline(always)]
     pub fn fast_mut(&mut self) -> Option<&mut FastTlb> {
         self.fast.as_deref_mut()
+    }
+
+    /// Drop the write entries of the physical page of `phys` from the fast
+    /// TLB, of both guarded states: the page holds translated code from now
+    /// on (3e DESIGN.md H11a).
+    pub fn drop_writes(&mut self, phys: u64) {
+        if let Some(fast) = &mut self.fast {
+            fast.drop_writes(phys);
+        }
+        if let Some(twin) = &mut self.twin
+            && let Some(fast) = &mut twin.fast
+        {
+            fast.drop_writes(phys);
+        }
     }
 
     /// Drop every entry when the memory names other host pages than those
@@ -1171,8 +1229,9 @@ impl Mmu {
 
     /// The count of changes of the translation that the jump cache of the
     /// JIT must be emptied for (3e DESIGN.md H6, card J10): every change but
-    /// a new table base that comes with a new ASID. The jump cache tags its
-    /// entries with the ASID (`asid`), so that a change of the address space
+    /// a new table base that comes with a new ASID, and a change of the
+    /// guarded state (`flip`). The jump cache tags its entries with the ASID
+    /// and the guarded state (`jump_space`), so that a change of either
     /// keeps the entries of the others, as the TLB keeps its own. A new base
     /// under the same ASID cannot be told apart and empties it.
     #[inline]
@@ -1191,6 +1250,13 @@ impl Mmu {
         self.asid
     }
 
+    /// The tag of the entries of the jump cache that hold now: the ASID, and
+    /// the guarded state above it in bit 16.
+    #[inline]
+    pub fn jump_space(&self) -> u32 {
+        u32::from(self.asid) | u32::from(self.controls.guarded()) << 16
+    }
+
     pub fn controls(&self) -> &Controls {
         &self.controls
     }
@@ -1199,7 +1265,8 @@ impl Mmu {
     /// drops every entry: the entries hold what SCTLR, TCR and MAIR said
     /// when they were made. A new table base or a new ASID drops nothing,
     /// as on a CPU: the entries are tagged, and the guest invalidates what
-    /// it changes.
+    /// it changes. A change of the guarded state alone drops nothing either:
+    /// each state has entries of its own (`flip`).
     #[inline]
     pub fn sync(&mut self, state: &State) {
         self.set_pan(state.pan);
@@ -1223,6 +1290,64 @@ impl Mmu {
             return;
         }
         let new = Controls::of(state, regime);
+        match (self.controls.sprr, new.sprr) {
+            (Some(old), Some(sprr)) if old.guarded != sprr.guarded => {
+                // What else changed is taken under the state of before.
+                let rest = Controls {
+                    sprr: Some(crate::gxf::Sprr {
+                        guarded: old.guarded,
+                        ..sprr
+                    }),
+                    ..new
+                };
+                if rest != self.controls {
+                    self.take(rest);
+                }
+                self.flip(new);
+            }
+            _ => self.take(new),
+        }
+    }
+
+    /// Take the controls `new` of the regime of now, which differ from
+    /// those of now in the guarded state alone: its TLBs come into use as
+    /// it left them, and those of now wait for the way back (`Twin`). A
+    /// kernel with a page table monitor behind the guarded level goes there
+    /// and back thousands of times a second.
+    fn flip(&mut self, new: Controls) {
+        self.changes += 1;
+        self.spaces += 1;
+        let jit = self.fast.is_some();
+        let twin = self.twin.get_or_insert_with(|| {
+            Box::new(Twin {
+                tlb: Tlb::new(TLB_BITS),
+                fast: jit.then(FastTlb::new),
+                made: new,
+                pan_dirty: false,
+            })
+        });
+        // The entries of the state that comes back were made under `made`:
+        // a new table base keeps them, as in `take`, anything else drops
+        // them.
+        if (Controls {
+            ttbr: new.ttbr,
+            ..twin.made
+        }) != new
+        {
+            twin.flush();
+        }
+        std::mem::swap(&mut self.tlbs[0], &mut twin.tlb);
+        std::mem::swap(&mut self.fast, &mut twin.fast);
+        std::mem::swap(&mut self.pan_dirty, &mut twin.pan_dirty);
+        twin.made = std::mem::replace(&mut self.controls, new);
+        if let Some(fast) = &mut self.fast {
+            fast.switch(self.asid);
+        }
+    }
+
+    /// Take the controls `new` of the regime of now, under the guarded state
+    /// of now (`sync`).
+    fn take(&mut self, new: Controls) {
         self.changes += 1;
         let tables_only = Controls {
             ttbr: new.ttbr,
@@ -1248,6 +1373,13 @@ impl Mmu {
             } else if tables_only {
                 fast.drop_local();
             }
+        }
+        if tables_only
+            && self.asid == old
+            && let Some(twin) = &mut self.twin
+            && let Some(fast) = &mut twin.fast
+        {
+            fast.drop_space(old);
         }
     }
 
@@ -1284,6 +1416,10 @@ impl Mmu {
         if let Some(fast) = &mut self.fast {
             fast.flush();
             fast.switch(self.asid);
+        }
+        // The other guarded state was that of the regime of before.
+        if let Some(twin) = &mut self.twin {
+            twin.flush();
         }
     }
 
@@ -1597,6 +1733,9 @@ impl Mmu {
         if let Some(fast) = &mut self.fast {
             fast.flush();
         }
+        if let Some(twin) = &mut self.twin {
+            twin.flush();
+        }
     }
 
     /// Drop every entry of `regime`: what a `TLBI` by IPA, and the guest's
@@ -1611,6 +1750,9 @@ impl Mmu {
             if let Some(fast) = &mut self.fast {
                 fast.flush();
             }
+            if let Some(twin) = &mut self.twin {
+                twin.flush();
+            }
         }
     }
 
@@ -1623,6 +1765,9 @@ impl Mmu {
         if slot == 0 {
             let asid = asid.map(|asid| self.asid_of(asid));
             self.tlbs[0].flush_page(argument, TLBI_PAGE_BITS, asid);
+            if let Some(twin) = &mut self.twin {
+                twin.tlb.flush_page(argument, TLBI_PAGE_BITS, asid);
+            }
         } else {
             // The width of an ASID of the other regime is not at hand: both.
             self.tlbs[1].flush_page(argument, TLBI_PAGE_BITS, asid);
@@ -1631,7 +1776,8 @@ impl Mmu {
             }
         }
         // In every set, without the ASID: more goes than must.
-        if let Some(fast) = &mut self.fast {
+        let twin = self.twin.as_mut().and_then(|twin| twin.fast.as_mut());
+        for fast in self.fast.iter_mut().chain(twin) {
             fast.flush_page(argument & TLBI_PAGE_BITS, TLBI_PAGE_BITS);
         }
     }
@@ -1674,6 +1820,12 @@ impl Mmu {
         if let Some(fast) = &mut self.fast {
             fast.drop_space(asid);
         }
+        if let Some(twin) = &mut self.twin {
+            twin.tlb.flush_asid(asid);
+            if let Some(fast) = &mut twin.fast {
+                fast.drop_space(asid);
+            }
+        }
     }
 
     /// An ASID of a TLBI argument as the entries hold it: eight bits unless
@@ -1688,7 +1840,8 @@ impl Mmu {
 
     /// The count of entries that the TLBs hold.
     pub fn entries(&self) -> usize {
-        self.tlbs.iter().map(Tlb::len).sum()
+        let twin = self.twin.as_ref().map_or(0, |twin| twin.tlb.len());
+        self.tlbs.iter().map(Tlb::len).sum::<usize>() + twin
     }
 }
 
@@ -2404,6 +2557,159 @@ mod tests {
         state.system.regs[reg::TTBR0_EL1] = ttbr0 | 3 << 48;
         mmu.sync(&state);
         assert_eq!(mmu.jump_changes(), jumps + 5);
+    }
+
+    /// `mapped` at EL1 of `apple-m1` with SPRR on: the page of `va` can be
+    /// read and executed at the normal level and read and written at the
+    /// guarded one (the value 1101 of the field of the leaf's index).
+    fn mapped_sprr(va: u64) -> (FlatMemory, State) {
+        let (memory, plain, _) = mapped(va, 0x4008_0000 | TABLE | AF | NOT_GLOBAL);
+        let mut state = State::reset_as(0x4000_0000, &sysreg::APPLE_M1_ICESTORM);
+        for name in [
+            reg::TTBR0_EL1,
+            reg::TTBR1_EL1,
+            reg::TCR_EL1,
+            reg::MAIR_EL1,
+            reg::SCTLR_EL1,
+        ] {
+            state.system.regs[name] = plain.system.regs[name];
+        }
+        state.context.el = 1;
+        state.gxf.sprr_config = crate::gxf::config::EN;
+        state.gxf.perm[crate::gxf::perm::EL1] = 0xd;
+        (memory, state)
+    }
+
+    /// MR5 (card #2916): a change of the guarded state drops no entry, each
+    /// state has the rights of its own, and the jump cache is kept under a
+    /// tag of the state.
+    #[test]
+    fn each_guarded_state_keeps_its_entries_across_the_way_there_and_back() {
+        let va = 0x7f_0000_3000u64;
+        let (mut memory, mut state) = mapped_sprr(va);
+        let mut mmu = Mmu::new(&state);
+        let normal = flag::PR | flag::PX;
+        let guarded = flag::PR | flag::PW;
+        let rights = |mmu: &Mmu| mmu.entry(va).map(|entry| entry.flags as u8 & 7);
+        mmu.page(&mut memory, va, Kind::Read).unwrap();
+        assert_eq!(rights(&mmu), Some(normal));
+        let (flushes, jumps, space) = (mmu.flushes(), mmu.jump_changes(), mmu.jump_space());
+        let changes = mmu.changes();
+        state.gxf.guarded = true;
+        mmu.sync(&state);
+        assert_eq!(rights(&mmu), None);
+        mmu.page(&mut memory, va, Kind::Read).unwrap();
+        assert_eq!(rights(&mmu), Some(guarded));
+        assert_eq!(mmu.jump_space(), space | 1 << 16);
+        for _ in 0..3 {
+            state.gxf.guarded = false;
+            mmu.sync(&state);
+            assert_eq!(rights(&mmu), Some(normal));
+            assert_eq!(mmu.jump_space(), space);
+            state.gxf.guarded = true;
+            mmu.sync(&state);
+            assert_eq!(rights(&mmu), Some(guarded));
+        }
+        // What keeps a translation beside the TLB hears of each change, and
+        // the jump cache, which has the tag, does not empty.
+        assert_eq!(mmu.changes(), changes + 7);
+        assert_eq!((mmu.flushes(), mmu.jump_changes()), (flushes, jumps));
+        // Another value of the permission register drops both.
+        state.gxf.perm[crate::gxf::perm::EL1] = 0x1;
+        mmu.sync(&state);
+        assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
+        assert!(mmu.jump_changes() > jumps);
+        // One that changes with the guarded state in one step does too.
+        mmu.page(&mut memory, va, Kind::Read).unwrap();
+        state.gxf.perm[crate::gxf::perm::EL1] = 0xd;
+        state.gxf.guarded = false;
+        mmu.sync(&state);
+        assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
+        mmu.page(&mut memory, va, Kind::Read).unwrap();
+        assert_eq!(rights(&mmu), Some(normal));
+    }
+
+    /// MR5 (card #2916): every invalidation reaches the entries of the
+    /// guarded state that does not run, in the TLB and in the fast TLB.
+    #[test]
+    fn an_invalidation_reaches_the_entries_of_both_guarded_states() {
+        type Drop = fn(&mut Mmu, &mut State);
+        let va = 0x7f_0000_3000u64;
+        // What drops the entry of the TLB, and those of the fast TLB for
+        // reads and for writes.
+        let cases: [(&str, Drop, [bool; 3]); 9] = [
+            ("nothing", |_, _| (), [false; 3]),
+            ("all", |mmu, _| mmu.flush(), [true; 3]),
+            ("regime", |mmu, _| mmu.flush_regime(Regime::El10), [true; 3]),
+            (
+                "page",
+                |mmu, _| mmu.flush_page(Regime::El10, 0x7f_0000_3000 >> 12, Some(7)),
+                [true; 3],
+            ),
+            (
+                "asid",
+                |mmu, _| mmu.flush_asid(Regime::El10, 7),
+                [true; 3],
+            ),
+            (
+                "another asid",
+                |mmu, _| mmu.flush_asid(Regime::El10, 8),
+                [false; 3],
+            ),
+            (
+                "a page of code",
+                |mmu, _| mmu.drop_writes(0x4008_0000),
+                [false, false, true],
+            ),
+            (
+                "another base under the same ASID",
+                |mmu, state| {
+                    state.system.regs[reg::TTBR0_EL1] += 0x1000;
+                    mmu.sync(state);
+                },
+                [false, true, true],
+            ),
+            (
+                "PAN set",
+                |mmu, state| {
+                    state.pan = true;
+                    mmu.sync(state);
+                },
+                [false, true, true],
+            ),
+        ];
+        for (name, drop, [tlb, reads, writes]) in cases {
+            let (mut memory, mut state) = mapped_sprr(va);
+            let mut mmu = Mmu::new(&state);
+            mmu.set_fast(true);
+            let fill = |mmu: &mut Mmu, memory: &mut FlatMemory| {
+                mmu.page(memory, va, Kind::Read).unwrap();
+                // As a privileged access of a page of EL0 with PAN clear.
+                mmu.note_fill(flag::UR);
+                let fast = mmu.fast_mut().unwrap();
+                fast.fill(1, false, va, 0x10_0000, 0, 0x4008_0000, 12, false);
+                fast.fill(1, true, va, 0x10_0000, 0x77, 0x4008_0000, 12, false);
+            };
+            let held = |mmu: &Mmu| {
+                let fast = mmu.fast().unwrap();
+                [
+                    mmu.entry(va).is_some(),
+                    fast.lookup(1, false, va, 8).is_some(),
+                    fast.lookup(1, true, va, 8).is_some(),
+                ]
+            };
+            fill(&mut mmu, &mut memory);
+            state.gxf.guarded = true;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), [false; 3], "{name}");
+            fill(&mut mmu, &mut memory);
+            drop(&mut mmu, &mut state);
+            let left = [!tlb, !reads, !writes];
+            assert_eq!(held(&mmu), left, "{name}: the state that runs");
+            state.gxf.guarded = false;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), left, "{name}: the other state");
+        }
     }
 
     /// Card V6: the fast TLB keeps a set of entries for each ASID used last,

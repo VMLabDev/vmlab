@@ -1161,11 +1161,11 @@ mod p2 {
                 );
                 // Each `genter` ran, and each fault at GL1 came back to GL1
                 // through a `gexit` of its handler beside the `gexit` of each
-                // entry. Only a change of the level flushed the TLB, whose
-                // entries hold the rights of one level (card MC6, MR5).
+                // entry. No change of the level flushed the TLB: each level
+                // has entries of its own (MR5, card #2916).
                 assert!(entries > 0, "core {id}");
                 assert_eq!(exits, entries + gl_faults, "core {id}");
-                assert_eq!(flushes, 2 * entries, "core {id}");
+                assert_eq!(flushes, 0, "core {id}");
             }
         }
 
