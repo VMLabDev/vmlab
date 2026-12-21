@@ -25,8 +25,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vmlab_hv_agx::isa::{self, Kind, Op};
-use vmlab_hv_agx::program::{Program, decode_run};
+use vmlab_hv_agx::isa::{self, DecodeError, Kind, Op};
+use vmlab_hv_agx::program::{Program, ProgramError, decode_run};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
 use super::eot;
@@ -38,6 +38,12 @@ use super::uat::{self, UserVm};
 /// background or end-of-tile program of Mesa's GL driver is about 0x200,
 /// and the tessellator kernels of libagx are past 0x1000 (GZ19).
 pub const MAX_CODE: usize = 0x10000;
+
+/// The most bytes of a background program's part read to run it as a
+/// dispatch ([`eot::dispatch`], G26 of card #2903, Q6 = O2, card #2906):
+/// the generic background program of Apple's driver ends at about 0x4d000.
+/// Only that run reads past [`MAX_CODE`]; what it leaves must fit in it.
+pub const MAX_RUN_CODE: usize = 0x10_0000;
 
 /// The component type a render target's format holds in a shader.
 pub fn class(format: Format) -> Class {
@@ -255,18 +261,39 @@ pub fn program_code(
     list: &UscList,
     what: &str,
 ) -> Result<(Program, Code), String> {
+    program_code_max(users, slot, base, list, what, MAX_CODE).map_err(|(why, _)| why)
+}
+
+/// [`program_code`], each part read up to `max` bytes. A refusal says
+/// whether it is the bound's: a part with no `stop` within `max` bytes, or
+/// one that ends inside an instruction there.
+fn program_code_max(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+    max: usize,
+) -> Result<(Program, Code), (String, bool)> {
     let shader = list
         .shader
-        .ok_or_else(|| format!("{what}: the USC words name no Shader"))?;
+        .ok_or_else(|| (format!("{what}: the USC words name no Shader"), false))?;
     let code = |users: &mut UserVm, at: u32, part: &'static str| {
+        let bound = std::cell::Cell::new(false);
         read_parsed_bytes(
             users,
             slot,
             base.wrapping_add(u64::from(at)),
-            MAX_CODE,
+            max,
             &format!("{what}: the {part}"),
-            |bytes| decode_run(bytes, part).map_err(|e| e.to_string()),
+            |bytes| {
+                decode_run(bytes, part).map_err(|e| {
+                    bound.set(bytes.len() >= max && ends_short(&e));
+                    e.to_string()
+                })
+            },
         )
+        .map_err(|why| (why, bound.get()))
     };
     let (main, main_bytes) = code(users, shader, "main")?;
     let (preamble, preamble_bytes) = match list.preshader {
@@ -283,6 +310,64 @@ pub fn program_code(
             preamble: preamble_bytes,
         },
     ))
+}
+
+/// Whether a decoder's refusal is that its bytes ended before the part
+/// did: no `stop`, or an instruction cut off at the end.
+fn ends_short(e: &ProgramError) -> bool {
+    matches!(
+        e,
+        ProgramError::NoStop { .. }
+            | ProgramError::Decode {
+                source: DecodeError::Truncated { .. },
+                ..
+            }
+    )
+}
+
+/// G26 (card #2903, GPU YC8; Q6 = O2, card #2906): a background program
+/// longer than [`MAX_CODE`], read to [`MAX_RUN_CODE`] and run as a
+/// dispatch on the job's uniforms and memory ([`eot::dispatch`]): the case
+/// it reaches, which must fit in [`MAX_CODE`].
+fn reached_case(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+    short: String,
+) -> Result<Program, String> {
+    let (long, _) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
+        .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
+    let halves = uniform_halves(users, slot, list)?;
+    let (case, run) = eot::dispatch(&long, &halves, &mut |va: u64, buf: &mut [u8]| {
+        users.read(slot, va, buf).map_err(|f| f.to_string())
+    })
+    .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
+    log::debug!(
+        "apple/agx: {what} run as a dispatch (G26): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads",
+        run.kept,
+        run.read,
+        run.kept_bytes,
+        run.read_bytes,
+        run.steps,
+        run.loads
+    );
+    let longest = case
+        .preamble
+        .iter()
+        .chain([&case.main])
+        .map(|code| code.last().map_or(0, |i| i.offset + i.len()))
+        .max()
+        .unwrap_or(0);
+    if longest > MAX_CODE {
+        return Err(format!(
+            "{short}; run as a dispatch, the case it reaches is {longest:#x} bytes, past {MAX_CODE:#x}{}",
+            run.unknown
+                .map_or_else(String::new, |u| format!(" (from {u}, both ways)"))
+        ));
+    }
+    Ok(case)
 }
 
 /// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
@@ -412,7 +497,27 @@ pub fn background(
         target::usc_words(fragment.usc_base, fragment.bg_usc),
         what,
     )?;
-    let mut program = program(users, slot, fragment.usc_base, &list, what)?;
+    let (mut program, reached) =
+        match program_code_max(users, slot, fragment.usc_base, &list, what, MAX_CODE) {
+            Ok((program, _)) => (program, false),
+            Err((short, true)) => (
+                reached_case(users, slot, fragment.usc_base, &list, what, short)?,
+                true,
+            ),
+            Err((why, false)) => return Err(why),
+        };
+    // G26b (card #2903): the USC words of the generic background program
+    // name the texture slots of every case; the case the dispatch reaches
+    // samples only some of them, and the rest are not bound.
+    let sampled: HashSet<u32> = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .flat_map(|i| i.srcs.iter())
+        .filter(|o| o.kind == Kind::Ts)
+        .map(|o| o.value as u32)
+        .collect();
     let killed = smpf_kill_unread(&mut program);
     if killed > 0 {
         log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
@@ -424,6 +529,9 @@ pub fn background(
     let mut textures = Vec::new();
     for word in &list.textures {
         for ts in word.start..word.start + word.count {
+            if reached && !sampled.contains(&ts) {
+                continue;
+            }
             let rt = ts / 2;
             match target_of(rt) {
                 Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),

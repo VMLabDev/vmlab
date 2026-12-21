@@ -1,0 +1,346 @@
+//! G26 of card #2903 (GPU YC8; Q6 = O2 of the operator, card #2906): the
+//! generic background program that Apple's driver gives the first pass of
+//! a process is a dispatch over cases, 48,778 instructions to 0x4d12a, a
+//! long run of branches with no `stop` within `MAX_CODE`. It is run for
+//! one thread on the job's uniforms ([`super::eot::dispatch`]), and only
+//! the case it reaches is translated.
+//!
+//! The program here is our own, in the same form, written from the table
+//! of `vmlab_hv_agx::isa` with the encoder of `tilebuffer_tests` and
+//! decoded and checked in the test; its case body is the clear of an RGBA8
+//! target of Mesa's compiler (the corpus of GD5, as `fuzzing::CLEAR_CODE`),
+//! moved off `r0l` and `r1`. Nothing is taken from a program of Apple's
+//! (YS2). Each case `k`:
+//!
+//! ```text
+//!  0: ldimm   r1, k
+//!  6: if      ieq r1, u2l, nest 1
+//! 12: jmp_none 50                ; past the body, to the pop_exec
+//! 18: mov     r2, 0 .. mov r5, ..; the clear, from r2
+//! 42: st_tile r2_r3_r4_r5, offset 0, u8norm
+//! 50: pop_exec 1
+//! ```
+//!
+//! and a `stop` after the last case: 56 bytes a case. Uniform half 4
+//! (`u2l`) is the case the job asks for.
+
+use std::collections::HashMap;
+
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_hv_agx::isa::Op;
+use vmlab_hv_agx::program::{Program, decode_run};
+use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+
+use super::background::{self, MAX_CODE};
+use super::eot;
+use super::fuzzing::{self, Scene};
+use super::queue::Fragment;
+use super::target::{self, Format, Layout, Target, Tilebuffer, View, usc};
+use super::tilebuffer_tests::encode;
+use super::uat::UserVm;
+
+/// The bytes of one case.
+const CASE: usize = 56;
+/// The cases of the long program, and the one its job asks for: case
+/// 1,250 starts at 70,000 bytes, past `MAX_CODE`.
+const CASES: u32 = 1300;
+const REACHED: u32 = 1250;
+
+/// A 32-bit register `r<half / 2>` in the encoding `alu`: the hint "none"
+/// (1) in bits 6 and 7, 32 bits in bit 9.
+fn reg32(half: u64) -> u64 {
+    half | 1 << 6 | 1 << 9
+}
+
+/// Mesa's clear of an RGBA8 target (`fuzzing::CLEAR_CODE` without its
+/// `stop`), its four `mov`s and its `st_tile` moved from `r0` to `r2`: the
+/// destination fields (bits 7 to 14, a half in units of 4) and the source
+/// of `st_tile` (bits 9 to 14, a half) each four halves on.
+fn body() -> Vec<u8> {
+    let mut b = fuzzing::CLEAR_CODE[..32].to_vec();
+    for m in 0..4 {
+        b[m * 6 + 1] += 8;
+    }
+    b[25] |= 4 << 1;
+    b
+}
+
+/// The dispatch of [`CASES`] cases and its `stop`.
+fn dispatch_code() -> Vec<u8> {
+    let mut code = Vec::new();
+    for k in 0..CASES {
+        // ldimm32 r1, k: half 2, 32 bits.
+        code.extend(encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", 2 << 2 | 2),
+                ("16:47", u64::from(k)),
+            ],
+        ));
+        // if ieq (0) r1, u2l (a 16-bit uniform, half 4), nest 1.
+        code.extend(encode(
+            6,
+            6,
+            &[
+                ("0:6", 0b101_0010),
+                ("9:10", 0b00),
+                ("11:12", 1),
+                ("13:15 8", 0),
+                ("16:25 -6:-5", reg32(2)),
+                ("28:37 -8:-7", 4 | 1 << 8),
+            ],
+        ));
+        // jmp_none over the body, to the pop_exec.
+        let body = body();
+        code.extend(encode(
+            6,
+            6,
+            &[("0:15", 0xc020), ("16:47", (6 + body.len()) as u64)],
+        ));
+        code.extend(body);
+        // pop_exec 1.
+        code.extend(encode(
+            6,
+            6,
+            &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+        ));
+    }
+    code.extend([0x88, 0x00]);
+    code
+}
+
+fn decoded() -> Program {
+    Program {
+        preamble: None,
+        main: decode_run(&dispatch_code(), "main").unwrap(),
+    }
+}
+
+fn asking(case: u32) -> HashMap<u16, u16> {
+    HashMap::from([(4, case as u16), (5, 0)])
+}
+
+fn nothing(va: u64, _: &mut [u8]) -> Result<(), String> {
+    Err(format!("nothing maps {va:#x}"))
+}
+
+fn bindings() -> Bindings {
+    Bindings {
+        tile: vec![(0, 0)],
+        samples: 1,
+        ..Bindings::default()
+    }
+}
+
+/// The program decodes as written: a case of the form above, the reached
+/// one past 64 KiB, the whole past `MAX_CODE`.
+#[test]
+fn the_dispatch_of_our_own_decodes_as_written() {
+    let p = decoded();
+    let ops: Vec<(usize, Op)> = p.main[..9].iter().map(|i| (i.offset, i.op)).collect();
+    assert_eq!(
+        ops,
+        [
+            (0, Op::Ldimm32),
+            (6, Op::IfIcmp),
+            (12, Op::JmpNone),
+            (18, Op::Mov),
+            (24, Op::Mov),
+            (30, Op::Mov),
+            (36, Op::Mov),
+            (42, Op::StTile),
+            (50, Op::PopExec)
+        ]
+    );
+    let dests: Vec<u64> = p.main[3..7].iter().map(|i| i.dests[0].value).collect();
+    assert_eq!(dests, [4, 6, 8, 10]);
+    assert_eq!(p.main[7].srcs[0].value, 4);
+    assert_eq!(p.main[7].immediate("offset"), Some(0));
+    assert_eq!(p.main[2].immediate("offset"), Some(38));
+    let iff = &p.main[1];
+    assert_eq!((iff.srcs[0].value, iff.srcs[1].value), (2, 4));
+    assert_eq!(p.main.len(), CASES as usize * 9 + 1);
+    let end = p.main.last().map(|i| i.offset + i.len()).unwrap();
+    assert_eq!(end, CASES as usize * CASE + 2);
+    assert!(end > MAX_CODE);
+    let reached = &p.main[REACHED as usize * 9 + 7];
+    assert_eq!(reached.op, Op::StTile);
+    assert!(reached.offset > 0x10000, "{:#x}", reached.offset);
+}
+
+/// Run for one thread on the uniforms of a job that asks for case 1,250,
+/// the dispatch keeps that case's body and no other: every other jump over
+/// a body is taken where no thread is active, and goes with the body it
+/// skips. What is left is laid out again under 64 KiB, its one jump landing
+/// on the `pop_exec` after the body, and translates.
+#[test]
+fn the_dispatch_keeps_only_the_case_it_reaches() {
+    let p = decoded();
+    let (case, run) = eot::dispatch(&p, &asking(REACHED), &mut nothing).unwrap();
+    assert_eq!(run.unknown, None);
+    assert_eq!(run.read, p.main.len());
+    // Each case's ldimm, if and pop_exec; the reached one's jump and body;
+    // the stop.
+    assert_eq!(case.main.len(), CASES as usize * 3 + 6 + 1);
+    assert_eq!(run.kept, case.main.len());
+    let ops = |op: Op| case.main.iter().filter(|i| i.op == op).count();
+    assert_eq!(ops(Op::StTile), 1);
+    assert_eq!(ops(Op::JmpNone), 1);
+    assert_eq!(ops(Op::Mov), 4);
+    assert_eq!(ops(Op::IfIcmp), CASES as usize);
+    let j = case.main.iter().position(|i| i.op == Op::JmpNone).unwrap();
+    // The ldimm before its `if` is the case asked for.
+    assert_eq!(case.main[j - 2].immediate("imm"), Some(u64::from(REACHED)));
+    let jump = &case.main[j];
+    let target =
+        jump.offset as i64 + i64::from(jump.immediate("offset").unwrap() as u32 as i32);
+    let pop = &case.main[j + 6];
+    assert_eq!(pop.op, Op::PopExec);
+    assert_eq!(target, pop.offset as i64);
+    assert_eq!(jump.bytes[2..6], (38u32).to_le_bytes());
+    // No gap: each offset follows the last.
+    let mut at = 0;
+    for i in &case.main {
+        assert_eq!(i.offset, at);
+        at += i.len();
+    }
+    assert_eq!(run.kept_bytes, at);
+    assert!(at < MAX_CODE, "{at:#x}");
+    assert_eq!(case.main.last().unwrap().op, Op::Stop);
+    let t = translate(&case, Stage::Fragment, &bindings()).unwrap();
+    let outputs: Vec<u32> = t.interface.outputs.iter().map(|o| o.rt).collect();
+    assert_eq!(outputs, [0]);
+
+    // A job that asks for no case keeps no body.
+    let (none, _) = eot::dispatch(&p, &asking(CASES + 5), &mut nothing).unwrap();
+    assert!(none.main.iter().all(|i| i.op != Op::StTile));
+}
+
+/// A case the run cannot know (the uniform half no word fills) may be any:
+/// every branch is kept both ways, every body with it, and the run names
+/// the first condition it could not know.
+#[test]
+fn a_dispatch_on_a_value_the_run_cannot_know_keeps_every_case() {
+    let p = decoded();
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let why = run.unknown.unwrap();
+    assert!(
+        why.starts_with("the main at +0x6: if_icmp: a condition on a value"),
+        "{why}"
+    );
+    assert!(why.contains("uniform half 4"), "{why}");
+    assert_eq!(case.main.len(), p.main.len());
+    assert!(run.kept_bytes > MAX_CODE);
+}
+
+// ---------------------------------------------------------------------
+// The device's reading: `background::background` over a job's memory.
+
+/// The user context's layout: the USC words, the uniform, the code.
+const WORDS: u64 = fuzzing::UVA;
+const UNIFORM: u64 = fuzzing::UVA + 0x100;
+const CODE: u64 = fuzzing::UVA + 0x200;
+
+/// A job whose background program is `code`, asking for `case`, whose USC
+/// words name texture slot 5, which is no render target's load (G26b);
+/// with no case, no uniform word fills the half it is asked by.
+fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebuffer) {
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let mut words = Vec::new();
+    if case.is_some() {
+        words.extend(target::encode_uniform_word(4, 2, UNIFORM));
+    }
+    words.extend(target::encode_texture_word(5, 1, UNIFORM));
+    words.extend([usc::SHADER, 0]);
+    words.extend(((CODE - fuzzing::UVA) as u32).to_le_bytes());
+    words.extend([usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(WORDS, &words);
+    write(UNIFORM, &(case.unwrap_or(0) as u16).to_le_bytes());
+    write(UNIFORM + 2, &[0, 0]);
+    write(CODE, code);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let fragment = Fragment {
+        width: 8,
+        height: 8,
+        usc_base: fuzzing::UVA,
+        eot_usc: 0,
+        bg_usc: (WORDS - fuzzing::UVA) as u32 | 4,
+        zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
+        multisamplectl: 0,
+        oclqry_base: 0,
+    };
+    let targets = vec![Target {
+        index: 0,
+        format: Format::Rgba8Unorm,
+        layout: Layout::GpuTiled,
+        width: 8,
+        height: 8,
+        address: fuzzing::UVA + 0x1_c000,
+        view: View::PLAIN,
+    }];
+    let tile = Tilebuffer {
+        offsets: vec![(0, 0)],
+        samples: 1,
+        layered: false,
+    };
+    (users, fragment, targets, tile)
+}
+
+/// G26 and G26b in the device: the background program past `MAX_CODE` is
+/// read past it, run as a dispatch on the job's uniform, and the case it
+/// reaches is the program translated; the texture slot that only the USC
+/// words name, and that the case does not sample, is not bound. A program
+/// within `MAX_CODE` is read as before, and the same slot is refused.
+#[test]
+fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
+    let (mut users, fragment, targets, tile) = job(&dispatch_code(), Some(REACHED));
+    let short = background::program(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fragment.usc_base,
+        &background::usc(
+            &mut users,
+            fuzzing::VM_SLOT,
+            target::usc_words(fragment.usc_base, fragment.bg_usc),
+            "the background program",
+        )
+        .unwrap(),
+        "the background program",
+    )
+    .unwrap_err();
+    assert!(short.contains("the code ends inside an instruction") || short.contains("no stop"), "{short}");
+    let bg = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+        .unwrap();
+    assert_eq!(bg.outputs, [0]);
+    assert!(bg.textures.is_empty(), "{:?}", bg.textures);
+
+    // Our clear alone, short: the slot is refused as before.
+    let mut clear = body();
+    clear.extend([0x88, 0x00]);
+    let (mut users, fragment, targets, tile) = job(&clear, Some(REACHED));
+    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+        .unwrap_err();
+    assert!(
+        e.contains("texture slot 5 is not the load of a stored render target"),
+        "{e}"
+    );
+
+    // A job with no uniform word: the case is one the run cannot know,
+    // every body is kept, past `MAX_CODE`, and refused by name.
+    let (mut users, fragment, targets, tile) = job(&dispatch_code(), None);
+    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+        .unwrap_err();
+    assert!(e.contains("run as a dispatch, the case it reaches is"), "{e}");
+    assert!(e.contains("both ways"), "{e}");
+}
