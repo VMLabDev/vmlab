@@ -2470,7 +2470,10 @@ mod tests {
         for (word, bit) in [(mov, 46), (ldimm, 62)] {
             let code = hex(&format!("3800{word}"));
             let e = decode_one(&code, 2).unwrap_err();
-            assert!(matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit), "{e}");
+            assert!(
+                matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit),
+                "{e}"
+            );
         }
         // Only that bit: bit 47 of the mov stays refused at offset 0.
         let e = decode_one(&hex("7e0184098080"), 0).unwrap_err();

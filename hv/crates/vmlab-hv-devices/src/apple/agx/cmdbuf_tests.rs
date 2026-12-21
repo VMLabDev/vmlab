@@ -519,7 +519,11 @@ fn bit_7_of_cull_2_is_taken_unread() {
     put(&mut bytes, 7, 1, 1);
     let u = s.unpack(&bytes).unwrap();
     assert_eq!(u.get("Clamp W"), 1);
-    for f in ["Draw clipped edges", "Needs Primitive ID", "Rasterizer discard"] {
+    for f in [
+        "Draw clipped edges",
+        "Needs Primitive ID",
+        "Rasterizer discard",
+    ] {
         assert_eq!(u.get(f), 0, "{f}");
     }
     // Its neighbours stay refused.
