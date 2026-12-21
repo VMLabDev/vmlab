@@ -2303,6 +2303,32 @@ fn shader(
     Ok(shaders.len() - 1)
 }
 
+/// G25 (card #2906, GPU YC9, Q5 = O1 of the operator), mark TR (HM4):
+/// `iterproj` with its `kill` flag (bit 52) in a draw's fragment shader is
+/// taken as `iterproj` without it. Seen in the fragment shaders of the
+/// window server's draws (YC8 runs m4 and m5; YC9 run f1: 2,670 command
+/// streams, each with one such draw). Mesa's table names the flag, its
+/// compiler never sets it, and no public source gives what it does. The
+/// flag is cleared on each `iterproj` of both parts, and the count
+/// returned. `iter` with `kill`, and `elide` on either, stay refused by
+/// the translation.
+pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts
+        .flatten()
+        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+    {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// The shader of `source`, translated, with its uniforms, textures and
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
@@ -2328,7 +2354,15 @@ fn build(
     };
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
-    let program = background::program(users, slot, fragment.usc_base, &words, what)?;
+    let mut program = background::program(users, slot, fragment.usc_base, &words, what)?;
+    if stage == Stage::Fragment {
+        let killed = iterproj_kill_unread(&mut program);
+        if killed > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
+            );
+        }
+    }
     let found = slot_descriptors(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     let heap_samplers = if fragment.sampler_heap == 0 {
         0
