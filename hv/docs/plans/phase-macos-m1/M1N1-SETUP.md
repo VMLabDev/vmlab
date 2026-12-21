@@ -2100,6 +2100,58 @@ from 10.3.0.117 to 10.3.0.143 at that visit.
   a newer m1n1 than v1.9.9, and a trace of the guest's stop by symbol
   names inside the work folder (MD2), which the run of card #2815 did not
   finish: `hv.bt()` in the shell needs the aarch64 cross compiler on zeus.
+- **H7. The cause of the stop was a panic** (2026-12-21, card #2815,
+  the next run of the card). The guest's console of run 1 (`raw1` in the
+  work folder) ends with a panic log and the kernel's reboot line, not a
+  wait: the kernel's `phystokv` refused a physical address in its early
+  boot, and the guest then sat in its reboot path, where the
+  hypervisor logs no trap. The address lies 0.7 MiB below m1n1's own
+  image, in the data that iBoot placed between its `phys_base` and the
+  image: the `segment-ranges` of the IOP nodes (`aop`, `sio`, `dcp`,
+  `dcpext`, `ave`, `isp`, `ane`, `gfx-asc`) and the `/defaults`
+  `pmap-io-ranges` point there. `load_raw` of m1n1 v1.9.9 (and of its
+  main branch at `1c6e5d8`) gives the guest m1n1's heap top as its
+  `phys_base`, so every address below it is illegal to the kernel. The
+  release kernel collection has no symbols of the kernel's functions,
+  so the panic's backtrace gave no names (MD2: none were sought by
+  other means).
+- **H8. Run 4** (08:45, all eight CPUs, `serial=3`): a script that
+  drops the `AuxKC` entries of `/chosen/memory-map` below the base
+  found none (all of `memory-map` is moved by `load_raw` or empty), and
+  the same panic came. So the entries are not the cause.
+- **H9. Run 5** (08:53) with `lowbase.py` (work folder, loaded by
+  `run_guest.py -m`): the guest's boot arguments get iBoot's
+  `phys_base` back (331 MiB lower), `mem_size` and `virt_base` to match
+  (the virtual base keeps its relation to the physical one modulo
+  32 MiB, as `load_raw` keeps it), the device tree's address is set
+  again, and the stage 2 tables map the 37 MiB of iBoot's data below
+  m1n1's image through to the guest. m1n1's image and heap stay
+  unmapped. The panic is gone; the kernel runs on to its CTRR lockdown,
+  whose `msr` to `CTRR_A_LWR_EL1` traps (`TRAP_CTRR`) and faults when
+  m1n1 passes it through in GL2. The client then died: printing the
+  guest's context disassembles its code, which needs a cross compiler
+  that zeus does not have, and MD2 does not allow it anyway. A small
+  client (`reboot.py`, the proxy's `reboot` alone) restarted the Mac.
+- **H10. Run 6** (08:59) with `hvfix.py` before `lowbase.py`: an `msr`
+  that m1n1 cannot pass through is kept in a shadow register for the
+  guest (a write is stored, a read gives the stored value) with its name
+  in the hypervisor's log, and the guest's context is printed without
+  disassembly. Only the four CTRR registers went to the shadow:
+  `CTRR_A_LWR_EL1`, `CTRR_A_UPR_EL1`, `CTRR_CTL_EL1` and
+  `CTRR_LOCK_EL1`, one write each. The guest's text is then not locked
+  by the hardware; no check of the guest is turned off (ST5), since the
+  guest reads back what it wrote. **macOS 13.7.8 reached its login
+  window** under the hypervisor: five minutes after the start, ssh to
+  the guest answered with 13.7.8 and a running `loginwindow`. The SEP
+  tracer took 2,113 accesses of the mailbox (600 messages over 372 s),
+  the PMP tracer 651 lines with its two page reads. The trace is in
+  `MC6-REPORT.md`, section MC12h.
+- **H11. The end.** Ctrl-C into the hypervisor's shell, a late PMP read,
+  `p.reboot()`: macOS 26.6 was back at 10.3.0.117 at 09:09 UTC. The
+  kernel collection and its two unpacked forms were removed from zeus
+  (Q11); the raw logs stay in `/home/wil/b2815/raw*` on zeus. Each run
+  took about 6 minutes from `bless --nextonly` to the guest's start,
+  and m1 kept its address.
 
 ### Risks (MR)
 
