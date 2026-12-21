@@ -17,9 +17,9 @@
 //! that no field covers must be zero, a field with a fixed value must hold
 //! it, and an enumerated field must hold a value that has a name. Any other
 //! word is refused by name, and the job that carries it is refused. The
-//! one exception is `UNREAD`: bits no public source names that Apple's
+//! exceptions are `UNREAD`, bits no public source names that Apple's
 //! driver sets, which the operator let the reader take without reading
-//! them.
+//! them, and `NOT_HELD`, a fixed field that driver writes otherwise.
 
 pub use super::cmdbuf_table::*;
 
@@ -39,6 +39,16 @@ pub static UNREAD: &[(&str, u32)] = &[
     ("Fragment control", 20),
     ("Fragment control", 23),
 ];
+
+/// Fields that Mesa's `cmdbuf.xml` fixes and that the reader does not hold
+/// to that value, each as the structure's name and the field's. Mark TR
+/// (HM4).
+///
+/// - `Fragment control`'s `Unk 1` (G35): 1 in every word of Mesa's, 0 in
+///   the PPP records of the window server's draws (macos-m1 GPU YC10, run
+///   q1). No source says what it does. Q10 of the operator, 2026-12-21, O1:
+///   both values accepted. A wrong pixel is an accepted risk.
+pub static NOT_HELD: &[(&str, &str)] = &[("Fragment control", "Unk 1")];
 
 /// An enumeration: its name, and each value's name.
 #[derive(Debug)]
@@ -241,6 +251,7 @@ impl Struct {
             let raw = bits(bytes, f.start, f.size);
             if let Some(exact) = f.exact
                 && raw != exact
+                && !NOT_HELD.contains(&(self.name, f.name))
             {
                 return Err(format!(
                     "a {} whose {} is {raw:#x}, not {exact:#x}",

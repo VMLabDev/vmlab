@@ -153,7 +153,8 @@ fn check(name: &str, size: usize) {
         if let Some(exact) = f.exact {
             let mut bytes = zero.clone();
             put(&mut bytes, f.start, f.size, exact ^ 1);
-            assert!(s.unpack(&bytes).is_err(), "{name}: fixed {}", f.name);
+            let held = !cmdbuf::NOT_HELD.contains(&(name, f.name));
+            assert_eq!(s.unpack(&bytes).is_err(), held, "{name}: fixed {}", f.name);
         }
     }
     for bit in 0..size as u32 * 8 {
@@ -569,4 +570,24 @@ fn the_unread_bits_are_those_the_operator_took() {
             ("Fragment control", 23)
         ]
     );
+}
+
+/// G35 (card #2918, GPU YC12, Q10 = O1), mark TR: `Fragment control` with
+/// `Unk 1` 0, where Mesa's `cmdbuf.xml` fixes it at 1. Seen in the PPP
+/// records of the window server's draws in the YC10 run q1. The word is our
+/// own: the table's `Fragment control` with `Scissor enable`.
+#[test]
+fn fragment_control_with_unk_1_clear_is_accepted() {
+    let s = by_name("Fragment control");
+    let plain = s.pack(&[("Scissor enable", 1)]);
+    assert_eq!(s.unpack(&plain).unwrap().get("Unk 1"), 1);
+    let mut bytes = plain.clone();
+    put(&mut bytes, 9, 1, 0);
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    assert_eq!(u.get("Unk 1"), 0);
+    for f in s.fields.iter().filter(|f| f.name != "Unk 1") {
+        assert_eq!(u.get(f.name), p.get(f.name), "{}", f.name);
+    }
+    // The one fixed field that is not held.
+    assert_eq!(cmdbuf::NOT_HELD, &[("Fragment control", "Unk 1")]);
 }
