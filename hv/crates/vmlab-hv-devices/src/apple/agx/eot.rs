@@ -120,7 +120,8 @@ impl Machine<'_, '_> {
                     ins.offset
                 ));
             }
-            let name = |why: String| format!("the {part} at +{:#x}: {}: {why}", ins.offset, ins.op.name());
+            let name =
+                |why: String| format!("the {part} at +{:#x}: {}: {why}", ins.offset, ins.op.name());
             let active = self.active().map_err(name)?;
             let jump = match ins.op {
                 Op::JmpAny | Op::JmpNone => {
@@ -134,7 +135,11 @@ impl Machine<'_, '_> {
                         let to = usize::try_from(target)
                             .ok()
                             .and_then(|t| index.get(&t))
-                            .ok_or_else(|| name(format!("a jump to {target:#x}, not an instruction of the part")))?;
+                            .ok_or_else(|| {
+                                name(format!(
+                                    "a jump to {target:#x}, not an instruction of the part"
+                                ))
+                            })?;
                         Some(*to)
                     } else {
                         None
@@ -182,9 +187,11 @@ impl Machine<'_, '_> {
         let v = u32::from(self.regs[0].ok_or("r0l, the execution counter, is not known")?);
         let n = ins.immediate("nest").unwrap_or(0) as u32;
         let c = || match ins.op {
-            Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
-                self.icmp(ins.modifier("cond").unwrap_or(0), &ins.srcs[0], &ins.srcs[1])
-            }
+            Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => self.icmp(
+                ins.modifier("cond").unwrap_or(0),
+                &ins.srcs[0],
+                &ins.srcs[1],
+            ),
             _ => Err("a float condition, whose value the thread cannot know before it runs".into()),
         };
         let new = match ins.op {
@@ -411,9 +418,7 @@ impl Machine<'_, '_> {
         let x = self.read(a, 0, signed)?;
         let y = self.read(b, 0, signed)?;
         let (Some(x), Some(y)) = (x, y) else {
-            return Err(
-                "a condition on a value the thread cannot know before it runs".into(),
-            );
+            return Err("a condition on a value the thread cannot know before it runs".into());
         };
         let (sx, sy) = (x as i32, y as i32);
         Ok(match cond {
@@ -664,9 +669,7 @@ impl Machine<'_, '_> {
             _ => return Err("an index that is not a register or an immediate".into()),
         };
         let (Some(base), Some(index)) = (base, index) else {
-            return Err(
-                "an address the thread cannot know before it runs".into(),
-            );
+            return Err("an address the thread cannot know before it runs".into());
         };
         self.out.loads += 1;
         let shift = u64::from(ins.modifier("shift").unwrap_or(0));
@@ -709,9 +712,9 @@ impl Machine<'_, '_> {
             .ok_or("a tile offset the thread cannot know before it runs")?;
         let slot = match texture.kind {
             Kind::Ts => texture.value as u32,
-            Kind::Reg => self
-                .read(&texture, 0, false)?
-                .ok_or("a texture state slot in a register the thread cannot know before it runs")?,
+            Kind::Reg => self.read(&texture, 0, false)?.ok_or(
+                "a texture state slot in a register the thread cannot know before it runs",
+            )?,
             other => return Err(format!("a texture of kind {other:?}")),
         };
         let (ms, layered) = match isa::enum_name(isa::DIM, ins.modifier("dim").unwrap_or(0)) {
@@ -721,7 +724,8 @@ impl Machine<'_, '_> {
             Some("2d_ms_array") => (true, true),
             other => return Err(format!("dimension {}", other.unwrap_or("?"))),
         };
-        let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)).unwrap_or("?");
+        let format =
+            isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)).unwrap_or("?");
         let store = TileStore {
             offset,
             slot,

@@ -1616,7 +1616,12 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
     write(
         &scene,
         BG_WORDS,
-        &program_words(&[target::encode_uniform_word(4, 8, CLEAR)], BG_CODE, 0, None),
+        &program_words(
+            &[target::encode_uniform_word(4, 8, CLEAR)],
+            BG_CODE,
+            0,
+            None,
+        ),
     );
     // The generic end-of-tile program: halves 0 to 3 the table's address,
     // half 4 the count of targets.
@@ -1683,9 +1688,11 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
         offsets: vec![(0, 1), (4, 0)],
         ..tile.clone()
     };
-    let why =
-        background::end_of_tile(&mut users, slot, &fragment, &swapped, &wrong).unwrap_err();
-    assert!(why.contains("run as a program, it stores tile offset 0"), "{why}");
+    let why = background::end_of_tile(&mut users, slot, &fragment, &swapped, &wrong).unwrap_err();
+    assert!(
+        why.contains("run as a program, it stores tile offset 0"),
+        "{why}"
+    );
 
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {

@@ -624,7 +624,8 @@ pub fn end_of_tile(
                 users.read(slot, va, buf).map_err(|f| f.to_string())
             })
             .map_err(|why| format!("{what}: {e}; run as a program: {why}"))?;
-            return generic_stores(&run.stores, targets, tile).map_err(|why| format!("{what}: {why}"));
+            return generic_stores(&run.stores, targets, tile)
+                .map_err(|why| format!("{what}: {why}"));
         }
     };
     if t.interface.push_bytes != 0 {
@@ -647,7 +648,11 @@ pub fn end_of_tile(
 /// The check of [`end_of_tile`] on the stores a run reached: each of
 /// `targets` stored exactly once, from the tile offset that `tile` gives
 /// it, into the texture slot of its own index, and no other store.
-fn generic_stores(stores: &[TileStore], targets: &[Target], tile: &Tilebuffer) -> Result<(), String> {
+fn generic_stores(
+    stores: &[TileStore],
+    targets: &[Target],
+    tile: &Tilebuffer,
+) -> Result<(), String> {
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
     let mut slots: Vec<u32> = stores.iter().map(|s| s.slot).collect();
@@ -658,13 +663,20 @@ fn generic_stores(stores: &[TileStore], targets: &[Target], tile: &Tilebuffer) -
         ));
     }
     for s in stores {
-        let rt = tile.offsets.iter().find(|(o, _)| *o == s.offset).map(|(_, rt)| *rt);
+        let rt = tile
+            .offsets
+            .iter()
+            .find(|(o, _)| *o == s.offset)
+            .map(|(_, rt)| *rt);
         if rt != Some(s.slot) {
             return Err(format!(
                 "run as a program, it stores tile offset {} into texture slot {}, and that offset is {}",
                 s.offset,
                 s.slot,
-                rt.map_or_else(|| "no render target's".to_string(), |rt| format!("render target {rt}'s"))
+                rt.map_or_else(
+                    || "no render target's".to_string(),
+                    |rt| format!("render target {rt}'s")
+                )
             ));
         }
     }

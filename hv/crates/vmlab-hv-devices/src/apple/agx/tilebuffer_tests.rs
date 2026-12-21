@@ -497,7 +497,15 @@ pub(super) fn generic_eot() -> Vec<u8> {
     let reg32 = |half: u64| half | 1 << 6 | 1 << 9;
     let mut code = Vec::new();
     // ldimm32 (6 bytes): r1 is half 2, 32 bits (bit 1 of the dalu field).
-    code.extend(encode(6, 8, &[("0:6 8", 0b1110_0010), ("7:14 -4:-3", 2 << 2 | 2), ("16:47", 0)]));
+    code.extend(encode(
+        6,
+        8,
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", 0),
+        ],
+    ));
     // load (8 bytes, the length bit 47): into halves 4 to 7, 32 bits, mask
     // xy; base uniform half 0 (bit 8 of membase); index half 2 zero-extended
     // (bit 17 of memindex); format i32 (2); lsl 1.
@@ -557,9 +565,17 @@ pub(super) fn generic_eot() -> Vec<u8> {
         ],
     ));
     // jmp_any back to the load.
-    code.extend(encode(6, 6, &[("0:15", 0xc000), ("16:47", (-32i32) as u32 as u64)]));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:15", 0xc000), ("16:47", (-32i32) as u32 as u64)],
+    ));
     // pop_exec 1.
-    code.extend(encode(6, 6, &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)]));
+    code.extend(encode(
+        6,
+        6,
+        &[("0:6", 0b101_0010), ("9:10", 0b11), ("11:12", 1)],
+    ));
     code.extend(encode(2, 2, &[("0:15", 0x88)]));
     code
 }
@@ -594,7 +610,12 @@ fn table_memory(va: u64, buf: &mut [u8]) -> Result<(), String> {
 #[test]
 fn the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets() {
     use vmlab_hv_agx::isa::{Kind, Op};
-    let code = program(&generic_eot().iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let code = program(
+        &generic_eot()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    );
     let ops: Vec<(usize, Op)> = code.main.iter().map(|i| (i.offset, i.op)).collect();
     assert_eq!(
         ops,
@@ -614,18 +635,33 @@ fn the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets() {
         (load.dests[0].value, load.dests[0].size, load.dests[0].count),
         (4, 32, 2)
     );
-    assert_eq!((load.srcs[0].kind, load.srcs[0].value, load.srcs[0].size), (Kind::Uniform, 0, 64));
-    assert_eq!((load.srcs[1].kind, load.srcs[1].value, load.srcs[1].sx), (Kind::Reg, 2, false));
+    assert_eq!(
+        (load.srcs[0].kind, load.srcs[0].value, load.srcs[0].size),
+        (Kind::Uniform, 0, 64)
+    );
+    assert_eq!(
+        (load.srcs[1].kind, load.srcs[1].value, load.srcs[1].sx),
+        (Kind::Reg, 2, false)
+    );
     assert_eq!(load.modifier("shift"), Some(1));
     let store = &code.main[2];
     assert_eq!((store.srcs[0].kind, store.srcs[0].value), (Kind::Reg, 4));
     assert_eq!(store.srcs[1].kind, Kind::None);
-    assert_eq!((store.srcs[2].kind, store.srcs[2].value, store.srcs[2].size), (Kind::Reg, 6, 16));
+    assert_eq!(
+        (store.srcs[2].kind, store.srcs[2].value, store.srcs[2].size),
+        (Kind::Reg, 6, 16)
+    );
     assert_eq!((store.srcs[4].kind, store.srcs[4].value), (Kind::Imm, 0));
     let w = &code.main[4];
     assert_eq!(w.immediate("nest"), Some(1));
-    assert_eq!((w.srcs[0].kind, w.srcs[0].value, w.srcs[0].size), (Kind::Reg, 2, 32));
-    assert_eq!((w.srcs[1].kind, w.srcs[1].value, w.srcs[1].size), (Kind::Uniform, 4, 16));
+    assert_eq!(
+        (w.srcs[0].kind, w.srcs[0].value, w.srcs[0].size),
+        (Kind::Reg, 2, 32)
+    );
+    assert_eq!(
+        (w.srcs[1].kind, w.srcs[1].value, w.srcs[1].size),
+        (Kind::Uniform, 4, 16)
+    );
 
     let uniforms = generic_uniforms(TABLE, 2);
     let why = background::tile_stores(&code, &uniforms).unwrap_err();
@@ -647,12 +683,27 @@ fn the_generic_end_of_tile_program_runs_as_a_program_and_stores_both_targets() {
 /// which the thread cannot know before it runs.
 #[test]
 fn a_run_of_the_generic_end_of_tile_program_refuses_what_it_cannot_know() {
-    let code = program(&generic_eot().iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let why = super::eot::run(&code, &generic_uniforms(TABLE + 0x100, 2), &mut table_memory)
-        .unwrap_err();
-    assert!(why.starts_with("the main at +0x6: load: a read of 4 byte(s) at "), "{why}");
+    let code = program(
+        &generic_eot()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    );
+    let why = super::eot::run(
+        &code,
+        &generic_uniforms(TABLE + 0x100, 2),
+        &mut table_memory,
+    )
+    .unwrap_err();
+    assert!(
+        why.starts_with("the main at +0x6: load: a read of 4 byte(s) at "),
+        "{why}"
+    );
     let mut uniforms = generic_uniforms(TABLE, 2);
     uniforms.remove(&4);
     let why = super::eot::run(&code, &uniforms, &mut table_memory).unwrap_err();
-    assert!(why.starts_with("the main at +0x20: while_icmp: a condition on a value"), "{why}");
+    assert!(
+        why.starts_with("the main at +0x20: while_icmp: a condition on a value"),
+        "{why}"
+    );
 }
