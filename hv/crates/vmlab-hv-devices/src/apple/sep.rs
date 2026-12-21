@@ -294,12 +294,26 @@ pub const SKS_ENDPOINT: u8 = 0x12;
 
 /// The first wave of the discovery, in its order (MC12h T2, item 6): the
 /// real SEP names these right after the answer to boot IMG4.
-pub const FIRST_WAVE: [u8; 7] = [0x14, STAC_ENDPOINT, CONTROL_ENDPOINT, 0x10, XARM_ENDPOINT, PNON_ENDPOINT, HDCP_ENDPOINT];
+pub const FIRST_WAVE: [u8; 7] = [
+    0x14,
+    STAC_ENDPOINT,
+    CONTROL_ENDPOINT,
+    0x10,
+    XARM_ENDPOINT,
+    PNON_ENDPOINT,
+    HDCP_ENDPOINT,
+];
 /// The second wave, in its order (MC12h T2, item 13). The real SEP names
 /// these among the messages of its xART fetch, the last one later still;
 /// the model has no fetch (MC12h K2) and names them right after the
 /// control endpoint's two messages (mark D).
-pub const SECOND_WAVE: [u8; 5] = [SBIO_ENDPOINT, SKDL_ENDPOINT, 0x0c, SCRD_ENDPOINT, SKS_ENDPOINT];
+pub const SECOND_WAVE: [u8; 5] = [
+    SBIO_ENDPOINT,
+    SKDL_ENDPOINT,
+    0x0c,
+    SCRD_ENDPOINT,
+    SKS_ENDPOINT,
+];
 
 /// One endpoint that an open text or the trace of MC12h names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,7 +437,12 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         endpoint(PNON_ENDPOINT, "pnon, the boot policy", Some(b"pnon"), &[]),
         OOL_PNON,
     ),
-    endpoint(SKDL_ENDPOINT, "skdl, the kext deny list", Some(b"skdl"), &[]),
+    endpoint(
+        SKDL_ENDPOINT,
+        "skdl, the kext deny list",
+        Some(b"skdl"),
+        &[],
+    ),
     ool(
         endpoint(
             STAC_ENDPOINT,
@@ -571,7 +590,10 @@ pub fn announce(number: u8) -> [SepMessage; 2] {
         data,
     };
     [
-        message(DISCOVERY_ADVERTISE, u32::from_be_bytes(e.fourcc.expect("a named endpoint"))),
+        message(
+            DISCOVERY_ADVERTISE,
+            u32::from_be_bytes(e.fourcc.expect("a named endpoint")),
+        ),
         message(DISCOVERY_STARTED, e.ool.expect("a named endpoint")),
     ]
 }
@@ -683,8 +705,8 @@ pub fn boot_policy_answer(kind: u8) -> Option<u8> {
 /// The 29 request types of secure biometrics in the trace (MC12h T8, item
 /// 19): each is answered with its own type.
 pub const SBIO_TYPES: [u8; 29] = [
-    0x01, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1f, 0x28, 0x2b, 0x2d, 0x31, 0x32, 0x33, 0x36, 0x39,
-    0x42, 0x48, 0x5b, 0x5c, 0x5d, 0x5f, 0x63, 0x6a, 0x6b, 0x6e, 0x6f, 0x73, 0x79, 0x7c,
+    0x01, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1f, 0x28, 0x2b, 0x2d, 0x31, 0x32, 0x33, 0x36, 0x39, 0x42,
+    0x48, 0x5b, 0x5c, 0x5d, 0x5f, 0x63, 0x6a, 0x6b, 0x6e, 0x6f, 0x73, 0x79, 0x7c,
 ];
 
 /// A message of the AP in the SEP's system (MC12h items 8 to 19). Each
@@ -708,7 +730,10 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             };
             if kind == CONTROL_SETUP[3] && !boot.set_up_said {
                 boot.set_up_said = true;
-                Some(vec![unasked(CONTROL_ENDPOINT, 0, CONTROL_FIRST_SET_UP), ack])
+                Some(vec![
+                    unasked(CONTROL_ENDPOINT, 0, CONTROL_FIRST_SET_UP),
+                    ack,
+                ])
             } else {
                 Some(vec![ack])
             }

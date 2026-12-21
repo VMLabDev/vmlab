@@ -337,7 +337,10 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
     );
     assert_eq!(
         exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
-        [message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0_DONE_2, 0, 0), rom(ROM_STATUS_OK, 2)]
+        [
+            message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0_DONE_2, 0, 0),
+            rom(ROM_STATUS_OK, 2)
+        ]
     );
     assert_eq!(exchange(&mut sep, rom(ROM_BOOT_IMG4, 0x40)), []);
     assert_eq!(SHMEM_SET_13, 0x14);
@@ -434,7 +437,12 @@ fn after_the_first_wave_the_control_endpoint_says_that_the_system_is_up() {
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0)),
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 7)),
     ];
-    assert!(before.iter().flatten().all(|m| m.endpoint != CONTROL_ENDPOINT));
+    assert!(
+        before
+            .iter()
+            .flatten()
+            .all(|m| m.endpoint != CONTROL_ENDPOINT)
+    );
     let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x123));
     assert_eq!(sep.boot().stage, Stage::System);
     assert_eq!(replies.iter().filter(|m| **m == alive()).count(), 1);
@@ -489,7 +497,11 @@ fn the_conversation_of_the_13_7_8_kernel_follows_the_real_seps_order() {
     let mut replies = Vec::new();
     for (tag, (direction, endpoint, kind)) in TRACE.into_iter().enumerate() {
         if direction == '>' {
-            let data = if kind == 0x06 || kind == 0x1c { 0x40 + tag as u32 } else { 0 };
+            let data = if kind == 0x06 || kind == 0x1c {
+                0x40 + tag as u32
+            } else {
+                0
+            };
             seen.push((direction, endpoint, kind));
             replies = exchange(&mut sep, message(endpoint, tag as u8, kind, 0, data));
             seen.extend(
@@ -510,7 +522,10 @@ fn the_conversation_of_the_13_7_8_kernel_follows_the_real_seps_order() {
     assert_eq!((status[0].tag, status[1].tag), (0, 4));
     // A third get status has no 0xd2.
     let status = exchange(&mut again, message(ROM_ENDPOINT, 5, ROM_GET_STATUS, 0, 0));
-    assert_eq!(status, [message(ROM_ENDPOINT, 5, ROM_STATUS_OK, 0, STATUS_TZ0)]);
+    assert_eq!(
+        status,
+        [message(ROM_ENDPOINT, 5, ROM_STATUS_OK, 0, STATUS_TZ0)]
+    );
 }
 
 #[test]
@@ -551,7 +566,10 @@ fn the_discovery_names_the_twelve_endpoints_of_the_trace() {
         .collect();
     assert_eq!(
         names,
-        ["hibe", "stac", "cntl", "xars", "xarm", "pnon", "hdcp", "sbio", "skdl", "sse ", "scrd", "sks "]
+        [
+            "hibe", "stac", "cntl", "xars", "xarm", "pnon", "hdcp", "sbio", "skdl", "sse ", "scrd",
+            "sks "
+        ]
     );
 }
 
@@ -589,7 +607,13 @@ fn the_discovery_says_that_each_named_endpoint_has_started() {
             (DISCOVERY_ENDPOINT, 0, number)
         );
         assert_eq!(
-            (start.endpoint, start.tag, start.kind, start.param, start.data),
+            (
+                start.endpoint,
+                start.tag,
+                start.kind,
+                start.param,
+                start.data
+            ),
             (DISCOVERY_ENDPOINT, 0, 1, number, size),
             "{number:#x}"
         );
@@ -650,7 +674,10 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
             }
             trace.push(('<', 0x01));
             seen.push(('>', kind));
-            let replies = exchange(&mut sep, message(CONTROL_ENDPOINT, tag, kind, endpoint, data));
+            let replies = exchange(
+                &mut sep,
+                message(CONTROL_ENDPOINT, tag, kind, endpoint, data),
+            );
             assert_eq!(
                 replies.last(),
                 Some(&message(CONTROL_ENDPOINT, tag, CONTROL_ACK, 0, data))
@@ -739,10 +766,34 @@ fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none()
 fn secure_biometrics_answers_each_request_with_its_own_type() {
     // (type, count) of T8.
     const T8: [(u8, usize); 29] = [
-        (0x01, 2), (0x15, 2), (0x16, 2), (0x17, 2), (0x18, 2), (0x19, 1), (0x1f, 2),
-        (0x28, 1), (0x2b, 2), (0x2d, 1), (0x31, 3), (0x32, 3), (0x33, 1), (0x36, 1),
-        (0x39, 1), (0x42, 2), (0x48, 1), (0x5b, 4), (0x5c, 2), (0x5d, 2), (0x5f, 4),
-        (0x63, 5), (0x6a, 2), (0x6b, 3), (0x6e, 1), (0x6f, 1), (0x73, 1), (0x79, 3),
+        (0x01, 2),
+        (0x15, 2),
+        (0x16, 2),
+        (0x17, 2),
+        (0x18, 2),
+        (0x19, 1),
+        (0x1f, 2),
+        (0x28, 1),
+        (0x2b, 2),
+        (0x2d, 1),
+        (0x31, 3),
+        (0x32, 3),
+        (0x33, 1),
+        (0x36, 1),
+        (0x39, 1),
+        (0x42, 2),
+        (0x48, 1),
+        (0x5b, 4),
+        (0x5c, 2),
+        (0x5d, 2),
+        (0x5f, 4),
+        (0x63, 5),
+        (0x6a, 2),
+        (0x6b, 3),
+        (0x6e, 1),
+        (0x6f, 1),
+        (0x73, 1),
+        (0x79, 3),
         (0x7c, 3),
     ];
     assert_eq!(T8.iter().map(|t| t.1).sum::<usize>(), 60);
@@ -783,14 +834,25 @@ fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     assert_eq!(T10.iter().map(|t| t.1).sum::<usize>(), 24);
     for (kind, count, answer) in T10 {
         let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &vec![kind; count]);
-        assert!(got.iter().all(|a| a.len() == 1 && a[0].0 == answer), "{kind:#x}");
+        assert!(
+            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
+            "{kind:#x}"
+        );
     }
     // T11.
-    const T11: [(u8, usize, u8); 4] = [(0x20, 10, 0x50), (0x24, 1, 0x20), (0x28, 1, 0x24), (0x30, 7, 0x50)];
+    const T11: [(u8, usize, u8); 4] = [
+        (0x20, 10, 0x50),
+        (0x24, 1, 0x20),
+        (0x28, 1, 0x24),
+        (0x30, 7, 0x50),
+    ];
     assert_eq!(T11.iter().map(|t| t.1).sum::<usize>(), 19);
     for (kind, count, answer) in T11 {
         let got = on_endpoint(&mut sep, PNON_ENDPOINT, &vec![kind; count]);
-        assert!(got.iter().all(|a| a.len() == 1 && a[0].0 == answer), "{kind:#x}");
+        assert!(
+            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
+            "{kind:#x}"
+        );
     }
     assert_eq!(on_endpoint(&mut sep, PNON_ENDPOINT, &[0x21]), [vec![]]);
     assert_eq!(on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x01]), [vec![]]);
@@ -825,7 +887,9 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
     assert_eq!(T9.iter().map(|t| t.1).sum::<usize>(), 104);
     // The trace's first runs: 0x4d, 0x2a, 0x22 x2, 0x0a, 0x32, 0x48 x3,
     // 0x41, 0x48, 0x47, 0x10 x2.
-    let first = [0x4d, 0x2a, 0x22, 0x22, 0x0a, 0x32, 0x48, 0x48, 0x48, 0x41, 0x48, 0x47, 0x10, 0x10];
+    let first = [
+        0x4d, 0x2a, 0x22, 0x22, 0x0a, 0x32, 0x48, 0x48, 0x48, 0x41, 0x48, 0x47, 0x10, 0x10,
+    ];
     let status = |command: u8| T9.iter().find(|t| t.0 == command).unwrap().2;
     let mut sequence = 0u8;
     let mut send = |sep: &mut Sep, command: u8| {
