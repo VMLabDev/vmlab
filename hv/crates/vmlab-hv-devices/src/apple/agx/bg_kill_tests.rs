@@ -5,7 +5,7 @@
 //! a2, and again in the YC7 run m5 (4,105 refusals in its boot b1).
 //!
 //! The words are our own, written from the table of `vmlab_hv_agx::isa`:
-//! the 12-byte `smpf r0, ts0, ss0, ^r0l, 0, 2d, x, auto_lod` (opcode bits
+//! the 12-byte `smpf r0, ts0, ss0, ^r0, 0, 2d, x, auto_lod` (opcode bits
 //! 0:5 and 7 `0110001`, bit 6 clear for `smpf`, bits 45:46 set, the length
 //! bit 15 set), with and without bit 69 (bit 5 of byte 8). They are not
 //! taken from a program of Apple's (YS2).
@@ -16,9 +16,9 @@ use vmlab_hv_agx::translate::{Bindings, Class, Stage, translate};
 
 use super::background;
 
-const SMPF: &str = "3181400000e2010000000000";
-const SMPF_KILL: &str = "3181400000e2010020000000";
-const SMPI_KILL: &str = "7181400000e2010020000000";
+const SMPF: &str = "318140000062010000000000";
+const SMPF_KILL: &str = "318140000062010020000000";
+const SMPI_KILL: &str = "718140000062010020000000";
 const STOP: &str = "8800";
 
 fn hex(s: &str) -> Vec<u8> {
