@@ -8104,6 +8104,46 @@ fn a_level_query_gives_the_level_the_host_computes_from_the_derivatives() {
     }
 }
 
+/// G33 (card #2918, GPU YC12, Q10 = O1), mark TR: `smpf` with its `kill`
+/// flag (bit 69) in a draw's fragment shader draws what the same `smpf`
+/// draws without it. Seen in the fragment shaders of the window server's
+/// draws in the YC10 run q1. The program is [`lod_main`]'s, its `smpf`
+/// Mesa's 8 bytes made the 12-byte form (bit 15 and 4 more bytes), with
+/// and without the flag.
+#[test]
+fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
+    let mut drawn = Vec::new();
+    for kill in [0x00u8, 0x20] {
+        let mut code = lod_main(2);
+        // The `smpf` is followed by the 2 bytes of its `wait`.
+        let smpf = code.len() - 10;
+        code[smpf + 1] |= 0x80;
+        code.splice(smpf + 8..smpf + 8, [kill, 0, 0, 0]);
+        let ins = vmlab_hv_agx::isa::decode_one(&code, smpf).unwrap();
+        assert_eq!((ins.op, ins.len()), (vmlab_hv_agx::isa::Op::Smpf, 12));
+        assert_eq!(ins.modifier("kill"), Some(u32::from(kill != 0)));
+        let scene = lod_scene(2, 0.0, 0);
+        scene
+            .memory
+            .write_slice(
+                &vk_program_with("tex2d", Some(&code)),
+                GuestAddress(more_phys(PICK_CODE)),
+            )
+            .unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "kill {kill:#x}: {notes:?}");
+        drawn.push(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize));
+    }
+    // The quad holds the level query's green, not the clear.
+    let unorm = (1.5f32.log2() * 255.0).round() as i32;
+    assert!((i32::from(drawn[0][1]) - unorm).abs() <= 3, "{}", drawn[0][1]);
+    assert!(drawn[0] == drawn[1], "the flag changed a pixel");
+}
+
 // ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 
