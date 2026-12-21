@@ -315,6 +315,12 @@ pub struct Bindings {
     /// fragment program whose `zs_emit` runs them before it writes guest
     /// memory; `None` where the draw tests neither.
     pub zs_tests: Option<ZsTests>,
+    /// The values of the uniform halves the program's uniform words fill,
+    /// by half, where the caller knows them: an end-of-tile program of
+    /// Apple's driver of 13.5 moves its tile offset from one (card #2867,
+    /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
+    /// destination known. Empty elsewhere.
+    pub uniform_values: Vec<(u16, u16)>,
 }
 
 /// GZ33c (R6 of GZ32r): the depth and stencil tests a draw runs, as the
@@ -1503,6 +1509,29 @@ impl<'a> Tx<'a> {
                 if ins.op == Op::Mov && s.kind == Kind::Imm {
                     self.know(&d, s.value as u64);
                 }
+                // A copy of uniform halves whose values the bindings give,
+                // and that no instruction of the program writes, is known
+                // (G15 of card #2867).
+                if ins.op == Op::Mov && s.kind == Kind::Uniform && s.size == d.size {
+                    let from: Option<Vec<u16>> = s
+                        .halves()
+                        .map(|h| {
+                            if self.written_uniforms.contains(&h) {
+                                return None;
+                            }
+                            self.bindings
+                                .uniform_values
+                                .iter()
+                                .find(|(u, _)| *u == h)
+                                .map(|(_, v)| *v)
+                        })
+                        .collect();
+                    if let Some(from) = from {
+                        for (h, v) in d.halves().zip(from) {
+                            self.known.insert(h, v);
+                        }
+                    }
+                }
                 // A copy of a known register is known: Mesa moves the
                 // packed texel offset of a sample this way (GZ10c).
                 if ins.op == Op::Mov && s.kind == Kind::Reg && s.size == d.size {
@@ -1720,8 +1749,19 @@ impl<'a> Tx<'a> {
             return Err("st_tile outside a fragment program".into());
         }
         let (value, coord, samples) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
-        if coord.kind != Kind::Imm || coord.value != 0 || ins.modifier("explicit_coords") != Some(0)
-        {
+        // The store is at the invocation's own pixel unless
+        // `explicit_coords` (bit 35) is set: Mesa sets that bit and the
+        // register case of the coordinate together (`agx_pack.c`). Apple's
+        // driver of 13.5 gives its background program a register
+        // coordinate without the bit, the register being the colour the
+        // store writes (card #2867, GPU YC5, stop G17): with the bit clear
+        // the coordinate field is not read, whatever it holds.
+        let own = match coord.kind {
+            Kind::Imm => coord.value == 0,
+            Kind::Reg => true,
+            _ => false,
+        };
+        if !own || ins.modifier("explicit_coords") != Some(0) {
             return Err("only the invocation's own pixel".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;

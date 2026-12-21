@@ -296,9 +296,9 @@ fn a_pbe_that_gz5_does_not_render_is_refused_by_name() {
                 100,
                 2,
                 0,
-                Layout::Linear { stride: 100 },
+                Layout::Linear { stride: 96 },
             ),
-            "a stride of 100 bytes",
+            "a stride of 96 bytes",
         ),
     ] {
         let why = target::decode_pbe(1, &pbe).unwrap_err();

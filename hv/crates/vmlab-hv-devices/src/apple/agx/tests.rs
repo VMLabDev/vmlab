@@ -845,17 +845,12 @@ struct Seen(Arc<Mutex<Vec<Job>>>);
 impl Renderer for Seen {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
         self.0.lock().unwrap().push(job.clone());
-        for va in std::iter::once(job.stream)
-            .filter(|va| *va != 0)
-            .chain(job.attachments.iter().map(|(va, _)| *va))
-        {
-            users
-                .translate(job.vm_slot, va)
-                .map_err(|fault| RenderError::Fault {
-                    va,
-                    write: false,
-                    fault,
-                })?;
+        super::queue::check_mapped(job, users)?;
+        // As a write-back does, the attachments' pages are looked up
+        // through the cache; one that does not map is no fault (card
+        // #2867).
+        for (va, _) in &job.attachments {
+            let _ = users.translate(job.vm_slot, *va);
         }
         Ok(())
     }
@@ -1431,6 +1426,77 @@ fn a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick() {
     let queues = &asc.agx_function().unwrap().state().queues;
     assert!(!queues.requested_halt && queues.halt.is_none());
     assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
+}
+
+/// P3 (card #2867, GPU YC5): Apple's driver of 13.5 rings the vertex
+/// doorbell of a render and then writes the pipe message of its fragment
+/// queue with no doorbell (measured: the doorbells 0x10 and 0x0, and one
+/// message waiting in the fragment channel of priority 0 five seconds
+/// later). The firmware takes that message at its next look: the
+/// fragment job runs, and its slot fires in a `Flag` of its own.
+#[test]
+fn a_pipe_message_with_no_doorbell_is_taken_at_the_firmwares_next_look() {
+    let (mut asc, scene, seen) = gpu_with_job();
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 1);
+    assert_eq!(look(&mut asc), vec![]);
+    // The message and no doorbell.
+    let _ = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+    assert_eq!(
+        event(&scene, 0),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
+    );
+    assert_eq!(
+        event(&scene, 1),
+        (event_msg::FLAG, [1 << fuzzing::FRAG_SLOT, 0, 0, 0])
+    );
+    // Taken once: the next look finds nothing.
+    assert_eq!(look(&mut asc), vec![]);
+    assert_eq!(seen.0.lock().unwrap().len(), 2);
+}
+
+/// P3 (card #2867, GPU YC5, stop G12): a fragment job whose attachment
+/// maps in no context runs, as Apple's driver of 13.5 gives one. The
+/// firmware does not read an attachment: no fault, no halt, both jobs
+/// retire in one `Flag`. A stream that does not map still faults
+/// (`a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume`).
+#[test]
+fn a_fragment_job_whose_attachment_does_not_map_runs_with_no_fault() {
+    use super::queue::op;
+    let (mut asc, scene, seen) = gpu_with_job();
+    scene.kwrite64(
+        fuzzing::FRAG_MICROSEQ + op::start_fragment::ATTACHMENTS,
+        UNMAPPED,
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
+    );
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(
+        event(&scene, 0),
+        (
+            event_msg::FLAG,
+            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
+        )
+    );
+    let jobs = seen.0.lock().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].attachments[0].0, UNMAPPED);
+    drop(jobs);
+    assert_eq!(fault_register(&mut asc), 0);
+    let queues = &asc.agx_function().unwrap().state().queues;
+    assert!(queues.halt.is_none());
 }
 
 /// A renderer that takes the given nanoseconds of the clock it shares and
