@@ -2057,7 +2057,7 @@ on zeus gives the device 1209:316d's ttys to the operator's user, and
 kernel, the startup disk staying `Macintosh HD`. m1's macOS 26.6 moved
 from 10.3.0.117 to 10.3.0.143 at that visit.
 
-### The first run (H)
+### The runs (H)
 
 - **H1. The steps** (2026-12-21, 07:29 UTC): the kernel collection sent
   again as P3 (25,613,998 bytes, the SHA-256 equal on m1 and zeus, the
@@ -2077,15 +2077,29 @@ from 10.3.0.117 to 10.3.0.143 at that visit.
   The hypervisor had started one CPU only, the guest's PC did not move
   across a resume, and the last trap before the stop was a write to
   `uart0` +0x20, the transmit register. Neither mailbox was touched: the
-  SEP and PMP logs are empty. The cause is not shown. The candidate is the
-  serial console that `serial=3` turns on, waiting on the virtual UART;
-  the next run starts with no boot arguments.
-- **H3. m1 did not come back at 10.3.0.143.** After `p.reboot()` from the
-  hypervisor's shell (07:38) the proxy left zeus, but m1 did not answer
-  ssh at 10.3.0.143 within 10 minutes. 10.3.0.117 answered ssh with a host
-  key that is not the one accepted for `vmlab-ventura`, which fits m1's
-  macOS 26.6 taking its old address again. The connection needs the
-  operator.
+  SEP and PMP logs are empty.
+- **H3. m1 came back, at its old address.** After `p.reboot()` from the
+  hypervisor's shell (07:38) macOS 26.6 started at once (its uptime says
+  so), but it took 10.3.0.117 again: zeus had no route to 10.3.0.143,
+  and 10.3.0.117 answered ssh with 26.6's host key, not the one accepted
+  for `vmlab-ventura`. The factory's connection reached it after about 25
+  minutes. The kernel route of P3 then pulls from 10.3.0.117.
+- **H4. Run 2, no boot arguments** (08:10): the same stop. The guest made
+  the same few system register accesses of its first instructions, then
+  no trap that the hypervisor logs, one CPU, no mailbox access, and its
+  context the same across three resumes. So `serial=3` is not the cause.
+- **H5. Run 3, one CPU in the tree** (`-C 0`, 08:18): the same stop, so
+  the guest does not wait for a second CPU that the hypervisor fails to
+  start.
+- **H6. Where it stands.** In three boots the guest stops before its SEP
+  driver sends a first message, so the trace of the card is not taken:
+  no endpoint, no discovery name, no key store request, and no PMP page.
+  Each run went back to macOS 26.6 by `p.reboot()`. What is left to try,
+  each one boot: the kernel collection from the other boot directory of
+  the volume group (the two differ by 125 bytes), m1n1's hypervisor from
+  a newer m1n1 than v1.9.9, and a trace of the guest's stop by symbol
+  names inside the work folder (MD2), which the run of card #2815 did not
+  finish: `hv.bt()` in the shell needs the aarch64 cross compiler on zeus.
 
 ### Risks (MR)
 
