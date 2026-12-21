@@ -549,6 +549,7 @@ mod pbe {
     pub const LINEAR: u32 = 0;
     pub const TWIDDLED: u32 = 1;
     pub const GPU: u32 = 2;
+    pub const INTERCHANGE: u32 = 3;
 }
 
 /// Every `Channels` value of [`pbe`], for [`Format::all`].
@@ -860,7 +861,8 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     let level = bits(raw, 100, 4);
     // A linear stride takes the bits of the levels, layers and page
     // alignment of a tiled image.
-    let page_aligned_layers = layout == pbe::GPU && bits(raw, 124, 1) != 0;
+    let page_aligned_layers =
+        matches!(layout, pbe::GPU | pbe::INTERCHANGE) && bits(raw, 124, 1) != 0;
     let srgb = bits(raw, 125, 1) != 0;
     let extended = bits(raw, 127, 1) != 0;
     let multisampled = match dimension {
@@ -897,6 +899,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         }
     };
     let mut linear_layer_stride = 0;
+    let layout_field = layout;
     let (layout, levels, layers) = match layout {
         pbe::LINEAR => {
             if mipmapped {
@@ -915,15 +918,25 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             } else {
                 1
             };
+            // The field is the stride less 4 as Mesa writes it, and less
+            // 16 as Apple's driver of 13.5 writes it (card #2867, GPU YC5,
+            // stop G14: a 1920-pixel target of 4 bytes with the field
+            // 16 below its row, measured), and a linear row is a whole
+            // number of 16 bytes (`layout.c` of Mesa asserts it): the stride
+            // is the field and 4, rounded up to 16 bytes (mark TR).
             (
                 Layout::Linear {
-                    stride: bits(raw, 104, 21) + 4,
+                    stride: (bits(raw, 104, 21) + 4).next_multiple_of(16),
                 },
                 1,
                 layers,
             )
         }
-        pbe::GPU => (
+        // Layout 3, `Interchange`, is the GPU-tiled layout as a layout of
+        // the model's own (`miptree::tiling_of`, card #2892, G22, Q3 = O1,
+        // mark TR): Apple's window server renders into it, compressed,
+        // with its metadata in the extended word.
+        pbe::GPU | pbe::INTERCHANGE => (
             Layout::GpuTiled,
             bits(raw, 104, 4) + 1,
             bits(raw, 108, 14) + 1,
@@ -1017,6 +1030,11 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         view,
     };
     target.check_size().map_err(name)?;
+    if layout_field == pbe::INTERCHANGE {
+        super::interchange::surface(address, target.span() as u64, "a render target");
+    } else {
+        super::interchange::reader(address, layout_field.into(), "a render target");
+    }
     Ok(target)
 }
 

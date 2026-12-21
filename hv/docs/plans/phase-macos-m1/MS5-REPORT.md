@@ -181,7 +181,487 @@ one.
   `content.rs`: our own.
 - Our model's logs, the guest's console by words and counts, on helios.
 
-## MS5c: the second cluster and the CLPC (card #2871)
+# MS5b: the timing stops (card #2865)
+
+Card #2865, 2026-12-20. Base: `next` at `1e1d87e54`. Work folder on
+helios: `b2865`. Every boot is on a disk composed on helios from the
+branch (the compose test passed in 370 s), 8 vCPUs, 8 GiB, `com2`
+given, no display, no `gpu`, a copy-on-write copy a boot, two boots at a
+time beside other users' load (load average 14 to 25 of 32 threads),
+the agent client of MS5 from 8 s on, to the agent's answer, to the
+console's panic line or to 480 s. A thread monitor of the work folder
+read each thread of vmlab-hv every 0.1 s (state, system call, kernel
+wait channel, CPU time and run-queue delay from `/proc`), and `eu-stack`
+named the frames of our own binary in a window with no vCPU progress.
+By V6 and MD10 this section holds names, counts and host times only.
+
+## The result in short
+
+- R1. **The rate before: 0 of 10** (a1 to a10). Each boot ends at a
+  60 s busy timeout of the registry: S30 (the root) in 7, the S31 form
+  (`IOKit` and leaves) in 3, at 128 s to 153 s.
+- R2. **The I/O stalls are named and fixed** (F1, F2, D4). On `next`
+  the boot stands still for 30 s to 106 s of its first 160 s in windows
+  of 1 s to 20 s. In every window the ANS2's worker is in `fdatasync`
+  of the disk image under the controller's lock, and every vCPU is in
+  `WFI`. With D4 no such window is left.
+- R3. **The rate after D4: 1 of 10** (b1 to b9, c1). b4 answers the
+  hello at 452 s and runs `/bin/echo` with exit 0. The nine others end at
+  the same busy timeout, at 112 s to 132 s.
+- R4. **The busy timeout fires for speed alone** (F3 to F5). With the
+  stalls gone the boot is CPU bound on four vCPUs: vCPUs 0 to 3 run
+  100 % of a host CPU each from 40 s to the end, with no run-queue
+  delay, at 18 to 53 distinct PCs in 50 to 70 samples (real work, no
+  spin), and vCPUs 4 to 7, the second cluster, sit at one PC in `WFI`.
+  With the busy timeout's panic off as a measurement (`io=0`, d1),
+  kernelmanagerd checks in at 115.5 s and the agent answers at about
+  380 s. Nothing in the boot waits for the model in that phase.
+- R5. **S34 (the spinlock timeout) is not seen** in the 22 boots of
+  this card. Before D4 a vCPU that read a register of the NVMe block
+  waited for the worker, so for a running `fdatasync`, for seconds,
+  possibly with a lock of the guest held. D4 takes that wait out.
+- R6. **9 of 10 is not reached.** What is left went to a decision:
+  Q1 = O2, a card for the idle second cluster (see Q1).
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S35 | Every vCPU idle for 1 s to 20 s, 30 s to 106 s a boot, while the guest's clock runs on | the ANS2's worker runs a flush's `fdatasync` under the controller; reads behind it wait | from 47 s (a1 to a8) | Fixed by D4 |
+| S30, S31 | IOKit busy timeout of 60 s | the boot reaches the check-in of kernelmanagerd and of the DriverKit servers too late, CPU bound on four vCPUs | 112 s to 153 s | Open, Q1 = O2 (a card of its own) |
+| S34 | A spinlock timeout | not seen in 22 boots | none | Its likely cause (a vCPU held in the NVMe block for a host sync) is removed by D4 |
+
+## Measured
+
+- F1. Base, run a2: 7 windows of 1 s or more with less than 10 % of a
+  host CPU for all vCPUs together, 52.6 s of 158 s, the longest 19.6 s
+  at 101 s. a1: 26 windows, 105.8 s of 480 s. a3: 30.7 s. In every
+  window the thread `apple-ans-nvme` is in system call 75 (`fdatasync`)
+  with the wait channels `wait_log_commit`, `btrfs_sync_log`,
+  `wait_dev_flush` of the host's btrfs, and the vCPU threads in system
+  call 202 (`futex`).
+- F2. a4 at 50 s and 54 s, `eu-stack`: the eight vCPU threads in
+  `vcpu::emulated::wait` (the halt of `WFI`), the worker in
+  `fdatasync` under `RawImage::flush` under `Nvme::io`. The guest waits
+  for its disk: the commands behind the flush, its reads among them,
+  waited for the host's sync. virtio-blk had the same fault until card
+  #1625.
+- F3. After D4 (b1): the vCPUs' CPU time a 10 s bin is 40.6 s to 40.9 s
+  from 50 s on, run-queue delay 0.0 s to 0.3 s. By vCPU, 20 s bins:
+  vCPUs 0 to 3 19.7 s to 19.9 s each, vCPUs 4 to 7 0.5 s to 0.8 s.
+  d1 and d2 (to 480 s): the same to the end.
+- F4. The samples of c1 and e1 (every 1 s to 3 s from 30 s on, the
+  level and the process name of each vCPU): cores 0 to 3 run many
+  processes at EL0 and the kernel at EL2; cores 4 to 7 are at EL2 at
+  one PC in every sample. One console line of the CLPC holds the words
+  "fail" and "start". The scheduler of 13.5 keeps the work on the boot
+  cluster when no performance controller recommends the other (T3, the
+  thread group recommendation of `sched_amp_common.c`, as the author
+  recalls the published text). Why the CLPC does not start is not
+  measured: the PMP model of GPU YC3 writes no table into its shared
+  memory (`apple/pmp.rs`, mark D), and this card does not touch it.
+- F5. The busy timeout's wait starts at about 60 s to 70 s and the boot
+  needs until 115 s for kernelmanagerd's check-in (d1) and more for the
+  DriverKit servers. One boot in ten (b4) made it. The margin is not a
+  model fault: the emulator runs the four E cores at its speed, and the
+  machine's clock is the host's.
+
+## The change (one commit and a test)
+
+- **D4. The ANS2's flush syncs the image on a thread of its own**
+  (`47ce79696`, S35). The NVMe core runs the sync of a flush on the
+  linear queues on a thread of its own when its owner gives it a wake
+  (`Nvme::set_flush_wake`), as virtio-blk does since #1625: the reads
+  of the I/O queue run meanwhile, every other I/O command waits in
+  order (`Linear::Wait`, `Ans::after_flush`) and runs after the flush,
+  and the image sees nothing but reads between the steps of its flush
+  (`DiskImage::flush_start`). The worker of `AnsNvme` takes the flush on
+  when the sync returned. A snapshot waits for the flush and what waits
+  behind it; a reset abandons it. The PCI NVMe and an ANS2 without the
+  worker flush in place, as before. Tests:
+  `a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush`
+  (a disk whose sync waits on a gate: the read completes, the write and
+  the flush do not, and after the gate the flush then the write),
+  `a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it`.
+
+## The runs
+
+| Run | Build | End |
+|---|---|---|
+| a1 to a10 | `next`, `1e1d87e54` | busy timeout at 128.3 s to 153.0 s (a1: three panic lines, no answer by 480 s) |
+| b1 to b9, c1 | D4 (`47ce79696`); c1 with the sampler | busy timeout at 112.0 s to 132.4 s; b4 answers at 452 s, exit 0, no panic |
+| d1 | D4, `io=0 kextlog=0x4f` (measurement only) | check-in at 115.5 s, the agent answers at about 380 s |
+| d2 | D4, `io=0` (measurement only) | no panic, no answer by 480 s |
+| e1 | D4, the sampler with the PCs | stopped at 150 s for the samples (F4) |
+
+## Question for the operator (MS5b)
+
+- **Q1 (the busy timeout for speed alone).** O1: the time of the
+  `macos-m1` machine runs slower than the host's, at a fixed rate, so
+  that every limit of the guest scales with the emulator. That is A8's
+  statement (a time limit inside the guest does not fire because the
+  host is slow) built, and MC12n's O5; a design change of the machine,
+  so not made here (ST5, MQ5). O2: a card for the second cluster: why
+  the CLPC fails to start (the PMP's tables, GPU YC3's model), which
+  would give the boot the four idle vCPUs, about twice the speed, and
+  bring the agent's answer from about 380 s towards 200 s (task 3).
+  O3: accept the rate and run MC15 alone on an idle host.
+  Recommendation: O2 as the next card, since it is a fault of the model
+  and halves every later stage, and O1 after it if the rate is still
+  below 9 of 10.
+
+- **Decision (leader, 2026-12-20): Q1 = O2.** A card of its own finds
+  why the CLPC does not start and the second cluster stays idle. O1 (a
+  slower machine clock) comes only if the rate is still below 9 of 10
+  after that card, and then as a question to the operator, since it is a
+  design change. This card ends with D4 and the rate from 0 of 10 to 1
+  of 10; the 9 of 10 of its task moves to the O2 card and, if needed, O1.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `1e1d87e54`, the
+  clean checkout's `git status --porcelain` empty. After: see the
+  card's result.
+- The composed disk, the copies of each run, the monitor files, the
+  stacks of our own binary and the logs stayed in `b2865` on helios and
+  are removed at the end. No VM and no daemon of the card is left.
+- What left helios: counts, host times, the names of our own threads and
+  functions, the host kernel's wait channels, the names of processes and
+  of the registry's classes as in MS5, and whether a console line holds
+  a given word. No console line of an Apple program, no guest address
+  and no register value of the guest.
+
+## Sources read (MS5b)
+
+- T3, `pexpert/arm/pe_identify_machine.c` of `xnu-8796.141.3`, by a
+  fetch that answered which tree names it reads (the six frequencies of
+  the running CPU's node, no scale of the kernel's time). Facts only.
+- vmlab-hv's own `virtio/block.rs` (#1625) for the stepped flush.
+
+# MS5d: the PMP's DMA through `dart-pmp` (card #2876)
+
+Card #2876, 2026-12-20, finding F6 of MS5c (#2871). Base: `next` at
+`993602526`. Work folder on helios: `b2876`. Every boot is on a disk
+composed on helios from the branch, 8 vCPUs, 8 GiB, `com2` given, no
+display, no `gpu`, a copy-on-write copy a boot, the agent client of MS5
+from 8 s on, to the agent's answer or to the time. By V6 and MD10 this
+section holds names, counts and host times only.
+
+## The change
+
+- **D5. Stream 0 of `dart-pmp` is enabled at power-on, and the PMP's
+  RTKit writes its buffers through it** (`apple.rs`, `map::PMP_DART`,
+  `map::PMP_STREAM`). Before, the PMP's DMA closure wrote nothing, so
+  each entry of its system log was lost with the model's warning that
+  the buffer cannot take an entry. Now the DART is set up as `dart-sio`
+  is for the AES (stop Y2 of MC6y): the stream is enabled in
+  STREAMS_ENABLE from power-on with a TCR of 0, and the PMP writes
+  through the stream's tables as they are at each access
+  (`Dart::dma_write`), with no invalidation. The TCR still decides: a
+  stream the kernel has not given tables reaches nothing. Values of
+  ours only. Tests:
+  `the_pmps_system_log_lands_through_stream_0_of_dart_pmp` (the stream
+  enabled with a TCR of 0 at power-on and after a reset, and with tables
+  of ours the PMP's entry at the AP's power-on lands in RAM, the AP gets
+  `SYSLOG_LOG`, and the DART records no fault), and
+  `every_dart_without_a_master_answers_as_a_dart_at_reset` (STREAMS_ENABLE
+  of each idle DART at power-on, now with `dart-pmp`'s stream).
+
+## The runs
+
+| Run | Build | Model warnings: PMP buffer | Console lines with the PMP's entry | End |
+|---|---|---|---|---|
+| b1 | `next`, `993602526` | 1 | 0 | agent hello at 210.3 s, `/bin/echo` exit 0, no panic |
+| m1 | D5 (`70cec04a4`) | 0 | 1 | agent hello at 217.8 s, `/bin/echo` exit 0, no panic |
+| m2 | D5 (`70cec04a4`) | 0 | 1 | agent hello at 218.2 s, `/bin/echo` exit 0, no panic |
+
+b1 and m2 ran at the same time, m1 beside a build and the merge bar,
+all beside other users' load (load average 8 to 12 of 32 threads). No line of vmlab-hv's log names
+`dart-pmp` (no DART fault) in any run.
+
+## The stop
+
+No new stop: the boot reaches the agent's answer on `com2` as in MS5.
+S35 of MS5c is unchanged: each of the three runs has one console line of
+the CLPC with the words "fail" and "start". D5 is the DMA of MS5c's
+option O2 and is no answer to Q1.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `70cec04a4`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's
+  result.
+- The composed disk, the runs and their logs stayed in `b2876` on helios
+  and are removed at the end. No VM and no daemon of the card is left.
+- What left helios: counts, host times, and whether a console line holds
+  a given word or the model's own text. No console line of an Apple
+  program, no guest address and no register value of the guest.
+
+# MS5e: the boot rate of next to the agent (card #2883)
+
+Card #2883, 2026-12-20. Base: `next` at `31c664dbc` (with #2865, #2876
+and #2878). Work folder on helios: `b2883`. The disk was composed on
+helios from `next` by the compose test (the checker accepted it, 0
+violations). Every boot is on a copy-on-write copy of it, 8 GiB, `com2`
+given, no `gpu`, one boot at a time with no other boot of the card,
+beside other users' load (load average 3 to 9 of 32 threads). The agent
+client of MS5 says hello from 8 s on and then runs `/bin/echo`. A boot
+ends 2 s after that exec answers, 4 s after the console's first panic
+line, or at 330 s. Host times count from the start of vmlab-hv. By V6
+and MD10 this section holds names, counts and host times only.
+
+## The result in short
+
+- R1. **No display, 8 vCPUs: 10 of 10** (n1 to n10). The agent answers
+  at 181.6 s to 248.5 s (median 216.0 s), `/bin/echo` exits 0 in each,
+  no console has a panic line.
+- R2. **The display on, 8 vCPUs: 10 of 10** (d1 to d10). The display
+  without `gpu`, the 36 callbacks of YC8 and the 10 endpoints of `next`
+  (all but `dpdev`; `hdcp` is left out of the map by MS6b, one line of
+  the boot log a boot). The agent answers at 178.2 s to 316.7 s (median
+  231.0 s), `/bin/echo` exits 0 in each, no panic line.
+- R3. **S30, S31 and S34 are not seen** in these 20 boots, and no other
+  panic.
+- R4. **4 vCPUs: 0 of 5** (f1 to f5), from a new stop, S36: the tree
+  names 8 CPUs and the machine has 4. No panic line: the watchdog
+  resets the machine 4 or 5 times a boot. It is a fault of our model,
+  and D6 refuses such a machine at its start.
+- R5. **The comparison with MS5b.** The card's premise is not right:
+  MS5b booted 8 vCPUs, of which 4 ran (its F3). The same holds on
+  `next` (x1, F2): vCPUs 0 to 3 run, vCPUs 4 to 7 are idle. So the
+  comparison is at the same 4 busy vCPUs: MS5b 1 of 10 after D4, `next`
+  10 of 10. S35 (the second cluster idle) is unchanged, and the boot
+  reaches the agent without it.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S30, S31 | IOKit busy timeout of 60 s | not seen in 20 boots | none | Open, Q1 of #2871 (not measured further here) |
+| S34 | A spinlock timeout | not seen in 20 boots | none | As MS5b |
+| S36 | A machine of 4 vCPUs stands still and the watchdog resets it, again and again, with no panic line | the tree in memory names 8 CPUs under `/cpus` (`cpu0` to `cpu7`), the machine has 4, and the machine starts only the CPUs it has. Between two resets only 1 or 2 of CPUs 1 to 3 get their start, and vCPU 0 is nearly idle (F3). The likely reading is that the kernel waits for CPUs that never come up. This was not traced further | resets at 65.4 s to 67.2 s and every 65 s to 67 s after (f1 to f5, x2) | Fixed by D6 (a refusal) |
+
+## Measured
+
+- F1. The rows of the boots are in "The runs". The agent's time with
+  the display on is longer by about 15 s in the median and has the two
+  latest answers (d2, d6), both still inside 330 s.
+- F2. x1 (8 vCPUs, no display): the CPU time of each vCPU thread at
+  180 s is 157 s to 171 s for vCPUs 0 to 3 and 1.8 s to 2.1 s for vCPUs
+  4 to 7. The agent answered at 219.9 s.
+- F3. x2 (4 vCPUs, no display): vCPU 0 has 7.8 s of CPU time at 60 s,
+  vCPUs 1 to 3 under 1 s; resets at 65.9 s, 132.7 s and 199.6 s. The
+  console of f1 has 2,593 lines at 330 s against 6,056 of n1 at its
+  answer. The model's log of each boot of 4 vCPUs has 3 to 5 lines "the
+  watchdog bit: the machine resets" and none of 8 vCPUs.
+
+## The change (one commit and a test)
+
+- **D6. A macOS tree that names more CPUs than the machine has vCPUs is
+  refused at the start** (`5a14746a9`, S36):
+  `macos_tree::check_cpus`, called after V4's check of the filled tree,
+  names both counts and asks for the tree's count. The fixtures of the
+  made-up tree, which names two CPUs, boot two vCPUs. Test:
+  `a_tree_that_names_more_cpus_than_the_machine_has_is_refused` (the
+  made-up tree boots with 2 and 3 vCPUs and is refused with 1, by its
+  counts). On helios (r1, v1) a machine of 4 vCPUs is refused before
+  its control socket, and one of 8 reaches the agent. vmlab's `macos-m1` profile gives 8 CPUs, so the refusal comes
+  only for a machine that asks for fewer. Taking the CPUs that the
+  machine lacks out of the tree would let a smaller machine boot. That
+  is a change to the model with boots of its own, and is not made here.
+
+## The runs
+
+| Run | vCPUs, display | Agent answer | `/bin/echo` | End |
+|---|---|---|---|---|
+| n1 | 8, none | 219.1 s | exit 0 at 219.5 s | no panic |
+| n2 | 8, none | 248.5 s | exit 0 at 248.7 s | no panic |
+| n3 | 8, none | 189.8 s | exit 0 at 203.3 s | no panic |
+| n4 | 8, none | 214.8 s | exit 0 at 215.1 s | no panic |
+| n5 | 8, none | 181.6 s | exit 0 at 181.9 s | no panic |
+| n6 | 8, none | 217.1 s | exit 0 at 217.3 s | no panic |
+| n7 | 8, none | 230.6 s | exit 0 at 231.8 s | no panic |
+| n8 | 8, none | 213.0 s | exit 0 at 217.6 s | no panic |
+| n9 | 8, none | 224.1 s | exit 0 at 224.5 s | no panic |
+| n10 | 8, none | 184.9 s | exit 0 at 191.4 s | no panic |
+| d1 | 8, on | 252.7 s | exit 0 at 253.8 s | no panic |
+| d2 | 8, on | 299.1 s | exit 0 at 299.5 s | no panic |
+| d3 | 8, on | 203.3 s | exit 0 at 206.0 s | no panic |
+| d4 | 8, on | 191.4 s | exit 0 at 191.7 s | no panic |
+| d5 | 8, on | 218.1 s | exit 0 at 219.8 s | no panic |
+| d6 | 8, on | 316.7 s | exit 0 at 319.7 s | no panic |
+| d7 | 8, on | 202.7 s | exit 0 at 202.9 s | no panic |
+| d8 | 8, on | 178.2 s | exit 0 at 183.5 s | no panic |
+| d9 | 8, on | 243.9 s | exit 0 at 245.7 s | no panic |
+| d10 | 8, on | 264.7 s | exit 0 at 265.0 s | no panic |
+| f1 | 4, none | none by 330 s | - | S36: 4 watchdog resets, no panic line |
+| f2 | 4, none | none by 330 s | - | S36: 5 watchdog resets, no panic line |
+| f3 | 4, none | none by 330 s | - | S36: 4 watchdog resets, no panic line |
+| f4 | 4, none | none by 330 s | - | S36: 4 watchdog resets, no panic line |
+| f5 | 4, none | none by 330 s | - | S36: 4 watchdog resets, no panic line |
+| x1 | 8, none, CPU time a vCPU | 219.9 s | exit 0 at 222.2 s | no panic (F2) |
+| x2 | 4, none, CPU time a vCPU | none by 200 s | - | S36: 3 watchdog resets (F3) |
+| r1 | 4, none, D6 (`5a14746a9`) | - | - | refused at the start, exit 2, naming 8 CPUs and 4 vCPUs |
+| v1 | 8, none, D6 (`5a14746a9`) | 227.1 s | exit 0 at 227.9 s | no panic |
+
+## For Q1 of #2871
+
+On `next`, 8 vCPUs reach the agent 20 of 20 times, with the display or
+without it, inside 330 s. The second cluster still does not run (S35),
+and the margin to the busy timeout is not measured here: no boot came
+near it. This is the number that Q1 waits for. The guest clock is not
+changed (O1 waits for the operator).
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `31c664dbc`, the
+  clean checkout's `git status --porcelain` empty. After: see the card's
+  result.
+- The composed disk, the runs and their logs stayed in `b2883` on helios
+  and are removed at the end. No VM and no daemon of the card is left.
+- What left helios: counts, host times, CPU times of our own threads,
+  the names of the children of `/cpus` (`cpu0` to `cpu7`, read from the
+  tree in memory by our own parser), the model's own log lines, and
+  whether a console holds a panic line. No console line of an Apple
+  program, no guest address and no register value of the guest.
+
+## Sources read (MS5e)
+
+- None outside the repo: our model's code (`apple.rs`,
+  `apple/macos_tree.rs`), its logs, and the earlier sections of this
+  report.
+
+# MS5f: macOS on 4 vCPUs, `/cpus` trimmed to the vCPU count (card #2886)
+
+Card #2886, 2026-12-20. Base: `next` at `0826aa826`. Work folder on
+helios: `b2886`. The disk was composed on helios from `next` by the
+compose test (exit 0, the checker accepted it), from the one restore
+image in `/home/vmlab/apple-assets`. Every boot runs the release
+`vmlab-hv` of the branch at `029d61db1` on a copy-on-write copy of that
+disk, 8 GiB, `com2` given, no display, no `gpu`, one boot at a time with
+no other boot or build of the card, beside other users' load (load
+average 4 to 8 of 32 threads). The harness is MS5e's (the agent client
+says hello from 8 s on and then runs `/bin/echo`). A boot ends 2 s after
+that exec answers, 4 s after the console's first panic line, or at
+330 s. Host times count from the start of vmlab-hv. By V6 and MD10 this
+section holds names, counts, sizes and host times only.
+
+## The result in short
+
+- R1. **4 vCPUs: 5 of 5** (g1 to g5). The agent answers at 227.1 s to
+  321.5 s (median 310.4 s), `/bin/echo` exits 0 in each, no console has
+  a panic line, and the model's log has no watchdog reset. S36 is gone.
+- R2. **8 vCPUs: unchanged** (e1). The agent answers at 267.2 s, and the
+  boot log names no CPU taken out and no count changed.
+- R3. **No new stop** in these 6 boots.
+- R4. The margin of 4 vCPUs to 330 s is small: three of the five
+  answers come after 310 s. The 8-vCPU boots of MS5e answered at
+  181.6 s to 248.5 s. Whether that is the fewer busy vCPUs or the load
+  of the host was not measured (out of scope, as S35 and the guest
+  clock).
+
+## What the tree names (measured)
+
+Read on helios from the boot set's tree by our own parser (a scratch
+reader of the work folder, in no commit), names and sizes only, and
+whether a value equals a count:
+
+- F1. `/cpus` has 8 children, `cpu0` to `cpu7`, each of 23 properties
+  of the same names. `cpu-id` is 0 to 7 in that order, `cluster-id` 0
+  for `cpu0` to `cpu3` and 1 for `cpu4` to `cpu7`. This is the order in
+  which vmlab-hv numbers its vCPUs (`apple/cpu.rs`: CPUs 0 to 3 the E
+  cluster), so the CPUs of a cpu-id below the vCPU count are the E
+  cluster first.
+- F2. Two properties outside `/cpus` count the tree's CPUs: `#main-cpus`
+  of `/arm-io/aic` (one word, equal to the count of CPUs) and `clusters`
+  of `/arm-io/pmgr` (two words, each equal to 4, the cores of a
+  cluster).
+- F3. Other names that hold `cpu` or `cluster` do not count them:
+  `numClusters` of `/arm-io/mca-switch` is not the count of clusters,
+  `cpms-dt-topology` of `/arm-io/pmgr/ppm` (8 words) holds no count of
+  CPUs or clusters, and `acc-impl` and `cpm-impl` of `/arm-io` are the
+  register blocks of the clusters, which the machine has whatever its
+  vCPUs. These stay as they are. The node `/arm-io/pmgr/clpc` is S35's
+  and was not touched.
+
+## The change (one commit and its tests)
+
+- **D7. The CPUs that the machine lacks are taken out of the tree in
+  memory** (`e53226995`, with `029d61db1` its formatting; MQ4 = O1).
+  `REMOVALS` has a row of the new kind `When::CpuBeyondVcpus`: parent
+  `/cpus`, node `*`, the reason S36. `macos_tree::fill` takes each child
+  of `/cpus` whose `cpu-id` is the vCPU count (`Inputs::vcpus`) or above
+  out, and then writes `#main-cpus` and `clusters` (F2) with the counts
+  of the CPUs that stay, a cluster with none left dropping off the end
+  of `clusters`; each only where it held the counts of the tree's CPUs.
+  The boot log has a line for each CPU taken out
+  (`macos_tree::removal_line`) and for each count changed
+  (`macos_tree::recount_line`). With 4 vCPUs that is `cpu4` to `cpu7`,
+  `#main-cpus` 4 and `clusters` one word of 4. The file on disk is not
+  changed.
+- **D6 of MS5e is replaced.** `check_cpus` still runs after the fill and
+  now refuses only a tree that cannot be trimmed: a CPU without a
+  `cpu-id` of one word, or two CPUs of one `cpu-id`, naming both counts.
+  0 vCPUs, and more than 8, are refused before as for every apple
+  machine. More vCPUs than the tree names CPUs is allowed as before:
+  the extra vCPUs are never started.
+- Tests: `a_machine_of_fewer_vcpus_keeps_the_first_cpus_of_the_tree`
+  (the made-up tree of an M1's 8 CPUs on 4 and on 2 vCPUs, and 6 keeping
+  both clusters),
+  `a_machine_of_as_many_vcpus_as_the_tree_keeps_its_cpus_and_counts`
+  (8 vCPUs, and the two-CPU tree on 3, unchanged),
+  `a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept`,
+  `a_tree_that_names_more_cpus_than_the_machine_has_is_trimmed_or_refused`
+  (assembly), and at the seam S1
+  `a_machine_of_fewer_vcpus_boots_with_the_cpus_it_lacks_taken_out_of_its_tree`.
+  The counts in the tests are the M1's two clusters of four of
+  `apple/cpu.rs`, no value of a user's tree.
+
+## The runs
+
+| Run | vCPUs, display | Agent answer | `/bin/echo` | End |
+|---|---|---|---|---|
+| g1 | 4, none | 227.1 s | exit 0 at 235.5 s | no panic, no watchdog reset |
+| g2 | 4, none | 227.6 s | exit 0 at 227.8 s | no panic, no watchdog reset |
+| g3 | 4, none | 321.5 s | exit 0 at 321.7 s | no panic, no watchdog reset |
+| g4 | 4, none | 310.4 s | exit 0 at 310.8 s | no panic, no watchdog reset |
+| g5 | 4, none | 315.9 s | exit 0 at 316.6 s | no panic, no watchdog reset |
+| e1 | 8, none | 267.2 s | exit 0 at 268.4 s | no panic, nothing trimmed |
+
+The consoles of g1 to g5 have 5,600 to 7,020 lines, against 2,593 of
+MS5e's f1 at 330 s.
+
+## The stops
+
+| Stop | What | State |
+|---|---|---|
+| S36 | A machine of 4 vCPUs stands still and the watchdog resets it | Fixed by D7: 5 of 5 boots of 4 vCPUs reach the agent |
+
+No new stop.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `0826aa826`, the
+  clean checkout's `git status --porcelain` empty. After the boots: exit
+  0 at `0826aa826` and at `029d61db1`, both checkouts' `git status
+  --porcelain` empty.
+- The composed disk, the boot set, the runs and their logs stayed in
+  `b2886` on helios and are removed at the end. No VM and no daemon of
+  the card is left.
+- What left helios: counts, sizes and host times, the names of the
+  children of `/cpus` and of the properties of F1 to F3, the values of
+  `cpu-id` and `cluster-id` (0 to 7, 0 and 1), whether a value equals a
+  count, the model's own log lines, and whether a console holds a panic
+  line. No console line of an Apple program, no guest address and no
+  register value of the guest.
+
+## Sources read (MS5f)
+
+- None outside the repo: our model's code (`apple.rs`, `apple/cpu.rs`,
+  `apple/macos_tree.rs`), its logs, the tree's names as above, and the
+  earlier sections of this report.
+
+# MS5c: the second cluster and the CLPC (card #2871)
 
 Card #2871, 2026-12-20. Base: `next` at `7c4590679`. Work folder on
 helios: `b2871`. Every boot is on a disk composed on helios from `next`,

@@ -402,3 +402,50 @@ fn snapshot_of_version_1_still_restores() {
             .is_err()
     );
 }
+
+/// `etc/msr_feature_control` (#2508): OVMF and SeaBIOS write its eight
+/// little-endian bytes to IA32_FEATURE_CONTROL. It is offered on q35 and pc
+/// when the options carry a value, and absent when they do not.
+#[test]
+fn msr_feature_control_only_when_asked() {
+    let (_, mem) = setup();
+    let none = vmlab_hv_firmware::FirmwareOptions::default();
+    let some = vmlab_hv_firmware::FirmwareOptions {
+        feature_control: Some(0x5),
+        ..Default::default()
+    };
+    let q35 = |options| FwCfg::for_platform(mem.clone(), &Default::default(), options).unwrap();
+    let pc = |options| {
+        FwCfg::for_pc(
+            mem.clone(),
+            &vmlab_hv_firmware::pc::Platform::default(),
+            options,
+        )
+        .unwrap()
+    };
+    for device in [q35(&none), pc(&none)] {
+        assert_eq!(device.file("etc/msr_feature_control"), None);
+    }
+    for mut device in [q35(&some), pc(&some)] {
+        assert_eq!(
+            device.file("etc/msr_feature_control"),
+            Some(0x5u64.to_le_bytes().as_slice())
+        );
+        // Reachable by name through the directory, as the firmware looks it up.
+        select(&mut device, 0x19);
+        let count = u32::from_be_bytes(read(&mut device, 4).try_into().unwrap());
+        let entries = read(&mut device, count as usize * 64);
+        let entry = entries
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .find(|entry| entry[8..].starts_with(b"etc/msr_feature_control\0"))
+            .unwrap();
+        assert_eq!(u32::from_be_bytes(entry[..4].try_into().unwrap()), 8);
+        select(
+            &mut device,
+            u16::from_be_bytes(entry[4..6].try_into().unwrap()),
+        );
+        assert_eq!(read(&mut device, 8), 0x5u64.to_le_bytes());
+    }
+}

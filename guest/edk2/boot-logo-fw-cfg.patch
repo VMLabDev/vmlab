@@ -1,0 +1,124 @@
+Subject: Show the host's boot logo from fw_cfg etc/vmlab/boot-logo.bmp, else the built-in one
+
+--- a/MdeModulePkg/Logo/Logo.c
++++ b/MdeModulePkg/Logo/Logo.c
+@@ -13,6 +13,17 @@
+ #include <Protocol/HiiPackageList.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/DebugLib.h>
++#include <Library/BmpSupportLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/QemuFwCfgLib.h>
++
++//
++// vmlab: the host may hand the VM a boot logo of its own, an uncompressed
++// BMP in this fw_cfg file. When the file is absent or not a BMP that
++// BmpSupportLib reads, the logo compiled into this driver is shown.
++//
++#define VMLAB_BOOT_LOGO_FILE       "etc/vmlab/boot-logo.bmp"
++#define VMLAB_BOOT_LOGO_MAX_BYTES  SIZE_8MB
+ 
+ typedef struct {
+   EFI_IMAGE_ID                             ImageId;
+@@ -33,6 +44,72 @@
+ };
+ 
+ /**
++  Read the host's boot logo from fw_cfg into Image (vmlab).
++
++  @param Image             Receives the logo; its Bitmap is allocated from
++                           pool and owned by the caller.
++
++  @retval EFI_SUCCESS      The host's logo was read.
++  @retval others           There is none, or it cannot be shown.
++**/
++STATIC
++EFI_STATUS
++VmlabHostLogo (
++  OUT EFI_IMAGE_INPUT  *Image
++  )
++{
++  EFI_STATUS                     Status;
++  FIRMWARE_CONFIG_ITEM           Item;
++  UINTN                          Size;
++  VOID                           *Bmp;
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Blt;
++  UINTN                          BltSize;
++  UINTN                          Height;
++  UINTN                          Width;
++
++  if (!QemuFwCfgIsAvailable ()) {
++    return EFI_NOT_FOUND;
++  }
++
++  if (RETURN_ERROR (QemuFwCfgFindFile (VMLAB_BOOT_LOGO_FILE, &Item, &Size))) {
++    return EFI_NOT_FOUND;
++  }
++
++  if ((Size == 0) || (Size > VMLAB_BOOT_LOGO_MAX_BYTES)) {
++    DEBUG ((DEBUG_WARN, "vmlab: boot logo of %Lu bytes ignored\n", (UINT64)Size));
++    return EFI_UNSUPPORTED;
++  }
++
++  Bmp = AllocatePool (Size);
++  if (Bmp == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  QemuFwCfgSelectItem (Item);
++  QemuFwCfgReadBytes (Size, Bmp);
++  Blt     = NULL;
++  BltSize = 0;
++  Status  = TranslateBmpToGopBlt (Bmp, Size, &Blt, &BltSize, &Height, &Width);
++  FreePool (Bmp);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((DEBUG_WARN, "vmlab: boot logo is not a usable BMP: %r\n", Status));
++    return Status;
++  }
++
++  if ((Width == 0) || (Height == 0) || (Width > MAX_UINT16) || (Height > MAX_UINT16)) {
++    FreePool (Blt);
++    return EFI_UNSUPPORTED;
++  }
++
++  Image->Flags  = 0;
++  Image->Width  = (UINT16)Width;
++  Image->Height = (UINT16)Height;
++  Image->Bitmap = Blt;
++  DEBUG ((DEBUG_INFO, "vmlab: host boot logo %Lux%Lu\n", (UINT64)Width, (UINT64)Height));
++  return EFI_SUCCESS;
++}
++
++/**
+   Load a platform logo image and return its data and attributes.
+ 
+   @param This              The pointer to this protocol instance.
+@@ -73,6 +150,10 @@
+   *Attribute = mLogos[Current].Attribute;
+   *OffsetX   = mLogos[Current].OffsetX;
+   *OffsetY   = mLogos[Current].OffsetY;
++  if ((Current == 0) && !EFI_ERROR (VmlabHostLogo (Image))) {
++    return EFI_SUCCESS;
++  }
++
+   return mHiiImageEx->GetImageEx (mHiiImageEx, mHiiHandle, mLogos[Current].ImageId, Image);
+ }
+ 
+--- a/MdeModulePkg/Logo/LogoDxe.inf
++++ b/MdeModulePkg/Logo/LogoDxe.inf
+@@ -36,11 +36,15 @@
+ [Packages]
+   MdeModulePkg/MdeModulePkg.dec
+   MdePkg/MdePkg.dec
++  OvmfPkg/OvmfPkg.dec
+ 
+ [LibraryClasses]
+   UefiBootServicesTableLib
+   UefiDriverEntryPoint
+   DebugLib
++  BmpSupportLib
++  MemoryAllocationLib
++  QemuFwCfgLib
+ 
+ [Protocols]
+   gEfiHiiDatabaseProtocolGuid        ## CONSUMES

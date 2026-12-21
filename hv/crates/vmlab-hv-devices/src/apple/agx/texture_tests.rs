@@ -739,7 +739,10 @@ fn texture_refusals() {
     };
     // A dimension that no enum value names.
     assert!(with(0, 4, 9).contains('9'));
-    assert!(with(4, 2, 3).contains("Interchange"));
+    // Layout 3 (Interchange) is the GPU-tiled layout (card #2892, G22).
+    let mut three = good.clone();
+    super::cmdbuf::set_bits(&mut three, 4, 2, 3);
+    assert_eq!(decode_texture(&three), Ok(base));
     assert!(with(6, 7, 0x50).contains("not sampled"));
     assert!(with(6, 7, 0x01).contains("Channels"));
     assert!(with(104, 2, 1).contains("image mode 1"));

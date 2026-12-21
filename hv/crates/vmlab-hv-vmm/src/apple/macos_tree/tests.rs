@@ -43,6 +43,9 @@ fn inputs() -> Inputs<'static> {
         // A machine with `gpu`, so that the rows of `When::NoGpu` leave the
         // GPU's nodes of the made-up tree to the tests of their fills.
         gpu: true,
+        // The M1's eight: the made-up tree names two CPUs, and no row
+        // takes one out.
+        vcpus: 8,
         seed,
     }
 }
@@ -386,6 +389,244 @@ fn the_fill_takes_the_dma_properties_of_uart2_and_the_node_dp2hdmi_gpio_out() {
         .clone()
         .with(device("uart2", map::UART2, &[map::UART2_IRQ as u32]));
     assert!(fill(&plain, &inputs()).unwrap().removed.is_empty());
+}
+
+/// MS6b (card #2878): both DCP nodes lose the property `audio`, which
+/// names their DisplayPort audio node, and keep the others; the audio
+/// nodes stay. Each is named with its reason, on a machine with and
+/// without `gpu`. The values are made up: four bytes each, no word of a
+/// real tree.
+#[test]
+fn the_fill_takes_the_audio_property_off_both_dcp_nodes() {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(Node::new("dcp").u32("audio", 1).u32("made-up", 2))
+        .with(Node::new("dcpext").u32("audio", 3).u32("made-up", 4))
+        .with(Node::new("dp-audio0").u32("made-up", 5));
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    for machine in [inputs(), headless] {
+        let filled = fill(&tree, &machine).unwrap();
+        for (node, kept) in [("/arm-io/dcp", 2u32), ("/arm-io/dcpext", 4)] {
+            let node = filled.tree.at(node).unwrap();
+            assert!(node.property("audio").is_none());
+            assert_eq!(node.property("made-up"), Some(&kept.to_le_bytes()[..]));
+        }
+        assert!(filled.tree.at("/arm-io/dp-audio0").is_some());
+        let row = |node: &str| REMOVALS.iter().find(|r| r.node == node).unwrap();
+        let audio: Vec<_> = filled
+            .removed
+            .iter()
+            .filter(|(path, _)| path.ends_with(" audio"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            audio,
+            [
+                ("/arm-io/dcp audio".to_string(), row("dcp").reason),
+                ("/arm-io/dcpext audio".to_string(), row("dcpext").reason),
+            ]
+        );
+        assert!(row("dcp").reason.contains("MS6b"));
+    }
+    // The tree that the fill was given is not changed.
+    assert!(
+        tree.root
+            .at("/arm-io/dcp")
+            .unwrap()
+            .property("audio")
+            .is_some()
+    );
+}
+
+/// A made-up tree with the CPUs of an M1: eight, `cpu-id` 0 to 7, CPUs 0
+/// to 3 of cluster 0 (E) and 4 to 7 of cluster 1 (P), as vmlab-hv's
+/// machine numbers them (`apple/cpu.rs`, from Asahi's tree of the M1);
+/// `#main-cpus` of `/arm-io/aic` the count of CPUs and `clusters` of
+/// `/arm-io/pmgr` the count of cores of each cluster, the shapes that
+/// MS5f measured in the user's tree by name and size (card #2886). Each
+/// CPU and each node also holds a made-up property that stays.
+fn tree_of_eight_cpus() -> Foreign {
+    let mut tree = made_up_tree();
+    let mut cpus = Node::new("cpus").u32("made-up", 9);
+    for id in 0..8u32 {
+        cpus = cpus.with(
+            Node::new(&format!("cpu{id}"))
+                .u32("cpu-id", id)
+                .u32("cluster-id", id / 4)
+                .bytes("state", &[0; 8])
+                .u32("made-up", 100 + id),
+        );
+    }
+    *tree.root.at_mut("/cpus").unwrap() = cpus;
+    let aic = tree.root.at_mut("/arm-io/aic").unwrap();
+    aic.set("#main-cpus", 8u32.to_le_bytes().to_vec());
+    aic.set("made-up", 1u32.to_le_bytes().to_vec());
+    let pmgr = tree.root.at_mut("/arm-io/pmgr").unwrap();
+    pmgr.set(
+        "clusters",
+        [4u32, 4].iter().flat_map(|w| w.to_le_bytes()).collect(),
+    );
+    tree
+}
+
+fn words_of(node: &Node, name: &str) -> Vec<u32> {
+    node.property(name)
+        .unwrap()
+        .chunks(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect()
+}
+
+/// MS5f (card #2886, S36): a machine of 4 vCPUs keeps CPUs 0 to 3 (the E
+/// cluster), one of 2 keeps CPUs 0 and 1. The others go, each named with
+/// the reason of the row, and `#main-cpus` and `clusters` count the CPUs
+/// that stay, the P cluster's word dropping off. The CPUs that stay are as
+/// they were.
+#[test]
+fn a_machine_of_fewer_vcpus_keeps_the_first_cpus_of_the_tree() {
+    let tree = tree_of_eight_cpus();
+    let row = REMOVALS
+        .iter()
+        .find(|r| r.when == When::CpuBeyondVcpus)
+        .unwrap();
+    assert_eq!((row.parent, row.node), ("/cpus", "*"));
+    assert!(row.reason.contains("S36"));
+    for (vcpus, clusters) in [(4u32, vec![4u32]), (2, vec![2])] {
+        let machine = Inputs { vcpus, ..inputs() };
+        let filled = fill(&tree, &machine).unwrap();
+        let cpus = filled.tree.at("/cpus").unwrap();
+        let names: Vec<_> = cpus.children.iter().map(|c| c.name().unwrap()).collect();
+        let kept: Vec<String> = (0..vcpus).map(|id| format!("cpu{id}")).collect();
+        assert_eq!(names, kept, "{vcpus} vCPUs");
+        for (id, cpu) in cpus.children.iter().enumerate() {
+            assert_eq!(words_of(cpu, "cpu-id"), [id as u32]);
+            assert_eq!(words_of(cpu, "made-up"), [100 + id as u32]);
+        }
+        assert_eq!(words_of(cpus, "made-up"), [9]);
+        let gone: Vec<_> = (vcpus..8)
+            .map(|id| (format!("/cpus/cpu{id}"), row.reason))
+            .collect();
+        assert_eq!(filled.removed, gone, "{vcpus} vCPUs");
+        let aic = filled.tree.at("/arm-io/aic").unwrap();
+        assert_eq!(words_of(aic, "#main-cpus"), [vcpus]);
+        assert_eq!(words_of(aic, "made-up"), [1]);
+        let pmgr = filled.tree.at("/arm-io/pmgr").unwrap();
+        assert_eq!(words_of(pmgr, "clusters"), clusters);
+        assert_eq!(
+            filled.recounted,
+            [
+                (
+                    "/arm-io/aic".to_string(),
+                    "#main-cpus".to_string(),
+                    row.reason
+                ),
+                (
+                    "/arm-io/pmgr".to_string(),
+                    "clusters".to_string(),
+                    row.reason
+                ),
+            ]
+        );
+        assert!(check_cpus(&filled.tree, vcpus).is_ok());
+    }
+    // A machine of 6 vCPUs keeps both clusters, the P cluster with two.
+    let six = fill(
+        &tree,
+        &Inputs {
+            vcpus: 6,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        words_of(six.tree.at("/arm-io/pmgr").unwrap(), "clusters"),
+        [4, 2]
+    );
+    // The tree that the fill was given is not changed.
+    assert_eq!(tree.root.at("/cpus").unwrap().children.len(), 8);
+}
+
+/// MS5f (card #2886): a machine of the tree's 8 CPUs, or of more vCPUs
+/// than a tree names, keeps every CPU and both counts as they were, and
+/// nothing is named.
+#[test]
+fn a_machine_of_as_many_vcpus_as_the_tree_keeps_its_cpus_and_counts() {
+    let tree = tree_of_eight_cpus();
+    let filled = fill(&tree, &inputs()).unwrap();
+    for path in ["/cpus", "/arm-io/aic", "/arm-io/pmgr"] {
+        let before = tree.root.at(path).unwrap();
+        let after = filled.tree.at(path).unwrap();
+        assert_eq!(before.children.len(), after.children.len(), "{path}");
+        for name in ["#main-cpus", "clusters", "made-up"] {
+            assert_eq!(before.property(name), after.property(name), "{path} {name}");
+        }
+    }
+    assert!(filled.removed.is_empty());
+    assert!(filled.recounted.is_empty());
+    assert!(check_cpus(&filled.tree, 8).is_ok());
+    // The made-up tree of two CPUs on 3 vCPUs: the same.
+    let small = fill(
+        &made_up_tree(),
+        &Inputs {
+            vcpus: 3,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    assert_eq!(small.tree.at("/cpus").unwrap().children.len(), 2);
+    assert!(small.removed.is_empty() && small.recounted.is_empty());
+}
+
+/// MS5f (card #2886): a count that does not hold the tree's CPUs is left
+/// as it is, and a CPU without a `cpu-id` stays, so that `check_cpus`
+/// refuses the machine by both counts.
+#[test]
+fn a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept() {
+    let mut tree = tree_of_eight_cpus();
+    let pmgr = tree.root.at_mut("/arm-io/pmgr").unwrap();
+    pmgr.set(
+        "clusters",
+        [3u32, 5].iter().flat_map(|w| w.to_le_bytes()).collect(),
+    );
+    let filled = fill(
+        &tree,
+        &Inputs {
+            vcpus: 4,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        words_of(filled.tree.at("/arm-io/pmgr").unwrap(), "clusters"),
+        [3, 5]
+    );
+    assert_eq!(filled.recounted.len(), 1);
+    assert!(check_cpus(&filled.tree, 4).is_ok());
+
+    let mut tree = tree_of_eight_cpus();
+    let cpu7 = tree.root.at_mut("/cpus/cpu7").unwrap();
+    cpu7.properties.retain(|(name, _)| name != "cpu-id");
+    let filled = fill(
+        &tree,
+        &Inputs {
+            vcpus: 4,
+            ..inputs()
+        },
+    )
+    .unwrap();
+    let cpus = filled.tree.at("/cpus").unwrap();
+    assert_eq!(cpus.children.len(), 5);
+    assert!(cpus.child("cpu7").is_some());
+    let error = check_cpus(&filled.tree, 4).unwrap_err();
+    assert!(
+        error.contains("the tree names 5 CPUs under /cpus") && error.contains("4 vCPUs"),
+        "{error}"
+    );
 }
 
 /// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of

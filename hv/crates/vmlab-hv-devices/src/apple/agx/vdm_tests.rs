@@ -404,6 +404,42 @@ fn an_indexed_draw_reads_its_index_buffer() {
     assert_eq!((d.count, d.instances, d.start), (5, 2, 7));
 }
 
+/// Card #2867, GPU YC5, stop G19: a direct draw (no index buffer) whose
+/// header carries the restart flag, an index size and the high bits of an
+/// index buffer's address, as Apple's driver of 13.5 writes them, reads no
+/// index: it is the draw of its count and start, with no indices.
+#[test]
+fn a_direct_draw_with_index_fields_set_reads_no_index() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.push(
+        &[
+            pack(
+                "Index List",
+                &[
+                    ("Index buffer hi", 0x12),
+                    ("Primitive", 9),
+                    ("Restart enable", 1),
+                    ("Index size", 2),
+                    ("Index count present", 1),
+                    ("Instance count present", 1),
+                    ("Start present", 1),
+                ],
+            ),
+            pack("Index List: Count", &[("Count", 3)]),
+            pack("Index List: Instances", &[("Count", 1)]),
+            pack("Index List: Start", &[("Start", 0)]),
+        ]
+        .concat(),
+    );
+    s.terminate();
+    m.at(BASE, &s.words);
+    let draws = m.walk(BASE).unwrap();
+    let d = &draws[0];
+    assert!(d.indices.is_none());
+    assert_eq!((d.primitive, d.count, d.instances, d.start), (9, 3, 1, 0));
+}
+
 /// A link jumps, a link with a return calls, and a returning barrier comes
 /// back after the link.
 #[test]

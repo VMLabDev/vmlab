@@ -23,7 +23,21 @@
 //! surface's alpha, premultiplied or not as the request says. Formats
 //! other than the three of a desktop without a GPU (I7) show nothing, with
 //! one warning.
+//!
+//! A surface whose first plane names a tiled address format, the GPU's
+//! tiled layout (3) or the interchange layout (5) of `dcp_addr_fmt` in
+//! `iomfb_plane.h`, is read in the GPU-tiled layout of the GPU model, the
+//! layout that model writes the window server's render targets of layout
+//! 3 (`Interchange`) in (card #2892, GPU YC6, stop G22, the operator's
+//! Q3 = O1, mark TR): the GPU model and this model agree on a layout of
+//! their own, which holds only while nothing else reads those bytes. The
+//! surface's metadata is not read: the GPU model marks every tile
+//! uncompressed. The plane's layout fields (`dcp_plane_info`, after the
+//! 8-byte `comp_types` of each of three planes and `has_comp`) are from
+//! the same header; the twiddled format (2) shows nothing, with one
+//! warning.
 
+use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling};
 use crate::apple::iomfb::DmaRead;
 
 /// The surfaces of one swap (`SWAP_SURFACES`).
@@ -60,9 +74,20 @@ const SURF_FORMAT: usize = 0xb;
 const SURF_STRIDE: usize = 0x15;
 const SURF_WIDTH: usize = 0x21;
 const SURF_HEIGHT: usize = 0x25;
+// The first `dcp_plane_info`, its `address_fmt`, and `has_planes` after
+// the three planes of 0x50 bytes.
+const SURF_PLANE0: usize = 0x59;
+const PLANE_ADDRESS_FORMAT: usize = 0x29;
+const SURF_HAS_PLANES: usize = 0x149;
 const SURF_IOVA: usize = 0xd18;
 const CLEAR: usize = 0x186e;
 const SURF_NULL: usize = 0x1877;
+
+/// The address formats of a plane (`dcp_addr_fmt`).
+pub const ADDRESS_LINEAR: u8 = 0;
+pub const ADDRESS_GPU_TWIDDLED: u8 = 2;
+pub const ADDRESS_GPU_TILED: u8 = 3;
+pub const ADDRESS_INTERCHANGE: u8 = 5;
 
 /// The bit of the mask that sets the background colour.
 pub const SET_BACKGROUND: u32 = 1 << 31;
@@ -102,6 +127,10 @@ pub struct Layer {
     pub src: Rect,
     pub dst: Rect,
     pub premultiplied: bool,
+    /// The address format of the first plane ([`ADDRESS_LINEAR`] and the
+    /// others), linear when the request names no planes.
+    #[serde(default)]
+    pub address_format: u8,
 }
 
 /// What the display shows after the swaps so far.
@@ -245,6 +274,11 @@ impl Swap {
                 src: rect_at(input, SRC_RECT + l * 16),
                 dst: rect_at(input, DST_RECT + l * 16),
                 premultiplied: input[surface + SURF_PREMULTIPLIED] != 0,
+                address_format: if u64_at(input, surface + SURF_HAS_PLANES) != 0 {
+                    input[surface + SURF_PLANE0 + PLANE_ADDRESS_FORMAT]
+                } else {
+                    ADDRESS_LINEAR
+                },
             })
         });
         Some(Self {
@@ -280,6 +314,10 @@ impl Swap {
             put(&mut out, surface + SURF_STRIDE, layer.stride);
             put(&mut out, surface + SURF_WIDTH, layer.width);
             put(&mut out, surface + SURF_HEIGHT, layer.height);
+            if layer.address_format != ADDRESS_LINEAR {
+                out[surface + SURF_HAS_PLANES] = 1;
+                out[surface + SURF_PLANE0 + PLANE_ADDRESS_FORMAT] = layer.address_format;
+            }
             out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8]
                 .copy_from_slice(&layer.iova.to_le_bytes());
             for (base, rect) in [(SRC_RECT, layer.src), (DST_RECT, layer.dst)] {
@@ -352,6 +390,41 @@ fn blend(dst: u8, src: u8, alpha: u8, premultiplied: bool) -> u8 {
     }
 }
 
+/// A surface in the GPU-tiled layout of the GPU model, of 4-byte pixels:
+/// its layout and its bytes, read whole through `read`.
+fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), String> {
+    let tree = Miptree::new(Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: layer.width,
+        height: layer.height,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    })
+    .map_err(|e| {
+        format!(
+            "a tiled surface of {} by {}: {e}",
+            layer.width, layer.height
+        )
+    })?;
+    let mut bytes = vec![0u8; tree.size as usize];
+    if !read(layer.iova, &mut bytes) {
+        return Err(format!(
+            "the tiled surface at bus address {:#x} of disp0_dart, {} bytes, reads nothing",
+            layer.iova, tree.size
+        ));
+    }
+    Ok((tree, bytes))
+}
+
 /// The scene as XRGB8888, `width * height * 4` bytes, the surfaces read
 /// through `read`. A surface that `read` cannot give shows nothing, and
 /// `warn` is called once for it with the reason.
@@ -380,6 +453,22 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
         if src_w == 0 || src_h == 0 || layer.dst.w == 0 || layer.dst.h == 0 {
             continue;
         }
+        let tiled = match layer.address_format {
+            ADDRESS_LINEAR => None,
+            ADDRESS_GPU_TILED | ADDRESS_INTERCHANGE => match tiled_surface(layer, read) {
+                Ok(t) => Some(t),
+                Err(why) => {
+                    warn(format!("surface {l}: {why}"));
+                    continue;
+                }
+            },
+            other => {
+                warn(format!(
+                    "surface {l}: the address format {other} is not shown"
+                ));
+                continue;
+            }
+        };
         let x_end = (u64::from(layer.dst.x) + u64::from(layer.dst.w)).min(width as u64) as usize;
         let y_end = (u64::from(layer.dst.y) + u64::from(layer.dst.h)).min(height as u64) as usize;
         let mut row = vec![0u8; src_w as usize * 4];
@@ -388,12 +477,19 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
             let sy = layer.src.y as u64
                 + (y as u64 - u64::from(layer.dst.y)) * u64::from(src_h) / u64::from(layer.dst.h);
             if row_y != Some(sy) {
-                let at = layer.iova + sy * u64::from(layer.stride) + u64::from(layer.src.x) * 4;
-                if !read(at, &mut row) {
-                    warn(format!(
-                        "surface {l}: bus address {at:#x} of disp0_dart reads nothing"
-                    ));
-                    break;
+                if let Some((tree, bytes)) = &tiled {
+                    for (n, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let at = tree.offset(0, 0, layer.src.x + n as u32, sy as u32) as usize;
+                        px.copy_from_slice(&bytes[at..at + 4]);
+                    }
+                } else {
+                    let at = layer.iova + sy * u64::from(layer.stride) + u64::from(layer.src.x) * 4;
+                    if !read(at, &mut row) {
+                        warn(format!(
+                            "surface {l}: bus address {at:#x} of disp0_dart reads nothing"
+                        ));
+                        break;
+                    }
                 }
                 row_y = Some(sy);
             }
