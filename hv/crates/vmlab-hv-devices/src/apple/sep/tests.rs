@@ -737,12 +737,10 @@ fn hdcp_answers_its_eight_requests_as_the_trace_does() {
 }
 
 /// Card #2907: the trusted accessory (MC12h T5, item 11) returns 0xf and
-/// 0xb as they are. The kext deny list's 0x1 and 0x6 (T7, item 15), which
-/// the real SEP returns, get no answer: the model's echo of 0x1 holds a
-/// driver start of the 13.5 kernel without end (boots e1 and i1 panic
-/// with the IOKit busy timeout; j1 and k1, without it, reach the agent).
+/// 0xb as they are. Card #2913: so does the kext deny list its 0x1 and 0x6
+/// (T7, item 15), as the real SEP does; another type gets none.
 #[test]
-fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none() {
+fn the_trusted_accessory_and_the_kext_deny_list_return_their_requests() {
     let mut sep = Sep::new("apple/sep");
     boot(&mut sep);
     assert_eq!(
@@ -752,9 +750,9 @@ fn the_trusted_accessory_returns_its_requests_and_the_kext_deny_list_gets_none()
     let (answered, unanswered) = sep.counts();
     assert_eq!(
         on_endpoint(&mut sep, SKDL_ENDPOINT, &[0x01, 0x06, 0x02]),
-        [vec![], vec![], vec![]]
+        [vec![(0x01, 0x20)], vec![(0x06, 0x21)], vec![]]
     );
-    assert_eq!(sep.counts(), (answered, unanswered + 3));
+    assert_eq!(sep.counts(), (answered + 2, unanswered + 1));
     assert_eq!(on_endpoint(&mut sep, STAC_ENDPOINT, &[0x02]), [vec![]]);
 }
 

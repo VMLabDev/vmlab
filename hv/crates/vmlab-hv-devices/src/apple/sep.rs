@@ -124,15 +124,15 @@
 //!   ([`key_store_status`]). Where the trace has more than one answer to a
 //!   type, the model gives the one that most of them were (mark D: the
 //!   choice is in the request's data). Every answer keeps the request's
-//!   tag, but HDCP's, and has 0 as its data. Not modelled: the xART
-//!   manager's fetch, which the SEP leads with data the trace does not have
-//!   (MC12h K2), the six messages that the key store sends by itself, and
-//!   the kext deny list's 0x1 and 0x6 (MC12h T7): the real SEP returns
-//!   them as they are, but an answer of the model to 0x1 holds a driver
-//!   start of the 13.5 kernel without end, the kernel sends no 0x6, and
-//!   the boot panics with the IOKit busy timeout at about 110 s (card
-//!   #2907, boots e1 and i1; without the answer j1 and k1 reach the
-//!   agent). What the real answer carries is not in the trace (K7).
+//!   tag, but HDCP's, and has 0 as its data. The kext deny list returns
+//!   its 0x1 and 0x6 as they are, as the real SEP does (MC12h T7). Card
+//!   #2907 left that answer out because boots e1 and i1 of 13.5 panicked
+//!   with the IOKit busy timeout at about 110 s; card #2913 found that
+//!   timeout on a boot without the answer too (r5, under load), and with
+//!   the answer three boots of 13.5 (e1 to e3) and three of 13.7.8 (x2,
+//!   x2b, x2c) reached the agent. Not modelled: the xART manager's fetch,
+//!   which the SEP leads with data the trace does not have (MC12h K2), and
+//!   the six messages that the key store sends by itself.
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -285,14 +285,17 @@ pub const STAC_REQUEST_0B: u8 = 0x0b;
 
 /// The endpoints of the services (MC12h, R2): HDCP, secure biometrics, the
 /// credential manager, the boot policy, the kext deny list and the key
-/// store. The kext deny list gets no answer (the module's text, card
-/// #2907, boots e1, i1, j1).
+/// store.
 pub const HDCP_ENDPOINT: u8 = 0x0e;
 pub const SBIO_ENDPOINT: u8 = 0x08;
 pub const SCRD_ENDPOINT: u8 = 0x0a;
 pub const PNON_ENDPOINT: u8 = 0x15;
 pub const SKDL_ENDPOINT: u8 = 0x17;
 pub const SKS_ENDPOINT: u8 = 0x12;
+
+/// The kext deny list's two requests, which the real SEP returns as they
+/// are (MC12h T7, item 15; card #2913).
+pub const SKDL_REQUESTS: [u8; 2] = [0x01, 0x06];
 
 /// The first wave of the discovery, in its order (MC12h T2, item 6): the
 /// real SEP names these right after the answer to boot IMG4.
@@ -782,6 +785,7 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         }
         CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
         STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
+        SKDL_ENDPOINT if SKDL_REQUESTS.contains(&kind) => Some(vec![message]),
         HDCP_ENDPOINT if kind == 0 => {
             // The first answer has the type 0, the others 0x8 (MC12h T4).
             let kind = if std::mem::replace(&mut boot.hdcp_said, true) {
