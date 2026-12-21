@@ -1634,10 +1634,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("26:27 38:39", opcode)
             .dest(Dalu, DEST1)
             .src(Alu, SRC1);
-        // G16 of YC5 (TR): bit 46 of a `mov`, on the first instruction of
-        // the background program Apple's driver made for our clear.
+        // G16 of YC5 and G39 of YC10 (TR): bit 46 of a `mov`, on the first
+        // instruction of the background program Apple's driver made for
+        // our clear, then on other instructions of the window server's
+        // programs (Q9 = O1).
         let spec = if op == Op::Mov {
-            spec.first_only("46")
+            spec.unread("46")
         } else {
             spec
         };
@@ -2492,30 +2494,32 @@ mod tests {
     }
 
     #[test]
-    fn the_unnamed_bit_of_a_programs_first_mov_or_ldimm32_is_taken_there_only() {
-        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 46 of a 6-byte `mov`
-        // (G16, the first instruction of the background program Apple's
-        // driver made for our clear) and bit 62 of an 8-byte `ldimm32`
-        // (G20, the first instruction of our triangle's fragment shader as
-        // Apple's compiler made it). Neither Mesa's AGX2.xml nor the
-        // applegpu documentation names them. The words are our own: the
-        // table's `mov r0, u2` and `ldimm $r0, 65535` with that one bit set.
-        let mov = "7e0184098040";
+    fn the_unnamed_bit_of_a_programs_first_ldimm32_is_taken_there_only() {
+        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 62 of an 8-byte
+        // `ldimm32` (G20, the first instruction of our triangle's fragment
+        // shader as Apple's compiler made it). Neither Mesa's AGX2.xml nor
+        // the applegpu documentation names it. The word is our own: the
+        // table's `ldimm $r0, 65535` with that one bit set.
         let ldimm = "e281ffff00000040";
-        assert_eq!(line(mov), " mov      r0, u2");
         assert_eq!(line(ldimm), " ldimm    $r0, 65535");
         // After another instruction the same bit is still unknown.
-        for (word, bit) in [(mov, 46), (ldimm, 62)] {
-            let code = hex(&format!("3800{word}"));
-            let e = decode_one(&code, 2).unwrap_err();
-            assert!(
-                matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit),
-                "{e}"
-            );
-        }
-        // Only that bit: bit 47 of the mov stays refused at offset 0.
-        let e = decode_one(&hex("7e0184098080"), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
+        let e = decode_one(&hex(&format!("3800{ldimm}")), 2).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_mov_is_taken_unread_at_any_offset() {
+        // G39 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in programs
+        // of the window server in the YC10 run s2, past the first
+        // instruction; on the first one it was G16 (YC5 Q1). The word is
+        // our own: the table's `mov r0, u2` with that bit set. Bit 47
+        // stays refused.
+        taken_unread("7e0184098000", "7e0184098040", "7e0184098080", 47);
+        // `not`, in which no run showed the bit, does not take it.
+        let plain = "7e0184054000";
+        assert!(line(plain).starts_with(" not "), "{}", line(plain));
+        let e = decode_one(&hex("7e0184054040"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
     }
 
     #[test]
