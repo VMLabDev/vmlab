@@ -286,6 +286,7 @@ fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
             stage: Stage::System,
             firmware: Some(0xd_ead0),
             shared_memory: Some(0xb_eef0),
+            ..Boot::default()
         }
     );
     // The answer to boot IMG4 first, then the discovery.
@@ -352,6 +353,7 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
             stage: Stage::System,
             firmware: Some(0x40),
             shared_memory: Some(0x6000),
+            ..Boot::default()
         }
     );
     assert_eq!(sep.counts(), (5, 0));
