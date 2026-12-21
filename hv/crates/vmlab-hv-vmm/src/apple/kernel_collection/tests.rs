@@ -522,12 +522,15 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq, _) =
+    let (images, names, irq, _, device_info) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
     assert!(names.is_empty());
     assert_eq!(irq, None);
+    // Nor perf domains of `/arm-io/pmgr`: the PMP writes no device
+    // information (card #2871).
+    assert!(device_info.is_empty());
     assert!(images.entry_state.is_some());
     assert_eq!(images.x0 % PAGE, 0);
 
