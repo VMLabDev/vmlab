@@ -117,7 +117,9 @@
 //!   last request; HDCP answers its first request with the type 0 and the
 //!   others with 0x8, tag 0; secure biometrics answers each of its 29 types with its own, after
 //!   one message of the type 0 at the first; the credential manager and
-//!   the boot policy answer by the type ([`credential_answer`],
+//!   the boot policy answer by the type (the credential manager in the
+//!   trace's order of the answers to each type, [`CREDENTIAL_ORDER`], card
+//!   #2913; [`credential_answer`],
 //!   [`boot_policy_answer`]); the key store answers in its own layout
 //!   ([`key_store_status`]). Where the trace has more than one answer to a
 //!   type, the model gives the one that most of them were (mark D: the
@@ -573,6 +575,11 @@ pub struct Boot {
     /// HDCP has had its first request.
     #[serde(default)]
     pub hdcp_said: bool,
+    /// How many requests of each type of [`CREDENTIAL_ORDER`] the credential
+    /// manager has answered (card #2913). Absent in a snapshot from before
+    /// that card: none.
+    #[serde(default)]
+    pub scrd_counts: [u8; 7],
 }
 
 /// The messages with which the discovery names `number` and says that it
@@ -691,6 +698,41 @@ pub fn credential_answer(kind: u8) -> Option<u8> {
     })
 }
 
+/// The credential manager's requests and the types of the real SEP's
+/// answers to each, in the order of the trace (MC12h T10, the trace's
+/// order read again by card #2913): the n-th request of a type takes the
+/// n-th answer. The 13.7.8 kernel on the model sends 0x08, 0x09 and 0x0c,
+/// the trace's first three requests, and the trace answers that 0x0c with
+/// 0x01, not with the 0x15 that most of its answers to 0x0c are (card
+/// #2913, boots r1 to r5). Past the end of a list the model gives
+/// [`credential_answer`] (mark D).
+pub const CREDENTIAL_ORDER: [(u8, &[u8]); 7] = [
+    (0x08, &[0x00, 0x43]),
+    (0x09, &[0x01; 5]),
+    (0x0c, &[0x01, 0x15, 0x00, 0x00, 0x00, 0x15, 0x15, 0x15]),
+    (0x17, &[0x00]),
+    (0x18, &[0x00; 5]),
+    (0x42, &[0xb0; 2]),
+    (0x55, &[0xb0]),
+];
+
+/// The type with which the credential manager answers a request `kind`,
+/// with `counts` the requests of each type of [`CREDENTIAL_ORDER`] answered
+/// so far, which it moves on: the order of [`CREDENTIAL_ORDER`], then
+/// [`credential_answer`].
+pub fn credential_answer_in_order(counts: &mut [u8; 7], kind: u8) -> Option<u8> {
+    let Some(index) = CREDENTIAL_ORDER.iter().position(|t| t.0 == kind) else {
+        return credential_answer(kind);
+    };
+    let nth = usize::from(counts[index]);
+    counts[index] = counts[index].saturating_add(1);
+    CREDENTIAL_ORDER[index]
+        .1
+        .get(nth)
+        .copied()
+        .or(credential_answer(kind))
+}
+
 /// The type with which the boot policy answers `kind` (MC12h T11, item
 /// 18), the same way.
 pub fn boot_policy_answer(kind: u8) -> Option<u8> {
@@ -757,7 +799,9 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
                 Some(vec![unasked(SBIO_ENDPOINT, 0, 0x00), answer])
             }
         }
-        SCRD_ENDPOINT => credential_answer(kind).map(|k| vec![reply(k)]),
+        SCRD_ENDPOINT => {
+            credential_answer_in_order(&mut boot.scrd_counts, kind).map(|k| vec![reply(k)])
+        }
         PNON_ENDPOINT => boot_policy_answer(kind).map(|k| vec![reply(k)]),
         // The key store's own layout (MC12h T9): the command in the tag's
         // byte, answered with bit 7 set, the sequence in the type's byte,

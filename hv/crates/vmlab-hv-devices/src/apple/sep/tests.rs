@@ -821,7 +821,7 @@ fn secure_biometrics_answers_each_request_with_its_own_type() {
 fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     let mut sep = Sep::new("apple/sep");
     boot(&mut sep);
-    // T10: (request, count, answer).
+    // T10: (request, count, the answer most of its answers had).
     const T10: [(u8, usize, u8); 7] = [
         (0x08, 2, 0x00),
         (0x09, 5, 0x01),
@@ -833,11 +833,10 @@ fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     ];
     assert_eq!(T10.iter().map(|t| t.1).sum::<usize>(), 24);
     for (kind, count, answer) in T10 {
-        let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &vec![kind; count]);
-        assert!(
-            got.iter().all(|a| a.len() == 1 && a[0].0 == answer),
-            "{kind:#x}"
-        );
+        // Card #2913: in the order of the trace, its count of answers each.
+        assert_eq!(credential_answer(kind), Some(answer), "{kind:#x}");
+        let order = CREDENTIAL_ORDER.iter().find(|t| t.0 == kind).unwrap().1;
+        assert_eq!(order.len(), count, "{kind:#x}");
     }
     // T11.
     const T11: [(u8, usize, u8); 4] = [
@@ -856,6 +855,56 @@ fn the_credential_manager_and_the_boot_policy_answer_by_type() {
     }
     assert_eq!(on_endpoint(&mut sep, PNON_ENDPOINT, &[0x21]), [vec![]]);
     assert_eq!(on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x01]), [vec![]]);
+}
+
+/// Card #2913: the credential manager answers the 24 requests of the trace
+/// (MC12h T10), sent in the trace's order, with the types of the real SEP's
+/// answers in their order: the first 0x0c with 0x01, the second 0x08 with
+/// 0x43. Past the trace's count of a type the answer is the one most of
+/// its answers had. The order and the types are those of the trace, read
+/// on zeus by card #2913 (types and counts only).
+#[test]
+fn the_credential_manager_answers_in_the_order_of_the_trace() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    // (request, answer) of T10, in the trace's order.
+    const ORDER: [(u8, u8); 24] = [
+        (0x08, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x01),
+        (0x08, 0x43),
+        (0x09, 0x01),
+        (0x0c, 0x15),
+        (0x09, 0x01),
+        (0x18, 0x00),
+        (0x18, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x00),
+        (0x0c, 0x00),
+        (0x0c, 0x00),
+        (0x09, 0x01),
+        (0x0c, 0x15),
+        (0x0c, 0x15),
+        (0x42, 0xb0),
+        (0x42, 0xb0),
+        (0x18, 0x00),
+        (0x18, 0x00),
+        (0x0c, 0x15),
+        (0x55, 0xb0),
+        (0x18, 0x00),
+        (0x17, 0x00),
+    ];
+    let got = on_endpoint(&mut sep, SCRD_ENDPOINT, &ORDER.map(|t| t.0));
+    for (index, (answers, (_, answer))) in got.iter().zip(ORDER).enumerate() {
+        assert_eq!(answers, &[(answer, 0x20 + index as u8)], "request {index}");
+    }
+    // A ninth 0x0c and a third 0x08: the answer most of the trace's had.
+    assert_eq!(
+        on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x0c, 0x08]),
+        [vec![(0x15, 0x20)], vec![(0x00, 0x21)]]
+    );
+    // The counts are in the boot's state, which a snapshot keeps.
+    assert_eq!(sep.boot().scrd_counts, [3, 5, 9, 1, 5, 2, 1]);
 }
 
 /// Card #2907: the key store (MC12h T9, items 16 and 20) in its own
