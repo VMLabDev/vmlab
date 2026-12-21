@@ -442,7 +442,10 @@ fn msr_feature_control_only_when_asked() {
             .find(|entry| entry[8..].starts_with(b"etc/msr_feature_control\0"))
             .unwrap();
         assert_eq!(u32::from_be_bytes(entry[..4].try_into().unwrap()), 8);
-        select(&mut device, u16::from_be_bytes(entry[4..6].try_into().unwrap()));
+        select(
+            &mut device,
+            u16::from_be_bytes(entry[4..6].try_into().unwrap()),
+        );
         assert_eq!(read(&mut device, 8), 0x5u64.to_le_bytes());
     }
 }
