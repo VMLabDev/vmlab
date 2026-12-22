@@ -2018,11 +2018,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .imm("offset", "28:34 40:41")
             .enumerated("format", FORMAT, "24:27")
             .enumerated("mask", MASK, "36:39")
-            // G81 (card #2943, TR, Q9 = O1): bit 72, in the 10-byte form's
-            // last byte, in fragment shaders of the window server's draws.
-            // Mesa's table and the applegpu documentation both give that
-            // form and name no bit past 61.
-            .unread("72")
+            // G81 (card #2943): bit 72 of the 10-byte form stays refused.
+            // The 26 programs that a boot of 13.5 listed with it each have
+            // four loads of one tile offset, one for each combination of
+            // the bits 64 and 72. So the two seem to select one of four.
             .done(),
         Spec::new(Op::SampleMask, "sample_mask", (4, 4))
             .exact("0:7", "11000001")
@@ -2776,20 +2775,13 @@ mod tests {
     }
 
     #[test]
-    fn bit_72_of_ld_tile_is_taken_unread() {
-        // G81 (card #2943, GPU YC18, the rule of Q9 = O1), mark TR: seen in
-        // fragment shaders of the window server's draws in the probe run
-        // c2943p3. The word is our own: Mesa's `ld_tile r4l_r4h, 0, 255,
-        // 0, u8norm, yz` in the 10-byte form, with that bit set. Bit 73
-        // stays refused.
-        taken_unread(
-            "4990000468fc00030000",
-            "4990000468fc00030001",
-            "4990000468fc00030002",
-            73,
-        );
-        // `st_tile`, in which no run showed the bit, does not take it.
-        let e = decode_one(&hex("0990000460fc00030001"), 0).unwrap_err();
+    fn bit_72_of_ld_tile_is_refused() {
+        // G81 (card #2943, GPU YC18): with bit 64 it seems to select one of
+        // four loads, so to ignore it could give wrong pixels. The
+        // word is our own: Mesa's `ld_tile r4l_r4h, 0, 255, 0, u8norm, yz`
+        // in the 10-byte form, with that bit set.
+        assert!(decode_one(&hex("4990000468fc00030000"), 0).is_ok());
+        let e = decode_one(&hex("4990000468fc00030001"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 72, .. }), "{e}");
     }
 
