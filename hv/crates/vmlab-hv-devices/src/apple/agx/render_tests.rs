@@ -885,9 +885,7 @@ fn a_target_or_a_job_past_the_byte_limits_is_refused_by_name() {
         16384,
         16384,
         0,
-        Layout::Linear {
-            stride: (1 << 21) - 1 + 4,
-        },
+        Layout::Linear { stride: 1 << 21 },
     );
     let why = target::decode_pbe(2, &huge_stride).unwrap_err();
     assert!(why.starts_with("render target 2: "), "{why}");
@@ -932,9 +930,7 @@ fn a_render_target_with_a_huge_stride_is_refused_and_nothing_is_written() {
         WIDTH,
         16384,
         LINEAR,
-        Layout::Linear {
-            stride: (1 << 21) - 1 + 4,
-        },
+        Layout::Linear { stride: 1 << 21 },
     );
     scene
         .memory

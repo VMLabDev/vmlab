@@ -10,8 +10,9 @@
 //!   so do EL1 and, on this model with EL2, EL2 and the EL0 of the regime
 //!   EL2&0. The walk takes the rights from the registers in place of the
 //!   fixed function (`mmu::walk`), and the TLB drops its entries when the
-//!   registers, the enable bit or the guarded state change
-//!   (`mmu::Controls::sprr`). The bits that the tables on the way take
+//!   registers or the enable bit change (`mmu::Controls::sprr`). It keeps
+//!   entries of their own for the guarded state and for the normal one
+//!   (`mmu::Mmu::sync`, card #2916). The bits that the tables on the way take
 //!   away go into the index as they take away the bits of the leaf. WXN
 //!   does not act while SPRR is on.
 //! - **GXF.** Two lateral levels, GL1 beside EL1 and GL2 beside EL2, with
