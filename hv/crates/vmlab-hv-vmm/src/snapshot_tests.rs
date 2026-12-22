@@ -2426,17 +2426,32 @@ fn control_snapshot_restores_nested_virtualization_state() {
 
 /// A guest hypervisor that runs keeps its vCPU in VMX operation, where KVM
 /// answers EBUSY to a write of a VMX capability MSR. The load has to put those
-/// back before the nested state, into a vCPU that left VMX operation since the
-/// save and into one that is still in it. IA32_FEATURE_CONTROL is 0 here, and
-/// a write of 0 after the nested state would end VMX operation again.
+/// back before the nested state.
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
+    vmx_operation_survives_a_load(
+        crate::kvm::FEATURE_CONTROL_LOCKED | crate::kvm::FEATURE_CONTROL_VMX_OUTSIDE_SMX,
+    );
+}
+
+/// The same with IA32_FEATURE_CONTROL at 0, where KVM ends VMX operation when
+/// the load writes that MSR after the nested state.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_vmx_operation_without_feature_control() {
+    vmx_operation_survives_a_load(0);
+}
+
+/// Save a vCPU in VMX operation, then load it into the vCPU after it left VMX
+/// operation and into the vCPU while it is still in it.
+fn vmx_operation_survives_a_load(feature_control: u64) {
     use kvm_bindings::{Msrs, kvm_msr_entry};
     use kvm_ioctls::KvmNestedStateBuffer;
     use vmlab_hv_proto::machine::CpuPolicy;
     use zerocopy::IntoBytes;
 
+    const IA32_FEATURE_CONTROL: u32 = 0x3a;
     const VMX_BASIC: u32 = 0x480;
     const CR4_VMXE: u64 = 1 << 13;
     const VMXON_REGION: u64 = 0x1_0000;
@@ -2479,22 +2494,31 @@ fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
         cpu.lock().nested_state(&mut state).unwrap();
         u64::from_le_bytes(state.as_bytes()[8..16].try_into().unwrap())
     };
-    let vmx_basic = || {
+    let write = |index, data| {
         let msrs = Msrs::from_entries(&[kvm_msr_entry {
-            index: VMX_BASIC,
+            index,
+            data,
+            ..Default::default()
+        }]);
+        cpu.lock().set_msrs(&msrs.unwrap()).unwrap()
+    };
+    let read = |index| {
+        let msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index,
             ..Default::default()
         }]);
         let mut msrs = msrs.unwrap();
         assert_eq!(cpu.lock().get_msrs(&mut msrs).unwrap(), 1);
-        msrs
+        msrs.as_slice()[0].data
     };
 
     // The rule of KVM that the order is for.
-    let basic = vmx_basic();
-    assert_eq!(cpu.lock().set_msrs(&basic).unwrap(), 1);
+    let basic = read(VMX_BASIC);
+    assert_eq!(write(IA32_FEATURE_CONTROL, feature_control), 1);
+    assert_eq!(write(VMX_BASIC, basic), 1);
     set_vmxon(VMXON_REGION);
     assert_eq!(vmxon(), VMXON_REGION);
-    assert_eq!(cpu.lock().set_msrs(&basic).unwrap(), 0);
+    assert_eq!(write(VMX_BASIC, basic), 0);
 
     control_save_load(&m, || set_vmxon(NONE));
     assert_eq!(vmxon(), VMXON_REGION, "the load must restore VMX operation");
@@ -2508,7 +2532,8 @@ fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
         "{outcome:?}"
     );
     assert_eq!(vmxon(), VMXON_REGION);
-    assert_eq!(vmx_basic().as_slice()[0].data, basic.as_slice()[0].data);
+    assert_eq!(read(VMX_BASIC), basic);
+    assert_eq!(read(IA32_FEATURE_CONTROL), feature_control);
 }
 
 #[test]
