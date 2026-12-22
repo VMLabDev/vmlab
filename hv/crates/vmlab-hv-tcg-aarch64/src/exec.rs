@@ -5344,8 +5344,12 @@ struct Cache {
     turned: bool,
     /// The blocks that were dropped since the CPU last looked, for it to
     /// unlink and free: those of the retired generation, and those whose
-    /// place in the store another block of the same code took.
+    /// place in the store another block of the same code took. They stay in
+    /// their boxes: compiled code holds the address of its block, and may
+    /// still be linked to until the CPU unlinks it.
+    #[allow(clippy::vec_box)]
     left: Vec<Box<Compiled>>,
+    #[allow(clippy::vec_box)]
     replaced: Vec<Box<Compiled>>,
 }
 
