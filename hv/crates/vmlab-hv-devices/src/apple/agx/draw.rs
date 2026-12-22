@@ -1865,8 +1865,8 @@ fn one(
             }
         }
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?})",
-            missing.0, missing.1
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?}; the fragment shader reads {:?}, in a draw of {topology:?})",
+            missing.0, missing.1, shaders[fs].varyings
         ));
     }
     let mut count = d.count;
