@@ -330,6 +330,12 @@ pub const PNON_ENDPOINT: u8 = 0x15;
 pub const SKDL_ENDPOINT: u8 = 0x17;
 pub const SKS_ENDPOINT: u8 = 0x12;
 
+/// The key store's command that the 13.5 kernel sends once, 1 s after the
+/// request for a shutdown (mark TR, card #2962, stop G143: a trace of
+/// boots, in no text that was found). Without an answer the power-off waits
+/// for the key store's driver until the kernel panics.
+pub const SKS_SHUTDOWN: u8 = 0x1b;
+
 /// The kext deny list's two requests, which the real SEP returns as they
 /// are (MC12h T7, item 15; card #2913).
 pub const SKDL_REQUESTS: [u8; 2] = [0x01, 0x06];
@@ -731,10 +737,14 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
 /// of the real SEP's reply. A command whose replies had more than one
 /// status in the trace takes the one most of them had (mark D: what
 /// decides it is in the request's data, which the trace does not have).
-/// `None`: a command that the trace does not have.
+///
+/// [`SKS_SHUTDOWN`] is not in the trace either: it takes 0, the status with
+/// which the key store says that a command is done.
+///
+/// `None`: a command that neither has.
 pub fn key_store_status(command: u8) -> Option<u8> {
     Some(match command {
-        0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
+        SKS_SHUTDOWN | 0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
         0x04 | 0x19 => 0xfd,
         0x45 => 0xfe,
         0x0a => 0xff,

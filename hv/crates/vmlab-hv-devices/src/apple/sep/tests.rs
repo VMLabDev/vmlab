@@ -1022,7 +1022,10 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
         );
         assert_eq!(key_store_status(command), Some(status(command)));
     }
-    // A command that the trace does not have gets no answer.
+    // The command of a shutdown (card #2962), which the trace does not have.
+    let (reply, sequence) = send(&mut sep, SKS_SHUTDOWN).expect("an answer");
+    assert_eq!(reply, (SKS_ENDPOINT, 0x9b, sequence, 0, 0));
+    // Another command that the trace does not have gets no answer.
     assert_eq!(send(&mut sep, 0x01), None);
 }
 
