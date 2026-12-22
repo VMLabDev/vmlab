@@ -65,6 +65,7 @@ fn aspect_ratio(width: i64, height: i64) -> i64 {
 /// firmware's order).
 pub fn dictionaries() -> Vec<(&'static str, Value)> {
     vec![
+        ("Transport", transport()),
         ("DisplayAttributes", display_attributes()),
         ("ColorElements", color_elements()),
         ("TimingElements", timing_elements(&MODES)),
@@ -206,6 +207,16 @@ fn color_element() -> Value {
         ("Colorimetry", Value::Int(DEFAULT_RGB)),
         ("DynamicRange", Value::Int(FULL_RANGE)),
         ("SupportsDSC", Value::Int(0)),
+    ])
+}
+
+/// `Transport`: how the picture leaves the machine. The display of the
+/// T8103's `disp0` in a Mac mini is behind a converter from DisplayPort to
+/// HDMI, and our EDID says HDMI.
+pub fn transport() -> Value {
+    Value::dict([
+        ("Upstream", Value::String("DP".into())),
+        ("Downstream", Value::String("HDMI".into())),
     ])
 }
 

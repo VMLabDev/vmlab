@@ -425,7 +425,12 @@ fn linux_answers_every_callback_of_the_full_list() {
     }
     assert_eq!(
         dicts.keys().collect::<Vec<_>>(),
-        ["ColorElements", "DisplayAttributes", "TimingElements"]
+        [
+            "ColorElements",
+            "DisplayAttributes",
+            "TimingElements",
+            "Transport"
+        ]
     );
     assert_eq!(
         dicts["DisplayAttributes"],

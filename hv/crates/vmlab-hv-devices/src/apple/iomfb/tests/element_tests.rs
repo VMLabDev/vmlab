@@ -233,3 +233,29 @@ fn the_display_attributes_are_the_facts_of_the_edid() {
     assert_eq!(e[24] & 1, 0);
     assert_eq!(string(got.get("ContinuousFrequencySupport")), "None");
 }
+
+/// The DCP sends the four dictionaries that Linux keeps of a connector
+/// (`connector.c`), and the transport is the one the EDID says: HDMI, in
+/// the low bits of its input byte.
+#[test]
+fn the_transport_is_a_dictionary_of_its_own_and_ends_in_hdmi() {
+    let mut keys: Vec<&str> = dictionaries().iter().map(|(key, _)| *key).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "ColorElements",
+            "DisplayAttributes",
+            "TimingElements",
+            "Transport"
+        ]
+    );
+    assert_eq!(crate::apple::afk::edid::edid()[20] & 0xf, 2, "HDMI-a");
+    assert_eq!(
+        read(&transport()),
+        Parsed::Dict(vec![
+            ("Upstream".into(), Parsed::Str("DP".into())),
+            ("Downstream".into(), Parsed::Str("HDMI".into())),
+        ])
+    );
+}
