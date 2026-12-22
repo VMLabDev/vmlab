@@ -25,7 +25,12 @@
 //! 23 to 16, a parameter in bits 31 to 24 and data in bits 63 to 32, with
 //! 0xff the endpoint of the boot ROM. The trace of the 13.5 kernel on our
 //! model (MC6g, card #2718): what the kernel accesses and what it sends.
-//! Read for facts, nothing copied.
+//! T5, "Demystifying the Secure Enclave Processor" (Mandt, Solnik and Wang,
+//! Black Hat USA 2016), the control endpoint's opcodes. T6, the SEP driver of
+//! the Linux fork `aurora-silicon/linux`, `drivers/soc/apple/proto.rs` and
+//! `sep.rs` at `5c54ae5ad`, and `xars.rs` of its pull request 3296: messages
+//! that its authors traced with macOS on a real SEP. Read for facts, nothing
+//! copied.
 //!
 //! **What the device does.**
 //!
@@ -133,6 +138,13 @@
 //!   x2b, x2c) reached the agent. Not modelled: the xART manager's fetch,
 //!   which the SEP leads with data the trace does not have (MC12h K2), and
 //!   the six messages that the key store sends by itself.
+//! - **The sleep and the shutdown (T5, T6; card #2962).** The control
+//!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
+//!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
+//!   ([`Sep::set_power_hook`]), which the kernel waits for (stop G142). The xART control endpoint
+//!   answers the two requests of a shutdown, [`XARS_UNMOUNT`] and
+//!   [`XARS_FLUSH`]. The model keeps no xART state, so its "done" is true:
+//!   nothing is left to write.
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -165,6 +177,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
+use crate::apple::pmgr::PowerHook;
 use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the block: the first `reg` range of `/arm-io/sep` in the
@@ -266,6 +279,21 @@ pub const CONTROL_ALIVE_2: u8 = 0x29;
 /// parameter 0, and a small word as the data whose meaning no text gives;
 /// the model's data is 0 (mark D).
 pub const CONTROL_REQUEST_14: u8 = 0x14;
+/// The AP's request that the SEP sleeps, at a system sleep (T5 names the
+/// opcode 12 "Sleep the SEP"; T6 traced the message with macOS on a real
+/// SEP; card #2962, stop G120). The answer is [`CONTROL_ACK`] with the
+/// request's tag, and parameter and data 0. Without it the 13.5 kernel
+/// panics 15 s after the request.
+pub const CONTROL_SLEEP: u8 = 0xc;
+/// The parameters of [`CONTROL_SLEEP`]. T6 has 2, a sleep in which the SEP
+/// keeps its state, and 3, one before a hibernation image. The 13.5 kernel
+/// sends 4 at a power-off (mark TR, card #2962, stop G144: a trace of a
+/// boot) and panics 15 s later without an answer, as it does for 2.
+pub const SLEEP_KINDS: [u8; 3] = [2, 3, 4];
+/// What the SEP says, unasked, when the first message after its sleep wakes
+/// it, in this order (T6). That message only rings: T6 found another content
+/// at each sleep, and nothing answers it.
+pub const WAKE: [u8; 2] = [CONTROL_ALIVE, CONTROL_FIRST_SET_UP];
 /// The control endpoint's message that comes once, unasked, between the
 /// last request of the first set-up and its answer, with tag, parameter
 /// and data 0 (mark TR, card #2907: MC12h T3).
@@ -278,6 +306,17 @@ pub const CONTROL_FIRST_SET_UP: u8 = 0x10;
 pub const XARM_ENDPOINT: u8 = 0x13;
 pub const XARM_START: u8 = 0x0e;
 pub const XARM_START_TAG: u8 = 2;
+/// The xART control endpoint, and the two requests that the AP sends it at
+/// a shutdown, one after the answer to the other: the storage is about to
+/// unmount, then a flush of the cached state. The answer has the request's
+/// tag and [`XARS_DONE`] as its type, and parameter and data 0 (T6, which
+/// traced both with macOS on a real SEP; card #2962, stop G141). Without
+/// the first answer the 13.5 kernel panics about 90 s later and never
+/// powers off.
+pub const XARS_ENDPOINT: u8 = 0x10;
+pub const XARS_UNMOUNT: u8 = 0x0d;
+pub const XARS_FLUSH: u8 = 0x0c;
+pub const XARS_DONE: u8 = 0x00;
 /// The trusted accessory endpoint's request that the real SEP answers with
 /// its own type, after its xART fetch (MC12h T5, item 11). The model has
 /// no fetch and answers at once (mark D).
@@ -293,6 +332,12 @@ pub const PNON_ENDPOINT: u8 = 0x15;
 pub const SKDL_ENDPOINT: u8 = 0x17;
 pub const SKS_ENDPOINT: u8 = 0x12;
 
+/// The key store's command that the 13.5 kernel sends once, 1 s after the
+/// request for a shutdown (mark TR, card #2962, stop G143: a trace of
+/// boots, in no text that was found). Without an answer the power-off waits
+/// for the key store's driver until the kernel panics.
+pub const SKS_SHUTDOWN: u8 = 0x1b;
+
 /// The kext deny list's two requests, which the real SEP returns as they
 /// are (MC12h T7, item 15; card #2913).
 pub const SKDL_REQUESTS: [u8; 2] = [0x01, 0x06];
@@ -303,7 +348,7 @@ pub const FIRST_WAVE: [u8; 7] = [
     0x14,
     STAC_ENDPOINT,
     CONTROL_ENDPOINT,
-    0x10,
+    XARS_ENDPOINT,
     XARM_ENDPOINT,
     PNON_ENDPOINT,
     HDCP_ENDPOINT,
@@ -392,6 +437,7 @@ pub const ENDPOINTS: [Endpoint; 15] = [
             "the control endpoint",
             Some(b"cntl"),
             &[
+                (CONTROL_SLEEP, "the request to sleep"),
                 (CONTROL_ACK, "the acknowledgement of a request"),
                 (0x4, "the set up of an endpoint's buffers, first"),
                 (0x2, "the set up of an endpoint's buffers, second"),
@@ -415,7 +461,16 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         &[(0x0, "a request, and the first answer"), (0x8, "an answer")],
     ),
     ool(
-        endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[]),
+        endpoint(
+            XARS_ENDPOINT,
+            "xars, the xART setup",
+            Some(b"xars"),
+            &[
+                (XARS_DONE, "the answer to a request: done"),
+                (XARS_FLUSH, "flush the state that is cached"),
+                (XARS_UNMOUNT, "the storage is about to unmount"),
+            ],
+        ),
         OOL_XART,
     ),
     ool(
@@ -572,6 +627,10 @@ pub struct Boot {
     /// The control endpoint has said [`CONTROL_FIRST_SET_UP`].
     #[serde(default)]
     pub set_up_said: bool,
+    /// The SEP sleeps, and the next message wakes it (card #2962). Absent in
+    /// a snapshot from before that card: awake.
+    #[serde(default)]
+    pub asleep: bool,
     /// Secure biometrics has had its first request.
     #[serde(default)]
     pub sbio_said: bool,
@@ -668,6 +727,9 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             boot.shared_memory = Some(message.data);
             Some(system(boot, message.tag))
         }
+        (_, _, Stage::System) if std::mem::take(&mut boot.asleep) => {
+            Some(WAKE.map(|kind| unasked(CONTROL_ENDPOINT, 0, kind)).to_vec())
+        }
         (_, _, Stage::System) => service(boot, message),
         _ => None,
     }
@@ -677,10 +739,14 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
 /// of the real SEP's reply. A command whose replies had more than one
 /// status in the trace takes the one most of them had (mark D: what
 /// decides it is in the request's data, which the trace does not have).
-/// `None`: a command that the trace does not have.
+///
+/// [`SKS_SHUTDOWN`] is not in the trace either: it takes 0, the status with
+/// which the key store says that a command is done.
+///
+/// `None`: a command that neither has.
 pub fn key_store_status(command: u8) -> Option<u8> {
     Some(match command {
-        0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
+        SKS_SHUTDOWN | 0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
         0x04 | 0x19 => 0xfd,
         0x45 => 0xfe,
         0x0a => 0xff,
@@ -783,6 +849,10 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
                 Some(vec![ack])
             }
         }
+        CONTROL_ENDPOINT if kind == CONTROL_SLEEP && SLEEP_KINDS.contains(&message.param) => {
+            boot.asleep = true;
+            Some(vec![reply(CONTROL_ACK)])
+        }
         CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
         STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
         SKDL_ENDPOINT if SKDL_REQUESTS.contains(&kind) => Some(vec![message]),
@@ -806,6 +876,8 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         SCRD_ENDPOINT => {
             credential_answer_in_order(&mut boot.scrd_counts, kind).map(|k| vec![reply(k)])
         }
+        // The model holds no xART state, so nothing is left to write.
+        XARS_ENDPOINT if [XARS_UNMOUNT, XARS_FLUSH].contains(&kind) => Some(vec![reply(XARS_DONE)]),
         PNON_ENDPOINT => boot_policy_answer(kind).map(|k| vec![reply(k)]),
         // The key store's own layout (MC12h T9): the command in the tag's
         // byte, answered with bit 7 set, the sequence in the type's byte,
@@ -899,6 +971,9 @@ pub struct Sep {
     unanswered: u64,
     /// The last message that got no reply, as the log line names it.
     last_unanswered: Option<SepMessage>,
+    /// Told `false` when the SEP goes to sleep and gates its own power
+    /// domain, `true` when it wakes.
+    power: Option<PowerHook>,
     id: String,
 }
 
@@ -913,6 +988,7 @@ impl Sep {
             answered: 0,
             unanswered: 0,
             last_unanswered: None,
+            power: None,
             id: id.into(),
         }
     }
@@ -921,6 +997,11 @@ impl Sep {
     /// `interrupts` (mark D, the module's text).
     pub fn set_irqs(&mut self, irqs: [Arc<dyn IrqLine>; 4]) {
         self.mailbox.set_irqs(irqs);
+    }
+
+    /// Wire the power domain of the SEP.
+    pub fn set_power_hook(&mut self, hook: impl FnMut(bool) + Send + 'static) {
+        self.power = Some(Box::new(hook));
     }
 
     /// How many messages of the AP got an answer, and how many got none.
@@ -964,6 +1045,7 @@ impl Sep {
             } = message;
             let what = describe(message);
             let before = self.boot.stage;
+            let asleep = self.boot.asleep;
             let Some(replies) = answer(&mut self.boot, message) else {
                 self.unanswered += 1;
                 self.last_unanswered = Some(message);
@@ -1027,6 +1109,11 @@ impl Sep {
                     self.boot.firmware,
                     self.boot.shared_memory
                 );
+            }
+            if self.boot.asleep != asleep
+                && let Some(power) = &mut self.power
+            {
+                power(asleep);
             }
             for reply in replies {
                 if self.waiting.len() < WAITING {
