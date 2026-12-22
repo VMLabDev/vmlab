@@ -39,8 +39,11 @@ while [ "$#" -gt 0 ]; do
       shift
       [ -f "$1" ] || die "missing notes file: $1"
       count="$(python3 -c 'import sys
-with open(sys.argv[1], encoding="utf-8", newline="") as notes:
-    print(len(notes.read(125001)))' "$1")" || die "cannot read UTF-8 notes file: $1"
+try:
+    with open(sys.argv[1], encoding="utf-8", newline="") as notes:
+        print(len(notes.read(125001)))
+except (OSError, UnicodeDecodeError):
+    sys.exit(1)' "$1")" || die "cannot read UTF-8 notes file: $1"
       [ "$count" -gt 0 ] || die "empty notes file: $1"
       [ "$count" -le 125000 ] || die "notes file exceeds 125000 characters: $1"
       notes=(--notes-file "$1")

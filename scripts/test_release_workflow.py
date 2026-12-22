@@ -234,6 +234,17 @@ def test_publish_only_uploads(tmp_path):
     assert {path.name: path.read_bytes() for path in dist.iterdir()} == before
 
 
+def test_publish_recipe_preserves_quoted_notes_path(tmp_path):
+    dist = release_dir(tmp_path, '1.2.3')
+    notes = tmp_path / """today's "release notes".md"""
+    notes.write_text('changes')
+    result = subprocess.run(['just', 'release::publish', str(dist), '--print', '--allow-unsigned',
+                             '--notes-file', str(notes)], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    words = shlex.split(result.stdout)
+    assert words[words.index('--notes-file') + 1] == str(notes)
+
+
 def test_publish_notes_file_matches_preview(tmp_path):
     stub = Signing(tmp_path)
     dist = release_dir(tmp_path, '1.2.3-alpha')
@@ -249,6 +260,14 @@ def test_publish_notes_file_matches_preview(tmp_path):
     assert shlex.split(preview.stdout) == ['gh', *words]
     assert '--generate-notes' not in words
     assert words[words.index('--notes-file') + 1] == str(notes)
+
+
+def test_invalid_utf8_notes_report_only_the_release_error(tmp_path):
+    notes = tmp_path / 'notes.md'
+    notes.write_bytes(b'bad\xff')
+    result = publish(tmp_path, '--print', '--notes-file', str(notes))
+    assert result.returncode == 1
+    assert result.stderr == f'release-publish: error: cannot read UTF-8 notes file: {notes}\n'
 
 
 @pytest.mark.parametrize('size', [None, 0, 125001])
