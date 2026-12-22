@@ -127,10 +127,23 @@ def folder_refusal(work):
     probe = work
     while not probe.exists():
         probe = probe.parent
-    if subprocess.run(["git", "-C", probe, "rev-parse"], capture_output=True).returncode != 0:
-        return None
-    if subprocess.run(["git", "-C", probe, "check-ignore", "-q", work / "base.img"]).returncode != 0:
+    def git(*args):
+        return subprocess.run(["git", "-C", probe, *args], capture_output=True,
+                              env={**os.environ, "LC_ALL": "C"}, text=True, errors="replace")
+
+    try:
+        result = git("rev-parse")
+        if result.returncode:
+            if result.returncode == 128 and result.stderr.startswith("fatal: not a git repository (or any "):
+                return None
+            return f"cannot check {work}: {result.stderr.strip()}"
+        result = git("check-ignore", "-q", work / "base.img")
+    except OSError as error:
+        return f"cannot check {work}: {error}"
+    if result.returncode == 1:
         return f"{work} is in a git work tree that does not ignore it"
+    if result.returncode:
+        return f"cannot check {work}: {result.stderr.strip()}"
     return None
 
 

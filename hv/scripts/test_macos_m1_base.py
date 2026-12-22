@@ -86,6 +86,11 @@ class Rules(unittest.TestCase):
         self.assertEqual(display("software")["render_device"], "software")
         self.assertNotIn("gpu", display("none"))
 
+    def test_git_failure_refuses_the_folder_with_the_diagnostic(self):
+        error = "fatal: detected dubious ownership in repository"
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 128, stderr=error)):
+            self.assertIn(error, BASE.folder_refusal(Path.cwd()))
+
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
         with tempfile.TemporaryDirectory() as name:
