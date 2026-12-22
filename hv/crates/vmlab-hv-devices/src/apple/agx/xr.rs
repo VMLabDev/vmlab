@@ -67,7 +67,7 @@ fn to_half(v: f32) -> u16 {
     let units = (v * (2f32).powi(10 - exponent)).round() as u16;
     // 1024 units and more have the exponent's own bit in them, so a
     // rounding up to the next binade carries into the exponent.
-    sign | (((exponent + 14) as u16) << 10) + units
+    sign | ((((exponent + 14) as u16) << 10) + units)
 }
 
 #[cfg(test)]
