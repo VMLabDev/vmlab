@@ -2037,9 +2037,6 @@ impl Vm {
         let mut reason = self.shared.wait_exit();
         self.join_workers();
         self.shared.return_usb_on_exit();
-        if let Some(log) = self.shared.serial_log.get() {
-            log.finish();
-        }
         for (id, error) in self.shared.flush_disks() {
             reason.cleanup_error(&format!("disk {id} flush at VM exit"), &error);
         }
@@ -2071,6 +2068,11 @@ impl Vm {
             && let Err(error) = tpm.lock().shutdown()
         {
             reason.cleanup_error("TPM shutdown", &error);
+        }
+        // After the disks of the guest: it waits as long as the disk of the
+        // log takes.
+        if let Some(log) = self.shared.serial_log.get() {
+            log.finish();
         }
         let state = crate::diagnostics::vm_state(&self.shared);
         // Keep the last joined state after the VM handle goes out of scope.
