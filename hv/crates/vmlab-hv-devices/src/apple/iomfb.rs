@@ -21,7 +21,8 @@
 //! and the DCP answers `INITIALIZED`. Every later message names a context,
 //! an offset and a length. The AP writes its calls at the start of the
 //! memory (contexts callback and command) or at +0x8000 (the out-of-band
-//! pair), and reads what the DCP writes at its channel's offset: the
+//! pair) or, from inside its completion of an asynchronous message, at
+//! +0x20000 (context 1), and reads what the DCP writes at its channel's offset: the
 //! callbacks at +0x60000 (+0x68000 out of band), an asynchronous message
 //! at +0x40000 (+0x48000). A packet is a header (the tag with its bytes
 //! reversed, the input's length, the output's length), the input, then
@@ -161,8 +162,12 @@ pub const SHMEM_FLAG: u64 = 4;
 /// The ack bit of a message.
 pub const MSG_ACK: u64 = 1 << 6;
 
-/// The contexts.
+/// The contexts. No open text has context 1: the 13.5 driver calls `A500`
+/// on it from inside its completion of a `D589`, a callback of the
+/// asynchronous context, as it calls on context 0 from inside a callback of
+/// context 0 (stop G165, card #2973, mark TR).
 pub const CONTEXT_CB: u8 = 0;
+pub const CONTEXT_ASYNC_CB: u8 = 1;
 pub const CONTEXT_CMD: u8 = 2;
 pub const CONTEXT_ASYNC: u8 = 3;
 pub const CONTEXT_OOBCB: u8 = 4;
@@ -202,6 +207,10 @@ pub fn tx_offset(context: u8) -> Option<u64> {
     match context {
         CONTEXT_CB | CONTEXT_CMD => Some(0),
         CONTEXT_OOBCB | CONTEXT_OOBCMD => Some(0x8000),
+        // The one place of 0x20000 bytes that no other context has. The
+        // lengths of a packet have to be those of its message
+        // ([`Iomfb::call`]), so another place would be refused.
+        CONTEXT_ASYNC_CB => Some(0x20000),
         _ => None,
     }
 }
@@ -656,6 +665,15 @@ pub struct IomfbState {
     /// nanoseconds of the machine's clock.
     #[serde(default)]
     blank: Option<u64>,
+    /// The driver has called `A500` ([`Iomfb::tick`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    idles: bool,
+    /// `A500` is acked and the driver has made no call since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+    /// The driver has made a call since the last blank.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    called: bool,
     /// The display is off: the last `A472` gave 0 (card Z27). A section
     /// from before has it on.
     #[serde(default)]
@@ -800,15 +818,14 @@ impl Iomfb {
         matches!(&self.state.frames[..], [frame] if frame.is(Call::BeforeIdle))
     }
 
-    /// `A500` is not acked while a swap is owed or a callback of the
-    /// asynchronous context is not sent or not acked: after its ack the
-    /// 13.5 driver takes the DCP's power away, and a message of the DCP
-    /// then stops the guest (stop G163, card #2973, mark TR).
+    /// `A500` is not acked while an event is not said or not acked: the
+    /// 13.5 driver acks it inside `A500`, and takes the DCP's power away
+    /// after it ([`IomfbState::quiet`]).
     fn holds(&self) -> bool {
+        let swap = V13_5.callback_tag(Callback::SwapComplete);
+        let event = self.state.completing.as_ref();
         self.idling()
-            && (self.state.completing.is_some()
-                || !self.state.events.is_empty()
-                || !self.state.owed.is_empty())
+            && (event.is_some_and(|callback| callback.tag != swap) || !self.state.events.is_empty())
     }
 
     /// The next callback of an event goes out on the asynchronous context,
@@ -1053,6 +1070,10 @@ impl Iomfb {
             swap_id: self.state.swap_id,
             off: self.state.off,
             matrix: self.state.matrix,
+            quiet: false,
+            called: false,
+            // A swap still owed completes before the driver's first call.
+            blank: Some(0),
             ..kept
         };
         self.publish();
@@ -1179,6 +1200,8 @@ impl Iomfb {
         let Some(input) = self.read_at(at + HEADER, in_len) else {
             return;
         };
+        self.state.quiet = false;
+        self.state.called = true;
         let (output, pending) = self.answer(&tag_of(tag), &input, out_len as usize);
         self.state.frames.push(Frame {
             context,
@@ -1490,9 +1513,6 @@ impl Iomfb {
     /// ack.
     fn advance(&mut self, rtkit: &mut Rtkit) {
         loop {
-            if self.holds() {
-                return;
-            }
             let callback_offset = self.callback_end();
             let Some(frame) = self.state.frames.last_mut() else {
                 return;
@@ -1528,6 +1548,9 @@ impl Iomfb {
                 rtkit.send_app(ENDPOINT, message);
                 continue;
             }
+            if self.holds() {
+                return;
+            }
             // The output goes where the AP wrote the call, after its
             // input, whichever context the call came in: m1n1 reads it
             // there (`DCPCallChannel.call`), and an ack names no place.
@@ -1555,6 +1578,10 @@ impl Iomfb {
                 }
             }
             rtkit.send_app(ENDPOINT, ack(frame.context));
+            if frame.is(Call::BeforeIdle) {
+                self.state.quiet = true;
+                self.state.idles = true;
+            }
         }
     }
 
@@ -1582,6 +1609,16 @@ impl Iomfb {
     /// The machine's clock at `now` nanoseconds: at each vertical blank of
     /// the mode one swap that is owed completes with `D589` on the
     /// asynchronous context, once the last `D589` is acked.
+    ///
+    /// The 13.5 driver makes `A500` some milliseconds after each other
+    /// call, also while a swap is owed, and then takes the DCP's power away
+    /// (stop G163, card #2973, mark TR). A `D589` between the two stops the
+    /// guest, and one shortly before or behind `A500` never ends: the
+    /// driver's completion of a swap with a surface and `A500` wait for
+    /// each other. So with this driver the DCP sends nothing from the ack
+    /// of `A500` to the next conversation, whose first message is the
+    /// `D589` ([`Self::resume_conversation`]), and while it is awake only
+    /// at the blank of a frame in which the driver made no call.
     pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
         if self.state.shmem.is_none() || self.state.owed.is_empty() {
             self.state.blank = None;
@@ -1605,11 +1642,19 @@ impl Iomfb {
             .state
             .blank
             .get_or_insert_with(|| (now / frame + 1) * frame);
-        if now < blank || self.state.completing.is_some() {
+        if now < blank || self.state.completing.is_some() || self.state.quiet {
             return;
         }
-        let id = self.state.owed.pop_front().unwrap();
         self.state.blank = Some((now / frame + 1) * frame);
+        if std::mem::take(&mut self.state.called) && self.state.idles {
+            return;
+        }
+        self.complete(rtkit);
+    }
+
+    /// The oldest swap owed completes with `D589`.
+    fn complete(&mut self, rtkit: &mut Rtkit) {
+        let id = self.state.owed.pop_front().unwrap();
         let mut input = vec![0; scanout::COMPLETE_SIZE];
         input[..4].copy_from_slice(&id.to_le_bytes());
         input[scanout::COMPLETE_SHOWN] = 1;

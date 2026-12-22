@@ -998,38 +998,47 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(poll(&mut ap.asc), vec![], "nothing owed, nothing sent");
 }
 
-/// Stop G163 (card #2973): the 13.5 driver calls `A500` before it takes the
-/// DCP's power away, so its ack waits until the swap owed has completed and
-/// its `D589` is acked. With nothing owed the ack comes at once.
+/// Stops G163 and G165 (card #2973): the 13.5 driver calls `A500` before it
+/// takes the DCP's power away. Nothing follows its ack, whatever is owed,
+/// and while the DCP is awake a swap completes only at the blank of a frame
+/// without a call, for `A500` may follow a call. The driver's completion
+/// makes its own `A500` on context 1, whose packet is at 0x20000, before it
+/// acks the `D589`. (`afk/tests.rs` has the power down between.)
 #[test]
-fn the_call_before_the_idle_waits_for_the_swap_that_is_owed() {
+fn no_swap_completes_between_a_call_and_the_idle_that_follows_it() {
     let mut ap = Ap::new();
     ap.set_shmem();
     assert!(ap.call("A500", &[0; 4], 0).is_empty(), "nothing is owed");
+    let black = scanout::Swap {
+        id: 0,
+        mask: scanout::SET_BACKGROUND | 0x7,
+        background: 0xff00_0000,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    let id = swap(&mut ap, black);
+    ap.call("A500", &[0; 4], 0);
+    for blank in 1..4 {
+        ap.asc.tick(blank * FRAME);
+        assert_eq!(poll(&mut ap.asc), vec![], "at rest");
+    }
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
 
-    let id = swap(
-        &mut ap,
-        scanout::Swap {
-            id: 0,
-            mask: scanout::SET_BACKGROUND | 0x7,
-            background: 0xff00_0000,
-            layers: [None; scanout::SURFACES],
-            clear: false,
-        },
-    );
-    ap.push("A500", &[0; 4], 0);
-    assert_eq!(poll(&mut ap.asc), vec![], "the swap is still owed");
-    ap.asc.tick(FRAME / 2);
-    assert_eq!(poll(&mut ap.asc), vec![], "no blank yet");
-    ap.asc.tick(FRAME);
-    let completes = ap.answer();
-    let (tag, input) = async_callback(&mut ap, completes);
-    assert_eq!(tag, "D589");
-    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
-    assert_eq!(poll(&mut ap.asc), vec![], "its ack is still to come");
-    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    ap.call("A411", &[], 4);
+    ap.asc.tick(5 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "a call in this frame");
+    ap.asc.tick(6 * FRAME);
     let message = ap.answer();
-    assert!(ap.ack_of(message, "A500").is_empty());
+    let (tag, input) = async_callback(&mut ap, message);
+    assert_eq!((tag.as_str(), le32(&input, 0)), ("D589", id));
+
+    // Inside the completion, on context 1.
+    let mut packet = wire_tag("A500").to_vec();
+    packet.extend([4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    ap.poke(0x20000, &packet);
+    send(&mut ap.asc, ENDPOINT, msg(1, 16, 0, false));
+    assert_eq!(ap.answer(), msg(1, 0, 0, true), "the ack of context 1");
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
     assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
 }
 
