@@ -119,6 +119,12 @@ pub struct Input {
     pub noperspective: bool,
 }
 
+/// G86 (card #2957), mark TR: the bit of the tile offset of an `ld_tile`
+/// that says that its coordinate pair names a pixel of the tile. The public
+/// sources give it as a bit of the offset; a boot of 13.5 showed it in a
+/// render pass whose one target is at offset 0.
+const TILE_PLACE: u32 = 64;
+
 /// The state of slice 4 in one translation.
 #[derive(Default)]
 pub(super) struct FragState {
@@ -137,6 +143,9 @@ pub(super) struct FragState {
     stencil: Option<Id>,
     /// The input attachment of each render target read by `ld_tile`.
     subpasses: HashMap<u32, Id>,
+    /// G86: the copy of each render target read at an explicit place of
+    /// the tile, and the class it is read in.
+    copies: HashMap<u32, (Id, Class)>,
     pub(super) depth_replacing: bool,
     /// GZ33c: whether the invocation's sample passed the tests its
     /// `zs_emit` ran (a private bool, true until one fails), and the depth
@@ -685,6 +694,9 @@ impl Tx<'_> {
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
         self.fs.own_loads = unwritten_pair_loads(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
+            if self.placed(ins) {
+                continue;
+            }
             let offset = ins.immediate("offset").unwrap_or(0) as u32;
             let rt = self.render_target(offset).ok_or_else(|| {
                 outside(
@@ -786,6 +798,13 @@ impl Tx<'_> {
             return Err("ld_tile outside a fragment program".into());
         }
         let (dest, coord) = (ins.dests[0], ins.srcs[0]);
+        if self.placed(ins) {
+            return self.ld_tile_placed(ins);
+        }
+        let set = |name| ins.modifier(name).unwrap_or(0) != 0;
+        if set("x1") || set("y1") {
+            return Err("bit 64 or 72 without an explicit place in the tile (G86)".into());
+        }
         // G43 of YC14 (card #2928, Q13 = O1): a load is taken at the
         // invocation's own pixel only, which the immediate 0 is. Mesa sets
         // the register case of the coordinate (bit 55) for a pixel that the
@@ -814,6 +833,153 @@ impl Tx<'_> {
         };
         let out = self.output(rt, class)?;
         let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);
+        self.loaded_texel(ins, texel, class)
+    }
+
+    /// Whether `ins`, an `ld_tile`, names its place in the tile (G86,
+    /// [`TILE_PLACE`]). A render pass with a target at that tile offset
+    /// means the offset.
+    fn placed(&self, ins: &Instr) -> bool {
+        ins.immediate("offset").unwrap_or(0) as u32 & TILE_PLACE != 0
+            && self.render_target(TILE_PLACE).is_none()
+    }
+
+    /// G86: component `c` of the pixel in its tile.
+    pub(super) fn pixel_in_tile(&mut self, c: u32) -> Result<Id, String> {
+        let place = self.bindings.tile_place.ok_or(
+            "thread_in_threadgroup in a fragment program, of a render pass whose tile size is not known (G86)",
+        )?;
+        let size = [place.tile.0, place.tile.1][c as usize];
+        let pixel = self.pixel(c);
+        let mask = self.m.constant_u32(size - 1);
+        Ok(self.m.emit(op::BITWISE_AND, &u32_type(), &[pixel, mask]))
+    }
+
+    /// G100 (card #2957), mark TR: component `c` of the place of the
+    /// invocation's tile, in tiles: `threadgroup_in_grid` of a program that
+    /// is drawn as one rectangle a tile. It writes its image at 16 times
+    /// this place plus the pixel in the tile.
+    pub(super) fn tile_in_grid(&mut self, c: u32) -> Result<Id, String> {
+        let place = self.bindings.tile_place.ok_or(
+            "threadgroup_in_grid in a fragment program, of a render pass whose tile size is not known (G100)",
+        )?;
+        let size = [place.tile.0, place.tile.1][c as usize];
+        let pixel = self.pixel(c);
+        let shift = self.m.constant_u32(size.trailing_zeros());
+        Ok(self
+            .m
+            .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[pixel, shift]))
+    }
+
+    /// G86: an `ld_tile` at an explicit place of the tile, mark TR. The
+    /// coordinate pair and bits 64 (x) and 72 (y) added to it name a pixel
+    /// of the invocation's own tile. The load reads the copy of the render
+    /// target that the renderer makes before the draw, so a program that
+    /// stores the target too is refused, as is every form no run showed.
+    fn ld_tile_placed(&mut self, ins: &Instr) -> Result<(), String> {
+        let (dest, coord, samples) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+        let place = self
+            .bindings
+            .tile_place
+            .ok_or("at a place of a tile whose size is not known (G86)")?;
+        if self.bindings.samples > 1 {
+            return Err("at a place of a multisampled tile (G86)".into());
+        }
+        if samples.kind != Kind::Imm || samples.value & 1 == 0 {
+            return Err("at a place of the tile, without sample 0 (G86)".into());
+        }
+        if coord.kind != Kind::Reg || coord.size != 16 || coord.halves().count() != 2 {
+            return Err("at a place of the tile that is no pair of 16-bit registers (G86)".into());
+        }
+        let offset = ins.immediate("offset").unwrap_or(0) as u32 & !TILE_PLACE;
+        let format = ins.modifier("format").unwrap_or(0);
+        let rt = self
+            .render_target(offset)
+            .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
+        if self.outputs.contains_key(&rt) {
+            return Err(format!(
+                "at a place of the tile of render target {rt}, which the program stores (G86)"
+            ));
+        }
+        self.raw_halves(format, rt, dest.size)?;
+        let class = self.integer_class(format, rt);
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let mut at = [0; 2];
+        for (c, (tile, target, bit)) in [
+            (place.tile.0, place.target.0, "x1"),
+            (place.tile.1, place.target.1, "y1"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = self.read(&coord, c as u16, false).ok_or("coordinate")?;
+            let one = self.m.constant_u32(ins.modifier(bit).unwrap_or(0));
+            let v = self.m.emit(op::I_ADD, &u32_type(), &[v, one]);
+            let v = self.at_most(v, tile - 1);
+            let pixel = self.pixel(c as u32);
+            let high = self.m.constant_u32(!(tile - 1));
+            let origin = self.m.emit(op::BITWISE_AND, &u32_type(), &[pixel, high]);
+            let v = self.m.emit(op::I_ADD, &u32_type(), &[origin, v]);
+            let v = self.at_most(v, target.max(1) - 1);
+            at[c] = self.m.emit(op::BITCAST, &int, &[v]);
+        }
+        let v2 = Type::Vector(Box::new(int), 2);
+        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &at);
+        let ty = Type::Image {
+            sampled_type: Box::new(class_type(class)),
+            dim: num::DIM_2D,
+            depth: false,
+            arrayed: false,
+            ms: false,
+            storage: false,
+        };
+        let var = match self.fs.copies.get(&rt) {
+            Some((_, c)) if *c != class => {
+                return Err(format!("render target {rt} read as two classes"));
+            }
+            Some((var, _)) => *var,
+            None => {
+                let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &ty);
+                let binding = super::TILE_COPY_BINDING + rt;
+                self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+                self.m.decorate(var, num::DEC_BINDING, &[binding]);
+                self.iface.tile_copies.push(super::Image {
+                    slot: rt,
+                    binding,
+                    class,
+                    ms: false,
+                    dim: num::DIM_2D,
+                    arrayed: false,
+                    depth: false,
+                });
+                self.fs.copies.insert(rt, (var, class));
+                var
+            }
+        };
+        let image = self.m.emit(op::LOAD, &ty, &[var]);
+        let level = self.m.constant_u32(0);
+        let texel = self.m.emit(
+            op::IMAGE_FETCH,
+            &vec4(class),
+            &[image, xy, num::IMAGE_OPERANDS_LOD, level],
+        );
+        self.loaded_texel(ins, texel, class)
+    }
+
+    /// The smaller of `v` and the constant `most`, unsigned.
+    fn at_most(&mut self, v: Id, most: u32) -> Id {
+        let most = self.m.constant_u32(most);
+        let under = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[v, most]);
+        self.m.emit(op::SELECT, &u32_type(), &[under, v, most])
+    }
+
+    /// The components of `texel` that the mask of `ins`, an `ld_tile`,
+    /// names, into its registers.
+    fn loaded_texel(&mut self, ins: &Instr, texel: Id, class: Class) -> Result<(), String> {
+        let dest = ins.dests[0];
         let mask = ins.modifier("mask").unwrap_or(0);
         let mut element = 0;
         for ch in 0..4u32 {

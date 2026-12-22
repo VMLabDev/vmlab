@@ -30,7 +30,7 @@
 //! The storage image of a PBE slot is at the binding of that slot
 //! (`TEXTURE_BINDING + ts`), of the class `Bindings::images` gives, with
 //! no format in the shader (GH10). Refused (GD8): a descriptor from a
-//! register, `rtz`, a level other than 0, and a load whose dimension
+//! register, a level other than 0, and a load whose dimension
 //! differs from the store's.
 //!
 //! GZ16b: an image atomic is no image instruction. Mesa writes it as a load
@@ -68,6 +68,7 @@
 
 use super::computed::KeyFrom;
 use super::sample::{Shape, shape};
+use super::texel::{AddressImage, TexelFormat};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
@@ -234,9 +235,21 @@ impl Tx<'_> {
         if lod.kind != Kind::Imm || lod.value != 0 {
             return Err("a level other than the immediate 0".into());
         }
-        if ins.modifier("rtz") == Some(1) {
-            return Err("rtz".into());
+        let toward_zero = ins.modifier("rtz") == Some(1);
+        if toward_zero && computed.is_some() {
+            return Err("rtz through a descriptor at a computed offset (G101)".into());
         }
+        let rounded = |img: AddressImage| -> Result<AddressImage, String> {
+            if !toward_zero {
+                return Ok(img);
+            }
+            img.format.check_toward_zero()?;
+            let format = TexelFormat {
+                toward_zero,
+                ..img.format
+            };
+            Ok(AddressImage { format, ..img })
+        };
         if value.kind != Kind::Reg || value.count != 4 {
             return Err("a value not in four registers".into());
         }
@@ -258,12 +271,15 @@ impl Tx<'_> {
                 .ok_or(
                     "a PBE descriptor from the heap with no image by address (a multisampled store, GZ16e, or a spilled render target, GZ26b3)",
                 )?;
-            return self.imgw_by_address(&img, &value, &coord, s);
+            return self.imgw_by_address(&rounded(img)?, &value, &coord, s);
         }
         let slot = texture.value as u32;
         // GZ16c: the texel in guest memory, converted in the shader.
         if let Some(img) = self.address_image(slot) {
-            return self.imgw_by_address(&img, &value, &coord, s);
+            return self.imgw_by_address(&rounded(img)?, &value, &coord, s);
+        }
+        if toward_zero {
+            return Err("rtz into a storage image, whose conversion is the host's (G101)".into());
         }
         let s = Self::storage_shape(dim)?;
         self.copy_in_by_address()?;

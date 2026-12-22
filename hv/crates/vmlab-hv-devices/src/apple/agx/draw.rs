@@ -227,6 +227,10 @@ pub struct Shader {
     /// The render targets a fragment shader reads as input attachments
     /// (GZ9b).
     pub attachments: Vec<u32>,
+    /// G86: the render targets a fragment shader reads at places of the
+    /// tile that it names, each from a copy of the attachment made before
+    /// the draw ([`translate::TILE_COPY_BINDING`]).
+    pub tile_copies: Vec<u32>,
     /// The render targets a fragment shader writes, each with the
     /// components it writes (GZ31i, `translate::Output::mask`): the host
     /// attachment's write mask, so a component outside a `st_tile`'s mask
@@ -332,6 +336,7 @@ impl Shader {
             heap: Vec::new(),
             push: false,
             attachments: Vec::new(),
+            tile_copies: Vec::new(),
             writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
@@ -984,6 +989,19 @@ impl Plan {
         !self.shaders[d.fs].attachments.is_empty()
     }
 
+    /// G86: the render targets that the plan's fragment shaders read at
+    /// places of the tile, each once, from a copy of the attachment.
+    pub fn tile_copies(&self) -> Vec<u32> {
+        let mut rts: Vec<u32> = self
+            .draws
+            .iter()
+            .flat_map(|d| self.shaders[d.fs].tile_copies.iter().copied())
+            .collect();
+        rts.sort_unstable();
+        rts.dedup();
+        rts
+    }
+
     /// GZ33c: whether the fragment shader of `d` reads the depth and
     /// stencil attachment, to run its `zs_emit`'s tests.
     pub fn reads_zs_of(&self, d: &Draw) -> bool {
@@ -1124,6 +1142,15 @@ impl Plan {
         if self.draws.iter().any(|d| self.shaders[d.vs].stores) {
             return RenderParts::Never(
                 "a vertex program of the render stores, and its vertex stage would store once for each part (GD31 of GZ32l)",
+            );
+        }
+        if self
+            .draws
+            .iter()
+            .any(|d| !self.shaders[d.fs].tile_copies.is_empty())
+        {
+            return RenderParts::Never(
+                "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
             );
         }
         if probe {
@@ -1591,6 +1618,22 @@ pub fn point_coord(topology: Topology, ppp: &vdm::PppState) -> translate::PointC
     }
 }
 
+/// The UVS index that a vertex shader of a draw of `topology` writes its
+/// point size at, of `index`, where Mesa puts it (`agx_uvs.h`), in a draw
+/// whose state selects one: `None` in a draw that draws no points.
+///
+/// G85 (card #2957, GPU YC20), mark TR (HM4): a draw of triangles of the
+/// window server's selects a point size, and its fragment shader reads the
+/// UVS index of it as the last component of a varying. Nothing but a point
+/// has a size, so there the word is a varying as any other. A triangle in
+/// the polygon mode `Point` is drawn as points. An index past the host's
+/// locations stays the point size, which needs no location: no fragment
+/// shader could read it.
+pub fn point_size_index(topology: Topology, raster: &Raster, index: u32) -> Option<u32> {
+    let points = topology == Topology::Points || raster.polygon == PolygonMode::Point;
+    (points || index >= translate::UVS_LIMIT).then_some(index)
+}
+
 /// The fragment shader a draw runs: none when the PPP state names none,
 /// and none when its second Fragment Control word sets `Tag write
 /// disable` (GZ28m, F16). Mesa's linker marks a fragment program that
@@ -1850,7 +1893,9 @@ fn one(
     };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
-        _ => Some(
+        _ => point_size_index(
+            topology,
+            &raster,
             clip_first
                 .checked_sub(1 + u32::from(layered))
                 .ok_or("a UVS of no outputs")?,
@@ -2588,6 +2633,21 @@ pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     n
 }
 
+/// The components each render target takes from a fragment shader
+/// ([`Shader::writes`]). G86: a shader that reads places of the tile and
+/// has no output for a target leaves it as it is.
+fn writes_of(i: &translate::Interface, targets: &[Target]) -> Vec<(u32, u32)> {
+    let mut writes: Vec<(u32, u32)> = i.outputs.iter().map(|o| (o.rt, o.mask)).collect();
+    if !i.tile_copies.is_empty() {
+        for t in targets {
+            if writes.iter().all(|(rt, _)| *rt != t.index) {
+                writes.push((t.index, 0));
+            }
+        }
+    }
+    writes
+}
+
 /// The shader of `source`, translated, with its uniforms, textures and
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
@@ -2728,6 +2788,13 @@ fn build(
             tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),
+            // G86: the tile, for a program that addresses it.
+            tile_place: fragment.tile_size.filter(|_| !tile.layered).map(|size| {
+                translate::TilePlace {
+                    tile: size,
+                    target: (fragment.width, fragment.height),
+                }
+            }),
             uvs_varyings: true,
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
@@ -2842,6 +2909,16 @@ fn build(
                     unstored.push(*class);
                 }
             }
+            // G86: the copy is of a stored attachment, in its class.
+            for c in &i.tile_copies {
+                let format = targets.iter().find(|t| t.index == c.slot).map(|t| t.format);
+                if format.map(background::class) != Some(c.class) {
+                    return Err(format!(
+                        "{what} at {va:#x} reads places of the tile of render target {} as {:?}, which is {format:?} (G86)",
+                        c.slot, c.class
+                    ));
+                }
+            }
             for o in i
                 .outputs
                 .iter()
@@ -2910,7 +2987,8 @@ fn build(
         flat: flat.map(|x| (x.location, x.component)).collect(),
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
-        writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),
+        tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
+        writes: writes_of(i, targets),
         unstored,
         varyings,
         flat_last: cf.1,

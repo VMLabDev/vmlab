@@ -426,6 +426,13 @@ fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
     assert_eq!(USC_EXEC_BASE, 0x108 + 8 + 6 * 8);
     assert_eq!(WIDTH, 0x30 + 8);
     assert_eq!(HEIGHT, WIDTH + 4);
+    // G86: `utile_config` as the kernel driver writes it, its sides in 16
+    // pixels, for the three tiles of the hardware and a word of none.
+    let config = |w: u32, h: u32| (w / 16) << 12 | (h / 16) << 14 | 1;
+    for size in [(32, 32), (32, 16), (16, 16)] {
+        assert_eq!(super::queue::tile_size(config(size.0, size.1)), Some(size));
+    }
+    assert_eq!(super::queue::tile_size(1), None);
     // The start operation of the scene points at the second block.
     let scene = Scene::new();
     let mut op = [0u8; 8];
@@ -1768,6 +1775,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         sampler_count: 0,
         multisamplectl: 0,
         oclqry_base: 0,
+        tile_size: None,
     };
     let linear = Target {
         index: 0,
@@ -1896,6 +1904,7 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
         sampler_count: 0,
         multisamplectl: 0,
         oclqry_base: 0,
+        tile_size: None,
     };
     let linear = Target {
         index: 0,
@@ -1966,6 +1975,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             sampler_count: 0,
             multisamplectl: 0,
             oclqry_base: 0,
+            tile_size: None,
         };
         // Render target 1 is stored at offset 8; render target 0, which
         // the program clears or loads at offset 0, is not stored.
@@ -2065,6 +2075,7 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         sampler_count: 0,
         multisamplectl: 0,
         oclqry_base: 0,
+        tile_size: None,
     };
     // Render target 2 is the one stored, at offset 8.
     let stored = Target {
@@ -2605,6 +2616,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             sampler_count: 0,
             multisamplectl: 0,
             oclqry_base: 0,
+            tile_size: None,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -3205,6 +3217,238 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
             let got = pixel_at(&scene, x, y);
             assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
         }
+    }
+}
+
+/// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
+/// Mesa puts the point size is a varying as any other. The blended scene's
+/// shaders of Mesa's, with our own coefficient binding of four components
+/// one UVS index further on: the fragment shader reads the green, blue and
+/// alpha that the vertices give out and, as its alpha, the word of the point
+/// size, a uniform that the test sets to a half.
+#[test]
+fn a_triangle_reads_the_word_of_the_point_size_as_a_varying() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, pack};
+    const SIZE: f32 = 0.5;
+    let scene = blend_scene(false);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    write(VS_UNIFORMS + 2 * half, &SIZE.to_bits().to_le_bytes());
+    // The header of the table, then the entry of each binding.
+    let mut moved = 0;
+    for n in 1..=2 {
+        let at = CF_TABLE + 4 * n;
+        let raw = read(&scene, at, 4);
+        let e = by_name("CF binding").unpack(&raw).unwrap();
+        if e.get("Base slot") != 0 {
+            assert_eq!(e.get("Components"), 4);
+            let entry = [
+                "Components",
+                "Shade model",
+                "Base slot",
+                "Base coefficient register",
+            ]
+            .map(|f| (f, e.get(f) + u64::from(f == "Base slot")));
+            write(at, &pack("CF binding", &entry));
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 1);
+    // The words of the record: the scene's, to the end of its fragment
+    // shader (GZ9b).
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .draw(6, 3, 0)
+        .terminate();
+    write(STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (mut inside, mut outside) = (0, 0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let want = match cover(&A[0], x, y) {
+                None => continue,
+                Some(None) => {
+                    outside += 1;
+                    COLOUR
+                }
+                Some(Some(w)) => {
+                    inside += 1;
+                    let varying = |c: usize| (0..3).map(|v| w[v] * A[0][v].1[c]).sum::<f32>();
+                    let src = [varying(1), varying(2), varying(3), SIZE];
+                    [0, 1, 2, 3].map(|c| src[c] * SIZE + COLOUR[c] * (1.0 - SIZE))
+                }
+            };
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
+        }
+    }
+    assert!(inside > 100 && outside > 100, "{inside}, {outside}");
+}
+
+/// G86 (card #2957), mark TR: the scene of a fragment shader that reads
+/// places of the tile. The render pass has two targets, RGBA8 at tile
+/// offset 0 and BGRA8 at tile offset 4, and its background program loads
+/// both. One rectangle covers it. The words of the shader are our own, on
+/// Mesa's forms: `mfsr` of `thread_in_threadgroup_x` and `_y` (the pair at
+/// `r0`), the tile load at that place with the bits `x1` and `y1` added,
+/// and the store of what it loaded at the tile offset `store`.
+/// With `grid`, the pair is the place of the tile, `threadgroup_in_grid_x`
+/// and `_y` (G100).
+fn tile_place_scene(utile_config: u32, grid: bool, x1: bool, y1: bool, store: u8) -> Scene {
+    use super::tilebuffer_tests::{GENERIC_TABLE, generic_eot};
+    // The first corner, the next on x and the last on y: the whole target.
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
+    let scene = rectangles_scene(&corners, false, 7, 3);
+    let bytes = |parts: &[&str]| -> Vec<u8> {
+        let hex = parts.concat();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::UTILE_CONFIG, utile_config);
+    // The corpus's load, once for each target: ts0 into tile offset 0 and
+    // ts2 (bits 32:37), the slot of target 1, into tile offset 4 (bits
+    // 28:34).
+    let background = bytes(&[
+        "72001004",
+        "72021104",
+        "7101400000e20f00",
+        "3800",
+        "09010004f0fc0003",
+        "72001004",
+        "72021104",
+        "7101400002e20f00",
+        "3800",
+        "09010044f0fc0003",
+        "8800",
+    ]);
+    write(&scene, BG_CODE, &background);
+    let textures = [
+        target::encode_texture_word(0, 1, USC_PAGE + 0x700),
+        target::encode_texture_word(2, 1, USC_PAGE + 0x700),
+    ];
+    write(
+        &scene,
+        BG_WORDS,
+        &program_words(&textures, BG_CODE, 0, None),
+    );
+    // The generic end-of-tile program, which stores both targets.
+    write(&scene, EOT_CODE, &generic_eot());
+    let table: Vec<u8> = GENERIC_TABLE.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(&scene, GENERIC_TABLE_AT, &table);
+    let mut uniforms = GENERIC_TABLE_AT.to_le_bytes().to_vec();
+    uniforms.extend(2u16.to_le_bytes());
+    write(&scene, GENERIC_UNIFORMS, &uniforms);
+    let before = [
+        target::encode_texture_word(0, 1, PBE0),
+        target::encode_texture_word(1, 1, PBE1),
+        target::encode_uniform_word(0, 5, GENERIC_UNIFORMS),
+    ];
+    write(
+        &scene,
+        EOT_WORDS,
+        &program_words(&before, EOT_CODE, 0, None),
+    );
+    let mut code = bytes(&[
+        "480c0000", // pixwait 12, 0
+        // mfsr r0l, sr0 or sr48, and mfsr r0h, sr1 or sr49
+        if grid { "72000000" } else { "72003000" },
+        if grid { "72020100" } else { "72023100" },
+        "49900004fc048000", // ld_tile r4l_r4h_r5l_r5h, r0l_r0h, 1, 64, u8norm, xyzw
+    ]);
+    code.extend([u8::from(x1), u8::from(y1)]);
+    // `st_tile r4l_r4h_r5l_r5h, 0, 255, store, u8norm, xyzw`.
+    let mut st = bytes(&["09100004f0fc0003"]);
+    st[3] |= store << 4;
+    code.extend(st);
+    code.extend([0x88, 0x00]);
+    write(&scene, FS_CODE, &code);
+    fill_linear(&scene, place_pattern);
+    scene
+}
+
+/// A colour for each pixel, another one on each side of it.
+fn place_pattern(x: u32, y: u32) -> [u8; 4] {
+    [(x * 2) as u8, (y * 3) as u8, (x ^ y) as u8, 0xff]
+}
+
+/// G86 (card #2957), mark TR: an `ld_tile` with bit 34, the 64 of its tile
+/// offset, reads the pixel of the tile that its register pair names, plus
+/// one on x for bit 64 and plus one on y for bit 72, and
+/// `thread_in_threadgroup` is the pixel in its tile. A tile here is 32
+/// pixels by 16. Every pixel of the second target is the one that the four
+/// loads name in the first, and the first holds what it held.
+#[test]
+fn a_fragment_shader_reads_the_places_of_the_tile_that_it_names() {
+    for (x1, y1) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scene = tile_place_scene(2 << 12 | 1 << 14, false, x1, y1, 4);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        check_targets_of(&scene, &[1], |x, y, _| {
+            let at = |v: u32, tile: u32, add: bool, size: u32| {
+                (v / tile * tile + (v % tile + u32::from(add)).min(tile - 1)).min(size - 1)
+            };
+            let [r, g, b, a] = place_pattern(at(x, 32, x1, WIDTH), at(y, 16, y1, HEIGHT));
+            [b, g, r, a]
+        });
+        check_targets_of(&scene, &[0], |x, y, _| place_pattern(x, y));
+    }
+}
+
+/// G100 (card #2957), mark TR: `threadgroup_in_grid_x` and `_y` in a
+/// fragment program are the place of the tile, in tiles. The shader reads
+/// the pixel of its tile that the two name, so each tile of the second
+/// target has the colour of one pixel, another in each tile.
+#[test]
+fn a_fragment_shader_reads_the_place_of_its_tile() {
+    let scene = tile_place_scene(2 << 12 | 1 << 14, true, false, false, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[1], |x, y, _| {
+        let (tx, ty) = (x / 32, y / 16);
+        let [r, g, b, a] = place_pattern(tx * 32 + tx, ty * 16 + ty);
+        [b, g, r, a]
+    });
+}
+
+/// G86: a read of places of the tile is refused by name, with nothing
+/// written, when the job names no tile size, and when the program stores
+/// the target that it reads.
+#[test]
+fn a_read_of_the_tile_outside_the_model_is_refused_by_name() {
+    for (utile_config, store, why) in [
+        (0, 4, "tile size is not known"),
+        (2 << 12 | 2 << 14, 0, "which the program stores"),
+    ] {
+        let scene = tile_place_scene(utile_config, false, false, false, store);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        let notes = run_job_to(&scene, &mut renderer, false);
+        assert!(notes.iter().any(|n| n.contains(why)), "{why}: {notes:?}");
+        assert_eq!(read(&scene, LINEAR, 4), place_pattern(0, 0));
     }
 }
 
