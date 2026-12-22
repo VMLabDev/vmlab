@@ -260,3 +260,94 @@ pub fn toggle(state: &mut State, set: bool) {
         state.amx.file = Some(File::zero());
     }
 }
+
+/// A load or a store: where its bytes are in the memory and in the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub write: bool,
+    pub address: u64,
+    /// 64, or 128 for a pair.
+    pub bytes: usize,
+    place: Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    /// The rows `first` and, for a pair, the next one, of X, Y or Z.
+    Rows(Bank, usize),
+    /// Half a pair of rows of Z in lanes of 32 bits: the even lanes of the
+    /// memory in the even row and the odd ones in the odd row. The second
+    /// value is 1 for the right half.
+    Interleaved(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bank {
+    X,
+    Y,
+    Z,
+}
+
+impl Transfer {
+    /// The operation 0 to 7 with `operand`. The address is the low 56 bits,
+    /// extended from bit 55, as the M1 takes an address with that bit set.
+    pub fn of(operation: u8, operand: u64) -> Self {
+        let row = (operand >> 56) as usize & 63;
+        let (bank, write) = match operation {
+            0 => (Bank::X, false),
+            1 => (Bank::Y, false),
+            2 => (Bank::X, true),
+            3 => (Bank::Y, true),
+            4 | 6 => (Bank::Z, false),
+            _ => (Bank::Z, true),
+        };
+        let interleaved = operation >= 6;
+        let pair = !interleaved && operand >> 62 & 1 == 1;
+        Self {
+            write,
+            address: ((operand << 8) as i64 >> 8) as u64,
+            bytes: if pair { 2 * ROW } else { ROW },
+            place: if interleaved {
+                Place::Interleaved(row & !1, row & 1)
+            } else {
+                Place::Rows(bank, row)
+            },
+        }
+    }
+
+    /// The place in the file of the 4 bytes at `at` of the memory.
+    fn lane(self, file: &mut File, at: usize) -> &mut [u8] {
+        let (bank, start) = match self.place {
+            Place::Rows(Bank::X, row) => (&mut file.x[..], (row & 7) * ROW + at),
+            Place::Rows(Bank::Y, row) => (&mut file.y[..], (row & 7) * ROW + at),
+            Place::Rows(Bank::Z, row) => (&mut file.z[..], row * ROW + at),
+            Place::Interleaved(row, half) => {
+                let lane = at / 4;
+                let row = row + lane % 2;
+                (&mut file.z[..], row * ROW + half * 32 + lane / 2 * 4)
+            }
+        };
+        // The register after the last one of a bank is its first.
+        let start = start % bank.len();
+        &mut bank[start..start + 4]
+    }
+
+    /// Put the bytes of a load into the file.
+    pub fn load(self, file: &mut File, bytes: &[u8]) {
+        for (index, lane) in bytes[..self.bytes].as_chunks::<4>().0.iter().enumerate() {
+            self.lane(file, index * 4).copy_from_slice(lane);
+        }
+    }
+
+    /// Take the bytes of a store out of the file.
+    pub fn store(self, file: &mut File, bytes: &mut [u8]) {
+        for (index, lane) in bytes[..self.bytes]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            lane.copy_from_slice(self.lane(file, index * 4));
+        }
+    }
+}

@@ -6455,7 +6455,7 @@ impl<M: Memory> Cpu<M> {
     /// An instruction of AMX (card #2974, `crate::amx`). The inner `Err`: the
     /// exception that it takes, and then nothing of it happened.
     fn amx(&mut self, word: u32) -> Result<Result<(), Exception>, Stop> {
-        use crate::amx::{self, Form};
+        use crate::amx::{self, Form, Transfer};
         let form = amx::form(word);
         if form == Form::Undefined {
             self.note(Unknown::Matrix {
@@ -6467,13 +6467,96 @@ impl<M: Memory> Cpu<M> {
         if let Err(exception) = amx::check(&self.state, form) {
             return Ok(Err(exception));
         }
+        let operand = |register: u8| match register {
+            31 => 0,
+            n => self.state.x(n.into()),
+        };
         match form {
-            Form::Memory(..) | Form::Data(..) | Form::Undefined => {}
-            Form::Set | Form::Clr => {
+            Form::Data(..) => {}
+            Form::Memory(operation, register) => {
+                let transfer = Transfer::of(operation, operand(register));
+                return self.amx_transfer(transfer);
+            }
+            Form::Set | Form::Clr | Form::Undefined => {
                 amx::toggle(&mut self.state, form == Form::Set);
             }
         }
         Ok(Ok(()))
+    }
+
+    /// A load or a store of AMX. A load changes the registers once every
+    /// byte is read. A store writes once every page is found to take it.
+    fn amx_transfer(
+        &mut self,
+        transfer: crate::amx::Transfer,
+    ) -> Result<Result<(), Exception>, Stop> {
+        let user = self.state.context.el == 0;
+        let (va, write) = (transfer.address, transfer.write);
+        let failed = |fault: Fault| match fault {
+            Fault::Abort(fault, at) => Ok(Err(Exception::of_data_fault(fault, write, false, at))),
+            Fault::Host(message) => Err(Stop::Host(message)),
+        };
+        // A pair is aligned to its 128 bytes, a single needs no alignment.
+        if transfer.bytes == 128 && va % 128 != 0 {
+            return Ok(Err(Exception::of_data_fault(
+                mmu::Fault::ALIGNMENT,
+                write,
+                false,
+                va,
+            )));
+        }
+        let Some(mut file) = self.state.amx.file.take() else {
+            return Ok(Ok(()));
+        };
+        let mut bytes = [0; 128];
+        let parts = (0..transfer.bytes).step_by(8);
+        let mut done = Ok(Ok(()));
+        if write {
+            transfer.store(&mut file, &mut bytes);
+            let last = va.wrapping_add(transfer.bytes as u64 - 1);
+            let pages = [va, last & !0xfff];
+            let pages = &pages[..1 + usize::from(last & !0xfff > va)];
+            for at in pages {
+                if let Err(fault) = self
+                    .side
+                    .resolve(&mut self.memory, *at, 1, Kind::Write, user)
+                {
+                    done = failed(fault);
+                    break;
+                }
+            }
+        }
+        for part in parts {
+            if !matches!(done, Ok(Ok(()))) {
+                break;
+            }
+            let at = va.wrapping_add(part as u64);
+            let lane = &mut bytes[part..part + 8];
+            if write {
+                let mut value = [0; 16];
+                value[..8].copy_from_slice(lane);
+                let value = u128::from_le_bytes(value);
+                match self.side.store(&mut self.memory, at, 8, value, user, true) {
+                    Ok(()) | Err(Unstored::Retry) => {}
+                    Err(Unstored::Fault(fault) | Unstored::ReadFault(fault)) => {
+                        done = failed(fault);
+                    }
+                }
+            } else {
+                match self.side.load(&mut self.memory, at, 8, false, user) {
+                    Ok(value) => lane.copy_from_slice(&value.to_le_bytes()[..8]),
+                    Err(fault) => done = failed(fault),
+                }
+            }
+        }
+        if !write && matches!(done, Ok(Ok(()))) {
+            transfer.load(&mut file, &bytes);
+        }
+        self.state.amx.file = Some(file);
+        if self.side.code_written {
+            self.settle();
+        }
+        done
     }
 
     /// `MSR` of a PSTATE field with an immediate.
