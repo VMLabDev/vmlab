@@ -10,6 +10,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use vmlab_hv_proto::machine::MachineDescription;
+
+use crate::background::Background;
+use crate::error::VmmError;
 
 /// The size a serial log is cut at. A cut keeps the newest half.
 pub const SERIAL_LOG_CAP: u64 = 64 * 1024 * 1024;
@@ -20,12 +27,10 @@ const CUT_NOTE: &[u8] = b"[vmlab-hv: older serial output was dropped at the log 
 /// An append-only log file that never stays above `cap` bytes.
 ///
 /// The file is opened with `O_APPEND`, so a second writer of the same path
-/// keeps landing at the end after a cut. The UART and the firmware debug port
-/// are two such writers, each through its own `CappedLog`: a writer that
-/// appended past this type would never be checked while the other is silent
-/// (firmware review F1). The size is read from the file, not counted, so each
-/// check sees both writers' bytes. The check runs once per `cap / 16` bytes
-/// written here, which is how far one writer can take the file past the cap.
+/// keeps landing at the end after a cut. The size is read from the file, not
+/// counted, so each check sees every writer's bytes. The check runs after the
+/// write that brings the bytes written here to `cap / 16`, so one writer can
+/// take the file past the cap by that and one write.
 pub struct CappedLog {
     file: File,
     line_target: Option<&'static str>,
@@ -100,6 +105,91 @@ impl Write for CappedLog {
 
     fn flush(&mut self) -> io::Result<()> {
         self.file.flush()
+    }
+}
+
+/// The serial log of a machine. A thread of its own writes the file, so no
+/// vCPU waits for a busy disk of the host (card #2948).
+///
+/// Every device that writes the log holds a clone of one `SerialLog`: the
+/// UART and the firmware debug port of a PC. The file gets their bytes in
+/// the order of their writes, and the cap sees all of them.
+#[derive(Clone)]
+pub struct SerialLog(Arc<Background>);
+
+impl SerialLog {
+    /// Opens the log at `path` under `cap` (`CappedLog::open`).
+    pub fn open(path: &Path, cap: u64) -> io::Result<Self> {
+        let file = CappedLog::open(path, cap)?;
+        Ok(Self(Arc::new(Background::new("serial-log", file)?)))
+    }
+
+    /// The log of the machine `desc`, for its console `device`.
+    pub(crate) fn of(desc: &MachineDescription, device: &'static str) -> Result<Self, VmmError> {
+        Self::open(&desc.serial_log, SERIAL_LOG_CAP).map_err(|e| VmmError::DeviceUnavailable {
+            device,
+            reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
+        })
+    }
+
+    /// Wait until every byte is in the file, as long as the disk takes: the
+    /// end of a VM loses none.
+    pub(crate) fn finish(&self) {
+        while !self.0.drain(Duration::from_secs(60)) {
+            log::warn!("the serial log waits for the disk of the host");
+        }
+    }
+}
+
+impl Write for SerialLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(bytes)?;
+        Ok(bytes.len())
+    }
+
+    /// The bytes are on their way. A vCPU does not wait for them.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A serial log whose disk stands still, for the tests of the machines: a
+/// FIFO that nobody reads takes 64 KiB, then every write to it sleeps.
+#[cfg(test)]
+pub(crate) mod stalled {
+    use std::io::Read;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// More than the FIFO takes, and less than the queue of the log.
+    const BYTES: usize = 200_000;
+
+    pub(crate) fn make(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path is a C string that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Write through `put`, a byte at a time as a guest does, while nobody
+    /// reads the log at `path`. Then every byte is in it, in order.
+    pub(crate) fn check(path: &Path, mut put: impl FnMut(u8) + Send) {
+        let bytes: Vec<u8> = (0..BYTES).map(|n| (n % 251) as u8).collect();
+        let mut reader = std::fs::File::open(path).unwrap();
+        std::thread::scope(|scope| {
+            let (done, wait) = std::sync::mpsc::channel();
+            let bytes_ref = &bytes;
+            scope.spawn(move || {
+                bytes_ref.iter().for_each(|byte| put(*byte));
+                done.send(()).unwrap();
+            });
+            let free = wait.recv_timeout(Duration::from_secs(60)).is_ok();
+            // Read first, so that a writer that waits ends too.
+            let mut read = vec![0; BYTES];
+            reader.read_exact(&mut read).unwrap();
+            assert!(free, "the guest waits for the disk of its serial log");
+            assert!(read == bytes, "the log lost bytes or their order");
+        });
     }
 }
 
@@ -237,17 +327,41 @@ mod tests {
         const CAP: u64 = 64 * 1024;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("serial.log");
-        let _uart = CappedLog::open(&path, CAP).unwrap();
-        let mut port = crate::q35::DebugPort::open(&path, CAP).unwrap();
+        let log = SerialLog::open(&path, CAP).unwrap();
+        let mut port = crate::q35::DebugPort(log.clone());
         let page = [b'x'; 4096];
         let mut largest = 0;
         for _ in 0..256 {
             port.write(0, &page);
+            log.finish();
             largest = largest.max(std::fs::metadata(&path).unwrap().len());
         }
         assert!(
             largest <= CAP + CAP / 16,
             "the file reached {largest} bytes under a cap of {CAP}"
         );
+    }
+
+    /// The firmware debug port and the UART of a PC write one log: it gets
+    /// their bytes in the order of the writes, from a guest that does not
+    /// wait for the disk.
+    #[test]
+    fn two_devices_of_one_log_keep_the_order_of_their_writes() {
+        use vmlab_hv_devices::BusDevice;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serial.log");
+        stalled::make(&path);
+        let mut uart = SerialLog::open(&path, SERIAL_LOG_CAP).unwrap();
+        let mut port = crate::q35::DebugPort(uart.clone());
+        let mut turn = 0;
+        stalled::check(&path, move |byte| {
+            turn += 1;
+            if turn % 3 == 0 {
+                port.write(0, &[byte]);
+            } else {
+                uart.write_all(&[byte]).unwrap();
+            }
+        });
     }
 }

@@ -1162,3 +1162,53 @@ fn every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs() {
     assert_eq!(clock.anchor().0, 0);
     assert!(cpu(clock.anchor()).count() < FREQUENCY);
 }
+
+/// Card #2948: the console of a guest does not wait for the disk that holds
+/// its serial log.
+#[test]
+fn the_console_does_not_wait_for_a_disk_that_stands_still() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::serial_log::stalled::make(&dir.path().join("serial.log"));
+    let desc = description(dir.path(), 1, kernel(dir.path(), &[asm::b(0)]));
+    let parts = super::assemble(&desc, &NoDevices, super::Options::default()).unwrap();
+    let bus = parts.shared.mmio_bus();
+    crate::serial_log::stalled::check(&desc.serial_log, |byte| {
+        bus.write(map::UART_BASE, &[byte]);
+    });
+}
+
+/// Card #2948: the end of a VM waits until the last byte of its console is
+/// in the serial log.
+#[test]
+fn the_end_of_a_vm_waits_for_its_serial_log() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    crate::serial_log::stalled::make(&dir.path().join("serial.log"));
+    let mut program = Program::default();
+    program.push(asm::load(1, map::UART_BASE));
+    program.print("the last line\n");
+    let desc = description(dir.path(), 1, kernel(dir.path(), &program.finish()));
+    let mut vm = crate::build(&desc, &NoDevices, true).unwrap();
+    // More than the FIFO of the test takes with no reader.
+    let before = vec![b'x'; 200_000];
+    let mut log = vm.handle().shared().serial_log.get().unwrap().clone();
+    log.write_all(&before).unwrap();
+    let mut reader = std::fs::File::open(&desc.serial_log).unwrap();
+    let reads = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            reads.store(true, Ordering::SeqCst);
+            let mut text = vec![0; before.len() + "the last line\n".len()];
+            reader.read_exact(&mut text).unwrap();
+            text
+        });
+        vm.start();
+        assert_eq!(vm.wait(), OFF);
+        let waited = reads.load(Ordering::SeqCst);
+        assert!(read.join().unwrap().ends_with(b"xthe last line\n"));
+        assert!(waited, "the VM ended before its serial log was written");
+    });
+}

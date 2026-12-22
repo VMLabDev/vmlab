@@ -57,6 +57,7 @@ use crate::factory::{DeviceFactory, PciWiring};
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::{PciEcam, PciRoot};
+use crate::serial_log::SerialLog;
 use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
 use crate::vcpu::guest_bus::GuestBus;
@@ -1034,16 +1035,11 @@ pub fn assemble(
     };
     let spi = |spi: u32| gic.spi_line(spi);
 
-    let log =
-        crate::serial_log::CappedLog::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
-            .map_err(|e| VmmError::DeviceUnavailable {
-                device: "pl011",
-                reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
-            })?;
+    let serial_log = SerialLog::of(desc, "pl011")?;
     // The PL011 writes the serial log. A `com1` port is its host end as a
     // socket too: the client reads what the log gets, and what it sends
     // the guest receives.
-    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
+    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(serial_log.clone())];
     let mut console = None;
     if let Some(port) = desc.ports.iter().find(|port| !port.transport.is_virtio()) {
         let socket = HostSocket::bind(&port.socket).map_err(|e| {
@@ -1400,6 +1396,7 @@ pub fn assemble(
             ),
         ),
     );
+    let _ = shared.serial_log.set(serial_log);
     *shared.vga.lock() = video;
     *shared.xhci.lock() = xhci;
     shared
