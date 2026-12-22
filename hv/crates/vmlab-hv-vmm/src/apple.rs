@@ -269,6 +269,7 @@ use vmlab_hv_proto::machine::{
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
+use crate::background::Background;
 use crate::bus::{IoBus, MmioBus};
 use crate::error::VmmError;
 use crate::layout::MemLayout;
@@ -4163,7 +4164,11 @@ fn usb_port(
         if input.keyboard {
             hub.attach(
                 KEYBOARD_HUB_PORT,
-                Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT))),
+                Box::new(
+                    // macOS sets an idle rate, and each report costs the
+                    // emulated guest milliseconds (card #2923).
+                    Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT)).quiet_at_rest(),
+                ),
             )
             .map_err(unavailable("xhci"))?;
             log::info!("apple: the USB keyboard behind the hub in type C port {port}");
@@ -4289,6 +4294,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
             })?
             .trace_lines("apple_uart0_lines");
+    // A file on a busy disk holds no vCPU (card #2923).
+    let log = Background::new("serial-log", log).map_err(|e| VmmError::DeviceUnavailable {
+        device: "uart",
+        reason: format!("cannot start the writer of the serial log: {e}"),
+    })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
     let mut dockchannel_socket = None;
@@ -4340,6 +4350,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 device: "dockchannel-uart",
                 reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
             })?;
+    let dockchannel_out = Background::new("dockchannel-log", dockchannel_out).map_err(|e| {
+        VmmError::DeviceUnavailable {
+            device: "dockchannel-uart",
+            reason: format!("cannot start the writer of its log: {e}"),
+        }
+    })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(dockchannel_out)];
     if let Some(socket) = &dockchannel_socket {
         outputs.push(Box::new(socket.output()));

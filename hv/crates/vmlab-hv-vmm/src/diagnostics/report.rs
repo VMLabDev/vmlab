@@ -7,11 +7,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use log::{LevelFilter, Log, Metadata, Record};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use vmlab_hv_proto::control::ProcessExitReason;
+
+use crate::background::Background;
 
 const LOG_CAPACITY: usize = 1024;
 const MESSAGE_LIMIT: usize = 4096;
@@ -22,6 +25,11 @@ static STDERR_WRITTEN: AtomicU64 = AtomicU64::new(0);
 static LOGGER: OnceLock<Recorder> = OnceLock::new();
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 static STDERR: Mutex<()> = Mutex::new(());
+/// The thread that writes stderr for the logger, a file that vmlab keeps:
+/// a vCPU that logs does not wait for the host's disk.
+static STDERR_OUT: OnceLock<Background> = OnceLock::new();
+/// How long the last line of a crash waits for the lines before it.
+const CRASH_WAIT: Duration = Duration::from_secs(5);
 static FINISHED: AtomicBool = AtomicBool::new(false);
 pub(crate) const RECORD_OFF: u8 = 0;
 pub(crate) const RECORD_METADATA: u8 = 1;
@@ -93,6 +101,8 @@ pub fn init_logging() -> Result<(), String> {
     };
     let logger = LOGGER.get_or_init(|| recorder);
     log::set_logger(logger).map_err(|e| e.to_string())?;
+    let output = Background::new("log", std::io::stderr()).map_err(|e| e.to_string())?;
+    let _ = STDERR_OUT.set(output);
     EXIT_RECORDER_MODE.store(recorder_mode(&logger.filter.read()), Ordering::Relaxed);
     // All log records go to the ring, independently of the stderr filter.
     log::set_max_level(LevelFilter::Trace);
@@ -158,10 +168,10 @@ impl Log for Recorder {
                 let line = entry.to_string();
                 match stderr_admit(&STDERR_WRITTEN, line.len() as u64 + 1, STDERR_CAP) {
                     StderrAdmit::Write => {
-                        let _ = writeln!(std::io::stderr().lock(), "{line}");
+                        stderr_line(&line);
                     }
                     StderrAdmit::CapReached => {
-                        let _ = writeln!(std::io::stderr().lock(), "{}", stderr_cap_notice(name));
+                        stderr_line(&stderr_cap_notice(name).to_string());
                     }
                     StderrAdmit::Drop => {}
                 }
@@ -248,6 +258,18 @@ enum StderrAdmit {
     Write,
     CapReached,
     Drop,
+}
+
+/// Write a line of the log. Called under the `STDERR` lock.
+fn stderr_line(line: &str) {
+    match STDERR_OUT.get() {
+        Some(output) => {
+            let _ = output.push(format!("{line}\n").as_bytes());
+        }
+        None => {
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        }
+    }
 }
 
 /// Whether a stderr line of `len` bytes fits under `cap`, given what
@@ -628,6 +650,9 @@ pub fn finish_report(result: Result<PathBuf, String>) {
     let entry = json!({"unix_ns":super::flight::unix_ns(), "level":"ERROR", "thread":std::thread::current().name(), "message":scrub(&message)});
     let _output = STDERR.lock();
     FINISHED.store(true, Ordering::Release);
+    if let Some(output) = STDERR_OUT.get() {
+        output.drain(CRASH_WAIT);
+    }
     let _ = writeln!(std::io::stderr().lock(), "{entry}");
 }
 
