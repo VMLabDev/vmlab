@@ -153,7 +153,8 @@ fn check(name: &str, size: usize) {
         if let Some(exact) = f.exact {
             let mut bytes = zero.clone();
             put(&mut bytes, f.start, f.size, exact ^ 1);
-            assert!(s.unpack(&bytes).is_err(), "{name}: fixed {}", f.name);
+            let held = !cmdbuf::NOT_HELD.contains(&(name, f.name));
+            assert_eq!(s.unpack(&bytes).is_err(), held, "{name}: fixed {}", f.name);
         }
     }
     for bit in 0..size as u32 * 8 {
@@ -532,5 +533,109 @@ fn bit_7_of_cull_2_is_taken_unread() {
         put(&mut bytes, bit, 1, 1);
         assert!(s.unpack(&bytes).is_err(), "Cull 2 bit {bit}");
     }
-    assert_eq!(cmdbuf::UNREAD, &[("Cull 2", 7)]);
+}
+
+/// G31 (card #2918, GPU YC12, Q9 = O1), mark TR: bits 20 and 23 of
+/// `Fragment control`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC10 run r3. The word is our own: the table's `Fragment control`
+/// with `Scissor enable` and those bits set.
+#[test]
+fn bits_20_and_23_of_fragment_control_are_taken_unread() {
+    let s = by_name("Fragment control");
+    let plain = s.pack(&[("Scissor enable", 1)]);
+    let mut bytes = plain.clone();
+    put(&mut bytes, 20, 1, 1);
+    put(&mut bytes, 23, 1, 1);
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    for f in s.fields {
+        assert_eq!(u.get(f.name), p.get(f.name), "{}", f.name);
+    }
+    // The bits beside them that no field covers stay refused.
+    for bit in [22, 24] {
+        let mut bytes = plain.clone();
+        put(&mut bytes, bit, 1, 1);
+        assert!(s.unpack(&bytes).is_err(), "Fragment control bit {bit}");
+    }
+}
+
+/// The structure `name` with `values` and with `bits` set reads as it does
+/// without them, and each of `refused`, bits beside them that no field
+/// covers either, stays refused.
+fn bits_are_unread(name: &str, values: &[(&str, u64)], bits: &[u32], refused: &[u32]) {
+    let s = by_name(name);
+    let plain = s.pack(values);
+    let mut bytes = plain.clone();
+    for bit in bits {
+        put(&mut bytes, *bit, 1, 1);
+    }
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    for f in s.fields {
+        assert_eq!(u.get(f.name), p.get(f.name), "{name}: {}", f.name);
+    }
+    for bit in refused {
+        let mut bytes = plain.clone();
+        put(&mut bytes, *bit, 1, 1);
+        assert!(s.unpack(&bytes).is_err(), "{name} bit {bit}");
+    }
+}
+
+/// G38 (card #2918, GPU YC12, the rule of Q9 = O1), mark TR: bits 28 to 30
+/// of `Fragment face`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC10 run s2 and the YC12 run kyp2. The word is our own.
+#[test]
+fn bits_28_to_30_of_fragment_face_are_taken_unread() {
+    let values = [("Stencil reference", 5), ("Depth function", 3)];
+    bits_are_unread("Fragment face", &values, &[28, 29, 30], &[20, 27, 31]);
+}
+
+/// G42 (card #2918, GPU YC12, the rule of Q9 = O1), mark TR: bits 8 to 11
+/// of `Fragment face 2`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC12 run kyp2. The word is our own.
+#[test]
+fn bits_8_to_11_of_fragment_face_2_are_taken_unread() {
+    let values = [("Disable depth write", 1), ("Depth function", 7)];
+    bits_are_unread("Fragment face 2", &values, &[8, 9, 10, 11], &[7, 12, 27]);
+}
+
+/// The bits taken unread, all of them: a new one is a decision.
+#[test]
+fn the_unread_bits_are_those_the_operator_took() {
+    assert_eq!(
+        cmdbuf::UNREAD,
+        &[
+            ("Cull 2", 7),
+            ("Fragment control", 20),
+            ("Fragment control", 23),
+            ("Fragment face", 28),
+            ("Fragment face", 29),
+            ("Fragment face", 30),
+            ("Fragment face 2", 8),
+            ("Fragment face 2", 9),
+            ("Fragment face 2", 10),
+            ("Fragment face 2", 11),
+        ]
+    );
+}
+
+/// G35 (card #2918, GPU YC12, Q10 = O1), mark TR: `Fragment control` with
+/// `Unk 1` 0, where Mesa's `cmdbuf.xml` fixes it at 1. Seen in the PPP
+/// records of the window server's draws in the YC10 run q1. The word is our
+/// own: the table's `Fragment control` with `Scissor enable`.
+#[test]
+fn fragment_control_with_unk_1_clear_is_accepted() {
+    let s = by_name("Fragment control");
+    let plain = s.pack(&[("Scissor enable", 1)]);
+    assert_eq!(s.unpack(&plain).unwrap().get("Unk 1"), 1);
+    let mut bytes = plain.clone();
+    put(&mut bytes, 9, 1, 0);
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    assert_eq!(u.get("Unk 1"), 0);
+    for f in s.fields.iter().filter(|f| f.name != "Unk 1") {
+        assert_eq!(u.get(f.name), p.get(f.name), "{}", f.name);
+    }
+    // The one fixed field that is not held.
+    assert_eq!(cmdbuf::NOT_HELD, &[("Fragment control", "Unk 1")]);
 }

@@ -1998,3 +1998,254 @@ times, counts, our model's refusal words with every hex token and number
 masked, the class of a stride against its row, the size of a texel in
 bytes, and the status codes and read-back pixels of our own program. No
 Apple string or byte left helios.
+
+## GPU YC12. Q9 = O1 and Q10 = O1: the bits no public source names, taken unread (G29 to G35, G38, G39, G42, card #2918)
+
+### The change
+
+Q9 = O1 is a standing rule: a bit that no public source names is taken
+without reading it, marked TR, with a commit and a test of its own. Q10
+= O1 adds two answers of its own, G33 and G35. A bit that a public
+source names stays refused. Each test uses a word of Mesa's or of our
+own with the bit set, and names the YC10 run in which the bit was seen.
+
+| Stop | Bit | Seen in | Commit |
+|---|---|---|---|
+| G29 | `smpf` bit 30 | YC10 r3 | `2a22a8be7` |
+| G30 | `fmul` bit 47 | YC10 r3 | `092829456` |
+| G31 | `Fragment control` bits 20 and 23 | YC10 r3 | `4e559c02e` |
+| G32 | `ffma` bit 52 | YC10 r3 | `ac32370a2` |
+| G33 | `smpf` with `kill` in a draw's fragment shader, taken as `smpf` without it | YC10 q1 | `c017ecfae`, `b2a7baaf5` |
+| G34 | `hfma` bit 51 | YC10 q1 | `51333447e` |
+| G35 | `Fragment control` `Unk 1` = 0 accepted (`cmdbuf::NOT_HELD`) | YC10 q1 | `d7e839e7b` |
+| G38 | `Fragment face` bits 28 to 30 | YC10 s2 | `836f75146` |
+| G39 | `mov` bit 46, at any place in the program | YC10 s2 | `b0a8dcd21` |
+| G42 | `Fragment face 2` bits 8 to 11 | kyp2 below | `4e679dd54` |
+
+Three of these bits need a note.
+
+- **G29.** applegpu has bit 30 of the sample instruction in a 2-bit
+  field it lists as unknown, with no meaning for the value.
+- **G31.** Mesa 21.3 and 22.1 had bit 20 inside a field `Unk 2`, with no
+  meaning. Later versions dropped it.
+- **G33.** Mesa and applegpu both name the bit `kill`. It is taken under
+  the operator's answer Q10 = O1 and not under the rule.
+
+**The code G42.** Here it is `Fragment face 2` bits 8 to 11. In YC11 it is
+another stop, `stack_store` with `u8norm` in a kernel (card #2922).
+
+**G36 is not taken.** The card lists it under Q9, but applegpu names
+`smpf` bit 86: it is the low bit of the 5-bit field `compare`. By the
+limit of the rule it stays refused, and it is Q11 below.
+
+**G41, tried and taken back.** Apple's driver writes `Compare enable`
+with `Never`, the default compare function of a Metal sampler, into
+samplers whose program has no sample with a reference. Our model gives
+the host sampler the comparison and refuses it with unnormalised
+coordinates. `a4173cdac` applied the comparison only for a program that
+samples with a reference. The draw then ran, and the host GPU hung: 122
+s, the Vulkan device lost, the guest's GPU driver in a panic (run kyr1).
+The sample was at an implicit level through an unnormalised sampler,
+which Vulkan does not allow, so `92ad668f0` put it at the explicit level
+0 (`Bindings::pixel_samplers`). The same draw hung the GPU again (run
+kym6). `64b428083` refuses it by name again, as before this card. The
+cause is not known. The translation of the draw took 142 ms, where the
+draw before it took under 1 ms, so its program is a large one. The level
+0 rule stays: Vulkan asks for it, and a render test of our own on
+renderD129 reads the right texel in each pixel.
+
+### The runs
+
+On helios in `b2918`, as the account vmlab: the disk composed as in
+YC10, renderD129 under the GPU's lock, 600 s unless marked. Host load 12
+to 20 from other cards. P3 and P4 are scratch probes, never committed:
+P3 takes G36 and G38 as well and counts what follows, on the build
+before G38, G41 and G42. P4 is on `a4173cdac`. M is `64b428083` with the
+three commits of card #2916 against S30 (`44beac57a`, `a992dd8c6`,
+`9e140570f`) applied in a scratch tree, never committed here: its GPU
+model is this card's.
+
+Task 3, the six boots of the committed build:
+
+| Run | Build | What it showed |
+|---|---|---|
+| c1, c3, kyc4 | `98e761aaf` | S30 at 133.5 s, 123.2 s and 112.8 s |
+| c2 | `98e761aaf` | a panic with the words "timeout after" at 11.8 s |
+| kyd1, kyd2 | `4bfe9b554` | S30 at 190.3 s and 148.1 s |
+
+None of the six reached the agent and none drew.
+
+Task 2, the boots for our Metal program (no DCP lists set):
+
+| Run | Build | What it showed |
+|---|---|---|
+| kym1 to kym5 | `4bfe9b554` | S30 at 116.1, 123.1, 114.8, 112.9 and 111.2 s |
+| kym6 | `4bfe9b554` | the agent at 323.5 s, then the hang of G41 and a panic of the guest's GPU driver at 404.0 s; no Metal job ended |
+| kyw1, kyw3 | M, 900 s | past S30 without the agent, both drew (below), then a panic whose line holds the word `nvme`, at 283.5 s and 261.3 s |
+| kyw2, kyw4, kyx1 | M, 900 s | S30 at 108.3 s, 98.3 s and 88.4 s |
+| kyx2 | M, stopped by us after the jobs | the agent at 242.4 s, the four Metal jobs ended at 507.1 s, below |
+
+**All 12 Metal passes read back right** in kyx2, a quiet boot: no refusal,
+no `RecoverChannel`, 15 vertex jobs, 15 fragment jobs and 14 end-of-tile
+runs, no swap call, the frame source the boot framebuffer at 20 s, 252 s,
+312 s, 432 s and 522 s. The bytes are in memory order, 4,096 pixels,
+every pass with status 4 and error 0:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | the same | the same |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+These are the values of t4 in YC10. The GPU model of M is the committed
+one, and what M adds is CPU code of card #2916.
+
+The probe boots:
+
+| Run | Build | What it showed |
+|---|---|---|
+| p1 to p6, kyp1 | P3 | S30 at 138.7, 127.3, 114.1, 121.1, 126.1, 116.5 and 108.0 s |
+| q1 | P3 | void: its driver was ended by the clean-up of card #2916, which had a run of the same name |
+| kyp2 | P3 | it drew, below |
+| kyr1 | P4 | the host Vulkan device lost after 122 s in the draw of G41, then a panic of the guest's GPU driver at 244.7 s |
+| kyr2 | P4 | S30 at 105.5 s |
+| kyr3 | P4 | stopped by us before any GPU job, because of kyr1 |
+
+The boots that drew are kyp2, kyw1 and kyw3. kyp2: the agent at 446.1 s,
+no panic to the stop at 601 s, 873 log lines of vertex jobs. The `nvme`
+panic of kyw1 and kyw3 is not from this card: card #2916 saw the same
+class at 246.5 s with the display and no GPU, on a build without these
+commits.
+
+| Count | YC10 s2 (P2) | kyp2 (P3) at about 500 s | kyw1 (M) at 283 s | kyw3 (M) at 261 s |
+|---|---|---|---|---|
+| Vertex jobs | 1,103 | 593 | 278 | 225 |
+| Fragment jobs | 892 | 466 | 181 | 151 |
+| `RecoverChannel` | 246 | 162 | 132 | 109 |
+
+The refusals, by our words:
+
+| Refusal | kyp2 | kyw1 | kyw3 |
+|---|---|---|---|
+| G36: `smpf` bit 86 | taken by P3 | 63 | 45 |
+| G37: a kernel launch's linear stride | 38 | 38 | 38 |
+| G42: `Fragment face 2` with bits 8 to 11 set | 49 | taken | taken |
+| G44: `Fragment face 2` with an `Object type` that has no name | behind G42 | 24 | 19 |
+| G40: a draw's fragment shader longer than the bound | 46 | 0 | 0 |
+| G43: `ld_tile` at a pixel other than the invocation's own | 42 | 18 | 16 |
+| G41: an unnormalised sampler with a comparison | 5 | 5 | 5 |
+| a background program that writes a target as Uint | 4 | 4 | 4 |
+| a kernel launch at an instruction the table does not know | 2 | 2 | 2 |
+
+None of G29 to G35, G38 or G39 was refused in any of them, and none of
+G42 in kyw1 and kyw3, whose GPU model is the committed one.
+
+Swap calls to IOMFB: none in the three boots, no `A407`. The selectors
+of kyp2 are `A401` 4, `A413` 8, `A426` 4, `A438` 6, `A444` 4, `A445` 4,
+`A449` 2, `A463` 4, `A466` 4 and `A500` 35, those of kyw1 and kyw3 the
+same with `A500` 3. In kyp2 the frame source showed the boot
+framebuffer, 1024 by 768 with 2 colours, at 20 s and at 455 s. One
+`WindowServer` process, state R, 4:42.55 of CPU, one `loginwindow`, no
+crash report. With no swap, the scan-out of the layout 3 surface could
+not be checked.
+
+### What the window server waits for
+
+This is not known yet. The runs were on a build without YC11's fix of
+G37. The question of the card holds once nothing is
+refused, and G36, G37, G40, G41, G43 and G44 still are. What our model
+shows in kyp2: the window server is alive and on the CPU, submits draws,
+and gets a channel recovery after a refused one. No swap call follows.
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G29 to G35, G38, G39, G42 | bits taken unread | fixed, TR |
+| G41 | an unnormalised sampler with a comparison no sample asks for | refused: its draw hangs the host GPU, Q14 |
+| G36 | `smpf` bit 86 | refused, named by applegpu: Q11 |
+| G40 | a draw's fragment shader longer than `MAX_CODE` (64 KiB) | refused: Q12 |
+| G43 | `ld_tile` with a coordinate that is not the immediate 0 | new in kyp2, refused: Q13 |
+| G44 | `Fragment face 2` with an `Object type` Mesa's list has no name for | new in kyw1, behind G42, refused: Q15 |
+| G37 | a kernel launch's linear stride | card #2917 |
+| S30 | the registry's busy timeout | 21 of the 30 boots; card #2916 |
+
+G40 is not a length or a field our decoder reads wrongly: 9,843
+instructions decode one after the other with no stop, up to the 64 KiB
+where our model ends the read, and the code goes on. It is the case of
+G26, there in a background program.
+
+- **Q11. G36, `smpf` bit 86.** O1: take it unread, TR, although applegpu
+  names the field. O2: keep it refused until a source says what the
+  value does in a sample without a reference. O3: model it from
+  applegpu's `compare` field. I recommend O1, as TR: with G42 taken it is
+  the most frequent refusal (63 of 154 in kyw1), and kyp2, which took it,
+  went on to later stops with no error. The risk is wrong pixels with no
+  message.
+- **Q12. G40, a long fragment shader.** O1: run it as a dispatch, as
+  G26 does for a background program (Q6 = O2): only the case the known
+  uniforms reach is translated. O2: raise `MAX_CODE`. O3: keep it
+  refused. I recommend O1, with a scratch probe first that counts what
+  the reached case holds. The probe P4 has this code but no boot of it
+  got to such a draw. O2 hands the host compiler a very long shader.
+- **Q13. G43, `ld_tile` at an explicit pixel.** Mesa names the
+  coordinate field, and holds bit 35 at 1 with the comment "Unknown";
+  the same bit is `explicit_coords` in `st_tile`. O1: measure first
+  whether the coordinate is the invocation's own position, and accept
+  only that case. O2: model a read of another pixel of the tile. O3:
+  keep it refused. I recommend O1: it needs one scratch probe and
+  changes no pixel when the coordinate is the pixel's own.
+- **Q14. G41, the draw that hangs the host GPU.** O1: a card of its own
+  with a scratch probe that translates the draw, logs the counts of its
+  loops, instructions and samples, and does not submit it, then a replay
+  in a render test with a small step budget. O2: keep it refused. I
+  recommend O1. Until then O2 holds: 5 refusals a boot, and the boots go
+  on drawing past them.
+- **Q15. G44, the object type.** Mesa names the values 0, 1, 2 and 4 and
+  says in a comment that the list is not complete. PowerVR's table names
+  more, for another GPU. The parts of the record end exactly at its end,
+  so nothing says that our model reads the wrong word. O1: log which
+  value it is, as a number, and map it from the PowerVR name when one
+  fits, TR. O2: keep it refused. I recommend O1. The value is not
+  printed here, because the counting script masks every digit.
+
+### Sources read
+
+Mesa at `mesa-26.3.1`: `AGX2.xml`, `cmdbuf.xml`, `agx_pack.c`,
+`agx_opcodes.py`, `agx_state.c`, `hk_sampler.c`; `cmdbuf.xml` of Mesa
+21.3 to 25.0; `rogue_ppp.xml` of Mesa 24.2.0 (PowerVR, another GPU: it
+has a point and line width at bits 8 to 15 of the word that is like
+`Fragment face 2`, where G42 is, which is not taken as a name);
+`applegpu.py`. No Apple binary was read for code, disassembled or
+patched.
+
+### F5 steps 2 and 6, and the slips
+
+`git status --porcelain` was empty and `just ci::apple-assets` exited 0
+at `b2a7baaf5` before the runs. Both are checked again on the card's
+last commit. The composed disk, the run copies, the frames and the logs
+stayed in `b2918` and are removed at the end. What left helios: host
+times, counts, our model's refusal words with every token of hex digits
+masked, bit positions, IOMFB selector names, process names with state
+letters and CPU times, and the results of our own Metal program. No
+Apple string or byte left helios.
+
+- **A hung GPU, twice.** The draw of G41 hung the host GPU that three
+  cards share for 122 s each time (kyr1, kym6). Before the second, a
+  render test of our own had passed, but it did not have the program of
+  that draw.
+- **Run names.** Cards #2916 and #2918 both had a run q1. The clean-up
+  of #2916 ended our driver, and ours may have ended theirs, after its
+  job had given its results. The kill script now matches the work folder.
+- **Boots.** The card allows six drawing boots, and the committed build
+  had six. The study of G38 to G41 took twelve probe boots with the same
+  devices, and task 2 took twelve. The boots of task 2 were to run
+  without the display, but `NODCP=1` leaves the default lists on, so
+  they draw as the others do.
+- **A stale build.** One pair of binaries was built from the tip before
+  the revert. It was found before any boot, and the build script now
+  checks the commit.
+- **Git.** One commit already pushed was amended and restored without a
+  forced push, and one `git fetch` was run and its ref put back. Nothing
+  was merged.

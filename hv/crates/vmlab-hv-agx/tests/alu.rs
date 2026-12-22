@@ -688,6 +688,7 @@ fn bindings() -> Bindings {
         target_components: Vec::new(),
         local_size: [0; 3],
         heap_samplers: 0,
+        pixel_samplers: Vec::new(),
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
