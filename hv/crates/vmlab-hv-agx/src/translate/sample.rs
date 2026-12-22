@@ -613,7 +613,15 @@ impl Tx<'_> {
         // `rw` and `coherent` mark the load of an image (GZ16): a fetch in
         // a kernel. One of an image the kernel writes reads its storage
         // binding (GD14).
-        let image_load = ins.modifier("rw") == Some(1);
+        // G71 of macos-m1 (card #2944): on a sample, `rw` changes only what
+        // the texture cache may answer: Mesa names it "Read/write image
+        // (affects caching)" (`AGX2.xml`), and `agx_pack.c` sets it so that a
+        // load sees the latest store. A kernel's `smpf` with it is a sample
+        // of the image as the launches before it left it. The interface
+        // names its texture, for the renderer to refuse one that this
+        // kernel writes, whose copy would be stale.
+        let rw = ins.modifier("rw") == Some(1);
+        let image_load = rw && fetch;
         // GZ26b4: a fragment program loads a spilled render target, which
         // it blends into, by a fetch of the texture descriptor of the
         // table of `hk_usc_upload_spilled_rt_descs`: the device names an
@@ -635,7 +643,18 @@ impl Tx<'_> {
         // through a state slot that a state store filled at an offset the
         // preamble computes, by the key the store kept.
         let computed_load = fetch && computed.is_some() && self.stage == Stage::Fragment;
-        if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
+        if rw && !fetch {
+            if self.stage != Stage::Kernel {
+                return Err("rw on a sample outside a kernel".into());
+            }
+            if computed.is_some() {
+                return Err("rw on a sample of a texture at a computed offset".into());
+            }
+            if !self.iface.rw_samples.contains(&slot) {
+                self.iface.rw_samples.push(slot);
+            }
+        }
+        if image_load && self.stage != Stage::Kernel && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }
         if ins.modifier("coherent") == Some(1) && !image_load {

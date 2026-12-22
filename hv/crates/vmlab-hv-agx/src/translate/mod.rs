@@ -425,6 +425,11 @@ pub struct Interface {
     /// [`Interface::samplers`], or the slot of a texture in the memory
     /// form ([`MEMORY_SLOT`]).
     pub descriptors: Vec<Descriptor>,
+    /// G71 (card #2944): the slots of the textures a kernel samples with
+    /// `rw`, which marks an image that kernels write too. The renderer
+    /// samples a copy taken before the launch, so it refuses one that the
+    /// launch itself writes.
+    pub rw_samples: Vec<u32>,
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,

@@ -3654,3 +3654,134 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     assert!(never(plan(false, true, true, false).render_parts(false)));
     assert!(never(plan(false, false, true, true).render_parts(true)));
 }
+
+/// G71 of macos-m1 (card #2944): `rw` on a kernel's sample is Mesa's
+/// "Read/write image (affects caching)", so the launch is one that samples
+/// the texture, after a wait. The renderer samples a copy taken before the
+/// launch, so an image that the kernel itself writes is refused by name.
+/// The program is Mesa's compute blit (`block_tests.rs` of `vmlab-hv-agx`)
+/// with bit 43 of its `smpf` set: it samples ts0 and writes ts2.
+#[test]
+fn a_kernels_sample_with_rw_is_a_sample_of_an_image_it_does_not_write() {
+    use super::cmdbuf::by_name;
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_texture_word, encode_uniform_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+    const BLIT: &str = "f2051004f20911040e05c286580000000e09c4a658000000be8d0a242400\
+                        3a91c602198c0100be8d0a4424003a95c622198e01003111480000620f01\
+                        f20d3000f22131007e24860880007e2690088000380009111204f8048000\
+                        68001202d0600cd0604c620000005208c10000000e0d446658000000\
+                        0e09424658000000620500000000b1848480024a00000a00520e000000008800";
+    const SMPF: [u8; 8] = [0x31, 0x11, 0x48, 0x00, 0x00, 0x62, 0x0f, 0x01];
+    let hex = |s: &str| -> Vec<u8> {
+        let digits: Vec<u8> = s.bytes().filter(u8::is_ascii_hexdigit).collect();
+        let byte = |p: &[u8]| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap();
+        digits.chunks(2).map(byte).collect()
+    };
+    let mut main = hex(BLIT);
+    let at = main.windows(8).position(|w| w == SMPF).unwrap();
+    main[at + 5] |= 1 << 3;
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let code = words + 0x100;
+    let set = fuzzing::UVA + 4 * PAGE;
+    let (src, dst) = (fuzzing::UVA + 5 * PAGE, fuzzing::UVA + 6 * PAGE);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let texture = |address| Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 32,
+            height: 32,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    };
+    let mut samplers = encode_texture_word(1, 1, set + 0x100);
+    samplers[0] = usc::SAMPLER;
+    let mut list = vec![usc::SHARED, 0x01 | (0x2f << 2), 0x10, 0x10];
+    list.extend_from_slice(&encode_texture_word(0, 1, set));
+    list.extend_from_slice(&encode_texture_word(2, 1, set + 0x40));
+    list.extend_from_slice(&samplers);
+    list.extend_from_slice(&encode_uniform_word(0, 20, set + 0x200));
+    list.extend_from_slice(&[usc::SHADER, 0]);
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(code, &main);
+    write(set, &encode_texture(&texture(src)));
+    write(
+        set + 0x100,
+        &by_name("Sampler").pack(&[("Maximum LOD", 0), ("Maximum anisotropy", 1)]),
+    );
+    let mut s = Stream::new();
+    s.first_barrier();
+    let launch = s.words.len();
+    s.direct([32, 32, 1], [32, 32, 1]).barrier().terminate();
+    s.words[launch + 4..launch + 8].copy_from_slice(&pack(
+        "CDM Launch Word 1",
+        &[("Pipeline", words - fuzzing::UVA)],
+    ));
+    write(stream, &s.words);
+
+    let mut run = |written: u64| {
+        let image = WrittenImage::from_texture(&texture(written)).unwrap();
+        write(set + 0x40, &encode_pbe(&image));
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let mut r = Recorder::default();
+        compute::run(&job, &mut users, &mut r, &mut Default::default()).map(|()| r.dispatches)
+    };
+    let dispatches = run(dst).unwrap();
+    let [d] = &dispatches[..] else {
+        panic!("{} dispatches", dispatches.len());
+    };
+    assert!(d.samples() && !d.by_address);
+    assert_eq!(d.sampled.textures[0].texture.address, src);
+    assert_eq!((d.images.len(), d.images[0].written), (1, true));
+    let why = run(src).unwrap_err();
+    assert!(why.contains("texture 0: a sample with rw of an image"), "{why}");
+}

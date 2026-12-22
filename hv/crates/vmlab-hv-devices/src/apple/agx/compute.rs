@@ -725,6 +725,11 @@ fn translate_kernel(
             .collect();
         bindings.imageblock = Some(translate::Imageblock { extents });
     }
+    let written_images: Vec<WrittenImage> = found
+        .iter()
+        .filter(|(_, _, written, _)| *written)
+        .map(|(_, image, _, _)| *image)
+        .collect();
     let mut images = Vec::new();
     let mut writes_by_address = false;
     if by_address {
@@ -794,6 +799,14 @@ fn translate_kernel(
         job.sampler_heap,
         &what,
     )?;
+    for t in &sampled.textures {
+        let ts = t.binding - translate::TEXTURE_BINDING;
+        if i.rw_samples.contains(&ts) && written_images.iter().any(|w| samples_written(&t.texture, w)) {
+            return Err(format!(
+                "{what}, texture {ts}: a sample with rw of an image that the kernel writes (G71)"
+            ));
+        }
+    }
     let mut uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
     background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
     // GZ27b, #1890: the residency block of each texture the kernel samples
@@ -845,6 +858,22 @@ fn translate_kernel(
         decompress,
         computed,
     })
+}
+
+/// G71 (card #2944): whether the view `t`, which a kernel samples, holds
+/// texels of `w`, which it writes. Two views of one layout at one address
+/// meet only at a common level. Of any others the bytes are compared, and
+/// a view with no readable layout is taken to meet every one after it.
+fn samples_written(t: &texture::Texture, w: &WrittenImage) -> bool {
+    if t.sparse || (t.address == w.address && t.shape == w.shape) {
+        return t.sparse || (t.first_level..=t.last_level).contains(&w.level);
+    }
+    let end = |at: u64, tree: Result<super::miptree::Miptree, String>| {
+        tree.map_or(u64::MAX, |m| at.saturating_add(m.size.max(1)))
+    };
+    let read_end = end(t.address, t.read_tree());
+    let written_end = end(w.address, w.miptree().map(|m| m.through_level(w.level)));
+    t.address < written_end && w.address < read_end
 }
 
 /// Decompress the compressed image `c` in guest memory (GZ28b, GD6): the
