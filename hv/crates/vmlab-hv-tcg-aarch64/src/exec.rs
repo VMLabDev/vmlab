@@ -441,6 +441,38 @@ pub struct MachineCounts {
     pub wait_ns: u64,
     /// The broadcasts by kind and the wait of each (3e card T3-D4).
     pub waits: BroadcastWaits,
+    /// The `TLBI` operations that this CPU applied, by kind.
+    pub tlbi: TlbiCounts,
+}
+
+/// The `TLBI` operations that a CPU applied to its TLB, by what they name:
+/// its own, and those that it took from the other CPUs (`mailed` of them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TlbiCounts {
+    pub all: u64,
+    pub page: u64,
+    pub range: u64,
+    pub asid: u64,
+    pub regime: u64,
+    pub mailed: u64,
+}
+
+impl TlbiCounts {
+    fn add(&mut self, invalidation: &Invalidation) {
+        match invalidation {
+            Invalidation::All => self.all += 1,
+            Invalidation::Page { .. } => self.page += 1,
+            Invalidation::Range { .. } => self.range += 1,
+            Invalidation::Asid(..) => self.asid += 1,
+            Invalidation::Regime(_) => self.regime += 1,
+            Invalidation::CodePage(_) => {}
+        }
+    }
+
+    /// Every one of them.
+    pub fn total(&self) -> u64 {
+        self.all + self.page + self.range + self.asid + self.regime
+    }
 }
 
 /// The broadcasts of one CPU by kind (3e card T3-D4).
@@ -544,6 +576,7 @@ impl Side {
     }
 
     fn invalidate(&mut self, invalidation: Invalidation) {
+        self.machine.tlbi.add(&invalidation);
         match invalidation {
             Invalidation::All => self.mmu.flush(),
             Invalidation::Page {
@@ -571,9 +604,11 @@ impl Side {
             None => return,
         };
         if let Some(mail) = mail {
+            let before = self.machine.tlbi.total();
             for invalidation in mail.invalidations {
                 self.invalidate(invalidation);
             }
+            self.machine.tlbi.mailed += self.machine.tlbi.total() - before;
             if mail.code {
                 self.code_written = true;
             }

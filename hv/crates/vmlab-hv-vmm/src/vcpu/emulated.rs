@@ -536,6 +536,19 @@ impl EmulatedVcpu {
                 jit.pan_drops
             );
         }
+        let tlbi = &jit.machine.tlbi;
+        if tlbi.total() > 0 {
+            log::info!(
+                "vcpu {}: TLBI: {} of everything, {} of a page, {} of a range, {} of an ASID, {} of a regime, {} of them from another CPU",
+                self.id,
+                tlbi.all,
+                tlbi.page,
+                tlbi.range,
+                tlbi.asid,
+                tlbi.regime,
+                tlbi.mailed,
+            );
+        }
         let waits = &jit.machine.waits;
         if waits.code_page.count + waits.code_mail.count + waits.all.count > 0
             || waits.page.count + waits.asid.count > 0
