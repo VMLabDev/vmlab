@@ -30,6 +30,8 @@ import subprocess
 import sys
 import time
 
+# The first hello to the agent, in seconds of the boot: nothing is on the guest's port before that.
+AGENT_FROM = 8.0
 # A sample every EVERY seconds of host time. The work is over after QUIET samples in a row in which no process name
 # used BUSY of one CPU or more. In the boots of card #2962 lsd, analyticsd and the importers of Spotlight used 0.3 to
 # 1.3 CPUs in turn, and after 521 to 574 s nothing was over 0.25 but the two of STEADY: the window server draws all
@@ -127,8 +129,10 @@ def folder_refusal(work):
 def machine(boot_set, disk, run, render):
     """The machine description of the boot."""
     boot_set, run = str(boot_set), str(run)
-    display = {"device": "apple-boot-fb", "gpu": "agx", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
-    display["render_node" if render.startswith("/dev/") else "render_device"] = render
+    display = {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
+    if render != "none":
+        display["gpu"] = "agx"
+        display["render_node" if render.startswith("/dev/") else "render_device"] = render
     return {
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"}, "cpu_model": "apple-m1",
         "vcpus": 8, "memory_mib": 8192,
@@ -182,9 +186,11 @@ class Agent:
                 raise ConnectionError("the agent's socket ended")
             self.buffer += data
 
-    def hello(self, seconds):
+    def hello(self):
         self.channel += 1
         self.send({"cmd": "hello", "proto_version": 2, "token": f"t{self.channel}"})
+
+    def answered(self, seconds):
         return any(kind == 0 and "features" in json.loads(payload) for kind, _, payload in self.frames(seconds))
 
     def run(self, argv, seconds):
@@ -227,7 +233,8 @@ def boot(args, disk, run):
         except FileNotFoundError:
             return False
 
-    environment = {"VMLAB_HV_LOG": "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info", **os.environ}
+    log_filter = "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info"
+    environment = {"VMLAB_HV_BOOT_INSTRUCTIONS": "1", "VMLAB_HV_LOG": log_filter, **os.environ}
     with open(run / "hv.log", "wb") as log:
         child = subprocess.Popen(
             [args.hv, "--machine", description, "--control", run / "control.sock"],
@@ -238,12 +245,16 @@ def boot(args, disk, run):
         return child.poll() is None and since() < args.limit and not panicked()
 
     try:
-        while going() and not (run / "agent.sock").exists():
+        while going() and (since() < AGENT_FROM or not (run / "agent.sock").exists()):
             time.sleep(0.1)
         if going():
             agent = Agent(run / "agent.sock")
+        said = -20.0
         while going() and "agent" not in facts:
-            if agent.hello(20):
+            if since() - said >= 20:
+                said = since()
+                agent.hello()
+            if agent.answered(1):
                 facts["agent"] = since()
                 print(f"the agent answered at {since()} s", flush=True)
         if going():
@@ -348,7 +359,7 @@ def main():
     verb.add_argument("--hv", type=Path, required=True)
     verb.add_argument("--set", type=Path, required=True)
     verb.add_argument("--disk", type=Path, required=True)
-    verb.add_argument("--render", default="software", help="the render node of the GPU, or software")
+    verb.add_argument("--render", default="software", help="the render node of the GPU, software, or none: no GPU")
     verb.add_argument("--limit", type=float, default=1700.0, help="the most seconds of the whole boot")
     verb.add_argument("--tries", type=int, default=3, help="the most boots: a slow one can end in a watchdog (S30)")
     verb.set_defaults(action=make)

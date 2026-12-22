@@ -80,6 +80,12 @@ class Rules(unittest.TestCase):
                     (0, "", b"", True)]:
             self.assertIsNotNone(BASE.clean_end(*end), end)
 
+    def test_the_machine_has_the_gpu_that_is_named_or_none(self):
+        display = lambda render: BASE.machine("/set", "/disk", "/run", render)["display"]
+        self.assertEqual(display("/dev/dri/renderD129")["render_node"], "/dev/dri/renderD129")
+        self.assertEqual(display("software")["render_device"], "software")
+        self.assertNotIn("gpu", display("none"))
+
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
         with tempfile.TemporaryDirectory() as name:
@@ -104,7 +110,7 @@ class Boots(unittest.TestCase):
                                     render="software", limit=30.0, tries=1)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
-        for name, value in [("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
+        for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
             patch = mock.patch.object(BASE, name, value)
             patch.start()
             self.addCleanup(patch.stop)
