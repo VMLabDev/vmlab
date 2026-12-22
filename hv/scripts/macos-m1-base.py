@@ -30,16 +30,21 @@ import subprocess
 import sys
 import time
 
-# A sample every EVERY seconds of host time. The work is over after QUIET samples in a row in which the processes
-# together used less than BUSY of one CPU.
+# A sample every EVERY seconds of host time. The work is over after QUIET samples in a row in which no process name
+# used BUSY of one CPU or more. In the boots of card #2962 lsd, analyticsd and the importers of Spotlight used 0.3 to
+# 1.3 CPUs in turn, and after 521 to 574 s nothing was over 0.25 but the two of STEADY: the window server draws all
+# the time, and ReportCrash reports coreaudiod, which ends with an illegal instruction every 10 s (stop G140).
 EVERY = 20.0
 QUIET = 4
-BUSY = 0.5
+BUSY = 0.25
+STEADY = {"WindowServer", "ReportCrash"}
 # How long the guest has from the request for the shutdown to the power-off.
 SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
 SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
+# The guest sleeps by itself after about 750 s, and the model cannot wake it (card #2962).
+AWAKE = ["/bin/sh", "-c", "nohup /usr/bin/caffeinate -dims >/dev/null 2>&1 </dev/null &"]
 DOWN = ["/sbin/shutdown", "-h", "now"]
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
@@ -69,18 +74,24 @@ def parse_sample(text):
     return int(lines[0]), processes
 
 
-def used(before, after):
-    """The CPUs that the processes used between two samples: 1.0 is one whole CPU. The time of a process that
-    ended in between is not seen."""
+def busiest(before, after):
+    """The process name that used most CPU between two samples, but for STEADY, and how much: 1.0 is one whole CPU.
+    Processes of one name count together. The time of a process that ended in between is not seen."""
     seconds = after[0] - before[0]
     if seconds <= 0:
-        return float("inf")
-    return sum(cpu - before[1].get(key, 0.0) for key, cpu in after[1].items()) / seconds
+        return "", float("inf")
+    names = {}
+    for key, cpu in after[1].items():
+        name = os.path.basename(key[1])
+        if name not in STEADY:
+            names[name] = names.get(name, 0.0) + cpu - before[1].get(key, 0.0)
+    name = max(names, key=names.get, default="")
+    return name, round(names.get(name, 0.0) / seconds, 2)
 
 
 def settled(loads):
-    """Whether the first-boot work is over, by the loads of all sample pairs so far."""
-    return len(loads) >= QUIET and all(load < BUSY for load in loads[-QUIET:])
+    """Whether the first-boot work is over, by what busiest() gave for all sample pairs so far."""
+    return len(loads) >= QUIET and all(load < BUSY for _, load in loads[-QUIET:])
 
 
 def clean_end(code, log, serial, asked):
@@ -216,7 +227,7 @@ def boot(args, disk, run):
         except FileNotFoundError:
             return False
 
-    environment = dict(os.environ, VMLAB_HV_LOG="warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info")
+    environment = {"VMLAB_HV_LOG": "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info", **os.environ}
     with open(run / "hv.log", "wb") as log:
         child = subprocess.Popen(
             [args.hv, "--machine", description, "--control", run / "control.sock"],
@@ -235,6 +246,8 @@ def boot(args, disk, run):
             pass
         facts["agent"] = since()
         print(f"the agent answered at {since()} s", flush=True)
+        if going():
+            agent.run(AWAKE, 60)
         before = None
         while going() and not settled(facts["loads"]):
             started = time.monotonic()
@@ -242,8 +255,8 @@ def boot(args, disk, run):
             if text:
                 sample = parse_sample(text)
                 if before:
-                    facts["loads"].append(round(used(before, sample), 2))
-                    print(f"{since()} s: {len(sample[1])} processes use {facts['loads'][-1]} CPUs", flush=True)
+                    facts["loads"].append(busiest(before, sample))
+                    print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
                 before = sample
             time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
         if going() and settled(facts["loads"]):

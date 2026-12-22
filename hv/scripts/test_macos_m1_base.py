@@ -38,6 +38,8 @@ while True:
         m = json.loads(buf[13:13 + ln]); buf = buf[13 + ln:]
         if m["cmd"] == "hello": send(0, 0, json.dumps({{"features": []}}).encode())
         if m["cmd"] != "open_exec": continue
+        if "caffeinate" in m["argv"][-1]:
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": 0}}).encode()); continue
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
@@ -55,17 +57,20 @@ class Rules(unittest.TestCase):
         self.assertEqual(BASE.cpu_seconds("2:00:01"), 7201)
         self.assertEqual(BASE.cpu_seconds("1-00:00:01"), 86401)
 
-    def test_the_load_is_the_cpu_time_of_all_processes_over_the_guests_seconds(self):
-        before = BASE.parse_sample("100\nPID TIME COMM\n1 0:10.00 one\n2 0:05.00 a name\n")
-        after = BASE.parse_sample("120\nPID TIME COMM\n1 0:15.00 one\n3 0:05.00 new\n")
-        self.assertEqual(BASE.used(before, after), 0.5)
-        self.assertEqual(BASE.used(before, before), float("inf"))
+    def test_the_load_is_that_of_the_busiest_name_but_for_the_steady_ones(self):
+        before = BASE.parse_sample("100\nPID TIME COMM\n1 0:10.00 /a/one\n2 0:05.00 a name\n4 0:00.00 WindowServer\n")
+        after = BASE.parse_sample(
+            "120\nPID TIME COMM\n1 0:14.00 /a/one\n2 0:09.00 a name\n3 0:02.00 /b/one\n4 0:20.00 /c/WindowServer\n"
+        )
+        self.assertEqual(BASE.busiest(before, after), ("one", 0.3))
+        self.assertEqual(BASE.busiest(before, before)[1], float("inf"))
+        self.assertEqual(BASE.busiest((1, {}), (2, {})), ("", 0.0))
 
     def test_the_work_is_over_only_after_quiet_samples_in_a_row(self):
-        quiet = [0.1] * (BASE.QUIET - 1)
+        quiet = [("a", 0.1)] * (BASE.QUIET - 1)
         self.assertFalse(BASE.settled(quiet))
-        self.assertFalse(BASE.settled([0.1, BASE.BUSY] + quiet))
-        self.assertTrue(BASE.settled([9.0, 0.1] + quiet))
+        self.assertFalse(BASE.settled([("a", 0.1), ("b", BASE.BUSY)] + quiet))
+        self.assertTrue(BASE.settled([("b", 9.0), ("a", 0.1)] + quiet))
 
     def test_only_the_power_off_that_was_asked_for_makes_a_base(self):
         log = "x: " + BASE.POWER_OFF
@@ -114,7 +119,7 @@ class Boots(unittest.TestCase):
         self.assertEqual(base.stat().st_mode & 0o777, 0o400)
         self.assertEqual((self.root / "disk").read_bytes(), b"composed")
         loads = json.loads((self.root / "work/base.json").read_text())["loads"]
-        self.assertEqual(loads, [1.0, 1.0] + [0.0] * BASE.QUIET)
+        self.assertEqual(loads, [["one", 1.0]] * 2 + [["one", 0.0]] * BASE.QUIET)
         self.assertIsNotNone(self.make("off"), "a base is not written over")
         self.args.out = self.root / "run.img"
         self.assertIsNone(BASE.use(self.args))
