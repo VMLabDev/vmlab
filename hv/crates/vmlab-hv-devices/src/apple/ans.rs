@@ -138,7 +138,7 @@ pub const NAMESPACES: u32 = 3;
 
 /// MDTS of identify controller: 2^8 pages of 4 KiB, so 1 MiB a command
 /// (card #2927). Public reports of smartctl on the M1's own SSD (the models
-/// AP0256Q and AP1024Q) name a "Maximum Data Transfer Size" of 256 pages.
+/// AP0256Q and AP0512Q) name a "Maximum Data Transfer Size" of 256 pages.
 /// The driver of macOS sends commands above the 512 KiB of the NVMe core's
 /// QEMU model, and the controller refused them with Invalid Field: the
 /// guest lost those writes.
