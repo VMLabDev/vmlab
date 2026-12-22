@@ -137,6 +137,7 @@ fn bindings(p: &Value) -> Bindings {
         })
         .collect();
     Bindings {
+        tile_place: None,
         textures: textures(p["name"].as_str().unwrap()),
         tile: vec![(num(p, "tib_offset") as u32, 0)],
         samples: 1,

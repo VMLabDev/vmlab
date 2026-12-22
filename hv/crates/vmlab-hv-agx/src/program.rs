@@ -16,7 +16,10 @@
 //! goes on after it. Such a `stop` is followed by a control flow
 //! instruction that closes or flips its selection (`pop_exec`, `else`,
 //! `while`, `jmp_exec_any`), which neither trap padding nor the start of a
-//! preamble is (`conditional_stop`).
+//! preamble is (`conditional_stop`). G82 and G53 (card #2957): what follows
+//! the program of another compiler in memory is any bytes, which can look
+//! like one of the four by chance. So a `stop` goes on only where the part
+//! has a selection open ([`selections`]); with none open it is the end.
 //!
 //! After the `stop` of a part, up to the next part or the end of the binary,
 //! the bytes are `trap` padding, then zero bytes where the next part is
@@ -51,14 +54,34 @@ pub struct Program {
     pub main: Vec<Instr>,
 }
 
-/// Whether the instruction at `offset` of `code`, after a `stop`, closes or
-/// flips a selection: then the `stop` was inside control flow and the part
-/// goes on (GZ16b).
-fn conditional_stop(code: &[u8], offset: usize) -> bool {
-    matches!(
-        decode_one(code, offset).map(|i| i.op),
-        Ok(Op::PopExec | Op::ElseIcmp | Op::ElseFcmp | Op::WhileIcmp | Op::WhileFcmp | Op::JmpAny)
-    )
+/// The nesting of the selections open after `ins`, with `open` before it:
+/// an `if` opens its `nest`, a `pop_exec` closes its own (GF12). An `else`,
+/// a `while` and an `update_exec` work on a selection, one that a write of
+/// the counter `r0l` opened when no `if` did, so one is open after them.
+fn selections(open: u32, ins: &Instr) -> u32 {
+    let nest = ins.immediate("nest").unwrap_or(0) as u32;
+    match ins.op {
+        Op::IfIcmp | Op::IfFcmp => open + nest,
+        Op::PopExec => open.saturating_sub(nest),
+        Op::ElseIcmp | Op::ElseFcmp | Op::WhileIcmp | Op::WhileFcmp | Op::UpdateExec => open.max(1),
+        _ => open,
+    }
+}
+
+/// Whether the `stop` before `offset` of `code`, with `open` selections, is
+/// inside control flow, so that the part goes on (GZ16b): the instruction
+/// after it closes or flips a selection, and there is one to close (G82).
+fn conditional_stop(code: &[u8], offset: usize, open: u32) -> bool {
+    open > 0
+        && matches!(
+            decode_one(code, offset).map(|i| i.op),
+            Ok(Op::PopExec
+                | Op::ElseIcmp
+                | Op::ElseFcmp
+                | Op::WhileIcmp
+                | Op::WhileFcmp
+                | Op::JmpAny)
+        )
 }
 
 /// Decode one part: instructions up to and including `stop`, then trap
@@ -66,11 +89,13 @@ fn conditional_stop(code: &[u8], offset: usize) -> bool {
 pub fn decode_part(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
     let mut out = Vec::new();
     let mut offset = 0;
+    let mut open = 0;
     while offset < code.len() {
         let ins =
             decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
         offset += ins.len();
-        let stop = ins.op == Op::Stop && !conditional_stop(code, offset);
+        open = selections(open, &ins);
+        let stop = ins.op == Op::Stop && !conditional_stop(code, offset, open);
         out.push(ins);
         if stop {
             while offset < code.len() {
@@ -130,11 +155,13 @@ pub fn decode_program(
 pub fn decode_run(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
     let mut out = Vec::new();
     let mut offset = 0;
+    let mut open = 0;
     while offset < code.len() {
         let ins =
             decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
         offset += ins.len();
-        let stop = ins.op == Op::Stop && !conditional_stop(code, offset);
+        open = selections(open, &ins);
+        let stop = ins.op == Op::Stop && !conditional_stop(code, offset, open);
         out.push(ins);
         if stop {
             return Ok(out);
@@ -171,6 +198,30 @@ mod tests {
         assert_eq!(
             decode_run(&code[..6], "main"),
             Err(ProgramError::NoStop { part: "main" })
+        );
+    }
+
+    /// G82 and G53 (card #2957): the bytes after the `stop` of a program in
+    /// guest memory are no part of it, also when they look like the end of
+    /// a selection. The words are Mesa's: `mov`, `stop`, then `pop_exec 1`
+    /// and two bytes that are no instruction. Under an open `if` the same
+    /// `stop` does not end the part, and the next one does.
+    #[test]
+    fn a_stop_with_no_selection_open_ends_the_part_whatever_follows() {
+        let pop = "520e00000000";
+        assert_eq!(decode_one(&hex(pop), 0).unwrap().op, Op::PopExec);
+        let ops = |s: &str| -> Vec<Op> {
+            let run = decode_run(&hex(s), "main").unwrap();
+            run.iter().map(|i| i.op).collect()
+        };
+        let mov = "7e0184098000";
+        assert_eq!(ops(&format!("{mov}8800{pop}ffff")), [Op::Mov, Op::Stop]);
+        let open = "520800000000";
+        let i = decode_one(&hex(open), 0).unwrap();
+        assert_eq!((i.op, i.immediate("nest")), (Op::IfIcmp, Some(1)));
+        assert_eq!(
+            ops(&format!("{open}8800{pop}8800{pop}ffff")),
+            [Op::IfIcmp, Op::Stop, Op::PopExec, Op::Stop]
         );
     }
 

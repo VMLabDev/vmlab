@@ -831,7 +831,13 @@ MSG
     vmlab-hv offers such a guest an invariant TSC and the enlightened VMCS,
     which avoid both. They need an Intel host and `hyperv` left on, and each
     needs the host to have it: `vmlab-hv --probe` must print
-    `"invariant_tsc":true`, and KVM must be built with Hyper-V support. An
+    `"invariant_tsc":true` and `"stable_tsc":true`, and KVM must be built with
+    Hyper-V support. `"stable_tsc":false` means that KVM does not use the TSC
+    as a clock, because Linux marked it unstable or uses another clock source:
+    `/sys/devices/system/clocksource/clocksource0/current_clocksource` must be
+    `tsc` or, under WSL 2, can be `hyperv_clocksource_tsc_page`. The log of
+    vmlab-hv then has the line `the nested guest is not offered the invariant
+    TSC of the host CPU`. An
     online snapshot keeps the CPU it was taken with: one from before the
     upgrade of vmlab that brought this restores only into a stopped VM, and
     runs without them until the VM is stopped and started again. vmlab is not
