@@ -152,6 +152,7 @@ FEATURES: dict[str, str] = {
     # -- shares ------------------------------------------------------------
     "share.virtiofs": "`share` over virtiofs",
     "share.smb": "`share` over SMB",
+    "share.smb.windows": "SMB shares mounted as SYSTEM on a new Windows Server 2025 clone, on a folder and on a drive letter",
     "share.readonly": "`share { readonly = true }`",
     "share.smb1": "SMB1 shares for legacy guests",
     "share.unmountable": "`vmlab up` warns, before saying the lab is up, about a share that will not mount",
@@ -301,7 +302,8 @@ _GROUPS: dict[str, list[str]] = {
         "vm.restart", "vm.destroy", "vm.ip", "vm.sleep", "vm.prevent_sleep", "vm.hw.cpus-memory",
         "vm.hw.disk", "vm.hw.disk-from", "vm.hw.cdrom", "vm.hw.tpm", "vm.hw.firmware", "vm.hw.secure_boot",
         "vm.hw.nested", "vm.scratch", "vm.media.iso", "agent.eventlog", "login.elevated", "console.viewer",
-        "net.peer", "net.fastpath.kernel", "share.smb", "worktree.isolation.status",
+        "net.peer", "net.fastpath.kernel", "share.smb", "share.smb.windows",
+        "worktree.isolation.status",
         "worktree.isolation.forward", "worktree.isolation.nat", "worktree.isolation.global",
         "worktree.ports.shift", "worktree.ports.stable", "worktree.clone", "worktree.clone.macs",
         "worktree.base",
