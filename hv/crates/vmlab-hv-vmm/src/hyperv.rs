@@ -289,7 +289,7 @@ fn nested_offer(
     cpuid: &CpuId,
     policy: CpuPolicy,
     features: &[HyperV],
-    host_invariant_tsc: bool,
+    host_offers_tsc: impl FnOnce() -> bool,
 ) -> NestedOffer {
     let nested_vmx = policy == CpuPolicy::Nested
         && cpuid
@@ -298,13 +298,15 @@ fn nested_offer(
             .any(|e| e.function == 1 && e.ecx & (1 << 5) != 0);
     NestedOffer {
         enlightened_vmcs: nested_vmx && features.contains(&HyperV::Vapic),
-        invariant_tsc: nested_vmx && features.contains(&HyperV::Time) && host_invariant_tsc,
+        invariant_tsc: nested_vmx && features.contains(&HyperV::Time) && host_offers_tsc(),
     }
 }
 
-/// Show the invariant TSC, which `filter_cpuid` hides from every machine. The
-/// vCPU runs at the host's frequency, and a snapshot restores only at the
-/// frequency it was taken with, so the rate the guest sees never changes.
+/// Show the invariant TSC, which `filter_cpuid` hides. Only a host whose TSC
+/// KVM reports as stable gets here (`host::offers_invariant_tsc`): on another
+/// one KVM moves the TSC offset of each vCPU. The vCPU runs at the host's
+/// frequency, or at the pin that `macos::configure_tsc` sets after this, and a
+/// snapshot restores only at the frequency it was taken with.
 fn offer_invariant_tsc(cpuid: &mut CpuId) {
     for entry in cpuid.as_mut_slice() {
         if entry.function == 0x8000_0007 {
@@ -384,7 +386,9 @@ pub fn configure_vcpu(
         })
         .map_err(|e| VmmError::ioctl("KVM_ENABLE_CAP(HYPERV_SYNIC2)", e))?;
     }
-    let offer = nested_offer(&base, policy, features, crate::host::invariant_tsc());
+    let offer = nested_offer(&base, policy, features, || {
+        crate::host::offers_invariant_tsc(kvm)
+    });
     if offer.invariant_tsc {
         offer_invariant_tsc(&mut cpuid);
     }
@@ -617,7 +621,7 @@ mod tests {
     #[test]
     fn only_a_nested_vmx_machine_is_offered_what_its_hypervisor_needs() {
         let offer = |vmx, policy, features: &[HyperV], host_tsc| {
-            let offer = nested_offer(&leaf1(vmx), policy, features, host_tsc);
+            let offer = nested_offer(&leaf1(vmx), policy, features, || host_tsc);
             (offer.enlightened_vmcs, offer.invariant_tsc)
         };
         let nested = CpuPolicy::Nested;
@@ -634,6 +638,29 @@ mod tests {
         assert_eq!(offer(true, nested, &[HyperV::Vapic], true), (true, false));
         assert_eq!(offer(true, nested, &[HyperV::Time], true), (false, true));
         assert_eq!(offer(true, nested, WINDOWS_FEATURES, false), (true, false));
+    }
+
+    #[test]
+    fn a_nested_guest_gets_the_invariant_tsc_only_from_a_stable_host() {
+        for (invariant_tsc, stable_tsc) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let facts = vmlab_hv_proto::host::HostFacts {
+                kvm: true,
+                tsc_khz: stable_tsc.then_some(3_000_000),
+                invariant_tsc,
+                stable_tsc,
+            };
+            let offer = nested_offer(&leaf1(true), CpuPolicy::Nested, WINDOWS_FEATURES, || {
+                facts.offers_invariant_tsc()
+            });
+            assert_eq!(offer.invariant_tsc, invariant_tsc && stable_tsc, "{facts:?}");
+            assert!(offer.enlightened_vmcs);
+        }
+        // The host is not probed for a guest that would not be offered it.
+        nested_offer(&leaf1(true), CpuPolicy::Host, WINDOWS_FEATURES, || {
+            panic!("probed")
+        });
     }
 
     #[test]
@@ -698,7 +725,7 @@ mod tests {
                 .as_slice()
                 .iter()
                 .any(|e| e.function == 0x8000_0007 && e.edx & INVARIANT_TSC != 0);
-            assert_eq!(invariant, vmx && crate::host::invariant_tsc(), "{policy:?}");
+            assert_eq!(invariant, vmx && crate::host::offers_invariant_tsc(&vm.kvm), "{policy:?}");
             if !vmx
                 || vm
                     .kvm

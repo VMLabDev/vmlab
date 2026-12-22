@@ -38,8 +38,13 @@ fn parse_host_hz(bytes: &[u8]) -> Result<u64> {
     if !facts.kvm {
         bail!("vmlab-hv host probe: KVM is unavailable");
     }
-    if !facts.invariant_tsc || !facts.stable_tsc {
-        bail!("vmlab-hv host probe: tsc = \"host\" requires an invariant, stable host TSC");
+    if !facts.offers_invariant_tsc() {
+        bail!(
+            "vmlab-hv host probe: tsc = \"host\" requires an invariant, stable host TSC \
+             (invariant_tsc is {}, stable_tsc is {})",
+            facts.invariant_tsc,
+            facts.stable_tsc
+        );
     }
     let khz = facts
         .tsc_khz
@@ -84,6 +89,22 @@ mod tests {
         }
         for bad in [b"not JSON".as_slice(), b"{}", b"{\"kvm\":true}"] {
             assert!(parse_host_hz(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn the_pin_needs_the_cpuid_bit_and_a_stable_tsc() {
+        for (invariant, stable) in [(true, true), (true, false), (false, true), (false, false)] {
+            // A frequency alone does not make the TSC usable.
+            let facts = serde_json::json!({
+                "kvm": true, "tsc_khz": 4_291_956, "invariant_tsc": invariant, "stable_tsc": stable
+            });
+            let hz = parse_host_hz(&serde_json::to_vec(&facts).unwrap());
+            assert_eq!(hz.is_ok(), invariant && stable, "{facts}: {hz:?}");
+            if let Err(error) = hz {
+                let expected = format!("invariant_tsc is {invariant}, stable_tsc is {stable}");
+                assert!(error.to_string().contains(&expected), "{error}");
+            }
         }
     }
 
