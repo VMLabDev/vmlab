@@ -2972,7 +2972,8 @@ fn a_rectangle_lands_in_the_viewport_its_vertex_shader_names() {
                 .write_slice(bytes, GuestAddress(more_phys(va)))
                 .unwrap();
         };
-        let corners: Vec<u8> = [-0.5f32, -0.5, 0.5, -0.5, -0.5, 0.5]
+        // No edge of the rectangle is on a pixel's centre.
+        let corners: Vec<u8> = [-0.48f32, -0.48, 0.48, -0.48, -0.48, 0.48]
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
@@ -2994,7 +2995,7 @@ fn a_rectangle_lands_in_the_viewport_its_vertex_shader_names() {
         }
         let notes = run_job(&scene, &mut renderer);
         assert!(notes.is_empty(), "{word:#x}: {notes:?}");
-        // The middle half of a viewport half the framebuffer wide; the
+        // The middle of a viewport half the framebuffer wide; the
         // right one's scissor keeps the top half of the rows.
         let half = WIDTH / 2;
         let x0 = if right { half } else { 0 };
@@ -3004,7 +3005,7 @@ fn a_rectangle_lands_in_the_viewport_its_vertex_shader_names() {
                 let (px, py) = (x as f32 + 0.5 - x0 as f32, y as f32 + 0.5);
                 let within = |p: f32, side: u32| {
                     let side = side as f32;
-                    p > side * 0.25 && p < side * 0.75
+                    p > side * 0.26 && p < side * 0.74
                 };
                 let inside = within(px, half) && within(py, HEIGHT) && y < bottom;
                 let want = if inside { TRI_COLOUR } else { COLOUR };
