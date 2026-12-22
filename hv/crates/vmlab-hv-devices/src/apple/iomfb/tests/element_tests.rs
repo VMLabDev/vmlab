@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::apple::iomfb::dict::serialize;
+use crate::apple::iomfb::elements::*;
 
 fn read(value: &dict::Value) -> Parsed {
     parse(&serialize(value))
@@ -59,4 +60,75 @@ fn an_axis_has_the_values_of_the_modes_own_timings() {
             ((148, 68 << 16, 1, 0), (36, rate, 1, 0)),
         ]
     );
+}
+
+/// The fields of each mode: a timing, detailed, of VESA or of CTA-861,
+/// 4:3 or 16:9, with no flag but the preferred mode's, and RGB alone.
+#[test]
+fn a_mode_says_its_standard_its_aspect_ratio_and_its_flags() {
+    let elements = read(&timing_elements(&MODES));
+    let no = Parsed::Bool(false);
+    let got: Vec<_> = array(&elements)
+        .iter()
+        .map(|mode| {
+            for key in ["IsInterlaced", "IsOverscanned", "IsPromoted", "IsSplit"] {
+                assert_eq!(mode.get(key), &no, "{key}");
+            }
+            for key in ["DSCRequiredColorElementIDs", "UnsafeColorElementIDs"] {
+                assert_eq!(array(mode.get(key)), [], "{key}");
+            }
+            assert_eq!((mode.int("ElementType"), mode.int("TimingType")), (0, 3));
+            assert_eq!(mode.int("ScanInformation"), 0);
+            assert_eq!(mode.int("ValidPixelEncodings"), 1);
+            (
+                mode.int("StandardType"),
+                mode.int("AspectRatio"),
+                mode.int("PreciseAspectRatio"),
+            )
+        })
+        .collect();
+    let wide = (16 << 16) / 9;
+    assert_eq!(
+        got,
+        [(1, 11, (4 << 16) / 3), (2, 15, wide), (2, 15, wide)]
+    );
+}
+
+/// `ElementData` says the timing of its mode again, in 20 words: the
+/// fields that `HorizontalAttributes`, `VerticalAttributes` and the mode
+/// have by name, and the pixel clock.
+#[test]
+fn the_element_data_of_a_mode_is_its_timing() {
+    let elements = read(&timing_elements(&MODES));
+    let mut clocks = Vec::new();
+    for mode in array(&elements) {
+        let Parsed::Blob(data) = mode.get("ElementData") else {
+            panic!("ElementData is a blob")
+        };
+        assert_eq!(data.len(), 80, "the size in the public dumps");
+        let word: Vec<i64> = data
+            .chunks(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()).into())
+            .collect();
+        let axis = |key: &str| {
+            let a = mode.get(key);
+            [
+                "PixelRepetition",
+                "Total",
+                "Active",
+                "SyncWidth",
+                "BackPorch",
+                "FrontPorch",
+                "PreciseSyncRate",
+                "SyncPolarity",
+            ]
+            .map(|key| a.int(key))
+        };
+        assert_eq!(word[..8], axis("HorizontalAttributes"));
+        assert_eq!(word[8..16], axis("VerticalAttributes"));
+        assert_eq!((word[16], word[19]), (0, mode.int("ScanInformation")));
+        assert_eq!(word[18], mode.int("AspectRatio"));
+        clocks.push(word[17]);
+    }
+    assert_eq!(clocks, [64_995_840, 74_250_000, 148_500_000]);
 }

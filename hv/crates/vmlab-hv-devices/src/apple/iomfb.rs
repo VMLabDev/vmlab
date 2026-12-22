@@ -134,7 +134,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
-pub use elements::{IMAGE_SIZE_CM, display_attributes, timing_elements};
+pub use elements::IMAGE_SIZE_CM;
 use lead::Lead;
 use scanout::{Scene, Swap};
 
@@ -739,10 +739,7 @@ impl Iomfb {
                 // The dictionaries are the display's: with none connected
                 // the boot has none (card YC3, mark D).
                 Callback::PropStart if self.connected => {
-                    for (key, value) in [
-                        ("DisplayAttributes", display_attributes()),
-                        ("TimingElements", timing_elements(&MODES)),
-                    ] {
+                    for (key, value) in elements::dictionaries() {
                         pending.extend(transfer(key, &dict::serialize(&value)));
                     }
                 }

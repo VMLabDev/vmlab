@@ -10,7 +10,22 @@
 //! (`afk/edid.rs`), and none is a real machine's.
 
 use super::dict::Value;
-use super::{Axis, COLOR_MODE, Mode};
+use super::{Axis, COLOR_MODE, MODES, Mode, Standard};
+
+/// `ElementType`: a timing, or a colour mode.
+pub const TYPE_TIMING: i64 = 0;
+pub const TYPE_COLOR: i64 = 1;
+/// `StandardType`: none, VESA or CEA (CTA-861).
+pub const STANDARD_NONE: i64 = 0;
+pub const STANDARD_VESA: i64 = 1;
+pub const STANDARD_CEA: i64 = 2;
+/// `TimingType`: detailed, as a detailed timing descriptor of an EDID,
+/// which each of our modes has.
+pub const TIMING_DETAILED: i64 = 3;
+/// `ScanInformation`: none, neither overscan nor underscan is said.
+pub const SCAN_NONE: i64 = 0;
+/// `PixelEncoding`: RGB. `ValidPixelEncodings` has the bit of each number.
+pub const ENCODING_RGB: i64 = 0;
 
 /// The size of the display's image, in centimetres (mark D: 24 inches).
 pub const IMAGE_SIZE_CM: (i64, i64) = (53, 30);
@@ -25,6 +40,69 @@ fn line_rate(mode: &Mode) -> i64 {
 /// The refresh rate of `mode` in Hz, a 16.16 number.
 fn refresh_rate(mode: &Mode) -> i64 {
     i64::from(mode.refresh) << 16
+}
+
+/// `width` over `height`, a 16.16 number.
+fn precise_ratio(width: i64, height: i64) -> i64 {
+    (width << 16) / height
+}
+
+/// The code of an aspect ratio, `AspectRatio`: the nearest of the ratios
+/// that displays of ours have, 4:3 and 16:9. The public list has 17 codes.
+fn aspect_ratio(width: i64, height: i64) -> i64 {
+    const CODES: [(i64, i64, i64); 2] = [(11, 4, 3), (15, 16, 9)];
+    let ratio = precise_ratio(width, height);
+    CODES
+        .into_iter()
+        .min_by_key(|(_, w, h)| (precise_ratio(*w, *h) - ratio).abs())
+        .map(|(code, _, _)| code)
+        .unwrap()
+}
+
+/// The dictionaries that the DCP sends of the display, each with its key,
+/// in the order in which the model sends them (mark D: no text records a
+/// firmware's order).
+pub fn dictionaries() -> Vec<(&'static str, Value)> {
+    vec![
+        ("DisplayAttributes", display_attributes()),
+        ("TimingElements", timing_elements(&MODES)),
+    ]
+}
+
+/// Words of 32 bits, as `ElementData` holds them.
+fn words(words: &[i64]) -> Value {
+    Value::Blob(
+        words
+            .iter()
+            .flat_map(|word| (*word as u32).to_le_bytes())
+            .collect(),
+    )
+}
+
+/// `ElementData` of a mode: 20 words that say its timing again. Each axis
+/// is the pixel repetition, the total, the active part, the sync width,
+/// the back porch, the front porch, the precise rate and the polarity.
+/// After both come a word that is 0 in every public sample, the pixel
+/// clock in Hz, the aspect ratio and the scan information.
+fn timing_data(mode: &Mode) -> Value {
+    let polarity = i64::from(mode.positive_syncs());
+    let axis = |axis: &Axis, rate: i64| {
+        let [total, active, sync, front] =
+            [axis.total, axis.active, axis.sync_width, axis.front_porch].map(i64::from);
+        let back = total - active - sync - front;
+        [0, total, active, sync, back, front, rate, polarity]
+    };
+    let (width, height) = (mode.horizontal.active, mode.vertical.active);
+    let mut data = Vec::with_capacity(20);
+    data.extend(axis(&mode.horizontal, line_rate(mode)));
+    data.extend(axis(&mode.vertical, refresh_rate(mode)));
+    data.extend([
+        0,
+        mode.clock_hz() as i64,
+        aspect_ratio(width.into(), height.into()),
+        SCAN_NONE,
+    ]);
+    words(&data)
 }
 
 /// One axis. `PreciseSyncRate` is the rate of its sync pulses, a 16.16
@@ -52,10 +130,32 @@ pub fn timing_elements(modes: &[Mode]) -> Value {
 
 fn timing_element(mode: &Mode) -> Value {
     let positive = mode.positive_syncs();
+    let (width, height) = (
+        i64::from(mode.horizontal.active),
+        i64::from(mode.vertical.active),
+    );
+    let standard = match mode.standard {
+        Standard::Vesa => STANDARD_VESA,
+        Standard::Cea => STANDARD_CEA,
+    };
     Value::dict([
         ("ID", Value::Int(mode.id.into())),
+        ("ElementType", Value::Int(TYPE_TIMING)),
+        ("ElementData", timing_data(mode)),
+        ("StandardType", Value::Int(standard)),
+        ("TimingType", Value::Int(TIMING_DETAILED)),
+        ("ScanInformation", Value::Int(SCAN_NONE)),
+        ("AspectRatio", Value::Int(aspect_ratio(width, height))),
+        (
+            "PreciseAspectRatio",
+            Value::Int(precise_ratio(width, height)),
+        ),
         ("IsVirtual", Value::Bool(false)),
         ("IsPreferred", Value::Bool(mode.preferred)),
+        ("IsInterlaced", Value::Bool(false)),
+        ("IsOverscanned", Value::Bool(false)),
+        ("IsPromoted", Value::Bool(false)),
+        ("IsSplit", Value::Bool(false)),
         ("Score", Value::Int(mode.score)),
         (
             "HorizontalAttributes",
@@ -66,6 +166,10 @@ fn timing_element(mode: &Mode) -> Value {
             axis_value(&mode.vertical, refresh_rate(mode), positive),
         ),
         ("ColorModes", Value::Array(vec![color_element()])),
+        ("ValidPixelEncodings", Value::Int(1 << ENCODING_RGB)),
+        // No mode needs compression and no colour mode is unsafe.
+        ("DSCRequiredColorElementIDs", Value::Array(Vec::new())),
+        ("UnsafeColorElementIDs", Value::Array(Vec::new())),
     ])
 }
 
@@ -77,7 +181,7 @@ fn color_element() -> Value {
         ("IsVirtual", Value::Bool(false)),
         ("Score", Value::Int(100)),
         ("Depth", Value::Int(8)),
-        ("PixelEncoding", Value::Int(0)),
+        ("PixelEncoding", Value::Int(ENCODING_RGB)),
         ("EOTF", Value::Int(0)),
         ("Colorimetry", Value::Int(16)),
         ("DynamicRange", Value::Int(0)),

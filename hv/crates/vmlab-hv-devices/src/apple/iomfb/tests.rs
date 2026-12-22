@@ -356,6 +356,18 @@ fn boot_1(ap: &mut Ap, d120: &Got) {
     ap.ack(d120, &[1]);
 }
 
+/// The tags of the transfers of the display's dictionaries: `D126`, a
+/// `D127` for each chunk of 4 KiB, and `D128`.
+fn transfer_tags() -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    for (_, value) in elements::dictionaries() {
+        tags.push("D126");
+        tags.extend(vec!["D127"; dict::serialize(&value).len().div_ceil(CHUNK)]);
+        tags.push("D128");
+    }
+    tags
+}
+
 /// The dictionaries the DCP sent through `D126` to `D128`, by key, each
 /// checked as the driver's `dcpep_cb_prop_*` check it.
 fn properties(ap: &mut Ap, mut message: u64) -> (BTreeMap<String, Vec<u8>>, u64) {
@@ -514,9 +526,7 @@ fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
 
     let mut expected: Vec<&str> = vec!["A401", "D120"];
     expected.extend(["A373", "A445", "A029", "A466", "A000", "A463"]);
-    for _ in 0..2 {
-        expected.extend(["D126", "D127", "D128"]);
-    }
+    expected.extend(transfer_tags());
     expected.extend(["A426", "A449", "A456", "A411"]);
     assert_eq!(ap.script, expected);
 
@@ -605,8 +615,6 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
             ),
         ])
     );
-    let modes = dict::serialize(&timing_elements(&MODES));
-    assert!(modes.len() <= CHUNK, "the modes of ours take one chunk");
     let long = transfer("k", &[7; 5000]);
     let tags: Vec<&str> = long.iter().map(|cb| cb.tag.as_str()).collect();
     assert_eq!(tags, ["D126", "D127", "D127", "D128"]);
