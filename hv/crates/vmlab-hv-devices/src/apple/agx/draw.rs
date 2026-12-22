@@ -2330,7 +2330,7 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
 /// descriptor takes unnormalised coordinates (card #2918), for
 /// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
 /// read or decode is left out: [`sampled`] refuses it by name.
-fn pixel_samplers(
+pub fn pixel_samplers(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
@@ -2370,6 +2370,42 @@ fn pixel_samplers(
         texture::decode_sampler(&bytes).is_ok_and(|s| s.pixel_coordinates)
     });
     slots
+}
+
+/// The samplers of a background program of interface `i` (G41, card
+/// #2929), each from the `Sampler` word of `words` that names its slot. The
+/// job's words that size a background program's sampler states are not
+/// read, so whether a border follows each sampler is not known: a slot
+/// that is not the first of its word, and a sampler of a custom border,
+/// are refused by name (GD8).
+pub fn background_samplers(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    i: &translate::Interface,
+) -> Result<Vec<SamplerUse>, String> {
+    let class = i.textures.first().map_or(Class::Float, |t| t.class);
+    let mut one = |ss: u32| -> Result<HostSampler, String> {
+        let at = slot_va(&words.samplers, ss, 0).ok_or("no word names it")?;
+        if !words.samplers.iter().any(|w| w.start == ss) {
+            return Err("it is not the first of its word".into());
+        }
+        let mut bytes = [0u8; SAMPLER_SIZE];
+        users
+            .read(slot, at, &mut bytes)
+            .map_err(|f| format!("at {at:#x}: {f}"))?;
+        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i);
+        sampling::host_sampler(&sampler, None, class, None)
+    };
+    i.samplers
+        .iter()
+        .map(|s| {
+            Ok(SamplerUse {
+                binding: s.binding,
+                sampler: one(s.slot).map_err(|e| format!("sampler {}: {e}", s.slot))?,
+            })
+        })
+        .collect()
 }
 
 /// The program of the USC word list at `list` (relative to the heap) for
@@ -3338,6 +3374,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let sampler = sampling::sampler_of_program(sampler, i);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {
