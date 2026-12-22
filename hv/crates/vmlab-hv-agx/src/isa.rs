@@ -1844,6 +1844,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.extend([
         Spec::new(Op::Icsel, "csel", (8, 10))
             .exact("0:6", "0010010")
+            // G50 of YC14 (card #2928, TR, Q9 = O1): bit 78 of the 10-byte
+            // form, the one after the high bits of the destination, in the
+            // long fragment shader of G40. Mesa's table and the applegpu
+            // documentation both end the destination at bit 77.
+            .unread("78")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -2716,6 +2721,20 @@ mod tests {
         // Mesa's, of the corpus: `hmul $r0l, ^r1l, ^r2l`, with that bit
         // set. Bit 39, the one after the second source, stays refused.
         taken_unread("9680c2400c00", "9680c2480c00", "9680c2408c00", 39);
+    }
+
+    #[test]
+    fn bit_78_of_icsel_is_taken_unread() {
+        // G50 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
+        // the same shader as G47, in the YC14 run c2928p6. The word is
+        // Mesa's, of the corpus: `csel r0, u2, 255, u2, 255, ult`, with
+        // that bit set. Bit 79 stays refused.
+        taken_unread(
+            "128184f10384f1333003",
+            "128184f10384f1333043",
+            "128184f10384f1333083",
+            79,
+        );
     }
 
     #[test]
