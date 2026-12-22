@@ -1329,6 +1329,37 @@ impl VmInstance {
         Ok(Some(hz))
     }
 
+    /// Say, once per start, that this host no longer offers the stable
+    /// invariant TSC an existing pin was taken under (§5.2): its TSC became
+    /// unstable, or the lab moved to another host. A warning and not a
+    /// refusal, and the pin stays, because a lab that worked must not stop. A
+    /// first start has no pin yet, and [`pinned_tsc_hz`](Self::pinned_tsc_hz)
+    /// refuses there.
+    async fn warn_unsteady_tsc(&self, output: Option<&crate::scripting::OutputSink>) {
+        let t = self.template();
+        let pinned = t.resolved.tsc.is_some()
+            && qemu::Accel::for_guest(&t.resolved.arch) == qemu::Accel::Kvm
+            && self.dirs.tsc_pin().exists();
+        if !pinned {
+            return;
+        }
+        let emulator = self.hv.emulator_binary(&t.resolved.arch);
+        let Some(problem) =
+            super::hypervisor::vmlab_hv::tsc::pinned_problem(Path::new(&emulator)).await
+        else {
+            return;
+        };
+        let line = format!(
+            "vm \"{}\": tsc = \"host\": {problem}. The VM starts with the TSC frequency it was \
+             pinned at (PRD §5.2)",
+            self.cfg.name
+        );
+        match output {
+            Some(output) => output(format!("warning: {line}\n")),
+            None => tracing::warn!("{line}"),
+        }
+    }
+
     /// The host GPU a `gpu {}` gets and the emulator environment that
     /// follows from it (PRD §5.2): the host config's GPU the lab's
     /// `host_gpu` names, else the host's default, resolved through sysfs. A
@@ -2520,6 +2551,7 @@ impl VmInstance {
         }
         lab.record_hypervisor(&self.cfg.name, selection.kind, migrating, output)
             .await?;
+        self.warn_unsteady_tsc(output).await;
         if !self.cfg.shares.is_empty() {
             lab.ensure_shares().await;
         }
