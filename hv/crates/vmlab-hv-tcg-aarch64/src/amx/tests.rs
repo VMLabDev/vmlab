@@ -513,3 +513,40 @@ fn vecfp_and_matfp_select_least_greatest_and_positive() {
     data(&mut out, 21, 4 << 42 | 5 << 47);
     assert_eq!(out, file);
 }
+
+// --- tables ----------------------------------------------------------------------
+
+#[test]
+fn genlut_finds_the_place_in_a_table_and_a_look_up_reads_it() {
+    let mut file = File::zero();
+    // Table X1: 0, 10, ..., 150. Values at X0: below the table, on an entry,
+    // between two, and above the last.
+    let table: [f32; 16] = std::array::from_fn(|n| n as f32 * 10.0);
+    put_f32(&mut file.x[ROW..], &table);
+    put_f32(&mut file.x, &[-1.0, 10.0, 25.0, 999.0]);
+    // Indices to Y2 (bit 25). Bit 26 does nothing when indices are made.
+    data(&mut file, 22, 1 << 60 | 1 << 26 | 1 << 25 | 2 << 20);
+    // -1 becomes 15 in 4 bits, then 1, 2 and 15; the other values are 0.
+    assert_eq!(get(&file.y, 2 * ROW, 8), 0xf21f);
+    assert!(file.y[2 * ROW + 8..3 * ROW].iter().all(|byte| *byte == 0));
+    // Look them up (mode 11: 4 bits, lanes of 32) into Z row 40.
+    let look = 11 << 53 | 1 << 60 | 1 << 26 | 40 << 20 | 1 << 10 | 128;
+    data(&mut file, 22, look);
+    let row = [0, 1, 2, 3, 4].map(|lane| f32_at(&file, 40, lane));
+    assert_eq!(row, [150.0, 10.0, 20.0, 150.0, 0.0]);
+    // Indices of 5 bits cross bytes: mode 15, lanes of 8 bits.
+    let mut file = File::zero();
+    for (at, byte) in file.y[..64].iter_mut().enumerate() {
+        *byte = at as u8 + 100;
+    }
+    file.x[0] = 0b0110_0010; // the indices 2 and 0b.011
+    file.x[1] = 0b0000_0010; // ... with 0b10 above: 0b10011
+    data(&mut file, 22, 15 << 53 | 1 << 59 | 3 << 20);
+    assert_eq!(file.x[3 * ROW..3 * ROW + 3], [102, 119, 100]);
+    // Lanes of 64 bits: an index above 7 wraps.
+    let mut file = File::zero();
+    file.y[8] = 0xaa;
+    file.x[0] = 9;
+    data(&mut file, 22, 10 << 53 | 1 << 59 | 3 << 20);
+    assert_eq!(file.x[3 * ROW], 0xaa);
+}

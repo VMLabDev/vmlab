@@ -47,6 +47,7 @@ use crate::sysreg::{Extensions, encoding};
 mod extract;
 mod float;
 mod integer;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -355,7 +356,7 @@ impl Transfer {
     }
 }
 
-/// Run the operation `operation` with `operand` on the registers.
+/// Run the operation 8 to 22 with `operand` on the registers.
 pub fn data(file: &mut File, operation: u8, operand: u64) {
     match operation {
         8 => extract::rows(file, operand),
@@ -371,6 +372,7 @@ pub fn data(file: &mut File, operation: u8, operand: u64) {
         19 => float::vector(file, operand),
         20 => integer::matrix(file, operand),
         21 => float::matrix(file, operand),
+        22 => table::run(file, operand),
         _ => {}
     }
 }
