@@ -763,6 +763,7 @@ pub fn texel_format(
         bytes,
         encoding,
         srgb,
+        toward_zero: false,
         store_swizzle,
         load_swizzle,
     };

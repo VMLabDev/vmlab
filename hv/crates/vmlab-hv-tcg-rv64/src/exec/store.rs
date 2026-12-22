@@ -13,19 +13,25 @@
 //!
 //! A block is looked up in both generations. The first lookup of a block of
 //! the old one in a window (the time between two turns, `Translated::seen`)
-//! notes its key, and the inserts after it move the noted blocks. The owner
-//! unlinks every block when the store turned, since compiled code may link
-//! to the blocks that left, and the jump cache may hold them.
+//! notes its key, and the inserts after it move the noted blocks. Compiled
+//! code that goes from block to block makes no lookup, so the owner cuts
+//! every link after a turn, a few at each insert: a block that still runs is
+//! then looked up, and noted.
 //!
-//! No work of a turn is proportional to the store (card #2948): the blocks
-//! that left are freed a few at a time by the inserts after the turn. At
-//! 256 MiB, a turn that walked the generation and freed it at once stopped
-//! the hart for 170 to 330 ms, and every hart that waited for it.
+//! No work of a turn is proportional to the store (cards #2948 and #2967).
+//! The blocks of the old generation leave one at a time, at the inserts after
+//! the turn. No lookup finds them from the turn on, so nothing links to them
+//! or puts them into the jump cache, which the owner empties at the turn. A
+//! link that was made before leads to a whole block with the right code
+//! until the block leaves: the owner cuts every link to it, and then it is
+//! freed. At 256 MiB, a turn that freed the generation at once stopped the
+//! hart for 170 to 330 ms, and one that cut every link for up to 39 ms, and
+//! every hart that waited for it.
 
 use super::{Translated, jit::BlockKey};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
+use vmlab_hv_tcg_ir::native::fasthash::SplitMap;
 
 /// The bytes of the young generation of a hart's store when neither the
 /// host nor `VMLAB_HV_JIT_STORE_MIB` names another: the store holds twice
@@ -39,7 +45,7 @@ const MOVES: usize = 16;
 /// One generation of the store.
 #[derive(Default)]
 struct Generation {
-    blocks: HashMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>,
+    blocks: SplitMap<BlockKey, Box<Translated>, BuildHasherDefault<super::KeyHasher>>,
     /// The key of every block that was put into it, once each, for
     /// `Store::free_retired`: a map gives up its blocks one at a time only
     /// by their keys.
@@ -75,8 +81,9 @@ pub(super) fn budget_from_environment() -> usize {
 pub(super) struct Store {
     young: Generation,
     old: Generation,
-    /// The generation that left at the last turn, as far as it is not freed
-    /// yet. No lookup finds a block of it.
+    /// The generation that leaves since the last turn, as far as it has not
+    /// left yet. No lookup finds a block of it. When the last block left, its
+    /// maps wait here, empty, for the next young generation.
     retired: Generation,
     /// The blocks of `old` that were used in this window and are not moved
     /// into `young` yet.
@@ -119,7 +126,7 @@ impl Store {
         [&self.young, &self.old, &self.retired]
     }
 
-    /// The blocks in the store, and those that left it and are not freed.
+    /// The blocks in the store, and those of them that leave it.
     pub fn len(&self) -> usize {
         self.generations()
             .map(|part| part.blocks.len())
@@ -159,6 +166,14 @@ impl Store {
         Some(block)
     }
 
+    /// The blocks that a lookup finds.
+    pub fn found(&self) -> impl Iterator<Item = &Translated> {
+        [&self.young, &self.old]
+            .into_iter()
+            .flat_map(|part| part.blocks.values())
+            .map(|block| &**block)
+    }
+
     /// Every block of `len`.
     pub fn values(&self) -> impl Iterator<Item = &Translated> {
         self.generations()
@@ -178,9 +193,9 @@ impl Store {
 
     /// Put `block` in the store under `key`. The block is in the young
     /// generation, at a place that the next insert may move but its `Box`
-    /// keeps. When the store turned, the owner unlinks every block before
-    /// the next insert: that one frees the first of the blocks that left.
-    /// `freed` sees each block before it is freed.
+    /// keeps. When the store turned, the owner empties the jump cache before
+    /// code runs, and cuts the links of now a few at a time. `freed` sees
+    /// each block that leaves before it is freed, and cuts every link to it.
     pub fn insert(
         &mut self,
         key: BlockKey,
@@ -224,7 +239,8 @@ impl Store {
         self.moved = 0;
         // The noted blocks are in the old generation, so they move before
         // it retires.
-        let ended = std::mem::take(&mut self.young);
+        let empty = std::mem::take(&mut self.retired);
+        let ended = std::mem::replace(&mut self.young, empty);
         self.move_used(MOVES);
         self.used.get_mut().clear();
         self.retired = std::mem::replace(&mut self.old, ended);
@@ -264,7 +280,6 @@ impl Store {
         let mut done = 0;
         while done < bytes {
             let Some(key) = self.retired.keys.pop() else {
-                self.retired = Generation::default();
                 return;
             };
             // A key whose block went on into the young generation counts as
