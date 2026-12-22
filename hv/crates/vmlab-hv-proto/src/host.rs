@@ -9,6 +9,16 @@ pub struct HostFacts {
     pub tsc_khz: Option<u32>,
     /// CPUID.80000007H:EDX[8] on the host CPU.
     pub invariant_tsc: bool,
-    /// KVM_GET_TSC_KHZ succeeded with a nonzero frequency.
+    /// KVM trusts the host TSC as a clock (`KVM_CLOCK_TSC_STABLE`) and knows
+    /// its frequency.
     pub stable_tsc: bool,
+}
+
+impl HostFacts {
+    /// Whether a guest may be shown the invariant TSC. The CPUID bit alone is
+    /// not enough: on a host whose TSC Linux marked unstable, KVM moves the
+    /// TSC offset of each vCPU.
+    pub fn offers_invariant_tsc(&self) -> bool {
+        self.kvm && self.invariant_tsc && self.stable_tsc
+    }
 }
