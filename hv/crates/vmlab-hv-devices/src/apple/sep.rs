@@ -285,9 +285,11 @@ pub const CONTROL_REQUEST_14: u8 = 0x14;
 /// request's tag, and parameter and data 0. Without it the 13.5 kernel
 /// panics 15 s after the request.
 pub const CONTROL_SLEEP: u8 = 0xc;
-/// The two parameters of [`CONTROL_SLEEP`] that T6 has: a sleep in which the
-/// SEP keeps its state, and one before a hibernation image.
-pub const SLEEP_KINDS: [u8; 2] = [2, 3];
+/// The parameters of [`CONTROL_SLEEP`]. T6 has 2, a sleep in which the SEP
+/// keeps its state, and 3, one before a hibernation image. The 13.5 kernel
+/// sends 4 at a power-off (mark TR, card #2962, stop G144: a trace of a
+/// boot) and panics 15 s later without an answer, as it does for 2.
+pub const SLEEP_KINDS: [u8; 3] = [2, 3, 4];
 /// What the SEP says, unasked, when the first message after its sleep wakes
 /// it, in this order (T6). That message only rings: T6 found another content
 /// at each sleep, and nothing answers it.
