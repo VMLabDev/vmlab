@@ -4163,7 +4163,11 @@ fn usb_port(
         if input.keyboard {
             hub.attach(
                 KEYBOARD_HUB_PORT,
-                Box::new(Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT))),
+                Box::new(
+                    // macOS sets an idle rate, and each report costs the
+                    // emulated guest milliseconds (card #2923).
+                    Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT)).quiet_at_rest(),
+                ),
             )
             .map_err(unavailable("xhci"))?;
             log::info!("apple: the USB keyboard behind the hub in type C port {port}");
