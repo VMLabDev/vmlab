@@ -18,7 +18,19 @@ pacman -Q vulkan-swrast vulkan-icd-loader
 icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
 [[ -f "${icds[0]}" ]] || { echo "no lavapipe ICD" >&2; exit 1; }
 cd /tmp
-echo "agx-render: 0 listed exceptions"
 LD_LIBRARY_PATH=/virgl VK_DRIVER_FILES="${icds[0]}" VMLAB_HV_TEST_REQUIRE_VULKAN=1 \
-	/in/devices apple::agx::render_tests:: --nocapture --test-threads 1
+	/in/devices apple::agx::render_tests:: --show-output --test-threads 1
+' 2>&1 | awk '
+	/^---- .* stdout ----$/ { name = $2 }
+	/^SKIP/ { skipped[++n] = name ": " $0 }
+	/^agx render test on / { if (opened++) next }
+	{ print }
+	END {
+		print "agx-render: " n+0 " listed capability skips within tests"
+		for (i = 1; i <= n; i++) print skipped[i]
+		if (!opened) {
+			print "agx-render: no render test opened a device" > "/dev/stderr"
+			exit 1
+		}
+	}
 '
