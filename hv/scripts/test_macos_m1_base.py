@@ -25,6 +25,7 @@ FAKE = """#!{python}
 import json, os, socket, struct, sys, time
 desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
 open(desc["disks"][0]["path"], "ab").write(b"booted")
+if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
 s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
 def send(kind, channel, body): c.sendall(b"VMLB" + struct.pack("<IBI", len(body), kind, channel) + body)
 buf = b""; n = 0
@@ -100,7 +101,7 @@ class Boots(unittest.TestCase):
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
         self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="software", limit=30.0)
+                                    render="software", limit=30.0, tries=1)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
@@ -111,6 +112,13 @@ class Boots(unittest.TestCase):
     def make(self, end):
         with mock.patch.dict(os.environ, FAKE_END=end), contextlib.redirect_stdout(io.StringIO()):
             return BASE.make(self.args)
+
+    def test_a_panic_before_the_agent_answers_is_named(self):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_END="early"), contextlib.redirect_stdout(output):
+            self.assertIn("no boot made a base", BASE.make(self.args))
+        self.assertIn("the guest panicked", output.getvalue())
+        self.assertNotIn("the agent answered", output.getvalue())
 
     def test_a_guest_that_powers_off_leaves_a_base_that_a_run_copies(self):
         self.assertIsNone(self.make("off"))
@@ -126,9 +134,11 @@ class Boots(unittest.TestCase):
         self.assertEqual(self.args.out.read_bytes(), base.read_bytes())
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
+        self.args.tries = 2
         for end in ["exit", "panic", "hang"]:
             self.args.work = self.root / end
-            self.assertIn("no base", self.make(end))
+            self.assertIn("no boot made a base", self.make(end))
+            self.assertEqual(sorted(log.name for log in (self.args.work / "making").iterdir()), ["1", "2"])
             self.assertEqual(list(self.args.work.glob("*.img")), [], end)
 
 

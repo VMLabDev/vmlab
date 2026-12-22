@@ -96,10 +96,10 @@ def settled(loads):
 
 def clean_end(code, log, serial, asked):
     """None when the guest went off in order, else why its disk is no base."""
-    if not asked:
-        return "the guest ended before it was asked to shut down"
     if PANIC in serial:
         return "the guest panicked"
+    if not asked:
+        return "the guest was never asked to shut down"
     if code is None:
         return "the guest did not power off in time"
     if code != 0:
@@ -242,10 +242,10 @@ def boot(args, disk, run):
             time.sleep(0.1)
         if going():
             agent = Agent(run / "agent.sock")
-        while going() and not agent.hello(20):
-            pass
-        facts["agent"] = since()
-        print(f"the agent answered at {since()} s", flush=True)
+        while going() and "agent" not in facts:
+            if agent.hello(20):
+                facts["agent"] = since()
+                print(f"the agent answered at {since()} s", flush=True)
         if going():
             agent.run(AWAKE, 60)
         before = None
@@ -303,14 +303,22 @@ def make(args):
     if base.exists():
         return f"{base} is there already: remove it for a new one"
     try:
-        run.mkdir(parents=True)
+        work.mkdir(parents=True, exist_ok=True)
+        run.mkdir()
     except FileExistsError:
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
-        copy(args.disk, disk)
-        facts, why = boot(args, disk, run)
-        if why:
-            return f"no base: {why} ({json.dumps(facts)}). The logs are in {run}"
+        for number in range(1, args.tries + 1):
+            log = run / str(number)
+            log.mkdir()
+            disk.unlink(missing_ok=True)
+            copy(args.disk, disk)
+            facts, why = boot(args, disk, log)
+            if not why:
+                break
+            print(f"boot {number}: no base: {why} ({json.dumps(facts)}). The logs are in {log}", flush=True)
+        else:
+            return "no boot made a base"
         (work / "base.json").write_text(json.dumps(facts) + "\n")
         os.chmod(disk, 0o400)
         disk.rename(base)
@@ -342,6 +350,7 @@ def main():
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the render node of the GPU, or software")
     verb.add_argument("--limit", type=float, default=1700.0, help="the most seconds of the whole boot")
+    verb.add_argument("--tries", type=int, default=3, help="the most boots: a slow one can end in a watchdog (S30)")
     verb.set_defaults(action=make)
     verb = verbs.add_parser("use", help="copy the base for one run")
     verb.add_argument("--work", type=Path, required=True)
