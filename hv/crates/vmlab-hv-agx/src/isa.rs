@@ -1597,8 +1597,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Hfma, "hfma", (6, 8))
             .exact("0:5", "110110")
             // G34 of YC10 (TR, Q9 = O1): bit 51 of the 8-byte form, in the
-            // fragment shaders of the window server's draws.
-            .unread("51")
+            // fragment shaders of the window server's draws. G47 (card
+            // #2928, TR, Q9 = O1): bit 39, the one after the second
+            // source as bit 51 is the one after the third, in the long
+            // fragment shader of G40. Mesa's table and the applegpu
+            // documentation both end the source at bit 38.
+            .unread("39 51")
             .dest(Dhalf, DEST1)
             .src(Half, HSRC1)
             .src(Half, HSRC2)
@@ -2664,6 +2668,21 @@ mod tests {
             "3680c0000108c800",
             "3680c0000108d000",
             52,
+        );
+    }
+
+    #[test]
+    fn bit_39_of_hfma_is_taken_unread() {
+        // G47 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
+        // a long fragment shader of the window server's draws in the YC14
+        // run c2928p2. The word is Mesa's, of the corpus: `hfma r0l, ^r0l,
+        // 0.25, -3.0`, with that bit set. Bit 27, the one after the first
+        // source, stays refused.
+        taken_unread(
+            "3680c0000108c000",
+            "3680c0008108c000",
+            "3680c0080108c000",
+            27,
         );
     }
 
