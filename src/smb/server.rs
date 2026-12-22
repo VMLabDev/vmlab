@@ -616,8 +616,8 @@ mod tests {
     /// Start smbd on the first port of `ports` it can bind. A port from
     /// [`free_high_port`] is released before the start reserves it, so a
     /// parallel test can take it in between. A start that lost its port is
-    /// retried on the next one. The server is
-    /// returned once its port accepts, or after 20 s for the caller to judge.
+    /// retried on the next one. The server is returned once its port
+    /// accepts, or after 20 s for the caller to judge.
     fn spawn_on_a_free_port(
         mut ports: impl Iterator<Item = u16>,
         config_for: impl Fn(u16) -> SmbConfig,
@@ -730,8 +730,6 @@ mod tests {
                 "{second:?}"
             );
         }
-        drop(smbd);
-        drop(reserve_port(port).unwrap());
     }
 
     #[test]
