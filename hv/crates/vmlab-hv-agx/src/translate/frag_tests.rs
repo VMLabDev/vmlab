@@ -889,10 +889,9 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
 
-/// G41 (card #2918, GPU YC12): a sample at `auto_lod` through a sampler of
+/// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
-/// a sampler has; Vulkan allows no implicit level with it, and on RADV the
-/// implicit one ran until the host lost its device (run kyr1). The word is
+/// a sampler has; Vulkan allows no implicit level with it. The word is
 /// Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`. A
 /// bias, which only an implicit level has, is refused by name.
 #[test]

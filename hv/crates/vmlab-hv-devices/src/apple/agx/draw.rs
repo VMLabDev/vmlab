@@ -2239,7 +2239,7 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
 }
 
 /// The sampler state slots that `program` samples through and whose
-/// descriptor takes unnormalised coordinates (G41, card #2918), for
+/// descriptor takes unnormalised coordinates (card #2918), for
 /// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
 /// read or decode is left out: [`sampled`] refuses it by name.
 fn pixel_samplers(
@@ -3220,7 +3220,6 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
-            let sampler = sampling::sampler_of_program(sampler, i);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {

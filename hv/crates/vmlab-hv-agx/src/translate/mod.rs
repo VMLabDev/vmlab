@@ -246,7 +246,7 @@ pub struct Bindings {
     /// heap.
     pub heap_samplers: u32,
     /// The sampler state slots whose sampler takes unnormalised
-    /// coordinates (G41, card #2918). Such a sampler reads the base level
+    /// coordinates (card #2918). Such a sampler reads the base level
     /// alone, and Vulkan allows no sample at an implicit level with it: a
     /// sample at `auto_lod` through one is at level 0.
     pub pixel_samplers: Vec<u32>,

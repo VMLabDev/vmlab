@@ -8148,15 +8148,14 @@ fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
     assert!(drawn[0] == drawn[1], "the flag changed a pixel");
 }
 
-/// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates whose
-/// comparison is enabled and `Never`, as Apple's driver writes it for the
-/// window server's draws (YC10 run s2, YC12 run kyp2), in a program whose
-/// `smpf` has no reference: each pixel reads the texel its centre names.
+/// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
+/// unnormalised coordinates, which has the base level alone: each pixel
+/// reads the texel its centre names.
 /// The program is [`lod_main`]'s with its scale 1 for 0.5, and Mesa's
 /// `smpf` at `auto_lod` with no level query; the texture is 3 by 3, R8,
 /// linear, each texel another value.
 #[test]
-fn unnormalised_coordinates_with_an_unused_comparison_read_the_texel_they_name() {
+fn unnormalised_coordinates_at_auto_lod_read_the_texel_they_name() {
     use super::cmdbuf::by_name;
     use super::miptree::{Element, Shape, Tiling};
     use super::texture::encode_texture;
@@ -8191,8 +8190,6 @@ fn unnormalised_coordinates_with_an_unused_comparison_read_the_texel_they_name()
         ("Maximum LOD", 0),
         ("Maximum anisotropy", 1),
         ("Pixel coordinates", 1),
-        ("Compare func", 7),
-        ("Compare enable", 1),
     ]);
     let scene = lod_scene(2, 0.0, 0);
     let put = |va: u64, bytes: &[u8]| {

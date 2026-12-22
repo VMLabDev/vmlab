@@ -684,7 +684,7 @@ impl Tx<'_> {
         // lowers an implicit level outside a fragment shader to level 0
         // before it writes the `auto_lod`, so any kernel's samples level 0,
         // a shadow sample's too.
-        // G41 (card #2918): the sampler of unnormalised coordinates has the
+        // Card #2918: the sampler of unnormalised coordinates has the
         // base level alone.
         let pixel = sampler.kind == Kind::Ss
             && self

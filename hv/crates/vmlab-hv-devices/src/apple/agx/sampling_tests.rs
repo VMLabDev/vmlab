@@ -4,13 +4,12 @@
 //! kind, and each refusal.
 
 use ash::vk;
-use vmlab_hv_agx::translate::{Class, Image, Interface};
+use vmlab_hv_agx::translate::{Class, Image};
 
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
     Chan, Decoded, HostBorder, custom_border, host_format, host_image, host_sampler, sampler_flags,
-    sampler_of_program,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
@@ -605,40 +604,6 @@ fn unnormalised_coordinates_are_the_hosts_on_the_base_level() {
         why.contains("unnormalised") && why.contains("comparison"),
         "{why}"
     );
-}
-
-/// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with
-/// a comparison enabled, as Apple's driver writes the samplers of the
-/// window server's draws (YC10 run s2, YC12 run kyp2: `Never`, 7), in a
-/// program with no sample of a reference is one with no comparison. With
-/// such a sample, or with a table of computed textures, it stays refused.
-#[test]
-fn a_comparison_that_no_sample_of_the_program_asks_for_is_not_the_samplers() {
-    let mut s = sampler();
-    s.pixel_coordinates = true;
-    s.wrap = [Wrap::ClampToEdge; 3];
-    s.compare = Some(7);
-    let color = image(1, false, Class::Float);
-    let depth = Image {
-        slot: 1,
-        depth: true,
-        ..color
-    };
-    let program = |textures: Vec<Image>, table_images| Interface {
-        textures,
-        table_images,
-        ..Interface::default()
-    };
-    let used = sampler_of_program(s, &program(vec![color], 0));
-    assert_eq!(used, Sampler { compare: None, ..s });
-    let h = host_sampler(&used, None, Class::Float, None).unwrap();
-    assert!(h.unnormalised && h.compare.is_none());
-    for i in [program(vec![color, depth], 0), program(vec![color], 1)] {
-        let used = sampler_of_program(s, &i);
-        assert_eq!(used, s);
-        let why = host_sampler(&used, None, Class::Float, None).unwrap_err();
-        assert!(why.contains("comparison"), "{why}");
-    }
 }
 
 #[test]
