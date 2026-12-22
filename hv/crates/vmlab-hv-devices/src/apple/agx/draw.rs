@@ -2458,7 +2458,9 @@ pub fn background_samplers(
         .map(|s| {
             Ok(SamplerUse {
                 binding: s.binding,
-                sampler: one(s.slot).map_err(|e| format!("sampler {}: {e}", s.slot))?,
+                sampler: one(s.slot)
+                    .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+                    .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
         })
         .collect()
@@ -2730,7 +2732,7 @@ fn build(
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
                 .iter()
-                .filter(|t| background::class(t.format) == Class::Float)
+                .filter(|t| t.format.is_word_float())
                 .map(|t| t.index)
                 .collect(),
             // G45: a raw `i16` store of a target of 16-bit floats is its
@@ -3454,7 +3456,9 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        let sampler = one(users, ss)
+            .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+            .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
             binding: s.binding,
             sampler,

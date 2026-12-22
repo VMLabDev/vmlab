@@ -191,7 +191,7 @@ pub struct Bindings {
     pub tile: Vec<(u32, u32)>,
     /// The samples per pixel of the tile and its images.
     pub samples: u32,
-    /// The render targets whose format holds floats (GZ26b3): a `st_tile`
+    /// The render targets whose format holds 32-bit floats (GZ26b3): a `st_tile`
     /// of format `i32` into one writes the bits of 32-bit floats, as Mesa
     /// stores a format whose tilebuffer form is `r32_uint` (a clear of
     /// `r32g32b32a32_float` copies the clear colour's words), so the
@@ -450,6 +450,14 @@ pub struct Interface {
     /// [`Interface::samplers`], or the slot of a texture in the memory
     /// form ([`MEMORY_SLOT`]).
     pub descriptors: Vec<Descriptor>,
+    /// G71 (card #2944): the slots of the textures a kernel samples with
+    /// `rw`, which marks an image that kernels write too, and that a thread
+    /// can reach after it wrote an image. The renderer samples a copy taken
+    /// before the launch, so it refuses one of them that the launch itself
+    /// writes. A sample that is before every write of its thread is not
+    /// here: no public source orders it after the write of another thread
+    /// that no barrier puts before it.
+    pub rw_samples: Vec<u32>,
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,
@@ -655,6 +663,9 @@ pub fn translate(
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
+    if stage == Stage::Kernel {
+        t.ks.late_samples = flow::late_samples(program);
+    }
     t.by_address = program
         .preamble
         .iter()
