@@ -821,3 +821,25 @@ fn an_8_bit_unorm_texture_of_one_or_two_channels_widens_to_16_bits_of_the_same_v
     kept(0x28, 0, false, 4);
     kept(0x09, 0, false, 2);
 }
+
+/// G52 (card #2943), mark TR: each pixel of an image of two planes takes
+/// its own byte of the first and the pair of its 2 by 2 square of the
+/// second. The bytes are our own.
+#[test]
+fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
+    let first = [1, 2, 3, 4, 5, 6, 7, 8];
+    let second = [10, 20, 30, 40];
+    let got = super::sampling::join_planes(&[&first[..], &second].concat(), 4);
+    let want: Vec<u8> = [
+        [1, 10, 20, 255],
+        [2, 10, 20, 255],
+        [3, 30, 40, 255],
+        [4, 30, 40, 255],
+        [5, 10, 20, 255],
+        [6, 10, 20, 255],
+        [7, 30, 40, 255],
+        [8, 30, 40, 255],
+    ]
+    .concat();
+    assert_eq!(got, want);
+}
