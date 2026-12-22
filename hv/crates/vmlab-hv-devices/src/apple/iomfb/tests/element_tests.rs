@@ -271,3 +271,22 @@ fn the_transport_is_a_dictionary_of_its_own_and_ends_in_hdmi() {
         ])
     );
 }
+
+/// The 13.5 driver refuses a dictionary in which a container ends in an
+/// empty one: measured with made-up values in one short start of the guest.
+/// None of ours does, and `TimingElements`, which has empty arrays, may
+/// take more than one chunk.
+#[test]
+fn no_dictionary_of_the_display_ends_in_an_empty_array() {
+    let empty = || dict::Value::Array(Vec::new());
+    let one = || dict::Value::Int(1);
+    let last = dict::Value::dict([("b", one()), ("a", empty())]);
+    assert!(dict::ends_in_an_empty_one(&last));
+    let nested = dict::Value::Array(vec![last, one()]);
+    assert!(dict::ends_in_an_empty_one(&nested));
+    let first = dict::Value::dict([("a", empty()), ("b", one())]);
+    assert!(!dict::ends_in_an_empty_one(&first));
+    for (key, value) in dictionaries() {
+        assert!(!dict::ends_in_an_empty_one(&value), "{key}");
+    }
+}

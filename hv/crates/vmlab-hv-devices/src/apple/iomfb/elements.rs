@@ -160,6 +160,10 @@ fn timing_element(mode: &Mode) -> Value {
         ("IsPromoted", Value::Bool(false)),
         ("IsSplit", Value::Bool(false)),
         ("Score", Value::Int(mode.score)),
+        // No mode needs compression and no colour mode is unsafe. An empty
+        // array is never the last item (`dict::serialize`).
+        ("DSCRequiredColorElementIDs", Value::Array(Vec::new())),
+        ("UnsafeColorElementIDs", Value::Array(Vec::new())),
         (
             "HorizontalAttributes",
             axis_value(&mode.horizontal, line_rate(mode), positive),
@@ -170,9 +174,6 @@ fn timing_element(mode: &Mode) -> Value {
         ),
         ("ColorModes", Value::Array(vec![color_element()])),
         ("ValidPixelEncodings", Value::Int(1 << ENCODING_RGB)),
-        // No mode needs compression and no colour mode is unsafe.
-        ("DSCRequiredColorElementIDs", Value::Array(Vec::new())),
-        ("UnsafeColorElementIDs", Value::Array(Vec::new())),
     ])
 }
 
