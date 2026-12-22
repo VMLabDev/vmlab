@@ -823,18 +823,19 @@ MSG
     the guest restarts, and slow from then on. Two things cause it. In the
     first minutes after that restart Windows Defender scans the system, on
     any host: wait until the CPU load falls. The other is a host whose own KVM
-    is nested, as under WSL 2. Such a host has no shadow VMCS, so the Windows
-    hypervisor leaves the guest for each field of the VMCS it reads or writes.
+    is nested, as under WSL 2. There every exit of the guest is costly, and the
+    Windows hypervisor makes many: one for each clock read of Windows without
+    an invariant TSC, and one for each field of the VMCS it reads or writes.
   DOC
   p <<DOC
-    vmlab-hv offers the guest the enlightened VMCS for this, which keeps those
-    fields in guest memory. It needs an Intel host, `hyperv` left on, no
-    `cpu_model`, and a KVM with Hyper-V support. An online snapshot keeps the
-    CPU it was taken with: one from before the upgrade of vmlab that brought
-    this restores only into a stopped VM, and runs without the enlightened
-    VMCS until the VM is stopped and started again. A guest hypervisor
-    under WSL 2 stays slower than on a Linux host without a hypervisor below
-    it, and vmlab is not tested there.
+    vmlab-hv offers such a guest an invariant TSC and the enlightened VMCS,
+    which avoid both. They need an Intel host and `hyperv` left on, and each
+    needs the host to have it: `vmlab-hv --probe` must print
+    `"invariant_tsc":true`, and KVM must be built with Hyper-V support. An
+    online snapshot keeps the CPU it was taken with: one from before the
+    upgrade of vmlab that brought this restores only into a stopped VM, and
+    runs without them until the VM is stopped and started again. vmlab is not
+    tested with a guest hypervisor on a WSL 2 host.
   DOC
 
   h2 "An idle Windows guest costs host CPU"

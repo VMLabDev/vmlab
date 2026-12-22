@@ -506,9 +506,10 @@ On an Intel host the guest's firmware (OVMF or SeaBIOS) locks the
 `IA32_FEATURE_CONTROL` MSR with VMX enabled, so Windows sees virtualisation
 enabled in the firmware. The guest's CPU also leaves out XSAVES, which stops the
 Windows hypervisor under nested KVM. With both, Hyper-V, WSL 2 and VBS start.
-A Windows guest on an Intel host is also offered the enlightened VMCS, with
-which its hypervisor leaves the guest far less often. That matters most when
-the host's KVM is nested itself, as it is under WSL 2: see
+A Windows guest on an Intel host is also offered the enlightened VMCS and the
+host's invariant TSC, with which its hypervisor leaves the guest far less
+often. That matters most when the host's KVM is nested itself, as it is under
+WSL 2: see
 [A Windows guest is slow after its hypervisor starts](apx_troubleshooting).
 DOC
 
