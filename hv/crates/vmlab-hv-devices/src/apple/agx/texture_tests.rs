@@ -778,6 +778,64 @@ fn texture_refusals() {
     assert!(decode_texture(&b).unwrap_err().contains("extended"));
 }
 
+/// A descriptor of our own of a texture of two planes (G52, card #2943),
+/// 16 by 6: the first plane at `first` with a stride of 32, the second at
+/// `second` with one of 48, channels as the 24 launches of card #2943
+/// swizzle them (R from channel 2, G from 0, B from 1, A one).
+pub(super) fn two_planes(first: u64, second: u64) -> Vec<u8> {
+    let mut sh = shape(Tiling::Linear, Element::pixel(1), 16, 6);
+    sh.linear_stride = 32;
+    let mut raw = encode_texture(&Texture {
+        channels: super::texture::PLANES_420,
+        swizzle: [2, 0, 1, 4],
+        address: first,
+        ..texture(sh, Dimension::D2)
+    });
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(127, 1, 1);
+    set(128, 36, second >> 4);
+    set(164, 16, (48 - 16) / 16);
+    raw
+}
+
+/// G52 (card #2943, GPU YC18), mark TR: `Channels` 66 is an 8-bit plane
+/// and one of two 8-bit channels of half its sides, whose address and
+/// stride are in the extended word. Every other form is refused by name.
+#[test]
+fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
+    use super::texture::second_plane;
+    let raw = two_planes(0x15_0000_0040, 0x15_0000_4000);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!((t.shape.linear_stride, t.shape.layers), (32, 1));
+    // To the last element, as every linear image.
+    assert_eq!(t.miptree().unwrap().size, 32 * 5 + 16);
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!(va, 0x15_0000_4000);
+    assert_eq!((tree.shape.width, tree.shape.height), (8, 3));
+    assert_eq!(tree.shape.element, Element::pixel(2));
+    assert_eq!((tree.shape.linear_stride, tree.size), (48, 48 * 2 + 16));
+    // One plane has no second.
+    let one = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
+    assert_eq!(second_plane(&encode_texture(&one), &one), Ok(None));
+    for (start, size, v, why) in [
+        (0, 4, 3, "that is not a plain 2D image"),
+        (4, 2, 2, "that is not linear"),
+        (127, 1, 0, "that is not linear"),
+        (60, 4, 1, "with more than one level"),
+        (13, 3, 2, "of a type other than unorm"),
+        (108, 1, 1, "of a type other than unorm"),
+        (28, 14, 14, "of an odd width or height"),
+        (42, 14, 4, "of an odd width or height"),
+        (180, 1, 1, "bits set past its second stride"),
+        (191, 1, 1, "bits set past its second stride"),
+    ] {
+        let mut b = raw.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        let err = decode_texture(&b).unwrap_err();
+        assert!(err.contains(why), "bit {start}: {err}");
+    }
+}
+
 #[test]
 fn elements_of_every_channels_value() {
     let channels = super::cmdbuf_table::CHANNELS.values;

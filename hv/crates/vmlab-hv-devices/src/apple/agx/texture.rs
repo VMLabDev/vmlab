@@ -45,13 +45,21 @@ pub enum Dimension {
     CubeArray,
 }
 
+/// The `Channels` of an image of two planes (G52, card #2943), mark TR: an
+/// 8-bit first plane, and a second one of half its width and height whose
+/// pixels are two 8-bit channels. No public source names the value.
+/// Channel 0 is the first plane's, channels 1 and 2 are the second's:
+/// what the swizzle of the descriptors names, R from channel 2, G from 0, B
+/// from 1 and A one, is then Vulkan's `G8_B8R8_2PLANE_420_UNORM`.
+pub const PLANES_420: u64 = 0x42;
+
 /// The element of each value of `Channels`, or `None` for one that Mesa's
 /// format table does not name for a sampled image (the 4:2:2 and PVRTC
 /// values).
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
-        // R8
-        0x00 => Element::pixel(1),
+        // R8, and the first plane of two (G52)
+        0x00 | PLANES_420 => Element::pixel(1),
         // R16, R8G8, the 16-bit packed
         0x09..=0x0e => Element::pixel(2),
         // R32 .. R8G8B8A8
@@ -191,6 +199,36 @@ pub fn buffer_elements(descriptor: &[u8], t: &Texture) -> Option<u64> {
     buffer.then(|| size + s.get("Buffer offset (sw)"))
 }
 
+/// G52 (card #2943), mark TR: the address and the layout of the second
+/// plane of `t`, whose descriptor is `descriptor`, when its `Channels` is
+/// [`PLANES_420`]. Its extended word names them: the address in the 36 bits
+/// where a compressed image has its metadata's, in units of 16 bytes, and
+/// the stride behind it, encoded as the first plane's. Counted in all 24
+/// launches of a boot of 13.5 that sample such a texture: the address is a
+/// whole first plane behind the first, the stride is the first plane's, and
+/// the pages of one and a half planes are mapped.
+pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptree)>, String> {
+    if t.channels != PLANES_420 {
+        return Ok(None);
+    }
+    if descriptor.len() < TEXTURE_SIZE {
+        return Err("a texture of two planes with no extended word".into());
+    }
+    let bits = |start, size| super::cmdbuf::bits(descriptor, start, size);
+    if bits(180, 12) != 0 {
+        return Err("a texture of two planes with bits set past its second stride (G52)".into());
+    }
+    let tree = Miptree::new(Shape {
+        element: Element::pixel(2),
+        width: t.shape.width / 2,
+        height: t.shape.height / 2,
+        linear_stride: ((bits(164, 16) << 4) + 16) as u32,
+        ..t.shape
+    })
+    .map_err(|e| format!("the second plane of a texture: {e}"))?;
+    Ok(Some((bits(128, 36) << 4, tree)))
+}
+
 /// Decode a `Texture` descriptor.
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let s = by_name("Texture").unpack(bytes)?;
@@ -251,6 +289,26 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     if compressed && !extended {
         return Err(name("compressed with no extended word".into()));
     }
+    // G52: only the form of the launches that name the value.
+    let planes = channels == PLANES_420;
+    if planes {
+        let why = if dimension != Dimension::D2 || ms || sparse {
+            "that is not a plain 2D image"
+        } else if tiling != Tiling::Linear || !extended || compressed {
+            "that is not linear with an extended word"
+        } else if (first_level, last_level) != (0, 0) {
+            "with more than one level"
+        } else if s.get("Type") != 0 || s.flag("sRGB") {
+            "of a type other than unorm"
+        } else if width % 2 != 0 || height % 2 != 0 {
+            "of an odd width or height"
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            return Err(name(format!("two planes {why} (G52)")));
+        }
+    }
     let mut shape = Shape {
         tiling,
         element,
@@ -275,7 +333,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         }
         let raw = super::cmdbuf::bits(bytes, 110, 16);
         shape.linear_stride = ((raw << 4) + 16) as u32;
-        if extended {
+        if extended && !planes {
             if !matches!(dimension, Dimension::D1Array | Dimension::D2Array) {
                 return Err(name(
                     "a linear image with an extended word that is not an array".into(),
@@ -326,7 +384,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     } else {
         super::interchange::reader(address, s.get("Layout"), "a texture");
     }
-    Ok(Texture {
+    let texture = Texture {
         dimension,
         channels,
         kind: s.get("Type"),
@@ -338,7 +396,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         acceleration,
         sparse,
         shape,
-    })
+    };
+    second_plane(bytes, &texture).map_err(name)?;
+    Ok(texture)
 }
 
 /// A texture descriptor of the forms [`decode_texture`] takes, for the

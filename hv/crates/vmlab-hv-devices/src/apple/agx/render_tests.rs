@@ -7947,6 +7947,137 @@ fn a_draw_fetches_every_sample_of_a_multisampled_texture() {
     }
 }
 
+/// The bytes of the two planes of [`super::texture_tests::two_planes`],
+/// packed with their strides, and the pixel that a fetch of it gives at
+/// (`x`, `y`): R from the second byte of the second plane, G from the
+/// first plane, B from the first byte of the second plane, A one.
+fn two_planes_bytes() -> (Vec<u8>, Vec<u8>) {
+    let mut first = vec![0xeeu8; 32 * 6];
+    let mut second = vec![0xeeu8; 48 * 3];
+    for y in 0..6 {
+        for x in 0..16 {
+            first[y * 32 + x] = (y * 16 + x) as u8;
+        }
+    }
+    for y in 0..3 {
+        for x in 0..8 {
+            second[y * 48 + 2 * x] = (100 + y * 8 + x) as u8;
+            second[y * 48 + 2 * x + 1] = (200 + y * 8 + x) as u8;
+        }
+    }
+    (first, second)
+}
+
+fn two_planes_pixel(x: u32, y: u32) -> [u8; 4] {
+    let pair = (y / 2 * 8 + x / 2) as u8;
+    [200 + pair, (y * 16 + x) as u8, 100 + pair, 255]
+}
+
+/// The fetch of [`ms_fetch_main`] with the dimension `2d`: texture state 0
+/// at (`r2`, `r3`) into `r4` to `r7`.
+const FETCH_2D: [u8; 10] = [0x71, 0x11, 0x44, 0x00, 0x00, 0x62, 0x0f, 0x00, 0x38, 0x00];
+
+/// G52 (card #2943, GPU YC18), mark TR: a draw fetches each pixel of a
+/// texture of two planes of our own, the second at another place than
+/// behind the first and with another stride, and the target is read back.
+#[test]
+fn a_draw_fetches_both_planes_of_a_texture() {
+    let scene = ms_texture_scene(4, 0);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let (first, second) = two_planes_bytes();
+    write(MS_TEXELS, &first);
+    write(MS_TEXELS + 0x1000, &second);
+    let raw = super::texture_tests::two_planes(MS_TEXELS, MS_TEXELS + 0x1000);
+    write(PICK_SET, &raw);
+    let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+    main.extend(FETCH_2D);
+    write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let (notes, _) = run_kicks(&scene, &mut renderer, None);
+    assert!(notes.is_empty(), "{notes:?}");
+    for y in 0..6 {
+        for x in 0..16 {
+            assert_eq!(pixel_at(&scene, x, y), two_planes_pixel(x, y), "({x}, {y})");
+        }
+    }
+}
+
+/// G52 (card #2943, GPU YC18), mark TR: a kernel of our own fetches each
+/// pixel of the texture of two planes and stores its four channels as
+/// floats, which guest memory then holds.
+#[test]
+fn a_kernel_fetches_both_planes_of_a_texture() {
+    use super::cdm_tests::Stream;
+    // `mov r2, thread_in_grid_x`, `mov r3, thread_in_grid_y`,
+    // `imadd r0, r3, 16, r2`, the fetch, `ldimm r2, 0`, `ldimm r3, 16` (the
+    // address of `OUT`), `store r4_r5_r6_r7, dr2, r0, lsl 2, i32, xyzw` and
+    // `stop`.
+    let mut code = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+    code.extend([0x9e, 0x01, 0xc6, 0x06, 0x01, 0xc4, 0x06, 0x00]);
+    code.extend(FETCH_2D);
+    code.extend([0x62, 0x09, 0, 0, 0, 0, 0x62, 0x0d, 0x10, 0, 0, 0]);
+    code.extend([0x45, 0x21, 0x04, 0x04, 0x00, 0xc8, 0xf2, 0x00]);
+    code.extend([0x88, 0x00]);
+    let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    let text = text.join("\n");
+    for want in ["r3.sx, 16, ", "2d, xyzw", "r0.sx, lsl 2, i32, xyzw"] {
+        assert!(text.contains(want), "no {want:?} in\n{text}");
+    }
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &[("two planes".into(), code, 0)]);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    // The word list again, with the word of texture state 0 before it.
+    let (table, texels) = (CS_USC + 0x1000, CS_USC + 0x2000);
+    let list_va = CS_USC;
+    let mut list = target::encode_texture_word(0, 1, table).to_vec();
+    list.extend([target::usc::SHADER, 0]);
+    list.extend(((list_va + 0x40 - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend([target::usc::REGISTERS, 0x01, 0, 0]);
+    list.extend([target::usc::NO_PRESHADER, 0]);
+    write(list_va, &list);
+    let (first, second) = two_planes_bytes();
+    write(texels, &first);
+    write(texels + 0x800, &second);
+    write(
+        table,
+        &super::texture_tests::two_planes(texels, texels + 0x800),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let at = s.words.len();
+    s.direct([16, 6, 1], [1, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(at, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let got = out_words(&scene, 4 * 16 * 6);
+    for y in 0..6 {
+        for x in 0..16 {
+            let at = 4 * (y * 16 + x) as usize;
+            let pixel = [0, 1, 2, 3].map(|c| (f32::from_bits(got[at + c]) * 255.0).round() as u8);
+            assert_eq!(pixel, two_planes_pixel(x, y), "({x}, {y})");
+        }
+    }
+}
+
 /// GZ26b2d: a multisampled texture that a program fetches as one of one
 /// sample is refused by name, and so is the reverse.
 #[test]

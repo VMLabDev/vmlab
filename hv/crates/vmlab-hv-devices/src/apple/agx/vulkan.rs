@@ -1081,6 +1081,12 @@ impl VulkanRenderer {
                 if let Some((va, size)) = meta {
                     ranges.extend(self::ranges(users, slot, va, size).map_err(what)?);
                 }
+                // G52: the second plane is read and watched beside the first.
+                let plane = super::texture::second_plane(&t.descriptor, &t.texture);
+                let plane = plane.map_err(what)?;
+                if let Some((va, tree)) = &plane {
+                    ranges.extend(self::ranges(users, slot, *va, tree.size).map_err(what)?);
+                }
                 let host = self
                     .cache
                     .get_or_convert_hashed(
@@ -1105,11 +1111,13 @@ impl VulkanRenderer {
                                 }
                                 None => Vec::new(),
                             };
+                            let second = second_plane_bytes(users, slot, &plane)?;
                             // The hash of GD14's check, range by range as
                             // the check reads them.
                             let mut h = Vec::new();
                             let mut at = 0usize;
-                            let read = [&guest[..span as usize], &metadata[..]].concat();
+                            let read =
+                                [&guest[..span as usize], &metadata[..], &second[..]].concat();
                             for &(_, len) in &ranges {
                                 let part = &read[at..at + len as usize];
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
@@ -1117,7 +1125,10 @@ impl VulkanRenderer {
                             }
                             let undefined = tree.resolve_compression(&mut guest, &metadata)?;
                             note_undefined_tiles(t.texture.address, undefined);
-                            let host = tree.to_host(&guest);
+                            let mut host = tree.to_host(&guest);
+                            if let Some((_, tree)) = &plane {
+                                host.extend(tree.to_host(&second));
+                            }
                             Ok((
                                 match t.image.format.decoded {
                                     Some(d) => d.decode_host(&tree, &host),
@@ -1232,6 +1243,23 @@ pub fn metadata_span(
         (Some(m), Some(va)) => Ok(Some((va, m.size))),
         (Some(_), None) => Err("a compressed texture with no acceleration buffer".into()),
     }
+}
+
+/// The guest's bytes of the second plane `plane` of a texture (G52), from
+/// its address; none for a texture of one plane.
+fn second_plane_bytes(
+    users: &mut UserVm,
+    slot: u32,
+    plane: &Option<(u64, super::miptree::Miptree)>,
+) -> Result<Vec<u8>, String> {
+    let Some((va, tree)) = plane else {
+        return Ok(Vec::new());
+    };
+    let mut bytes = vec![0u8; tree.size as usize];
+    users
+        .read(slot, *va, &mut bytes)
+        .map_err(|f| format!("the second plane at {va:#x}: {f}"))?;
+    Ok(bytes)
 }
 
 /// GZ28j (F10): one debug line for a compressed texture read with
