@@ -109,6 +109,11 @@ pub struct TexelFormat {
     /// [`SWIZZLE_ONE`] or [`SWIZZLE_ZERO`]. A channel the format lacks
     /// reads zero, and one for the fourth.
     pub load_swizzle: [u8; 4],
+    /// G101 (card #2957): a store rounds toward zero, not to the nearest:
+    /// the `round` field of an image write, bit 53, as applegpu's table
+    /// gives it (`rte`, `rtz`). It is of the instruction, not of the
+    /// image, and [`Self::check_toward_zero`] says which formats take it.
+    pub toward_zero: bool,
 }
 
 /// The tiling of one level, as `Miptree::offset` reads it.
@@ -237,15 +242,24 @@ mod model {
         if x < 1.0 { x } else { 1.0 }
     }
 
-    pub fn unorm(f: f32, bits: u32) -> u32 {
-        (clamp01(f) * unorm_max(bits)).round_ties_even() as u32
+    /// `x` as a whole number, toward zero or to the nearest, ties to even.
+    fn whole(x: f32, toward_zero: bool) -> f32 {
+        if toward_zero {
+            x.trunc()
+        } else {
+            x.round_ties_even()
+        }
     }
 
-    pub fn snorm(f: f32, bits: u32) -> u32 {
+    pub fn unorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
+        whole(clamp01(f) * unorm_max(bits), toward_zero) as u32
+    }
+
+    pub fn snorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
         let x = if f > -1.0 { f } else { -1.0 };
         let x = if x < 1.0 { x } else { 1.0 };
         let x = if f.is_nan() { 0.0 } else { x };
-        ((x * snorm_max(bits)).round_ties_even() as i32 as u32) & mask(bits)
+        (whole(x * snorm_max(bits), toward_zero) as i32 as u32) & mask(bits)
     }
 
     pub fn srgb(f: f32) -> f32 {
@@ -399,6 +413,7 @@ impl TexelFormat {
             encoding,
             srgb: false,
             store_swizzle: [0, 1, 2, 3],
+            toward_zero: false,
             load_swizzle: [0, 1, 2, alpha],
         })
     }
@@ -434,6 +449,7 @@ impl TexelFormat {
             ]),
             srgb: false,
             store_swizzle: [0, 1, 2, 3],
+            toward_zero: false,
             load_swizzle: [0, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE],
         })
     }
@@ -447,6 +463,26 @@ impl TexelFormat {
                 _ => Class::Float,
             },
             _ => Class::Float,
+        }
+    }
+
+    /// G101: whether a store that rounds toward zero is of a format whose
+    /// conversion here can: normalised channels, and 32-bit floats, which
+    /// do not round. The others are refused by name: integers, which the
+    /// table gives the other value of the field, and the smaller floats,
+    /// which no run showed.
+    pub(super) fn check_toward_zero(&self) -> Result<(), String> {
+        let rounds = |c: &Channel| match c.kind {
+            ChannelKind::Unorm | ChannelKind::Snorm => true,
+            ChannelKind::Float => c.bits == 32,
+            ChannelKind::Uint | ChannelKind::Sint => false,
+        };
+        match self.encoding {
+            Encoding::Channels(chans) if chans.iter().flatten().all(rounds) => Ok(()),
+            _ => Err(format!(
+                "rtz into {:?}: only normalised channels and 32-bit floats (G101)",
+                self.encoding
+            )),
         }
     }
 
@@ -576,11 +612,11 @@ impl TexelFormat {
                         ChannelKind::Uint | ChannelKind::Sint => value(m),
                         ChannelKind::Float if c.bits == 32 => value(m),
                         ChannelKind::Float => u32::from(f32_to_f16(fl(m))),
-                        ChannelKind::Snorm => model::snorm(fl(m), c.bits),
+                        ChannelKind::Snorm => model::snorm(fl(m), c.bits, self.toward_zero),
                         ChannelKind::Unorm if self.srgb && m < 3 => {
-                            model::unorm(model::srgb(fl(m)), c.bits)
+                            model::unorm(model::srgb(fl(m)), c.bits, self.toward_zero)
                         }
-                        ChannelKind::Unorm => model::unorm(fl(m), c.bits),
+                        ChannelKind::Unorm => model::unorm(fl(m), c.bits, self.toward_zero),
                     } & mask(c.bits);
                     words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
                 }
@@ -713,15 +749,25 @@ impl Tx<'_> {
         self.fmin_to(x, one)
     }
 
-    fn unorm(&mut self, f: Id, bits: u32) -> Id {
+    /// `x` as a whole number, toward zero or to the nearest, ties to even.
+    fn whole(&mut self, x: Id, toward_zero: bool) -> Id {
+        let how = if toward_zero {
+            num::GLSL_TRUNC
+        } else {
+            num::GLSL_ROUND_EVEN
+        };
+        self.glsl1(how, x)
+    }
+
+    fn unorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
         let c = self.clamp01(f);
         let max = self.f(unorm_max(bits));
         let x = self.fop(op::F_MUL, c, max);
-        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
+        let x = self.whole(x, toward_zero);
         self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
     }
 
-    fn snorm(&mut self, f: Id, bits: u32) -> Id {
+    fn snorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
         let neg = self.f(-1.0);
         let one = self.f(1.0);
         let zero = self.f(0.0);
@@ -731,7 +777,7 @@ impl Tx<'_> {
         let x = self.sel(&Type::Float, nan, zero, x);
         let max = self.f(snorm_max(bits));
         let x = self.fop(op::F_MUL, x, max);
-        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
+        let x = self.whole(x, toward_zero);
         let int = Type::Int {
             width: 32,
             signed: true,
@@ -1070,7 +1116,7 @@ impl Tx<'_> {
                         }
                         ChannelKind::Snorm => {
                             let f = fl(self, m);
-                            self.snorm(f, c.bits)
+                            self.snorm(f, c.bits, format.toward_zero)
                         }
                         ChannelKind::Unorm => {
                             let f = fl(self, m);
@@ -1079,7 +1125,7 @@ impl Tx<'_> {
                             } else {
                                 f
                             };
-                            self.unorm(f, c.bits)
+                            self.unorm(f, c.bits, format.toward_zero)
                         }
                     };
                     let k = self.u(mask(c.bits));
