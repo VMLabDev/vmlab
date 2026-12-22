@@ -551,7 +551,7 @@ pub trait Machine: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Cumulative in-place resets on the current run, even before the
+    /// Guest-initiated resets on the current run, even before the
     /// first agent handshake. Absent without a supporting control channel.
     async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None

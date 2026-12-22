@@ -2946,7 +2946,7 @@ impl super::machine::Machine for VmInstance {
     }
 
     async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.running_control().await.ok()?.reset_watch()
+        Some(self.running_control().await.ok()?.guest_resets()?.subscribe())
     }
 
     async fn is_ready(&self) -> bool {
@@ -3288,14 +3288,22 @@ impl super::machine::Machine for VmInstance {
     }
 
     async fn reboot_guest(&self) -> Result<()> {
-        self.agent_handle()
-            .await?
+        let agent = self.agent_handle().await?;
+        let control = self.running_control().await?;
+        let resets = control.guest_resets();
+        if let Some(resets) = resets {
+            resets.request(true);
+        }
+        let result = agent
             .shutdown_guest(
                 super::vm_agent::ShutdownMode::Reboot,
                 Duration::from_secs(10),
             )
-            .await
-            .map_err(|e| anyhow!("rebooting {}: {e}", self.cfg.name))
+            .await;
+        if result.is_err() && let Some(resets) = resets {
+            resets.request(false);
+        }
+        result.map_err(|e| anyhow!("rebooting {}: {e}", self.cfg.name))
     }
 
     /// Mount this VM's shares through the guest agent (PRD §7.5).

@@ -32,6 +32,39 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+/// Per run, separate the resets to report to the user from all resets
+/// (which must still invalidate the agent). Reset events carry no cause.
+/// An accepted agent reboot accounts for the next in-place reset.
+pub struct GuestResets {
+    requested: std::sync::atomic::AtomicBool,
+    count: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for GuestResets {
+    fn default() -> Self {
+        Self {
+            requested: false.into(),
+            count: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
+
+impl GuestResets {
+    pub fn request(&self, pending: bool) {
+        self.requested.store(pending, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn observe(&self) {
+        if !self.requested.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.count.send_modify(|n| *n += 1);
+        }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.count.subscribe()
+    }
+}
+
 use crate::guest_asset::GuestAsset;
 use crate::qemu::container::ContainerVmPaths;
 use crate::qemu::process::{ChildEnv, ChildFd};
@@ -116,6 +149,10 @@ pub trait Control: Send + Sync + 'static {
     /// again behind them (PRD §22). `None` from an adapter that reports none,
     /// whose resets the machine leaves to the agent's lazy reconnect.
     fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
+    fn guest_resets(&self) -> Option<&GuestResets> {
         None
     }
 

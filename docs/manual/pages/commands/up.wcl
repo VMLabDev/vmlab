@@ -74,16 +74,19 @@ page cmd_up {
   DOC
 
   p <<DOC
-    `vmlab up --wait` closes that gap. After the provisioning, and before
-    its last line, it prints `waiting for <machines> to be ready` and waits
-    for all of them at once, each for as long as that machine's own ready
-    timeout (ten minutes for a VM, five for a container). If a guest restarts
-    during this wait, each restart gets a line such as
-    `t: guest restart #1 after 42s`. The seconds run from the start of the
-    wait. A restart does not extend the timeout. If the wait fails after
-    any restarts, the error includes the count for that machine. Earlier
-    reboots requested during setup are excluded. A machine that is
-    not ready by then fails `up` with exit 1, naming it. A VM that can never
+    `vmlab up --wait` reports guest restarts from each machine's start,
+    including while it waits for first boot, dependencies or provisioning.
+    A line such as `t: guest restart #1 after 42s` gives the machine, its
+    restart number and the seconds since its start. Reboots requested by
+    vmlab are excluded. A restart does not extend the ready timeout.
+  DOC
+
+  p <<DOC
+    After provisioning, if any machines are still booting, `up --wait`
+    prints `waiting for <machines> to be ready` and waits for them in
+    parallel, each within its own timeout (ten minutes for a VM, five for
+    a container). If a readiness wait fails, `up` exits with code 1 and
+    names the machine and how many times it restarted, if any. A VM that can never
     answer, because its profile has no agent channel or its template sealed
     no agent, counts as ready once it runs, so it does not hold the wait. Use
     `--wait` in scripts and CI that run a command in a machine right after

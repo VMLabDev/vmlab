@@ -37,6 +37,7 @@ pub(crate) struct HvControl {
     guest_shutdown: Arc<AtomicBool>,
     /// How many times the guest has reset in place.
     resets: watch::Sender<u64>,
+    guest_resets: Arc<super::super::GuestResets>,
     asleep: watch::Sender<bool>,
     /// Flips to `true` once the event connection has closed — the
     /// hypervisor has gone and every event it sent has been read.
@@ -86,12 +87,14 @@ impl HvControl {
         );
         let guest_shutdown = Arc::new(AtomicBool::new(false));
         let resets = watch::Sender::new(0u64);
+        let guest_resets = Arc::new(super::super::GuestResets::default());
         let asleep = watch::Sender::new(false);
         let deleted = watch::Sender::new(BTreeSet::new());
         let (closed_tx, events_closed) = watch::channel(false);
         {
             let flag = guest_shutdown.clone();
             let reset = resets.clone();
+            let guest = guest_resets.clone();
             let sleep = asleep.clone();
             let gone = deleted.clone();
             std::thread::Builder::new()
@@ -106,6 +109,9 @@ impl HvControl {
                                 ids.insert(id.clone());
                             });
                         }
+                        if let Event::Reset = event {
+                            guest.observe();
+                        }
                         observe(&event, &flag, &reset, &sleep);
                     }
                     closed_tx.send_replace(true);
@@ -117,6 +123,7 @@ impl HvControl {
             capabilities,
             guest_shutdown,
             resets,
+            guest_resets,
             asleep,
             events_closed,
             display: None,
@@ -333,6 +340,10 @@ impl Control for HvControl {
 
     fn guest_shutdown(&self) -> bool {
         self.guest_shutdown.load(Ordering::SeqCst)
+    }
+
+    fn guest_resets(&self) -> Option<&super::super::GuestResets> {
+        Some(&self.guest_resets)
     }
 
     fn reset_watch(&self) -> Option<watch::Receiver<u64>> {
