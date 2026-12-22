@@ -145,7 +145,7 @@ impl Console for Live<'_> {
 
     async fn restart(&self) -> Result<()> {
         let before = self.machine.boot_id().await?;
-        self.machine.reboot_guest().await?;
+        let _request = self.machine.reboot_guest().await?;
         self.machine
             .wait_rebooted(&before, self.machine.ready_timeout())
             .await?;

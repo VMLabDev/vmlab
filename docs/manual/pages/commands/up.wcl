@@ -77,8 +77,17 @@ page cmd_up {
     `vmlab up --wait` reports guest restarts from each machine's start,
     including while it waits for first boot, dependencies or provisioning.
     A line such as `t: guest restart #1 after 42s` gives the machine, its
-    restart number and the seconds since its start. Reboots requested by
-    vmlab are excluded. A restart does not extend the ready timeout.
+    restart number and the seconds since its start. A restart does not
+    extend the ready timeout.
+  DOC
+
+  p <<DOC
+    vmlab excludes reboots it requests for autologon or config-weave.
+    While a machine's own first-boot or provision script runs, vmlab
+    skips all resets of that machine because it cannot tell a scripted
+    reboot from a crash. Counting resumes when the script ends. Other
+    machines keep reporting, so a script that reboots a different machine
+    can produce a restart line for that machine.
   DOC
 
   p <<DOC

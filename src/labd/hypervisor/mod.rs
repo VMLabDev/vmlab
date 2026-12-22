@@ -34,32 +34,36 @@ use anyhow::Result;
 
 /// Per run, separate the resets to report to the user from all resets
 /// (which must still invalidate the agent). Reset events carry no cause.
-/// An accepted agent reboot accounts for the next in-place reset.
+/// A pending agent reboot accounts for the next in-place reset.
 pub struct GuestResets {
-    requested: std::sync::atomic::AtomicBool,
+    requested: std::sync::Mutex<std::sync::Weak<RebootRequest>>,
     count: tokio::sync::watch::Sender<u64>,
 }
+
+/// Held until the caller finishes waiting for the guest to reboot.
+/// A missing shutdown acknowledgement does not prove a reset will occur.
+#[derive(Debug)]
+pub struct RebootRequest;
 
 impl Default for GuestResets {
     fn default() -> Self {
         Self {
-            requested: false.into(),
+            requested: Default::default(),
             count: tokio::sync::watch::Sender::new(0),
         }
     }
 }
 
 impl GuestResets {
-    pub fn request(&self, pending: bool) {
-        self.requested
-            .store(pending, std::sync::atomic::Ordering::SeqCst);
+    pub fn request(&self) -> Arc<RebootRequest> {
+        let request = Arc::new(RebootRequest);
+        *self.requested.lock_recover() = Arc::downgrade(&request);
+        request
     }
 
     pub fn observe(&self) {
-        if !self
-            .requested
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
+        let request = std::mem::take(&mut *self.requested.lock_recover());
+        if request.upgrade().is_none() {
             self.count.send_modify(|n| *n += 1);
         }
     }
@@ -73,6 +77,7 @@ use crate::guest_asset::GuestAsset;
 use crate::qemu::container::ContainerVmPaths;
 use crate::qemu::process::{ChildEnv, ChildFd};
 use crate::qemu::{Accel, ResolvedContainer, ResolvedVm, VmPaths};
+use crate::sync::LockRecover;
 
 mod host;
 pub(crate) mod vmlab_hv;
@@ -496,6 +501,15 @@ pub fn classify_exit(
 mod tests {
     use super::*;
     use crate::labd::vm::StopReason;
+
+    #[test]
+    fn an_unfulfilled_reboot_request_expires_with_its_wait() {
+        let resets = GuestResets::default();
+        let count = resets.subscribe();
+        drop(resets.request());
+        resets.observe();
+        assert_eq!(*count.borrow(), 1);
+    }
 
     /// The sleep watch is only as good as this table: a missed way out of S3
     /// leaves a running guest reported `suspended` for good, and a missed way
