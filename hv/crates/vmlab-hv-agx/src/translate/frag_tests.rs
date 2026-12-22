@@ -905,10 +905,10 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
     // `ld_tile` of the pair at register 0 into that same pair.
     const INTO_0: &str = "4900000468fc8003";
     const LDIMM_R0L: &str = "62000000";
-    const LDIMM_R0H: &str = "62010000";
+    const LDIMM_R0H: &str = "62020000";
     const LDIMM_R4L: &str = "62100000";
-    // `if r4, 0, 1, ieq` and `pop_exec 1`.
-    const IF_R4: &str = "524840020000";
+    // `if r0, 0, 1, ieq` and `pop_exec 1`.
+    const IF_R0: &str = "520840020000";
     const POP_EXEC: &str = "520e00000000";
     let b = bindings(Vec::new());
     let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
@@ -943,12 +943,9 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
     refused(&["480c0000", LDIMM_R0L, OWN, "8800"], 0);
     refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
     refused(&["480c0000", INTO_0, OWN, "8800"], 0);
-    refused(&["480c0000", IF_R4, OWN, POP_EXEC, "8800"], 0);
+    refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
     // `jmp_any` back over the load and a write after it, 12 bytes.
-    refused(
-        &["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"],
-        0,
-    );
+    refused(&["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"], 0);
 }
 
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
