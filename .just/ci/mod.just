@@ -246,7 +246,17 @@ hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	VMLAB_HV_TEST_APPLE_Z11_LINUX="$asahi/linux-z11.macho" VMLAB_HV_TEST_APPLE_Z11_ROOT="$asahi/root-z11.img" VMLAB_HV_TEST_APPLE_FEDORA="$asahi/fedora" \
 	VMLAB_HV_TEST_ROOTFS="$rootfs" VMLAB_REQUIRE_GUEST_ASSETS=1 VMLAB_REQUIRE_KVM=1 \
 	PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUST_TEST_THREADS="{{hv_gate_test_threads}}" python3 scripts/ci_test.py hv-gate --workspace --exclude vmlab -- --show-output && \
-	just ci::hv-gate-gz11 "$asahi"
+	just ci::hv-gate-gz11 "$asahi" && \
+	just ci::agx-render
+
+# Run the AGX model's render tests on lavapipe without a guest or host GPU
+[group('ci')]
+agx-render: require-cargo hv-virgl-build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	export PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig"
+	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"][-1])')
+	bash hv/scripts/agx-render-lavapipe.sh "$tests" "{{ci_cache}}/{{hv_virgl_key}}/lib"
 
 # Run the seams of asahi GZ11, GZ20 and GZ29 and the sample of GZ28 on lavapipe in a container (cards GZ11b, GZ20, GZ29 and GZ28, MD15): the known picture of Mesa's asahi, the proof scene of GS2 (a compute shader, transform feedback and tessellation) and the known picture through Vulkan of GS3 (Mesa's honeykrisp) on the agx GPU's software render_device match their references, and the fixed sample of the dEQP-VK baseline passes; inputs is the directory of hv/scripts/asahi-g1.sh, else its --gz11 inputs are built into the gate's cache; the log goes to test-results/gz11/seam.log
 [group('ci')]
