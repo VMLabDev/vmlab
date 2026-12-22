@@ -178,8 +178,7 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed
     assert_eq!(run(MESA[0], CHANGED).unwrap(), mesa);
     for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
         let e = run(st_tile, imgwblk).unwrap_err();
-        let want =
-            format!("tile offset 0, where the kernel stores none: it stores at [{at}]");
+        let want = format!("tile offset 0, where the kernel stores none: it stores at [{at}]");
         assert!(e.contains(&want), "{e}");
     }
 }
