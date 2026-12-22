@@ -27,7 +27,7 @@
 //! and nothing is written.
 
 use super::cmdbuf::by_name;
-use super::image::Decompressed;
+use super::image::{Decompressed, linear_stride};
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
@@ -918,19 +918,8 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             } else {
                 1
             };
-            // The field is the stride less 4 as Mesa writes it, and less
-            // 16 as Apple's driver of 13.5 writes it (card #2867, GPU YC5,
-            // stop G14: a 1920-pixel target of 4 bytes with the field
-            // 16 below its row, measured), and a linear row is a whole
-            // number of 16 bytes (`layout.c` of Mesa asserts it): the stride
-            // is the field and 4, rounded up to 16 bytes (mark TR).
-            (
-                Layout::Linear {
-                    stride: (bits(raw, 104, 21) + 4).next_multiple_of(16),
-                },
-                1,
-                layers,
-            )
+            let stride = linear_stride(bits(raw, 104, 21)).map_err(name)?;
+            (Layout::Linear { stride }, 1, layers)
         }
         // Layout 3, `Interchange`, is the GPU-tiled layout as a layout of
         // the model's own (`miptree::tiling_of`, card #2892, G22, Q3 = O1,
