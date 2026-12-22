@@ -1517,11 +1517,12 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
 
 /// G71 of macos-m1 (card #2944): bit 43 of a sample is Mesa's "Read/write
 /// image (affects caching)" (`AGX2.xml`), so a kernel's sample with it is
-/// the module of the same sample without it, and the interface names its
-/// texture. In a fragment program it stays refused by name. The word is
-/// Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
+/// the module of the same sample without it. The interface does not name its
+/// texture, because no image write is before the sample
+/// (`Interface::rw_samples`). In a fragment program it stays refused by name.
+/// The word is Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
 #[test]
-fn rw_on_a_kernels_sample_changes_nothing_but_the_name_of_its_texture() {
+fn rw_on_a_kernels_sample_before_any_image_write_changes_nothing() {
     const PLAIN: [u8; 10] = [0x31, 0x01, 0x40, 0, 0, 0x62, 0x0f, 0x01, 0x88, 0x00];
     let run = |rw: bool, stage: Stage| {
         let mut code = PLAIN;
