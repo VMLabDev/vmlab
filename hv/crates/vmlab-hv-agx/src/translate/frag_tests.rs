@@ -973,11 +973,6 @@ fn an_i16_store_into_a_half_float_target_writes_the_floats_of_its_bits() {
     assert_eq!(run_with(&b, &main, &words, 0, 0), [1.0, -2.0, 0.5, 65504.0]);
     // From 32-bit registers (bit 8 set) it is refused by name.
     let wide = [MOV_R4, MOV_R5, "480c0000", "09110001f0fc0003", "8800"];
-    let e = translate(
-        &from_parts(&hex(&wide), None).unwrap(),
-        Stage::Fragment,
-        &b,
-    )
-    .unwrap_err();
+    let e = translate(&from_parts(&hex(&wide), None).unwrap(), Stage::Fragment, &b).unwrap_err();
     assert!(e.to_string().contains("with 32-bit registers"), "{e}");
 }
