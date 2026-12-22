@@ -269,6 +269,7 @@ use vmlab_hv_proto::machine::{
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
+use crate::background::Background;
 use crate::bus::{IoBus, MmioBus};
 use crate::error::VmmError;
 use crate::layout::MemLayout;
@@ -4293,6 +4294,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
             })?
             .trace_lines("apple_uart0_lines");
+    // A file on a busy disk holds no vCPU (card #2923).
+    let log = Background::new("serial-log", log).map_err(|e| VmmError::DeviceUnavailable {
+        device: "uart",
+        reason: format!("cannot start the writer of the serial log: {e}"),
+    })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
     let mut dockchannel_socket = None;
@@ -4344,6 +4350,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 device: "dockchannel-uart",
                 reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
             })?;
+    let dockchannel_out = Background::new("dockchannel-log", dockchannel_out).map_err(|e| {
+        VmmError::DeviceUnavailable {
+            device: "dockchannel-uart",
+            reason: format!("cannot start the writer of its log: {e}"),
+        }
+    })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(dockchannel_out)];
     if let Some(socket) = &dockchannel_socket {
         outputs.push(Box::new(socket.output()));

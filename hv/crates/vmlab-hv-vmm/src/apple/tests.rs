@@ -593,6 +593,7 @@ fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log()
     assert_eq!(u32::from_le_bytes(word), 1);
     let log = dockchannel_log(&desc.serial_log);
     assert_eq!(log, dir.path().join("serial.dockchannel.log"));
+    crate::background::drain_all();
     assert_eq!(std::fs::read(&log).unwrap(), b"made-up\n");
     assert!(
         !String::from_utf8_lossy(&std::fs::read(&desc.serial_log).unwrap_or_default())
@@ -3517,6 +3518,7 @@ fn com2_is_the_second_serial_port_on_irq_607_and_its_socket() {
     bus.read(map::UART2 + uart::URXH, &mut word);
     assert_eq!(u32::from_le_bytes(word), u32::from(b'q'));
     // The first port's log saw none of it.
+    crate::background::drain_all();
     let log = std::fs::read(&alone.serial_log).unwrap_or_default();
     assert!(
         !log.contains(&b'z'),
