@@ -2314,7 +2314,9 @@ pub fn background_samplers(
         .map(|s| {
             Ok(SamplerUse {
                 binding: s.binding,
-                sampler: one(s.slot).map_err(|e| format!("sampler {}: {e}", s.slot))?,
+                sampler: one(s.slot)
+                    .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+                    .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
         })
         .collect()
@@ -3300,7 +3302,9 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        let sampler = one(users, ss)
+            .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+            .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
             binding: s.binding,
             sampler,

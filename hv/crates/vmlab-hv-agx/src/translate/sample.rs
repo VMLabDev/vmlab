@@ -99,6 +99,10 @@ pub const SAMPLER_BINDING: u32 = 128;
 pub struct Sampler {
     pub slot: u32,
     pub binding: u32,
+    /// Every sample through it is of a view that is one 2D image: no array,
+    /// no cube and no 3D image. Vulkan allows a sampler of unnormalised
+    /// coordinates on no other view (F3 of card #2929).
+    pub plain_2d: bool,
 }
 
 /// The image a `dim` names.
@@ -247,8 +251,13 @@ impl Tx<'_> {
         Ok(var)
     }
 
-    fn sampler(&mut self, slot: u32) -> Id {
+    /// The sampler of state slot `slot`, for a sample of a view of `shape`.
+    fn sampler(&mut self, slot: u32, shape: Shape) -> Id {
+        let plain_2d = shape.dim == num::DIM_2D && !shape.arrayed;
         if let Some(id) = self.samplers.get(&slot) {
+            for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
+                s.plain_2d &= plain_2d;
+            }
             return *id;
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
@@ -257,7 +266,11 @@ impl Tx<'_> {
             .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         self.samplers.insert(slot, var);
-        self.iface.samplers.push(Sampler { slot, binding });
+        self.iface.samplers.push(Sampler {
+            slot,
+            binding,
+            plain_2d,
+        });
         var
     }
 
@@ -480,7 +493,7 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler)?
         } else if sampler.kind == Kind::Ss {
-            let v = self.sampler(sampler.value as u32);
+            let v = self.sampler(sampler.value as u32, s);
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
             return Err("a sampler that is not a state slot or a register".into());
@@ -942,7 +955,7 @@ impl Tx<'_> {
                 });
                 self.table_sampler(samplers, index)?
             } else {
-                let sampler_var = self.sampler(sampler.value as u32);
+                let sampler_var = self.sampler(sampler.value as u32, s);
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));
