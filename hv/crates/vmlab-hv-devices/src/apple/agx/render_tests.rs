@@ -3179,12 +3179,27 @@ fn clip_distance_scene(clip: bool) -> Scene {
 /// clip` and `Depth clamp` `depth`, and every vertex at clip z `z`
 /// (GZ31k).
 fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32) -> Scene {
-    use super::vdm_tests::{Stream, header, pack};
     let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
     if !clip && polygon == 0 && width == 15 && depth == (0, 0) && z == 0.0 {
-        return scene;
+        return triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
     }
+    let cull = [("Depth clip", depth.0), ("Depth clamp", depth.1)];
+    cull_scene(&vertices, clip, (polygon, width), &cull, None, z)
+}
+
+/// The triangle `vertices` drawn once under a `Cull` word of the fields
+/// `cull`, with a `W Clamp` word of `w_clamp` when one is given; the rest
+/// as [`raster_scene`]'s, with `face` its polygon mode and line width.
+fn cull_scene(
+    vertices: &[[f32; 2]; 3],
+    clip: bool,
+    (polygon, width): (u64, u64),
+    cull: &[(&str, u64)],
+    w_clamp: Option<f32>,
+    z: f32,
+) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let scene = triangle_scene(vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
     let write = |va: u64, bytes: &[u8]| {
         scene
             .memory
@@ -3220,6 +3235,9 @@ fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32)
     if clip {
         flags.push(("Output select", 1));
     }
+    if w_clamp.is_some() {
+        flags.push(("W clamp", 1));
+    }
     let mut record = vec![
         header(&flags),
         pack("Fragment control", &[("Scissor enable", 1)]),
@@ -3250,6 +3268,9 @@ fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32)
             ],
         ),
     ];
+    if let Some(least) = w_clamp {
+        record.push(pack("W Clamp", &[("W Clamp", f(least))]));
+    }
     if clip {
         record.push(pack(
             "Output Select",
@@ -3257,14 +3278,7 @@ fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32)
         ));
     }
     record.extend([
-        pack(
-            "Cull",
-            &[
-                ("Flat shading vertex", 3),
-                ("Depth clip", depth.0),
-                ("Depth clamp", depth.1),
-            ],
-        ),
+        pack("Cull", &[&[("Flat shading vertex", 3)], cull].concat()),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[]),
@@ -3280,6 +3294,87 @@ fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32)
     s.terminate();
     write(STREAM, &s.words);
     scene
+}
+
+/// Whether the pixel at (`x`, `y`) of `scene`, a triangle in the scene's
+/// uniform colour, is the triangle's; it is the clear colour if not.
+fn drawn_at(scene: &Scene, (x, y): (u32, u32)) -> bool {
+    let got = pixel_at(scene, x, y);
+    let drawn = near(got, TRI_COLOUR);
+    assert!(drawn || near(got, COLOUR), "({x}, {y}): {got:?}");
+    drawn
+}
+
+/// G51 (card #2938, Q17 = O1), TR: bit 5 of the `Cull` word clamps the w
+/// that enters the viewport transform to the `W Clamp` word (PowerVR's
+/// `wclampen`). Every vertex of our own triangle has a w of 1, so a clamp
+/// to 2 halves it about the viewport's centre, and a clamp to 0.5, or the
+/// word without the bit, leaves it.
+#[test]
+fn bit_5_of_the_cull_word_clamps_the_w_of_the_viewport_transform() {
+    let vertices = [[-0.8, -0.8], [0.8, -0.8], [0.0, 0.8]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    for (bit, least, halved) in [(1, 2.0, true), (1, 0.5, false), (0, 2.0, false)] {
+        let cull = [("Clamp W", bit)];
+        let scene = cull_scene(&vertices, false, (0, 15), &cull, Some(least), 0.0);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        let what = format!("bit {bit}, clamp {least}");
+        assert!(drawn_at(&scene, at(0.0, 0.0)), "{what}");
+        assert!(drawn_at(&scene, at(0.0, -0.3)), "{what}");
+        assert_eq!(drawn_at(&scene, at(0.0, -0.65)), !halved, "{what}");
+        assert_eq!(drawn_at(&scene, at(-0.6, -0.7)), !halved, "{what}");
+        assert!(!drawn_at(&scene, at(0.0, 0.9)), "{what}");
+    }
+}
+
+/// G51 (card #2938, Q17 = O1), TR: bit 6 of the `Cull` word takes the
+/// positions as screen space (PowerVR's `pretransform`): each vertex of
+/// our own triangle is the pixel it names whatever the viewport, its
+/// corners lie outside the framebuffer, and a z past the depth range is not clipped.
+/// Without the bit the same positions are clip coordinates, whose z is
+/// clipped away.
+#[test]
+fn bit_6_of_the_cull_word_draws_positions_in_screen_space() {
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    // The half of the framebuffer on one side of its diagonal, by a
+    // triangle whose corners all lie outside it.
+    let vertices = [[-w, -h], [2.0 * w, -h], [2.0 * w, 2.0 * h]];
+    for (bit, clamp) in [(1, 0), (1, 1), (0, 0)] {
+        let cull = [("Pretransform", bit), ("Clamp W", clamp)];
+        let least = (clamp == 1).then_some(1e-10);
+        let scene = cull_scene(&vertices, false, (0, 15), &cull, least, 1.5);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                // Inside where the centre is on the side of (w, 0).
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let edge = cx * h - cy * w;
+                if edge.abs() < w {
+                    continue;
+                }
+                assert_eq!(
+                    drawn_at(&scene, (x, y)),
+                    bit == 1 && edge > 0.0,
+                    "bit {bit}, clamp {clamp}, ({x}, {y})"
+                );
+            }
+        }
+    }
 }
 
 /// GZ31k: a draw of a user clip distance on the host. The distance of

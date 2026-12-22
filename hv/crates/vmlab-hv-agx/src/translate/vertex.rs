@@ -299,6 +299,53 @@ impl Tx<'_> {
         self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, at])
     }
 
+    /// The position as the draw's `Cull` word takes it
+    /// ([`super::PositionForm`], G51), at the end of a vertex module: the
+    /// w clamped, and a position in screen space as the clip coordinates
+    /// that the host's viewport puts back at the same pixels and depth. No
+    /// source says what a screen position with a w that is not above 0
+    /// interpolates by, and the host would clip it away, so it takes 1.
+    pub(super) fn position_form(&mut self) {
+        let form = self.bindings.position;
+        let Some(var) = self.vs.position else {
+            return;
+        };
+        if form == super::PositionForm::default() {
+            return;
+        }
+        let (f, b) = (Type::Float, Type::Bool);
+        let v4 = Type::Vector(Box::new(Type::Float), 4);
+        let old = self.m.emit(op::LOAD, &v4, &[var]);
+        let [x, y, z, mut w] =
+            [0u32, 1, 2, 3].map(|c| self.m.emit(op::COMPOSITE_EXTRACT, &f, &[old, c]));
+        let zero = self.m.constant_f32(0.0);
+        let one = self.m.constant_f32(1.0);
+        if let Some(bits) = form.w_clamp {
+            let least = self.m.constant_f32(f32::from_bits(bits));
+            let mut raise = self.m.emit(op::F_ORD_LESS_THAN, &b, &[w, least]);
+            if form.screen.is_none() {
+                let kept = self.m.emit(op::F_ORD_GREATER_THAN_EQUAL, &b, &[w, zero]);
+                raise = self.m.emit(op::LOGICAL_AND, &b, &[raise, kept]);
+            }
+            w = self.m.emit(op::SELECT, &f, &[raise, least, w]);
+        }
+        let new = if let Some(side) = form.screen {
+            let above = self.m.emit(op::F_ORD_GREATER_THAN, &b, &[w, zero]);
+            w = self.m.emit(op::SELECT, &f, &[above, w, one]);
+            let scale = self.m.constant_f32(2.0 / side as f32);
+            let [x, y] = [x, y].map(|p| {
+                let p = self.m.emit(op::F_MUL, &f, &[p, scale]);
+                let p = self.m.emit(op::F_SUB, &f, &[p, one]);
+                self.m.emit(op::F_MUL, &f, &[p, w])
+            });
+            let z = self.m.emit(op::F_MUL, &f, &[z, w]);
+            self.m.emit(op::COMPOSITE_CONSTRUCT, &v4, &[x, y, z, w])
+        } else {
+            self.m.emit(op::COMPOSITE_CONSTRUCT, &v4, &[x, y, z, w])
+        };
+        self.m.emit_void(op::STORE, &[var, new]);
+    }
+
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
         if self.stage != Stage::Vertex {
             return Err("st_var outside a vertex program".into());

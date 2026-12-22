@@ -242,6 +242,9 @@ pub struct Bindings {
     /// in the Output Select (`agx_nir_lower_uvs`). The module writes them
     /// to the host's `ClipDistance`, an array of the count.
     pub uvs_clip: Option<(u32, u32)>,
+    /// What the draw's `Cull` word makes of the position of a vertex
+    /// program ahead of the host's clip and viewport (G51, card #2938).
+    pub position: PositionForm,
     /// The size of the UVS of a vertex program, from the VDM state: the
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
@@ -333,6 +336,26 @@ pub struct Bindings {
     /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
     /// destination known. Empty elsewhere.
     pub uniform_values: Vec<(u16, u16)>,
+}
+
+/// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
+/// what bits 5 and 6 of the `Cull` word make of the position a vertex
+/// program writes. Mesa's `cmdbuf.xml` names neither. PowerVR's
+/// `STATE_PPP_CTRL` (`src/imagination/csbgen/rogue/ppp.xml` of Mesa) names
+/// both, and the fields the two words share are at the same bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PositionForm {
+    /// Bit 5, `wclampen`: "the W value going into the view port transform
+    /// is clamped to the WCLAMP value", the bits of that value, a float
+    /// above 0. The clip comes before that transform, so a vertex with a
+    /// negative w is left to the host's clip.
+    pub w_clamp: Option<u32>,
+    /// Bit 6, `pretransform`: "clipping and viewport transform are
+    /// disabled, as the data from the USC is treated as being in screen
+    /// space". The value is the side in pixels of the host viewport, whose
+    /// origin is the framebuffer's: x and y are pixels, z is the depth, and
+    /// w is left to the interpolation of the varyings.
+    pub screen: Option<u32>,
 }
 
 /// GZ33c (R6 of GZ32r): the depth and stencil tests a draw runs, as the
@@ -717,6 +740,9 @@ pub fn translate(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    if stage == Stage::Vertex {
+        t.position_form();
+    }
     if let (true, Some(size)) = (t.point_check, t.vs.point_size) {
         t.point_size_check(size);
     }
