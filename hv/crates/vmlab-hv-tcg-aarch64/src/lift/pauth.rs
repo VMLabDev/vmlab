@@ -6,10 +6,12 @@
 //! branch, a return and a load) leaves the block before the instruction
 //! with the exception of class 0x1C (`Builder::require_checked`).
 //!
-//! On `apple-m1` the `PAC*` and `AUT*` hint forms sign and check in the
-//! scalar operations of the block instead (card 1528, `inline`): a Fedora
-//! kernel runs one at the entry and one at the return of nearly every
-//! function, and the call of the helper cost a fifth of its boot.
+//! On `apple-m1` all of them but `PACGA` work in the scalar operations of
+//! the block instead (`inline`): the hint forms since card 1528, as a
+//! Fedora kernel runs one at the entry and one at the return of nearly every
+//! function, and the call of the helper cost a fifth of its boot; the other
+//! forms since card #2916, as macOS signs its pointers to code and data
+//! with them, some 500 million times in the first two minutes.
 //!
 //! On a model without the set the hint forms stay NOPs (3d:M2), as on
 //! `vmlab-v8.0`, and the other records do not decode.
@@ -47,8 +49,11 @@ pub const PAUTH_FORMATS: [crate::FormatClass; 8] = {
     ]
 };
 
-/// `operation` with `key` on `pointer` and `modifier`. A check that the
-/// model faults on leaves the block with its exception.
+/// `operation` with `key` on `pointer` and `modifier`: inline on the model
+/// that `inline` is for (card #2916: a guest of the arm64e kind signs,
+/// checks and strips in all of these forms and not in the hints alone),
+/// but for the generic code, else in the helper. A check that the model
+/// faults on leaves the block with its exception.
 fn run(
     b: &mut Builder,
     operation: Operation,
@@ -56,6 +61,15 @@ fn run(
     pointer: ScalarId,
     modifier: ScalarId,
 ) -> ScalarId {
+    if b.inline_pac() {
+        match operation {
+            Operation::Add | Operation::Auth | Operation::Combined => {
+                return inline(b, operation, key, pointer, modifier);
+            }
+            Operation::Strip => return inline_strip(b, key, pointer),
+            Operation::Generic => {}
+        }
+    }
     let op = b.imm(64, argument(operation, key));
     let (value, checked) = b.call_ordered_pair(64, &PAUTH, &[op, pointer, modifier]);
     if matches!(operation, Operation::Auth | Operation::Combined) {
@@ -274,22 +288,18 @@ pub fn hint(b: &mut Builder, record: Record) -> Option<Lifted> {
         Some(n) => b.x(n, 64),
         None => b.imm(64, 0),
     };
-    let result = match operation {
-        Operation::Add | Operation::Auth if b.inline_pac() => {
-            inline(b, operation, key, value, modifier)
-        }
-        _ => run(b, operation, key, value, modifier),
-    };
+    let result = run(b, operation, key, value, modifier);
     b.set_x(pointer, 64, result);
     Some(Lifted::Next)
 }
 
 // --- inline (card 1528) ------------------------------------------------------
 
-/// `PAC*` (`Operation::Add`) or `AUT*` (`Operation::Auth`) with the
-/// instruction key `key` on `pointer` and `modifier`, in scalar operations
-/// of the block and not through `PAUTH`: what a hint form does on a model
-/// that `helpers::pauth::inline_instruction_keys` names (FEAT_PAuth
+/// `PAC*` (`Operation::Add`), `AUT*` (`Operation::Auth`) or the check of a
+/// branch or a return (`Operation::Combined`, the same as `Auth` without
+/// FPACCOMBINE) with the key `key` on `pointer` and `modifier`,
+/// in scalar operations of the block and not through `PAUTH`, on a model
+/// that `helpers::pauth::inline_keys` names (FEAT_PAuth
 /// without PAuth2 or FPAC, the function `folded_multiply`). The keys and
 /// the code field of the half of the pointer come from the register slots
 /// that `State::refresh` copies them into (`slot::PAC_IA_LO` on), so the
@@ -306,6 +316,8 @@ fn inline(
 ) -> ScalarId {
     let (lo, hi, field) = match key {
         Key::Ib => (slot::PAC_IB_LO, slot::PAC_IB_HI, slot::PAC_IB_FIELD),
+        Key::Da => (slot::PAC_DA_LO, slot::PAC_DA_HI, slot::PAC_DA_FIELD),
+        Key::Db => (slot::PAC_DB_LO, slot::PAC_DB_HI, slot::PAC_DB_FIELD),
         _ => (slot::PAC_IA_LO, slot::PAC_IA_HI, slot::PAC_IA_FIELD),
     };
     let key_lo = b.read(lo);
@@ -369,11 +381,29 @@ fn inline(
             let error_bits = b.binary(64, Binary::Or, one_below, two_below);
             let keep = b.not(64, error_bits);
             let failed = b.binary(64, Binary::And, extended, keep);
-            let error = if key == Key::Ib { one_below } else { two_below };
+            let error = if key.b() { one_below } else { two_below };
             let failed = b.binary(64, Binary::Or, failed, error);
             b.select(64, checked, extended, failed)
         }
     }
+}
+
+/// `XPACI`, `XPACD` or `XPACLRI` (`Operation::Strip`) inline as `inline`:
+/// the code field of the half of the pointer becomes its bit 55 repeated.
+fn inline_strip(b: &mut Builder, key: Key, pointer: ScalarId) -> ScalarId {
+    let field = if key.data() {
+        slot::PAC_STRIP_D
+    } else {
+        slot::PAC_STRIP_I
+    };
+    let lower = b.read(field);
+    let upper = b.read(field + 1);
+    let bit55 = b.bit(pointer, 55);
+    let half = b.to_bool(bit55);
+    let set = b.binary(64, Binary::Or, pointer, upper);
+    let outside = b.not(64, lower);
+    let clear = b.binary(64, Binary::And, pointer, outside);
+    b.select(64, half, set, clear)
 }
 
 /// `helpers::pauth::folded_multiply` in scalar operations.
@@ -424,19 +454,90 @@ mod tests {
     use crate::sysreg::{APPLE_M1_ICESTORM, V8_5_PAUTH};
     use vmlab_hv_tcg_ir::native::block::Event;
 
-    /// The helper calls of a block of one hint form lifted for `model`.
-    fn calls(model: &'static crate::sysreg::CpuModel, record: Record) -> usize {
+    /// The helper calls of a block of what `lift` lifts for `model`.
+    fn calls_of(
+        model: &'static crate::sysreg::CpuModel,
+        lift: impl FnOnce(&mut Builder) -> Lifted,
+    ) -> usize {
         let state = State::reset_as(0x4000_0000, model);
         let mut b = Builder::new(state.context, 0x4000_0000);
         b.set_features(model.features);
-        b.set_inline_pac(crate::helpers::pauth::inline_instruction_keys(&state));
+        b.set_inline_pac(crate::helpers::pauth::inline_keys(&state));
         b.begin(0x4000_0000);
-        assert_eq!(hint(&mut b, record), Some(Lifted::Next));
+        lift(&mut b);
         b.finish(0x4000_0004)
             .events
             .iter()
             .filter(|event| matches!(event, Event::Call { .. }))
             .count()
+    }
+
+    /// Those of one hint form.
+    fn calls(model: &'static crate::sysreg::CpuModel, record: Record) -> usize {
+        calls_of(model, |b| {
+            hint(b, record).expect("a form of the hint space")
+        })
+    }
+
+    /// Card #2916: every form that signs, checks or strips is inline on
+    /// `apple-m1`, but for `PACGA`.
+    #[test]
+    fn the_register_forms_the_branches_and_the_loads_call_no_helper_on_apple_m1() {
+        use Record::*;
+        let one = |record| {
+            move |b: &mut Builder| one_data(b, record, &SignAuthOneData { rd: 17, rn: 16 })
+        };
+        let zero = |record| move |b: &mut Builder| zero(b, record, &SignAuthZero { rd: 17 });
+        let two = |record| {
+            move |b: &mut Builder| branch_two(b, record, &AuthBranchTwoOperands { rn: 17, rm: 16 })
+        };
+        let branch =
+            |record| move |b: &mut Builder| branch_one(b, record, &AuthOneOperand { rn: 17 });
+        let back = |record| move |b: &mut Builder| return_auth(b, record);
+        for (model, count) in [(&APPLE_M1_ICESTORM, 0), (&V8_5_PAUTH, 1)] {
+            for record in [PACIA, PACIB, PACDA, PACDB, AUTIA, AUTIB, AUTDA, AUTDB] {
+                assert_eq!(calls_of(model, one(record)), count, "{record:?}");
+            }
+            for record in [PACIZA, PACDZB, AUTIZB, AUTDZA] {
+                assert_eq!(calls_of(model, zero(record)), count, "{record:?}");
+            }
+            for record in [BRAA, BRAB, BLRAA, BLRAB] {
+                assert_eq!(calls_of(model, two(record)), count, "{record:?}");
+            }
+            for record in [BRAAZ, BRABZ, BLRAAZ, BLRABZ] {
+                assert_eq!(calls_of(model, branch(record)), count, "{record:?}");
+            }
+            for record in [RETAA, RETAB] {
+                assert_eq!(calls_of(model, back(record)), count, "{record:?}");
+            }
+            for record in [XPACI, XPACD] {
+                let strip = |b: &mut Builder| clear(b, record, &ClearAuth { rd: 17 });
+                assert_eq!(calls_of(model, strip), count, "{record:?}");
+            }
+            for record in [LDRAAindexed, LDRABwriteback] {
+                let load = |b: &mut Builder| {
+                    let f = BaseAuthLoad {
+                        rn: 17,
+                        rt: 16,
+                        offset: 1,
+                    };
+                    load(b, record, &f)
+                };
+                assert_eq!(calls_of(model, load), count, "{record:?}");
+            }
+            let generic = |b: &mut Builder| {
+                generic(
+                    b,
+                    PACGA,
+                    &SignAuthTwoOperand {
+                        rd: 0,
+                        rn: 17,
+                        rm: 16,
+                    },
+                )
+            };
+            assert_eq!(calls_of(model, generic), 1);
+        }
     }
 
     #[test]
@@ -449,7 +550,7 @@ mod tests {
             assert_eq!(calls(&APPLE_M1_ICESTORM, record), 0, "{record:?}");
             assert_eq!(calls(&V8_5_PAUTH, record), 1, "{record:?}");
         }
-        // `XPACLRI` keeps the helper.
-        assert_eq!(calls(&APPLE_M1_ICESTORM, XPACLRI), 1);
+        assert_eq!(calls(&APPLE_M1_ICESTORM, XPACLRI), 0);
+        assert_eq!(calls(&V8_5_PAUTH, XPACLRI), 1);
     }
 }
