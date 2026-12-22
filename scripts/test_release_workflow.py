@@ -567,8 +567,8 @@ else:
 """
 
 
-def signed_release(tmp_path, *args, **extra):
-    """`release-local.sh --version 9.9.9 --signing key` of a fixture checkout
+def local_release(tmp_path, *args, signing='key', **extra):
+    """`release-local.sh --version 9.9.9` of a fixture checkout
     with a stub key and a staged display package. Returns (result, runs, out)."""
     checkout, env, state = release_checkout(tmp_path, docker=STUB_DOCKER_IMAGES, scripts=(
         'build/run.sh', 'build/release-signing.pub', 'scripts/release-local.sh',
@@ -589,14 +589,24 @@ def signed_release(tmp_path, *args, **extra):
     env.update(VMLAB_VDISPLAY_PACKAGE_DIR=str(package), VMLAB_RELEASE_COSIGN_KEY='stub private half',
                COSIGN_PASSWORD='stub password', **extra)
     result = subprocess.run([str(checkout / 'scripts/release-local.sh'), '--version', '9.9.9',
-                             '--signing', 'key', '--builder', 'helios', '--out', str(out), *args],
+                             '--signing', signing, '--builder', 'helios', '--out', str(out), *args],
                             capture_output=True, text=True, env=env)
     runs = state / 'runs'
     return result, [json.loads(line) for line in runs.read_text().splitlines()] if runs.exists() else [], out
 
 
+def test_unsigned_build_previews_publish_without_a_bundle(tmp_path):
+    result, runs, out = local_release(tmp_path, signing='none')
+    assert result.returncode == 0, result.stderr
+    assert len(runs) == 1
+    assert 'release-publish: UNSIGNED release' in result.stderr
+    assert 'gh release create v9.9.9 ' in result.stdout
+    assert 'SHA256SUMS.key.bundle' not in result.stdout
+    assert not (out / 'SHA256SUMS.key.bundle').exists()
+
+
 def test_provenance_starts_before_the_image_build(tmp_path):
-    result, _, out = signed_release(tmp_path)
+    result, _, out = local_release(tmp_path)
     assert result.returncode == 0, result.stderr
     statement = json.loads((out / 'provenance.json').read_text())
     metadata = statement['predicate']['runDetails']['metadata']
@@ -616,7 +626,7 @@ def test_a_release_builds_and_signs_in_the_one_image_of_its_provenance(tmp_path,
     of a release, the signing one included, names the image by the id that the
     release built, which is the id that provenance.json holds. A tag that moves
     while the release builds changes nothing: no container asks the tag again."""
-    result, runs, out = signed_release(tmp_path, **({'STUB_RETAG': '1'} if retag else {}))
+    result, runs, out = local_release(tmp_path, **({'STUB_RETAG': '1'} if retag else {}))
     assert result.returncode == 0, result.stderr
     # The build, the signature, its check, and the check of the upload command.
     assert len(runs) == 4, runs
@@ -633,7 +643,7 @@ def test_a_release_builds_and_signs_in_the_one_image_of_its_provenance(tmp_path,
 def test_a_real_version_does_not_take_the_image_tag_as_it_is(tmp_path):
     """Review install-release-2 F12: --image-as-is takes whatever image the tag
     names, built from any checkout. It is for the dry-run version only."""
-    result, runs, out = signed_release(tmp_path, '--image-as-is')
+    result, runs, out = local_release(tmp_path, '--image-as-is')
     assert result.returncode != 0
     assert '--image-as-is is for the version 0.0.0-dry-run only' in result.stderr, result.stderr
     assert runs == [] and not out.exists()
