@@ -274,8 +274,7 @@ pub struct Builder {
     /// The CPU model has BTI (N16 of phase-aarch64-v8x): `BR` and `BLR`
     /// set PSTATE.BTYPE, so the loop runs them (`Trap::BranchRegister`).
     bti: bool,
-    /// The hint forms of pointer authentication sign and check inline
-    /// (card 1528).
+    /// Pointer authentication signs, checks and strips inline (card 1528).
     inline_pac: bool,
 }
 
@@ -382,16 +381,15 @@ impl Builder {
         self.bti
     }
 
-    /// The block is lifted for a CPU whose hint forms of pointer
-    /// authentication sign and check inline, with the copies of the keys
-    /// in register slots (card 1528, `helpers::pauth::
-    /// inline_instruction_keys`). As the sets, it never changes for a CPU.
+    /// The block is lifted for a CPU whose pointer authentication signs,
+    /// checks and strips inline, with the copies of the keys in register
+    /// slots (card 1528, `helpers::pauth::inline_keys`). As the sets, it
+    /// never changes for a CPU.
     pub fn set_inline_pac(&mut self, inline: bool) {
         self.inline_pac = inline;
     }
 
-    /// Whether the hint forms of pointer authentication sign and check
-    /// inline.
+    /// Whether pointer authentication signs, checks and strips inline.
     pub fn inline_pac(&self) -> bool {
         self.inline_pac
     }

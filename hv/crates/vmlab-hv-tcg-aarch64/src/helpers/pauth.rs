@@ -539,43 +539,57 @@ pub fn enabled(state: &State, key: Key) -> bool {
         .is_none_or(|bit| enables(state) >> bit & 1 != 0)
 }
 
-/// What the register slots `slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`
-/// copy (card 1528), in their order: the low and the high half of APIAKey
-/// and of APIBKey, then for each of the two keys its code field in the
-/// half of the address space with bit 55 clear and in the one with bit 55
-/// set, in the regime of the level now. A field is its bits, from the top
-/// (55 where TCR has a tag for instruction addresses in the half, else 63)
-/// down to the bottom (64 - TxSZ of the half); it is zero where SCTLR does
-/// not enable the key, and all is zero on a model without pointer
-/// authentication. An instruction that signs, checks or strips with an
-/// instruction key needs nothing else of the state.
-pub fn instruction_copies(state: &State) -> [u64; 8] {
+/// What the register slots from `slot::PAC_IA_LO` on copy (card 1528, the
+/// data keys and the strips since card #2916), in their order: the low and
+/// the high half of APIAKey and of APIBKey, then for each of the two keys
+/// its code field in the half of the address space with bit 55 clear and in
+/// the one with bit 55 set, in the regime of the level now; the same for
+/// APDAKey and APDBKey; and the fields that `XPACI` and `XPACD` clear. A
+/// field is its bits, from the top (55 where TCR has a tag for the addresses
+/// of the key, instruction or data, in the half, else 63) down to the bottom
+/// (64 - TxSZ of the half). It is zero where SCTLR does not enable the key,
+/// for a strip where it enables none of the four, and all is zero on a model
+/// without pointer authentication. An instruction that signs, checks or
+/// strips needs nothing else of the state.
+pub fn key_copies(state: &State) -> [u64; 20] {
     let Some(controls) = controls(state) else {
-        return [0; 8];
+        return [0; 20];
     };
-    let mut copies = [0; 8];
-    for (n, key) in [Key::Ia, Key::Ib].into_iter().enumerate() {
+    let on = enables(state);
+    let field = |data: bool, upper: bool| {
+        let top = if controls.tbi(u64::from(upper) << 55, data) {
+            55
+        } else {
+            63
+        };
+        field_mask(top, controls.bottom(upper))
+    };
+    let instruction = [field(false, false), field(false, true)];
+    let data = [field(true, false), field(true, true)];
+    let mut copies = [0; 20];
+    for (n, key) in [Key::Ia, Key::Ib, Key::Da, Key::Db].into_iter().enumerate() {
+        // Two keys to a group of eight: their halves, then their fields.
+        let (group, n) = (n / 2 * 8, n % 2);
         let (lo, hi) = key.rows();
-        copies[2 * n] = state.system.regs[lo];
-        copies[2 * n + 1] = state.system.regs[hi];
-        let enabled = enabled(state, key);
-        for upper in [false, true] {
-            if !enabled {
-                continue;
-            }
-            let pointer = u64::from(upper) << 55;
-            let top = if controls.tbi(pointer, false) { 55 } else { 63 };
-            copies[4 + 2 * n + usize::from(upper)] = field_mask(top, controls.bottom(upper));
+        copies[group + 2 * n] = state.system.regs[lo];
+        copies[group + 2 * n + 1] = state.system.regs[hi];
+        if key.enable().is_none_or(|bit| on >> bit & 1 != 0) {
+            let fields = if key.data() { data } else { instruction };
+            copies[group + 4 + 2 * n..][..2].copy_from_slice(&fields);
         }
+    }
+    if on != 0 {
+        copies[16..18].copy_from_slice(&instruction);
+        copies[18..].copy_from_slice(&data);
     }
     copies
 }
 
-/// Whether a block signs and checks with the instruction keys inline
-/// (card 1528, `lift::pauth`): the model computes `folded_multiply` and
+/// Whether a block signs, checks and strips inline (card 1528,
+/// `lift::pauth`): the model computes `folded_multiply` and
 /// has FEAT_PAuth without PAuth2 or FPAC (`apple-m1`). Its ID registers
 /// do not change, so neither does the answer for a CPU.
-pub fn inline_instruction_keys(state: &State) -> bool {
+pub fn inline_keys(state: &State) -> bool {
     controls(state).is_some_and(|controls| {
         controls.function == PacFunction::FoldedMultiply
             && !controls.level.pauth2

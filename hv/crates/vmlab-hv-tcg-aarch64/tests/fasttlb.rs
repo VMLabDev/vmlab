@@ -407,28 +407,55 @@ fn a_page_that_gets_translated_code_loses_its_write_entries() {
 }
 
 #[test]
-fn an_exclusive_mark_keeps_stores_away_from_the_write_table() {
-    // ldxr x2, [x0] ; str x1, [x4]
-    let mut machine = Machine::new(&[ldxr(2, 0), str(1, 4), HVC]);
+fn a_store_under_an_exclusive_mark_hits_the_write_table_and_keeps_the_mark() {
+    // ldxr x2, [x0] ; str x1, [x4] ; stxr w5, x3, [x0]
+    let mut machine = Machine::new(&[ldxr(2, 0), str(1, 4), stxr(5, 3, 0), HVC]);
     machine.map(VA, DATA | AF | NO_EXECUTE);
     machine.map(VA + 0x1000, OTHER | AF | NO_EXECUTE);
     machine.cpu.state.set_x(0, VA);
+    machine.cpu.state.set_x(1, 0x1234);
+    machine.cpu.state.set_x(3, 0x5678);
     machine.cpu.state.set_x(4, VA + 0x1008);
     machine.run();
     assert_eq!(machine.cpu.taken, None);
-    // The mark is set: the store filled no write entry.
-    assert!(!machine.holds(EL1, true, VA + 0x1000));
-    // Without a mark it does.
-    machine.cpu.clear_exclusive();
-    machine.cpu.state.set_pc(CODE + 4);
-    machine.cpu.step().unwrap();
+    // The store under the mark filled the write entry of its page.
     assert!(machine.holds(EL1, true, VA + 0x1000));
-    // With the entry there, the block that sets the mark makes its store
-    // through the thunk all the same: it misses.
-    machine.cpu.clear_exclusive();
+    assert_eq!(machine.cpu.state.x(5), 0, "the exclusive store wrote");
+    // The next run makes the store inline (card #2916).
     let misses = machine.misses();
     machine.run();
-    assert_eq!(machine.misses(), misses + 1);
+    assert_eq!(machine.misses(), misses);
+    assert_eq!(machine.cpu.state.x(5), 0, "the exclusive store wrote");
+    assert_eq!(machine.word(DATA), 0x5678);
+    assert_eq!(machine.word(OTHER + 8), 0x1234);
+}
+
+#[test]
+fn an_inlined_store_to_the_marked_word_fails_the_exclusive_store_when_it_changes_the_value() {
+    // The program of the test above with the plain store at the marked
+    // address, as `Side::store` does it: the mark stays and the value is
+    // compared.
+    let mut machine = Machine::new(&[ldxr(2, 0), str(1, 4), stxr(5, 3, 0), HVC]);
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    for (stored, failed) in [(0x1234, 1), (0x5678, 0)] {
+        // The second round of each value finds the write entry.
+        for _ in 0..2 {
+            machine
+                .cpu
+                .memory
+                .write(DATA, &0x5678u64.to_le_bytes())
+                .unwrap();
+            machine.cpu.state.set_x(0, VA);
+            machine.cpu.state.set_x(1, stored);
+            machine.cpu.state.set_x(3, 0x9abc);
+            machine.cpu.state.set_x(4, VA);
+            machine.run();
+            assert_eq!(machine.cpu.state.x(5), failed);
+            let left = if failed == 1 { stored } else { 0x9abc };
+            assert_eq!(machine.word(DATA), left);
+        }
+    }
+    assert!(machine.holds(EL1, true, VA));
 }
 
 #[test]
