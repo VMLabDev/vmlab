@@ -251,6 +251,14 @@ def test_publish_notes_file_matches_preview(tmp_path):
     assert words[words.index('--notes-file') + 1] == str(notes)
 
 
+def test_invalid_utf8_notes_report_only_the_release_error(tmp_path):
+    notes = tmp_path / 'notes.md'
+    notes.write_bytes(b'bad\xff')
+    result = publish(tmp_path, '--print', '--notes-file', str(notes))
+    assert result.returncode == 1
+    assert result.stderr == f'release-publish: error: cannot read UTF-8 notes file: {notes}\n'
+
+
 @pytest.mark.parametrize('size', [None, 0, 125001])
 def test_publish_refuses_invalid_notes_before_gh(tmp_path, size):
     stub = Signing(tmp_path)
