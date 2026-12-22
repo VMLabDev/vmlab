@@ -243,6 +243,8 @@ fn change_or_restore(
             // This process owns one VM. Returning would let the caller
             // resume vCPUs with an unknown RAM/ROM/PAM view.
             log::error!("A20 rollback failed, stopping VM: {error}; rollback: {rollback}");
+            // Abort skips the exit handler that drains the log thread.
+            log::logger().flush();
             std::process::abort();
         }
         return Err(error);
@@ -270,6 +272,55 @@ impl Snapshot for A20 {
 mod tests {
     use super::*;
     use vm_memory::Bytes;
+
+    #[test]
+    fn failed_rollback_flushes_both_errors_before_abort() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // Make the reason visible only on flush, independent of thread timing.
+        struct Queued(Mutex<String>);
+        impl log::Log for Queued {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                *self.0.lock() = record.args().to_string();
+            }
+            fn flush(&self) {
+                eprintln!("{}", self.0.lock());
+            }
+        }
+        static LOGGER: Queued = Queued(Mutex::new(String::new()));
+
+        const CHILD: &str = "VMLAB_HV_A20_ABORT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // SAFETY: the limit lives through the call and disables core dumps.
+            unsafe {
+                let none: libc::rlimit = std::mem::zeroed();
+                libc::setrlimit(libc::RLIMIT_CORE, &none);
+            }
+            log::set_logger(&LOGGER).unwrap();
+            log::set_max_level(log::LevelFilter::Error);
+            change_or_restore(false, true, |enabled| {
+                Err(VmmError::Memory(format!("mapping enabled={enabled}")))
+            })
+            .unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a20::tests::failed_rollback_flushes_both_errors_before_abort",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT));
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains("A20 rollback failed"), "{text}");
+        assert!(text.contains("mapping enabled=true"), "{text}");
+        assert!(text.contains("mapping enabled=false"), "{text}");
+    }
 
     #[test]
     fn partial_a20_changes_restore_every_bank_before_returning_error() {
