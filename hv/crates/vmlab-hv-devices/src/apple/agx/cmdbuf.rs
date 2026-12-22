@@ -38,6 +38,10 @@ pub use super::cmdbuf_table::*;
 ///   of the window server's draws (macos-m1 GPU YC10, run s2; YC12, run
 ///   kyp2). `Fragment face 2` has its `Object type` there, `Fragment face`
 ///   nothing. Q9 = O1's rule: ignored.
+/// - `Fragment face 2` bits 8 to 11 (G42): all four set in the PPP records
+///   of the window server's draws (macos-m1 GPU YC12, run kyp2).
+///   `Fragment face` has its `Line width` there, `Fragment face 2`
+///   nothing. Q9 = O1's rule: ignored.
 pub static UNREAD: &[(&str, u32)] = &[
     ("Cull 2", 7),
     ("Fragment control", 20),
@@ -45,6 +49,10 @@ pub static UNREAD: &[(&str, u32)] = &[
     ("Fragment face", 28),
     ("Fragment face", 29),
     ("Fragment face", 30),
+    ("Fragment face 2", 8),
+    ("Fragment face 2", 9),
+    ("Fragment face 2", 10),
+    ("Fragment face 2", 11),
 ];
 
 /// Fields that Mesa's `cmdbuf.xml` fixes and that the reader does not hold

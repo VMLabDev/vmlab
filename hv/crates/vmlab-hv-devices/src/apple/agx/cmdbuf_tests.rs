@@ -590,6 +590,16 @@ fn bits_28_to_30_of_fragment_face_are_taken_unread() {
     bits_are_unread("Fragment face", &values, &[28, 29, 30], &[20, 27, 31]);
 }
 
+/// G42 (card #2918, GPU YC12, the rule of Q9 = O1), mark TR: bits 8 to 11
+/// of `Fragment face 2`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC12 run kyp2. The word is our own.
+#[test]
+fn bits_8_to_11_of_fragment_face_2_are_taken_unread() {
+    let values = [("Disable depth write", 1), ("Depth function", 7)];
+    bits_are_unread("Fragment face 2", &values, &[8, 9, 10, 11], &[7, 12, 27]);
+}
+
 /// The bits taken unread, all of them: a new one is a decision.
 #[test]
 fn the_unread_bits_are_those_the_operator_took() {
@@ -602,6 +612,10 @@ fn the_unread_bits_are_those_the_operator_took() {
             ("Fragment face", 28),
             ("Fragment face", 29),
             ("Fragment face", 30),
+            ("Fragment face 2", 8),
+            ("Fragment face 2", 9),
+            ("Fragment face 2", 10),
+            ("Fragment face 2", 11),
         ]
     );
 }
