@@ -508,6 +508,24 @@ impl Firmware {
         self.users.clear();
     }
 
+    /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
+    /// It answers the driver's request in the globals by clearing it
+    /// ([`initdata::globals::SLEEP_REQUEST`], G87, mark TR).
+    pub fn sleeps(&mut self) {
+        let Some(init) = &self.state.init else {
+            return;
+        };
+        let request = init.globals + initdata::globals::SLEEP_REQUEST;
+        if self.vm.read_u32(request).is_ok_and(|word| word != 0) {
+            let done = self.vm.write_u32(request, 0).is_ok();
+            log::info!(
+                "{}: the firmware sleeps, the driver's request is {}",
+                self.id,
+                if done { "answered" } else { "not writable" }
+            );
+        }
+    }
+
     /// The power domain `ps_gfx` goes off: the GPU keeps nothing.
     pub fn power_off(&mut self) {
         log::info!(

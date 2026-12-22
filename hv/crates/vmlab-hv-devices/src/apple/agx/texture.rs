@@ -233,6 +233,23 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
     Ok(Some((bits(128, 36) << 4, tree)))
 }
 
+/// The guest memory of each plane of `t`, whose descriptor is `descriptor`:
+/// the levels up to its last, and of a texture of two planes (G52) the
+/// second plane. A plane with no readable layout reaches to the end of
+/// memory. What a program writes is compared with every one of them before
+/// a host copy of the texture is sampled (N3 of #2943, N4 of #2944).
+pub fn plane_spans(descriptor: &[u8], t: &Texture) -> Vec<std::ops::Range<u64>> {
+    let to = |at: u64, size: u64| at..at.saturating_add(size.max(1));
+    let first = t
+        .read_tree()
+        .map_or(t.address..u64::MAX, |m| to(t.address, m.size));
+    let second = match second_plane(descriptor, t) {
+        Ok(plane) => plane.map(|(at, m)| to(at, m.size)),
+        Err(_) => Some(0..u64::MAX),
+    };
+    std::iter::once(first).chain(second).collect()
+}
+
 /// Decode a `Texture` descriptor.
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let s = by_name("Texture").unpack(bytes)?;

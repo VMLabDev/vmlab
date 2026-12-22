@@ -58,7 +58,7 @@
 //! under D3, nothing copied.
 
 use ash::vk;
-use vmlab_hv_agx::translate::{self, Class, Image, Interface};
+use vmlab_hv_agx::translate::{Class, Image, Interface};
 
 use super::astc::Astc;
 use super::etc::Etc;
@@ -1161,8 +1161,18 @@ pub fn sampler_of_program(s: Sampler, i: &Interface) -> Sampler {
 /// a 1D or a 2D view alone (`VUID-vkCmdDraw-None-08609`), so the host
 /// sampler `h` of the module's sampler `s` is refused by name when a sample
 /// through it is of an array, a cube or a 3D image.
-pub fn check_views(h: &HostSampler, s: &translate::Sampler) -> Result<(), String> {
-    if h.unnormalised && !s.plain_2d {
+///
+/// N1 of #2944: a sampler of an array (`Interface::heap_samplers` or
+/// `Interface::table_samplers`), of which the program chooses the element
+/// as it runs, is checked against every view that the program samples
+/// through that array, because nothing says at the launch which sample
+/// takes which element. Such an array holds the samplers that the
+/// program's own words bind, or those that its probe reached. The job's
+/// sampler heap is not checked: it holds the samplers of every program of
+/// the job, so an unnormalised one in it says nothing of this program, and
+/// the handle in the register is known only to the thread.
+pub fn check_views(h: &HostSampler, plain_2d: bool) -> Result<(), String> {
+    if h.unnormalised && !plain_2d {
         return Err(
             "a sampler of unnormalised coordinates on a view that is an array, a cube or 3D".into(),
         );

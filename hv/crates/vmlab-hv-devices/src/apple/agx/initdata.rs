@@ -94,6 +94,12 @@ pub mod globals {
     pub const PENDING_STAMP_COUNT: u32 = 0x100;
     pub const PENDING_VALID: u32 = 1;
     pub const PENDING_SLOT_SHIFT: u32 = 4;
+    /// The driver's request to sleep (G87, card #2958). No text names it:
+    /// it lies in `unk_10e54` of T2 and GW1. Measured on the model: it is
+    /// 0 from the init on, Apple's driver of 13.5 writes 1 just before it
+    /// sets the AP's power to idle for the system's sleep, and it panics
+    /// when it still reads 1 after the firmware went to sleep.
+    pub const SLEEP_REQUEST: u64 = 0x1_0fb0;
 }
 
 /// A `ChannelRing`: the address of its state and of its messages.
