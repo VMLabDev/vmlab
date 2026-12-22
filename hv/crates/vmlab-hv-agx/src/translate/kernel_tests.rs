@@ -1539,7 +1539,7 @@ fn rw_on_a_kernels_sample_changes_nothing_but_the_name_of_its_texture() {
     let marked = run(true, Stage::Kernel).unwrap();
     assert_eq!(plain.spirv, marked.spirv);
     assert_eq!(plain.interface.rw_samples, [0u32; 0]);
-    assert_eq!(marked.interface.rw_samples, [0]);
+    assert_eq!(marked.interface.rw_samples, [0u32; 0]);
     assert!(run(false, Stage::Fragment).is_ok());
     let why = run(true, Stage::Fragment).err().unwrap();
     assert!(why.contains("rw on a sample outside a kernel"), "{why}");

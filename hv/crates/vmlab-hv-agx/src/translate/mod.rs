@@ -426,9 +426,12 @@ pub struct Interface {
     /// form ([`MEMORY_SLOT`]).
     pub descriptors: Vec<Descriptor>,
     /// G71 (card #2944): the slots of the textures a kernel samples with
-    /// `rw`, which marks an image that kernels write too. The renderer
-    /// samples a copy taken before the launch, so it refuses one that the
-    /// launch itself writes.
+    /// `rw`, which marks an image that kernels write too, and that a thread
+    /// can reach after it wrote an image. The renderer samples a copy taken
+    /// before the launch, so it refuses one of them that the launch itself
+    /// writes. A sample that is before every write of its thread is not
+    /// here: no public source orders it after the write of another thread
+    /// that no barrier puts before it.
     pub rw_samples: Vec<u32>,
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
@@ -635,6 +638,9 @@ pub fn translate(
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
     t.found = found;
+    if stage == Stage::Kernel {
+        t.ks.late_samples = flow::late_samples(program);
+    }
     t.by_address = program
         .preamble
         .iter()

@@ -3658,11 +3658,14 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
 /// G71 of macos-m1 (card #2944): `rw` on a kernel's sample is Mesa's
 /// "Read/write image (affects caching)", so the launch is one that samples
 /// the texture, after a wait. The renderer samples a copy taken before the
-/// launch, so an image that the kernel itself writes is refused by name.
-/// The program is Mesa's compute blit (`block_tests.rs` of `vmlab-hv-agx`)
-/// with bit 43 of its `smpf` set: it samples ts0 and writes ts2.
+/// launch. An image that the kernel itself writes is taken when every
+/// sample is before the writes of its thread, and refused by name when a
+/// thread samples it after a write. The program is Mesa's compute blit
+/// (`block_tests.rs` of `vmlab-hv-agx`) with bit 43 of its `smpf` set: it
+/// samples ts0 and then writes ts2. The refused one repeats the sample
+/// before its `stop`.
 #[test]
-fn a_kernels_sample_with_rw_is_a_sample_of_an_image_it_does_not_write() {
+fn a_kernels_sample_with_rw_reads_an_image_as_the_launch_found_it() {
     use super::cmdbuf::by_name;
     use super::compute;
     use super::fuzzing::{self, Scene};
@@ -3782,9 +3785,19 @@ fn a_kernels_sample_with_rw_is_a_sample_of_an_image_it_does_not_write() {
     assert!(d.samples() && !d.by_address);
     assert_eq!(d.sampled.textures[0].texture.address, src);
     assert_eq!((d.images.len(), d.images[0].written), (1, true));
+    let in_place = run(src).unwrap();
+    assert_eq!(in_place.len(), 1);
+    assert_eq!(in_place[0].sampled.textures[0].texture.address, src);
+    assert_eq!(in_place[0].images[0].image.address, src);
+
+    let stop = main.len() - 2;
+    let sample = main[at..at + 8].to_vec();
+    main.splice(stop..stop, sample);
+    write(code, &main);
+    assert_eq!(run(dst).unwrap().len(), 1);
     let why = run(src).unwrap_err();
     assert!(
-        why.contains("texture 0: a sample with rw of an image"),
+        why.contains("texture 0: a sample with rw after a write of an image"),
         "{why}"
     );
 }

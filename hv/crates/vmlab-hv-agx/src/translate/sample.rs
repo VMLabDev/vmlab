@@ -618,8 +618,9 @@ impl Tx<'_> {
         // (affects caching)" (`AGX2.xml`), and `agx_pack.c` sets it so that a
         // load sees the latest store. A kernel's `smpf` with it is a sample
         // of the image as the launches before it left it. The interface
-        // names its texture, for the renderer to refuse one that this
-        // kernel writes, whose copy would be stale.
+        // names the texture of one that a thread can reach after it wrote
+        // an image, for the renderer to refuse it when this kernel writes
+        // that texture, whose copy would be stale.
         let rw = ins.modifier("rw") == Some(1);
         let image_load = rw && fetch;
         // GZ26b4: a fragment program loads a spilled render target, which
@@ -650,7 +651,7 @@ impl Tx<'_> {
             if computed.is_some() {
                 return Err("rw on a sample of a texture at a computed offset".into());
             }
-            if !self.iface.rw_samples.contains(&slot) {
+            if self.ks.late_samples.contains(&(self.in_preamble, ins.offset)) && !self.iface.rw_samples.contains(&slot) {
                 self.iface.rw_samples.push(slot);
             }
         }

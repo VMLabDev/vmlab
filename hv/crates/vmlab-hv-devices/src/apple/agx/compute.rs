@@ -807,7 +807,7 @@ fn translate_kernel(
                 .any(|w| samples_written(&t.texture, w))
         {
             return Err(format!(
-                "{what}, texture {ts}: a sample with rw of an image that the kernel writes (G71)"
+                "{what}, texture {ts}: a sample with rw after a write of an image, of an image that the kernel writes (G71)"
             ));
         }
     }
