@@ -797,6 +797,43 @@ fn a_tile_store_with_bit_23_stores_every_sample() {
     );
 }
 
+/// G45 of card #2932: the case the generic background program reaches
+/// stores the clear of a target of 16-bit floats as raw `i16`, which the
+/// model refused as an integer output of a float target. It is taken for a
+/// target of 16-bit floats alone, and stays refused by name for any other
+/// float or normalised target, and in any other raw format. Our own clear
+/// ([`body`]) in the reached case, the format of its `st_tile` (bits 24 to
+/// 27) made `i16` and its source (bit 8) made 16-bit registers.
+#[test]
+fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
+    let run = |isa_format: u8, format: Format| {
+        let mut code = dispatch_code();
+        let st = REACHED as usize * CASE + 18 + 24;
+        assert_eq!(code[st..st + 8], body()[24..]);
+        code[st + 1] &= !1;
+        code[st + 3] = (code[st + 3] & 0xf0) | isa_format;
+        let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
+        targets[0].format = format;
+        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+    };
+    let (i8_, i16_) = (0, 1);
+    use target::values::{FLOAT, R16, R16G16, R16G16B16A16, UNORM};
+    for channels in [R16, R16G16, R16G16B16A16] {
+        let bg = run(i16_, Format::of(channels, FLOAT, false, false)).unwrap();
+        assert_eq!(bg.outputs, [0], "{channels:#x}");
+    }
+    for (isa_format, format) in [
+        (i16_, Format::Rgba8Unorm),
+        (i16_, Format::R32Float),
+        (i16_, Format::of(R16G16B16A16, UNORM, false, false)),
+        (i8_, Format::Rgba16Float),
+        (i8_, Format::Rgba8Unorm),
+    ] {
+        let e = run(isa_format, format).unwrap_err();
+        assert!(e.contains("writes render target 0 as Uint"), "{e}");
+    }
+}
+
 /// G40 (card #2928, GPU YC14, Q12 = O1): a draw's
 /// fragment shader past `MAX_CODE` is read as the case that the draw's
 /// uniforms reach, by the run of G26. The program is our own dispatch of
