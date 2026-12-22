@@ -5416,11 +5416,10 @@ impl Cache {
         }
     }
 
-    /// Hand blocks of the retired generation of `bytes` to the CPU, which
-    /// frees them. Each
-    /// block that the store takes frees twice its own size, so a retired
-    /// generation is gone when the young one is half full, before the next
-    /// one retires.
+    /// Give the CPU blocks of the retired generation to free, `bytes` of
+    /// them (`left`). Each block that the store takes frees twice its own
+    /// size, so a retired generation is gone when the young one is half
+    /// full, before the next one retires.
     fn free_retired(&mut self, bytes: usize) {
         let Some(retired) = &mut self.retired else {
             return;
