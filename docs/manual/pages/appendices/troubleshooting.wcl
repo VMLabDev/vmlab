@@ -816,6 +816,28 @@ MSG
     the guest, and every online snapshot is a migration.
   DOC
 
+  h2 "A Windows guest is slow after its hypervisor starts"
+  p <<DOC
+    vmlab prints nothing for this. The symptom is a Windows guest with
+    `nested = true` that is quick until Hyper-V, WSL 2 or VBS is turned on and
+    the guest restarts, and slow from then on. Two things cause it. In the
+    first minutes after that restart Windows Defender scans the system, on
+    any host: wait until the CPU load falls. The other is a host whose own KVM
+    is nested, as under WSL 2. There every exit of the guest is costly, and the
+    Windows hypervisor makes many: one for each clock read of Windows without
+    an invariant TSC, and one for each field of the VMCS it reads or writes.
+  DOC
+  p <<DOC
+    vmlab-hv offers such a guest an invariant TSC and the enlightened VMCS,
+    which avoid both. They need an Intel host and `hyperv` left on, and each
+    needs the host to have it: `vmlab-hv --probe` must print
+    `"invariant_tsc":true`, and KVM must be built with Hyper-V support. An
+    online snapshot keeps the CPU it was taken with: one from before the
+    upgrade of vmlab that brought this restores only into a stopped VM, and
+    runs without them until the VM is stopped and started again. vmlab is not
+    tested with a guest hypervisor on a WSL 2 host.
+  DOC
+
   h2 "An idle Windows guest costs host CPU"
   p <<DOC
     vmlab prints nothing for this. The symptom is a qemu process that uses

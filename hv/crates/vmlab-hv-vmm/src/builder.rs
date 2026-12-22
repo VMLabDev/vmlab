@@ -2000,7 +2000,7 @@ pub fn build(
             desc.cpu,
             desc.cpu_model.as_deref(),
         )?;
-        crate::hyperv::configure_vcpu(&shared.kvm.kvm, &vcpu, &desc.hyperv)?;
+        crate::hyperv::configure_vcpu(&shared.kvm.kvm, &vcpu, desc.cpu, &desc.hyperv)?;
         crate::macos::configure_tsc(&vcpu, desc, id == 0)?;
         if id == 0
             && let Some(boot) = &boot
