@@ -1200,6 +1200,119 @@ fn a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts() {
     }
 }
 
+/// The halves that the raw clear of [`half_float_target`] writes.
+const HALVES: [u16; 4] = [0x3c00, 0xc000, 0x3555, 0x7bff];
+
+/// Mesa's `mov r0, u6`, `mov r1, u7`, `st_tile` of `i16`, `stop`: the main
+/// part of the clear of `r16g16b16a16_uint` in the corpus. Its preamble only
+/// clamps the colour into `u6` and `u7`, which a uniform word fills here.
+fn raw_i16_code() -> Vec<u8> {
+    use vmlab_hv_agx::isa::Op;
+    let (code, main, _) = corpus_program("r16g16b16a16_uint", "clear");
+    assert_eq!(main, 0);
+    let ops: Vec<Op> = vmlab_hv_agx::program::decode_run(&code, "main")
+        .unwrap()
+        .iter()
+        .map(|i| i.op)
+        .collect();
+    assert_eq!(ops, [Op::Mov, Op::Mov, Op::StTile, Op::Stop]);
+    code
+}
+
+/// The scene's linear target made `r16g16b16a16_float`, with Mesa's
+/// end-of-tile store of that format and the raw clear of [`HALVES`]
+/// ([`raw_i16_code`]). The stride is the row.
+fn half_float_target(scene: &Scene) {
+    let stride = WIDTH * 8;
+    let pbe = target::encode_pbe(
+        values::R16G16B16A16,
+        values::FLOAT,
+        RGBA,
+        WIDTH,
+        HEIGHT,
+        LINEAR,
+        Layout::Linear { stride },
+    );
+    write(scene, PBE0, &pbe);
+    let (code, main, preamble) = corpus_program("r16g16b16a16_float", "store");
+    write(scene, EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, PBE0);
+    write(
+        scene,
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
+    write(scene, BG_CODE, &raw_i16_code());
+    let colour: Vec<u8> = HALVES.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(scene, CLEAR, &colour);
+    let uniform = target::encode_uniform_word(12, 4, CLEAR);
+    write(
+        scene,
+        BG_WORDS,
+        &program_words(&[uniform], BG_CODE, 0, None),
+    );
+}
+
+/// The halves of pixel (`x`, `y`) of the target of [`half_float_target`].
+fn halves_at(scene: &Scene, x: u32, y: u32) -> [u16; 4] {
+    let bytes = read(scene, LINEAR + u64::from((y * WIDTH + x) * 8), 8);
+    std::array::from_fn(|c| u16::from_le_bytes([bytes[2 * c], bytes[2 * c + 1]]))
+}
+
+/// G45 of macos-m1 (card #2932): a background program that clears a target
+/// of 16-bit floats with a raw `i16` store ([`half_float_target`]) arrives
+/// in guest RAM as the halves its registers held.
+#[test]
+fn a_raw_i16_clear_of_a_half_float_target_arrives_in_guest_ram_as_its_halves() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            assert_eq!(halves_at(&scene, x, y), HALVES, "({x}, {y})");
+        }
+    }
+}
+
+/// G45 in a draw (card #2932): a fragment shader that writes a target of
+/// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
+/// scene, its fragment shader [`raw_i16_code`] with halves of its own:
+/// inside the triangle they arrive in guest RAM, outside the clear's.
+#[test]
+fn a_raw_i16_store_of_a_draw_into_a_half_float_target_writes_its_halves() {
+    const DRAWN: [u16; 4] = [0x3800, 0x4900, 0xbc00, 0x0001];
+    let scene = triangle_scene(
+        &[[-0.9, -0.8], [0.9, -0.8], [0.0, 0.8]],
+        false,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+    );
+    half_float_target(&scene);
+    write(&scene, FS_CODE, &raw_i16_code());
+    let colour: Vec<u8> = DRAWN.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(&scene, FS_UNIFORMS, &colour);
+    let uniform = target::encode_uniform_word(12, 4, FS_UNIFORMS);
+    write(
+        &scene,
+        FS_WORDS,
+        &program_words(&[uniform], FS_CODE, 0, None),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(halves_at(&scene, WIDTH / 2, HEIGHT / 2), DRAWN);
+    for (x, y) in [(0, 0), (WIDTH - 1, 0), (0, HEIGHT - 1)] {
+        assert_eq!(halves_at(&scene, x, y), HALVES, "({x}, {y})");
+    }
+}
+
 /// Where the metadata of the compressed targets of GZ11e L10 is: free
 /// bytes of the USC page.
 const GL_META: u64 = USC_PAGE + 0x3800;
@@ -8167,6 +8280,168 @@ fn a_level_query_gives_the_level_the_host_computes_from_the_derivatives() {
             unorm(x),
             unorm(y)
         );
+    }
+}
+
+/// G33 (card #2918, GPU YC12, Q10 = O1), mark TR: `smpf` with its `kill`
+/// flag (bit 69) in a draw's fragment shader draws what the same `smpf`
+/// draws without it. Seen in the fragment shaders of the window server's
+/// draws in the YC10 run q1. The program is [`lod_main`]'s, its `smpf`
+/// Mesa's 8 bytes made the 12-byte form (bit 15 and 4 more bytes), with
+/// and without the flag.
+#[test]
+fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
+    let mut drawn = Vec::new();
+    for kill in [0x00u8, 0x20] {
+        let mut code = lod_main(2);
+        // The `smpf` is followed by the 2 bytes of its `wait`.
+        let smpf = code.len() - 10;
+        code[smpf + 1] |= 0x80;
+        code.splice(smpf + 8..smpf + 8, [kill, 0, 0, 0]);
+        let ins = vmlab_hv_agx::isa::decode_one(&code, smpf).unwrap();
+        assert_eq!((ins.op, ins.len()), (vmlab_hv_agx::isa::Op::Smpf, 12));
+        assert_eq!(ins.modifier("kill"), Some(u32::from(kill != 0)));
+        let scene = lod_scene(2, 0.0, 0);
+        scene
+            .memory
+            .write_slice(
+                &vk_program_with("tex2d", Some(&code)),
+                GuestAddress(more_phys(PICK_CODE)),
+            )
+            .unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "kill {kill:#x}: {notes:?}");
+        drawn.push(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize));
+    }
+    // The quad holds the level query's green, not the clear.
+    let unorm = (1.5f32.log2() * 255.0).round() as i32;
+    assert!(
+        (i32::from(drawn[0][1]) - unorm).abs() <= 3,
+        "{}",
+        drawn[0][1]
+    );
+    assert!(drawn[0] == drawn[1], "the flag changed a pixel");
+}
+
+/// G40 (card #2928, GPU YC14): a draw whose fragment shader is past
+/// `MAX_CODE` is drawn as the case its uniforms reach. The shader is the
+/// dispatch of our own of `dispatch_tests` (1,400 cases of 56 bytes, each
+/// Mesa's clear from uniform halves 4 to 11 into the tile), which the
+/// low half of the red channel chooses: 1.0 and 1,250 steps of its last
+/// bit, which the 8-bit target takes as 1. The code is past the linear
+/// target in the scene's pages, up to their end.
+#[test]
+fn a_draw_with_a_fragment_shader_past_max_code_draws_the_case_it_reaches() {
+    use super::dispatch_tests::{REACHED, dispatch_code};
+    const LONG_CODE: u64 = LINEAR + STRIDE as u64 * HEIGHT as u64;
+    let code = dispatch_code();
+    assert!(code.len() > super::background::MAX_CODE);
+    assert!(LONG_CODE + code.len() as u64 <= USC_PAGE + MORE * uat::PAGE);
+    let vertices = [[-0.9, -0.8], [0.9, -0.8], [0.0, 0.9]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    write_pages(&scene, LONG_CODE, &code);
+    let red = f32::from_bits(1.0f32.to_bits() + REACHED);
+    let colour = [red, 0.0, 1.0, 1.0];
+    let bytes: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+    write_pages(&scene, FS_UNIFORMS, &bytes);
+    write_pages(
+        &scene,
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(4, 8, FS_UNIFORMS)],
+            LONG_CODE,
+            0,
+            None,
+        ),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (inside, outside) = (
+        pixel_at(&scene, WIDTH / 2, HEIGHT / 3),
+        pixel_at(&scene, 1, HEIGHT - 2),
+    );
+    assert!(near(inside, [1.0, 0.0, 1.0, 1.0]), "{inside:?}");
+    assert!(near(outside, COLOUR), "{outside:?}");
+}
+
+/// Card #2918 (GPU YC12): a sample at an implicit level through a sampler
+/// of unnormalised coordinates, which has the base level alone: each pixel
+/// reads the texel its centre names, at `auto_lod` and at `auto_lod_bias`
+/// with a bias of 2, the form Mesa's GL driver gives a rectangle texture.
+/// The program is [`lod_main`]'s with its scale 1 for 0.5, and Mesa's
+/// `smpf` with no level query; the texture is 3 by 3, R8,
+/// linear, each texel another value.
+#[test]
+fn unnormalised_coordinates_at_an_implicit_level_read_the_texel_they_name() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::encode_texture;
+    const HALF_X: [u8; 6] = [0x9a, 0x89, 0xc4, 0x02, 0x02, 0x00];
+    const HALF_Y: [u8; 6] = [0x9a, 0x8d, 0xc2, 0x02, 0x02, 0x00];
+    const AUTO: [u8; 8] = [0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01];
+    const BIAS: [u8; 8] = [0x31, 0x11, 0x04, 0x14, 0x00, 0x62, 0x1f, 0x01];
+    let mut code = lod_main(2);
+    let smpf = code.len() - 10;
+    assert_eq!(code[smpf - 12..smpf - 6], HALF_X);
+    assert_eq!(code[smpf - 6..smpf], HALF_Y);
+    // The immediates 0.5 made 1.
+    code[smpf - 12 + 4] = 0x03;
+    code[smpf - 6 + 4] = 0x03;
+    let mut t = lod_texture(2);
+    t.last_level = 0;
+    t.shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(1),
+        mipmapped: false,
+        linear_stride: 16,
+        ..t.shape
+    };
+    let texel = |x: u32, y: u32| (40 + 60 * x + 90 * y).min(255) as u8;
+    let mut texels = vec![0u8; 16 * 3];
+    for y in 0..3u32 {
+        for x in 0..3u32 {
+            texels[(16 * y + x) as usize] = texel(x, y);
+        }
+    }
+    let sampler = by_name("Sampler").pack(&[
+        ("Maximum LOD", 0),
+        ("Maximum anisotropy", 1),
+        ("Pixel coordinates", 1),
+    ]);
+    for word in [AUTO, BIAS] {
+        code[smpf..smpf + 8].copy_from_slice(&word);
+        let scene = lod_scene(2, 0.0, 0x4000);
+        let put = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(more_phys(va)))
+                .unwrap();
+        };
+        put(MS_TEXELS, &texels);
+        put(PICK_SET, &encode_texture(&t));
+        put(PICK_SET + 24, &sampler);
+        put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "{word:02x?}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                let at = (y * STRIDE + 4 * x) as usize;
+                assert_eq!(bytes[at], texel(x, y), "{word:02x?}: pixel ({x}, {y})");
+            }
+        }
     }
 }
 

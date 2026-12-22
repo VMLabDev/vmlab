@@ -17,9 +17,9 @@
 //! that no field covers must be zero, a field with a fixed value must hold
 //! it, and an enumerated field must hold a value that has a name. Any other
 //! word is refused by name, and the job that carries it is refused. The
-//! one exception is `UNREAD`: bits no public source names that Apple's
+//! exceptions are `UNREAD`, bits no public source names that Apple's
 //! driver sets, which the operator let the reader take without reading
-//! them.
+//! them, and `NOT_HELD`, a fixed field that driver writes otherwise.
 
 pub use super::cmdbuf_table::*;
 
@@ -31,7 +31,39 @@ pub use super::cmdbuf_table::*;
 /// - `Cull 2` bit 7: set by Apple's driver in the PPP record of our clear
 ///   and triangle passes (macos-m1 GPU YC5, G18, run s4). Q2 of the
 ///   operator, 2026-12-20: ignored.
-pub static UNREAD: &[(&str, u32)] = &[("Cull 2", 7)];
+/// - `Fragment control` bits 20 and 23 (G31): set in the PPP records of the
+///   window server's draws (macos-m1 GPU YC10, run r3). Q9 of the operator,
+///   2026-12-21, O1: ignored.
+/// - `Fragment face` bits 28 to 30 (G38): all three set in the PPP records
+///   of the window server's draws (macos-m1 GPU YC10, run s2; YC12, run
+///   kyp2). `Fragment face 2` has its `Object type` there, `Fragment face`
+///   nothing. Q9 = O1's rule: ignored.
+/// - `Fragment face 2` bits 8 to 11 (G42): all four set in the PPP records
+///   of the window server's draws (macos-m1 GPU YC12, run kyp2).
+///   `Fragment face` has its `Line width` there, `Fragment face 2`
+///   nothing. Q9 = O1's rule: ignored.
+pub static UNREAD: &[(&str, u32)] = &[
+    ("Cull 2", 7),
+    ("Fragment control", 20),
+    ("Fragment control", 23),
+    ("Fragment face", 28),
+    ("Fragment face", 29),
+    ("Fragment face", 30),
+    ("Fragment face 2", 8),
+    ("Fragment face 2", 9),
+    ("Fragment face 2", 10),
+    ("Fragment face 2", 11),
+];
+
+/// Fields that Mesa's `cmdbuf.xml` fixes and that the reader does not hold
+/// to that value, each as the structure's name and the field's. Mark TR
+/// (HM4).
+///
+/// - `Fragment control`'s `Unk 1` (G35): 1 in every word of Mesa's, 0 in
+///   the PPP records of the window server's draws (macos-m1 GPU YC10, run
+///   q1). No source says what it does. Q10 of the operator, 2026-12-21, O1:
+///   both values accepted. A wrong pixel is an accepted risk.
+pub static NOT_HELD: &[(&str, &str)] = &[("Fragment control", "Unk 1")];
 
 /// An enumeration: its name, and each value's name.
 #[derive(Debug)]
@@ -234,6 +266,7 @@ impl Struct {
             let raw = bits(bytes, f.start, f.size);
             if let Some(exact) = f.exact
                 && raw != exact
+                && !NOT_HELD.contains(&(self.name, f.name))
             {
                 return Err(format!(
                     "a {} whose {} is {raw:#x}, not {exact:#x}",

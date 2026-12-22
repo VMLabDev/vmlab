@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
+use crate::apple::ans::recorder::{Recorder, Shape};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -47,8 +48,8 @@ const MSIX_PBA: u64 = 0x3000;
 /// I/O queue pairs, and so the highest I/O queue identifier.
 const IO_QUEUES: usize = 64;
 const MAX_ENTRIES: u32 = (CAP & 0xffff) as u32 + 1;
-/// MDTS 7: 2^7 pages of the minimum page size, 4 KiB.
-const MDTS_BYTES: u64 = 4096 << 7;
+/// MDTS where no other is set: 2^7 pages of the minimum page size, 4 KiB.
+const MDTS: u8 = 7;
 /// NN where no other count is set: namespaces 2 to 256 are inactive.
 const NAMESPACES: u32 = 256;
 /// The vendor admin opcodes that [`Nvme::with_apple_vendor_commands`]
@@ -126,6 +127,10 @@ impl Cq {
     fn pending(&self) -> bool {
         self.head != self.tail
     }
+
+    fn full(&self) -> bool {
+        (self.tail + 1) % self.size == self.head
+    }
 }
 
 /// Completion state shared with the ANS2 MMIO front end. Its lock covers
@@ -138,6 +143,8 @@ pub(crate) struct CompletionQueues {
     mask: u32,
     intx_enabled: bool,
     pin_enabled: bool,
+    /// Card #2927, off by default.
+    recorder: Option<Arc<Recorder>>,
 }
 
 impl CompletionQueues {
@@ -149,6 +156,9 @@ impl CompletionQueues {
                     && (cq.vector >= 32 || self.mask & (1 << cq.vector) == 0)
             });
         self.irq.set_level(level && self.pin_enabled);
+        if let Some(recorder) = &self.recorder {
+            recorder.line(level && self.pin_enabled);
+        }
         level
     }
 
@@ -177,7 +187,11 @@ impl CompletionQueues {
         if head >= cq.size {
             return false;
         }
+        let consumed = (head + cq.size - cq.head) % cq.size;
         cq.head = head;
+        if let Some(recorder) = &self.recorder {
+            recorder.consume(qid, consumed);
+        }
         true
     }
 }
@@ -287,6 +301,9 @@ pub struct Nvme {
     /// The LBA format of the namespace: the index in the table of
     /// identify namespace, 0 (512-byte blocks) or 4 (4096-byte blocks).
     lba_format: u8,
+    /// MDTS of identify controller: a command moves at most 2^`mdts` pages
+    /// of 4 KiB.
+    mdts: u8,
     /// Linear submission queues (card Z11, the ANS2 front of `apple/
     /// ans.rs`): the submission doorbells of the ring are ignored, and a
     /// command runs when [`Nvme::linear_submit`] names its slot.
@@ -302,6 +319,8 @@ pub struct Nvme {
 /// (card #2865): the queue and the command id that its completion names.
 struct Flushing {
     sqid: usize,
+    /// The slot, for a completion queue that is full when the flush ends.
+    tag: u32,
     cid: u16,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -321,6 +340,19 @@ pub(crate) enum Linear {
     /// A flush is in flight and the command is not a read: it waits for
     /// the flush to end, and nothing was run. Submit it again then.
     Wait,
+}
+
+/// What [`Nvme::advance_flush`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Advance {
+    /// No flush is in flight, or its sync still runs.
+    Pending,
+    /// The flush completed.
+    Done,
+    /// The sync returned and the completion queue is full (card #2927):
+    /// nothing was posted, and the flush in this slot of this queue is no
+    /// longer in flight. Submit it again when the host consumes an entry.
+    Full(usize, u32),
 }
 
 /// The NVMMU's copy of a command (card Z11): the PRPs that the command may
@@ -405,6 +437,7 @@ impl Nvme {
                 mask: 0,
                 intx_enabled: true,
                 pin_enabled: true,
+                recorder: None,
             })),
             table: [[0, 0, 0, 1]; VECTORS],
             pending: [false; VECTORS],
@@ -416,6 +449,7 @@ impl Nvme {
             namespaces: NAMESPACES,
             apple_vendor: false,
             lba_format: 0,
+            mdts: MDTS,
             linear: false,
             flush_wake: None,
             flushing: None,
@@ -476,6 +510,18 @@ impl Nvme {
         Ok(self)
     }
 
+    /// The same controller with MDTS `mdts` in identify controller, which is
+    /// also the limit that it holds a read and a write to (card #2927).
+    pub fn with_mdts(mut self, mdts: u8) -> Self {
+        self.mdts = mdts;
+        self
+    }
+
+    /// Note each command of the linear queues in `recorder` (card #2927).
+    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<Recorder>>) {
+        self.cqs.lock().recorder = recorder;
+    }
+
     /// Make the flush on the linear queues sync the image on a thread of
     /// its own, which calls `wake` when the sync returned (card #2865).
     /// The owner then calls [`Nvme::advance_flush`], which posts the
@@ -491,18 +537,17 @@ impl Nvme {
     }
 
     /// Take the flush in flight on once its sync has returned, or, with
-    /// `wait`, once it returns: its next sync, or its completion. `true`
-    /// when a flush completed.
-    pub(crate) fn advance_flush(&mut self, wait: bool) -> bool {
+    /// `wait`, once it returns: its next sync, or its completion.
+    pub(crate) fn advance_flush(&mut self, wait: bool) -> Advance {
         loop {
             let Some(flushing) = self.flushing.as_mut() else {
-                return false;
+                return Advance::Pending;
             };
             if wait && let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
             }
             let Some(synced) = flushing.result.lock().take() else {
-                return false;
+                return Advance::Pending;
             };
             if let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
@@ -518,13 +563,19 @@ impl Nvme {
                 Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
                 Err(_) => status::INTERNAL,
             };
-            let Some(Flushing { sqid, cid, .. }) = self.flushing.take() else {
-                return false;
+            let Some(Flushing { sqid, tag, cid, .. }) = self.flushing.take() else {
+                return Advance::Pending;
             };
             if let Some(sq) = self.sqs[sqid] {
-                self.complete(usize::from(sq.cqid), sqid as u16, sq.head, cid, 0, status);
+                let cqid = usize::from(sq.cqid);
+                // The reads that ran meanwhile may have filled the queue.
+                // One entry more would make it look empty.
+                if self.cqs.lock().queues[cqid].is_some_and(|cq| cq.full()) {
+                    return Advance::Full(sqid, tag);
+                }
+                self.complete(cqid, sqid as u16, sq.head, cid, 0, status);
             }
-            return true;
+            return Advance::Done;
         }
     }
 
@@ -535,6 +586,7 @@ impl Nvme {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
                     sqid,
+                    tag: 0,
                     cid,
                     result: Arc::default(),
                     thread: None,
@@ -645,7 +697,7 @@ impl Nvme {
         let Some(cq) = self.cqs.lock().queues[cqid] else {
             return Linear::Ignored;
         };
-        if (cq.tail + 1) % cq.size == cq.head {
+        if cq.full() {
             return Linear::Full;
         }
         let mut entry = [0; 64];
@@ -657,6 +709,19 @@ impl Nvme {
             return Linear::Done;
         }
         let mut command = Command::parse(&entry);
+        if let Some(recorder) = &self.cqs.lock().recorder {
+            let count = if command.opcode == 0x09 {
+                command.cdw[0] & 0xff
+            } else {
+                command.cdw[2] & 0xffff
+            };
+            let shape = Shape {
+                nsid: command.nsid,
+                count: count as u16,
+                zero_prps: tcb.map_or([true; 2], |tcb| [tcb.prp1 == 0, tcb.prp2 == 0]),
+            };
+            recorder.start(qid, tag, command.opcode, command.cid, shape);
+        }
         if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
             return Linear::Wait;
         }
@@ -678,6 +743,10 @@ impl Nvme {
         if let Outcome::Done(result, status) = outcome {
             let head = self.sqs[qid].map_or(0, |sq| sq.head);
             self.complete(cqid, qid as u16, head, command.cid, result, status);
+        } else if qid != 0
+            && let Some(flushing) = &mut self.flushing
+        {
+            flushing.tag = tag;
         }
         Linear::Done
     }
@@ -704,6 +773,9 @@ impl Nvme {
             let mut cqs = self.cqs.lock();
             cqs.queues = [None; IO_QUEUES + 1];
             cqs.mask = 0;
+            if let Some(recorder) = &cqs.recorder {
+                recorder.reset();
+            }
         }
         self.events = 0;
         self.cc = 0;
@@ -1102,6 +1174,9 @@ impl Nvme {
             cq.phase = !cq.phase;
         }
         let interrupt = cq.interrupts.then_some(cq.vector);
+        if let Some(recorder) = &cqs.recorder {
+            recorder.complete(usize::from(sqid), cid, status);
+        }
         drop(cqs);
         if let Some(vector) = interrupt {
             self.notify(vector);
@@ -1307,7 +1382,7 @@ impl Nvme {
         ascii(&mut d[64..72], b"1.0");
         d[72] = 6;
         d[73..76].copy_from_slice(&[0x00, 0x54, 0x52]);
-        d[77] = 7;
+        d[77] = self.mdts;
         d[80..84].copy_from_slice(&VS.to_le_bytes());
         let oaes: u32 = if self.event_notices { 0x100 } else { 0 };
         d[92..96].copy_from_slice(&oaes.to_le_bytes());
@@ -1563,7 +1638,7 @@ impl Nvme {
     fn read_write(&mut self, command: &Command) -> u16 {
         let write = command.opcode == 0x01;
         let count = u64::from(command.cdw[2] & 0xffff) + 1;
-        if count * self.block() > MDTS_BYTES {
+        if count * self.block() > 4096 << self.mdts {
             return status::INVALID_FIELD;
         }
         let (slba, count) = match self.range(command) {

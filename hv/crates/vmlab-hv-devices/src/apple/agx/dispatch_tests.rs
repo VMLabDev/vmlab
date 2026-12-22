@@ -32,7 +32,7 @@ use vmlab_hv_agx::program::{Program, decode_run};
 use vmlab_hv_agx::translate::{Bindings, Stage, translate};
 
 use super::background::{self, MAX_CODE};
-use super::eot;
+use super::eot::{self, Loads};
 use super::fuzzing::{self, Scene};
 use super::queue::Fragment;
 use super::target::{self, Format, Layout, Target, Tilebuffer, View, usc};
@@ -45,7 +45,7 @@ const CASE: usize = 56;
 /// 1,250 starts at 70,000 bytes, past `MAX_CODE`; with every body and no
 /// jump, the cases are 70,000 bytes too.
 const CASES: u32 = 1400;
-const REACHED: u32 = 1250;
+pub(super) const REACHED: u32 = 1250;
 
 /// A 32-bit register `r<half / 2>` in the encoding `alu`: the hint "none"
 /// (1) in bits 6 and 7, 32 bits in bit 9.
@@ -67,7 +67,7 @@ fn body() -> Vec<u8> {
 }
 
 /// The dispatch of [`CASES`] cases and its `stop`.
-fn dispatch_code() -> Vec<u8> {
+pub(super) fn dispatch_code() -> Vec<u8> {
     let mut code = Vec::new();
     cases(&mut code, 4 | 1 << 8);
     code.extend([0x88, 0x00]);
@@ -185,7 +185,7 @@ fn the_dispatch_of_our_own_decodes_as_written() {
 #[test]
 fn the_dispatch_keeps_only_the_case_it_reaches() {
     let p = decoded();
-    let (case, run) = eot::dispatch(&p, &asking(REACHED), &mut nothing).unwrap();
+    let (case, run) = eot::dispatch(&p, &asking(REACHED), Loads::Values, &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(run.read, p.main.len());
     // Each case's ldimm, if and pop_exec; the reached one's body; the stop.
@@ -214,7 +214,7 @@ fn the_dispatch_keeps_only_the_case_it_reaches() {
     assert_eq!(outputs, [0]);
 
     // A job that asks for no case keeps no body.
-    let (none, _) = eot::dispatch(&p, &asking(CASES + 5), &mut nothing).unwrap();
+    let (none, _) = eot::dispatch(&p, &asking(CASES + 5), Loads::Values, &mut nothing).unwrap();
     assert!(none.main.iter().all(|i| i.op != Op::StTile));
 }
 
@@ -224,7 +224,7 @@ fn the_dispatch_keeps_only_the_case_it_reaches() {
 #[test]
 fn a_dispatch_on_a_value_the_run_cannot_know_keeps_every_case() {
     let p = decoded();
-    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), Loads::Values, &mut nothing).unwrap();
     let why = run.unknown.unwrap();
     assert!(
         why.starts_with("the main at +0x6: if_icmp: a condition on a value"),
@@ -386,7 +386,7 @@ fn a_dispatch_reads_the_case_its_preamble_stores() {
         preamble: Some(preamble),
         main: decoded().main,
     };
-    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), Loads::Values, &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(case.preamble.as_ref().map(Vec::len), Some(3));
     let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
@@ -408,7 +408,7 @@ fn a_uniform_the_preamble_stored_unknown_is_named_by_its_store() {
         preamble: Some(decode_run(&pre, "preamble").unwrap()),
         main: decoded().main,
     };
-    let (_, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let (_, run) = eot::dispatch(&p, &HashMap::new(), Loads::Values, &mut nothing).unwrap();
     let why = run.unknown.unwrap();
     assert!(
         why.contains(
@@ -450,7 +450,7 @@ fn a_write_of_r0_in_a_part_with_no_control_flow_leaves_the_thread_active() {
         preamble: Some(preamble),
         main: decoded().main,
     };
-    let (case, run) = eot::dispatch(&p, &HashMap::new(), &mut nothing).unwrap();
+    let (case, run) = eot::dispatch(&p, &HashMap::new(), Loads::Values, &mut nothing).unwrap();
     assert_eq!(run.unknown, None);
     assert_eq!(case.preamble.as_ref().map(Vec::len), Some(5));
     let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
@@ -538,7 +538,7 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
     assert_eq!((smpf.srcs[1].kind, smpf.srcs[1].value), (Kind::Reg, 18));
     assert_eq!((smpf.dests[0].value, smpf.dests[0].kind), (12, Kind::Reg));
     let uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
-    let (case, run) = eot::dispatch(&p, &uniforms, &mut memory).unwrap();
+    let (case, run) = eot::dispatch(&p, &uniforms, Loads::Values, &mut memory).unwrap();
     assert_eq!(
         (run.unknown, run.loads_known, run.textures_known),
         (None, 1, 1)
@@ -699,7 +699,7 @@ fn a_loop_of_the_dispatch_is_given_back_a_pass_at_a_time() {
     );
     let mut uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
     uniforms.insert(4, 2);
-    let (pass, run) = eot::dispatch(&p, &uniforms, &mut memory).unwrap();
+    let (pass, run) = eot::dispatch(&p, &uniforms, Loads::Values, &mut memory).unwrap();
     assert_eq!(
         (run.unknown, run.loads_known, run.textures_known),
         (None, 2, 2)
@@ -795,4 +795,143 @@ fn a_tile_store_with_bit_23_stores_every_sample() {
         e.contains("texture slot 5 is not the load of a stored render target"),
         "{e}"
     );
+}
+
+/// G45 of card #2932: the case the generic background program reaches
+/// stores the clear of a target of 16-bit floats as raw `i16`, which the
+/// model refused as an integer output of a float target. It is taken for a
+/// target of 16-bit floats alone, and stays refused by name for any other
+/// float or normalised target, and in any other raw format. Our own clear
+/// ([`body`]) in the reached case, the format of its `st_tile` (bits 24 to
+/// 27) made `i16` and its source (bit 8) made 16-bit registers.
+#[test]
+fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
+    let run = |isa_format: u8, format: Format| {
+        let mut code = dispatch_code();
+        let st = REACHED as usize * CASE + 18 + 24;
+        assert_eq!(code[st..st + 8], body()[24..]);
+        code[st + 1] &= !1;
+        code[st + 3] = (code[st + 3] & 0xf0) | isa_format;
+        let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
+        targets[0].format = format;
+        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+    };
+    let (i8_, i16_) = (0, 1);
+    use target::values::{FLOAT, R16, R16G16, R16G16B16A16, UNORM};
+    for channels in [R16, R16G16, R16G16B16A16] {
+        let bg = run(i16_, Format::of(channels, FLOAT, false, false)).unwrap();
+        assert_eq!(bg.outputs, [0], "{channels:#x}");
+    }
+    for (isa_format, format) in [
+        (i16_, Format::Rgba8Unorm),
+        (i16_, Format::R32Float),
+        (i16_, Format::of(R16G16B16A16, UNORM, false, false)),
+        (i8_, Format::Rgba16Float),
+        (i8_, Format::Rgba8Unorm),
+    ] {
+        let e = run(isa_format, format).unwrap_err();
+        assert!(e.contains("writes render target 0 as Uint"), "{e}");
+    }
+}
+
+/// G40 (card #2928, GPU YC14, Q12 = O1): a draw's
+/// fragment shader past `MAX_CODE` is read as the case that the draw's
+/// uniforms reach, by the run of G26. The program is our own dispatch of
+/// 1,400 cases. The case holds no jump, so its translation has no loop
+/// whose steps the host counts, and a program that fits is given whole.
+#[test]
+fn a_draws_fragment_shader_past_max_code_is_the_case_its_uniforms_reach() {
+    let read = |code: &[u8], case: Option<u32>| {
+        let (mut users, fragment, _, _) = job(code, case);
+        let what = "the fragment shader";
+        let list = background::usc(&mut users, fuzzing::VM_SLOT, WORDS, what).unwrap();
+        background::program_or_case(
+            &mut users,
+            fuzzing::VM_SLOT,
+            fragment.usc_base,
+            &list,
+            what,
+            Loads::Kept,
+        )
+    };
+    let (case, reached) = read(&dispatch_code(), Some(REACHED)).unwrap();
+    assert!(reached);
+    let count = |op: Op| case.main.iter().filter(|i| i.op == op).count();
+    assert_eq!((count(Op::StTile), count(Op::Mov)), (1, 4));
+    assert_eq!((count(Op::JmpAny), count(Op::JmpNone)), (0, 0));
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
+    let t = translate(
+        &case,
+        Stage::Fragment,
+        &Bindings {
+            count_steps: true,
+            ..bindings()
+        },
+    )
+    .unwrap();
+    assert!(!t.interface.counts_steps);
+
+    // A program that fits is not run: every instruction of it is given.
+    let mut clear = body();
+    clear.extend([0x88, 0x00]);
+    let (whole, reached) = read(&clear, Some(REACHED)).unwrap();
+    assert!(!reached);
+    assert_eq!(whole.main.len(), 6);
+
+    // A case no uniform decides is every case, past `MAX_CODE`: refused.
+    let e = read(&dispatch_code(), None).unwrap_err();
+    assert!(e.contains("both ways"), "{e}");
+}
+
+/// G40: a draw's fragment shader keeps its loads, whose values the run uses
+/// for the control flow alone: the pixel reads what memory holds when the
+/// draw runs. The program is `ldimm r1, 0`, the `load r8_r9, u0_u1, r1` of
+/// [`the_reached_case_takes_the_values_its_loads_and_texture_register_held`]
+/// and our cases, which compare with the word it loaded.
+#[test]
+fn a_draws_reached_case_keeps_the_loads_that_chose_it() {
+    const AT: u64 = 0x1_2345_6700;
+    let mut memory = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        let word = if va == AT { REACHED } else { 3 };
+        buf.copy_from_slice(&word.to_le_bytes()[..buf.len()]);
+        Ok(())
+    };
+    let mut code = encode(
+        6,
+        8,
+        &[
+            ("0:6 8", 0b1110_0010),
+            ("7:14 -4:-3", 2 << 2 | 2),
+            ("16:47", 0),
+        ],
+    );
+    code.extend(encode(
+        8,
+        8,
+        &[
+            ("0:6", 0b000_0101),
+            ("26 46", 0b11),
+            ("10:15 40:41 49 52:55", 16 | 1 << 8 | 0b0011 << 9),
+            ("16:19 36:39 27", 1 << 8),
+            ("20:23 32:35 56:63 24 25", 2 | 1 << 17),
+            ("42:43", 1),
+            ("7:9 48", 2),
+            ("47", 1),
+        ],
+    ));
+    cases(&mut code, reg32(16));
+    code.extend([0x88, 0x00]);
+    let p = Program {
+        preamble: None,
+        main: decode_run(&code, "main").unwrap(),
+    };
+    let uniforms: HashMap<u16, u16> = (0..4).map(|k| (k, (AT >> (16 * k)) as u16)).collect();
+    let (case, run) = eot::dispatch(&p, &uniforms, Loads::Kept, &mut memory).unwrap();
+    assert_eq!((run.unknown, run.loads, run.loads_known), (None, 1, 0));
+    assert_eq!(case.main[1].op, Op::Load);
+    assert_eq!(case.main.iter().filter(|i| i.op == Op::StTile).count(), 1);
+    let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
+    assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
+    translate(&case, Stage::Fragment, &bindings()).unwrap();
 }

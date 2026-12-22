@@ -722,6 +722,14 @@ impl Format {
         })
     }
 
+    /// Whether the memory and the tile both hold each component as a
+    /// 16-bit float: `r16`, `r16g16` and `r16g16b16a16` of the type
+    /// float, whose renderable format is `F16` in Mesa's table.
+    pub fn is_half_float(self) -> bool {
+        use pbe::*;
+        self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
+    }
+
     /// The components of the format.
     pub fn components(self) -> u32 {
         use pbe::*;

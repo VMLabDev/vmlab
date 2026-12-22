@@ -31,7 +31,8 @@
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
 //!   (the IOP power state `ON`), and 0 otherwise.
 //! - **The controller** is the NVMe core with one namespace on the disk.
-//!   Identify controller counts [`NAMESPACES`], the others inactive, and
+//!   Identify controller counts [`NAMESPACES`], the others inactive, MDTS
+//!   is [`MDTS`] (card #2927), and
 //!   the vendor commands of Apple's driver complete and do nothing
 //!   ([`Nvme::with_apple_vendor_commands`]; card #2782, stop S5).
 //!   It enables only while the coprocessor is on: a write of CC.EN before
@@ -72,6 +73,8 @@
 //!   the disk took up to 20 s under the host's other load, and the boot of
 //!   macOS waited for its reads behind it with every vCPU idle while the
 //!   guest's clock ran on, into the 60 s busy timeout of its registry.
+//! - **The recorder** ([`recorder`], card #2927) is a diagnosis aid, off
+//!   unless the environment asks for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
 //!   among them).
 
@@ -87,10 +90,14 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{CompletionQueues, Linear, Nvme, Tcb};
+use crate::nvme::{Advance, CompletionQueues, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
+
+pub mod recorder;
+
+use recorder::Recorder;
 
 /// The size of the NVMe block (`reg` "nvme").
 pub const NVME_SIZE: u64 = 0x4_0000;
@@ -131,6 +138,14 @@ pub const MODEL: &str = "vmlab-hv ANS2";
 /// the 256 of the NVMe core as none. 3 is ours: the count that the boot
 /// was run with, and Linux and m1n1 use namespace 1 whatever the count.
 pub const NAMESPACES: u32 = 3;
+
+/// MDTS of identify controller: 2^8 pages of 4 KiB, so 1 MiB a command
+/// (card #2927). Public reports of smartctl on the M1's own SSD (the models
+/// AP0256Q and AP0512Q) name a "Maximum Data Transfer Size" of 256 pages.
+/// The driver of macOS sends commands above the 512 KiB of the NVMe core's
+/// QEMU model, and the controller refused them with Invalid Field: the
+/// guest lost those writes.
+pub const MDTS: u8 = 8;
 
 /// The application endpoint of the coprocessor's endpoint map (MC12c, stop
 /// S4): the first number that RTKit gives an application (T2, m1n1's
@@ -183,6 +198,7 @@ pub struct Ans {
     after_flush: VecDeque<(u8, u32)>,
     /// Posted doorbells from before an out-of-band reset are obsolete.
     generation: Arc<AtomicU64>,
+    recorder: Option<Arc<Recorder>>,
     id: String,
 }
 
@@ -226,6 +242,7 @@ impl Ans {
         .without_event_notices()
         .with_namespace_count(NAMESPACES)
         .with_apple_vendor_commands()
+        .with_mdts(MDTS)
         .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
@@ -235,8 +252,16 @@ impl Ans {
             held: VecDeque::new(),
             after_flush: VecDeque::new(),
             generation: Arc::new(AtomicU64::new(0)),
+            recorder: None,
             id,
         })
+    }
+
+    /// The same ANS2 with each command noted in `recorder` (card #2927).
+    pub fn with_recorder(mut self, recorder: Option<Arc<Recorder>>) -> Self {
+        self.nvme.set_recorder(recorder.clone());
+        self.recorder = recorder;
+        self
     }
 
     /// The coprocessor's ASC, for the machine's interrupts.
@@ -401,16 +426,29 @@ impl Ans {
     /// completed, run the slots that waited for it, in order, up to the
     /// next flush among them (card #2865).
     pub fn flush_synced(&mut self) {
-        if self.nvme.advance_flush(false) {
-            self.release_after_flush();
-        }
+        self.advance_flush(false);
     }
 
     /// Wait for the flush in flight and for every flush that the slots
     /// behind it start, as a snapshot and a drain need.
     pub fn finish_flush(&mut self) {
-        while self.nvme.advance_flush(true) {
-            self.release_after_flush();
+        while self.advance_flush(true) {}
+    }
+
+    /// `true` when a flush completed. A flush that ends with its completion
+    /// queue full waits with the slots behind it for room, and runs again.
+    fn advance_flush(&mut self, wait: bool) -> bool {
+        match self.nvme.advance_flush(wait) {
+            Advance::Pending => false,
+            Advance::Done => {
+                self.release_after_flush();
+                true
+            }
+            Advance::Full(qid, tag) => {
+                self.held.push_back((qid as u8, tag));
+                self.held.extend(self.after_flush.drain(..));
+                false
+            }
         }
     }
 
@@ -522,6 +560,7 @@ enum NvmeWork {
 pub struct AnsNvme {
     ans: Arc<Mutex<Ans>>,
     completions: Arc<Mutex<CompletionQueues>>,
+    recorder: Option<Arc<Recorder>>,
     generation: Arc<AtomicU64>,
     pending: mpsc::SyncSender<NvmeWork>,
     worker: Option<JoinHandle<()>>,
@@ -532,7 +571,7 @@ impl AnsNvme {
         // Room for the 64 I/O tags, each with a submission, TCB
         // invalidation and completion acknowledgement, and admin traffic.
         let (pending, work) = mpsc::sync_channel(256);
-        let (generation, completions) = {
+        let (generation, completions, recorder) = {
             let mut ans = ans.lock();
             // The thread of a flush tells the worker that its sync
             // returned. It never waits for room: the worker takes every
@@ -541,7 +580,11 @@ impl AnsNvme {
             ans.nvme.set_flush_wake(Arc::new(move || {
                 let _ = synced.try_send(NvmeWork::Synced);
             }));
-            (ans.generation.clone(), ans.nvme.completion_queues())
+            (
+                ans.generation.clone(),
+                ans.nvme.completion_queues(),
+                ans.recorder.clone(),
+            )
         };
         let inner = ans.clone();
         let worker = std::thread::Builder::new()
@@ -579,6 +622,7 @@ impl AnsNvme {
         Ok(Self {
             ans,
             completions,
+            recorder,
             generation,
             pending,
             worker: Some(worker),
@@ -639,6 +683,14 @@ impl BusDevice for AnsNvme {
         if matches!(offset, LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL) && data.len() <= 4 {
             let mut bytes = [0; 4];
             bytes[..data.len()].copy_from_slice(data);
+            if let Some(recorder) = &self.recorder
+                && offset != NVMMU_TCB_INVAL
+            {
+                recorder.submit(
+                    usize::from(offset == LINEAR_IOSQ_DB),
+                    u32::from_le_bytes(bytes),
+                );
+            }
             self.pending
                 .send(NvmeWork::Write {
                     generation: self.generation.load(Ordering::Acquire),
