@@ -56,7 +56,7 @@ pub const MAX_IMAGE_BYTES: u64 = 256 << 20;
 
 /// The layout of an image (the `Layout` enumeration of the genxml).
 /// `Interchange` has no layout of its own here: it is the GPU-tiled one
-/// ([`tiling_of`]).
+/// ([`tiling_of`]), or rows where that one does not fit ([`interchange`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tiling {
     Linear,
@@ -66,6 +66,8 @@ pub enum Tiling {
 
 /// The `Layout` value `Interchange` of the genxml.
 pub const INTERCHANGE: u64 = 3;
+/// The side in pixels of a tile of a surface of that layout.
+const INTERCHANGE_TILE: u32 = super::texture::PLANE_TILE;
 
 /// The tiling of a descriptor's `Layout` (a texture's or a PBE's): 0
 /// linear, 1 twiddled, 2 GPU-tiled, and 3, `Interchange`, the GPU-tiled
@@ -83,6 +85,39 @@ pub fn tiling_of(layout: u64) -> Option<Tiling> {
         1 => Some(Tiling::Twiddled),
         2 | INTERCHANGE => Some(Tiling::Gpu),
         _ => None,
+    }
+}
+
+/// The layout of an image of layout 3 (`Interchange`) that `shape` lays out
+/// GPU-tiled (card #2989, stop G240, mark TR). The surface's texels end
+/// after its tiles of 16 by 16 pixels, and its metadata or its next plane
+/// can follow there. The page tiles of the GPU-tiled layout are larger, so
+/// at a side that is no multiple of theirs, such as a height of 720, the
+/// last ones end past the texels. There the model keeps the image as rows as
+/// wide as its tiles of 16 by 16, as it keeps a surface of two planes
+/// (`Target::planes`), which lie inside the texels at every size, and has no
+/// metadata. Each reader and each writer of the layout takes it from here.
+/// An image of more than one level, layer or sample is left as it is: no
+/// public source gives where its parts end.
+pub fn interchange(shape: Shape) -> Shape {
+    let one = !shape.mipmapped && shape.layers == 1 && shape.samples == 1;
+    if shape.tiling != Tiling::Gpu || !one || shape.element.is_block() {
+        return shape;
+    }
+    let plain = Shape {
+        compressed: false,
+        page_aligned_layers: false,
+        ..shape
+    };
+    let row = shape.width.next_multiple_of(INTERCHANGE_TILE) * shape.element.bytes;
+    let texels = u64::from(row) * u64::from(shape.height.next_multiple_of(INTERCHANGE_TILE));
+    match Miptree::new(plain) {
+        Ok(tree) if tree.size > texels => Shape {
+            tiling: Tiling::Linear,
+            linear_stride: row,
+            ..plain
+        },
+        _ => shape,
     }
 }
 

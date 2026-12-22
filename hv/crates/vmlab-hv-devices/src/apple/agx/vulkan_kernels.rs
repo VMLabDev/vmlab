@@ -561,7 +561,7 @@ impl<'a> Dispatches<'a> {
                 .read(self.slot, u.image.address, &mut guest[..span as usize])
                 .map_err(|f| what(f.to_string()))?;
             let view_bytes = u.image.view_from(&tree, &guest);
-            let staging = self.gpu.host_buffer(len as u64)?;
+            let staging = self.gpu.read_back_buffer(len as u64)?;
             std::ptr::copy_nonoverlapping(view_bytes.as_ptr(), staging.map, len);
             let three = u.image.dimension == Dimension::D3;
             let d = &self.gpu.device;
