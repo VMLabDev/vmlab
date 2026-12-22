@@ -1438,6 +1438,35 @@ fn decode_msrs(bytes: &[u8]) -> Result<Vec<kvm_msr_entry>, SnapshotError> {
     Ok(entries)
 }
 
+/// `KVM_SET_MSRS` with every entry taken, or an error that names the one KVM
+/// refused.
+fn restore_msrs(fd: &VcpuFd, vcpu: u8, entries: &[kvm_msr_entry]) -> Result<(), SnapshotError> {
+    let msrs = Msrs::from_entries(entries)
+        .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
+    let written = fd
+        .set_msrs(&msrs)
+        .map_err(|e| SnapshotError::Internal(format!("KVM_SET_MSRS: {e}")))?;
+    all_msrs_taken(vcpu, entries, written)
+}
+
+/// `KVM_SET_MSRS` writes the entries in order, stops at the first one it
+/// refuses and answers how many it wrote. So that count is the position of the
+/// refused entry.
+fn all_msrs_taken(
+    vcpu: u8,
+    entries: &[kvm_msr_entry],
+    written: usize,
+) -> Result<(), SnapshotError> {
+    match entries.get(written) {
+        None => Ok(()),
+        Some(refused) => Err(SnapshotError::Internal(format!(
+            "vcpu {vcpu}: KVM refused MSR {:#x} (restored {written} of {} MSRs)",
+            refused.index,
+            entries.len()
+        ))),
+    }
+}
+
 fn encode_lapic(lapic: &kvm_lapic_state) -> Vec<u8> {
     lapic.regs.iter().map(|&b| b as u8).collect()
 }
@@ -1541,13 +1570,7 @@ pub(crate) fn restore_kernel_state(
             && let Some(control) = entries.iter().find(|entry| entry.index == 0x3a)
         {
             // IA32_FEATURE_CONTROL before the VMX state that relies on it.
-            let msrs = Msrs::from_entries(&[*control])
-                .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
-            if fd.set_msrs(&msrs).map_err(io)? != 1 {
-                return Err(SnapshotError::Internal(format!(
-                    "vcpu {id}: restoring IA32_FEATURE_CONTROL"
-                )));
-            }
+            restore_msrs(&fd, *id, &[*control])?;
         }
         let sregs: kvm_sregs = from_json(get("sregs")?, "sregs")?;
         let pdptrs = sections
@@ -1605,29 +1628,13 @@ pub(crate) fn restore_kernel_state(
             tsc_offset(&fd, &mut restored, true).map_err(io)?;
             entries.retain(|entry| entry.index != 0x10);
         }
-        let msrs = Msrs::from_entries(&entries)
-            .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
-        let written = fd
-            .set_msrs(&msrs)
-            .map_err(|e| SnapshotError::Internal(format!("KVM_SET_MSRS: {e}")))?;
-        if written != entries.len() {
-            return Err(SnapshotError::Internal(format!(
-                "vcpu {id}: restored {written} of {} MSRs",
-                entries.len()
-            )));
-        }
+        restore_msrs(&fd, *id, &entries)?;
         let lapic = decode_lapic(get("lapic")?)?;
         fd.set_lapic(&lapic).map_err(io)?;
         // The LVT timer must be in deadline mode before the MSR is written.
         // SET_LAPIC can also cancel a previously armed deadline.
         if let Some(deadline) = deadline {
-            let msrs = Msrs::from_entries(&[deadline])
-                .map_err(|e| SnapshotError::Internal(format!("building deadline MSR: {e}")))?;
-            if fd.set_msrs(&msrs).map_err(io)? != 1 {
-                return Err(SnapshotError::Internal(format!(
-                    "vcpu {id}: restoring TSC deadline"
-                )));
-            }
+            restore_msrs(&fd, *id, &[deadline])?;
         }
         let events: kvm_vcpu_events = from_json(get("events")?, "events")?;
         fd.set_vcpu_events(&events).map_err(io)?;
@@ -1701,6 +1708,21 @@ mod tests {
         let entries = decode_msrs(&bytes).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!((entries[1].index, entries[1].data), (0xc000_0080, 0x501));
+    }
+
+    #[test]
+    fn a_refused_msr_is_named_by_its_index() {
+        let entries = [0x10, 0x480, 0x48d].map(|index| kvm_msr_entry {
+            index,
+            ..Default::default()
+        });
+        all_msrs_taken(0, &entries, 3).unwrap();
+        all_msrs_taken(0, &[], 0).unwrap();
+        let error = all_msrs_taken(2, &entries, 1).unwrap_err().to_string();
+        assert!(
+            error.contains("vcpu 2: KVM refused MSR 0x480 (restored 1 of 3 MSRs)"),
+            "{error}"
+        );
     }
 
     #[test]
