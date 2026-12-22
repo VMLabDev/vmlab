@@ -551,6 +551,12 @@ pub trait Machine: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Guest-initiated resets on the current run, even before the
+    /// first agent handshake. Absent without a supporting control channel.
+    async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
     /// Wait until the machine is fully usable: agent up and any first-boot
     /// work complete (PRD §10.3).
     ///
@@ -680,7 +686,8 @@ pub trait Machine: Send + Sync + 'static {
     /// rootfs, so anything the reboot was meant to make stick would be lost.
     /// The default refuses, and [`Capabilities::reboot`] reports it, so a
     /// caller learns this from the machine rather than from its kind.
-    async fn reboot_guest(&self) -> Result<()> {
+    /// Keep the returned request alive through the reboot wait.
+    async fn reboot_guest(&self) -> Result<Option<Arc<super::hypervisor::RebootRequest>>> {
         bail!(
             "{}: this machine cannot reboot in place (a container micro-VM \
              restarts from a fresh rootfs)",
