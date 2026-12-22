@@ -90,7 +90,7 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{Advance, CompletionQueues, Linear, Nvme, Tcb};
+use crate::nvme::{Advance, CompletionQueues, EndedFlush, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
@@ -176,6 +176,10 @@ struct State {
     /// A state from before card #2865 has none.
     #[serde(default)]
     after_flush: VecDeque<(u8, u32)>,
+    /// A state from before card #2959 has none: the slot of such a flush is
+    /// in `held`, and the flush runs again.
+    #[serde(default)]
+    ended_flush: Option<EndedFlush>,
 }
 
 /// The ANS2 has one interrupt and no MSI.
@@ -413,8 +417,10 @@ impl Ans {
         outcome
     }
 
-    /// Run the slots that waited for room, in order.
+    /// Post the completion of a flush that waited for room, then run the
+    /// slots that waited for it, in order.
     fn release(&mut self) {
+        self.advance_flush(false);
         while let Some((qid, tag)) = self.held.pop_front() {
             if !self.run(usize::from(qid), tag) {
                 return;
@@ -436,18 +442,14 @@ impl Ans {
     }
 
     /// `true` when a flush completed. A flush that ends with its completion
-    /// queue full waits with the slots behind it for room, and runs again.
+    /// queue full keeps its status and waits for room, and the slots behind
+    /// it wait on (card #2959).
     fn advance_flush(&mut self, wait: bool) -> bool {
         match self.nvme.advance_flush(wait) {
             Advance::Pending => false,
             Advance::Done => {
                 self.release_after_flush();
                 true
-            }
-            Advance::Full(qid, tag) => {
-                self.held.push_back((qid as u8, tag));
-                self.held.extend(self.after_flush.drain(..));
-                false
             }
         }
     }
@@ -774,6 +776,7 @@ impl Snapshot for Ans {
                 registers: self.registers.clone(),
                 held: self.held.clone(),
                 after_flush: self.after_flush.clone(),
+                ended_flush: self.nvme.ended_flush(),
             },
         )
     }
@@ -784,12 +787,15 @@ impl Snapshot for Ans {
             .held
             .iter()
             .chain(&state.after_flush)
-            .any(|(qid, _)| *qid > 1)
+            .map(|(qid, _)| *qid)
+            .chain(state.ended_flush.map(|flush| flush.sqid))
+            .any(|qid| qid > 1)
         {
             return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));
         }
         self.asc.restore_state(&state.asc)?;
         self.nvme.restore_state(&state.nvme)?;
+        self.nvme.restore_ended_flush(state.ended_flush);
         self.nvme
             .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);
         self.registers = state.registers;
