@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# MD15 keeps software Vulkan off the host. Mount only the libtest binary
-# and its virgl dependency, with no host devices or guest assets.
+# MD15 keeps software Vulkan off the host. No host devices or guest assets.
 set -euo pipefail
 tests=$(realpath "${1:?give the vmlab-hv-devices test binary}")
 virgl=$(realpath "${2:?give the virgl lib directory}")
 [ -x "$tests" ] && [ -d "$virgl" ] || exit 1
 
-docker run --rm -v "$tests:/in/devices:ro" -v "$virgl:/virgl:ro" \
+# The image kernels read fixtures via CARGO_MANIFEST_DIR/../vmlab-hv-agx.
+# Create the manifest directory in the container so that .. resolves.
+crates=$(realpath hv/crates)
+corpus="$crates/vmlab-hv-agx/tests/corpus"
+docker run --rm -w "$crates/vmlab-hv-devices" -v "$corpus:$corpus:ro" \
+	-v "$tests:/in/devices:ro" -v "$virgl:/virgl:ro" \
 	archlinux:latest bash -euc '
 pacman -Sy --noconfirm --needed vulkan-swrast vulkan-icd-loader libepoxy libdrm mesa \
 	libpulse libpipewire libx11 libva >/dev/null
