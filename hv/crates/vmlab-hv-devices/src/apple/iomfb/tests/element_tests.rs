@@ -132,3 +132,36 @@ fn the_element_data_of_a_mode_is_its_timing() {
     }
     assert_eq!(clocks, [64_995_840, 74_250_000, 148_500_000]);
 }
+
+/// `ColorElements` is a dictionary of its own, sent before the modes: the
+/// colour modes that the modes name, each the same as there. Its
+/// `ElementData` says the depth, the encoding, the range, the colorimetry
+/// and the transfer function again, in 8 words.
+#[test]
+fn the_colour_modes_are_a_dictionary_of_their_own() {
+    let keys: Vec<&str> = dictionaries().iter().map(|(key, _)| *key).collect();
+    let at = |key: &str| keys.iter().position(|k| *k == key).unwrap();
+    assert!(at("ColorElements") < at("TimingElements"));
+
+    let colors = read(&color_elements());
+    let timings = read(&timing_elements(&MODES));
+    for mode in array(&timings) {
+        assert_eq!(mode.get("ColorModes"), &colors);
+    }
+    let [color] = array(&colors) else {
+        panic!("one colour mode")
+    };
+    assert_eq!(color.int("ID"), i64::from(COLOR_MODE));
+    assert_eq!((color.int("ElementType"), color.int("StandardType")), (1, 0));
+    assert_eq!(color.int("SupportsDSC"), 0);
+    let Parsed::Blob(data) = color.get("ElementData") else {
+        panic!("ElementData is a blob")
+    };
+    let word: Vec<i64> = data
+        .chunks(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()).into())
+        .collect();
+    let named = ["Depth", "PixelEncoding", "DynamicRange", "Colorimetry", "EOTF"];
+    assert_eq!(word[..5], named.map(|key| color.int(key)));
+    assert_eq!(word[5..], [0; 3]);
+}

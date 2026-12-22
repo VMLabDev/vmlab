@@ -65,6 +65,7 @@ fn aspect_ratio(width: i64, height: i64) -> i64 {
 pub fn dictionaries() -> Vec<(&'static str, Value)> {
     vec![
         ("DisplayAttributes", display_attributes()),
+        ("ColorElements", color_elements()),
         ("TimingElements", timing_elements(&MODES)),
     ]
 }
@@ -173,18 +174,37 @@ fn timing_element(mode: &Mode) -> Value {
     ])
 }
 
+/// `ColorElements`: an array of the colour modes of the display, the ones
+/// that the `ColorModes` of its modes name.
+pub fn color_elements() -> Value {
+    Value::Array(vec![color_element()])
+}
+
 /// The one colour mode of the display: RGB of 8 bits, SDR gamma, "Default
-/// RGB", full range.
+/// RGB", full range, of no standard and with no compression.
 fn color_element() -> Value {
+    const DEPTH: i64 = 8;
+    const FULL_RANGE: i64 = 0;
+    const DEFAULT_RGB: i64 = 16;
+    const SDR: i64 = 0;
     Value::dict([
         ("ID", Value::Int(COLOR_MODE.into())),
+        ("ElementType", Value::Int(TYPE_COLOR)),
+        // The same five values again, in 8 words. The last three describe
+        // HDR in the public samples, and are 0 without it.
+        (
+            "ElementData",
+            words(&[DEPTH, ENCODING_RGB, FULL_RANGE, DEFAULT_RGB, SDR, 0, 0, 0]),
+        ),
+        ("StandardType", Value::Int(STANDARD_NONE)),
         ("IsVirtual", Value::Bool(false)),
         ("Score", Value::Int(100)),
-        ("Depth", Value::Int(8)),
+        ("Depth", Value::Int(DEPTH)),
         ("PixelEncoding", Value::Int(ENCODING_RGB)),
-        ("EOTF", Value::Int(0)),
-        ("Colorimetry", Value::Int(16)),
-        ("DynamicRange", Value::Int(0)),
+        ("EOTF", Value::Int(SDR)),
+        ("Colorimetry", Value::Int(DEFAULT_RGB)),
+        ("DynamicRange", Value::Int(FULL_RANGE)),
+        ("SupportsDSC", Value::Int(0)),
     ])
 }
 
