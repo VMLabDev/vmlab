@@ -98,7 +98,7 @@
 use crate::exception::{self, Cause, Exception};
 use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
-use crate::mmu::{self, Kind, Miss, Mmu, Regime};
+use crate::mmu::{self, JumpDrop, Kind, Miss, Mmu, Regime};
 use crate::shootdown::Invalidation;
 use crate::state::{Context, State, slot};
 use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
@@ -3529,6 +3529,9 @@ unsafe fn serve_next<M: Memory>(
             jit.clear_jumps_shared();
             env.clears += 1;
             *seen = jumps;
+            env.side.mmu.forget_jump_drops();
+        } else {
+            drop_jumps(jit, &mut env.side.mmu);
         }
         if jit.set_jump_space_shared(env.side.mmu.jump_space()) {
             env.spaces += 1;
@@ -3574,7 +3577,41 @@ unsafe fn serve_next<M: Memory>(
         epoch: lookup.epoch,
         check: lookup.check,
     };
-    run::serve(&seen, jit, &(phys, context), pc, context_key(context))
+    let span = fetch_span(&env.side.mmu, pc);
+    run::serve(&seen, jit, &(phys, context), pc, context_key(context), span)
+}
+
+/// Drop from the jump cache of `jit` what the invalidations since the last
+/// call named (card #2990). A run of compiled code may hold the JIT, from
+/// its thunk.
+#[inline]
+fn drop_jumps(jit: &jit::Jit, mmu: &mut Mmu) {
+    if mmu.jump_drops().is_empty() {
+        return;
+    }
+    for drop in mmu.jump_drops() {
+        match *drop {
+            JumpDrop::Pages { page, count } => jit.drop_jump_pages(page, count),
+            // `Mmu::jump_space`: each guarded state has a space of its own.
+            JumpDrop::Asid(asid) => {
+                jit.drop_jump_space(u32::from(asid));
+                jit.drop_jump_space(u32::from(asid) | 1 << 16);
+            }
+        }
+    }
+    mmu.forget_jump_drops();
+}
+
+/// log2 of the size of the mapping that the instruction at `pc` was just
+/// fetched through, for its entry of the jump cache. The entry of the TLB
+/// says it; without one, and for a PC with a tag, whose place in the TLB can
+/// hold the translation of a data address, it is not known.
+#[inline]
+fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
+    if !mmu::canonical(pc) {
+        return jit::SPAN_UNKNOWN;
+    }
+    mmu.entry(pc).map_or(jit::SPAN_UNKNOWN, |entry| entry.span)
 }
 
 /// Serve a miss of the jump cache from the thunk (`jit::JUMP`, card J10):
@@ -3621,7 +3658,8 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
         epoch: lookup.epoch,
         check: lookup.check,
     };
-    let code = run::serve(&seen, jit, &(phys, context), pc, key);
+    let span = fetch_span(&env.side.mmu, pc);
+    let code = run::serve(&seen, jit, &(phys, context), pc, key, span);
     env.served += u64::from(code != 0);
     code
 }
@@ -4999,6 +5037,8 @@ pub struct JitCounts {
     pub fills: u64,
     /// Times the jump cache was emptied.
     pub clears: u64,
+    /// The invalidations that dropped a part of the jump cache (card #2990).
+    pub jump_drops: jit::JumpDrops,
     /// The fast TLB (H7): the inlined loads and stores of the blocks whose
     /// head ran, those that missed, and the fills and the flushes of
     /// everything. The hit rate is one less the misses over the accesses.
@@ -5030,12 +5070,13 @@ pub struct JitCounts {
 /// Make the link that the run before left for `block`, whose code is
 /// current: when the block is the one that its exit reached, in the same
 /// context, the same epoch and the same translation (3e DESIGN.md H5, H6).
+/// `pc` comes with the span of its mapping (`fetch_span`).
 fn make_link(
     jit: &mut jit::Jit,
     chaining: &mut Chaining,
     pending: Pending,
     block: &Compiled,
-    pc: u64,
+    (pc, span): (u64, u8),
     epoch: u64,
     mmu: u64,
 ) {
@@ -5044,7 +5085,7 @@ fn make_link(
     };
     let key = context_key(block.context);
     let marks = (epoch, mmu);
-    if let Some(code) = chaining.links.link(jit, pending, &to, pc, key, marks)
+    if let Some(code) = chaining.links.link(jit, pending, &to, pc, key, marks, span)
         && chaining.links.mismatches <= 50
         && let Pending::Verify {
             pc: target,
@@ -5141,6 +5182,9 @@ unsafe fn execute<M: Memory>(
     if chaining.seen != jumps {
         jit.clear_jumps();
         chaining.seen = jumps;
+        side.mmu.forget_jump_drops();
+    } else {
+        drop_jumps(jit, &mut side.mmu);
     }
     jit.set_jump_space(side.mmu.jump_space());
     let mmu = side.mmu.changes();
@@ -5182,7 +5226,9 @@ unsafe fn execute<M: Memory>(
             && !single
             && compiled.code.is_some_and(|entry| jit.current(&entry))
         {
-            make_link(jit, chaining, pending, compiled, state.pc(), epoch, mmu);
+            let pc = state.pc();
+            let span = fetch_span(&side.mmu, pc);
+            make_link(jit, chaining, pending, compiled, (pc, span), epoch, mmu);
         } else if !single && let Some(Pending::Verify { pc, key, code }) = pending {
             chaining.links.mismatches += 1;
             if chaining.links.mismatches <= 50 {
@@ -6017,6 +6063,7 @@ impl<M: Memory> Cpu<M> {
             counts.unlinks = jit.stats.unlinks;
             counts.fills = jit.stats.fills;
             counts.clears = jit.stats.clears;
+            counts.jump_drops = jit.jump_drops();
         }
         counts.jump_spaces = self.side.mmu.spaces();
         if let Some(fast) = self.side.mmu.fast() {
