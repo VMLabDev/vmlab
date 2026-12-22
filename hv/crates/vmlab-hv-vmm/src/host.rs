@@ -5,9 +5,14 @@ use vmlab_hv_proto::host::HostFacts;
 
 use crate::VmmError;
 
+/// The host CPU's invariant TSC, CPUID 0x80000007 EDX bit 8.
+pub(crate) fn invariant_tsc() -> bool {
+    std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0007
+        && std::arch::x86_64::__cpuid(0x8000_0007).edx & (1 << 8) != 0
+}
+
 pub fn probe() -> Result<HostFacts, VmmError> {
-    let invariant_tsc = std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0007
-        && std::arch::x86_64::__cpuid(0x8000_0007).edx & (1 << 8) != 0;
+    let invariant_tsc = invariant_tsc();
     let mut facts = HostFacts {
         kvm: false,
         tsc_khz: None,

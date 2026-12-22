@@ -179,7 +179,12 @@ impl Log for Recorder {
         }
     }
 
+    /// Wait until the lines before this are on stderr, at most
+    /// [`CRASH_WAIT`]: whoever aborts the process calls it first.
     fn flush(&self) {
+        if let Some(output) = STDERR_OUT.get() {
+            output.drain(CRASH_WAIT);
+        }
         let _ = std::io::stderr().flush();
     }
 }
@@ -686,6 +691,52 @@ mod tests {
         let logs = logger.logs.lock();
         assert_eq!(logs.len(), LOG_CAPACITY);
         assert_eq!(logs[0]["level"], "DEBUG");
+    }
+
+    /// Card #2948: the reason of an abort was still in the queue of the log
+    /// thread when the process ended.
+    #[test]
+    fn a_flush_puts_the_last_line_on_stderr_before_an_abort() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        const CHILD: &str = "VMLAB_HV_ABORT_TEST_CHILD";
+        const LINES: usize = 1000;
+        if std::env::var_os(CHILD).is_some() {
+            init_logging().unwrap();
+            for n in 0..LINES {
+                log::warn!("line {n} {}", "x".repeat(200));
+            }
+            log::warn!("the reason");
+            log::logger().flush();
+            // An abort with no core file.
+            // SAFETY: the call takes no pointer and does not return.
+            unsafe { libc::_exit(3) };
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "diagnostics::report::tests::a_flush_puts_the_last_line_on_stderr_before_an_abort",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("VMLAB_HV_LOG", "warn")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The pipe takes 64 KiB, so the rest waits in the queue for now.
+        std::thread::sleep(Duration::from_millis(300));
+        let mut text = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(3));
+        assert_eq!(text.lines().count(), LINES + 1);
+        assert!(text.lines().last().unwrap().contains("the reason"));
     }
 
     #[test]

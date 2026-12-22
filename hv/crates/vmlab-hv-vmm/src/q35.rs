@@ -16,15 +16,8 @@ const ALIAS: u64 = 0xc0000;
 pub(crate) const ALIAS_SIZE: usize = 0x40000;
 
 /// The firmware debug port (0x402): each byte the guest writes is appended to
-/// the serial log, under that log's size cap.
-pub struct DebugPort(crate::serial_log::CappedLog);
-
-impl DebugPort {
-    /// Opens the port's own capped handle on the serial log at `path`.
-    pub fn open(path: &std::path::Path, cap: u64) -> std::io::Result<Self> {
-        crate::serial_log::CappedLog::open(path, cap).map(Self)
-    }
-}
+/// the serial log, which the UART writes too.
+pub struct DebugPort(pub(crate) crate::serial_log::SerialLog);
 
 impl BusDevice for DebugPort {
     fn read(&mut self, _: u64, data: &mut [u8]) {

@@ -17,7 +17,6 @@
 //!   (still to come: the vhost-user master).
 
 use parking_lot::Mutex;
-use std::path::Path;
 use std::sync::Arc;
 
 use vmlab_disk::DiskImage;
@@ -27,6 +26,7 @@ use vmlab_hv_devices::{
 use vmlab_hv_proto::machine::{Disk, FsShare, Nic, SerialPort};
 
 use crate::error::DeviceUnavailable;
+use crate::serial_log::SerialLog;
 
 /// One open disk image shared between a block device and the VMM's snapshot
 /// orchestration.
@@ -93,7 +93,7 @@ pub trait DeviceFactory: Send + Sync {
     /// The 16550A UART on COM1, appending output to the serial log.
     fn serial(
         &self,
-        log_path: &Path,
+        log: SerialLog,
         irq: Arc<dyn IrqLine>,
     ) -> Result<BuiltSerial, DeviceUnavailable>;
 
@@ -140,7 +140,7 @@ pub struct NoDevices;
 impl DeviceFactory for NoDevices {
     fn serial(
         &self,
-        _log_path: &Path,
+        _log: SerialLog,
         _irq: Arc<dyn IrqLine>,
     ) -> Result<BuiltSerial, DeviceUnavailable> {
         Err(DeviceUnavailable::new(
