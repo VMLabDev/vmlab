@@ -1147,7 +1147,7 @@ fn a_write_of_the_second_plane_alone_is_a_write_of_the_texture() {
     let size = one.read_tree().unwrap().size;
     assert_eq!(
         plane_spans(&encode_texture(&one), &one),
-        [one.address..one.address + size]
+        std::iter::once(one.address..one.address + size).collect::<Vec<_>>()
     );
     // One pixel of r8, a linear image.
     let mut sh = shape(Tiling::Linear, Element::pixel(1), 1, 1);
