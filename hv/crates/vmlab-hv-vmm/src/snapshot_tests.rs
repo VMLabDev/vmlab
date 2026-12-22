@@ -1649,7 +1649,13 @@ fn snapshot_load_completes_deferred_hyperv_hypercalls() {
     let displacement = (loop_at as u16).wrapping_sub(payload.len() as u16 + 2);
     payload.extend(displacement.to_le_bytes());
     let Some(m) = machine_with_setup(&payload, 8, false, |kvm, cpu| {
-        crate::hyperv::configure_vcpu(&kvm.kvm, cpu, crate::hyperv::WINDOWS_FEATURES).unwrap();
+        crate::hyperv::configure_vcpu(
+            &kvm.kvm,
+            cpu,
+            vmlab_hv_proto::machine::CpuPolicy::Host,
+            crate::hyperv::WINDOWS_FEATURES,
+        )
+        .unwrap();
         crate::loader::init_protected_16(cpu, 0x8000).unwrap();
         let msrs = kvm_bindings::Msrs::from_entries(&[
             kvm_bindings::kvm_msr_entry {
