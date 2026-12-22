@@ -33,7 +33,6 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
-use crate::apple::ans::recorder::{Recorder, Shape};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -135,6 +134,33 @@ impl Cq {
     }
 }
 
+/// What a command asks for, without an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub nsid: u32,
+    /// The count of blocks or ranges of an I/O command as it gives it (NLB
+    /// or NR, from zero).
+    pub count: u16,
+    /// Which PRPs of the TCB are zero.
+    pub zero_prps: [bool; 2],
+}
+
+/// Who notes the commands of the linear queues for a diagnosis
+/// ([`Nvme::set_recorder`]).
+pub(crate) trait CommandRecorder: Send + Sync {
+    /// The controller takes the command at `tag`. A command that waits for
+    /// a flush starts more than once.
+    fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape);
+    /// The completion entry of command `cid` is in guest memory.
+    fn complete(&self, qid: usize, cid: u16, status: u16);
+    /// The level of the interrupt line.
+    fn line(&self, high: bool);
+    /// The head doorbell of queue `qid` consumed `count` entries.
+    fn consume(&self, qid: usize, count: u32);
+    /// The controller was disabled: its commands are gone.
+    fn reset(&self);
+}
+
 /// Completion state shared with the ANS2 MMIO front end. Its lock covers
 /// publication and acknowledgement, never backing disk I/O.
 pub(crate) struct CompletionQueues {
@@ -146,7 +172,7 @@ pub(crate) struct CompletionQueues {
     intx_enabled: bool,
     pin_enabled: bool,
     /// Card #2927, off by default.
-    recorder: Option<Arc<Recorder>>,
+    recorder: Option<Arc<dyn CommandRecorder>>,
 }
 
 impl CompletionQueues {
@@ -529,7 +555,7 @@ impl Nvme {
     }
 
     /// Note each command of the linear queues in `recorder` (card #2927).
-    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<Recorder>>) {
+    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<dyn CommandRecorder>>) {
         self.cqs.lock().recorder = recorder;
     }
 

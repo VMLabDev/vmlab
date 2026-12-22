@@ -90,7 +90,7 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{Advance, CompletionQueues, EndedFlush, Linear, Nvme, Tcb};
+use crate::nvme::{Advance, CommandRecorder, CompletionQueues, EndedFlush, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
@@ -263,7 +263,8 @@ impl Ans {
 
     /// The same ANS2 with each command noted in `recorder` (card #2927).
     pub fn with_recorder(mut self, recorder: Option<Arc<Recorder>>) -> Self {
-        self.nvme.set_recorder(recorder.clone());
+        self.nvme
+            .set_recorder(recorder.clone().map(|r| r as Arc<dyn CommandRecorder>));
         self.recorder = recorder;
         self
     }
