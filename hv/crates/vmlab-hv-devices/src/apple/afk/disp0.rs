@@ -130,6 +130,7 @@ fn layer(bytes: &[u8], name: &str) -> Option<Layer> {
         dst: whole,
         premultiplied: true,
         address_format: crate::apple::iomfb::scanout::ADDRESS_LINEAR,
+        second_plane: 0,
     })
 }
 

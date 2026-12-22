@@ -121,7 +121,8 @@ struct VmPlan {
 }
 
 /// How many ports one machine's `smbd` is tried on before the start fails: a
-/// port free when the plan was made can be taken by the time `smbd` binds it.
+/// port free when the plan was made can be taken by the time the start reserves
+/// it.
 pub(crate) const PORT_TRIES: usize = 10;
 
 /// High-level SMB orchestration for one lab.
@@ -284,7 +285,7 @@ impl LabSmb {
 
     /// Spawn one `smbd` per machine, each on a port of `ports` — the free
     /// ports of the share plan, first choice first. A server that dies at
-    /// start is tried on the next port, [`PORT_TRIES`] times at most; any
+    /// start, or finds its port taken, is tried on the next port, [`PORT_TRIES`] times at most; any
     /// other failure, and a machine left without a port, stops the servers
     /// already started and fails the whole start, so a lab never runs with
     /// some machines' shares served and others' silently not.
@@ -332,7 +333,7 @@ impl LabSmb {
             let account = HashMap::from([(creds.username.clone(), creds.password.clone())]);
             match SmbServer::spawn(config, account) {
                 Ok(server) => return Ok(server),
-                Err(e @ SmbError::DiedOnStart { .. }) => {
+                Err(e @ (SmbError::DiedOnStart { .. } | SmbError::PortTaken { .. })) => {
                     tracing::warn!("smbd for \"{vm}\" on port {port} failed: {e}");
                     last = Some(e);
                 }
@@ -860,7 +861,7 @@ mod tests {
             ("db".to_string(), gateway, vec![of_db]),
         ];
         let vmlab_dir = tmp.path().join("lab/.vmlab");
-        // A port from `free_ports` is released before smbd binds it, so a
+        // A port from `free_ports` is released before the start reserves it, so a
         // parallel test can take it in between: the start walks on to the
         // next one, and a start that still fails is tried again.
         let mut started = None;

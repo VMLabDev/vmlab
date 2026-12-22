@@ -241,6 +241,9 @@ pub struct Dart {
     select: u32,
     remap: [u32; REMAPS],
     streams: [Stream; STREAMS],
+    /// The TTBRs that each stream last translated through
+    /// ([`Dart::display_read`]).
+    held: [Option<[u32; TTBRS]>; STREAMS],
     errors: Arc<Mutex<Errors>>,
     windows: Vec<(usize, Window)>,
     /// The streams that the boot stage left translating, with their TTBR
@@ -265,6 +268,9 @@ struct Saved {
     streams: Vec<Stream>,
     error: u32,
     address: u64,
+    /// Absent in a snapshot from before card #2973.
+    #[serde(default)]
+    held: Vec<Option<[u32; TTBRS]>>,
 }
 
 fn remap_at_reset() -> [u32; REMAPS] {
@@ -287,6 +293,7 @@ impl Dart {
             select: 0,
             remap: remap_at_reset(),
             streams: [Stream::default(); STREAMS],
+            held: [None; STREAMS],
             errors: Arc::new(Mutex::new(Errors {
                 error: 0,
                 address: 0,
@@ -403,22 +410,70 @@ impl Dart {
     /// page did not translate, the fault is in the error register, and
     /// nothing more was read.
     pub fn dma_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
+        self.read_pages(iova, bytes, |at| {
+            self.translate(stream, at, false).inspect_err(|fault| {
+                self.errors.lock().report(stream, at, *fault);
+            })
+        })
+    }
+
+    /// A read by the display behind `stream`, as [`Dart::dma_read`] reads.
+    /// The macOS 13.5 driver takes the tables of `dart-disp0` away with the
+    /// power of the DCP some milliseconds after each call, also behind a
+    /// swap, while the display goes on showing the frame (stop G167, card
+    /// #2973, mark TR). A stream with no tables then reads through those it
+    /// had last, and a page that they do not map is no DART error, because
+    /// the DART is off.
+    pub fn display_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
+        if self.tables(stream).is_none()
+            && let Some(held) = self.held.get(stream).copied().flatten()
+        {
+            return self.read_pages(iova, bytes, |at| {
+                Ok((walk(&self.ram, &held, at)? & PTE_ADDRESS & !(PAGE - 1)) | (at & (PAGE - 1)))
+            });
+        }
+        self.dma_read(stream, iova, bytes)
+    }
+
+    /// `bytes` from bus address `iova`, page by page, each where
+    /// `translate` says. `false`: a page did not translate or is no RAM,
+    /// and nothing more was read.
+    fn read_pages(
+        &self,
+        iova: u64,
+        bytes: &mut [u8],
+        translate: impl Fn(u64) -> Result<u64, Fault>,
+    ) -> bool {
         let mut done = 0;
         while done < bytes.len() {
             let at = iova + done as u64;
             let count = (bytes.len() - done).min((PAGE - at % PAGE) as usize);
             let chunk = &mut bytes[done..done + count];
-            match self.translate(stream, at, false) {
-                Ok(address) if self.ram.read_slice(chunk, GuestAddress(address)).is_ok() => {}
-                Ok(_) => return false,
-                Err(fault) => {
-                    self.errors.lock().report(stream, at, fault);
-                    return false;
-                }
+            let Ok(address) = translate(at) else {
+                return false;
+            };
+            if self.ram.read_slice(chunk, GuestAddress(address)).is_err() {
+                return false;
             }
             done += count;
         }
         true
+    }
+
+    /// The TTBRs that `stream` translates through now, if the first is
+    /// valid.
+    fn tables(&self, stream: usize) -> Option<[u32; TTBRS]> {
+        match self.mode(stream) {
+            Mode::Translate(ttbrs) if ttbrs[0] & TTBR_VALID != 0 => Some(ttbrs),
+            _ => None,
+        }
+    }
+
+    /// Hold the TTBRs of `stream` before a write that may take them away.
+    fn hold(&mut self, stream: usize) {
+        if let Some(ttbrs) = self.tables(stream) {
+            self.held[stream] = Some(ttbrs);
+        }
     }
 
     /// A write by the device behind `stream`, as [`Dart::dma_read`] reads.
@@ -612,7 +667,10 @@ impl Dart {
             }
             // The lock holds until a reset.
             reg::CONFIG => self.config |= value & CONFIG_LOCK,
-            reg::STREAMS_ENABLE => self.enabled = value & ((1 << STREAMS) - 1),
+            reg::STREAMS_ENABLE => {
+                (0..STREAMS).for_each(|sid| self.hold(sid));
+                self.enabled = value & ((1 << STREAMS) - 1);
+            }
             _ => {
                 if self.locked() {
                     return;
@@ -623,10 +681,12 @@ impl Dart {
                 }
                 match Self::stream_register(offset) {
                     Some((sid, None)) => {
+                        self.hold(sid);
                         self.streams[sid].tcr =
                             value & (TCR_TRANSLATE | TCR_BYPASS | TCR_BYPASS_DAPF)
                     }
                     Some((sid, Some(n))) => {
+                        self.hold(sid);
                         self.streams[sid].ttbr[n] = value & (TTBR_VALID | TTBR_ADDRESS)
                     }
                     None => {}
@@ -668,6 +728,7 @@ impl Dart {
             *word = (*word & !(0xff << shift)) | (to as u32) << shift;
         }
         self.streams = [Stream::default(); STREAMS];
+        self.held = [None; STREAMS];
         for (sid, ttbr) in self.boot.clone() {
             self.enabled |= 1 << sid;
             self.streams[sid].tcr = TCR_TRANSLATE;
@@ -798,6 +859,7 @@ impl Snapshot for Dart {
                 streams: self.streams.to_vec(),
                 error: errors.error,
                 address: errors.address,
+                held: self.held.to_vec(),
             },
         )
     }
@@ -815,6 +877,7 @@ impl Snapshot for Dart {
         self.select = saved.select;
         self.remap = saved.remap;
         self.streams = streams;
+        self.held = saved.held.try_into().unwrap_or([None; STREAMS]);
         {
             let mut errors = self.errors.lock();
             errors.error = saved.error;
