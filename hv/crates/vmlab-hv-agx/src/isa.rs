@@ -1901,7 +1901,14 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Imgwblk, "imgwblk", (6, 10))
             .exact("0:7", "10110001")
             .zero("68:77")
-            .exact("43 46 67", "111")
+            // G46 (TR): bit 67, which Mesa writes 1 under the comment
+            // "Unknown bits" and applegpu lists as `q2`, is clear in a
+            // kernel of the window server.
+            .exact("43 46", "11")
+            .unread("67")
+            // Only the 10-byte form, as before: neither Mesa's compiler nor
+            // a run wrote the 6-byte one.
+            .exact("15", "1")
             .src(Exreg16, "9:14 56:57")
             .src(Heap, "48:52 39")
             .src(Texture, "32:37 62:63 38:39")
@@ -2619,6 +2626,41 @@ mod tests {
             "3680c0000108d000",
             52,
         );
+    }
+
+    /// Mesa's `imgwblk r0l, ts0, r0, 0, 2d, u8norm` of the corpus with
+    /// byte 8 (bits 64 to 71) made `byte`: Mesa writes 0x0a, the high bits
+    /// of the format and bit 67.
+    fn imgwblk(byte: u8) -> Vec<u8> {
+        let mut code = hex("b1800080004a00000a00");
+        code[8] = byte;
+        code
+    }
+
+    /// `code` decodes to the fields of Mesa's `imgwblk`.
+    fn is_mesas_imgwblk(code: &[u8]) {
+        let (a, b) = (
+            decode_one(code, 0).unwrap(),
+            decode_one(&imgwblk(0x0a), 0).unwrap(),
+        );
+        assert_eq!((a.op, a.len()), (Op::Imgwblk, 10));
+        assert_eq!(
+            (&a.dests, &a.srcs, &a.imms, &a.mods),
+            (&b.dests, &b.srcs, &b.imms, &b.mods)
+        );
+    }
+
+    #[test]
+    fn bit_67_of_imgwblk_is_taken_unread() {
+        // G46 (card #2932, Q9 = O1), mark TR: clear in a kernel of the
+        // boot c2932p2, where Mesa always writes it 1. The word is Mesa's
+        // with that bit cleared. The 6-byte form (bit 15 clear) stays out
+        // of the table.
+        is_mesas_imgwblk(&imgwblk(0x02));
+        let mut short = imgwblk(0x0a);
+        short[1] &= 0x7f;
+        let e = decode_one(&short, 0).unwrap_err();
+        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
     }
 
     #[test]
