@@ -129,6 +129,9 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     // any switches; the host config is reused for the disk watchdog below.
     let host_cfg =
         crate::config::host::HostConfig::load_default().context("the host config is unreadable")?;
+    for warning in crate::config::host::HostConfig::deprecations() {
+        tracing::warn!("{warning}");
+    }
     crate::net::fastpath::init(host_cfg.fastpath);
 
     let profiles = crate::profiles::ProfileSet::load_default()?;

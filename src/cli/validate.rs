@@ -66,7 +66,8 @@ impl ValidationContext for HostContext {
 
     fn check_apple_smc_osk(&self) -> Result<(), String> {
         self.host
-            .apple_smc_osk
+            .apple
+            .smc_osk
             .as_ref()
             .ok_or_else(|| crate::config::host::APPLE_SMC_OSK_REQUIRED.to_string())
             .map(|_| ())
@@ -199,6 +200,9 @@ pub fn validate_source(content: &str, root: &Path) -> std::result::Result<(), Ve
 
 pub fn cmd_validate() -> Result<()> {
     let file = validate_current()?;
+    for warning in crate::config::host::HostConfig::deprecations() {
+        eprintln!("WARNING: {warning}");
+    }
     for warning in gpu_warnings(&file, |_| true) {
         eprintln!("WARNING: {warning}");
     }

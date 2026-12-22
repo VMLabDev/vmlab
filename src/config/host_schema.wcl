@@ -37,8 +37,10 @@ type HostConfig {
   disk_low_percent: i64?
   @doc("Pre-shared key for cross-host segment links: at least 32 characters, random")
   psk: utf8?
-  @doc("Apple SMC OSK from your own Apple hardware: exactly 64 printable ASCII characters; required for apple_smc = true; no default")
+  @doc("Deprecated: the old place of `apple { smc_osk }`; still read, with a warning; an error beside the new one")
   apple_smc_osk: utf8?
+  @doc("Apple's values that a macOS guest needs and vmlab cannot ship, each from your own Mac or restore image")
+  @child("apple") apple: HostApple?
   @doc("TCP listen port for inbound cross-host segment trunks; default 13947")
   trunk_port: i64?
   @doc("VNC viewer command; `{}` is replaced by the target")
@@ -71,6 +73,16 @@ type HostConfig {
   btrfs_nocow: bool?
   @doc("The hypervisor a machine runs on when it names none, by machine kind (PRD §22)")
   @child("hypervisor") hypervisor: HostHypervisor?
+}
+
+// Values of Apple's that vmlab cannot ship (card #2915). Each is optional,
+// has no default, and is a secret: errors and logs say set or unset.
+@block("apple")
+type HostApple {
+  @doc("Apple SMC OSK from your own Apple hardware: exactly 64 printable ASCII characters; required for apple_smc = true; no default")
+  smc_osk: utf8?
+  @doc("PMP device name that macOS's CLPC asks for on the M1 machine, from your own Mac or restore image: exactly 3 printable ASCII characters; every macos-m1 VM on this host gets it; no default, and unset the second CPU cluster stays idle")
+  pmp_clpc_name: utf8?
 }
 
 // The default hypervisor per machine kind (PRD §22): keyed by kind because

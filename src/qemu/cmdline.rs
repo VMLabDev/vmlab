@@ -27,6 +27,10 @@ pub struct VmPaths {
     /// The host's Apple SMC key for a machine with `apple_smc` (§5.2), which
     /// vmlab-hv's description carries; its `Debug` is redacted.
     pub apple_smc_osk: Option<crate::config::host::AppleSmcOsk>,
+    /// The host's PMP device name for macOS's CLPC on a macos-m1 VM (card
+    /// #2915), which vmlab-hv's description carries; its `Debug` is
+    /// redacted. `None` for every other VM and where the host sets none.
+    pub apple_pmp_clpc_name: Option<vmlab_hv_proto::machine::ApplePmpName>,
     /// vmlab-agent channel (`vmlab.agent.0`): interactive terminals,
     /// streaming exec, file transfer, metrics — see `guest/agent-proto`.
     pub agent_sock: PathBuf,

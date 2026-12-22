@@ -224,6 +224,7 @@ pub(crate) fn container(
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
     })
 }
 
@@ -915,6 +916,7 @@ pub(crate) fn vm(
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
     })
 }
 
@@ -1174,6 +1176,7 @@ fn virt(
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
     })
 }
 
@@ -1384,6 +1387,7 @@ fn riscv_virt(
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name: None,
     })
 }
 
@@ -1609,6 +1613,12 @@ fn board_machine(
         }
         _ => bail!("vm \"{name}\": a board = \"{b}\" machine has one NIC, its own"),
     };
+    // The CLPC's PMP device name from the host config (card #2915), for
+    // macOS alone: a secret of the user's, which the launch hands over
+    // through the private pipe (`MachineDescription::has_secrets`).
+    let apple_pmp_clpc_name = matches!(boot, Boot::AppleKernelCollection { .. })
+        .then(|| paths.apple_pmp_clpc_name.clone())
+        .flatten();
     Ok(MachineDescription {
         fw_cfg: Vec::new(),
         exit_on_reset: false,
@@ -1681,6 +1691,7 @@ fn board_machine(
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
+        apple_pmp_clpc_name,
     })
 }
 
@@ -2527,6 +2538,28 @@ mod tests {
             panic!("{:?}", d.ports)
         };
         assert_eq!(port.transport, SerialTransport::Com2);
+        assert_eq!(d.apple_pmp_clpc_name, None);
+        assert!(!d.has_secrets());
+
+        // Card #2915: the host's PMP device name reaches the description,
+        // which then goes through the private pipe; a redacted dump does
+        // not hold it. "ZZZ" is a placeholder of ours, not the real name.
+        let named = VmPaths {
+            apple_pmp_clpc_name: Some(vmlab_hv_proto::machine::ApplePmpName::new("ZZZ")),
+            ..paths.clone()
+        };
+        assert!(!format!("{named:?}").contains("ZZZ"));
+        let d = vm("l", &r, &named, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(
+            d.apple_pmp_clpc_name.as_ref().map(|n| n.expose()),
+            Some("ZZZ")
+        );
+        assert!(d.has_secrets());
+        assert!(
+            !serde_json::to_string(&d.redacted())
+                .unwrap()
+                .contains("ZZZ")
+        );
 
         let both = VmPaths {
             m1n1: Some("/lab/boot/m1n1.macho".into()),
@@ -3131,7 +3164,7 @@ mod tests {
         // refuses the machine before it gets here.
         paths.apple_smc_osk = None;
         let error = vm("l", &r, &paths, QemuAccel::Kvm, &roms()).unwrap_err();
-        assert!(error.to_string().contains("apple_smc_osk"), "{error}");
+        assert!(error.to_string().contains("host.apple.smc_osk"), "{error}");
         // Another guest gets none of it.
         let linux = vm("l", &seabios_modern(), &vm_paths(), QemuAccel::Kvm, &roms()).unwrap();
         assert!(linux.cpu_model.is_none() && linux.applesmc.is_none() && !linux.usb_keyboard);
