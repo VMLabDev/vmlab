@@ -410,7 +410,11 @@ size, or crosses its page, misses.
   ROM writes, a page of translated code, an exclusive access and 16-byte
   accesses call the existing Rust path (`Side::load`, `Side::store`), which
   also fills the fast TLB. An unprivileged access (`LDTR`, `STTR`) looks up
-  the tables of EL0 at either level (card #1221, below).
+  the tables of EL0 at either level (card #1221, below). An exclusive mark
+  of the CPU does not keep its plain stores from the write table (card
+  #2916): a straight store moves no stamp, and the exclusive store compares
+  the value. Until then the thunk took the write table away while a mark was
+  set, and a guest that leaves marks set paid a call for every store.
 - **H7b.** Every flush of the architectural TLB flushes the fast TLB the same
   way: TLBI, a write of `TCR` or `SCTLR`. A
   flush clears the places filled since the last flush, while they are at

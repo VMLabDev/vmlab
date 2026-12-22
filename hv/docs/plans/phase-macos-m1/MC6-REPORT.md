@@ -175,7 +175,9 @@ an entry. That agrees with a monitor that the kernel calls directly until
 `machine_lockdown` (*from memory*, not checked), which comes after this
 stop. So the rate, and with it the choice of MR5 (a TLB that holds both
 levels), is for the card that passes `machine_lockdown`. Each change of
-the level flushes the TLB today.
+the level flushed the TLB until MS5k (card #2916) measured the rate and
+gave each guarded state its own entries. The image test now asks for no
+flush at a change of the level.
 
 ## MU7, MU8, MU9
 

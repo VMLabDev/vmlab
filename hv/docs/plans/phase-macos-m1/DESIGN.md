@@ -997,7 +997,9 @@ as one L, the sum to MS5 is about 66.
   the cost: MC5 proves that a snapshot of a running kernel of macOS
   restores.
 - **MR5.** The guarded level changes at every mapping (P4), and the cost on
-  the emulator is unknown until MC6 measures it.
+  the emulator is unknown until MC6 measures it. *Measured by MS5k (card
+  #2916): about 1.5 million entries in the first two minutes of a boot. The
+  TLB holds the entries of both guarded states since then.*
 - **MR6.** Apple's file is a moving thing only in name: 13.5 is fixed
   (MD1), but the restore image holds more than one build of some files.
   MC2 records which files the J274 identity selects, by name and hash.

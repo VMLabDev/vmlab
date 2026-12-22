@@ -45,7 +45,20 @@ pub mod slot {
     pub const PAC_IB_HI: usize = 75;
     pub const PAC_IA_FIELD: usize = 76;
     pub const PAC_IB_FIELD: usize = 78;
-    pub const COUNT: usize = 80;
+    /// The same copies of the two data keys, APDAKey and APDBKey (card
+    /// #2916). Their fields end at the tag for data addresses.
+    pub const PAC_DA_LO: usize = 80;
+    pub const PAC_DA_HI: usize = 81;
+    pub const PAC_DB_LO: usize = 82;
+    pub const PAC_DB_HI: usize = 83;
+    pub const PAC_DA_FIELD: usize = 84;
+    pub const PAC_DB_FIELD: usize = 86;
+    /// The bits that `XPACI` and `XPACD` make the extension of bit 55, in
+    /// each half: the code field of an instruction and of a data address,
+    /// zero while SCTLR enables none of the four keys.
+    pub const PAC_STRIP_I: usize = 88;
+    pub const PAC_STRIP_D: usize = 90;
+    pub const COUNT: usize = 92;
     /// The slots of one word, bit `n` for the slot `n`: every slot but
     /// those of V0 to V31. Their high halves are 0 in every state, which
     /// compiled code counts on (`jit::Shape::narrow`, 3e card #1213).
@@ -140,6 +153,18 @@ static SLOTS: [Slot; slot::COUNT] = [
     bits("pac_ia_field1", 64),
     bits("pac_ib_field0", 64),
     bits("pac_ib_field1", 64),
+    bits("pac_da_lo", 64),
+    bits("pac_da_hi", 64),
+    bits("pac_db_lo", 64),
+    bits("pac_db_hi", 64),
+    bits("pac_da_field0", 64),
+    bits("pac_da_field1", 64),
+    bits("pac_db_field0", 64),
+    bits("pac_db_field1", 64),
+    bits("pac_strip_i0", 64),
+    bits("pac_strip_i1", 64),
+    bits("pac_strip_d0", 64),
+    bits("pac_strip_d1", 64),
 ];
 
 /// The register file that every aarch64 block reads and writes.
@@ -367,11 +392,11 @@ impl State {
         self.refresh_pac();
     }
 
-    /// Bring the copies of the instruction keys and of their code fields
-    /// (`slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`) up to date with the
+    /// Bring the copies of the keys of pointer authentication and of their
+    /// code fields (`slot::PAC_IA_LO` to the last slot) up to date with the
     /// system registers and the level (card 1528).
     pub fn refresh_pac(&mut self) {
-        let copies = crate::helpers::pauth::instruction_copies(self);
+        let copies = crate::helpers::pauth::key_copies(self);
         self.slots[slot::PAC_IA_LO..slot::COUNT]
             .iter_mut()
             .zip(copies)
@@ -659,7 +684,11 @@ mod tests {
         assert_eq!(SLOTS[slot::PAC_IB_HI].name, "pac_ib_hi");
         assert_eq!(SLOTS[slot::PAC_IA_FIELD + 1].name, "pac_ia_field1");
         assert_eq!(SLOTS[slot::PAC_IB_FIELD + 1].name, "pac_ib_field1");
-        assert_eq!(slot::PAC_IB_FIELD + 2, slot::COUNT);
+        assert_eq!(slot::PAC_IB_FIELD + 2, slot::PAC_DA_LO);
+        assert_eq!(SLOTS[slot::PAC_DB_HI].name, "pac_db_hi");
+        assert_eq!(SLOTS[slot::PAC_DB_FIELD + 1].name, "pac_db_field1");
+        assert_eq!(SLOTS[slot::PAC_STRIP_D + 1].name, "pac_strip_d1");
+        assert_eq!(slot::PAC_STRIP_D + 2, slot::COUNT);
         assert_eq!(SLOTS[slot::FLAGS_KIND].ty, ScalarType::Bits(4));
         assert_eq!(SLOTS[slot::V0].ty, ScalarType::Bits(128));
     }

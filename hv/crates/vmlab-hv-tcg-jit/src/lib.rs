@@ -237,9 +237,12 @@ impl JumpEntry {
 }
 
 /// A step of the generation of the jump cache. A key of a context uses the
-/// bits below 32 and the bit 63, and the address space the bits 32 to 47,
+/// bits below 32 and the bit 63, and the address space the bits 32 to 48,
 /// so a generation never meets them.
-const JUMP_GENERATION_STEP: u64 = 1 << 48;
+const JUMP_GENERATION_STEP: u64 = 1 << (JUMP_SPACE_SHIFT + JUMP_SPACE_BITS);
+/// The bits of an address space: an ASID of 16 bits and one more, which
+/// aarch64 gives to the guarded state of the Apple cores (card #2916).
+const JUMP_SPACE_BITS: u32 = 17;
 /// Where the address space sits in the key of an entry.
 const JUMP_SPACE_SHIFT: u32 = 32;
 /// The generation after which the cache is emptied and starts again.
@@ -655,10 +658,10 @@ impl Jit {
     /// entry hits only in the space that it was filled in. The owner names
     /// the ASID here and keeps the cache across a change of the tables that
     /// comes with a new ASID, as its TLB keeps its entries, instead of
-    /// emptying it. A space is at most 16 bits. The context of a run takes
+    /// emptying it. A space is at most `JUMP_SPACE_BITS` bits. The context of a run takes
     /// the space of when it was made (`context`).
     #[inline]
-    pub fn set_jump_space(&mut self, space: u16) {
+    pub fn set_jump_space(&mut self, space: u32) {
         if self.set_jump_space_shared(space) {
             self.stats.spaces += 1;
         }
@@ -668,7 +671,8 @@ impl Jit {
     /// its thunk (card T3-D2). `true`: the space changed, and the caller
     /// counts it (`count_shared`) and puts `jump_tag` into the context.
     #[inline]
-    pub fn set_jump_space_shared(&self, space: u16) -> bool {
+    pub fn set_jump_space_shared(&self, space: u32) -> bool {
+        debug_assert!(space >> JUMP_SPACE_BITS == 0);
         let space = u64::from(space) << JUMP_SPACE_SHIFT;
         if space != self.jump_space.get() {
             self.jump_space.set(space);

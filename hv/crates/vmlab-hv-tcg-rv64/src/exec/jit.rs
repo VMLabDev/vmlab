@@ -1037,7 +1037,7 @@ impl<M: Memory> Cpu<M> {
                     clear_jumps(forms, &mut self.mmu);
                 }
             }
-            forms.jit.set_jump_space(asid);
+            forms.jit.set_jump_space(asid.into());
             forms.satp = satp;
         }
         // Each level keeps its entries across a change of level (H2a).

@@ -1535,3 +1535,225 @@ of `a1`; this was not traced.
 - The boot set of the 13.5 restore image on helios, by count only.
 - Our model's logs, the console by counts and fixed words, and
   `/proc/<pid>/task/*/schedstat` of our own vmlab-hv.
+
+# MS5k: why S30 ends half of the boots with the GPU and the display (card #2916)
+
+Card #2916, 2026-12-21 and 2026-12-22. Base: `next` at `c92564801`. Work
+folder on helios: `b2916`. The disk was composed on helios from the base by
+the compose test (the checker accepted it). Every boot is on a copy-on-write
+copy of it, 8 vCPUs, 8 GiB, `com2` given, one boot of the card at a time,
+beside other users' work. The agent client says hello from 8 s on and then
+runs `/bin/echo`. A boot ends after that exec answers, 4 s after the
+console's first panic line, or at the limit (420 s before the fix, 600 s
+after it). Host times count from the start of vmlab-hv. The host setting of
+the CLPC's name (#2915) is not set. By V6 and MD10 this section holds names,
+counts and host times only. No guest clock was changed, and no setting turns
+the guest's timeout off (ST5).
+
+## The result in short
+
+- R1. **S30 needs neither the GPU nor the display.** On the base it ends 5
+  of 6 boots with neither, 6 of 6 with the display and 5 of 6 with both.
+- R2. **The cause is the speed of our CPU model, against a limit of 60 s
+  of the guest.** No device thread is late. vCPUs 0 to 3 are busy all the
+  time from about 40 s on, and the check-in of `kernelmanagerd` and of the
+  DriverKit servers comes too late by seconds. A good boot and a failed one
+  of the same setting pass the same places of the console within 5 s of
+  each other (n4, n5).
+- R3. **Three costs of the model were needless, and are fixed** (D1 to D3):
+  whole flushes of the TLBs at each change of the guarded level, a call for
+  every store while an exclusive mark is set, and a call for each pointer
+  authentication that is not a hint.
+- R4. **After the fix S30 ends 2 of 19 boots, before it 16 of 18.** The
+  agent answers in 15 of 19, before in 2 of 18.
+- R5. **S30 is not gone.** What is left is a race that a busy host still
+  loses. The host's load is the second factor: the 20 of 20 good boots of
+  MS5e ran at a load average of 3 to 9, those of this card at 10 to 38 of
+  32 threads.
+
+## The boots
+
+"Load" is the load average of one minute at the start and at the end.
+
+### Before (`c92564801`)
+
+| Run | Setting | Load | End |
+|---|---|---|---|
+| n1 | neither | 18.6 to 16.3 | S30 at 110.3 s |
+| n2 | neither | 11.9 to 15.0 | S30 at 111.1 s |
+| n3 | neither | 17.6 to 15.4 | S30 at 111.8 s |
+| n4 | neither | 18.2 to 14.6 | S30 at 122.6 s |
+| n5 | neither | 20.4 to 9.8 | the agent at 245.5 s |
+| n6 | neither | 12.3 to 18.1 | S30 at 109.3 s |
+| d1 | the display | 16.3 to 13.9 | S30 at 121.0 s |
+| d2 | the display | 15.8 to 14.6 | S30 at 115.9 s |
+| d3 | the display | 15.2 to 18.2 | S30 at 124.5 s |
+| d4 | the display | 15.0 to 20.4 | S30 at 110.5 s |
+| d5 | the display | 9.8 to 12.3 | S30 at 104.9 s |
+| d6 | the display | 18.1 to 23.2 | S30 at 112.6 s |
+| g1 | GPU and display | 21.8 to 25.5 | S30 at 161.2 s |
+| g2 | GPU and display | 25.5 to 22.4 | S30 at 144.1 s |
+| g3 | GPU and display | 14.5 to 12.8 | the agent at 307.7 s |
+| g4 | GPU and display | 13.8 to 12.4 | S30 at 109.8 s |
+| g5 | GPU and display | 12.5 to 11.4 | S30 at 114.2 s |
+| g6 | GPU and display | 12.1 to 15.6 | S30 at 117.9 s |
+
+### After (`9e140570f`)
+
+| Run | Setting | Load | End |
+|---|---|---|---|
+| an1 | neither | 16.0 to 14.0 | the agent at 244.1 s |
+| an2 | neither | 11.3 to 14.5 | the agent at 178.7 s |
+| an3 | neither | 17.9 to 32.4 | S39 at 53.2 s |
+| an4 | neither | 38.0 to 13.8 | the agent at 276.7 s |
+| an5 | neither | 12.6 to 13.3 | the agent at 207.6 s |
+| an6 | neither | 12.6 to 16.0 | the agent at 168.3 s |
+| an7 | neither | 19.1 to 15.7 | the agent at 258.6 s |
+| ad1 | the display | 12.0 to 11.3 | the agent at 207.8 s |
+| ad2 | the display | 12.8 to 27.7 | the agent at 204.8 s |
+| ad3 | the display | 32.4 to 38.0 | S30 at 121.4 s |
+| ad4 | the display | 11.4 to 12.6 | the agent at 254.8 s |
+| ad5 | the display | 13.3 to 12.6 | S40 at 246.5 s |
+| ad6 | the display | 16.0 to 19.1 | S30 at 134.4 s |
+| ag1 | GPU and display | 27.7 to 17.9 | the agent at 310.9 s |
+| ag2 | GPU and display | 12.4 to 12.5 | the agent at 278.5 s |
+| ag3 | GPU and display | 12.6 to 12.1 | the agent at 282.6 s |
+| ag4 | GPU and display | 12.3 to 14.5 | the agent at 326.9 s |
+| ag5 | GPU and display | 17.9 to 12.1 | the agent at 270.9 s |
+| ag6 | GPU and display | 11.2 to 12.4 | the agent at 276.7 s |
+
+| Setting | Agent before | Agent after | S30 before | S30 after |
+|---|---|---|---|---|
+| neither | 1 of 6 | 6 of 7 | 5 of 6 | 0 of 7 |
+| the display | 0 of 6 | 3 of 6 | 6 of 6 | 2 of 6 |
+| GPU and display | 1 of 6 | 6 of 6 | 5 of 6 | 0 of 6 |
+| all | 2 of 18 | 15 of 19 | 16 of 18 | 2 of 19 |
+
+an7 is one more boot of its setting, as an3 was ended by the host's disk.
+The order was not the same in the two rows of boots: the last four GPU
+boots before the fix (g3 to g6) ran between those after it, as another card
+held the lock of the GPU, so they saw the same load.
+n1, n2, d1 and d2 ran with a monitor of the threads that read `/proc` five
+times a second, the others with one that reads it every 5 s. S30 came with
+both.
+
+## What holds the registry (step 2 of the card)
+
+- F1. The panic line names one of two holders. In 6 of the 16 S30
+  boots before the fix it is the registry root, with `kernelmanagerd` not
+  checked in. In the others it is `IOHIDInterface`, alone or with
+  `IOUserResources`, which is the S31 form: the DriverKit servers of the
+  serial console and of the HID devices check in too late.
+- F2. CPU time of the threads of vmlab-hv in n1 up to the panic (110 s):
+  vCPUs 0 to 3 have 94, 85, 82 and 78 s, vCPUs 4 to 7 2.8 s each (S35, S38),
+  the thread of the machine's events 1.5 s, that of the disk 1.1 s. The
+  wait for a host CPU is 0.3 s or less for each thread. So no vCPU and no
+  device thread waits for its turn.
+- F3. Where the vCPUs spend it (our own sampler at 997 Hz of CPU time, n2,
+  25 s to 60 s): compiled code 20 % to 23 %, the thunk and the store path
+  behind it about 40 %.
+
+## The causes, counted
+
+- C1. **The guarded level.** The kernel's page table code sits behind GXF
+  (P4 of the design). vCPUs 0 to 3 enter it 250,000 to 480,000 times each
+  up to the panic, and each entry and each exit changed the state that the
+  permissions of SPRR read, which flushed the TLB, the fast TLB and the
+  jump cache: about 3 million whole flushes a boot. MR5 named this risk and
+  left the count to the card that passes `machine_lockdown`. In a boot
+  after D1 and D2 the inlined accesses miss the fast TLB 215 million times
+  against 1,350 million (c1, k1).
+- C2. **The exclusive mark.** 530 of 550 million stores that left compiled
+  code did so only because the CPU held an exclusive mark (k1). An
+  exclusive load that no exclusive store follows leaves the mark set until
+  the next exception return, and the thunk took the write table away while
+  it was set. That rule is older than card S3: a straight store moves no
+  stamp of the memory, so there is nothing to carry over it.
+- C3. **Pointer authentication.** Only the hint forms were inline (card
+  1528). macOS signs and checks with the register forms, the branches, the
+  returns and the loads, with the data keys, and strips with `XPACD`. With
+  the instruction keys inline 300 million calls of the helper were left in
+  107 s (c1): 148 million checks with a data key, 110 million strips, 33
+  million signatures with a data key and 11 million `PACGA`.
+
+## The changes (a commit and tests each)
+
+- D1. `44beac57a`: the MMU holds a TLB and a fast TLB for each guarded
+  state and changes between them. The jump cache has the state in its tag.
+  Every invalidation reaches both. Tests
+  `each_guarded_state_keeps_its_entries_across_the_way_there_and_back` and
+  `an_invalidation_reaches_the_entries_of_both_guarded_states`. The image
+  test of SPRR now asks for no flush at a change of the level.
+- D2. `a992dd8c6`: a plain store with a mark set takes the straight path
+  and the write table as any other. A store that finds its page watched
+  moves the stamps and carries the mark. Tests
+  `a_store_under_an_exclusive_mark_hits_the_write_table_and_keeps_the_mark`
+  and `an_inlined_store_to_the_marked_word_fails_the_exclusive_store_when_it_changes_the_value`.
+- D3. `9e140570f`: every form of pointer authentication but `PACGA` is
+  inline on `apple-m1`, with copies of the data keys and of the strip
+  fields in register slots. Tests: 900 random rounds over 28 forms against
+  the helper, in the interpreter, the JIT and the check of the JIT, and the
+  branches, the returns and the loads.
+
+## The boots between (diagnosis, neither GPU nor display)
+
+| Run | Build | End |
+|---|---|---|
+| k1 | the base with counters | S30 at 111.8 s |
+| m1, m2 | D1 alone | S30 at 123.8 s and 105.4 s |
+| s1, s2 | D2 alone | S30 at 99.6 s and 120.1 s |
+| f1 to f4 | D1 and D2 | the agent at 160.5, 218.3 and 342.3 s; f4 S30 at 117.6 s (load 22 to 33) |
+| c1 | D1, D2, the instruction keys of D3, counters shared by all vCPUs | S30 at 107.2 s (load 23 to 34) |
+| p1 to p3 | the same without counters | the agent at 343.8 and 223.6 s; p2 S30 at 91.8 s |
+| q1 to q3 | D1 to D3 | the agent at 248.0 and 267.2 s; q2 S30 at 128.0 s (load 16 to 18) |
+| t1, t2 | D1 to D3, the host's sync of the image a no-op | the agent at 194.0 and 230.4 s |
+| j4a, j4b | D1 to D3 | the agent at 194.4 and 160.8 s |
+| j16a | D1 to D3, a jump cache of 16,384 entries | the agent at 209.1 s |
+
+- N1. No single change is enough: D1 alone and D2 alone end in S30 in all
+  four boots.
+- N2. A faster boot also starts the wait of 60 s earlier (p2 ends at
+  91.8 s), so the gain in margin is smaller than the gain in speed.
+- N3. The sync of the host's disk and the size of the jump cache show no
+  gain, so nothing was changed there.
+
+## The stops
+
+| Stop | What | Boots after the fix | State |
+|---|---|---|---|
+| S30, S31 | the registry's busy timeout | 2 of 19 (ad3 at 121.4 s, load 32.4 to 38.0, ad6 at 134.4 s, load 16.0 to 19.1) | rarer, open under load (Q1) |
+| S39 | the guest's NVMe driver panics after the host's disk stood still | an3, 53.2 s: the flush of the image waited more than 25 s for the log commit of the host's btrfs while other work wrote, and every vCPU was idle | the host, not S30 |
+| S40 | a panic whose line holds the word `nvme`, with the vCPUs busy and no sync in flight | ad5, 246.5 s | open, not traced. The same class ended m4 of MS7 on an older build |
+
+## Question for the operator (MS5k)
+
+- **Q1.** What is left of S30 is the speed of four busy vCPUs on a shared
+  host. Options:
+  - O1: set the CLPC's name in the host configuration (#2915), so that
+    the second cluster runs and the work has eight vCPUs. MS5i measured
+    about 5 % on the time to the agent, on a quiet host. Its effect on S30
+    on a busy host is not measured.
+  - O2: boot macOS for a measurement only while the load average of
+    helios is under about 10.
+  - O3: go on with the model: the misses of the jump cache and of the fast
+    TLB are the largest block left (the thunk 13 % and the lookup 8 % of
+    the vCPU time in p3).
+  Recommendation: O2 now, as it costs nothing, and O1 as the next
+  measurement once #2915 is merged.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets`: exit 0 before this run (at `c92564801`, clean
+  checkout, `git status --porcelain` empty); after: see the card's result.
+- What left helios: names of kernel classes and of processes that the
+  panic line of the kernel prints, counts, sizes, host times and load
+  averages. One slip: a first summary of our own log showed a line that
+  it had to leave out, in the session of the worker only. It is in no
+  commit and in no card entry.
+- The composed disk, the runs, the scratch builds and the logs on helios
+  are removed at the end, and no VM or daemon of the card is left.
+
+## Sources read (MS5k)
+
+- Our model's counters and logs, `/proc` of our own process, and the
+  console's panic line by a fixed list of words. No Apple binary was read.
