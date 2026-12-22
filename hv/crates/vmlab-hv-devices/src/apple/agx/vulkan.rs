@@ -3215,6 +3215,24 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The features that every translated module needs of a device whose
+/// features are `base`: the capabilities `Int64` (GD4) and `Int16` (F2 of
+/// card #2929), which each module declares. A device that lacks one runs no
+/// job: it is refused by the feature's name when it is opened.
+pub(super) fn module_features(
+    base: &vk::PhysicalDeviceFeatures,
+) -> Result<vk::PhysicalDeviceFeatures, &'static str> {
+    if base.shader_int64 == 0 {
+        return Err("shaderInt64 (GH2, GD4)");
+    }
+    if base.shader_int16 == 0 {
+        return Err("shaderInt16, which every translated module declares");
+    }
+    Ok(vk::PhysicalDeviceFeatures::default()
+        .shader_int64(true)
+        .shader_int16(true))
+}
+
 /// A translated module as a host takes it: with `fused_fma`, each `Fma`
 /// the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`), and without
 /// `float_preserve` (`shaderSignedZeroInfNanPreserveFloat32`) with no
@@ -3581,7 +3599,7 @@ impl Gpu {
             let mut fseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default();
             let mut fclip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
             let mut flines = vk::PhysicalDeviceLineRasterizationFeaturesEXT::default();
-            let (int64, base) = {
+            let base = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
                     .push_next(&mut f13)
@@ -3592,13 +3610,14 @@ impl Gpu {
                     .push_next(&mut fclip)
                     .push_next(&mut flines);
                 instance.get_physical_device_features2(physical, &mut features);
-                (features.features.shader_int64, features.features)
+                features.features
             };
-            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0 {
+            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 {
                 return Err(format!(
-                    "{name} lacks dynamicRendering (GH1), bufferDeviceAddress or shaderInt64 (GH2, GD4)"
+                    "{name} lacks dynamicRendering (GH1) or bufferDeviceAddress (GH2, GD4)"
                 ));
             }
+            let required = module_features(&base).map_err(|e| format!("{name} lacks {e}"))?;
             let family = instance
                 .get_physical_device_queue_family_properties(physical)
                 .iter()
@@ -3771,8 +3790,7 @@ impl Gpu {
             let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
                 .custom_border_colors(true)
                 .custom_border_color_without_format(true);
-            let enabled = vk::PhysicalDeviceFeatures::default()
-                .shader_int64(true)
+            let enabled = required
                 .sampler_anisotropy(features.anisotropy.is_some())
                 .image_cube_array(features.cube_array)
                 .shader_sampled_image_array_dynamic_indexing(features.dynamic_indexing)

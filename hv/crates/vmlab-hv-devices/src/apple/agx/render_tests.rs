@@ -1685,6 +1685,26 @@ fn a_background_program_whose_sampler_no_word_names_is_refused() {
     check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
 }
 
+/// F2 of card #2929: every translated module declares `Int64` and `Int16`
+/// (`VUID-VkShaderModuleCreateInfo-pCode-08740`), so both features are
+/// enabled, and a device that lacks one is refused by the feature's name.
+#[test]
+fn the_device_is_asked_for_the_integers_that_every_module_declares() {
+    use ash::vk::PhysicalDeviceFeatures;
+    let all = PhysicalDeviceFeatures::default()
+        .shader_int64(true)
+        .shader_int16(true);
+    let enabled = vulkan::module_features(&all).unwrap();
+    assert_eq!((enabled.shader_int64, enabled.shader_int16), (1, 1));
+    for (base, name) in [
+        (all.shader_int16(false), "shaderInt16"),
+        (all.shader_int64(false), "shaderInt64"),
+    ] {
+        let why = vulkan::module_features(&base).unwrap_err();
+        assert!(why.contains(name), "{why}");
+    }
+}
+
 /// Found with G41 (card #2929): the first barrier of a render, of the
 /// colour aspect, held the depth and stencil attachment too, which is not
 /// valid Vulkan for a stencil buffer alone. The attachment follows the
