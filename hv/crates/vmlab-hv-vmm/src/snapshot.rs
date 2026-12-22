@@ -1657,7 +1657,10 @@ mod tests {
     fn a_refused_cpuid_says_to_stop_the_machine_first() {
         let refused = cpuid_error(kvm_ioctls::Error::new(libc::EINVAL));
         assert!(matches!(refused, SnapshotError::Incompatible(_)));
-        assert!(refused.to_string().contains("stop the machine"), "{refused}");
+        assert!(
+            refused.to_string().contains("stop the machine"),
+            "{refused}"
+        );
         let other = cpuid_error(kvm_ioctls::Error::new(libc::ENOMEM));
         assert!(!matches!(other, SnapshotError::Incompatible(_)));
     }
