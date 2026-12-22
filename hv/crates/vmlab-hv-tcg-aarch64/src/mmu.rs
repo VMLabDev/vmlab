@@ -1014,14 +1014,11 @@ struct Twin {
     fast: Option<Box<FastTlb>>,
     /// The controls that the entries were made under.
     made: Controls,
-    /// `Mmu::pan_dirty` of `fast`.
-    pan_dirty: bool,
 }
 
 impl Twin {
     fn flush(&mut self) {
         self.tlb.flush();
-        self.pan_dirty = false;
         if let Some(fast) = &mut self.fast {
             fast.flush();
         }
@@ -1065,11 +1062,8 @@ pub struct Mmu {
     /// PSTATE.PAN as the accesses see it (N1): the need of a privileged data
     /// access has `PAN` while it is set (`need`).
     pan: bool,
-    /// The fast TLB may hold an EL1 entry of a page of EL0, filled while
-    /// PAN was clear (`note_user_fill`).
-    pan_dirty: bool,
-    /// The changes of PSTATE.PAN, and those that dropped the fast TLB
-    /// (`set_pan`): the measurement of R3.
+    /// The changes of PSTATE.PAN, and those that dropped entries of the
+    /// fast TLB (`set_pan`): the measurement of R3.
     pan_changes: u64,
     pan_drops: u64,
 }
@@ -1098,7 +1092,6 @@ impl Mmu {
             fast: None,
             twin: None,
             pan: state.pan,
-            pan_dirty: false,
             pan_changes: 0,
             pan_drops: 0,
         }
@@ -1120,45 +1113,38 @@ impl Mmu {
     /// of compiled code does not: an EL1 entry there is a right that a
     /// privileged access had when it was filled. While PAN is set no entry
     /// of a page of EL0 goes into its EL1 tables, and a change to clear
-    /// drops nothing. A change to set drops the fast TLB when an entry of a
-    /// page of EL0 went into those tables since the last drop
-    /// (`note_user_fill`): a kernel that runs with PAN set and reaches the
-    /// pages of a process through `LDTR` and `STTR` (Linux) drops nothing
-    /// at its entries from EL0, where PAN is set every time. The jump cache
-    /// keeps its entries: an instruction fetch does not ask PAN.
+    /// drops nothing. A change to set drops the entries of pages of EL0
+    /// that went into those tables since the last one (`note_fill`), and no
+    /// other: macOS clears PAN for each copy from and to a process, and a
+    /// drop of everything there was 78 % of the flushes of its start (card
+    /// #2980). A kernel that runs with PAN set and reaches the pages of a
+    /// process through `LDTR` and `STTR` (Linux) drops nothing at its
+    /// entries from EL0, where PAN is set every time. The jump cache keeps
+    /// its entries: an instruction fetch does not ask PAN.
     #[inline]
     pub fn set_pan(&mut self, pan: bool) {
         if pan == self.pan {
             return;
         }
         self.pan_changes += 1;
-        if pan && self.pan_dirty {
-            if let Some(fast) = &mut self.fast {
-                fast.flush();
-                self.pan_drops += 1;
+        if pan {
+            let twin = self.twin.as_mut().and_then(|twin| twin.fast.as_mut());
+            for fast in self.fast.iter_mut().chain(twin) {
+                self.pan_drops += u64::from(fast.drop_marked());
             }
-            self.pan_dirty = false;
-        }
-        if pan
-            && let Some(twin) = &mut self.twin
-            && twin.pan_dirty
-        {
-            if let Some(fast) = &mut twin.fast {
-                fast.flush();
-                self.pan_drops += 1;
-            }
-            twin.pan_dirty = false;
         }
         self.pan = pan;
     }
 
-    /// The fast TLB takes an EL1 entry for a page with the flags `flags`:
-    /// one of a page of EL0 while PAN is clear makes the next change of PAN
-    /// to set drop the fast TLB (`set_pan`).
+    /// The fast TLB took an EL1 entry for the page of `va`, which has the
+    /// flags `flags`: one of a page of EL0 goes at the next change of PAN to
+    /// set (`set_pan`).
     #[inline(always)]
-    pub fn note_fill(&mut self, flags: u8) {
-        if flags & (flag::UR | flag::E0PD_USER) != 0 {
-            self.pan_dirty = true;
+    pub fn note_fill(&mut self, flags: u8, write: bool, va: u64) {
+        if flags & (flag::UR | flag::E0PD_USER) != 0
+            && let Some(fast) = &mut self.fast
+        {
+            fast.mark(1, write, va);
         }
     }
 
@@ -1323,8 +1309,7 @@ impl Mmu {
                 tlb: Tlb::new(TLB_BITS),
                 fast: jit.then(FastTlb::new),
                 made: new,
-                pan_dirty: false,
-            })
+                })
         });
         // The entries of the state that comes back were made under `made`:
         // a new table base keeps them, as in `take`, anything else drops
@@ -1338,7 +1323,6 @@ impl Mmu {
         }
         std::mem::swap(&mut self.tlbs[0], &mut twin.tlb);
         std::mem::swap(&mut self.fast, &mut twin.fast);
-        std::mem::swap(&mut self.pan_dirty, &mut twin.pan_dirty);
         twin.made = std::mem::replace(&mut self.controls, new);
         if let Some(fast) = &mut self.fast {
             fast.switch(self.asid);
@@ -1412,7 +1396,6 @@ impl Mmu {
         self.controls = new;
         self.asid = self.controls.asid();
         self.changes += 1;
-        self.pan_dirty = false;
         if let Some(fast) = &mut self.fast {
             fast.flush();
             fast.switch(self.asid);
@@ -1726,7 +1709,6 @@ impl Mmu {
     pub fn flush(&mut self) {
         self.changes += 1;
         self.flushes += 1;
-        self.pan_dirty = false;
         for tlb in &mut self.tlbs {
             tlb.flush();
         }
@@ -1746,7 +1728,6 @@ impl Mmu {
         self.changes += 1;
         self.tlbs[slot].flush();
         if slot == 0 {
-            self.pan_dirty = false;
             if let Some(fast) = &mut self.fast {
                 fast.flush();
             }
@@ -2680,11 +2661,12 @@ mod tests {
             mmu.set_fast(true);
             let fill = |mmu: &mut Mmu, memory: &mut FlatMemory| {
                 mmu.page(memory, va, Kind::Read).unwrap();
-                // As a privileged access of a page of EL0 with PAN clear.
-                mmu.note_fill(flag::UR);
                 let fast = mmu.fast_mut().unwrap();
                 fast.fill(1, false, va, 0x10_0000, 0, 0x4008_0000, 12, false);
                 fast.fill(1, true, va, 0x10_0000, 0x77, 0x4008_0000, 12, false);
+                // As privileged accesses of a page of EL0 with PAN clear.
+                mmu.note_fill(flag::UR, false, va);
+                mmu.note_fill(flag::UR, true, va);
             };
             let held = |mmu: &Mmu| {
                 let fast = mmu.fast().unwrap();
@@ -2706,6 +2688,37 @@ mod tests {
             mmu.sync(&state);
             assert_eq!(held(&mmu), left, "{name}: the other state");
         }
+    }
+
+    /// Card #2980: a change of PAN to set drops the EL1 entries of pages of
+    /// EL0 from the fast TLB, and those of the kernel's own pages stay.
+    #[test]
+    fn a_change_of_pan_keeps_the_entries_of_the_kernels_pages() {
+        let (user, kernel) = (0x7f_0000_3000u64, 0xffff_0000_0010_0000u64);
+        let (_, mut state, _) = mapped(user, 0x4008_0000 | TABLE | AF | NOT_GLOBAL);
+        let mut mmu = Mmu::new(&state);
+        mmu.set_fast(true);
+        for round in 1..=2 {
+            state.pan = false;
+            mmu.sync(&state);
+            for (va, flags) in [(user, flag::UR | flag::PR), (kernel, flag::PR)] {
+                let fast = mmu.fast_mut().unwrap();
+                fast.fill(1, false, va, 0x10_0000, 0, 0x4008_0000, 12, false);
+                mmu.note_fill(flags, false, va);
+            }
+            state.pan = true;
+            mmu.sync(&state);
+            let fast = mmu.fast().unwrap();
+            assert!(fast.lookup(1, false, user, 8).is_none());
+            assert!(fast.lookup(1, false, kernel, 8).is_some());
+            assert_eq!(mmu.pan_counts().1, round);
+        }
+        // With nothing of EL0 filled, a change drops nothing.
+        for pan in [false, true] {
+            state.pan = pan;
+            mmu.sync(&state);
+        }
+        assert_eq!(mmu.pan_counts().1, 2);
     }
 
     /// Card V6: the fast TLB keeps a set of entries for each ASID used last,

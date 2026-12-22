@@ -708,11 +708,6 @@ impl Side {
         }
         let level = usize::from(!user);
         let watch = if write { entry.watch } else { 0 };
-        // An EL1 entry of a page of EL0 (N1, `Mmu::set_pan`). The caller
-        // found it with PAN in its need, so PAN is clear.
-        if !user {
-            self.mmu.note_fill(entry.flags as u8);
-        }
         if let Some(fast) = self.mmu.fast_mut() {
             fast.fill(
                 level,
@@ -724,6 +719,11 @@ impl Side {
                 entry.span,
                 entry.global,
             );
+        }
+        // An EL1 entry of a page of EL0 (N1, `Mmu::set_pan`). The caller
+        // found it with PAN in its need, so PAN is clear.
+        if !user {
+            self.mmu.note_fill(entry.flags as u8, write, va);
         }
     }
 
