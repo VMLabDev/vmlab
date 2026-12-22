@@ -19,8 +19,10 @@
 //! state never holds a command in flight. The only commands that stay
 //! outstanding are asynchronous event requests, and the controller has no
 //! event to complete them with, and a flush whose sync runs on a thread of
-//! its own ([`Nvme::set_flush_wake`], the ANS2's linear queues), which its
-//! owner completes before a snapshot.
+//! its own ([`Nvme::set_flush_wake`], the ANS2's linear queues). Its owner
+//! waits for the sync before a snapshot. A flush whose completion then still
+//! waits for room in its queue goes into the owner's state
+//! ([`Nvme::ended_flush`]).
 
 #[cfg(test)]
 mod tests;
@@ -31,7 +33,6 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
-use crate::apple::ans::recorder::{Recorder, Shape};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -133,6 +134,33 @@ impl Cq {
     }
 }
 
+/// What a command asks for, without an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub nsid: u32,
+    /// The count of blocks or ranges of an I/O command as it gives it (NLB
+    /// or NR, from zero).
+    pub count: u16,
+    /// Which PRPs of the TCB are zero.
+    pub zero_prps: [bool; 2],
+}
+
+/// Who notes the commands of the linear queues for a diagnosis
+/// ([`Nvme::set_recorder`]).
+pub(crate) trait CommandRecorder: Send + Sync {
+    /// The controller takes the command at `tag`. A command that waits for
+    /// a flush starts more than once.
+    fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape);
+    /// The completion entry of command `cid` is in guest memory.
+    fn complete(&self, qid: usize, cid: u16, status: u16);
+    /// The level of the interrupt line.
+    fn line(&self, high: bool);
+    /// The head doorbell of queue `qid` consumed `count` entries.
+    fn consume(&self, qid: usize, count: u32);
+    /// The controller was disabled: its commands are gone.
+    fn reset(&self);
+}
+
 /// Completion state shared with the ANS2 MMIO front end. Its lock covers
 /// publication and acknowledgement, never backing disk I/O.
 pub(crate) struct CompletionQueues {
@@ -144,7 +172,7 @@ pub(crate) struct CompletionQueues {
     intx_enabled: bool,
     pin_enabled: bool,
     /// Card #2927, off by default.
-    recorder: Option<Arc<Recorder>>,
+    recorder: Option<Arc<dyn CommandRecorder>>,
 }
 
 impl CompletionQueues {
@@ -319,11 +347,21 @@ pub struct Nvme {
 /// (card #2865): the queue and the command id that its completion names.
 struct Flushing {
     sqid: usize,
-    /// The slot, for a completion queue that is full when the flush ends.
-    tag: u32,
     cid: u16,
+    /// The status of a flush that ended while its completion queue was full
+    /// (card #2959). The disk is done with it, and only the completion waits.
+    ended: Option<u16>,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// A flush that ended and whose completion waits for room in its queue
+/// ([`Nvme::ended_flush`]), as a snapshot keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct EndedFlush {
+    pub sqid: u8,
+    pub cid: u16,
+    pub status: u16,
 }
 
 /// What [`Nvme::linear_submit`] did with a slot.
@@ -345,14 +383,13 @@ pub(crate) enum Linear {
 /// What [`Nvme::advance_flush`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advance {
-    /// No flush is in flight, or its sync still runs.
+    /// No flush is in flight, or its sync still runs, or it ended and its
+    /// completion queue is full (card #2927). The controller keeps the
+    /// status of such a flush, and a call after the host consumed an entry
+    /// posts it.
     Pending,
     /// The flush completed.
     Done,
-    /// The sync returned and the completion queue is full (card #2927):
-    /// nothing was posted, and the flush in this slot of this queue is no
-    /// longer in flight. Submit it again when the host consumes an entry.
-    Full(usize, u32),
 }
 
 /// The NVMMU's copy of a command (card Z11): the PRPs that the command may
@@ -518,7 +555,7 @@ impl Nvme {
     }
 
     /// Note each command of the linear queues in `recorder` (card #2927).
-    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<Recorder>>) {
+    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<dyn CommandRecorder>>) {
         self.cqs.lock().recorder = recorder;
     }
 
@@ -543,40 +580,70 @@ impl Nvme {
             let Some(flushing) = self.flushing.as_mut() else {
                 return Advance::Pending;
             };
-            if wait && let Some(thread) = flushing.thread.take() {
-                let _ = thread.join();
-            }
-            let Some(synced) = flushing.result.lock().take() else {
-                return Advance::Pending;
-            };
-            if let Some(thread) = flushing.thread.take() {
-                let _ = thread.join();
-            }
-            let status = match synced
-                .map_err(vmlab_disk::Error::from)
-                .and_then(|()| self.disk.flush_continue())
-            {
-                Ok(vmlab_disk::FlushStep::Sync(job)) => {
-                    self.run_sync(job);
-                    continue;
+            let (sqid, cid) = (flushing.sqid, flushing.cid);
+            let status = if let Some(status) = flushing.ended {
+                status
+            } else {
+                if wait && let Some(thread) = flushing.thread.take() {
+                    let _ = thread.join();
                 }
-                Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
-                Err(_) => status::INTERNAL,
-            };
-            let Some(Flushing { sqid, tag, cid, .. }) = self.flushing.take() else {
-                return Advance::Pending;
+                let Some(synced) = flushing.result.lock().take() else {
+                    return Advance::Pending;
+                };
+                if let Some(thread) = flushing.thread.take() {
+                    let _ = thread.join();
+                }
+                let status = match synced
+                    .map_err(vmlab_disk::Error::from)
+                    .and_then(|()| self.disk.flush_continue())
+                {
+                    Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                        self.run_sync(job);
+                        continue;
+                    }
+                    Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
+                    Err(_) => status::INTERNAL,
+                };
+                if let Some(flushing) = self.flushing.as_mut() {
+                    flushing.ended = Some(status);
+                }
+                status
             };
             if let Some(sq) = self.sqs[sqid] {
                 let cqid = usize::from(sq.cqid);
                 // The reads that ran meanwhile may have filled the queue.
                 // One entry more would make it look empty.
                 if self.cqs.lock().queues[cqid].is_some_and(|cq| cq.full()) {
-                    return Advance::Full(sqid, tag);
+                    return Advance::Pending;
                 }
                 self.complete(cqid, sqid as u16, sq.head, cid, 0, status);
             }
+            self.flushing = None;
             return Advance::Done;
         }
+    }
+
+    /// The flush that ended and whose completion waits for room, for the
+    /// owner's snapshot: the state of the controller does not hold it.
+    pub(crate) fn ended_flush(&self) -> Option<EndedFlush> {
+        let flushing = self.flushing.as_ref()?;
+        Some(EndedFlush {
+            sqid: flushing.sqid as u8,
+            cid: flushing.cid,
+            status: flushing.ended?,
+        })
+    }
+
+    /// Put back what [`Nvme::ended_flush`] gave, after the restore of the
+    /// controller. The caller has checked the queue identifier.
+    pub(crate) fn restore_ended_flush(&mut self, flush: Option<EndedFlush>) {
+        self.flushing = flush.map(|flush| Flushing {
+            sqid: usize::from(flush.sqid),
+            cid: flush.cid,
+            ended: Some(flush.status),
+            result: Arc::default(),
+            thread: None,
+        });
     }
 
     /// Start the flush of command `cid` of queue `sqid` in steps: `None`
@@ -586,8 +653,8 @@ impl Nvme {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
                     sqid,
-                    tag: 0,
                     cid,
+                    ended: None,
                     result: Arc::default(),
                     thread: None,
                 });
@@ -743,10 +810,6 @@ impl Nvme {
         if let Outcome::Done(result, status) = outcome {
             let head = self.sqs[qid].map_or(0, |sq| sq.head);
             self.complete(cqid, qid as u16, head, command.cid, result, status);
-        } else if qid != 0
-            && let Some(flushing) = &mut self.flushing
-        {
-            flushing.tag = tag;
         }
         Linear::Done
     }
@@ -1926,8 +1989,9 @@ impl Nvme {
         }
         let f: Vec<u32> = (0..8).map(|_| le32(take(4))).collect();
         let c: Vec<u64> = (0..4).map(|_| le64(take(8))).collect();
-        // A saved state holds no flush in flight (its owner completed it
-        // before the save), and one in flight here is abandoned.
+        // A saved state holds no flush in flight (its owner waited for the
+        // sync before the save, and restores one whose completion waits),
+        // and one in flight here is abandoned.
         self.flushing = None;
         self.config = config;
         [self.cc, self.csts, self.aqa, self.events] =

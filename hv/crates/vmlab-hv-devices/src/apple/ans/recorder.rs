@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use crate::nvme::{CommandRecorder, Shape};
+
 pub const ENV: &str = "VMLAB_HV_ANS_RECORD";
 /// The commands that the ring keeps after they ended.
 pub const RING: usize = 4096;
@@ -41,14 +43,6 @@ pub struct Entry {
     pub interrupt: Option<Duration>,
     /// The head doorbell past the completion.
     pub consumed: Option<Duration>,
-}
-
-/// What a command asks for, without an address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shape {
-    pub nsid: u32,
-    pub count: u16,
-    pub zero_prps: [bool; 2],
 }
 
 #[derive(Default)]
@@ -149,120 +143,6 @@ impl Recorder {
         });
     }
 
-    /// The worker takes the command at `tag`. A command that waits for a
-    /// flush or for room starts more than once, and the first counts.
-    pub fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape) {
-        let mut log = self.log.lock();
-        let now = self.now();
-        if let Some(entry) = log
-            .open
-            .iter_mut()
-            .find(|e| usize::from(e.qid) == qid && e.tag == tag && e.completion.is_none())
-        {
-            entry.start.get_or_insert(now);
-            entry.opcode = Some(opcode);
-            entry.cid = Some(cid);
-            entry.shape = Some(shape);
-        }
-        if qid == 0 {
-            log::warn!(
-                "ans recorder: {:.3} s: admin command {opcode:#04x}, tag {tag}",
-                now.as_secs_f64()
-            );
-        }
-    }
-
-    /// The completion entry of command `cid` is in guest memory.
-    pub fn complete(&self, qid: usize, cid: u16, status: u16) {
-        let mut log = self.log.lock();
-        let now = self.now();
-        log.completed += 1;
-        if status != 0 {
-            log.failed += 1;
-        }
-        let high = log.line_high.is_some();
-        if let Some(entry) = log
-            .open
-            .iter_mut()
-            .find(|e| usize::from(e.qid) == qid && e.cid == Some(cid) && e.completion.is_none())
-        {
-            entry.completion = Some(now);
-            entry.status = status;
-            entry.interrupt = high.then_some(now);
-            if status != 0 {
-                log::warn!("ans recorder: failed: {}, {:?}", entry.line(), entry.shape);
-            }
-        }
-    }
-
-    /// The level of the interrupt line.
-    pub fn line(&self, high: bool) {
-        let mut log = self.log.lock();
-        let now = self.now();
-        if !high {
-            log.line_high = None;
-            return;
-        }
-        if log.line_high.is_none() {
-            log.line_high = Some(now);
-            log.raises += 1;
-        }
-        for entry in &mut log.open {
-            if entry.completion.is_some() {
-                entry.interrupt.get_or_insert(now);
-            }
-        }
-    }
-
-    /// The head doorbell of queue `qid` consumed `count` entries.
-    pub fn consume(&self, qid: usize, count: u32) {
-        let mut log = self.log.lock();
-        let now = self.now();
-        for _ in 0..count {
-            // Completions are consumed in the order of their entries.
-            let Some(at) = log
-                .open
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| usize::from(e.qid) == qid)
-                .filter_map(|(at, e)| Some((e.completion?, at)))
-                .min()
-                .map(|(_, at)| at)
-            else {
-                return;
-            };
-            let Some(mut entry) = log.open.remove(at) else {
-                return;
-            };
-            entry.consumed = Some(now);
-            log.consumed += 1;
-            if now - entry.submit >= SLOW {
-                log::warn!("ans recorder: slow: {}", entry.line());
-            }
-            if log.ring.len() == RING {
-                log.ring.pop_front();
-            }
-            log.ring.push_back(entry);
-        }
-    }
-
-    /// The controller was disabled: its commands are gone.
-    pub fn reset(&self) {
-        let mut log = self.log.lock();
-        log.resets += 1;
-        let now = self.now();
-        log::warn!(
-            "ans recorder: {:.3} s: the controller is disabled with {} commands open",
-            now.as_secs_f64(),
-            log.open.len()
-        );
-        for entry in log.open.drain(..) {
-            if now - entry.submit >= SLOW {
-                log::warn!("ans recorder: dropped: {}", entry.line());
-            }
-        }
-    }
-
     /// The commands that ended, oldest first.
     pub fn ring(&self) -> Vec<Entry> {
         self.log.lock().ring.iter().cloned().collect()
@@ -307,6 +187,122 @@ impl Recorder {
             }
         }
         summary
+    }
+}
+
+impl CommandRecorder for Recorder {
+    /// The worker takes the command at `tag`. A command that waits for a
+    /// flush or for room starts more than once, and the first counts.
+    fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape) {
+        let mut log = self.log.lock();
+        let now = self.now();
+        if let Some(entry) = log
+            .open
+            .iter_mut()
+            .find(|e| usize::from(e.qid) == qid && e.tag == tag && e.completion.is_none())
+        {
+            entry.start.get_or_insert(now);
+            entry.opcode = Some(opcode);
+            entry.cid = Some(cid);
+            entry.shape = Some(shape);
+        }
+        if qid == 0 {
+            log::warn!(
+                "ans recorder: {:.3} s: admin command {opcode:#04x}, tag {tag}",
+                now.as_secs_f64()
+            );
+        }
+    }
+
+    /// The completion entry of command `cid` is in guest memory.
+    fn complete(&self, qid: usize, cid: u16, status: u16) {
+        let mut log = self.log.lock();
+        let now = self.now();
+        log.completed += 1;
+        if status != 0 {
+            log.failed += 1;
+        }
+        let high = log.line_high.is_some();
+        if let Some(entry) = log
+            .open
+            .iter_mut()
+            .find(|e| usize::from(e.qid) == qid && e.cid == Some(cid) && e.completion.is_none())
+        {
+            entry.completion = Some(now);
+            entry.status = status;
+            entry.interrupt = high.then_some(now);
+            if status != 0 {
+                log::warn!("ans recorder: failed: {}, {:?}", entry.line(), entry.shape);
+            }
+        }
+    }
+
+    /// The level of the interrupt line.
+    fn line(&self, high: bool) {
+        let mut log = self.log.lock();
+        let now = self.now();
+        if !high {
+            log.line_high = None;
+            return;
+        }
+        if log.line_high.is_none() {
+            log.line_high = Some(now);
+            log.raises += 1;
+        }
+        for entry in &mut log.open {
+            if entry.completion.is_some() {
+                entry.interrupt.get_or_insert(now);
+            }
+        }
+    }
+
+    /// The head doorbell of queue `qid` consumed `count` entries.
+    fn consume(&self, qid: usize, count: u32) {
+        let mut log = self.log.lock();
+        let now = self.now();
+        for _ in 0..count {
+            // Completions are consumed in the order of their entries.
+            let Some(at) = log
+                .open
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| usize::from(e.qid) == qid)
+                .filter_map(|(at, e)| Some((e.completion?, at)))
+                .min()
+                .map(|(_, at)| at)
+            else {
+                return;
+            };
+            let Some(mut entry) = log.open.remove(at) else {
+                return;
+            };
+            entry.consumed = Some(now);
+            log.consumed += 1;
+            if now - entry.submit >= SLOW {
+                log::warn!("ans recorder: slow: {}", entry.line());
+            }
+            if log.ring.len() == RING {
+                log.ring.pop_front();
+            }
+            log.ring.push_back(entry);
+        }
+    }
+
+    /// The controller was disabled: its commands are gone.
+    fn reset(&self) {
+        let mut log = self.log.lock();
+        log.resets += 1;
+        let now = self.now();
+        log::warn!(
+            "ans recorder: {:.3} s: the controller is disabled with {} commands open",
+            now.as_secs_f64(),
+            log.open.len()
+        );
+        for entry in log.open.drain(..) {
+            if now - entry.submit >= SLOW {
+                log::warn!("ans recorder: dropped: {}", entry.line());
+            }
+        }
     }
 }
 

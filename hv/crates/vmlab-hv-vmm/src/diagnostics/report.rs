@@ -269,7 +269,12 @@ enum StderrAdmit {
 fn stderr_line(line: &str) {
     match STDERR_OUT.get() {
         Some(output) => {
-            let _ = output.push(format!("{line}\n").as_bytes());
+            let line = format!("{line}\n");
+            // An error is one of the lines before, and this one was not
+            // taken.
+            if output.push(line.as_bytes()).is_err() {
+                let _ = output.push(line.as_bytes());
+            }
         }
         None => {
             let _ = writeln!(std::io::stderr().lock(), "{line}");
