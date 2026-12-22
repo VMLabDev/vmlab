@@ -1,0 +1,23 @@
+import <vmlab.wcl>
+
+// SMB shares on a new clone of Windows Server 2025 with no `login {}`, so the
+// agent mounts them as SYSTEM: a folder target and a drive letter target.
+lab "e2e-shares-windows" {
+  segment "lab" { subnet = "10.98.0.0/24" }
+  vm "win" {
+    template = "x86_64/windows-server-2025@26100.1742.9"
+    cpus     = 4
+    memory   = 4GiB
+    nic { segment = "lab" }
+    share {
+      host      = "./folder"
+      guest     = "C:\\repo"
+      transport = "smb"
+    }
+    share {
+      host      = "./drive"
+      guest     = "S:"
+      transport = "smb"
+    }
+  }
+}
