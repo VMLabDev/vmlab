@@ -108,7 +108,7 @@ use vmlab_hv_tcg::run::{self, Exit, Pending};
 use vmlab_hv_tcg::{CodeStamp, Error, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
-use vmlab_hv_tcg_ir::native::fasthash::{FastMap, FastSet};
+use vmlab_hv_tcg_ir::native::fasthash::{FastSet, SplitIter, SplitMap};
 use vmlab_hv_tcg_ir::native::{
     Graph, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
 };
@@ -4968,7 +4968,8 @@ pub struct JitCounts {
     /// Why every link was unlinked (card #1284): a new epoch after a store
     /// of this CPU into its code (or code mail, or a translation that a
     /// write raced), a new epoch after the memory moved by a write that is
-    /// not this CPU's, and blocks dropped from the caches. `terminal_epoch`:
+    /// not this CPU's; and the turns of the stores and the blocks whose place
+    /// in them another block took, which unlink less. `terminal_epoch`:
     /// last instructions that the thunk left to the loop because the loop
     /// would start a new epoch there.
     pub epochs_written: u64,
@@ -5300,6 +5301,10 @@ pub fn host_flags_from_environment() -> bool {
     )
 }
 
+/// The links that a CPU cuts after a turn of its store, each time that it
+/// looks a block up in the loop.
+const UNLINKS: usize = 64;
+
 /// The translated blocks of a CPU: an entry for each code address, picked
 /// by the low bits of the physical address, and a store of the blocks that
 /// lost their entry to other code. A kernel and its programs run more code than the entries
@@ -5319,21 +5324,33 @@ pub fn host_flags_from_environment() -> bool {
 /// that go into the store after it (`free_retired`). Freeing 256 MiB of
 /// small blocks at once took 50 to 100 ms inside the run loop, and every
 /// other CPU that broadcast a `TLBI` then waited for it: macOS panics when a
-/// spinlock is held for 125 ms (card #2923).
+/// spinlock is held for 125 ms (card #2923). Until a block of it is freed, a
+/// link that was made before the turn may still lead to it: it is whole, and
+/// its code is right, since a new epoch cuts every link. The CPU cuts every
+/// link to a block before it frees it (`Cpu::unlink_dropped`), so the cache
+/// hands it the blocks that it drops (`left`, `replaced`).
 struct Cache {
     entries: Vec<Option<Box<Compiled>>>,
-    young: FastMap<BlockKey, Box<Compiled>>,
-    old: FastMap<BlockKey, Box<Compiled>>,
+    young: SplitMap<BlockKey, Box<Compiled>>,
+    old: SplitMap<BlockKey, Box<Compiled>>,
     /// The heap bytes of the blocks in `young`.
     young_bytes: usize,
     /// The generation that was dropped last, as far as it is not freed yet.
-    /// No block of it is ever used again.
-    retired: Option<std::collections::hash_map::IntoIter<BlockKey, Box<Compiled>>>,
+    /// No lookup finds a block of it.
+    retired: Option<SplitIter<BlockKey, Box<Compiled>>>,
     /// The bound of `young_bytes`: `SPARE_BYTES`, or less in a test.
     spare_bytes: usize,
-    /// A block was dropped since the owner last looked: compiled code
-    /// that chains to it must be unlinked (3e DESIGN.md H5).
-    dropped: bool,
+    /// The store turned since the CPU last looked.
+    turned: bool,
+    /// The blocks that were dropped since the CPU last looked, for it to
+    /// unlink and free: those of the retired generation, and those whose
+    /// place in the store another block of the same code took. They stay in
+    /// their boxes: compiled code holds the address of its block, and may
+    /// still be linked to until the CPU unlinks it.
+    #[allow(clippy::vec_box)]
+    left: Vec<Box<Compiled>>,
+    #[allow(clippy::vec_box)]
+    replaced: Vec<Box<Compiled>>,
 }
 
 /// A block of the store: the physical address of its code and the context
@@ -5349,12 +5366,14 @@ impl Cache {
         entries.resize_with(CACHE_ENTRIES, || None);
         Self {
             entries,
-            young: FastMap::default(),
-            old: FastMap::default(),
+            young: SplitMap::default(),
+            old: SplitMap::default(),
             young_bytes: 0,
             retired: None,
             spare_bytes: SPARE_BYTES,
-            dropped: false,
+            turned: false,
+            left: Vec::new(),
+            replaced: Vec::new(),
         }
     }
 
@@ -5379,7 +5398,15 @@ impl Cache {
     fn keep(&mut self, block: Box<Compiled>) {
         let bytes = block.heap_bytes();
         if self.young_bytes + bytes > self.spare_bytes {
-            self.dropped |= !self.old.is_empty();
+            self.turned = true;
+            // Nothing is left of the generation before (`free_retired`).
+            self.left.extend(
+                self.retired
+                    .take()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, block)| block),
+            );
             let old = std::mem::replace(&mut self.old, std::mem::take(&mut self.young));
             self.retired = Some(old.into_iter());
             self.young_bytes = 0;
@@ -5389,14 +5416,14 @@ impl Cache {
         let key = (block.phys, block.context);
         if let Some(replaced) = self.young.insert(key, block) {
             self.young_bytes = self.young_bytes.saturating_sub(replaced.heap_bytes());
-            self.dropped = true;
+            self.replaced.push(replaced);
         }
     }
 
-    /// Free blocks of the retired generation until `bytes` are free. Each
-    /// block that the store takes frees twice its own size, so a retired
-    /// generation is gone when the young one is half full, before the next
-    /// one retires.
+    /// Give the CPU blocks of the retired generation to free, `bytes` of
+    /// them (`left`). Each block that the store takes frees twice its own
+    /// size, so a retired generation is gone when the young one is half
+    /// full, before the next one retires.
     fn free_retired(&mut self, bytes: usize) {
         let Some(retired) = &mut self.retired else {
             return;
@@ -5408,6 +5435,7 @@ impl Cache {
                 return;
             };
             freed += block.heap_bytes();
+            self.left.push(block);
         }
     }
 
@@ -5553,7 +5581,7 @@ pub struct Cpu<M> {
     /// key of the context, with 1 << 32 for a block of one instruction: a
     /// block that is translated again is told from a first one (3e
     /// DESIGN.md J11).
-    translated: FastSet<(u64, u64)>,
+    translated: SplitMap<(u64, u64), ()>,
     /// Enabled by the owner for an instrumented boot.
     pub block_counts: Option<BlockCounts>,
     /// What the guest asked for that the CPU does not have, each once. The
@@ -5702,7 +5730,7 @@ impl<M: Memory> Cpu<M> {
             gxf_exits: 0,
             gxf_flushes: 0,
             translation_ns: 0,
-            translated: FastSet::default(),
+            translated: SplitMap::default(),
             block_counts: None,
             unknown: std::collections::BTreeSet::new(),
             shootdown: None,
@@ -5819,7 +5847,7 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Set every linked jump back to its stub and empty the jump cache:
-    /// blocks are dropped, or the code under them may have changed.
+    /// every block is dropped, or the code under them may have changed.
     fn unlink_all(&mut self) {
         self.chaining.links.forget();
         if let Some(jit) = &mut self.jit {
@@ -5827,14 +5855,47 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
-    /// Unlink what chains to dropped blocks of the caches (3e DESIGN.md
-    /// H5): every jump, because a dropped block does not say which it was.
+    /// Unlink the blocks that the caches dropped (3e DESIGN.md H5), and free
+    /// them. A turn of a store empties the jump cache, and leaves the links
+    /// to be cut a few at a time (card #2967): compiled code that goes from
+    /// block to block makes no lookup, so a block that still runs comes back
+    /// from the old generation only when no link leads to it.
     fn unlink_dropped(&mut self) {
-        if self.blocks.dropped || self.singles.dropped {
-            self.blocks.dropped = false;
-            self.singles.dropped = false;
-            self.jit_counts.unlinks_dropped += 1;
-            self.unlink_all();
+        let links = &mut self.chaining.links;
+        for cache in [&mut self.blocks, &mut self.singles] {
+            let Some(jit) = &mut self.jit else {
+                cache.turned = false;
+                cache.left.clear();
+                cache.replaced.clear();
+                continue;
+            };
+            if std::mem::take(&mut cache.turned) {
+                self.jit_counts.unlinks_dropped += 1;
+                links.forget();
+                jit.retire_links();
+            }
+            // A block of the retired generation was put into the jump cache
+            // before the turn at the latest, which emptied it.
+            for block in cache.left.drain(..) {
+                if let Some(code) = block.code {
+                    links.forget_from(&code);
+                    if jit.current(&code) {
+                        jit.drop_links(code.address);
+                    }
+                }
+            }
+            for block in cache.replaced.drain(..) {
+                self.jit_counts.unlinks_dropped += 1;
+                if let Some(code) = block.code {
+                    links.forget_from(&code);
+                    if jit.current(&code) {
+                        jit.unlink_to(code.address);
+                    }
+                }
+            }
+        }
+        if let Some(jit) = &mut self.jit {
+            jit.unlink_some(UNLINKS);
         }
     }
 
@@ -7125,7 +7186,7 @@ impl<M: Memory> Cpu<M> {
                     let key = (phys, context_key(context) | u64::from(single) << 32);
                     compiled.origin = if stale {
                         Origin::Invalidated
-                    } else if self.translated.insert(key) {
+                    } else if self.translated.insert(key, ()).is_none() {
                         Origin::First
                     } else {
                         Origin::Evicted
@@ -7165,8 +7226,8 @@ impl<M: Memory> Cpu<M> {
         }
         let terminal = self.terminal_run();
         // SAFETY: the block is in its cache and nothing else refers to it.
-        // The blocks that compiled code chains to are alive: a dropped one
-        // was unlinked just above.
+        // The blocks that compiled code chains to are alive: one that is
+        // freed was unlinked just above.
         let ran = unsafe {
             execute(
                 block,
@@ -7418,7 +7479,7 @@ impl<M: Memory> Cpu<M> {
                 }
                 let terminal = self.terminal_run();
                 // SAFETY: the block is in its cache and nothing else refers
-                // to it. The CPU unlinks every block before it drops one.
+                // to it. The CPU unlinks a block before it frees it.
                 let ran = unsafe {
                     execute(
                         block,
@@ -8674,23 +8735,151 @@ mod tests {
             let (old, before) = (cache.old.len(), left(&cache));
             let turned = cache.young.len() == BLOCKS;
             cache.keep(stored(n as u64 * 4));
+            assert!(cache.replaced.is_empty());
+            cache.left.clear();
             if turned {
                 // The generation before is gone, and this one is not freed
                 // at once.
                 assert_eq!(before, 0, "block {n}");
                 assert_eq!(left(&cache), old.saturating_sub(2), "block {n}");
-                assert_eq!(cache.dropped, old > 0, "block {n}");
-                cache.dropped = false;
+                assert!(std::mem::take(&mut cache.turned), "block {n}");
                 turns += 1;
             } else {
                 assert!(before - left(&cache) <= 2, "block {n}");
-                assert!(!cache.dropped);
+                assert!(!cache.turned);
             }
         }
         assert_eq!(turns, 5);
         // A block of a retired generation does not come back.
         assert!(!cache.revive(0, 0, context));
         assert!(cache.revive(0, (BLOCKS as u64 * 6 - 1) * 4, context));
+    }
+
+    /// Card #2967: a block is freed a while after the turn that dropped it,
+    /// and links to it can last until then. For each reason that drops a
+    /// block, no link leads to one that is freed, and no entry of the jump
+    /// cache to one that a turn dropped.
+    #[test]
+    fn compiled_code_never_leads_to_a_block_that_was_dropped() {
+        /// Places whose blocks take the same entries of the cache.
+        const PLACES: u64 = 8;
+        const STRIDE: u64 = 4 * CACHE_ENTRIES as u64;
+        /// Blocks of `add x0, x0, #1 ; b .+4`, more than one look of the
+        /// loop unlinks, and at the end `br x2`, to the first.
+        const CHAIN: u64 = 100;
+        /// Two passes over the blocks of a place.
+        const PASSES: u64 = 2 * (2 * CHAIN + 1);
+        let mut data = vec![0u8; (PLACES * STRIDE) as usize];
+        for place in 0..PLACES {
+            for n in 0..=2 * CHAIN {
+                let word: u32 = match n {
+                    n if n == 2 * CHAIN => 0xd61f_0040,
+                    n if n % 2 == 0 => 0x9100_0400,
+                    _ => 0x1400_0001,
+                };
+                let at = (place * STRIDE + 4 * n) as usize;
+                data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
+        cpu.set_jit(true).unwrap();
+        cpu.set_chaining(true).unwrap();
+        cpu.set_superblocks(false);
+        fn code<'a>(blocks: impl Iterator<Item = &'a Box<Compiled>>) -> FastSet<u64> {
+            blocks
+                .filter_map(|block| Some(block.code?.address))
+                .collect()
+        }
+        let dangling = |cpu: &mut Cpu<FlatMemory>| {
+            // What the next lookup of the loop does first.
+            cpu.unlink_dropped();
+            let cache = &cpu.blocks;
+            let jit = cpu.jit.as_ref().unwrap();
+            let entries = cache.entries.iter().flatten();
+            let found = code(
+                entries
+                    .chain(cache.young.values())
+                    .chain(cache.old.values()),
+            );
+            let links = jit.link_targets().filter(|at| !found.contains(at));
+            let jumps = jit.jump_targets().filter(|at| !found.contains(at));
+            (links.count(), jumps.count())
+        };
+        let (mut sum, mut turns) = (0, 0);
+        // Whether the visit unlinked a turn or a replaced block.
+        let mut visit = |cpu: &mut Cpu<FlatMemory>, place: u64| {
+            let start = BASE + place * STRIDE;
+            cpu.state.set_pc(start);
+            cpu.state.set_x(2, start);
+            let before = cpu.jit_counts().unlinks_dropped;
+            assert_eq!(cpu.run(PASSES), Stop::Budget);
+            sum += 2 * CHAIN;
+            assert_eq!(cpu.state.x(0), sum, "place {place}");
+            let dropped = cpu.jit_counts().unlinks_dropped > before;
+            let retired = cpu
+                .blocks
+                .retired
+                .as_ref()
+                .map_or(0, ExactSizeIterator::len);
+            let (links, jumps) = dangling(cpu);
+            assert_eq!(jumps, 0, "place {place}");
+            // A link that leads to no block that a lookup finds leads to one
+            // of the retired generation, which are whole.
+            assert!(links <= 2 * retired, "{links} links, {retired} blocks");
+            dropped
+        };
+        visit(&mut cpu, 0);
+        cpu.blocks.spare_bytes = 5 * cpu
+            .blocks
+            .entries
+            .iter()
+            .flatten()
+            .map(|block| block.heap_bytes())
+            .sum::<usize>()
+            / 2;
+        for step in 1..200u64 {
+            // The place 0 runs in every window, and the others in turn.
+            let place = if step % 2 == 0 {
+                0
+            } else {
+                1 + step / 2 % (PLACES - 1)
+            };
+            if step % 37 == 0 {
+                // Other bytes, whose blocks take the place of those before.
+                let word: u32 = if step % 2 == 0 {
+                    0x1400_0001
+                } else {
+                    0xd503_201f
+                };
+                cpu.memory
+                    .write(BASE + place * STRIDE + 4, &word.to_le_bytes())
+                    .unwrap();
+            }
+            turns += u32::from(visit(&mut cpu, place));
+        }
+        assert!(turns > 10, "{turns} turns");
+        // The blocks that compiled code just chained leave at once, for each
+        // of the two reasons: a turn dropped them, or others took their
+        // places. Their links are more than `UNLINKS`.
+        for turned in [true, false] {
+            visit(&mut cpu, 0);
+            visit(&mut cpu, 0);
+            let links = cpu.jit_links();
+            assert!(links > UNLINKS + 16, "{links}");
+            assert!(cpu.jit.as_ref().unwrap().jump_targets().count() > 0);
+            let cache = &mut cpu.blocks;
+            let gone = cache.entries.iter_mut().filter_map(Option::take);
+            if turned {
+                cache.left.extend(gone);
+                cache.turned = true;
+            } else {
+                cache.replaced.extend(gone);
+            }
+            assert_eq!(dangling(&mut cpu), (0, 0), "turned {turned}");
+        }
+        // A reset drops every block.
+        cpu.replace_state(State::reset(BASE));
+        assert_eq!((cpu.jit_links(), dangling(&mut cpu)), (0, (0, 0)));
     }
 
     #[test]

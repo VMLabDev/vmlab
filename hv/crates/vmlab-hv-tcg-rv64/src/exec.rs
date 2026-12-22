@@ -609,6 +609,14 @@ impl<M: Memory> Cpu<M> {
         self.blocks.turns
     }
 
+    /// The links and the entries of the jump cache that lead to code of a
+    /// block that left the store, for the tests: there is never one.
+    pub fn dangling_code(&self) -> usize {
+        self.forms
+            .as_ref()
+            .map_or(0, |forms| forms.dangling(&self.blocks))
+    }
+
     /// The bytes of the young generation of the store at which it turns:
     /// the store holds twice as much at most. `VMLAB_HV_JIT_STORE_MIB`
     /// sets it for a new CPU, else `DEFAULT_STORE_BUDGET`.
@@ -896,21 +904,25 @@ impl<M: Memory> Cpu<M> {
                 let block = Box::new(block);
                 let kept: *const Translated = &*block;
                 let stats = &mut self.stats;
-                let inserted = self
-                    .blocks
-                    .insert(key, block, |old| stats.dropped(old.runs.get()));
+                let forms = &mut self.forms;
+                let inserted = self.blocks.insert(key, block, |old| {
+                    stats.dropped(old.runs.get());
+                    if let (Some(forms), Some(compiled)) = (&mut *forms, &old.compiled) {
+                        forms.drop_left(compiled);
+                    }
+                });
                 if let Some(old) = inserted.replaced {
                     self.dropped(&old);
                 }
-                // The store turned (H4a): the compiled code of the blocks
-                // that left it is unlinked, and the jump cache emptied,
-                // before they are freed. One unlink of everything costs less
-                // than one walk of the jump cache for each block
-                // (`Forms::drop_compiled`).
-                if inserted.turned
-                    && let Some(forms) = &mut self.forms
-                {
-                    forms.forget_blocks();
+                // The store turned (H4a): blocks leave it from now on, each
+                // unlinked before it is freed. The links that are left are
+                // cut a few at each insert.
+                if let Some(forms) = &mut self.forms {
+                    if inserted.turned {
+                        forms.retire_blocks();
+                    } else {
+                        forms.unlink_some();
+                    }
                 }
                 kept
             } else {
