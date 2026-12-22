@@ -742,20 +742,6 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// A block left the store: its compiled form is no code to go to.
-    /// The store turned (H4a), and `left` left it: their compiled code is
-    /// unlinked, and the jump cache emptied, before they are dropped. One
-    /// unlink of everything costs less than one walk of the jump cache for
-    /// each block (`Forms::drop_compiled`).
-    fn turned(&mut self, left: store::Generation) {
-        for block in left.values() {
-            self.stats.dropped(block.runs.get());
-        }
-        if let Some(forms) = &mut self.forms {
-            forms.forget_blocks();
-        }
-        drop(left);
-    }
-
     fn dropped(&mut self, old: &Translated) {
         self.stats.dropped(old.runs.get());
         if let (Some(forms), Some(compiled)) = (&mut self.forms, &old.compiled) {
@@ -909,12 +895,22 @@ impl<M: Memory> Cpu<M> {
             if block.keep && fetched.page_uniform {
                 let block = Box::new(block);
                 let kept: *const Translated = &*block;
-                let inserted = self.blocks.insert(key, block);
+                let stats = &mut self.stats;
+                let inserted = self
+                    .blocks
+                    .insert(key, block, |old| stats.dropped(old.runs.get()));
                 if let Some(old) = inserted.replaced {
                     self.dropped(&old);
                 }
-                if !inserted.left.is_empty() {
-                    self.turned(inserted.left);
+                // The store turned (H4a): the compiled code of the blocks
+                // that left it is unlinked, and the jump cache emptied,
+                // before they are freed. One unlink of everything costs less
+                // than one walk of the jump cache for each block
+                // (`Forms::drop_compiled`).
+                if inserted.turned
+                    && let Some(forms) = &mut self.forms
+                {
+                    forms.forget_blocks();
                 }
                 kept
             } else {

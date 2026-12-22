@@ -219,6 +219,14 @@ impl Timeline {
     }
 }
 
+/// Log `reason` and abort the process. The logger may write its lines from
+/// a thread of its own, which the abort ends, so it is flushed first.
+fn abort(reason: std::fmt::Arguments<'_>) -> ! {
+    log::warn!("{reason}");
+    log::logger().flush();
+    std::process::abort();
+}
+
 struct Backend {
     gpu: Rutabaga,
     resources: BTreeMap<u32, HostResource>,
@@ -254,8 +262,7 @@ impl Drop for Backend {
             if resource.mapped {
                 // A failed unregister must not leave KVM referencing freed host pages.
                 if let Err(error) = self.mapper.unmap(id) {
-                    log::warn!("GPU mapping teardown: {error}");
-                    std::process::abort();
+                    abort(format_args!("GPU mapping teardown: {error}"));
                 }
                 let _ = self.gpu.unmap(id);
             }
@@ -1949,6 +1956,51 @@ impl Backend {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// Card #2948: a logger that writes from a thread of its own lost the
+    /// reason of the abort.
+    #[test]
+    fn an_abort_flushes_its_reason_first() {
+        use std::os::unix::process::ExitStatusExt;
+
+        /// Keeps its last line until it is flushed.
+        struct Queued(Mutex<String>);
+        impl log::Log for Queued {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                *self.0.lock() = record.args().to_string();
+            }
+            fn flush(&self) {
+                eprintln!("{}", self.0.lock());
+            }
+        }
+        static LOGGER: Queued = Queued(Mutex::new(String::new()));
+
+        const CHILD: &str = "VMLAB_HV_GPU_ABORT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // No core file of a test.
+            // SAFETY: the limit is a valid value that lives through the call.
+            unsafe {
+                let none: libc::rlimit = std::mem::zeroed();
+                libc::setrlimit(libc::RLIMIT_CORE, &none);
+            }
+            log::set_logger(&LOGGER).unwrap();
+            log::set_max_level(log::LevelFilter::Warn);
+            abort(format_args!("the reason"));
+        }
+        let name = concat!(module_path!(), "::an_abort_flushes_its_reason_first");
+        let name = name.split_once("::").unwrap().1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT));
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.lines().any(|line| line == "the reason"), "{text}");
+    }
 
     #[test]
     fn cpu_frame_preserves_red_and_blue_for_every_scanout_format() {

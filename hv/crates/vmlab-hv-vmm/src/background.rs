@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-/// The most bytes that wait for the file. Past it a writer waits, so a
-/// guest that writes without pause takes no more memory than this.
+/// The bytes in the queue at which a writer waits. The queue holds this and
+/// one write at most, and the thread holds as much again while it writes
+/// what it took: a guest that writes without pause takes about 2 MiB, and
+/// not more.
 const LIMIT: usize = 1 << 20;
 
 /// How long the exit of the process waits for the last bytes.
@@ -42,14 +44,16 @@ struct Queue {
 }
 
 impl Queue {
-    /// Wait until every byte is written, at most until `deadline`.
-    fn drain(&self, deadline: Instant) {
+    /// Wait until every byte is written, at most until `deadline`. Whether
+    /// they are.
+    fn drain(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock();
         while state.writing || !state.bytes.is_empty() {
             if self.changed.wait_until(&mut state, deadline).timed_out() {
-                return;
+                return false;
             }
         }
+        true
     }
 
     fn run(&self, mut file: impl Write) {
@@ -109,9 +113,10 @@ impl Background {
         })
     }
 
-    /// Wait until every byte is written, at most for `wait`.
-    pub(crate) fn drain(&self, wait: Duration) {
-        self.queue.drain(Instant::now() + wait);
+    /// Wait until every byte is written, at most for `wait`. Whether they
+    /// are.
+    pub(crate) fn drain(&self, wait: Duration) -> bool {
+        self.queue.drain(Instant::now() + wait)
     }
 
     /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead.
