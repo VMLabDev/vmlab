@@ -1144,6 +1144,15 @@ impl Plan {
                 "a vertex program of the render stores, and its vertex stage would store once for each part (GD31 of GZ32l)",
             );
         }
+        if self
+            .draws
+            .iter()
+            .any(|d| !self.shaders[d.fs].tile_copies.is_empty())
+        {
+            return RenderParts::Never(
+                "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
+            );
+        }
         if probe {
             return RenderParts::Never(
                 "the probe of a computed texture runs whole, because its sets are one render's (GU28 of GZ32l)",
