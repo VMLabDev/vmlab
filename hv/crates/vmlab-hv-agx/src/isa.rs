@@ -1570,6 +1570,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.extend([
         Spec::new(Op::Ffma, "ffma", (6, 8))
             .exact("0:5", "111010")
+            // G32 of YC10 (TR, Q9 = O1): bit 52 of the 8-byte form, in the
+            // fragment shaders of the window server's draws.
+            .unread("52")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -1578,6 +1581,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Hfma, "hfma", (6, 8))
             .exact("0:5", "110110")
+            // G34 of YC10 (TR, Q9 = O1): bit 51 of the 8-byte form, in the
+            // fragment shaders of the window server's draws.
+            .unread("51")
             .dest(Dhalf, DEST1)
             .src(Half, HSRC1)
             .src(Half, HSRC2)
@@ -1586,9 +1592,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
     ]);
     for (op, name, opcode) in [(Op::Fadd, "fadd", "101010"), (Op::Fmul, "fmul", "011010")] {
+        let spec = Spec::new(op, name, (4, 6));
+        // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
+        // fragment shaders of the window server's draws.
+        let spec = if op == Op::Fmul {
+            spec.unread("47")
+        } else {
+            spec
+        };
         t.push(
-            Spec::new(op, name, (4, 6))
-                .exact("0:5", opcode)
+            spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
                 .src(Float, FSRC1)
                 .src(Float, FSRC2)
@@ -1620,10 +1633,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("26:27 38:39", opcode)
             .dest(Dalu, DEST1)
             .src(Alu, SRC1);
-        // G16 of YC5 (TR): bit 46 of a `mov`, on the first instruction of
-        // the background program Apple's driver made for our clear.
+        // G16 of YC5 and G39 of YC10 (TR): bit 46 of a `mov`, on the first
+        // instruction of the background program Apple's driver made for
+        // our clear, then on other instructions of the window server's
+        // programs (Q9 = O1).
         let spec = if op == Op::Mov {
-            spec.first_only("46")
+            spec.unread("46")
         } else {
             spec
         };
@@ -1849,9 +1864,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
+        let spec = Spec::new(op, name, (8, 12));
+        // G29 of YC10 (TR, Q9 = O1): bit 30 of `smpf`, below `query_lod`,
+        // in the fragment shaders of the window server's draws.
+        let spec = if op == Op::Smpf {
+            spec.unread("30")
+        } else {
+            spec
+        };
         t.push(
-            Spec::new(op, name, (8, 12))
-                .exact("0:5 7", "0110001")
+            spec.exact("0:5 7", "0110001")
                 .exact("6", intcoord)
                 .dest(Memory, "9:14 72:73 8 48:51")
                 .exact("45:46", "11")
@@ -2470,30 +2492,32 @@ mod tests {
     }
 
     #[test]
-    fn the_unnamed_bit_of_a_programs_first_mov_or_ldimm32_is_taken_there_only() {
-        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 46 of a 6-byte `mov`
-        // (G16, the first instruction of the background program Apple's
-        // driver made for our clear) and bit 62 of an 8-byte `ldimm32`
-        // (G20, the first instruction of our triangle's fragment shader as
-        // Apple's compiler made it). Neither Mesa's AGX2.xml nor the
-        // applegpu documentation names them. The words are our own: the
-        // table's `mov r0, u2` and `ldimm $r0, 65535` with that one bit set.
-        let mov = "7e0184098040";
+    fn the_unnamed_bit_of_a_programs_first_ldimm32_is_taken_there_only() {
+        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 62 of an 8-byte
+        // `ldimm32` (G20, the first instruction of our triangle's fragment
+        // shader as Apple's compiler made it). Neither Mesa's AGX2.xml nor
+        // the applegpu documentation names it. The word is our own: the
+        // table's `ldimm $r0, 65535` with that one bit set.
         let ldimm = "e281ffff00000040";
-        assert_eq!(line(mov), " mov      r0, u2");
         assert_eq!(line(ldimm), " ldimm    $r0, 65535");
         // After another instruction the same bit is still unknown.
-        for (word, bit) in [(mov, 46), (ldimm, 62)] {
-            let code = hex(&format!("3800{word}"));
-            let e = decode_one(&code, 2).unwrap_err();
-            assert!(
-                matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit),
-                "{e}"
-            );
-        }
-        // Only that bit: bit 47 of the mov stays refused at offset 0.
-        let e = decode_one(&hex("7e0184098080"), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
+        let e = decode_one(&hex(&format!("3800{ldimm}")), 2).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_mov_is_taken_unread_at_any_offset() {
+        // G39 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in programs
+        // of the window server in the YC10 run s2, past the first
+        // instruction; on the first one it was G16 (YC5 Q1). The word is
+        // our own: the table's `mov r0, u2` with that bit set. Bit 47
+        // stays refused.
+        taken_unread("7e0184098000", "7e0184098040", "7e0184098080", 47);
+        // `not`, in which no run showed the bit, does not take it.
+        let plain = "7e0184054000";
+        assert!(line(plain).starts_with(" not "), "{}", line(plain));
+        let e = decode_one(&hex("7e0184054040"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
     }
 
     #[test]
@@ -2518,6 +2542,83 @@ mod tests {
         // bit 62 of the 8-byte form.
         let e = decode_one(&hex("0901800210fc0043"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    }
+
+    /// A bit the table takes unread: `set` is `plain` with it, reads as
+    /// `plain` does at an offset other than 0, and `other`, `plain` with a
+    /// neighbour of it that no source names, stays refused at that bit.
+    fn taken_unread(plain: &str, set: &str, other: &str, refused: u32) {
+        assert_eq!(line(set), line(plain));
+        let a = decode_one(&hex(&format!("3800{set}")), 2).unwrap();
+        let b = decode_one(&hex(&format!("3800{plain}")), 2).unwrap();
+        assert_eq!(
+            (a.op, &a.dests, &a.srcs, &a.imms, &a.mods),
+            (b.op, &b.dests, &b.srcs, &b.imms, &b.mods)
+        );
+        let e = decode_one(&hex(other), 0).unwrap_err();
+        assert!(
+            matches!(e, DecodeError::UnknownBit { bit, .. } if bit == refused),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn bit_30_of_smpf_is_taken_unread() {
+        // G29 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `smpf r4_r5_r6_r7, ts0,
+        // ss1, r2, u10l, 2d, xyzw, auto_lod_bias, a`, with that bit set.
+        // Bit 86 of the 12-byte form (G36) stays refused: the applegpu
+        // table names it `compare`.
+        taken_unread(
+            "3111041400621f01",
+            "3111045400621f01",
+            "318140000062010000004000",
+            86,
+        );
+        // `smpi`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("7101404000e20100"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 30, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_47_of_fmul_is_taken_unread() {
+        // G30 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`,
+        // with that bit set. Bit 46 stays refused.
+        taken_unread("1a99c6020100", "1a99c6020180", "1a99c6020140", 46);
+        // `fadd`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("aa854802a980"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_52_of_ffma_is_taken_unread() {
+        // G32 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // r3. The word is Mesa's, of the corpus: `ffma r4, u11, r1, r8`,
+        // with that bit set. Bit 53 stays refused.
+        taken_unread(
+            "3a91962124500200",
+            "3a91962124501200",
+            "3a91962124502200",
+            53,
+        );
+    }
+
+    #[test]
+    fn bit_51_of_hfma_is_taken_unread() {
+        // G34 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
+        // fragment shaders of the window server's draws in the YC10 run
+        // q1. The word is Mesa's, of the corpus: `hfma r0l, ^r0l, 0.25,
+        // -3.0`, with that bit set. Bit 52 stays refused.
+        taken_unread(
+            "3680c0000108c000",
+            "3680c0000108c800",
+            "3680c0000108d000",
+            52,
+        );
     }
 
     #[test]

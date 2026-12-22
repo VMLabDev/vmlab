@@ -8170,6 +8170,123 @@ fn a_level_query_gives_the_level_the_host_computes_from_the_derivatives() {
     }
 }
 
+/// G33 (card #2918, GPU YC12, Q10 = O1), mark TR: `smpf` with its `kill`
+/// flag (bit 69) in a draw's fragment shader draws what the same `smpf`
+/// draws without it. Seen in the fragment shaders of the window server's
+/// draws in the YC10 run q1. The program is [`lod_main`]'s, its `smpf`
+/// Mesa's 8 bytes made the 12-byte form (bit 15 and 4 more bytes), with
+/// and without the flag.
+#[test]
+fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
+    let mut drawn = Vec::new();
+    for kill in [0x00u8, 0x20] {
+        let mut code = lod_main(2);
+        // The `smpf` is followed by the 2 bytes of its `wait`.
+        let smpf = code.len() - 10;
+        code[smpf + 1] |= 0x80;
+        code.splice(smpf + 8..smpf + 8, [kill, 0, 0, 0]);
+        let ins = vmlab_hv_agx::isa::decode_one(&code, smpf).unwrap();
+        assert_eq!((ins.op, ins.len()), (vmlab_hv_agx::isa::Op::Smpf, 12));
+        assert_eq!(ins.modifier("kill"), Some(u32::from(kill != 0)));
+        let scene = lod_scene(2, 0.0, 0);
+        scene
+            .memory
+            .write_slice(
+                &vk_program_with("tex2d", Some(&code)),
+                GuestAddress(more_phys(PICK_CODE)),
+            )
+            .unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "kill {kill:#x}: {notes:?}");
+        drawn.push(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize));
+    }
+    // The quad holds the level query's green, not the clear.
+    let unorm = (1.5f32.log2() * 255.0).round() as i32;
+    assert!(
+        (i32::from(drawn[0][1]) - unorm).abs() <= 3,
+        "{}",
+        drawn[0][1]
+    );
+    assert!(drawn[0] == drawn[1], "the flag changed a pixel");
+}
+
+/// Card #2918 (GPU YC12): a sample at an implicit level through a sampler
+/// of unnormalised coordinates, which has the base level alone: each pixel
+/// reads the texel its centre names, at `auto_lod` and at `auto_lod_bias`
+/// with a bias of 2, the form Mesa's GL driver gives a rectangle texture.
+/// The program is [`lod_main`]'s with its scale 1 for 0.5, and Mesa's
+/// `smpf` with no level query; the texture is 3 by 3, R8,
+/// linear, each texel another value.
+#[test]
+fn unnormalised_coordinates_at_an_implicit_level_read_the_texel_they_name() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::encode_texture;
+    const HALF_X: [u8; 6] = [0x9a, 0x89, 0xc4, 0x02, 0x02, 0x00];
+    const HALF_Y: [u8; 6] = [0x9a, 0x8d, 0xc2, 0x02, 0x02, 0x00];
+    const AUTO: [u8; 8] = [0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01];
+    const BIAS: [u8; 8] = [0x31, 0x11, 0x04, 0x14, 0x00, 0x62, 0x1f, 0x01];
+    let mut code = lod_main(2);
+    let smpf = code.len() - 10;
+    assert_eq!(code[smpf - 12..smpf - 6], HALF_X);
+    assert_eq!(code[smpf - 6..smpf], HALF_Y);
+    // The immediates 0.5 made 1.
+    code[smpf - 12 + 4] = 0x03;
+    code[smpf - 6 + 4] = 0x03;
+    let mut t = lod_texture(2);
+    t.last_level = 0;
+    t.shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(1),
+        mipmapped: false,
+        linear_stride: 16,
+        ..t.shape
+    };
+    let texel = |x: u32, y: u32| (40 + 60 * x + 90 * y).min(255) as u8;
+    let mut texels = vec![0u8; 16 * 3];
+    for y in 0..3u32 {
+        for x in 0..3u32 {
+            texels[(16 * y + x) as usize] = texel(x, y);
+        }
+    }
+    let sampler = by_name("Sampler").pack(&[
+        ("Maximum LOD", 0),
+        ("Maximum anisotropy", 1),
+        ("Pixel coordinates", 1),
+    ]);
+    for word in [AUTO, BIAS] {
+        code[smpf..smpf + 8].copy_from_slice(&word);
+        let scene = lod_scene(2, 0.0, 0x4000);
+        let put = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(more_phys(va)))
+                .unwrap();
+        };
+        put(MS_TEXELS, &texels);
+        put(PICK_SET, &encode_texture(&t));
+        put(PICK_SET + 24, &sampler);
+        put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (notes, _) = run_kicks(&scene, &mut renderer, None);
+        assert!(notes.is_empty(), "{word:02x?}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+        for y in 0..2u32 {
+            for x in 0..2u32 {
+                let at = (y * STRIDE + 4 * x) as usize;
+                assert_eq!(bytes[at], texel(x, y), "{word:02x?}: pixel ({x}, {y})");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 

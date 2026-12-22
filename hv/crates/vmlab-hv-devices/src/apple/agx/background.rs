@@ -213,12 +213,15 @@ fn read_parsed_bytes<T>(
 /// G24 of YC6 (card #2903, GPU YC8, Q4 = O1 of the operator), mark TR
 /// (HM4): `smpf` with its `kill` flag (bit 69) in a background program is
 /// taken as `smpf` without it. Mesa's table names the flag, its compiler
-/// never sets it, and no public source gives what it does. A background
+/// never sets it. A background
 /// program writes every pixel of the tile once, so a kill could drop a
 /// pixel only where the clear overwrites it. The flag is cleared on each
-/// `smpf` of both parts, and the count returned. Only the background
-/// program is given to this: in any other program the translation still
-/// refuses `kill` (GD8), and so does it on `smpi`.
+/// `smpf` of both parts, and the count returned. The background program
+/// and, since G33 (card #2918, GPU YC12, Q10 = O1, TR), a draw's fragment
+/// shader are given to this: in any other program the translation still
+/// refuses `kill` (GD8), and so does it on `smpi`. In a draw the flag was
+/// seen in the YC10 run q1. Mesa's packer and the applegpu table both call
+/// it the kill of helper invocations, which write no pixel.
 pub fn smpf_kill_unread(program: &mut Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -626,6 +629,7 @@ pub fn background(
         target_components: Vec::new(),
         local_size: [0; 3],
         heap_samplers: 0,
+        pixel_samplers: Vec::new(),
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
@@ -769,6 +773,7 @@ pub fn end_of_tile(
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         heap_samplers: 0,
+        pixel_samplers: Vec::new(),
         bound_samplers: 0,
         local_size: [0; 3],
         images: Vec::new(),
