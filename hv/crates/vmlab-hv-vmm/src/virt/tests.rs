@@ -1162,3 +1162,17 @@ fn every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs() {
     assert_eq!(clock.anchor().0, 0);
     assert!(cpu(clock.anchor()).count() < FREQUENCY);
 }
+
+/// Card #2948: the console of a guest does not wait for the disk that holds
+/// its serial log.
+#[test]
+fn the_console_does_not_wait_for_a_disk_that_stands_still() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::serial_log::stalled::make(&dir.path().join("serial.log"));
+    let desc = description(dir.path(), 1, kernel(dir.path(), &[asm::b(0)]));
+    let parts = super::assemble(&desc, &NoDevices, super::Options::default()).unwrap();
+    let bus = parts.shared.mmio_bus();
+    crate::serial_log::stalled::check(&desc.serial_log, |byte| {
+        bus.write(map::UART_BASE, &[byte]);
+    });
+}

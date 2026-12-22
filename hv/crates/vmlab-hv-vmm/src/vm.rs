@@ -212,6 +212,8 @@ pub struct VmShared {
     /// Feeds the window device's slots to the display server.
     pub(crate) window_pump: Mutex<Option<crate::display::WindowPump>>,
     pub(crate) balloon: std::sync::OnceLock<crate::control::BalloonControl>,
+    /// The serial log, whose last bytes the end of the VM waits for.
+    pub(crate) serial_log: std::sync::OnceLock<crate::serial_log::SerialLog>,
     pub(crate) xhci: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>>,
     /// The DWC2 of a Raspberry Pi of group B1, whose hub carries the USB
     /// keyboard and tablet (raspi RC12).
@@ -349,6 +351,7 @@ impl VmShared {
             window_display: Mutex::new(None),
             window_pump: Mutex::new(None),
             balloon: std::sync::OnceLock::new(),
+            serial_log: std::sync::OnceLock::new(),
             xhci: Mutex::new(None),
             dwc2: Mutex::new(None),
             usb_hotplug: std::sync::atomic::AtomicBool::new(false),
@@ -2034,6 +2037,9 @@ impl Vm {
         let mut reason = self.shared.wait_exit();
         self.join_workers();
         self.shared.return_usb_on_exit();
+        if let Some(log) = self.shared.serial_log.get() {
+            log.finish();
+        }
         for (id, error) in self.shared.flush_disks() {
             reason.cleanup_error(&format!("disk {id} flush at VM exit"), &error);
         }

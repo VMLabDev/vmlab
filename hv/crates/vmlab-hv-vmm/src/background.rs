@@ -42,14 +42,16 @@ struct Queue {
 }
 
 impl Queue {
-    /// Wait until every byte is written, at most until `deadline`.
-    fn drain(&self, deadline: Instant) {
+    /// Wait until every byte is written, at most until `deadline`. Whether
+    /// they are.
+    fn drain(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock();
         while state.writing || !state.bytes.is_empty() {
             if self.changed.wait_until(&mut state, deadline).timed_out() {
-                return;
+                return false;
             }
         }
+        true
     }
 
     fn run(&self, mut file: impl Write) {
@@ -109,9 +111,10 @@ impl Background {
         })
     }
 
-    /// Wait until every byte is written, at most for `wait`.
-    pub(crate) fn drain(&self, wait: Duration) {
-        self.queue.drain(Instant::now() + wait);
+    /// Wait until every byte is written, at most for `wait`. Whether they
+    /// are.
+    pub(crate) fn drain(&self, wait: Duration) -> bool {
+        self.queue.drain(Instant::now() + wait)
     }
 
     /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead.
