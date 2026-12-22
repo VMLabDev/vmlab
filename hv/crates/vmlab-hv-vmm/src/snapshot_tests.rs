@@ -2434,6 +2434,7 @@ fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
     use kvm_bindings::{Msrs, kvm_msr_entry};
     use kvm_ioctls::KvmNestedStateBuffer;
     use vmlab_hv_proto::machine::CpuPolicy;
+    use zerocopy::IntoBytes;
 
     const VMX_BASIC: u32 = 0x480;
     const CR4_VMXE: u64 = 1 << 13;
@@ -2467,7 +2468,7 @@ fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
         let mut state = KvmNestedStateBuffer::empty();
         state.format = kvm_bindings::KVM_STATE_NESTED_FORMAT_VMX as u16;
         state.size = std::mem::size_of::<kvm_bindings::kvm_nested_state>() as u32;
-        let bytes = zerocopy::IntoBytes::as_mut_bytes(&mut state);
+        let bytes = state.as_mut_bytes();
         bytes[8..16].copy_from_slice(&region.to_le_bytes());
         bytes[16..24].copy_from_slice(&NONE.to_le_bytes());
         cpu.lock().set_nested_state(&state).unwrap();
