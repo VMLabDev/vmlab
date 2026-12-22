@@ -280,6 +280,7 @@ fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebu
         sampler_count: 0,
         multisamplectl: 0,
         oclqry_base: 0,
+        tile_size: None,
     };
     let targets = vec![Target {
         index: 0,

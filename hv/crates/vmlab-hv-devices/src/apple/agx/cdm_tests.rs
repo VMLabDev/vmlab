@@ -3621,8 +3621,9 @@ fn each_start_in_parts_after_a_refused_part_sizes_its_parts_smaller() {
 /// GD30 and GD31 of GZ32l: how a render past its budget runs. A storing
 /// fragment program with a loop runs in parts from the start; one that
 /// does not store runs whole, then in parts after a refusal; a vertex
-/// program that stores, a render whose only loops are vertex programs and
-/// a probe are never split.
+/// program that stores, a render whose only loops are vertex programs, a
+/// probe and a fragment program that reads other pixels of its tile (G86 of
+/// card #2957) are never split.
 #[test]
 fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     use super::draw::{Plan, RenderParts};
@@ -3653,6 +3654,23 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     assert!(never(plan(true, false, false, false).render_parts(false)));
     assert!(never(plan(false, true, true, false).render_parts(false)));
     assert!(never(plan(false, false, true, true).render_parts(true)));
+    // The read of the tile alone decides, with a store and without one, and
+    // also when another draw of the render has the loop.
+    for stores in [true, false] {
+        let mut one = plan(false, false, true, stores);
+        one.shaders[1].tile_copies = vec![0];
+        let mut two = plan(false, false, true, stores);
+        let mut reader = shader(false, false);
+        reader.tile_copies = vec![0];
+        two.shaders.push(reader);
+        two.draws.push(a_draw(0, 2));
+        for p in [one, two] {
+            let RenderParts::Never(why) = p.render_parts(false) else {
+                panic!("a render that reads its tile ran in parts");
+            };
+            assert!(why.contains("pixels of its tile"), "{why}");
+        }
+    }
 }
 
 /// The main part of Mesa's compute blit (`block_tests.rs` of

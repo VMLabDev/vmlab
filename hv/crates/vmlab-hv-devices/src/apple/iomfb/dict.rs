@@ -10,7 +10,14 @@
 //! of `size` bytes, a bool whose size is its value). Read for facts under
 //! D3, nothing copied. The parser reads neither the last bit nor the size
 //! of an integer's tag: we set the bit on the last item of a container and
-//! on the outermost value, and an integer's size to 8 (mark D).
+//! on the outermost value (mark D).
+//!
+//! The size of an integer's tag is its width in bits (stop G103, card
+//! #2957). Source: T3, the open XNU of macOS 13.5 (`xnu-8796.141.3`),
+//! `libkern/c++/OSSerializeBinary.cpp`, read for facts under MD2: the same
+//! header word and types, and a number read back is cut to that width. We
+//! write 64 for every number. With an 8 there macOS kept the low byte of
+//! each size of a mode.
 
 /// The first word of a serialized dictionary.
 pub const HEADER: u32 = 0xd3;
@@ -25,6 +32,8 @@ pub const TYPE_BOOL: u32 = 11;
 
 /// The bit of a tag that marks the last item.
 pub const LAST: u32 = 1 << 31;
+/// The size in an integer's tag: its width in bits.
+pub const INT64_BITS: usize = 64;
 /// The largest size a tag holds.
 pub const MAX_SIZE: usize = (1 << 24) - 1;
 
@@ -85,7 +94,7 @@ fn write(out: &mut Vec<u8>, value: &Value, last: bool) {
             }
         }
         Value::Int(v) => {
-            tag(out, TYPE_INT64, 8, last);
+            tag(out, TYPE_INT64, INT64_BITS, last);
             out.extend_from_slice(&v.to_le_bytes());
         }
         Value::String(s) => string(out, s, last),

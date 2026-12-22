@@ -455,7 +455,12 @@ fn parse_value(bytes: &[u8], pos: &mut usize) -> Parsed {
                 .collect(),
         ),
         2 => Parsed::Array((0..size).map(|_| parse_value(bytes, pos)).collect()),
-        4 => Parsed::Int(i64::from_le_bytes(take(pos, 8).try_into().unwrap())),
+        4 => {
+            // XNU cuts a number to the width of its tag, so a size of a
+            // mode needs more than 8 bits (stop G103).
+            assert_eq!(size, 64, "a number says its width in bits");
+            Parsed::Int(i64::from_le_bytes(take(pos, 8).try_into().unwrap()))
+        }
         9 => Parsed::Str(String::from_utf8(take(pos, size)).unwrap()),
         10 => Parsed::Blob(take(pos, size)),
         11 => Parsed::Bool(size != 0),
@@ -584,7 +589,7 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
     );
     assert_eq!(word(8), 2 | (9 << 24), "the key ab");
     assert_eq!(&bytes[12..14], b"ab");
-    assert_eq!(word(16), 8 | (4 << 24), "aligned to four");
+    assert_eq!(word(16), 64 | (4 << 24), "aligned to four, 64 bits wide");
     assert_eq!(i64::from_le_bytes(bytes[20..28].try_into().unwrap()), -2);
     assert_eq!(word(28), 1 | (9 << 24), "the key c");
     assert_eq!(word(36), 1 | (11 << 24), "true");

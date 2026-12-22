@@ -152,6 +152,10 @@ pub mod layout {
         pub const WIDTH: u64 = 0x38;
         pub const HEIGHT: u64 = 0x3c;
         pub const USC_EXEC_BASE: u64 = 0x140;
+        /// Within `JobParameters1` (G86): `utile_config`, its first word:
+        /// the samples, then the tile's width and height in 16 pixels at
+        /// bits 12 and 14 (`queue/render.rs` of the kernel driver).
+        pub const UTILE_CONFIG: u64 = 0x00;
         /// Within `JobParameters1` (GZ6): the background program's USC
         /// words (`bg.address`, after `utile_config`, `unk_4` and
         /// `bg.rsrc_spec`), relative to `usc_exec_base_isp`.
@@ -558,6 +562,18 @@ pub struct Fragment {
     /// `isp_oclqry_base`: the occlusion results of the render pass, a VA
     /// of the context (GD21, GZ25).
     pub oclqry_base: u64,
+    /// G86: the width and height of a tile in pixels ([`tile_size`]).
+    pub tile_size: Option<(u32, u32)>,
+}
+
+/// The width and height of a tile in pixels, by `utile_config` (G86):
+/// `None` for a size the kernel driver does not write.
+pub fn tile_size(utile_config: u32) -> Option<(u32, u32)> {
+    let side = |at: u32| match (utile_config >> at) & 3 {
+        n @ (1 | 2) => Some(16 * n),
+        _ => None,
+    };
+    Some((side(12)?, side(14)?))
 }
 
 /// The words of a fragment job's parameters for its depth and stencil
@@ -1517,6 +1533,7 @@ impl Engine<'_> {
                 sampler_count: 0,
                 multisamplectl: self.vm.read_u64(params1 + PPP_MULTISAMPLECTL)?,
                 oclqry_base: self.vm.read_u64(params1 + OCLQRY_BASE)?,
+                tile_size: tile_size(self.vm.read_u32(params1 + UTILE_CONFIG)?),
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
