@@ -802,6 +802,32 @@ impl Tx<'_> {
         self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, 0])
     }
 
+    /// The register bits of the element `raw` of the normalised format
+    /// `f` ([`TexelFormat::isa_norm`]): a float of `size` bits, 32 or 16.
+    pub(super) fn norm_to_register(&mut self, f: &TexelFormat, raw: Id, size: u8) -> Id {
+        let x = self.decode_texel(f, &[raw])[0];
+        if size == 16 {
+            let x = self.m.emit(op::BITCAST, &Type::Float, &[x]);
+            self.half(x)
+        } else {
+            x
+        }
+    }
+
+    /// The element of the normalised format `f` from the register bits
+    /// `v`, a float of `size` bits: the other way of
+    /// [`Self::norm_to_register`].
+    pub(super) fn norm_from_register(&mut self, f: &TexelFormat, v: Id, size: u8) -> Id {
+        let x = if size == 16 {
+            let x = self.unhalf(v);
+            self.m.emit(op::BITCAST, &u32_type(), &[x])
+        } else {
+            v
+        };
+        let zero = self.u(0);
+        self.encode_texel(f, [x, zero, zero, zero])[0]
+    }
+
     /// [`model::ufloat`], step for step on the float's bits.
     fn ufloat(&mut self, f: Id, k: u32) -> Id {
         let u = u32_type();
