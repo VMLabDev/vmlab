@@ -2622,10 +2622,10 @@ mod tests {
         let gather = |code: &str| decode_one(&hex(code), 0).unwrap().modifier("gather");
         assert_eq!(gather("318140000062010000004000"), Some(0));
         assert_eq!(
-            gather("318140000062010000004001"),
-            gather("318140000062010000000001")
+            gather("31814000006201000000c000"),
+            Some(1),
+            "gather_r"
         );
-        assert_ne!(gather("318140000062010000000001"), Some(0));
         // `smpi`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("718140000062010000004000"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 86, .. }), "{e}");
