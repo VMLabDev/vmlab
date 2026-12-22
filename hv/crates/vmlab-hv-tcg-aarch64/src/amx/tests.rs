@@ -258,3 +258,121 @@ fn a_narrowing_extraction_shifts_rounds_and_saturates() {
     assert!(file.x[..64].iter().all(|byte| *byte == 0));
     assert!(file.x[64..].iter().all(|byte| *byte == 1));
 }
+
+// --- integers --------------------------------------------------------------------
+
+#[test]
+fn mac16_adds_products_to_a_row_a_grid_or_a_wide_grid() {
+    let mut file = File::zero();
+    for lane in 0..32 {
+        put(&mut file.x, lane * 2, 2, lane as u64 + 1);
+        put(&mut file.y, lane * 2, 2, (-3i64 * (lane as i64 + 1)) as u64);
+        put(&mut file.z, 7 * ROW + lane * 2, 2, 1000);
+    }
+    let start = file.clone();
+    // Vector: z[7][i] += x[i] * y[i].
+    data(&mut file, 14, 1 << 63 | 7 << 20);
+    for lane in 0..32 {
+        let n = lane as i64 + 1;
+        assert_eq!(u16_at(&file, 7, lane), (1000 - 3 * n * n) as u64 & 0xffff);
+    }
+    // Matrix, rows of the parity of 7, Y lane 2 alone, shifted by 1.
+    let mut file = start.clone();
+    data(&mut file, 14, 7 << 20 | 1 << 37 | 2 << 32 | 1 << 55);
+    assert_eq!(u16_at(&file, 5, 3), ((4 * -9i64) >> 1) as u64 & 0xffff);
+    assert_eq!(file.z[7 * ROW..], start.z[7 * ROW..]);
+    // Matrix with Z of 32 bits: x[3] goes to lane 1 of the odd row.
+    let mut file = start.clone();
+    data(&mut file, 14, 1 << 62);
+    assert_eq!(get(&file.z, 5 * ROW + 4, 4) as u32 as i32, 4 * -9);
+    // X as the low byte with its sign, Y left out, Z left out.
+    let mut file = start;
+    put(&mut file.x, 0, 2, 0x12ff);
+    data(&mut file, 14, 1 << 63 | 1 << 61 | 3 << 27);
+    assert_eq!(u16_at(&file, 0, 0), 0xffff);
+}
+
+#[test]
+fn vecint_multiplies_sums_shifts_and_saturates() {
+    let mut file = File::zero();
+    for lane in 0..32 {
+        put(&mut file.x, lane * 2, 2, 0x8000);
+        put(&mut file.y, lane * 2, 2, lane as u64);
+    }
+    put(&mut file.z, 0, 2, 5);
+    let signed = 1 << 63 | 1 << 26;
+    // Mode 0, 16 bits: 5 + (-32768 * 1 >> 4) in lane 1.
+    let mut out = file.clone();
+    data(&mut out, 18, signed | 4 << 58);
+    assert_eq!((u16_at(&out, 0, 0), u16_at(&out, 0, 1)), (5, 0xf800));
+    // Unsigned X: 32768 * 1 >> 4.
+    let mut out = file.clone();
+    data(&mut out, 18, 4 << 58);
+    assert_eq!(u16_at(&out, 0, 1), 0x800);
+    // Width 3: Z of 32 bits in two rows, lane 3 in the odd one; mode 1
+    // takes the product away.
+    let mut out = file.clone();
+    data(&mut out, 18, signed | 1 << 47 | 3 << 42 | 6 << 20);
+    assert_eq!(get(&out.z, 7 * ROW + 4, 4), 3 * 32768);
+    // Y lane 2 for every lane (mask mode 1), mode 2 for the sum.
+    let mut out = file.clone();
+    data(&mut out, 18, signed | 2 << 47 | 1 << 38 | 2 << 32);
+    assert_eq!(u16_at(&out, 0, 9), 0x8002);
+    // Mode 5: 0x8000 * 0x8000 doubled saturates.
+    let mut out = file.clone();
+    put(&mut out.y, 0, 2, 0x8000);
+    data(&mut out, 18, signed | 5 << 47);
+    assert_eq!(u16_at(&out, 0, 0), 0x7fff);
+    // Mode 4 in place, 16 bits held in 8 (width 11), rounded by 2 bits.
+    let mut out = file.clone();
+    put(&mut out.z, 0, 2, 0x7ff);
+    put(&mut out.z, 2, 2, 6);
+    put(&mut out.z, 4, 2, 0xfff0);
+    data(
+        &mut out,
+        18,
+        signed | 4 << 47 | 11 << 42 | 1 << 30 | 1 << 29 | 2 << 58,
+    );
+    assert_eq!(get(&out.z, 0, 6), 0xfffc_0002_007f);
+    // Bits 54 to 56, and a mode that the M1 lacks, do nothing.
+    for operand in [1 << 54, 1 << 56, 7 << 47, 10 << 47] {
+        let mut out = file.clone();
+        data(&mut out, 18, signed | operand);
+        assert_eq!(out, file, "{operand:#x}");
+    }
+}
+
+#[test]
+fn matint_fills_a_grid_with_one_mask() {
+    let mut file = File::zero();
+    for lane in 0..64 {
+        file.x[lane] = lane as u8;
+        file.y[lane] = 0xf0;
+    }
+    // Mode 9, 16 bits: the equal bits of x[i] and y[j].
+    let mut out = file.clone();
+    data(&mut out, 20, 9 << 47 | 1 << 20);
+    // x[1] is 0x0302 against 0xf0f0: 16 less the set bits of 0xf3f2.
+    assert_eq!(u16_at(&out, 3, 1), 16 - 11);
+    assert_eq!(u16_at(&out, 2, 1), 0, "the rows of the other parity stay");
+    // The mask on Y (bit 25), lane 2 alone.
+    let mut out = file.clone();
+    data(&mut out, 20, 9 << 47 | 1 << 25 | 1 << 38 | 2 << 32);
+    assert_ne!(u16_at(&out, 4, 0), 0);
+    assert!(out.z[..4 * ROW].iter().all(|byte| *byte == 0));
+    // Mode 8 is an indexed load with bit 54, with lanes of 8 bits: here X1
+    // is the table, the indices of 2 bits in X at byte 0 are 0.
+    let mut out = file.clone();
+    out.x[ROW..ROW + 2].copy_from_slice(&[7, 9]);
+    out.x[0] = 0b01;
+    data(&mut out, 20, 3 << 53 | 1 << 49 | 1 << 26 | 1 << 63);
+    // Lanes 0 and 1 of X are 9 and 7, times -16, in the even and odd row.
+    assert_eq!(u16_at(&out, 0, 0), (9 * -16i64) as u64 & 0xffff);
+    assert_eq!(u16_at(&out, 1, 0), (7 * -16i64) as u64 & 0xffff);
+    // Bit 54 alone, and bit 55, do nothing.
+    for operand in [1 << 54, 1 << 55] {
+        let mut out = file.clone();
+        data(&mut out, 20, operand);
+        assert_eq!(out, file);
+    }
+}
