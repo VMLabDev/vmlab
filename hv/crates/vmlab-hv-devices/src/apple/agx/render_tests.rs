@@ -2563,7 +2563,7 @@ fn triangle_scene_drawn(
     scissor: [u64; 4],
     one_draw: bool,
 ) -> Scene {
-    triangle_scene_with(vertices, cull_back, scissor, one_draw, None, None)
+    triangle_scene_with(vertices, cull_back, scissor, one_draw, None, None, None)
 }
 
 /// The triangle scene's vertices drawn as points of `size` pixels, in one
@@ -2575,6 +2575,7 @@ fn points_scene(vertices: &[[f32; 2]], size: f32) -> Scene {
         [0, 0, WIDTH.into(), HEIGHT.into()],
         true,
         Some(size),
+        None,
         None,
     )
 }
@@ -2591,6 +2592,22 @@ fn lines_scene(vertices: &[[f32; 2]], width: u64) -> Scene {
         true,
         None,
         Some(width),
+        None,
+    )
+}
+
+/// G44 and G61 (card #2943): the triangle scene's vertices as one draw of
+/// primitive 13 of `count` vertices, both faces of the object type
+/// `object`, back faces culled when `cull_back`.
+fn rectangles_scene(vertices: &[[f32; 2]], cull_back: bool, object: u64, count: u64) -> Scene {
+    triangle_scene_with(
+        vertices,
+        cull_back,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+        true,
+        None,
+        None,
+        Some((object, count)),
     )
 }
 
@@ -2603,6 +2620,7 @@ fn triangle_scene_with(
     one_draw: bool,
     points: Option<f32>,
     lines: Option<u64>,
+    rects: Option<(u64, u64)>,
 ) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
@@ -2689,11 +2707,17 @@ fn triangle_scene_with(
     // word and the fragment shader.
     let f = |v: f32| u64::from(v.to_bits());
     let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    // The second word of a face, of a draw of rectangles only.
+    let face2 = rects.map_or(Vec::new(), |(object, _)| {
+        pack("Fragment face 2", &[("Object type", object)])
+    });
     let record = [
         header(&[
             ("Fragment control", 1),
             ("Fragment front face", 1),
+            ("Fragment front face 2", u64::from(rects.is_some())),
             ("Fragment back face", 1),
+            ("Fragment back face 2", u64::from(rects.is_some())),
             ("Depth bias/scissor", 1),
             ("Viewport", 1),
             ("Viewport count", 1),
@@ -2709,10 +2733,12 @@ fn triangle_scene_with(
                 ("Line width", lines.unwrap_or(15)),
             ],
         ),
+        face2.clone(),
         pack(
             "Fragment face",
             &[("Depth function", 7), ("Disable depth write", 1)],
         ),
+        face2,
         pack("Depth bias/Scissor", &[("Scissor", 0)]),
         pack("Viewport control", &[]),
         pack(
@@ -2749,7 +2775,9 @@ fn triangle_scene_with(
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), 5)
         .ppp((RECORDS, record.len() as u64 / 4));
-    if points.is_some() {
+    if let Some((_, count)) = rects {
+        s.draw(13, count, 0);
+    } else if points.is_some() {
         s.draw(0, vertices.len() as u64, 0);
     } else if lines.is_some() {
         s.draw(1, vertices.len() as u64 / 2 * 2, 0);
@@ -2857,6 +2885,156 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
         assert!(near(got, TRI_COLOUR), "not culled at ({x}, {y}): {got:?}");
     }
     assert_eq!(renderer.cached_draws(), Some(1));
+}
+
+/// G44 and G61 (card #2943, GPU YC18), mark TR: primitive 13 with the
+/// object type 7 is a list of rectangles of three corners each. The first
+/// vertex joins the two sides, and the fourth corner is across from it.
+/// Every pixel of the target is read back: inside a rectangle the colour of
+/// the draw, outside the clear colour. The rectangles are our own: one in
+/// the order of corners that the count of card #2943 gave (the joint, along
+/// x, along y), one that takes its corners the other way round and is
+/// culled as a back face, on whole pixels.
+#[test]
+fn a_draw_of_rectangles_fills_the_box_of_each_three_corners() {
+    // A corner in pixels, as clip space.
+    let at = |x: u32, y: u32| {
+        [
+            x as f32 / WIDTH as f32 * 2.0 - 1.0,
+            y as f32 / HEIGHT as f32 * 2.0 - 1.0,
+        ]
+    };
+    let first = [4, 3, WIDTH / 2 - 5, HEIGHT - 7];
+    let second = [WIDTH / 2 + 3, 8, WIDTH - 2, HEIGHT / 2];
+    let [x0, y0, x1, y1] = first;
+    let [u0, v0, u1, v1] = second;
+    let vertices = [
+        at(x0, y0),
+        at(x1, y0),
+        at(x0, y1),
+        at(u0, v0),
+        at(u0, v1),
+        at(u1, v0),
+    ];
+    let within =
+        |[x0, y0, x1, y1]: [u32; 4], x: u32, y: u32| (x0..x1).contains(&x) && (y0..y1).contains(&y);
+    let mut renderer = None;
+    for cull in [false, true] {
+        let scene = rectangles_scene(&vertices, cull, 7, 6);
+        let mut r = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut r).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut r);
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut filled = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let inside = within(first, x, y) || (!cull && within(second, x, y));
+                let want = if inside { TRI_COLOUR } else { COLOUR };
+                let got = pixel_at(&scene, x, y);
+                assert!(near(got, want), "cull {cull} at ({x}, {y}): {got:?}");
+                filled += u32::from(inside);
+            }
+        }
+        assert!(filled > 0);
+        renderer = Some(r);
+    }
+    drop(renderer);
+}
+
+/// G61 (card #2943), mark TR: the values that a rectangle's vertices give
+/// out are linear over it, the fourth corner too. One rectangle of our own
+/// in the blended scene, opaque, a colour at each of its three corners.
+#[test]
+fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
+    use super::vdm_tests::{Stream, pack};
+    let scene = blend_scene(false);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let [x0, y0, x1, y1] = [10u32, 6, WIDTH - 10, HEIGHT - 4];
+    let at = |x: u32, y: u32| {
+        [
+            x as f32 / WIDTH as f32 * 2.0 - 1.0,
+            y as f32 / HEIGHT as f32 * 2.0 - 1.0,
+        ]
+    };
+    let corners = [
+        (at(x0, y0), [0.0, 0.5, 0.2, 1.0]),
+        (at(x1, y0), [0.4, 0.5, 0.0, 1.0]),
+        (at(x0, y1), [0.5, 0.1, 0.8, 1.0]),
+    ];
+    let bytes: Vec<u8> = corners
+        .iter()
+        .flat_map(|(p, c)| p.iter().chain(c).copied().collect::<Vec<f32>>())
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write(COLOURED, &bytes);
+    // The scene's PPP record with the second word of each face behind the
+    // face: the header, the fragment control and the two faces are its
+    // first four words. The header's bits 3 and 6 name the second words.
+    let old = read(&scene, RECORDS, 4 * 32);
+    let face2 = pack("Fragment face 2", &[("Object type", 7)]);
+    let mut record = old[..12].to_vec();
+    record[0] |= 1 << 3 | 1 << 6;
+    record.extend(&face2);
+    record.extend(&old[12..16]);
+    record.extend(&face2);
+    record.extend(&old[16..]);
+    // The words of the record: the scene's, to the end of its fragment
+    // shader (GZ9b), and the two.
+    let words = 1 + 1 + 2 + 2 + 1 + 6 + 1 + 4;
+    write(RECORDS, &record[..4 * words]);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words as u64))
+        .draw(13, 3, 0)
+        .terminate();
+    write(STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+            let u = (x as f32 + 0.5 - x0 as f32) / (x1 - x0) as f32;
+            let v = (y as f32 + 0.5 - y0 as f32) / (y1 - y0) as f32;
+            let [a, b, c] = corners.map(|(_, c)| c);
+            let want = [0, 1, 2, 3].map(|i| match inside {
+                true => a[i] + (b[i] - a[i]) * u + (c[i] - a[i]) * v,
+                false => COLOUR[i],
+            });
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
+        }
+    }
+}
+
+/// G44 and G61 (card #2943): a draw of primitive 13 that the rectangle of
+/// three corners does not model is refused by name, with nothing written:
+/// a count of vertices that is not three a rectangle, and another object
+/// type than theirs.
+#[test]
+fn a_draw_of_rectangles_that_does_not_fit_the_model_is_refused_by_name() {
+    let vertices = [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.0, 0.0]];
+    for (object, count, why) in [
+        (7, 4, "a draw of rectangles of 4 vertices"),
+        (0, 3, "without the object type of rectangles"),
+    ] {
+        let scene = rectangles_scene(&vertices, false, object, count);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        let notes = run_job_to(&scene, &mut renderer, false);
+        assert!(notes.iter().any(|n| n.contains(why)), "{why}: {notes:?}");
+        assert_eq!(read(&scene, LINEAR, 4), [0xee; 4], "nothing is written");
+    }
 }
 
 /// N3 of GZ33o (#2254): a point within the host's largest point is drawn

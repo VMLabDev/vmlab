@@ -355,4 +355,4 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
 
 #[cfg(test)]
 #[path = "lines_tests.rs"]
-mod tests;
+pub(super) mod tests;

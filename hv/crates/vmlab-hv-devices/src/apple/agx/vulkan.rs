@@ -67,7 +67,7 @@ use vmlab_hv_agx::translate::{
     Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
     PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
-use vmlab_hv_agx::translate::{LineParts, LineStage};
+use vmlab_hv_agx::translate::{LineParts, LineStage, RectStage};
 
 use super::background::{self, Background};
 use super::compute;
@@ -4936,6 +4936,20 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if let Some(d) = plan.draws.iter().find(|d| {
+                        d.topology == Topology::Rectangles
+                            && 4 + plan.shaders[d.vs].varyings.len() as u32
+                                > self.features.geometry_components
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw of rectangles whose vertex shader gives out {} components, past the {} of a geometry shader on {} (G61)",
+                        4 + plan.shaders[d.vs].varyings.len(),
+                        self.features.geometry_components,
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.stencil_export
                         && plan.draws.iter().any(|d| plan.shaders[d.fs].stencil_ref) =>
                 {
@@ -8274,17 +8288,20 @@ impl Gpu {
                     .device
                     .create_pipeline_layout(&info, None)
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let rectangles = topology == Topology::Rectangles;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
                     Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
                     Topology::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
-                    Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
+                    Topology::Triangles | Topology::Rectangles => {
+                        vk::PrimitiveTopology::TRIANGLE_LIST
+                    }
                     Topology::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
                     Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
                 };
                 // GZ34a: wide Bresenham lines in parts.
-                if let Some(parts) = rasterize.lines {
-                    let words = vmlab_hv_agx::translate::wide_lines(
+                let words = if let Some(parts) = rasterize.lines {
+                    Some(vmlab_hv_agx::translate::wide_lines(
                         &LineStage {
                             varyings: &vs.varyings,
                             clip_distances: vs.clip_distances,
@@ -8292,16 +8309,26 @@ impl Gpu {
                             layer: vs.layer_varying,
                         },
                         &parts,
-                    );
+                    ))
+                } else {
+                    // G61: the fourth corner of each rectangle.
+                    rectangles.then(|| {
+                        vmlab_hv_agx::translate::rectangles(&RectStage {
+                            varyings: &vs.varyings,
+                            flat: &fs.flat,
+                            provoking_last,
+                            primitive_id: fs.primitive_id,
+                        })
+                    })
+                };
+                if let Some(words) = words {
                     p.gs = self
                         .device
                         .create_shader_module(
                             &vk::ShaderModuleCreateInfo::default().code(&words),
                             None,
                         )
-                        .map_err(vkerr(
-                            "vkCreateShaderModule of the geometry shader of wide lines",
-                        ))?;
+                        .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
                 p.pipeline = self.pipeline_of(
                     p.vs,

@@ -63,6 +63,7 @@ mod kernel;
 mod lines;
 mod memory;
 mod order;
+mod rects;
 mod residency;
 mod resume;
 mod sample;
@@ -95,6 +96,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use rects::{RectStage, rectangles};
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
     ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,

@@ -600,6 +600,17 @@ fn bits_8_to_11_of_fragment_face_2_are_taken_unread() {
     bits_are_unread("Fragment face 2", &values, &[8, 9, 10, 11], &[7, 12, 27]);
 }
 
+/// G44 and G61 (card #2943, GPU YC18), mark TR: the object type and the
+/// primitive of the window server's rectangles have a name. The values
+/// beside them stay without one.
+#[test]
+fn the_rectangles_have_an_object_type_and_a_primitive() {
+    assert_eq!(cmdbuf::OBJECT_TYPE.name_of(0x7), Some("Rectangle"));
+    assert_eq!(cmdbuf::OBJECT_TYPE.name_of(0x6), None);
+    assert_eq!(cmdbuf::PRIMITIVE.name_of(0xd), Some("Rectangles"));
+    assert_eq!(cmdbuf::PRIMITIVE.name_of(0xc), None);
+}
+
 /// The bits taken unread, all of them: a new one is a decision.
 #[test]
 fn the_unread_bits_are_those_the_operator_took() {

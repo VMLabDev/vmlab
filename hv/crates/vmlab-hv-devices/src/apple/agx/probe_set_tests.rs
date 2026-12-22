@@ -210,6 +210,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         writes: Vec::new(),
         unstored: Vec::new(),
         varyings: Vec::new(),
+        flat: Vec::new(),
         flat_last: false,
         computed_push: computed,
         steps: false,

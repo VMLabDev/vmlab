@@ -95,6 +95,8 @@ pub static PRIMITIVE: Enum = Enum {
         ("Triangles", 0x6),
         ("Triangle strip", 0x9),
         ("Triangle fan", 0xb),
+        // G61 (card #2943), TR: no public source names it.
+        ("Rectangles", 0xd),
         ("Quads", 0xe),
         ("Quad strip", 0xf),
     ],
@@ -106,6 +108,9 @@ pub static OBJECT_TYPE: Enum = Enum {
         ("Line", 0x1),
         ("Point sprite UV=10", 0x2),
         ("Point sprite UV=01", 0x4),
+        // G44 (card #2943), TR: no public source names it. Mesa says that
+        // a rectangle type exists, without its number.
+        ("Rectangle", 0x7),
     ],
 };
 pub static LAYOUT: Enum = Enum {
