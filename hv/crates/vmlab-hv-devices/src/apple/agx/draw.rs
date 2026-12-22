@@ -1557,7 +1557,8 @@ pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader>
 /// not one that a rectangle of three corners models. The window server's
 /// draws of primitive 13 have the object type 7, no index buffer, and
 /// groups of three vertices; a draw of another form is refused by name, and
-/// so is what the fourth corner has no measured value for.
+/// so is what the fourth corner has no measured value for. The bits of
+/// `Cull 2` that only their draws may have (G60) are refused in others.
 pub fn check_rectangles(
     topology: Topology,
     d: &vdm::Draw,
@@ -1568,8 +1569,17 @@ pub fn check_rectangles(
     let typed = [Part::FrontFace2, Part::BackFace2]
         .map(|p| d.ppp.part(p).is_some_and(|f| f.get("Object type") == 0x7));
     if topology != Topology::Rectangles {
-        return match typed {
-            [false, false] => Ok(()),
+        let cull = d.ppp.part(Part::Cull2);
+        let bit = super::cmdbuf::RECTANGLE_CULL_2.iter().find(|bit| {
+            cull.as_ref()
+                .is_some_and(|c| super::cmdbuf::bits(c.bytes, **bit, 1) != 0)
+        });
+        return match (typed, bit) {
+            ([false, false], None) => Ok(()),
+            ([false, false], Some(bit)) => Err(format!(
+                "a draw of primitive {:#x} with bit {bit} of Cull 2 set (G60)",
+                d.primitive
+            )),
             _ => Err(format!(
                 "a draw of primitive {:#x} with the object type of rectangles (G44)",
                 d.primitive

@@ -108,8 +108,9 @@ pub static OBJECT_TYPE: Enum = Enum {
         ("Line", 0x1),
         ("Point sprite UV=10", 0x2),
         ("Point sprite UV=01", 0x4),
-        // G44 (card #2943), TR: no public source names it. Mesa says that
-        // a rectangle type exists, without its number.
+        // G44 (card #2943), TR: Mesa says that a rectangle type exists,
+        // without its number. PowerVR's name for 7, a tessellated object
+        // with no geometry shader, does not fit the draws that have it.
         ("Rectangle", 0x7),
     ],
 };
