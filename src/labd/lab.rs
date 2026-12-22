@@ -8247,8 +8247,9 @@ lab "t" {
 }"#,
             vec![Arc::new(m)],
         );
-        *lab.pre_provision.write().unwrap() =
-            Some(Arc::new(|m, _| Box::pin(async move { m.reboot_guest().await })));
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(|m, _| {
+            Box::pin(async move { m.reboot_guest().await })
+        }));
         let said = Arc::new(std::sync::Mutex::new(String::new()));
         let lines = said.clone();
         let sink = Arc::new(move |line: String| {
@@ -8289,7 +8290,10 @@ lab "t" {
     async fn up_wait_excludes_setup_reboot() {
         let (out, result) = wait_with_resets(Duration::from_secs(60), 0).await;
         assert!(!out.contains("restart"), "{out}");
-        assert_eq!(result.unwrap_err().to_string(), "--wait: t: not ready after 3s");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "--wait: t: not ready after 3s"
+        );
     }
 
     /// `up --wait` fails, naming the machine, when a guest does not become
