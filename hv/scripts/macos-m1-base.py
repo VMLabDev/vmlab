@@ -360,7 +360,7 @@ def main():
     verb.add_argument("--set", type=Path, required=True)
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the render node of the GPU, software, or none: no GPU")
-    verb.add_argument("--limit", type=float, default=1700.0, help="the most seconds of the whole boot")
+    verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
     verb.add_argument("--tries", type=int, default=3, help="the most boots: a slow one can end in a watchdog (S30)")
     verb.set_defaults(action=make)
     verb = verbs.add_parser("use", help="copy the base for one run")
