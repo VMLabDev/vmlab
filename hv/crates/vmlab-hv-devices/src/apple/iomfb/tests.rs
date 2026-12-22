@@ -868,6 +868,7 @@ fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
 fn layer(format: u32, width: u32, height: u32, x: u32, y: u32) -> scanout::Layer {
     scanout::Layer {
         address_format: scanout::ADDRESS_LINEAR,
+        second_plane: 0,
         iova: SURFACE,
         format,
         stride: width * 4,
@@ -1153,6 +1154,62 @@ fn the_formats_of_a_desktop_blend_scale_and_a_missing_surface_warns() {
     let mut warned = Vec::new();
     scanout::compose(&scene, &read, &mut |w| warned.push(w));
     assert_eq!(warned.len(), 1, "{warned:?}");
+}
+
+/// Stop G162 (card #2973): a surface of an extended range colour plane and
+/// an alpha plane, as the window server of 13.5 shows its frame. The
+/// request names the second plane's place, the rows are as wide as the
+/// tiles, the colours are clamped to the display's range, and the alpha
+/// blends over the background. Another layout of it is not shown.
+#[test]
+fn a_surface_of_two_planes_shows_its_colours_and_its_alpha() {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x8000]));
+    let word = |r: u32, g: u32, b: u32| (r << 20 | g << 10 | b).to_le_bytes();
+    let second = 0x400;
+    {
+        let mut bytes = memory.lock().unwrap();
+        let mut put = |x: usize, y: usize, colour: [u8; 4], alpha: u8| {
+            let at = SURFACE as usize + y * 32 + x;
+            bytes[SURFACE as usize + (y * 32 + x) * 4..][..4].copy_from_slice(&colour);
+            bytes[at + second] = alpha;
+        };
+        put(0, 0, word(894, 384, 384 + 2 * 0x40), 255);
+        put(17, 1, word(1023, 0, 384), 255);
+        put(1, 1, word(384, 384, 384), 0);
+    }
+    assert_eq!(
+        scanout::FORMAT_PLANES_LOSSLESS,
+        u32::from_be_bytes(*b"&b38")
+    );
+    let mut planes = layer(scanout::FORMAT_PLANES_LOSSLESS, 18, 2, 0, 0);
+    planes.address_format = scanout::ADDRESS_INTERCHANGE;
+    planes.second_plane = second as u32;
+    let mut request = scanout::Swap {
+        id: 1,
+        mask: 1,
+        background: 0,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    request.layers[0] = Some(planes);
+    let parsed = scanout::Swap::parse(&request.encode()).unwrap();
+    assert_eq!(parsed, request);
+    let mut scene = scanout::Scene::new(18, 2);
+    scene.background = 0xff10_2030;
+    scene.apply(&parsed);
+    let read = surfaces(&memory);
+    let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+    let at = |x: usize, y: usize| &pixels[(y * 18 + x) * 4..][..3];
+    assert_eq!(at(0, 0), [0x40, 0, 0xff]);
+    assert_eq!(at(17, 1), [0, 0, 0xff], "clamped");
+    assert_eq!(at(1, 1), [0x30, 0x20, 0x10], "the background under alpha 0");
+
+    planes.address_format = scanout::ADDRESS_GPU_TILED;
+    scene.layers[0] = Some(planes);
+    let mut warned = Vec::new();
+    scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("G162"), "{warned:?}");
 }
 
 fn fourcc_of(code: &[u8; 4]) -> u32 {
