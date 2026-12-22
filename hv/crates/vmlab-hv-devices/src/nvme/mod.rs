@@ -48,8 +48,8 @@ const MSIX_PBA: u64 = 0x3000;
 /// I/O queue pairs, and so the highest I/O queue identifier.
 const IO_QUEUES: usize = 64;
 const MAX_ENTRIES: u32 = (CAP & 0xffff) as u32 + 1;
-/// MDTS 7: 2^7 pages of the minimum page size, 4 KiB.
-const MDTS_BYTES: u64 = 4096 << 7;
+/// MDTS where no other is set: 2^7 pages of the minimum page size, 4 KiB.
+const MDTS: u8 = 7;
 /// NN where no other count is set: namespaces 2 to 256 are inactive.
 const NAMESPACES: u32 = 256;
 /// The vendor admin opcodes that [`Nvme::with_apple_vendor_commands`]
@@ -290,6 +290,9 @@ pub struct Nvme {
     /// The LBA format of the namespace: the index in the table of
     /// identify namespace, 0 (512-byte blocks) or 4 (4096-byte blocks).
     lba_format: u8,
+    /// MDTS of identify controller: a command moves at most 2^`mdts` pages
+    /// of 4 KiB.
+    mdts: u8,
     /// Linear submission queues (card Z11, the ANS2 front of `apple/
     /// ans.rs`): the submission doorbells of the ring are ignored, and a
     /// command runs when [`Nvme::linear_submit`] names its slot.
@@ -436,6 +439,7 @@ impl Nvme {
             namespaces: NAMESPACES,
             apple_vendor: false,
             lba_format: 0,
+            mdts: MDTS,
             linear: false,
             flush_wake: None,
             flushing: None,
@@ -494,6 +498,13 @@ impl Nvme {
         }
         self.lba_format = 4;
         Ok(self)
+    }
+
+    /// The same controller with MDTS `mdts` in identify controller, which is
+    /// also the limit that it holds a read and a write to (card #2927).
+    pub fn with_mdts(mut self, mdts: u8) -> Self {
+        self.mdts = mdts;
+        self
     }
 
     /// Note each command of the linear queues in `recorder` (card #2927).
@@ -1361,7 +1372,7 @@ impl Nvme {
         ascii(&mut d[64..72], b"1.0");
         d[72] = 6;
         d[73..76].copy_from_slice(&[0x00, 0x54, 0x52]);
-        d[77] = 7;
+        d[77] = self.mdts;
         d[80..84].copy_from_slice(&VS.to_le_bytes());
         let oaes: u32 = if self.event_notices { 0x100 } else { 0 };
         d[92..96].copy_from_slice(&oaes.to_le_bytes());
@@ -1617,7 +1628,7 @@ impl Nvme {
     fn read_write(&mut self, command: &Command) -> u16 {
         let write = command.opcode == 0x01;
         let count = u64::from(command.cdw[2] & 0xffff) + 1;
-        if count * self.block() > MDTS_BYTES {
+        if count * self.block() > 4096 << self.mdts {
             return status::INVALID_FIELD;
         }
         let (slba, count) = match self.range(command) {

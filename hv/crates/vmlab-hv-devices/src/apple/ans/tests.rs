@@ -727,6 +727,47 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
     assert!(rig.line.0.load(Ordering::SeqCst));
 }
 
+/// Card #2927: a write and a read of 129 blocks of 4096 bytes (516 KiB), as
+/// the driver of macOS sends them (the count is from the recorder's line of
+/// a boot), and of 256 blocks, the limit that identify controller gives.
+/// Before the fix the controller refused all of them with Invalid Field.
+#[test]
+fn a_transfer_of_up_to_one_mebibyte_runs_and_a_larger_one_is_refused() {
+    let mut rig = Rig::new();
+    let disk = MemoryDisk(Arc::new(StdMutex::new(vec![0; 4 << 20])));
+    rig.ans = Rig::ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(rig.complete(0, 2), Some((0, 0)));
+    assert_eq!(rig.get(DATA + 77, 1), [8], "MDTS");
+
+    // The pages of the data, from 8 MiB on, and their list.
+    let source = RAM + (8 << 20);
+    let target = RAM + (12 << 20);
+    let bytes: Vec<u8> = (0..1usize << 20).map(|at| (at / 4096 + at) as u8).collect();
+    rig.put(source, &bytes);
+    let list = |rig: &Rig, base: u64| {
+        for page in 1..257u64 {
+            rig.put(LIST + 8 * (page - 1), &(base + page * 4096).to_le_bytes());
+        }
+    };
+    for blocks in [129u32, 256] {
+        let len = blocks as usize * 4096;
+        list(&rig, source);
+        rig.submit(1, 1, 0x01, 1, (source, LIST), [0, 0, blocks - 1, 0, 0, 0]);
+        assert_eq!(rig.complete(1, 64), Some((1, 0)), "a write of {blocks}");
+        assert_eq!(disk.0.lock().unwrap()[..len], bytes[..len]);
+        list(&rig, target);
+        rig.submit(1, 2, 0x02, 1, (target, LIST), [0, 0, blocks - 1, 0, 0, 0]);
+        assert_eq!(rig.complete(1, 64), Some((2, 0)), "a read of {blocks}");
+        assert_eq!(rig.get(target, len), bytes[..len]);
+    }
+    rig.submit(1, 3, 0x01, 1, (source, LIST), [0, 0, 256, 0, 0, 0]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0x4002)), "257 blocks");
+}
+
 /// Card #2927: the recorder tells a command that runs from one whose
 /// completion the guest has not consumed, and keeps the finished ones.
 #[test]

@@ -31,7 +31,8 @@
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
 //!   (the IOP power state `ON`), and 0 otherwise.
 //! - **The controller** is the NVMe core with one namespace on the disk.
-//!   Identify controller counts [`NAMESPACES`], the others inactive, and
+//!   Identify controller counts [`NAMESPACES`], the others inactive, MDTS
+//!   is [`MDTS`] (card #2927), and
 //!   the vendor commands of Apple's driver complete and do nothing
 //!   ([`Nvme::with_apple_vendor_commands`]; card #2782, stop S5).
 //!   It enables only while the coprocessor is on: a write of CC.EN before
@@ -135,6 +136,14 @@ pub const MODEL: &str = "vmlab-hv ANS2";
 /// was run with, and Linux and m1n1 use namespace 1 whatever the count.
 pub const NAMESPACES: u32 = 3;
 
+/// MDTS of identify controller: 2^8 pages of 4 KiB, so 1 MiB a command
+/// (card #2927). Public reports of smartctl on the M1's own SSD (the models
+/// AP0256Q and AP1024Q) name a "Maximum Data Transfer Size" of 256 pages.
+/// The driver of macOS sends commands above the 512 KiB of the NVMe core's
+/// QEMU model, and the controller refused them with Invalid Field: the
+/// guest lost those writes.
+pub const MDTS: u8 = 8;
+
 /// The application endpoint of the coprocessor's endpoint map (MC12c, stop
 /// S4): the first number that RTKit gives an application (T2, m1n1's
 /// `proxyclient/m1n1/fw/asc`, where the endpoints of a service end at 0x1f).
@@ -230,6 +239,7 @@ impl Ans {
         .without_event_notices()
         .with_namespace_count(NAMESPACES)
         .with_apple_vendor_commands()
+        .with_mdts(MDTS)
         .with_4k_blocks()?;
         Ok(Self {
             asc: Asc::new(format!("{id}/asc"), rtkit),
