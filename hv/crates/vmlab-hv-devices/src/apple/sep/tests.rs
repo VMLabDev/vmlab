@@ -739,6 +739,16 @@ fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
             assert_eq!(exchange(sep, ring), [ring]);
         }
     }
+    // Each sleep gates the SEP's power domain once, and each wake opens it.
+    let states = Arc::new(Mutex::new(Vec::new()));
+    sep.set_power_hook({
+        let states = states.clone();
+        move |on| states.lock().unwrap().push(on)
+    });
+    for request in [sleep, sleep, sleep] {
+        exchange(&mut sep, request);
+    }
+    assert_eq!(*states.lock().unwrap(), [false, true, false]);
     // A reset ends a sleep.
     exchange(&mut sep, sleep);
     sep.reset().unwrap();

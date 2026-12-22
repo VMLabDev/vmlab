@@ -140,7 +140,8 @@
 //!   the six messages that the key store sends by itself.
 //! - **The sleep and the shutdown (T5, T6; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
-//!   holds, wakes the SEP, which says [`WAKE`]. The xART control endpoint
+//!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
+//!   ([`Sep::set_power_hook`]), which the kernel waits for (stop G142). The xART control endpoint
 //!   answers the two requests of a shutdown, [`XARS_UNMOUNT`] and
 //!   [`XARS_FLUSH`]. The model keeps no xART state, so its "done" is true:
 //!   nothing is left to write.
@@ -176,6 +177,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
+use crate::apple::pmgr::PowerHook;
 use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the block: the first `reg` range of `/arm-io/sep` in the
@@ -957,6 +959,9 @@ pub struct Sep {
     unanswered: u64,
     /// The last message that got no reply, as the log line names it.
     last_unanswered: Option<SepMessage>,
+    /// Told `false` when the SEP goes to sleep and gates its own power
+    /// domain, `true` when it wakes.
+    power: Option<PowerHook>,
     id: String,
 }
 
@@ -971,6 +976,7 @@ impl Sep {
             answered: 0,
             unanswered: 0,
             last_unanswered: None,
+            power: None,
             id: id.into(),
         }
     }
@@ -979,6 +985,11 @@ impl Sep {
     /// `interrupts` (mark D, the module's text).
     pub fn set_irqs(&mut self, irqs: [Arc<dyn IrqLine>; 4]) {
         self.mailbox.set_irqs(irqs);
+    }
+
+    /// Wire the power domain of the SEP.
+    pub fn set_power_hook(&mut self, hook: impl FnMut(bool) + Send + 'static) {
+        self.power = Some(Box::new(hook));
     }
 
     /// How many messages of the AP got an answer, and how many got none.
@@ -1022,6 +1033,7 @@ impl Sep {
             } = message;
             let what = describe(message);
             let before = self.boot.stage;
+            let asleep = self.boot.asleep;
             let Some(replies) = answer(&mut self.boot, message) else {
                 self.unanswered += 1;
                 self.last_unanswered = Some(message);
@@ -1085,6 +1097,11 @@ impl Sep {
                     self.boot.firmware,
                     self.boot.shared_memory
                 );
+            }
+            if self.boot.asleep != asleep
+                && let Some(power) = &mut self.power
+            {
+                power(asleep);
             }
             for reply in replies {
                 if self.waiting.len() < WAITING {

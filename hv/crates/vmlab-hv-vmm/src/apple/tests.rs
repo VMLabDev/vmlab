@@ -613,8 +613,8 @@ fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log()
 /// machine's bus, as words of 32 bits.
 #[test]
 fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
-    use vmlab_hv_devices::apple::mailbox;
     use vmlab_hv_devices::apple::sep::{self, SepMessage};
+    use vmlab_hv_devices::apple::{mailbox, pmgr};
     let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path());
     assert!(
@@ -715,6 +715,29 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
     let mut word = [0xffu8; 4];
     bus.read(map::SEP + sep::SIZE - 4, &mut word);
     assert_eq!(word, [0; 4]);
+    // Card #2962: the SEP boots, and at its sleep the actual state of its
+    // domain in the power manager is 0 until the next message wakes it.
+    let domain = || {
+        let mut word = [0u8; 4];
+        bus.read(map::PMGR + pmgr::PS_SEP, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let request = |endpoint, kind, param| {
+        send(SepMessage {
+            endpoint,
+            kind,
+            param,
+            ..Default::default()
+        })
+    };
+    request(sep::ROM_ENDPOINT, sep::ROM_BOOT_TZ0, 0);
+    request(sep::ROM_ENDPOINT, sep::ROM_BOOT_IMG4, 0);
+    request(sep::SHMEM_ENDPOINT, sep::SHMEM_SET, 0);
+    assert_eq!(domain(), 0xff);
+    request(sep::CONTROL_ENDPOINT, sep::CONTROL_SLEEP, 2);
+    assert_eq!(domain(), 0x0f);
+    request(sep::CONTROL_ENDPOINT, 0, 0);
+    assert_eq!(domain(), 0xff);
     // A reset of the machine clears the control's bit and a waiting reply.
     send(SepMessage {
         endpoint: sep::ROM_ENDPOINT,
