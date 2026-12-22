@@ -227,6 +227,10 @@ pub struct Shader {
     /// The render targets a fragment shader reads as input attachments
     /// (GZ9b).
     pub attachments: Vec<u32>,
+    /// G86: the render targets a fragment shader reads at places of the
+    /// tile that it names, each from a copy of the attachment made before
+    /// the draw ([`translate::TILE_COPY_BINDING`]).
+    pub tile_copies: Vec<u32>,
     /// The render targets a fragment shader writes, each with the
     /// components it writes (GZ31i, `translate::Output::mask`): the host
     /// attachment's write mask, so a component outside a `st_tile`'s mask
@@ -332,6 +336,7 @@ impl Shader {
             heap: Vec::new(),
             push: false,
             attachments: Vec::new(),
+            tile_copies: Vec::new(),
             writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
@@ -982,6 +987,19 @@ impl Plan {
     /// primitive at a time.
     pub fn reads_tile(&self, d: &Draw) -> bool {
         !self.shaders[d.fs].attachments.is_empty()
+    }
+
+    /// G86: the render targets that the plan's fragment shaders read at
+    /// places of the tile, each once, from a copy of the attachment.
+    pub fn tile_copies(&self) -> Vec<u32> {
+        let mut rts: Vec<u32> = self
+            .draws
+            .iter()
+            .flat_map(|d| self.shaders[d.fs].tile_copies.iter().copied())
+            .collect();
+        rts.sort_unstable();
+        rts.dedup();
+        rts
     }
 
     /// GZ33c: whether the fragment shader of `d` reads the depth and
@@ -2606,6 +2624,21 @@ pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     n
 }
 
+/// The components each render target takes from a fragment shader
+/// ([`Shader::writes`]). G86: a shader that reads places of the tile and
+/// has no output for a target leaves it as it is.
+fn writes_of(i: &translate::Interface, targets: &[Target]) -> Vec<(u32, u32)> {
+    let mut writes: Vec<(u32, u32)> = i.outputs.iter().map(|o| (o.rt, o.mask)).collect();
+    if !i.tile_copies.is_empty() {
+        for t in targets {
+            if writes.iter().all(|(rt, _)| *rt != t.index) {
+                writes.push((t.index, 0));
+            }
+        }
+    }
+    writes
+}
+
 /// The shader of `source`, translated, with its uniforms, textures and
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
@@ -2746,6 +2779,13 @@ fn build(
             tile: tile_map,
             samples: tile.samples,
             varyings: cf.0.clone(),
+            // G86: the tile, for a program that addresses it.
+            tile_place: fragment.tile_size.filter(|_| !tile.layered).map(|size| {
+                translate::TilePlace {
+                    tile: size,
+                    target: (fragment.width, fragment.height),
+                }
+            }),
             uvs_varyings: true,
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
@@ -2860,6 +2900,16 @@ fn build(
                     unstored.push(*class);
                 }
             }
+            // G86: the copy is of a stored attachment, in its class.
+            for c in &i.tile_copies {
+                let format = targets.iter().find(|t| t.index == c.slot).map(|t| t.format);
+                if format.map(background::class) != Some(c.class) {
+                    return Err(format!(
+                        "{what} at {va:#x} reads places of the tile of render target {} as {:?}, which is {format:?} (G86)",
+                        c.slot, c.class
+                    ));
+                }
+            }
             for o in i
                 .outputs
                 .iter()
@@ -2928,7 +2978,8 @@ fn build(
         flat: flat.map(|x| (x.location, x.component)).collect(),
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
-        writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),
+        tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
+        writes: writes_of(i, targets),
         unstored,
         varyings,
         flat_last: cf.1,

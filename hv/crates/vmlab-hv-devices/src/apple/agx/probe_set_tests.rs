@@ -207,6 +207,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         heap: Vec::new(),
         push,
         attachments: Vec::new(),
+        tile_copies: Vec::new(),
         writes: Vec::new(),
         unstored: Vec::new(),
         varyings: Vec::new(),

@@ -153,6 +153,25 @@ pub const INPUT_ATTACHMENT_BINDING: u32 = 96;
 pub const DEPTH_INPUT_BINDING: u32 = 104;
 /// The binding of the stencil attachment it reads for the stencil test.
 pub const STENCIL_INPUT_BINDING: u32 = 105;
+/// The binding of the copy of render target `rt` that an `ld_tile` at an
+/// explicit place of the tile reads (G86, [`TilePlace`]):
+/// `TILE_COPY_BINDING + rt`, a sampled image the renderer copies from the
+/// attachment before the draw.
+pub const TILE_COPY_BINDING: u32 = 112;
+
+/// G86 (card #2957), mark TR: what a fragment program that addresses the
+/// tile by thread needs of its render pass. The program is drawn as one
+/// rectangle a tile, reads `thread_in_threadgroup`, the pixel in its tile,
+/// and loads the pixels of the tile that it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TilePlace {
+    /// The width and height of a tile in pixels, each a power of two.
+    pub tile: (u32, u32),
+    /// The width and height of the render targets. A tile at the right or
+    /// bottom edge reaches past them, and what it holds there is in no
+    /// source, so a load there gives the nearest pixel of the target.
+    pub target: (u32, u32),
+}
 
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +241,9 @@ pub struct Bindings {
     pub target_components: Vec<(u32, u32)>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
+    /// G86: the tile of the render pass, for a program that addresses it;
+    /// `None` when the renderer does not know it.
+    pub tile_place: Option<TilePlace>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
     /// as the renderer links a draw's two shaders (GZ9b), not Mesa's
     /// `gl_varying_slot`: component `c` of the binding is the input at
@@ -524,6 +546,9 @@ pub struct Interface {
     /// ([`ZsTests`]).
     pub depth_input: bool,
     pub stencil_input: bool,
+    /// G86: the copy of each render target that the program reads at an
+    /// explicit place of the tile, its binding [`TILE_COPY_BINDING`]` + rt`.
+    pub tile_copies: Vec<Image>,
     /// The UVS indices of the user varyings a vertex program writes, each
     /// a scalar output at [`uvs_place`] of it (GZ9b).
     pub varyings: Vec<u32>,
@@ -1508,6 +1533,10 @@ impl<'a> Tx<'a> {
                         Some(code) if alone => self.thread_alone(code),
                         Some(80) => self.pixel(0),
                         Some(81) => self.pixel(1),
+                        // G86: the pixel in its tile.
+                        Some(sr @ (48 | 49)) if self.stage == Stage::Fragment => {
+                            self.pixel_in_tile(sr - 48).map_err(|w| bad(&w))?
+                        }
                         // GZ26b2b: the layer of the tile, which Mesa's
                         // background and end-of-tile programs of a
                         // layered render pass read

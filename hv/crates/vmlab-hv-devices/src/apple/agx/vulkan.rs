@@ -5874,6 +5874,29 @@ impl Gpu {
                     *slot = view;
                 }
             }
+            // G86: the copy of each render target that a draw reads at
+            // places of the tile, made before each such draw.
+            let copies: Vec<(u32, usize)> = draws
+                .map_or_else(Vec::new, |(plan, _)| plan.tile_copies())
+                .into_iter()
+                .map(|rt| {
+                    let at = targets.iter().position(|t| t.index == rt);
+                    at.map(|at| (rt, at))
+                        .ok_or_else(|| format!("no render target {rt} to copy (G86)"))
+                })
+                .collect::<Result<_, String>>()?;
+            if !copies.is_empty() && (ms || layers > 1) {
+                return Err(
+                    "a read at places of the tile, of a multisampled or layered render pass (G86)"
+                        .into(),
+                );
+            }
+            let copies_at = images.len();
+            for (_, at) in &copies {
+                let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+                let made = self.image(&targets[*at], usage)?;
+                images.push(made);
+            }
             // GZ25d: an attachment for each render target a draw reads
             // that the job does not store (blending into an attachment of
             // `storeOp` DONT_CARE), of the render area, cleared to zero,
@@ -5962,6 +5985,7 @@ impl Gpu {
                 );
                 if let Some((plan, _)) = draws {
                     for d in &plan.draws {
+                        images_n += plan.shaders[d.fs].tile_copies.len() as u64;
                         for sh in [d.vs, d.fs] {
                             images_n += plan.shaders[sh].textures.len() as u64;
                             samplers_n += plan.shaders[sh].samplers.len() as u64;
@@ -6083,6 +6107,30 @@ impl Gpu {
                                 .dst_set(sets[0])
                                 .dst_binding(vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt)
                                 .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
+                                .image_info(info),
+                        );
+                    }
+                    // G86: and the copies of those it reads at places of
+                    // the tile.
+                    let copied: Vec<(u32, [vk::DescriptorImageInfo; 1])> = copies
+                        .iter()
+                        .zip(&images[copies_at..])
+                        .filter(|((rt, _), _)| plan.shaders[d.fs].tile_copies.contains(rt))
+                        .map(|((rt, _), (_, view, _))| {
+                            (
+                                *rt,
+                                [vk::DescriptorImageInfo::default()
+                                    .image_view(*view)
+                                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)],
+                            )
+                        })
+                        .collect();
+                    for (rt, info) in &copied {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(sets[0])
+                                .dst_binding(vmlab_hv_agx::translate::TILE_COPY_BINDING + rt)
+                                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                                 .image_info(info),
                         );
                     }
@@ -7055,9 +7103,25 @@ impl Gpu {
                             // stores, Mesa's transform feedback, which the
                             // GL driver may draw again from the captured
                             // buffer in the same job.
-                            if plan.resumes_before(n) {
+                            let copied = &plan.shaders[draw.fs].tile_copies;
+                            if plan.resumes_before(n) || !copied.is_empty() {
                                 d.cmd_end_rendering(cb);
                                 self.store_barrier(cb);
+                                // G86: what the attachments hold now, for
+                                // a draw that reads places of the tile.
+                                for ((_, at), copy) in copies
+                                    .iter()
+                                    .zip(&images[copies_at..])
+                                    .filter(|((rt, _), _)| copied.contains(rt))
+                                {
+                                    self.copy_attachment(
+                                        cb,
+                                        &images[*at],
+                                        copy,
+                                        draw_layout,
+                                        (targets[*at].width, targets[*at].height),
+                                    );
+                                }
                                 d.cmd_begin_rendering(cb, &again);
                             }
                             let query = query_of.get(n).copied().flatten();
@@ -8367,6 +8431,13 @@ impl Gpu {
                                 vk::DescriptorType::INPUT_ATTACHMENT,
                             )
                         }));
+                        // G86: the copies it reads at places of the tile.
+                        bindings.extend(shader.tile_copies.iter().map(|rt| {
+                            binding(
+                                vmlab_hv_agx::translate::TILE_COPY_BINDING + rt,
+                                vk::DescriptorType::SAMPLED_IMAGE,
+                            )
+                        }));
                         // GZ33c: the depth and stencil it tests against.
                         for (on, at) in [
                             (
@@ -9600,6 +9671,85 @@ impl Gpu {
                 vk::AccessFlags::TRANSFER_READ,
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 vk::PipelineStageFlags::TRANSFER,
+            );
+        }
+    }
+
+    /// G86: copies what the attachment `from` holds, in `layout` outside a
+    /// rendering, into the sampled image `to`, and puts `from` back.
+    unsafe fn copy_attachment(
+        &self,
+        cb: vk::CommandBuffer,
+        from: &(vk::Image, vk::ImageView, vk::DeviceMemory),
+        to: &(vk::Image, vk::ImageView, vk::DeviceMemory),
+        layout: vk::ImageLayout,
+        extent: (u32, u32),
+    ) {
+        use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
+        let (from, to) = (std::slice::from_ref(from), std::slice::from_ref(to));
+        let drawn = A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE;
+        let draws = S::COLOR_ATTACHMENT_OUTPUT | S::FRAGMENT_SHADER;
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            self.barrier(
+                cb,
+                from,
+                layout,
+                L::TRANSFER_SRC_OPTIMAL,
+                A::COLOR_ATTACHMENT_WRITE,
+                A::TRANSFER_READ,
+                S::COLOR_ATTACHMENT_OUTPUT,
+                S::TRANSFER,
+            );
+            // An earlier draw may have read what an earlier copy wrote.
+            self.barrier(
+                cb,
+                to,
+                L::UNDEFINED,
+                L::TRANSFER_DST_OPTIMAL,
+                A::SHADER_READ,
+                A::TRANSFER_WRITE,
+                S::FRAGMENT_SHADER,
+                S::TRANSFER,
+            );
+            let layers = vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .layer_count(1);
+            self.device.cmd_copy_image(
+                cb,
+                from[0].0,
+                L::TRANSFER_SRC_OPTIMAL,
+                to[0].0,
+                L::TRANSFER_DST_OPTIMAL,
+                &[vk::ImageCopy::default()
+                    .src_subresource(layers)
+                    .dst_subresource(layers)
+                    .extent(vk::Extent3D {
+                        width: extent.0,
+                        height: extent.1,
+                        depth: 1,
+                    })],
+            );
+            self.barrier(
+                cb,
+                to,
+                L::TRANSFER_DST_OPTIMAL,
+                L::SHADER_READ_ONLY_OPTIMAL,
+                A::TRANSFER_WRITE,
+                A::SHADER_READ,
+                S::TRANSFER,
+                S::FRAGMENT_SHADER,
+            );
+            self.barrier(
+                cb,
+                from,
+                L::TRANSFER_SRC_OPTIMAL,
+                layout,
+                A::TRANSFER_READ,
+                drawn | A::INPUT_ATTACHMENT_READ,
+                S::TRANSFER,
+                draws,
             );
         }
     }

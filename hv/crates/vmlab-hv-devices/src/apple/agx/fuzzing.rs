@@ -587,6 +587,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 tile: vec![(0, 0)],
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
                 varyings: Vec::new(),
+                tile_place: None,
                 uvs_point_size: Some(4),
                 uvs_layer: None,
                 uvs_clip: None,
@@ -674,6 +675,7 @@ pub fn shaders(data: &[u8]) -> bool {
         sampler_count: 0,
         multisamplectl: 0,
         oclqry_base: 0,
+        tile_size: None,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let mut targets = targets;
