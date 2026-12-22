@@ -269,17 +269,48 @@ const NESTED_MSR_BITMAP: u32 = 1 << 19;
 /// Leaf 0xA EBX: the enlightened VMCS has the PERF_GLOBAL_CTRL fields.
 const NESTED_PERF_GLOBAL_CTRL: u32 = 1;
 
-/// Whether these vCPUs get the enlightened VMCS: a nested machine that sees
-/// VMX, with the VP assist page (`Vapic`) it is announced through. Without
-/// it each VMREAD and VMWRITE of the Windows hypervisor is an exit on a host
-/// without shadow VMCS, which is a KVM that is nested itself (WSL 2).
-fn wants_enlightened_vmcs(cpuid: &CpuId, policy: CpuPolicy, features: &[HyperV]) -> bool {
-    policy == CpuPolicy::Nested
-        && features.contains(&HyperV::Vapic)
+/// CPUID 0x80000007 EDX: the TSC runs at one rate in every power state.
+const INVARIANT_TSC: u32 = 1 << 8;
+
+/// What a nested VMX machine is offered so that the Windows hypervisor and
+/// the Windows above it leave the guest less often.
+#[derive(Debug, PartialEq, Eq)]
+struct NestedOffer {
+    /// Without it each VMREAD and VMWRITE of the Windows hypervisor is an
+    /// exit on a host without shadow VMCS, which is a KVM that is nested
+    /// itself (WSL 2). It is announced through the VP assist page (`Vapic`).
+    enlightened_vmcs: bool,
+    /// Without it Windows 11 reads its clock through an MSR that its own
+    /// hypervisor catches: nine of ten nested exits.
+    invariant_tsc: bool,
+}
+
+fn nested_offer(
+    cpuid: &CpuId,
+    policy: CpuPolicy,
+    features: &[HyperV],
+    host_invariant_tsc: bool,
+) -> NestedOffer {
+    let nested_vmx = policy == CpuPolicy::Nested
         && cpuid
             .as_slice()
             .iter()
-            .any(|e| e.function == 1 && e.ecx & (1 << 5) != 0)
+            .any(|e| e.function == 1 && e.ecx & (1 << 5) != 0);
+    NestedOffer {
+        enlightened_vmcs: nested_vmx && features.contains(&HyperV::Vapic),
+        invariant_tsc: nested_vmx && features.contains(&HyperV::Time) && host_invariant_tsc,
+    }
+}
+
+/// Show the invariant TSC, which `filter_cpuid` hides from every machine. The
+/// vCPU runs at the host's frequency, and a snapshot restores only at the
+/// frequency it was taken with, so the rate the guest sees never changes.
+fn offer_invariant_tsc(cpuid: &mut CpuId) {
+    for entry in cpuid.as_mut_slice() {
+        if entry.function == 0x8000_0007 {
+            entry.edx |= INVARIANT_TSC;
+        }
+    }
 }
 
 /// Offer the enlightened VMCS of `version` (the TLFS range: lowest in the low
@@ -353,7 +384,11 @@ pub fn configure_vcpu(
         })
         .map_err(|e| VmmError::ioctl("KVM_ENABLE_CAP(HYPERV_SYNIC2)", e))?;
     }
-    if wants_enlightened_vmcs(&base, policy, features)
+    let offer = nested_offer(&base, policy, features, crate::host::invariant_tsc());
+    if offer.invariant_tsc {
+        offer_invariant_tsc(&mut cpuid);
+    }
+    if offer.enlightened_vmcs
         && let Some(version) = enable_enlightened_vmcs(kvm, vcpu)?
     {
         offer_enlightened_vmcs(&mut cpuid, &supported, version, features);
@@ -580,19 +615,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_nested_vmx_machine_with_the_assist_page_gets_the_enlightened_vmcs() {
-        let wants = wants_enlightened_vmcs;
-        assert!(wants(&leaf1(true), CpuPolicy::Nested, WINDOWS_FEATURES));
-        assert!(!wants(&leaf1(true), CpuPolicy::Host, WINDOWS_FEATURES));
+    fn only_a_nested_vmx_machine_is_offered_what_its_hypervisor_needs() {
+        let offer = |vmx, policy, features: &[HyperV], host_tsc| {
+            let offer = nested_offer(&leaf1(vmx), policy, features, host_tsc);
+            (offer.enlightened_vmcs, offer.invariant_tsc)
+        };
+        let nested = CpuPolicy::Nested;
+        assert_eq!(offer(true, nested, WINDOWS_FEATURES, true), (true, true));
+        assert_eq!(
+            offer(true, CpuPolicy::Host, WINDOWS_FEATURES, true),
+            (false, false)
+        );
         // An AMD host, or one with nested virtualization off.
-        assert!(!wants(&leaf1(false), CpuPolicy::Nested, WINDOWS_FEATURES));
-        // `hyperv = false`, and a set without the VP assist page.
-        assert!(!wants(&leaf1(true), CpuPolicy::Nested, &[]));
-        assert!(!wants(
-            &leaf1(true),
-            CpuPolicy::Nested,
-            &[HyperV::Vpindex, HyperV::Tlbflush]
-        ));
+        assert_eq!(offer(false, nested, WINDOWS_FEATURES, true), (false, false));
+        // `hyperv = false`.
+        assert_eq!(offer(true, nested, &[], true), (false, false));
+        // Each follows the enlightenment it goes with, and the TSC the host.
+        assert_eq!(offer(true, nested, &[HyperV::Vapic], true), (true, false));
+        assert_eq!(offer(true, nested, &[HyperV::Time], true), (false, true));
+        assert_eq!(offer(true, nested, WINDOWS_FEATURES, false), (true, false));
+    }
+
+    #[test]
+    fn the_invariant_tsc_is_one_bit_of_one_leaf() {
+        let entry = |function, edx| kvm_cpuid_entry2 {
+            function,
+            edx,
+            ..Default::default()
+        };
+        let mut cpuid =
+            CpuId::from_entries(&[entry(0x8000_0007, 2), entry(0x8000_0008, 0)]).unwrap();
+        offer_invariant_tsc(&mut cpuid);
+        assert_eq!(cpuid.as_slice()[0].edx, 0x102);
+        assert_eq!(cpuid.as_slice()[1].edx, 0);
     }
 
     #[test]
@@ -629,7 +684,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
-    fn a_nested_vmx_vcpu_is_given_the_enlightened_vmcs() {
+    fn a_nested_vmx_vcpu_is_given_the_enlightened_vmcs_and_the_invariant_tsc() {
         for policy in [CpuPolicy::Host, CpuPolicy::Nested] {
             let Some(vm) = kvm() else { return };
             let vcpu = vm.create_vcpu_with_policy(0, 1, policy).unwrap();
@@ -637,8 +692,14 @@ mod tests {
             configure_vcpu(&vm.kvm, &vcpu, policy, WINDOWS_FEATURES).unwrap();
             let cpuid = vcpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
             let nested = hyperv_leaf(&cpuid, 0xa).0;
-            if policy == CpuPolicy::Host
-                || crate::kvm::feature_control(base.as_slice()).is_none()
+            let vmx = policy == CpuPolicy::Nested
+                && crate::kvm::feature_control(base.as_slice()).is_some();
+            let invariant = cpuid
+                .as_slice()
+                .iter()
+                .any(|e| e.function == 0x8000_0007 && e.edx & INVARIANT_TSC != 0);
+            assert_eq!(invariant, vmx && crate::host::invariant_tsc(), "{policy:?}");
+            if !vmx
                 || vm
                     .kvm
                     .check_extension_raw(kvm_bindings::KVM_CAP_HYPERV_ENLIGHTENED_VMCS as _)
