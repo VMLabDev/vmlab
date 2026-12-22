@@ -2824,12 +2824,36 @@ type Staged = (
 
 /// The device information that the PMP's firmware writes at
 /// `Configure` (card #2871): from the property `perf-domains` of the
-/// tree's `/arm-io/pmgr`, the guest's own names; empty without one.
-fn pmp_device_information(adt: &Node) -> Vec<u8> {
-    adt.at("/arm-io/pmgr")
+/// tree's `/arm-io/pmgr`, the guest's own names; empty without one. With
+/// the description's `apple_pmp_clpc_name` (card #2915), the user's, the
+/// CLPC's device name is one more record of the second list. The name is
+/// a secret of the user's: no log line or error holds it, only whether it
+/// is set.
+fn pmp_device_information(adt: &Node, desc: &MachineDescription) -> Result<Vec<u8>, VmmError> {
+    let clpc = match &desc.apple_pmp_clpc_name {
+        None => {
+            log::info!(
+                "PMP: CLPC device name unset in the host config; the second CPU cluster stays idle \
+                 (see the manual)"
+            );
+            None
+        }
+        Some(name) => {
+            let bytes = name.bytes().ok_or_else(|| {
+                invalid(format!(
+                    "apple_pmp_clpc_name is set and is not {} printable ASCII characters",
+                    vmlab_hv_proto::machine::ApplePmpName::LEN
+                ))
+            })?;
+            log::info!("PMP: CLPC device name set; the PMP's device information carries it");
+            Some(bytes)
+        }
+    };
+    Ok(adt
+        .at("/arm-io/pmgr")
         .and_then(|node| node.property(pmp::PERF_DOMAINS))
-        .map(pmp::device_information)
-        .unwrap_or_default()
+        .map(|domains| pmp::device_information(domains, clpc))
+        .unwrap_or_default())
 }
 
 fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
@@ -3182,7 +3206,7 @@ fn kernel_collection_images(
         })
         .transpose()?;
     let remaps = dart_remaps(&adt);
-    let device_info = pmp_device_information(&adt);
+    let device_info = pmp_device_information(&adt, desc)?;
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
