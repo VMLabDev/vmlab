@@ -4964,16 +4964,24 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
-                    if let Some(d) = plan.draws.iter().find(|d| {
-                        d.topology == Topology::Rectangles
-                            && 4 + plan.shaders[d.vs].varyings.len() as u32
-                                > self.features.geometry_components
+                    if let Some(why) = plan.draws.iter().find_map(|d| {
+                        let vs = &plan.shaders[d.vs];
+                        // The position, and the layer beside the varyings.
+                        let gives = 4 + vs.varyings.len() + usize::from(vs.layer);
+                        let most = self.features.geometry_components;
+                        if d.topology != Topology::Rectangles {
+                            None
+                        } else if gives as u32 > most {
+                            Some(format!("gives out {gives} components, past the {most} of a geometry shader"))
+                        } else if vs.layer && vs.layer_varying.is_none() {
+                            Some("writes the layer at no place a geometry shader reads".into())
+                        } else {
+                            None
+                        }
                     }) =>
                 {
                     Err(format!(
-                        "a draw of rectangles whose vertex shader gives out {} components, past the {} of a geometry shader on {} (G61)",
-                        4 + plan.shaders[d.vs].varyings.len(),
-                        self.features.geometry_components,
+                        "a draw of rectangles whose vertex shader {why}, on {} (G61)",
                         self.name
                     ))
                 }
@@ -8346,6 +8354,7 @@ impl Gpu {
                             flat: &fs.flat,
                             provoking_last,
                             primitive_id: fs.primitive_id,
+                            layer: vs.layer_varying,
                         })
                     })
                 };

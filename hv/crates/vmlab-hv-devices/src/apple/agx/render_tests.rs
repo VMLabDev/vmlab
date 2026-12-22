@@ -2943,12 +2943,84 @@ fn a_draw_of_rectangles_fills_the_box_of_each_three_corners() {
     drop(renderer);
 }
 
+/// The PPP record `old` with the second word of each face, of the object
+/// type 7, behind the face: the header, the fragment control and the two
+/// faces are its first four words. The header's bits 3 and 6 name the
+/// second words.
+fn rectangle_record(old: &[u8]) -> Vec<u8> {
+    let face2 = super::vdm_tests::pack("Fragment face 2", &[("Object type", 7)]);
+    let mut record = old[..12].to_vec();
+    record[0] |= 1 << 3 | 1 << 6;
+    record.extend(&face2);
+    record.extend(&old[12..16]);
+    record.extend(&face2);
+    record.extend(&old[16..]);
+    record
+}
+
+/// G61 (card #2943), mark TR: a draw of rectangles whose vertex shader
+/// writes the layer and viewport word draws in the viewport that the word
+/// names, with that viewport's scissor, all four corners.
+#[test]
+fn a_rectangle_lands_in_the_viewport_its_vertex_shader_names() {
+    use super::vdm_tests::Stream;
+    for (word, right) in [(0, false), (0x0001_0000, true)] {
+        let scene = two_viewport_scene(Some(word));
+        let write = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(more_phys(va)))
+                .unwrap();
+        };
+        let corners: Vec<u8> = [-0.5f32, -0.5, 0.5, -0.5, -0.5, 0.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        write(VERTICES, &corners);
+        // The scene's record: its words, and the two.
+        let words = 1 + 1 + 1 + 1 + 1 + 1 + 2 * 6 + 1 + 1 + 4 + 2;
+        let record = rectangle_record(&read(&scene, RECORDS, 4 * (words - 2)));
+        write(RECORDS, &record);
+        let mut s = Stream::new();
+        s.barrier(false)
+            .vertex_shader(VS_WORDS - fuzzing::UVA, 6)
+            .ppp((RECORDS, words as u64))
+            .draw(13, 3, 0)
+            .terminate();
+        write(STREAM, &s.words);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{word:#x}: {notes:?}");
+        // The middle half of a viewport half the framebuffer wide; the
+        // right one's scissor keeps the top half of the rows.
+        let half = WIDTH / 2;
+        let x0 = if right { half } else { 0 };
+        let bottom = if right { HEIGHT / 2 } else { HEIGHT };
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let (px, py) = (x as f32 + 0.5 - x0 as f32, y as f32 + 0.5);
+                let within = |p: f32, side: u32| {
+                    let side = side as f32;
+                    p > side * 0.25 && p < side * 0.75
+                };
+                let inside = within(px, half) && within(py, HEIGHT) && y < bottom;
+                let want = if inside { TRI_COLOUR } else { COLOUR };
+                let got = pixel_at(&scene, x, y);
+                assert!(near(got, want), "{word:#x} at ({x}, {y}): {got:?}");
+            }
+        }
+    }
+}
+
 /// G61 (card #2943), mark TR: the values that a rectangle's vertices give
 /// out are linear over it, the fourth corner too. One rectangle of our own
 /// in the blended scene, opaque, a colour at each of its three corners.
 #[test]
 fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
-    use super::vdm_tests::{Stream, pack};
+    use super::vdm_tests::Stream;
     let scene = blend_scene(false);
     let write = |va: u64, bytes: &[u8]| {
         scene
@@ -2974,17 +3046,7 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
         .flat_map(f32::to_le_bytes)
         .collect();
     write(COLOURED, &bytes);
-    // The scene's PPP record with the second word of each face behind the
-    // face: the header, the fragment control and the two faces are its
-    // first four words. The header's bits 3 and 6 name the second words.
-    let old = read(&scene, RECORDS, 4 * 32);
-    let face2 = pack("Fragment face 2", &[("Object type", 7)]);
-    let mut record = old[..12].to_vec();
-    record[0] |= 1 << 3 | 1 << 6;
-    record.extend(&face2);
-    record.extend(&old[12..16]);
-    record.extend(&face2);
-    record.extend(&old[16..]);
+    let record = rectangle_record(&read(&scene, RECORDS, 4 * 32));
     // The words of the record: the scene's, to the end of its fragment
     // shader (GZ9b), and the two.
     let words = 1 + 1 + 2 + 2 + 1 + 6 + 1 + 4;

@@ -304,41 +304,34 @@ fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
             ppp: ppp.into(),
         }
     };
-    let check = |d: &Draw, raster: &Raster, clips, layered| {
+    let check = |d: &Draw, raster: &Raster, clips| {
         let topology = match d.primitive {
             13 => Topology::Rectangles,
             _ => Topology::Triangles,
         };
-        check_rectangles(topology, d, raster, clips, layered)
+        check_rectangles(topology, d, raster, clips)
     };
     let fill = Raster::default();
     let good = draw(13, 6, [7, 7], RECTANGLE_CULL_2);
-    assert_eq!(check(&good, &fill, false, false), Ok(()));
+    assert_eq!(check(&good, &fill, false), Ok(()));
     let lines = Raster {
         polygon: PolygonMode::Line,
         ..fill
     };
-    for (d, raster, clips, layered, why) in [
-        (draw(13, 6, [7, 0], &[]), fill, false, false, "object type"),
-        (
-            draw(13, 7, [7, 7], &[]),
-            fill,
-            false,
-            false,
-            "of 7 vertices",
-        ),
-        (good.clone(), lines, false, false, "not filled"),
-        (good.clone(), fill, true, false, "clip distances"),
-        (good.clone(), fill, false, true, "the layer"),
-        (draw(6, 6, [0, 7], &[]), fill, false, false, "(G44)"),
+    for (d, raster, clips, why) in [
+        (draw(13, 6, [7, 0], &[]), fill, false, "object type"),
+        (draw(13, 7, [7, 7], &[]), fill, false, "of 7 vertices"),
+        (good.clone(), lines, false, "not filled"),
+        (good.clone(), fill, true, "clip distances"),
+        (draw(6, 6, [0, 7], &[]), fill, false, "(G44)"),
     ] {
-        let e = check(&d, &raster, clips, layered).unwrap_err();
+        let e = check(&d, &raster, clips).unwrap_err();
         assert!(e.contains(why), "{why}: {e}");
     }
     let other = draw(6, 6, [0, 0], &[18, 28]);
-    assert_eq!(check(&other, &fill, false, false), Ok(()));
+    assert_eq!(check(&other, &fill, false), Ok(()));
     for bit in RECTANGLE_CULL_2 {
-        let e = check(&draw(6, 6, [0, 0], &[*bit]), &fill, false, false).unwrap_err();
+        let e = check(&draw(6, 6, [0, 0], &[*bit]), &fill, false).unwrap_err();
         assert!(e.contains(&format!("bit {bit} of Cull 2")), "{e}");
     }
 }

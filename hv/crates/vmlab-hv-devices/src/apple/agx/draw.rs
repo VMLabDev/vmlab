@@ -1564,7 +1564,6 @@ pub fn check_rectangles(
     d: &vdm::Draw,
     raster: &Raster,
     clips: bool,
-    layered: bool,
 ) -> Result<(), String> {
     let typed = [Part::FrontFace2, Part::BackFace2]
         .map(|p| d.ppp.part(p).is_some_and(|f| f.get("Object type") == 0x7));
@@ -1596,8 +1595,6 @@ pub fn check_rectangles(
         "that are not filled".into()
     } else if clips {
         "with user clip distances".into()
-    } else if layered {
-        "whose vertex shader names the layer or the viewport".into()
     } else {
         return Ok(());
     };
@@ -1656,7 +1653,7 @@ fn one(
         clip = clip_planes(|n| o.flag(&format!("Clip distance plane {n}")))?;
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
-    check_rectangles(topology, d, &raster, clip != 0, layered)?;
+    check_rectangles(topology, d, &raster, clip != 0)?;
     // GZ28d: the viewports of the draw. A vertex shader that writes no
     // layer and viewport word draws into the first, whatever the count.
     let guest = match d.ppp.viewports.as_slice() {

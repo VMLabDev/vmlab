@@ -2,8 +2,8 @@ use super::super::lines::tests::spirv_valid;
 use super::*;
 
 /// G61 (card #2943): the geometry shader of rectangles is valid SPIR-V,
-/// bare and with varyings, a flat one and the primitive ID, and gives out
-/// one strip of four vertices.
+/// bare and with varyings, a flat one, the primitive ID and the layer, and
+/// gives out one strip of four vertices.
 #[test]
 fn the_geometry_shader_of_rectangles_gives_out_four_corners() {
     let bare = rectangles(&RectStage::default());
@@ -13,6 +13,7 @@ fn the_geometry_shader_of_rectangles_gives_out_four_corners() {
         flat: &[(1, 1)],
         provoking_last: true,
         primitive_id: true,
+        layer: Some((3, 1)),
     });
     spirv_valid(&full, "rects-full");
     let count = |words: &[u32], wanted: u16| {

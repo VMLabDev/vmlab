@@ -14,7 +14,8 @@
 //! what a value that is linear over the rectangle has there. The strip of
 //! the four corners has the winding of the three vertices, and its two
 //! triangles share the diagonal, so the host's fill rule draws no pixel
-//! twice. A flat varying is one vertex's in all four.
+//! twice. A flat varying is one vertex's in all four, and so are the layer
+//! and the viewport, which are the first vertex's.
 
 use crate::spirv::{Id, Module, Type, num, op};
 
@@ -26,6 +27,8 @@ const MODE_OUTPUT_TRIANGLE_STRIP: u32 = 29;
 const OP_EMIT_VERTEX: u16 = 218;
 const OP_END_PRIMITIVE: u16 = 219;
 const BUILTIN_POSITION: u32 = 0;
+const BUILTIN_LAYER: u32 = 9;
+const CAP_MULTI_VIEWPORT: u32 = 57;
 
 /// The vertex of the three where the two sides of the rectangle meet.
 pub const JOINT: u32 = 0;
@@ -41,6 +44,10 @@ pub struct RectStage<'a> {
     pub provoking_last: bool,
     /// The fragment shader reads `PrimitiveId`.
     pub primitive_id: bool,
+    /// The place of the layer and the viewport as one float
+    /// ([`super::Interface::layer_varying`]), when the vertex shader
+    /// writes them.
+    pub layer: Option<(u32, u32)>,
 }
 
 /// The geometry shader of a draw of rectangles (module doc).
@@ -90,6 +97,29 @@ pub fn rectangles(stage: &RectStage) -> Vec<u32> {
             variable(&mut m, num::SC_OUTPUT, &int, &id),
         )
     });
+    // `Layer` and `ViewportIndex`, each with its value.
+    let mut chosen = Vec::new();
+    if let Some((location, component)) = stage.layer {
+        m.capability(CAP_MULTI_VIEWPORT);
+        let mut dec = vec![(num::DEC_LOCATION, location)];
+        if component != 0 {
+            dec.push((num::DEC_COMPONENT, component));
+        }
+        let word = variable(&mut m, num::SC_INPUT, &three(&float), &dec);
+        let mut out = |m: &mut Module, builtin| {
+            variable(m, num::SC_OUTPUT, &int, &[(num::DEC_BUILTIN, builtin)])
+        };
+        let layer = out(&mut m, BUILTIN_LAYER);
+        let viewport = out(&mut m, num::BUILTIN_VIEWPORT_INDEX);
+        let ptr = Type::Pointer(num::SC_INPUT, Box::new(float.clone()));
+        let (zero, four, fifteen) = (m.constant_i32(0), m.constant_i32(4), m.constant_i32(15));
+        let p = m.emit(op::ACCESS_CHAIN, &ptr, &[word, zero]);
+        let value = m.emit(op::LOAD, &float, &[p]);
+        let value = m.emit(op::CONVERT_F_TO_S, &int, &[value]);
+        let high = m.emit(op::SHIFT_RIGHT_ARITHMETIC, &int, &[value, four]);
+        let low = m.emit(op::BITWISE_AND, &int, &[value, fifteen]);
+        chosen = vec![(layer, high), (viewport, low)];
+    }
     let (next, last) = ((JOINT + 1) % 3, (JOINT + 2) % 3);
     let provoking = if stage.provoking_last { 2 } else { 0 };
     // Each value at the joint, its two neighbours and the fourth corner.
@@ -114,6 +144,9 @@ pub fn rectangles(stage: &RectStage) -> Vec<u32> {
     for corner in 0..4 {
         for (to, at) in &corners {
             m.emit_void(op::STORE, &[*to, at[corner]]);
+        }
+        for (to, value) in &chosen {
+            m.emit_void(op::STORE, &[*to, *value]);
         }
         if let Some((from, to)) = primitive {
             let id = m.emit(op::LOAD, &int, &[from]);
