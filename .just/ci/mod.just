@@ -62,11 +62,12 @@ e2e-unit-test:
 	python3 -m unittest discover -s e2e -p 'test_*.py'
 	python3 -m unittest discover -s hv/docs/plans/apps-console/measure/c8-c11 -p 'test_drive.py'
 
-# Test the Asahi proxy transport with fake peers, and the reuse of a pinned download across the Asahi stages
+# Test the Asahi proxy transport with fake peers, the reuse of a pinned download across the Asahi stages, and the script of the macos-m1 base disk
 [group('ci')]
 asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_asahi_proxy_p4.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_asahi_fetch.py'
+	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_base.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]
@@ -255,7 +256,8 @@ agx-render: require-cargo hv-virgl-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	export PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig"
-	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; print(next((m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"), ""))')
+	# Drain cargo's JSON stream before selecting the binary to avoid a broken pipe.
+	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; matches = [m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"]; print(matches[0] if matches else "")')
 	[[ -n "$tests" ]] || { echo "agx-render: cargo reported no vmlab-hv-devices test binary" >&2; exit 1; }
 	bash hv/scripts/agx-render-lavapipe.sh "$tests" "{{ci_cache}}/{{hv_virgl_key}}/lib"
 

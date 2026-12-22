@@ -277,6 +277,10 @@ pub struct State {
     /// N22, card Z18): the guarded state and the registers that are not
     /// rows of the table (`crate::gxf`).
     pub gxf: crate::gxf::Gxf,
+    /// The matrix instructions on a model with `Extensions::AMX` (card
+    /// #2974): the control registers, and the registers between SET and
+    /// CLR (`crate::amx`).
+    pub amx: crate::amx::Amx,
     /// A physical SError that the machine raised and the CPU has not taken
     /// yet (phase asahi N29, card Z22): `exception::pending` takes it when
     /// PSTATE.A and the routing allow, and the entry clears it.
@@ -332,6 +336,7 @@ impl State {
             btype_held: 0,
             retired: 0,
             gxf: crate::gxf::Gxf::default(),
+            amx: crate::amx::Amx::default(),
             serror: false,
             pac_el0_enables: false,
             system: System::reset(model),
@@ -598,6 +603,7 @@ impl PartialEq for State {
             && self.ssbs == other.ssbs
             && self.btype == other.btype
             && self.gxf == other.gxf
+            && self.amx == other.amx
             && self.pac_el0_enables == other.pac_el0_enables
             && self.system == other.system
     }

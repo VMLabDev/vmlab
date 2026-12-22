@@ -444,9 +444,9 @@ DP1 may start it for its breakpoints (MQ11).
   authentication control, the read-only region, the translation lock and
   the uncore counters. macOS changes that. The SPRR and GXF set in full.
   And what M4 adds, whose list is in factory memory. One case is open: the
-  page compression instructions and AMX (`asahi:A5d` and `asahi:A5f`), where
-  `AIDR_EL1` says absent. Whether the kernel of 13.5 asks `AIDR_EL1` or
-  assumes them is MU7.
+  page compression instructions (`asahi:A5d`), where `AIDR_EL1` says absent.
+  Whether the kernel of 13.5 asks `AIDR_EL1` or assumes them is MU7. AMX
+  (`asahi:A5f`) is built since card #2974.
 - **P4. SPRR and GXF under real kernel use.** By M4 and T1 the kernel keeps
   its page table code behind the guarded level, so each change of a mapping
   is an entry and an exit of GXF with a change of the SPRR permissions.
@@ -1024,8 +1024,9 @@ as one L, the sum to MS5 is about 66.
   reads the template properties, MC5 the kernel's reaction.
 - **MU6.** Which serial ports the user's tree names, which one is the
   console, and what terminal devices Apple's driver makes. MC2, MC5.
-- **MU7.** Whether the kernel uses the page compression instructions and
-  AMX without asking `AIDR_EL1`. MC6.
+- **MU7.** Whether the kernel uses the page compression instructions
+  without asking `AIDR_EL1`. MC6. Answered for AMX: programs of 13.5 ran it
+  while `AIDR_EL1` said absent (`reports/card-2974.md`).
 - **MU8.** Whether any file holds a signed pointer at rest. MC6, by a boot:
   it would fail its check.
 - **MU9.** How a failed authentication looks on the M1. MC6.
