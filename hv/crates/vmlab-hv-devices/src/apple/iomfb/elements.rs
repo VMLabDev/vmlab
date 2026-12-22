@@ -10,7 +10,8 @@
 //! (`afk/edid.rs`), and none is a real machine's.
 
 use super::dict::Value;
-use super::{Axis, COLOR_MODE, MODES, Mode, Standard};
+use super::{Axis, COLOR_MODE, MODES, Mode, Standard, preferred};
+use crate::apple::afk::edid;
 
 /// `ElementType`: a timing, or a colour mode.
 pub const TYPE_TIMING: i64 = 0;
@@ -208,10 +209,74 @@ fn color_element() -> Value {
     ])
 }
 
-/// `DisplayAttributes`: the size of the image.
-pub fn display_attributes() -> Value {
+/// The size of the image, for the callbacks that publish a dictionary of
+/// numbers.
+pub fn image_size() -> Value {
     Value::dict([
         ("MaxHorizontalImageSize", Value::Int(IMAGE_SIZE_CM.0)),
         ("MaxVerticalImageSize", Value::Int(IMAGE_SIZE_CM.1)),
+    ])
+}
+
+/// A point of the chromaticity diagram as pairs: each coordinate has the
+/// ten bits of the EDID, as a 16.16 number.
+fn point([x, y]: [f64; 2]) -> [(&'static str, Value); 2] {
+    let coordinate = |v| Value::Int(i64::from(edid::coordinate(v)) << 6);
+    [("X", coordinate(x)), ("Y", coordinate(y))]
+}
+
+/// `DisplayAttributes`: what the EDID of the display of ours says of it
+/// (`afk/edid.rs`): the product, the primaries and the white point, the
+/// size of the image and its aspect ratio, the native format, and what the
+/// display does not support.
+pub fn display_attributes() -> Value {
+    let native = preferred();
+    let (width, height) = IMAGE_SIZE_CM;
+    let gamma = (i64::from(edid::GAMMA) << 16) / 100;
+    let white = || Value::dict(point(edid::WHITE).into_iter().chain([("Gamma", Value::Int(gamma))]));
+    Value::dict([
+        (
+            "ProductAttributes",
+            Value::dict([
+                ("ManufacturerID", Value::String(edid::VENDOR.into())),
+                ("LegacyManufacturerID", Value::Int(edid::vendor().into())),
+                ("ProductID", Value::Int(edid::PRODUCT.into())),
+                ("ProductName", Value::String(edid::MONITOR_NAME.into())),
+                ("SerialNumber", Value::Int(edid::SERIAL.into())),
+                ("WeekOfManufacture", Value::Int(edid::WEEK.into())),
+                ("YearOfManufacture", Value::Int(edid::YEAR.into())),
+            ]),
+        ),
+        (
+            "Chromaticity",
+            Value::dict([
+                ("Red", Value::dict(point(edid::RED))),
+                ("Green", Value::dict(point(edid::GREEN))),
+                ("Blue", Value::dict(point(edid::BLUE))),
+            ]),
+        ),
+        ("DefaultWhitePoint", white()),
+        ("WhitePoints", Value::Array(vec![white()])),
+        ("DefaultColorSpaceIsSRGB", Value::Bool(true)),
+        ("MaxHorizontalImageSize", Value::Int(width)),
+        ("MaxVerticalImageSize", Value::Int(height)),
+        ("AspectRatio", Value::Int(aspect_ratio(width, height))),
+        ("PreciseAspectRatio", Value::Int(precise_ratio(width, height))),
+        (
+            "NativeFormatHorizontalPixels",
+            Value::Int(native.horizontal.active.into()),
+        ),
+        (
+            "NativeFormatVerticalPixels",
+            Value::Int(native.vertical.active.into()),
+        ),
+        ("ContinuousFrequencySupport", Value::String("None".into())),
+        ("HasHDMILegacyEDID", Value::Bool(false)),
+        ("SupportsActiveOff", Value::Bool(false)),
+        ("SupportsStandby", Value::Bool(false)),
+        ("SupportsSuspend", Value::Bool(false)),
+        ("SupportsBT2020RGB", Value::Int(0)),
+        ("SupportsBT2020YCC", Value::Int(0)),
+        ("SupportsBT2020cYCC", Value::Int(0)),
     ])
 }

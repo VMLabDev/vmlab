@@ -165,3 +165,71 @@ fn the_colour_modes_are_a_dictionary_of_their_own() {
     assert_eq!(word[..5], named.map(|key| color.int(key)));
     assert_eq!(word[5..], [0; 3]);
 }
+
+/// `DisplayAttributes` says what the EDID of the display of ours says: its
+/// fields are read back here from the bytes of that EDID.
+#[test]
+fn the_display_attributes_are_the_facts_of_the_edid() {
+    let e = crate::apple::afk::edid::edid();
+    let got = read(&display_attributes());
+    let string = |v: &Parsed| match v {
+        Parsed::Str(s) => s.clone(),
+        other => panic!("{other:?} is no string"),
+    };
+
+    let product = got.get("ProductAttributes");
+    let vendor = u16::from_be_bytes([e[8], e[9]]);
+    let letters: String = [10, 5, 0]
+        .map(|shift| char::from(b'@' + ((vendor >> shift) & 0x1f) as u8))
+        .iter()
+        .collect();
+    assert_eq!(string(product.get("ManufacturerID")), letters);
+    assert_eq!(product.int("LegacyManufacturerID"), i64::from(vendor));
+    let id = u16::from_le_bytes([e[10], e[11]]);
+    assert_eq!(product.int("ProductID"), i64::from(id));
+    let serial = u32::from_le_bytes(e[12..16].try_into().unwrap());
+    assert_eq!(product.int("SerialNumber"), i64::from(serial));
+    assert_eq!(product.int("WeekOfManufacture"), i64::from(e[16]));
+    assert_eq!(product.int("YearOfManufacture"), 1990 + i64::from(e[17]));
+    let name = e[54..126].chunks(18).find(|d| d[..4] == [0, 0, 0, 0xfc]);
+    assert!(name.unwrap()[5..].starts_with(string(product.get("ProductName")).as_bytes()));
+
+    // Eight coordinates of ten bits, here 16.16 numbers.
+    let low = u16::from_be_bytes([e[25], e[26]]);
+    let mut n = 0;
+    let mut coordinate = || {
+        let bits = (i64::from(e[27 + n]) << 2) | i64::from((low >> (14 - 2 * n)) & 3);
+        n += 1;
+        bits << 6
+    };
+    let colors = got.get("Chromaticity");
+    let white = got.get("DefaultWhitePoint");
+    for at in [colors.get("Red"), colors.get("Green"), colors.get("Blue"), white] {
+        assert_eq!((at.int("X"), at.int("Y")), (coordinate(), coordinate()));
+    }
+    assert_eq!(white.int("Gamma"), ((i64::from(e[23]) + 100) << 16) / 100);
+    assert_eq!(array(got.get("WhitePoints")), std::slice::from_ref(white));
+
+    let (width, height) = (i64::from(e[21]), i64::from(e[22]));
+    assert_eq!(got.int("MaxHorizontalImageSize"), width);
+    assert_eq!(got.int("MaxVerticalImageSize"), height);
+    assert_eq!(got.int("PreciseAspectRatio"), (width << 16) / height);
+    assert_eq!(got.int("AspectRatio"), 15, "nearest to 16:9");
+    // The first detailed timing is the native format.
+    let active = |low: usize, high: usize| i64::from(e[54 + low]) | (i64::from(e[54 + high] >> 4) << 8);
+    assert_eq!(got.int("NativeFormatHorizontalPixels"), active(2, 4));
+    assert_eq!(got.int("NativeFormatVerticalPixels"), active(5, 7));
+
+    // The feature byte: standby, suspend, active off, sRGB, continuous
+    // frequency.
+    for (key, bit) in [
+        ("SupportsStandby", 7),
+        ("SupportsSuspend", 6),
+        ("SupportsActiveOff", 5),
+        ("DefaultColorSpaceIsSRGB", 2),
+    ] {
+        assert_eq!(got.get(key), &Parsed::Bool(e[24] >> bit & 1 != 0), "{key}");
+    }
+    assert_eq!(e[24] & 1, 0);
+    assert_eq!(string(got.get("ContinuousFrequencySupport")), "None");
+}

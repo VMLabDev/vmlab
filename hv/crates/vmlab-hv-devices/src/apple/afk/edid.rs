@@ -21,7 +21,22 @@ pub const BLOCK: usize = 128;
 pub const MONITOR_NAME: &str = "vmlab-hv";
 
 /// The vendor letters, three of `A` to `Z`.
-const VENDOR: [u8; 3] = *b"VML";
+pub const VENDOR: &str = "VML";
+/// The product, the endpoint of the DP-AV service, and the serial number.
+pub const PRODUCT: u16 = 0x0028;
+pub const SERIAL: u32 = 1;
+/// The week (unknown) and the year of manufacture.
+pub const WEEK: u8 = 0;
+pub const YEAR: u16 = 2026;
+
+/// The primaries of sRGB and its white point, as pairs of coordinates.
+pub const RED: [f64; 2] = [0.640, 0.330];
+pub const GREEN: [f64; 2] = [0.300, 0.600];
+pub const BLUE: [f64; 2] = [0.150, 0.060];
+pub const WHITE: [f64; 2] = [0.3127, 0.3290];
+
+/// The gamma, in hundredths.
+pub const GAMMA: u16 = 220;
 
 /// The pixel clock of a mode in units of 10 kHz, as a detailed timing
 /// carries it.
@@ -76,23 +91,26 @@ fn monitor_name() -> [u8; 18] {
 }
 
 /// A chromaticity coordinate in the ten bits of EDID.
-fn coordinate(value: f64) -> u16 {
+pub fn coordinate(value: f64) -> u16 {
     (value * 1024.0).round() as u16
+}
+
+/// The vendor as the two bytes of an EDID: three letters of five bits.
+pub fn vendor() -> u16 {
+    VENDOR
+        .bytes()
+        .fold(0, |id, c| (id << 5) | u16::from(c - b'A' + 1))
 }
 
 /// The EDID: one base block.
 pub fn edid() -> Vec<u8> {
     let mut e = vec![0u8; BLOCK];
     e[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
-    let letter = |c: u8| u16::from(c - b'A' + 1);
-    let vendor = (letter(VENDOR[0]) << 10) | (letter(VENDOR[1]) << 5) | letter(VENDOR[2]);
-    e[8..10].copy_from_slice(&vendor.to_be_bytes());
-    // The product 0x0028 (the endpoint of the DP-AV service), serial 1.
-    e[10..12].copy_from_slice(&0x0028u16.to_le_bytes());
-    e[12..16].copy_from_slice(&1u32.to_le_bytes());
-    // Week unknown, the model year 2026.
-    e[16] = 0;
-    e[17] = (2026 - 1990) as u8;
+    e[8..10].copy_from_slice(&vendor().to_be_bytes());
+    e[10..12].copy_from_slice(&PRODUCT.to_le_bytes());
+    e[12..16].copy_from_slice(&SERIAL.to_le_bytes());
+    e[16] = WEEK;
+    e[17] = (YEAR - 1990) as u8;
     // EDID 1.4.
     e[18] = 1;
     e[19] = 4;
@@ -100,14 +118,13 @@ pub fn edid() -> Vec<u8> {
     e[20] = 0x80 | (0b010 << 4) | 0x2;
     e[21] = IMAGE_SIZE_CM.0 as u8;
     e[22] = IMAGE_SIZE_CM.1 as u8;
-    // Gamma 2.2.
-    e[23] = 120;
+    e[23] = (GAMMA - 100) as u8;
     // sRGB is the default colour space, the preferred timing is the native
     // mode, RGB 4:4:4 only, no continuous frequency.
     e[24] = 0x04 | 0x02;
     // The primaries and white point of sRGB.
-    let [rx, ry, gx, gy, bx, by, wx, wy] =
-        [0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290].map(coordinate);
+    let [[rx, ry], [gx, gy], [bx, by], [wx, wy]] =
+        [RED, GREEN, BLUE, WHITE].map(|point| point.map(coordinate));
     let low = |x: u16, shift: u16| ((x & 3) << shift) as u8;
     e[25] = low(rx, 6) | low(ry, 4) | low(gx, 2) | low(gy, 0);
     e[26] = low(bx, 6) | low(by, 4) | low(wx, 2) | low(wy, 0);
