@@ -6472,7 +6472,12 @@ impl<M: Memory> Cpu<M> {
             n => self.state.x(n.into()),
         };
         match form {
-            Form::Data(..) => {}
+            Form::Data(operation, register) => {
+                let operand = operand(register);
+                if let Some(file) = &mut self.state.amx.file {
+                    amx::data(file, operation, operand);
+                }
+            }
             Form::Memory(operation, register) => {
                 let transfer = Transfer::of(operation, operand(register));
                 return self.amx_transfer(transfer);

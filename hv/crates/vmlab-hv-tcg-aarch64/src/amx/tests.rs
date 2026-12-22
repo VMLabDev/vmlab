@@ -18,6 +18,20 @@ fn marked() -> Box<File> {
     file
 }
 
+fn put_f32(bank: &mut [u8], values: &[f32]) {
+    for (at, value) in values.iter().enumerate() {
+        put(bank, at * 4, 4, value.to_bits().into());
+    }
+}
+
+fn f32_at(file: &File, row: usize, lane: usize) -> f32 {
+    f32::from_bits(get(&file.z, row * ROW + lane * 4, 4) as u32)
+}
+
+fn u16_at(file: &File, row: usize, lane: usize) -> u64 {
+    get(&file.z, row * ROW + lane * 2, 2)
+}
+
 // --- the state ----------------------------------------------------------------
 
 #[test]
@@ -105,4 +119,142 @@ fn ldzi_puts_the_even_words_in_the_even_row_and_the_odd_ones_in_the_odd_row() {
     let mut out = [0; 64];
     Transfer::of(7, 5 << 56).store(&mut file, &mut out);
     assert_eq!(out[..], memory[..]);
+}
+
+// --- masks, windows and shuffles -------------------------------------------------
+
+#[test]
+fn a_window_into_x_or_y_wraps_at_its_end() {
+    let file = marked();
+    let read = window(&file.x, 510);
+    assert_eq!(read[..4], [file.x[510], file.x[511], file.x[0], file.x[1]]);
+}
+
+#[test]
+fn the_masks_name_lanes_by_their_mode() {
+    let all = u64::MAX;
+    // (mode, value), for lanes of 4 bytes.
+    for (mode, value, mask) in [
+        (0, 0, all),
+        (0, 1, 0xf0f0_f0f0_f0f0_f0f0),
+        (0, 2, 0x0f0f_0f0f_0f0f_0f0f),
+        (1, 3, 0xf000),
+        (1, 19, 0xf000), // the lane number wraps at 16
+        (2, 0, all),
+        (2, 3, 0xfff),
+        (3, 0, all),
+        (3, 1, 0xf000_0000_0000_0000),
+    ] {
+        assert_eq!(mask7(mode << 5 | value, 0, 4), mask, "{mode} {value}");
+        assert_eq!(mask9(mode, value, 4), mask, "{mode} {value}");
+    }
+    // Value 3 of mode 0 is nothing in 7 bits, and everything in 9.
+    assert_eq!((mask7(3, 0, 4), mask9(0, 3, 4)), (0, all));
+    assert_eq!(mask9(0, 6, 4), 0);
+    assert_eq!((mask9(4, 0, 4), mask9(4, 2, 4)), (0, 0xff));
+    assert_eq!((mask9(5, 0, 4), mask9(5, 1, 4)), (0, 0xf << 60));
+    assert_eq!((mask9(6, 1, 4), mask9(7, 1, 4)), (0, 0));
+    assert_eq!(mask9(1, 63, 1), 1 << 63);
+}
+
+#[test]
+fn a_shuffle_takes_lanes_from_each_part_in_turn() {
+    let from: [u8; ROW] = std::array::from_fn(|at| at as u8);
+    let lanes = |kind, lane: usize| -> Vec<u8> {
+        shuffle(from, kind, lane)
+            .iter()
+            .step_by(lane)
+            .map(|byte| byte / lane as u8)
+            .collect()
+    };
+    assert_eq!(lanes(0, 8), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(lanes(1, 8), [0, 4, 1, 5, 2, 6, 3, 7]);
+    assert_eq!(lanes(2, 8), [0, 2, 4, 6, 1, 3, 5, 7]);
+    assert_eq!(lanes(3, 8), [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(
+        lanes(2, 4),
+        [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+    );
+    assert_eq!(lanes(3, 1)[..10], [0, 8, 16, 24, 32, 40, 48, 56, 1, 9]);
+}
+
+// --- extractions -----------------------------------------------------------------
+
+#[test]
+fn extractions_copy_rows_columns_and_registers() {
+    let before = marked();
+    // extrx: Y3 to X5.
+    let mut file = before.clone();
+    data(&mut file, 8, 1 << 27 | 3 << 20 | 5 << 16);
+    assert_eq!(file.x[5 * ROW..6 * ROW], before.y[3 * ROW..4 * ROW]);
+    // extry: X3 to Y5.
+    let mut file = before.clone();
+    data(&mut file, 9, 1 << 27 | 3 << 20 | 5 << 6);
+    assert_eq!(file.y[5 * ROW..6 * ROW], before.x[3 * ROW..4 * ROW]);
+    // Row 9 of Z, lanes of 32 bits (width 1), the first two lanes (mask mode
+    // 2, value 2), to X at the byte 508, which wraps.
+    let mut file = before.clone();
+    data(
+        &mut file,
+        8,
+        2 << 46 | 2 << 41 | 1 << 28 | 9 << 20 | 508 << 10,
+    );
+    assert_eq!(file.x[508..], before.z[9 * ROW..9 * ROW + 4]);
+    assert_eq!(file.x[..4], before.z[9 * ROW + 4..9 * ROW + 8]);
+    assert_eq!(file.x[4..508], before.x[4..508]);
+    // Width 3: lanes of 16 bits of which only the low byte is written.
+    let mut file = before.clone();
+    data(&mut file, 8, 3 << 28 | 9 << 20);
+    assert_eq!((file.x[0], file.x[1]), (before.z[9 * ROW], before.x[1]));
+    // Column 5 in lanes of 64 bits: the lane of byte 0 of the rows 5, 13...
+    let mut file = before.clone();
+    data(&mut file, 9, 5 << 20 | 128);
+    for lane in 0..8 {
+        let row = lane * 8 + 5;
+        assert_eq!(
+            file.y[128 + lane * 8..136 + lane * 8],
+            before.z[row * ROW..row * ROW + 8]
+        );
+    }
+}
+
+#[test]
+fn a_narrowing_extraction_shifts_rounds_and_saturates() {
+    let mut file = File::zero();
+    // Rows 4 and 5 hold lanes of 32 bits. Width 9 takes them in turn.
+    for (lane, value) in [40_000i32, -40_000, 24, -24].into_iter().enumerate() {
+        put(&mut file.z, 4 * ROW + lane * 4, 4, value as u64);
+        put(&mut file.z, 5 * ROW + lane * 4, 4, (value + 1) as u64);
+    }
+    let general = 1 << 26 | 9 << 11 | 4 << 20;
+    let lanes = |file: &File| -> Vec<i64> {
+        (0..8)
+            .map(|lane| number(get(&file.x, lane * 2, 2), 2, true))
+            .collect()
+    };
+    // Signed in and out, saturated, no shift.
+    let mut out = file.clone();
+    data(&mut out, 8, general | 7 << 55);
+    assert_eq!(
+        lanes(&out),
+        [32767, 32767, -32768, -32768, 24, 25, -24, -23]
+    );
+    // Shifted by 4 with rounding: 24 is 1.5, which goes up to 2, and -24 is
+    // -1.5, which goes up to -1.
+    let mut out = file.clone();
+    data(&mut out, 8, general | 7 << 55 | 1 << 54 | 4 << 58);
+    assert_eq!(lanes(&out), [2500, 2500, -2500, -2500, 2, 2, -1, -1]);
+    // An unsigned result holds a negative value at 0.
+    let mut out = file.clone();
+    data(&mut out, 8, general | 1 << 57 | 1 << 55);
+    assert_eq!(lanes(&out)[2..5], [0, 0, 24]);
+    // Without bit 55 the low half is kept.
+    let mut out = file.clone();
+    data(&mut out, 8, general);
+    assert_eq!(lanes(&out)[0], 40_000 - 65_536);
+    // Mask value 3 in mode 0 writes zeros.
+    file.x.fill(1);
+    data(&mut file, 8, general | 3 << 32);
+    assert!(file.x[..64].iter().all(|byte| *byte == 0));
+    assert!(file.x[64..].iter().all(|byte| *byte == 1));
 }

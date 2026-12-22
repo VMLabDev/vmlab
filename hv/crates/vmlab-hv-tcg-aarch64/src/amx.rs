@@ -44,6 +44,7 @@ use crate::exception::Exception;
 use crate::state::State;
 use crate::sysreg::{Extensions, encoding};
 
+mod extract;
 #[cfg(test)]
 mod tests;
 
@@ -350,4 +351,176 @@ impl Transfer {
             lane.copy_from_slice(self.lane(file, index * 4));
         }
     }
+}
+
+/// Run the operation `operation` with `operand` on the registers.
+pub fn data(file: &mut File, operation: u8, operand: u64) {
+    match operation {
+        8 => extract::rows(file, operand),
+        9 => extract::columns(file, operand),
+        _ => {}
+    }
+}
+
+// --- what the operations share ----------------------------------------------
+
+/// The `width` bits of `operand` from `bit`.
+#[inline]
+fn bits(operand: u64, bit: u32, width: u32) -> u64 {
+    operand >> bit & ((1 << width) - 1)
+}
+
+#[inline]
+fn bit(operand: u64, at: u32) -> bool {
+    operand >> at & 1 == 1
+}
+
+/// The lane of `width` bytes at the byte `at`.
+#[inline]
+fn get(from: &[u8], at: usize, width: usize) -> u64 {
+    let mut bytes = [0; 8];
+    bytes[..width].copy_from_slice(&from[at..at + width]);
+    u64::from_le_bytes(bytes)
+}
+
+#[inline]
+fn put(to: &mut [u8], at: usize, width: usize, value: u64) {
+    to[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
+}
+
+/// `value` of `width` bytes as a number, with its sign when `signed`.
+#[inline]
+fn number(value: u64, width: usize, signed: bool) -> i64 {
+    let shift = 64 - 8 * width as u32;
+    if signed {
+        (value << shift) as i64 >> shift
+    } else {
+        value as i64
+    }
+}
+
+/// The 64 bytes at the byte `offset` of X or Y, which wraps.
+fn window(bank: &[u8; XY], offset: u64) -> [u8; ROW] {
+    let offset = offset as usize;
+    std::array::from_fn(|at| bank[(offset + at) % XY])
+}
+
+/// The bytes that a write mask lets through, bit `n` for byte `n`, for lanes
+/// of `lane` bytes. A mask is a mode and a value: mode 0 names every lane,
+/// the odd or the even ones, mode 1 one lane, 2 and 3 the first and the last
+/// lanes with 0 for all, 4 and 5 the same with 0 for none.
+fn write_mask(mode: u64, value: u64, lane: usize) -> u64 {
+    let first = (1u64 << lane) - 1;
+    let at = (value * lane as u64) & 63;
+    match mode {
+        0 => {
+            let every_other = |start: usize| {
+                (start..ROW)
+                    .step_by(2 * lane)
+                    .fold(0, |mask, at| mask | first << at)
+            };
+            match value {
+                1 => every_other(lane),
+                2 => every_other(0),
+                _ => u64::MAX,
+            }
+        }
+        1 => first << at,
+        2 | 3 if at == 0 => u64::MAX,
+        2 | 4 => (1 << at) - 1,
+        3 | 5 => !(u64::MAX >> at),
+        _ => 0,
+    }
+}
+
+/// The mask of 7 bits at `at`: a value of 5 bits and a mode of 2. In mode 0
+/// a value above 2 lets nothing through.
+fn mask7(operand: u64, at: u32, lane: usize) -> u64 {
+    let (mode, value) = (bits(operand, at + 5, 2), bits(operand, at, 5));
+    if mode == 0 && value > 2 {
+        return 0;
+    }
+    write_mask(mode, value, lane)
+}
+
+/// The mask of 9 bits, a value of 6 bits and a mode of 3. In mode 0 the
+/// values 3, 4 and 5 let everything through, and mean more ([`Zeroed`]).
+fn mask9(mode: u64, value: u64, lane: usize) -> u64 {
+    if mode == 0 && value > 5 {
+        return 0;
+    }
+    write_mask(mode, value, lane)
+}
+
+/// What the values 3, 4 and 5 of a mask of 9 bits in mode 0 make zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zeroed {
+    Nothing,
+    Result,
+    X,
+    Y,
+}
+
+impl Zeroed {
+    fn of(mode: u64, value: u64) -> Self {
+        match (mode, value) {
+            (0, 3) => Self::Result,
+            (0, 4) => Self::X,
+            (0, 5) => Self::Y,
+            _ => Self::Nothing,
+        }
+    }
+}
+
+/// The shuffle `kind` of an operand of X or Y: lanes from every 2nd, 4th or
+/// 8th part of the register in turn.
+fn shuffle(from: [u8; ROW], kind: u64, lane: usize) -> [u8; ROW] {
+    if kind == 0 {
+        return from;
+    }
+    let parts = 1 << kind;
+    let step = ROW / parts;
+    let mut to = [0; ROW];
+    for (index, out) in to.chunks_exact_mut(lane).enumerate() {
+        // Lane `n` is lane `n / parts` of the part `n % parts`. A part has 8
+        // bytes or more, so it holds every lane whole.
+        let at = index % parts * step + index / parts * lane;
+        out.copy_from_slice(&from[at..at + lane]);
+    }
+    to
+}
+
+/// The lanes of `table` that the indices of `width` bits in `from` name. An
+/// index past the end of the table wraps.
+fn look_up(from: &[u8; ROW], table: &[u8], width: usize, lane: usize) -> [u8; ROW] {
+    let mut to = [0; ROW];
+    for (index, out) in to.chunks_exact_mut(lane).enumerate() {
+        let at = index * width;
+        let pair = u16::from(from[at / 8]) | u16::from(*from.get(at / 8 + 1).unwrap_or(&0)) << 8;
+        let entry = usize::from(pair >> (at % 8)) & ((1 << width) - 1);
+        let entry = entry * lane % ROW;
+        out.copy_from_slice(&table[entry..entry + lane]);
+    }
+    to
+}
+
+/// X and Y as `vecint`, `vecfp`, `matint` and `matfp` take them: from their
+/// byte offsets, with an indexed load of one of them (bit 53), and shuffled.
+/// `x_lane` and `y_lane`: the bytes of a lane of each.
+fn operands(file: &File, operand: u64, x_lane: usize, y_lane: usize) -> ([u8; ROW], [u8; ROW]) {
+    let mut x = window(&file.x, bits(operand, 10, 9));
+    let mut y = window(&file.y, bits(operand, 0, 9));
+    if bit(operand, 53) {
+        let width = if bit(operand, 48) { 4 } else { 2 };
+        let row = bits(operand, 49, 3) as usize * ROW;
+        if bit(operand, 47) {
+            y = look_up(&y, &file.y[row..row + ROW], width, y_lane);
+        } else {
+            x = look_up(&x, &file.x[row..row + ROW], width, x_lane);
+        }
+    }
+    (
+        shuffle(x, bits(operand, 29, 2), x_lane),
+        shuffle(y, bits(operand, 27, 2), y_lane),
+    )
 }
