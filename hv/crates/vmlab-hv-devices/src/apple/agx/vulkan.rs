@@ -1619,6 +1619,10 @@ unsafe fn stage_targets(
     Ok(())
 }
 
+/// A render's background program with its uniform buffer and its samplers,
+/// each with its binding.
+type BoundBackground<'a> = (&'a Background, &'a Allocation, &'a [(u32, vk::Sampler)]);
+
 /// The images of a render that take a copy of guest RAM as colour images:
 /// the `filled` first ones (the attachments and the copies a background
 /// program loads) and the one-sample images from `wide_at` to `raw_at`.
@@ -5512,7 +5516,7 @@ impl Gpu {
         layers: u32,
         program: Program,
         table: Option<(u64, u64)>,
-        bg: Option<(&Background, &Allocation, &[(u32, vk::Sampler)])>,
+        bg: Option<BoundBackground>,
         draws: Option<(&Plan, &DrawBuffers)>,
         zs: Option<(ZsPlan, ZsHost, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
