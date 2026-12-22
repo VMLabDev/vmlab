@@ -1619,6 +1619,35 @@ unsafe fn stage_targets(
     Ok(())
 }
 
+/// A render's background program with its uniform buffer and its samplers,
+/// each with its binding.
+type BoundBackground<'a> = (&'a Background, &'a Allocation, &'a [(u32, vk::Sampler)]);
+
+/// The images of a render that take a copy of guest RAM as colour images:
+/// the `filled` first ones (the attachments and the copies a background
+/// program loads) and the one-sample images from `wide_at` to `raw_at`.
+/// The depth and stencil attachment between them has other aspects and its
+/// own barrier: a barrier of the colour aspect on it is not valid Vulkan
+/// (found with G41, card #2929).
+pub(super) fn colour_copies(
+    filled: usize,
+    wide_at: usize,
+    raw_at: usize,
+) -> [std::ops::Range<usize>; 2] {
+    [0..filled, wide_at..raw_at]
+}
+
+/// The images of `ranges`, in order.
+fn images_of(
+    images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+    ranges: &[std::ops::Range<usize>],
+) -> Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    ranges
+        .iter()
+        .flat_map(|r| images[r.clone()].iter().copied())
+        .collect()
+}
+
 /// What the submissions of a render gave (GZ32l): the last one's time,
 /// the host's queries of the parts before the last, added, the last part's
 /// number of a render in parts, and the budget of a render's steps after
@@ -4741,6 +4770,7 @@ impl Gpu {
             let mut extra = Vec::new();
             let mut sampled: Made = Vec::new();
             let mut samplers = Vec::new();
+            let mut bg_samplers = Vec::new();
             let plan = plan.filter(|p| !p.draws.is_empty());
             // GD28 of GZ31y: each thread of the draws may take a kernel
             // thread's most, and the render's count alone bounds the steps
@@ -5019,6 +5049,10 @@ impl Gpu {
                     zs_buffer = Some(buffer);
                     zs_load(users, slot, z, host, map)?;
                 }
+                // G41 (card #2929): the background program's samplers.
+                for s in bg.iter().flat_map(|b| &b.samplers) {
+                    bg_samplers.push((s.binding, self.sampler(&s.sampler)?));
+                }
                 Ok(buffers)
             })
             .and_then(|buffers| {
@@ -5092,7 +5126,7 @@ impl Gpu {
                             },
                         )
                     }),
-                    bg.zip(uniforms.as_ref()),
+                    bg.zip(uniforms.as_ref()).map(|(b, u)| (b, u, &bg_samplers[..])),
                     plan.map(|p| (p, &buffers)),
                     zs.zip(zs_buffer.as_ref())
                         .map(|((z, host), buffer)| (z, host, buffer)),
@@ -5228,6 +5262,7 @@ impl Gpu {
             for allocation in &extra {
                 self.free(allocation);
             }
+            samplers.extend(bg_samplers.into_iter().map(|(_, s)| s));
             for sampler in samplers {
                 self.device.destroy_sampler(sampler, None);
             }
@@ -5481,7 +5516,7 @@ impl Gpu {
         layers: u32,
         program: Program,
         table: Option<(u64, u64)>,
-        bg: Option<(&Background, &Allocation)>,
+        bg: Option<BoundBackground>,
         draws: Option<(&Plan, &DrawBuffers)>,
         zs: Option<(ZsPlan, ZsHost, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
@@ -5528,7 +5563,7 @@ impl Gpu {
             // The textures of a background program that loads: a copy of
             // each render target it loads, as guest RAM holds it.
             let mut textures = Vec::new();
-            if let Some((bg, _)) = bg {
+            if let Some((bg, _, _)) = bg {
                 for (binding, rt) in &bg.textures {
                     let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
                     let Some(at) = targets.iter().position(|t| t.index == *rt) else {
@@ -5853,8 +5888,10 @@ impl Gpu {
                         .descriptor_count(1 + 2 * draw_count),
                 ];
                 // GZ10d: the textures and samplers of each draw's two sets.
-                let (mut images_n, mut samplers_n) =
-                    (textures.len() as u64 + u64::from(ms_count), 0u64);
+                let (mut images_n, mut samplers_n) = (
+                    textures.len() as u64 + u64::from(ms_count),
+                    bg.map_or(0, |(_, _, s)| s.len() as u64),
+                );
                 if let Some((plan, _)) = draws {
                     for d in &plan.draws {
                         for sh in [d.vs, d.fs] {
@@ -5911,9 +5948,9 @@ impl Gpu {
             let mut set = vk::DescriptorSet::null();
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
-                (Program::Guest, Some((bg, uniforms))) => {
+                (Program::Guest, Some((bg, uniforms, samplers))) => {
                     let guest = self.guest_pipeline(bg, &formats, layers > 1, samples)?;
-                    set = self.descriptors(&guest, uniforms, &textures, images, *pool)?;
+                    set = self.descriptors(&guest, uniforms, &textures, images, samplers, *pool)?;
                     Some((guest.pipeline, guest.layout))
                 }
                 _ => None,
@@ -6490,7 +6527,7 @@ impl Gpu {
                 // The load: the attachment as guest RAM holds it.
                 self.barrier(
                     cb,
-                    &images[..raw_at],
+                    &images_of(images, &colour_copies(n + ntex, wide_at, raw_at)),
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::AccessFlags::empty(),
@@ -6707,7 +6744,7 @@ impl Gpu {
                         &[],
                     );
                 };
-                let bg_stores = bg.is_some_and(|(b, _)| b.push);
+                let bg_stores = bg.is_some_and(|(b, _, _)| b.push);
                 let draw_stores = draws.is_some_and(|(plan, _)| plan.stores());
                 // GD29 of GZ32l: a render in parts runs the renderings below
                 // once for each region of the render area, each part one
@@ -7620,7 +7657,8 @@ impl Gpu {
 
     /// The pipeline of a translated background program for these
     /// attachment formats (by render target), with its layout: the uniform
-    /// buffer and each texture the program samples.
+    /// buffer, each texture the program samples and each sampler it samples
+    /// them through (G41, card #2929).
     unsafe fn guest_pipeline(
         &mut self,
         bg: &Background,
@@ -7648,6 +7686,19 @@ impl Gpu {
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT),
             );
         }
+        for s in &bg.samplers {
+            bindings.push(
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(s.binding)
+                    .descriptor_type(vk::DescriptorType::SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            );
+        }
+        // #1958, G41: as for a draw, a module that reads a descriptor this
+        // set does not hold is refused before the host compiles it.
+        let declared: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
+        super::draw::check_layout(&bg.spirv, "background", 0, &declared)?;
         let mut guest = GuestPipeline {
             module: vk::ShaderModule::null(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -7732,6 +7783,7 @@ impl Gpu {
         uniforms: &Allocation,
         textures: &[(u32, Option<usize>, usize)],
         images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+        samplers: &[(u32, vk::Sampler)],
         pool: vk::DescriptorPool,
     ) -> VkResult<vk::DescriptorSet> {
         // SAFETY: the function's contract: handles of this live device and
@@ -7771,6 +7823,19 @@ impl Gpu {
                         .dst_set(set)
                         .dst_binding(*binding)
                         .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                        .image_info(info),
+                );
+            }
+            let sampler_infos: Vec<[vk::DescriptorImageInfo; 1]> = samplers
+                .iter()
+                .map(|(_, s)| [vk::DescriptorImageInfo::default().sampler(*s)])
+                .collect();
+            for ((binding, _), info) in samplers.iter().zip(&sampler_infos) {
+                writes.push(
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(set)
+                        .dst_binding(*binding)
+                        .descriptor_type(vk::DescriptorType::SAMPLER)
                         .image_info(info),
                 );
             }

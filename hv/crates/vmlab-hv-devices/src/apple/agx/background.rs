@@ -56,7 +56,7 @@ pub fn class(format: Format) -> Class {
 }
 
 /// The background program of a job, translated, with what binds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Background {
     pub spirv: Vec<u32>,
     /// The uniform buffer (binding `translate::UNIFORM_BINDING`): the
@@ -68,6 +68,9 @@ pub struct Background {
     /// Each texture the program samples: its binding and the render
     /// target it is a copy of.
     pub textures: Vec<(u32, u32)>,
+    /// The samplers it samples them through (G41, card #2929), from the
+    /// `Sampler` words of its list.
+    pub samplers: Vec<super::draw::SamplerUse>,
     /// The outputs and textures of attachments that the render pass does
     /// not store (F3 of `GZ26b-REPORT.md`): render target numbers that no
     /// target of the job has, so the host gives them no attachment and
@@ -636,6 +639,8 @@ pub fn background(
             }
         }
     }
+    let pixel_samplers =
+        super::draw::pixel_samplers(users, slot, &list, &Default::default(), false, &program);
     let bindings = Bindings {
         textures,
         tile: map,
@@ -668,7 +673,7 @@ pub fn background(
             .collect(),
         local_size: [0; 3],
         heap_samplers: 0,
-        pixel_samplers: Vec::new(),
+        pixel_samplers,
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
@@ -744,6 +749,8 @@ pub fn background(
             tile.samples
         ));
     }
+    let samplers = super::draw::background_samplers(users, slot, &list, &t.interface)
+        .map_err(|e| format!("{what}, {e}"))?;
     let uniforms = uniforms(users, slot, &list, t.interface.uniform_halves)?;
     if push {
         log::debug!(
@@ -762,6 +769,7 @@ pub fn background(
         uniforms,
         outputs,
         textures,
+        samplers,
         discarded,
         push,
     })
