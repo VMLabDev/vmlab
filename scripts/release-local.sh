@@ -278,5 +278,10 @@ if [ "$version" = "$DRY_VERSION" ]; then
   log "dry run: this directory is for checking the build, and cannot be published"
 else
   log "to publish, after the release gate (docs/agents/release-gate.md):"
-  ./scripts/release-publish.sh "$out" --print
+  preview=(--print)
+  if [ "$signing" = none ]; then
+    # The publisher prints its UNSIGNED warning alongside the preview.
+    preview+=(--allow-unsigned)
+  fi
+  ./scripts/release-publish.sh "$out" "${preview[@]}"
 fi
