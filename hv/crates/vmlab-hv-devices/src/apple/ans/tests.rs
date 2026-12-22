@@ -696,7 +696,7 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
     for tag in 0u32..=3 {
         nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
     }
-    let wait = |index, phase: bool| {
+    let wait = |index: u64, phase: bool| {
         let started = std::time::Instant::now();
         loop {
             let mut entry = [0; 16];
