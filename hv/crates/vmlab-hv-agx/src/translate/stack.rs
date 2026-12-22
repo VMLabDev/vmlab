@@ -16,17 +16,27 @@
 //!   (an indexed temporary, `load_scratch` and `store_scratch`). A shift
 //!   of the index, which Mesa's compiler never writes, is refused. Each
 //!   component of the mask is the next element of the format, `i8`, `i16`
-//!   or `i32`, as in local memory (`memory.rs`); a converting format is
-//!   refused. An `i16` or `i32` element is one or two whole halves, so it
-//!   is stored without reading the stack; an `i8` element changes only its
-//!   byte of the half. The halves of an `i16` or `i32` element are those of
-//!   its byte offset with the low bit cleared, which Mesa's compiler always
-//!   aligns. An element past the array reads 0 and is not written.
+//!   or `i32`, as in local memory (`memory.rs`). An element of two or four
+//!   bytes is one or two whole halves, so it is stored without reading the
+//!   stack; an element of one byte changes only its byte of the half. The
+//!   halves of an element of two or four bytes are those of its byte offset
+//!   with the low bit cleared, which Mesa's compiler always aligns. An
+//!   element past the array reads 0 and is not written.
+//! - **The normalised formats** `u8norm`, `s8norm`, `u16norm` and `s16norm`
+//!   (G42 of `MS7-REPORT.md`, TR) convert as in device memory, by the same
+//!   code ([`TexelFormat::isa_norm`]): each component is an element of 1 or
+//!   2 bytes, and the register a float of 32 or 16 bits. A load divides by
+//!   the largest value; a store clamps, multiplies and rounds to the
+//!   nearest, ties to even. That a stack access converts so is inferred:
+//!   `applegpu` gives the rule for `device_load` only, and its
+//!   `stack_store` and `stack_load` share the format field with no
+//!   semantics; Mesa's compiler writes no converting format on the stack.
+//!   `f16`, `srgba8` and the packed formats stay refused by name.
 //! - A kernel with a stack does not save itself past its budget of steps
 //!   (#1912, `resume.rs`): the record holds the registers, not the stack.
 
-use super::Tx;
-use crate::isa::{Instr, Kind, Op, Operand};
+use super::{TexelFormat, Tx};
+use crate::isa::{FORMAT, Instr, Kind, Op, Operand, enum_name};
 use crate::program::Program;
 use crate::spirv::{Id, Type, num, op, u16_type, u32_type};
 
@@ -118,9 +128,19 @@ impl Tx<'_> {
         (half, shift)
     }
 
+    /// The bytes of an element of a stack access, and its format where it
+    /// is a normalised one, which converts.
+    fn stack_element(ins: &Instr) -> Result<(u32, Option<TexelFormat>), String> {
+        let name = enum_name(FORMAT, ins.modifier("format").unwrap_or(0));
+        match name.and_then(TexelFormat::isa_norm) {
+            Some(f) => Ok((f.bytes, Some(f))),
+            None => Ok((Self::local_size(ins)?, None)),
+        }
+    }
+
     pub(super) fn stack_load(&mut self, ins: &Instr) -> Result<(), String> {
         let (dest, index) = (ins.dests[0], ins.srcs[0]);
-        let size = Self::local_size(ins)?;
+        let (size, norm) = Self::stack_element(ins)?;
         if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
             return Err("a 32-bit element into 16-bit registers".into());
         }
@@ -157,6 +177,10 @@ impl Tx<'_> {
             };
             let zero = self.m.constant_u32(0);
             let value = self.m.emit(op::SELECT, &u, &[inside, value, zero]);
+            let value = match &norm {
+                Some(f) => self.norm_to_register(f, value, dest.size),
+                None => value,
+            };
             self.write(&dest, c as u16, value).ok_or("dest")?;
         }
         Ok(())
@@ -164,7 +188,7 @@ impl Tx<'_> {
 
     pub(super) fn stack_store(&mut self, ins: &Instr) -> Result<(), String> {
         let (value, index) = (ins.srcs[0], ins.srcs[1]);
-        let size = Self::local_size(ins)?;
+        let (size, norm) = Self::stack_element(ins)?;
         if value.kind != Kind::Reg || (value.size == 16 && size == 4) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
@@ -177,6 +201,10 @@ impl Tx<'_> {
             let (half, shift) = self.stack_split(at);
             let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
             let v = self.read(&value, c as u16, false).ok_or("value")?;
+            let v = match &norm {
+                Some(f) => self.norm_from_register(f, v, value.size),
+                None => v,
+            };
             let then = self.m.id();
             let merge = self.m.id();
             self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);

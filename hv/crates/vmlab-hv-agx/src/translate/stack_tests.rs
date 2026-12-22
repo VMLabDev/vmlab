@@ -141,9 +141,64 @@ fn a_stack_access_mesa_does_not_write_is_refused_by_name() {
     let narrow = stack_op(false, 4, false, Ix::Imm(4), 2, 1, 0);
     let e = translate_code(&[&adjust(16), &narrow, &STOP], Stage::Kernel).unwrap_err();
     assert!(e.contains("16-bit registers"), "{e}");
-    let converting = stack_op(false, 2, true, Ix::Imm(4), 4, 1, 0);
-    let e = translate_code(&[&adjust(16), &converting, &STOP], Stage::Kernel).unwrap_err();
-    assert!(e.contains("converts"), "{e}");
+}
+
+/// The converting formats of the ISA with no rule for a stack access: the
+/// half float, sRGB and the packed ones.
+#[test]
+fn a_stack_format_with_no_known_rule_is_refused_by_name() {
+    for (format, name) in [
+        (3, "f16"),
+        (8, "rgb10a2"),
+        (10, "srgba8"),
+        (12, "rg11b10f"),
+        (13, "rgb9e5"),
+        (14, "rg11b10f_rtz"),
+        (15, "rgb9e5_rtz"),
+    ] {
+        for load in [false, true] {
+            let ins = stack_op(load, 2, true, Ix::Imm(4), format, 1, 0);
+            let e = translate_code(&[&adjust(16), &ins, &STOP], Stage::Kernel).unwrap_err();
+            assert!(e.contains(&format!("the format {name} converts")), "{e}");
+        }
+    }
+}
+
+/// G42: a normalised format converts each component once, by the
+/// conversions of device memory: a store multiplies by the largest value
+/// and a load divides by it, through a half float where the registers
+/// have 16 bits.
+#[test]
+fn a_normalised_stack_format_converts_each_component() {
+    use crate::spirv::num;
+    let glsl = |words: &[u32], which: u32| {
+        let mut i = 5;
+        let mut n = 0;
+        while i < words.len() {
+            if words[i] as u16 == op::EXT_INST && words[i + 4] == which {
+                n += 1;
+            }
+            i += (words[i] >> 16) as usize;
+        }
+        n
+    };
+    for (format, name) in [(4, "u8norm"), (5, "s8norm"), (6, "u16norm"), (7, "s16norm")] {
+        for (mask, n) in [(1, 1), (0xf, 4)] {
+            for wide in [true, false] {
+                let halves = usize::from(!wide) * n;
+                let case = format!("{name}, mask {mask:#x}, 32-bit {wide}");
+                let store = stack_op(false, 2, wide, Ix::Imm(4), format, mask, 0);
+                assert!(line(&store).contains(&format!("4, {name}, ")), "{case}");
+                let words = translate_code(&[&adjust(16), &store, &STOP], Stage::Kernel).unwrap();
+                assert_eq!(glsl(&words, num::GLSL_ROUND_EVEN), n, "{case}");
+                assert_eq!(glsl(&words, num::GLSL_UNPACK_HALF_2X16), halves, "{case}");
+                let load = stack_op(true, 2, wide, Ix::Imm(4), format, mask, 0);
+                let words = translate_code(&[&adjust(16), &load, &STOP], Stage::Kernel).unwrap();
+                assert_eq!(count(&words, op::F_DIV), n, "{case}");
+                assert_eq!(glsl(&words, num::GLSL_PACK_HALF_2X16), halves, "{case}");
+            }
+        }
+    }
 }
 
 #[test]
