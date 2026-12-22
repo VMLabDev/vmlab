@@ -743,8 +743,21 @@ impl Tx<'_> {
             return Err("ld_tile outside a fragment program".into());
         }
         let (dest, coord) = (ins.dests[0], ins.srcs[0]);
-        if coord.kind != Kind::Imm || coord.value != 0 {
-            return Err("only the invocation's own pixel".into());
+        // G43 of YC14 (card #2928, Q13 = O1): a load is taken at the
+        // invocation's own pixel only, which the immediate 0 is. Mesa sets
+        // the register case of the coordinate (bit 55) for a pixel that the
+        // program names. No source says that a register is ignored in a
+        // load, as G17 found for a store, so it is refused, by its number.
+        match coord.kind {
+            Kind::Imm if coord.value == 0 => {}
+            Kind::Reg => {
+                return Err(format!(
+                    "ld_tile at the pixel that register {} names: only the \
+                     invocation's own pixel",
+                    coord.value
+                ));
+            }
+            _ => return Err("only the invocation's own pixel".into()),
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
         let rt = self
