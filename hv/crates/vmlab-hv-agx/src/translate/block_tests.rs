@@ -153,6 +153,21 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
     );
 }
 
+/// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
+/// no block is refused with both offsets. The blit with bit 34 of its
+/// `st_tile` set stores at offset 64 and still writes the block at 0.
+#[test]
+fn an_imgwblk_of_a_block_that_nothing_stored_is_refused_by_name() {
+    let code = hex(&BLIT.replace("09111204f8048000", "09111204fc048000"));
+    let program = from_parts(&code, None).unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("the block at tile offset 0, where the kernel stores none: it stores at [64]"),
+        "{e}"
+    );
+}
+
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
 /// 2D array, the layer in the third register of the coordinate. The blit
 /// above with its `imgwblk` made `2d_array` and `r4` (the third register

@@ -192,7 +192,15 @@ impl Tx<'_> {
         let format = ins.modifier("format").unwrap_or(0);
         let tile_class = match self.ks.blocks.get(&u32::from(offset)) {
             Some((_, stored)) if format_class(format) == Class::Uint => *stored,
-            _ => format_class(format),
+            Some(_) => format_class(format),
+            // R1 (card #2944): the image would take a block of no value.
+            None => {
+                return Err(format!(
+                    "an imgwblk of the block at tile offset {offset}, where the kernel stores \
+                     none: it stores at {:?}",
+                    self.ks.blocks.keys().collect::<Vec<_>>()
+                ));
+            }
         };
         let var = self.block(u32::from(offset), tile_class)?;
         // GZ28n: the image of a slot the device names by address (a format
