@@ -704,6 +704,62 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
     );
 }
 
+/// The sleep of T6, with its two words as that source has them: the request
+/// 0x020c0800 and the answer 0x00010800. Then the next message only wakes the
+/// SEP, which says 0xd and 0x10, and the services go on.
+#[test]
+fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
+    let mut sep = Sep::new("apple/sep");
+    let sleep = SepMessage::decode(0x020c_0800);
+    assert_eq!(sleep, message(CONTROL_ENDPOINT, 8, CONTROL_SLEEP, 2, 0));
+    // Before the SEP's system there is nobody to ask.
+    assert_eq!(exchange(&mut sep, sleep), []);
+    boot(&mut sep);
+    // A kind of sleep that no text has gets no answer, and no sleep.
+    let other = message(CONTROL_ENDPOINT, 8, CONTROL_SLEEP, 1, 0);
+    assert_eq!(exchange(&mut sep, other), []);
+    assert!(!sep.boot().asleep);
+    for kind in SLEEP_KINDS {
+        let replies = exchange(&mut sep, message(CONTROL_ENDPOINT, 8, 0xc, kind, 0));
+        assert_eq!(replies, [SepMessage::decode(0x0001_0800)]);
+        assert!(sep.boot().asleep);
+        // The sleep is in a snapshot.
+        let mut later = Sep::new("apple/sep");
+        later.restore_state(&sep.save_state().unwrap()).unwrap();
+        // Any content rings, one that is a request as well.
+        let ring = message(STAC_ENDPOINT, 0x93, STAC_PING, 0xa4, u32::MAX);
+        for sep in [&mut sep, &mut later] {
+            assert_eq!(
+                exchange(sep, ring),
+                [
+                    message(CONTROL_ENDPOINT, 0, 0xd, 0, 0),
+                    message(CONTROL_ENDPOINT, 0, 0x10, 0, 0),
+                ]
+            );
+            assert_eq!(exchange(sep, ring), [ring]);
+        }
+    }
+    // A reset ends a sleep.
+    exchange(&mut sep, sleep);
+    sep.reset().unwrap();
+    assert!(!sep.boot().asleep);
+}
+
+/// The two requests of a shutdown on the xART control endpoint, with their
+/// words as T6 has them.
+#[test]
+fn the_xart_control_endpoint_answers_the_two_requests_of_a_shutdown() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    for (request, kind) in [(0x000d_0610, XARS_UNMOUNT), (0x010c_0610, XARS_FLUSH)] {
+        let request = SepMessage::decode(request);
+        assert_eq!((request.endpoint, request.kind), (XARS_ENDPOINT, kind));
+        assert_eq!(exchange(&mut sep, request), [SepMessage::decode(0x0610)]);
+    }
+    // A type that no text has gets no answer.
+    assert_eq!(exchange(&mut sep, message(XARS_ENDPOINT, 6, 0xb, 0, 0)), []);
+}
+
 /// Send each of `requests` (type, parameter) on `endpoint` with a rising
 /// tag and data 0, and give back what came for each: (type, tag) of each
 /// message of the SEP on that endpoint.

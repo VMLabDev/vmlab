@@ -25,7 +25,12 @@
 //! 23 to 16, a parameter in bits 31 to 24 and data in bits 63 to 32, with
 //! 0xff the endpoint of the boot ROM. The trace of the 13.5 kernel on our
 //! model (MC6g, card #2718): what the kernel accesses and what it sends.
-//! Read for facts, nothing copied.
+//! T5, "Demystifying the Secure Enclave Processor" (Mandt, Solnik and Wang,
+//! Black Hat USA 2016), the control endpoint's opcodes. T6, the SEP driver of
+//! the Linux fork `aurora-silicon/linux`, `drivers/soc/apple/proto.rs` and
+//! `sep.rs` at `5c54ae5ad`, and `xars.rs` of its pull request 3296: messages
+//! that its authors traced with macOS on a real SEP. Read for facts, nothing
+//! copied.
 //!
 //! **What the device does.**
 //!
@@ -133,6 +138,12 @@
 //!   x2b, x2c) reached the agent. Not modelled: the xART manager's fetch,
 //!   which the SEP leads with data the trace does not have (MC12h K2), and
 //!   the six messages that the key store sends by itself.
+//! - **The sleep and the shutdown (T5, T6; card #2962).** The control
+//!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
+//!   holds, wakes the SEP, which says [`WAKE`]. The xART control endpoint
+//!   answers the two requests of a shutdown, [`XARS_UNMOUNT`] and
+//!   [`XARS_FLUSH`]. The model keeps no xART state, so its "done" is true:
+//!   nothing is left to write.
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
@@ -266,6 +277,19 @@ pub const CONTROL_ALIVE_2: u8 = 0x29;
 /// parameter 0, and a small word as the data whose meaning no text gives;
 /// the model's data is 0 (mark D).
 pub const CONTROL_REQUEST_14: u8 = 0x14;
+/// The AP's request that the SEP sleeps, at a system sleep (T5 names the
+/// opcode 12 "Sleep the SEP"; T6 traced the message with macOS on a real
+/// SEP; card #2962, stop G120). The answer is [`CONTROL_ACK`] with the
+/// request's tag, and parameter and data 0. Without it the 13.5 kernel
+/// panics 15 s after the request.
+pub const CONTROL_SLEEP: u8 = 0xc;
+/// The two parameters of [`CONTROL_SLEEP`] that T6 has: a sleep in which the
+/// SEP keeps its state, and one before a hibernation image.
+pub const SLEEP_KINDS: [u8; 2] = [2, 3];
+/// What the SEP says, unasked, when the first message after its sleep wakes
+/// it, in this order (T6). That message only rings: T6 found another content
+/// at each sleep, and nothing answers it.
+pub const WAKE: [u8; 2] = [CONTROL_ALIVE, CONTROL_FIRST_SET_UP];
 /// The control endpoint's message that comes once, unasked, between the
 /// last request of the first set-up and its answer, with tag, parameter
 /// and data 0 (mark TR, card #2907: MC12h T3).
@@ -278,6 +302,17 @@ pub const CONTROL_FIRST_SET_UP: u8 = 0x10;
 pub const XARM_ENDPOINT: u8 = 0x13;
 pub const XARM_START: u8 = 0x0e;
 pub const XARM_START_TAG: u8 = 2;
+/// The xART control endpoint, and the two requests that the AP sends it at
+/// a shutdown, one after the answer to the other: the storage is about to
+/// unmount, then a flush of the cached state. The answer has the request's
+/// tag and [`XARS_DONE`] as its type, and parameter and data 0 (T6, which
+/// traced both with macOS on a real SEP; card #2962, stop G141). Without
+/// the first answer the 13.5 kernel panics about 90 s later and never
+/// powers off.
+pub const XARS_ENDPOINT: u8 = 0x10;
+pub const XARS_UNMOUNT: u8 = 0x0d;
+pub const XARS_FLUSH: u8 = 0x0c;
+pub const XARS_DONE: u8 = 0x00;
 /// The trusted accessory endpoint's request that the real SEP answers with
 /// its own type, after its xART fetch (MC12h T5, item 11). The model has
 /// no fetch and answers at once (mark D).
@@ -303,7 +338,7 @@ pub const FIRST_WAVE: [u8; 7] = [
     0x14,
     STAC_ENDPOINT,
     CONTROL_ENDPOINT,
-    0x10,
+    XARS_ENDPOINT,
     XARM_ENDPOINT,
     PNON_ENDPOINT,
     HDCP_ENDPOINT,
@@ -392,6 +427,7 @@ pub const ENDPOINTS: [Endpoint; 15] = [
             "the control endpoint",
             Some(b"cntl"),
             &[
+                (CONTROL_SLEEP, "the request to sleep"),
                 (CONTROL_ACK, "the acknowledgement of a request"),
                 (0x4, "the set up of an endpoint's buffers, first"),
                 (0x2, "the set up of an endpoint's buffers, second"),
@@ -415,7 +451,16 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         &[(0x0, "a request, and the first answer"), (0x8, "an answer")],
     ),
     ool(
-        endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[]),
+        endpoint(
+            XARS_ENDPOINT,
+            "xars, the xART setup",
+            Some(b"xars"),
+            &[
+                (XARS_DONE, "the answer to a request: done"),
+                (XARS_FLUSH, "flush the state that is cached"),
+                (XARS_UNMOUNT, "the storage is about to unmount"),
+            ],
+        ),
         OOL_XART,
     ),
     ool(
@@ -572,6 +617,10 @@ pub struct Boot {
     /// The control endpoint has said [`CONTROL_FIRST_SET_UP`].
     #[serde(default)]
     pub set_up_said: bool,
+    /// The SEP sleeps, and the next message wakes it (card #2962). Absent in
+    /// a snapshot from before that card: awake.
+    #[serde(default)]
+    pub asleep: bool,
     /// Secure biometrics has had its first request.
     #[serde(default)]
     pub sbio_said: bool,
@@ -667,6 +716,9 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         {
             boot.shared_memory = Some(message.data);
             Some(system(boot, message.tag))
+        }
+        (_, _, Stage::System) if std::mem::take(&mut boot.asleep) => {
+            Some(WAKE.map(|kind| unasked(CONTROL_ENDPOINT, 0, kind)).to_vec())
         }
         (_, _, Stage::System) => service(boot, message),
         _ => None,
@@ -783,6 +835,10 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
                 Some(vec![ack])
             }
         }
+        CONTROL_ENDPOINT if kind == CONTROL_SLEEP && SLEEP_KINDS.contains(&message.param) => {
+            boot.asleep = true;
+            Some(vec![reply(CONTROL_ACK)])
+        }
         CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
         STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
         SKDL_ENDPOINT if SKDL_REQUESTS.contains(&kind) => Some(vec![message]),
@@ -806,6 +862,8 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         SCRD_ENDPOINT => {
             credential_answer_in_order(&mut boot.scrd_counts, kind).map(|k| vec![reply(k)])
         }
+        // The model holds no xART state, so nothing is left to write.
+        XARS_ENDPOINT if [XARS_UNMOUNT, XARS_FLUSH].contains(&kind) => Some(vec![reply(XARS_DONE)]),
         PNON_ENDPOINT => boot_policy_answer(kind).map(|k| vec![reply(k)]),
         // The key store's own layout (MC12h T9): the command in the tag's
         // byte, answered with bit 7 set, the sequence in the type's byte,
