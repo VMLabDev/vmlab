@@ -88,10 +88,7 @@ fn a_mode_says_its_standard_its_aspect_ratio_and_its_flags() {
         })
         .collect();
     let wide = (16 << 16) / 9;
-    assert_eq!(
-        got,
-        [(1, 11, (4 << 16) / 3), (2, 15, wide), (2, 15, wide)]
-    );
+    assert_eq!(got, [(1, 11, (4 << 16) / 3), (2, 15, wide), (2, 15, wide)]);
 }
 
 /// `ElementData` says the timing of its mode again, in 20 words: the
@@ -152,7 +149,10 @@ fn the_colour_modes_are_a_dictionary_of_their_own() {
         panic!("one colour mode")
     };
     assert_eq!(color.int("ID"), i64::from(COLOR_MODE));
-    assert_eq!((color.int("ElementType"), color.int("StandardType")), (1, 0));
+    assert_eq!(
+        (color.int("ElementType"), color.int("StandardType")),
+        (1, 0)
+    );
     assert_eq!(color.int("SupportsDSC"), 0);
     let Parsed::Blob(data) = color.get("ElementData") else {
         panic!("ElementData is a blob")
@@ -161,7 +161,13 @@ fn the_colour_modes_are_a_dictionary_of_their_own() {
         .chunks(4)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()).into())
         .collect();
-    let named = ["Depth", "PixelEncoding", "DynamicRange", "Colorimetry", "EOTF"];
+    let named = [
+        "Depth",
+        "PixelEncoding",
+        "DynamicRange",
+        "Colorimetry",
+        "EOTF",
+    ];
     assert_eq!(word[..5], named.map(|key| color.int(key)));
     assert_eq!(word[5..], [0; 3]);
 }
@@ -204,7 +210,12 @@ fn the_display_attributes_are_the_facts_of_the_edid() {
     };
     let colors = got.get("Chromaticity");
     let white = got.get("DefaultWhitePoint");
-    for at in [colors.get("Red"), colors.get("Green"), colors.get("Blue"), white] {
+    for at in [
+        colors.get("Red"),
+        colors.get("Green"),
+        colors.get("Blue"),
+        white,
+    ] {
         assert_eq!((at.int("X"), at.int("Y")), (coordinate(), coordinate()));
     }
     assert_eq!(white.int("Gamma"), ((i64::from(e[23]) + 100) << 16) / 100);
@@ -216,7 +227,8 @@ fn the_display_attributes_are_the_facts_of_the_edid() {
     assert_eq!(got.int("PreciseAspectRatio"), (width << 16) / height);
     assert_eq!(got.int("AspectRatio"), 15, "nearest to 16:9");
     // The first detailed timing is the native format.
-    let active = |low: usize, high: usize| i64::from(e[54 + low]) | (i64::from(e[54 + high] >> 4) << 8);
+    let active =
+        |low: usize, high: usize| i64::from(e[54 + low]) | (i64::from(e[54 + high] >> 4) << 8);
     assert_eq!(got.int("NativeFormatHorizontalPixels"), active(2, 4));
     assert_eq!(got.int("NativeFormatVerticalPixels"), active(5, 7));
 

@@ -775,7 +775,7 @@ fn a_snapshot_inside_the_boot_finishes_it_after_a_restore() {
     ap.ack(&d120, &[1]);
     let message = ap.answer();
     let (dicts, message) = properties(&mut ap, message);
-    assert_eq!(dicts.len(), 2);
+    assert_eq!(dicts.len(), elements::dictionaries().len());
     ap.ack_of(message, "A401");
 
     let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();

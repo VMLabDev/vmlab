@@ -244,7 +244,13 @@ pub fn display_attributes() -> Value {
     let native = preferred();
     let (width, height) = IMAGE_SIZE_CM;
     let gamma = (i64::from(edid::GAMMA) << 16) / 100;
-    let white = || Value::dict(point(edid::WHITE).into_iter().chain([("Gamma", Value::Int(gamma))]));
+    let white = || {
+        Value::dict(
+            point(edid::WHITE)
+                .into_iter()
+                .chain([("Gamma", Value::Int(gamma))]),
+        )
+    };
     Value::dict([
         (
             "ProductAttributes",
@@ -272,7 +278,10 @@ pub fn display_attributes() -> Value {
         ("MaxHorizontalImageSize", Value::Int(width)),
         ("MaxVerticalImageSize", Value::Int(height)),
         ("AspectRatio", Value::Int(aspect_ratio(width, height))),
-        ("PreciseAspectRatio", Value::Int(precise_ratio(width, height))),
+        (
+            "PreciseAspectRatio",
+            Value::Int(precise_ratio(width, height)),
+        ),
         (
             "NativeFormatHorizontalPixels",
             Value::Int(native.horizontal.active.into()),
