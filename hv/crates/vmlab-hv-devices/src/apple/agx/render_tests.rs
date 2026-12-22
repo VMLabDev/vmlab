@@ -619,6 +619,43 @@ pub(super) fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
     }
 }
 
+/// Card #2980: a prepared renderer opens its device off the thread that
+/// asks, once, and the first use takes that device.
+#[test]
+fn a_prepared_renderer_takes_the_device_that_its_thread_opened() {
+    let scene = Scene::new();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    assert!(!renderer.is_opening());
+    renderer.prepare();
+    assert!(renderer.is_opening());
+    renderer.prepare();
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    // The device is open: nothing is left to prepare.
+    assert!(!renderer.is_opening());
+    renderer.prepare();
+    assert!(!renderer.is_opening());
+}
+
+/// Card #2980: a device that does not open on its thread is refused at the
+/// first use by the same line, and is not tried again.
+#[test]
+fn a_prepared_device_that_does_not_open_is_refused_at_its_first_use() {
+    let scene = Scene::new();
+    let missing = Node::Render("/nonexistent/renderD0".into());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), missing);
+    renderer.prepare();
+    let why = renderer.open().err().expect("no such node");
+    assert!(
+        why.starts_with("the Vulkan device does not open: "),
+        "{why}"
+    );
+    renderer.prepare();
+    assert!(!renderer.is_opening());
+    assert_eq!(renderer.open().err(), Some(why));
+}
+
 /// Run the scene's render job through the job engine with `renderer`:
 /// the fragment queue's kick, then the vertex queue's, as the driver
 /// kicks them. The engine's notes, which hold every refusal.

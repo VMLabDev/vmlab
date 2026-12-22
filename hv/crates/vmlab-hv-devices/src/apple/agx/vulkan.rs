@@ -333,13 +333,50 @@ fn stored_slots(
     Ok(stores.iter().map(|s| s.slot).collect())
 }
 
-/// The renderer of GZ5: the device opens at the first fragment job.
+/// A device that opens on a thread of its own (card #2980). A drop waits for
+/// the thread, so that no host driver starts while the process ends.
+struct Opening(Option<std::thread::JoinHandle<VkResult<Gpu>>>);
+
+impl Opening {
+    /// Start `open`. `None`: the host starts no thread now.
+    fn start(open: impl FnOnce() -> VkResult<Gpu> + Send + 'static) -> Option<Self> {
+        std::thread::Builder::new()
+            .name("agx-open".into())
+            .spawn(open)
+            .ok()
+            .map(|thread| Self(Some(thread)))
+    }
+
+    /// What it opened, once it is done.
+    fn finish(mut self) -> VkResult<Gpu> {
+        match self.0.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(opened)) => opened,
+            _ => Err("the thread that opens it ended".into()),
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The renderer of GZ5. The device opens on a thread of its own when the
+/// guest's driver initializes the firmware ([`Renderer::prepare`]), and else
+/// at the first fragment job. An open takes about a second, and the call of
+/// the first job is made by a vCPU, which stood still for it with the lock
+/// of the GPU's block held (card #2980).
 pub struct VulkanRenderer {
     memory: GuestMemory,
     node: Node,
     mode: ImportMode,
     program: Program,
     gpu: Option<Gpu>,
+    /// The device that opens for the first job.
+    opening: Option<Opening>,
     /// The device did not open: every job completes with nothing drawn.
     failed: Option<String>,
     /// The VDM streams of the vertex jobs whose fragment jobs have not run,
@@ -438,6 +475,7 @@ impl VulkanRenderer {
             mode: ImportMode::Auto,
             program: Program::Guest,
             gpu: None,
+            opening: None,
             failed: None,
             streams: HashMap::new(),
             timing: None,
@@ -452,6 +490,12 @@ impl VulkanRenderer {
     /// (GZ10d): the texture cache keeps images from then on.
     pub fn watch_slot(&self) -> Arc<OnceLock<Arc<dyn PageWatch>>> {
         self.watch.clone()
+    }
+
+    /// Whether a device opens on a thread of its own, for a test.
+    #[cfg(test)]
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
     }
 
     /// What the cache of translated kernels did (GZ19b).
@@ -631,7 +675,11 @@ impl VulkanRenderer {
             return Err(why.clone());
         }
         if self.gpu.is_none() {
-            match Gpu::open(&self.node, &self.memory, self.mode) {
+            let opened = match self.opening.take() {
+                Some(opening) => opening.finish(),
+                None => Gpu::open(&self.node, &self.memory, self.mode),
+            };
+            match opened {
                 Ok(mut gpu) => {
                     gpu.job_started = self.job_started;
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
@@ -726,6 +774,14 @@ impl Renderer for VulkanRenderer {
                 RenderError::Refused(why)
             }
         })
+    }
+
+    fn prepare(&mut self) {
+        if self.gpu.is_some() || self.opening.is_some() || self.failed.is_some() {
+            return;
+        }
+        let (node, memory, mode) = (self.node.clone(), self.memory.clone(), self.mode);
+        self.opening = Opening::start(move || Gpu::open(&node, &memory, mode));
     }
 
     fn reset(&mut self) {
