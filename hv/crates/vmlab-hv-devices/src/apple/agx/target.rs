@@ -537,11 +537,13 @@ mod pbe {
     pub const R32G32: u32 = 0x31;
     pub const R16G16B16A16: u32 = 0x32;
     pub const R32G32B32A32: u32 = 0x38;
+    pub const PLANES_XR10A8: u32 = super::super::texture::PLANES_XR10A8 as u32;
     pub const UNORM: u32 = 0;
     pub const SNORM: u32 = 1;
     pub const UINT: u32 = 2;
     pub const SINT: u32 = 3;
     pub const FLOAT: u32 = 4;
+    pub const XR: u32 = 5;
     pub const DIM_2D: u32 = 2;
     pub const DIM_2D_ARRAY: u32 = 3;
     pub const DIM_2D_MS: u32 = 4;
@@ -603,6 +605,9 @@ impl Format {
     pub const R32Float: Format = Format::of(pbe::R32, pbe::FLOAT, false, false);
     pub const R32Uint: Format = Format::of(pbe::R32, pbe::UINT, false, false);
     pub const Rgba16Float: Format = Format::of(pbe::R16G16B16A16, pbe::FLOAT, false, false);
+    /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), whose
+    /// packed form on the host is four half floats.
+    pub const Bgr10A8Planes: Format = Format::of(pbe::PLANES_XR10A8, pbe::XR, false, true);
     pub const Rgba32Float: Format = Format::of(pbe::R32G32B32A32, pbe::FLOAT, false, false);
 
     pub const fn of(channels: u32, kind: u32, srgb: bool, bgra: bool) -> Format {
@@ -673,8 +678,18 @@ impl Format {
         }
         let ordered = matches!(
             channels,
-            pbe::R8G8B8A8 | pbe::R10G10B10A2 | pbe::R5G6B5 | pbe::R5G5B5A1 | pbe::R4G4B4A4
+            pbe::R8G8B8A8
+                | pbe::R10G10B10A2
+                | pbe::R5G6B5
+                | pbe::R5G5B5A1
+                | pbe::R4G4B4A4
+                | pbe::PLANES_XR10A8
         );
+        if channels == pbe::PLANES_XR10A8 && !bgra {
+            return Err(format!(
+                "channels {channels:#x} with the components in the order R, G, B"
+            ));
+        }
         if bgra && !ordered {
             return Err(format!(
                 "channels {channels:#x} with the components in the order B, G, R"
@@ -683,7 +698,7 @@ impl Format {
         Ok(f)
     }
 
-    /// Every renderable format.
+    /// Every renderable format of one plane.
     pub fn all() -> Vec<Format> {
         let mut out = Vec::new();
         for channels in CHANNELS {
@@ -718,16 +733,24 @@ impl Format {
             (R10G10B10A2, UNORM, _) => (4, true),
             (R10G10B10A2, UINT, _) => (2, false),
             (R11G11B10 | R9G9B9E5, FLOAT, _) => (4, true),
+            (PLANES_XR10A8, XR, _) => (2, false),
             _ => return None,
         })
     }
 
-    /// Whether the memory and the tile both hold each component as a
-    /// 16-bit float: `r16`, `r16g16` and `r16g16b16a16` of the type
-    /// float, whose renderable format is `F16` in Mesa's table.
+    /// Whether the tile holds each component as a 16-bit float: `r16`,
+    /// `r16g16` and `r16g16b16a16` of the type float, whose renderable
+    /// format is `F16` in Mesa's table, and the two planes of G162, which a
+    /// clear stores as raw halves too (stop G164, card #2973, mark TR).
     pub fn is_half_float(self) -> bool {
         use pbe::*;
-        self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
+        self.is_planes()
+            || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
+    }
+
+    /// The two planes of G162 ([`Self::Bgr10A8Planes`]).
+    fn is_planes(self) -> bool {
+        (self.channels, self.kind) == (pbe::PLANES_XR10A8, pbe::XR)
     }
 
     /// Whether the memory and the tile both hold each component as a
@@ -750,13 +773,14 @@ impl Format {
         }
     }
 
-    /// Bytes per pixel in memory.
+    /// Bytes per pixel in memory; of the two planes of G162, of the packed
+    /// form on the host ([`Target::planes`] has those in memory).
     pub fn bytes(self) -> usize {
         use pbe::*;
         match self.channels {
             R8 => 1,
             R16 | R8G8 | R5G6B5 | R4G4B4A4 | R5G5B5A1 => 2,
-            R32G32 | R16G16B16A16 => 8,
+            R32G32 | R16G16B16A16 | PLANES_XR10A8 => 8,
             R32G32B32A32 => 16,
             _ => 4,
         }
@@ -811,6 +835,8 @@ pub struct View {
     /// The metadata of a compressed image (`Acceleration buffer`), at the
     /// view's first layer.
     pub meta: Option<u64>,
+    /// The second plane of [`Format::Bgr10A8Planes`] (G162).
+    pub alpha_plane: Option<u64>,
 }
 
 impl View {
@@ -825,6 +851,7 @@ impl View {
         page_aligned_layers: false,
         linear_layer_stride: 0,
         meta: None,
+        alpha_plane: None,
     };
 }
 
@@ -857,6 +884,40 @@ fn bits(raw: u128, start: u32, size: u32) -> u32 {
 fn minify(x: u32, level: u32) -> u32 {
     (x >> level).max(1)
 }
+
+/// The address of the second plane of a render target of two planes (stop
+/// G162, card #2973, mark TR), whose PBE is `raw` and `extended`, of `width`
+/// pixels. The window server's descriptors name the interchange layout,
+/// compressed: where a compressed image has its layers and its metadata's
+/// address, they have the tiles of 16 pixels in a row, less 1, and the
+/// second plane's address with the same count behind it. Any other form is
+/// refused.
+fn alpha_plane(raw: u128, extended: u64, width: u32) -> Result<u64, String> {
+    let across = width.div_ceil(super::texture::PLANE_TILE) - 1;
+    let flags = (bits(raw, 59, 1), bits(raw, 122, 4), bits(raw, 126, 2));
+    let second = u128::from(extended);
+    let why = if bits(raw, 0, 4) != pbe::DIM_2D || bits(raw, 58, 1) != 0 {
+        "that is not a plain 2D image".to_owned()
+    } else if bits(raw, 4, 2) != pbe::INTERCHANGE || flags != (1, 0, 0b10) {
+        "that is not compressed in the interchange layout".to_owned()
+    } else if bits(raw, 100, 8) != 0 {
+        "with more than one level".to_owned()
+    } else if (bits(raw, 108, 14), bits(second, 36, 16)) != (across, across) {
+        format!(
+            "of {width} pixels with {} and {} tiles in a row",
+            bits(raw, 108, 14) + 1,
+            bits(second, 36, 16) + 1
+        )
+    } else if extended >> 52 != 0 {
+        "with bits set past its second plane".to_owned()
+    } else {
+        return Ok((extended & ((1 << 36) - 1)) << 4);
+    };
+    Err(format!("two planes {why} (G162)"))
+}
+
+/// The bytes of a pixel of the colour plane of G162.
+const COLOUR_BYTES: usize = 4;
 
 /// Decode the PBE of render target `index`.
 pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target, String> {
@@ -906,7 +967,13 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             "image mode {mode}: a sparse attachment, not written back (GZ27)"
         )));
     }
+    let planes = channels == pbe::PLANES_XR10A8;
+    let alpha_plane = planes
+        .then(|| alpha_plane(raw, extended_word, image_width))
+        .transpose()
+        .map_err(name)?;
     let meta = match (compressed, extended) {
+        _ if planes => None,
         (false, _) => None,
         (true, true) => Some(extended_word << 4),
         (true, false) => {
@@ -1025,6 +1092,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         page_aligned_layers,
         linear_layer_stride,
         meta,
+        alpha_plane,
     };
     let target = Target {
         index,
@@ -1120,6 +1188,57 @@ impl Target {
     /// the layout GZ5 computes ([`tile`]).
     fn is_plain(&self) -> bool {
         self.view == View::PLAIN
+    }
+
+    /// The images in guest memory that hold the target: itself, or the two
+    /// planes of G162, the colour as 32-bit words and the alpha as bytes.
+    /// The layout of an interchange surface is the model's own (G22): rows
+    /// as wide as the plane's tiles of 16 by 16 pixels, which lie inside
+    /// the plane's texels at every size. The metadata behind them is
+    /// neither read nor written: nothing but the model reads the surface.
+    pub fn planes(&self) -> Vec<Target> {
+        let Some(alpha) = self.view.alpha_plane else {
+            return vec![*self];
+        };
+        let row = self.width.next_multiple_of(super::texture::PLANE_TILE);
+        let plane = |format: Format, address| {
+            let stride = row * format.bytes() as u32;
+            let layout = Layout::Linear { stride };
+            Target::plain(self.index, format, layout, self.width, self.height, address)
+        };
+        vec![
+            plane(Format::R32Uint, self.address),
+            plane(Format::R8Unorm, alpha),
+        ]
+    }
+
+    /// The packed form of the target from those of its two planes: red,
+    /// green, blue and alpha as half floats.
+    pub fn join(colour: &[u8], alpha: &[u8], packed: &mut [u8]) {
+        let words = colour.as_chunks::<COLOUR_BYTES>().0;
+        for ((out, word), a) in packed
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(words)
+            .zip(alpha)
+        {
+            *out = super::xr::halves(super::xr::rgba(*word, *a));
+        }
+    }
+
+    /// The packed forms of the two planes of `packed`, the inverse of
+    /// [`Target::join`].
+    pub fn split(packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let texels = packed.as_chunks::<8>().0;
+        let mut colour = Vec::with_capacity(texels.len() * COLOUR_BYTES);
+        let mut alpha = Vec::with_capacity(texels.len());
+        for texel in texels {
+            let (word, a) = super::xr::planes(super::xr::floats(*texel));
+            colour.extend_from_slice(&word);
+            alpha.push(a);
+        }
+        (colour, alpha)
     }
 
     /// The bytes of one element of the image: a pixel's samples, side by
@@ -1564,7 +1683,8 @@ pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
 #[allow(unused_imports)]
 pub mod values {
     pub use super::pbe::{
-        FLOAT, R4G4B4A4, R5G5B5A1, R5G6B5, R8, R8G8, R8G8B8A8, R9G9B9E5, R10G10B10A2, R11G11B10,
-        R16, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, SINT, SNORM, UINT, UNORM,
+        FLOAT, PLANES_XR10A8, R4G4B4A4, R5G5B5A1, R5G6B5, R8, R8G8, R8G8B8A8, R9G9B9E5,
+        R10G10B10A2, R11G11B10, R16, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, SINT, SNORM,
+        UINT, UNORM, XR,
     };
 }

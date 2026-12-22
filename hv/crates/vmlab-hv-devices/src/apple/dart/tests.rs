@@ -715,6 +715,55 @@ fn a_dma_through_the_tables_sees_a_mapping_that_no_invalidation_followed() {
     assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
 }
 
+/// Stop G167 (card #2973): the display goes on reading through the tables
+/// that its stream had when the driver takes them away, by the TTBRs or by
+/// the enable bit, with no DART error. The tables are read as they are
+/// now, new ones take their place, and a device read still faults. A
+/// snapshot carries them and a reset forgets them.
+#[test]
+fn the_display_reads_through_the_tables_that_its_stream_had_last() {
+    let mut rig = Rig::new(false);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.ram.write_obj(0x5a5au32, GuestAddress(DATA)).unwrap();
+    let mut bytes = [0u8; 4];
+    assert!(!rig.dart.display_read(0, IOVA, &mut bytes), "no tables yet");
+    let error = rig.read(reg::ERROR);
+    rig.write(reg::ERROR, error);
+    rig.translate(0);
+    assert!(rig.dart.display_read(0, IOVA, &mut bytes));
+
+    let shown = |rig: &Rig| {
+        let mut bytes = [0u8; 4];
+        rig.dart
+            .display_read(0, IOVA, &mut bytes)
+            .then(|| u32::from_le_bytes(bytes))
+    };
+    for n in 0..TTBRS as u64 {
+        rig.write(reg::TTBR + 4 * n, 0);
+    }
+    rig.write(reg::TCR, 0);
+    assert_eq!(shown(&rig), Some(0x5a5a), "the tables are gone");
+    let saved = rig.dart.save_state().unwrap();
+    rig.dart.reset().unwrap();
+    assert_eq!(shown(&rig), None);
+    rig.dart.restore_state(&saved).unwrap();
+    assert_eq!(shown(&rig), Some(0x5a5a));
+    rig.map(IOVA, DATA + PAGE, 0);
+    rig.ram.write_obj(7u32, GuestAddress(DATA + PAGE)).unwrap();
+    assert_eq!(shown(&rig), Some(7), "the tables of now");
+    rig.unmap(IOVA);
+    assert_eq!(shown(&rig), None);
+    assert_eq!(rig.read(reg::ERROR), 0, "the DART is off");
+
+    rig.map(IOVA, DATA, 0);
+    rig.translate(0);
+    rig.write(reg::STREAMS_ENABLE, 0);
+    assert_eq!(shown(&rig), Some(0x5a5a), "the stream is off");
+    assert!(!rig.dart.dma_read(0, IOVA, &mut bytes), "a device");
+    assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
+}
+
 /// Card #2757 (MC6v): the four REMAP registers map each stream to itself
 /// at reset, keep a write until the lock, and a reset and a snapshot
 /// carry them.
