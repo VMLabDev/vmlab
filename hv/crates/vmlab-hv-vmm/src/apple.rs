@@ -854,6 +854,14 @@ pub const RAM_MIB: [u64; 2] = [8192, 16384];
 /// What `CNTFRQ_EL0` reads: the 24 MHz reference of Apple silicon (W1).
 pub const COUNTER_FREQUENCY: u64 = 24_000_000;
 
+/// The code region of the JIT of each `apple-m1` CPU, twice
+/// `REGION_BYTES`. A boot of macOS runs about 540 MB of distinct code on
+/// each busy vCPU in its first 95 s, and with 256 MiB half of the blocks
+/// that were compiled from 60 to 75 s had been compiled before (card #2980).
+/// The region takes host memory only where code was written, so this costs
+/// up to 256 MiB more for each vCPU, and only once the guest ran that much.
+pub const M1_CODE_BYTES: usize = 512 << 20;
+
 /// A page of the M1: the boot stage aligns what it places to it.
 const PAGE: u64 = 0x4000;
 
@@ -5162,6 +5170,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         }));
         if model == cpu::Model::AppleM1 {
             hooks.instruction = Some(cpu::instruction);
+            if let Err(error) = vcpu.cpu().set_code_bytes(M1_CODE_BYTES) {
+                log::warn!(
+                    "vcpu {id}: the JIT does not start, and the CPU runs the interpreter: {error}"
+                );
+            }
             // The core PMU counts the instructions of the vCPU (card Z6).
             cores.set_leave(id, vcpu.slice_end());
             vcpu.set_instruction_watch(Arc::new(cpu::PmuWatch {

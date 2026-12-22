@@ -1309,7 +1309,7 @@ impl Mmu {
                 tlb: Tlb::new(TLB_BITS),
                 fast: jit.then(FastTlb::new),
                 made: new,
-                })
+            })
         });
         // The entries of the state that comes back were made under `made`:
         // a new table base keeps them, as in `take`, anything else drops

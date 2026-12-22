@@ -383,6 +383,11 @@ impl Jit {
         Self::with_capacity(REGION_BYTES)
     }
 
+    /// The bytes of the code region.
+    pub fn capacity(&self) -> usize {
+        self.region.size()
+    }
+
     pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
         Self::with_features(bytes, Features::host())
     }

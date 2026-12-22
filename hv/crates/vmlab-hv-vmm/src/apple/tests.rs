@@ -1140,6 +1140,28 @@ fn apple_m1_starts_its_cpus_at_el2_and_the_bring_up_cpu_at_el1() {
     assert_eq!(el(&assembled, 1), (2, sysreg::HCR_E2H));
 }
 
+/// Card #2980: the JIT of an `apple-m1` CPU has a code region that holds the
+/// code of a macOS boot, and the CPU of the bring-up keeps the default.
+#[test]
+fn apple_m1_gives_its_cpus_the_larger_code_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    let bytes = |desc: &MachineDescription| {
+        let assembled = assemble(desc).unwrap();
+        let of = |id: usize| assembled.vcpus[id].lock().cpu().jit_code_bytes();
+        [of(0), of(1)]
+    };
+    let bringup = bytes(&desc);
+    desc.cpu_model = Some("apple-m1".into());
+    let m1 = bytes(&desc);
+    // `None` where `VMLAB_HV_JIT` turns the JIT off.
+    for (bringup, m1) in bringup.into_iter().zip(m1) {
+        assert_eq!(bringup.map(|_| M1_CODE_BYTES), m1);
+        assert!(bringup.is_none_or(|bytes| bytes < M1_CODE_BYTES));
+    }
+}
+
 /// Card Z5: the state of the machine comes back from its snapshot
 /// sections after a reset changed it: a CPU at EL2 with its registers, the
 /// AIC, the power manager, the CPU implementation registers, a register

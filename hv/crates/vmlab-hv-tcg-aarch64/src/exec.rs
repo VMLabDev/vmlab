@@ -5623,6 +5623,8 @@ pub struct Cpu<M> {
     jit_check_runs: u32,
     /// The JIT names its blocks in the perf map.
     jit_perf_map: bool,
+    /// The bytes of the code region of the JIT (`set_code_bytes`).
+    code_bytes: usize,
     /// Why the JIT that `VMLAB_HV_JIT` asked for could not start. The owner
     /// of the CPU writes it to its log.
     pub jit_error: Option<String>,
@@ -5749,6 +5751,7 @@ impl<M: Memory> Cpu<M> {
             jit_check: false,
             jit_check_runs: jit_check_runs_from_environment(),
             jit_perf_map: jit_perf_map_from_environment(),
+            code_bytes: jit::REGION_BYTES,
             jit_error: None,
             chaining: Chaining {
                 sites: chaining_from_environment().0,
@@ -5793,7 +5796,7 @@ impl<M: Memory> Cpu<M> {
             return Ok(());
         }
         self.jit = if on {
-            let mut jit = jit::Jit::new()?;
+            let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
             jit.host_flags = host_flags_from_environment();
             jit.set_perf_map(self.jit_perf_map)?;
             Some(jit)
@@ -5802,6 +5805,19 @@ impl<M: Memory> Cpu<M> {
         };
         self.side.mmu.set_fast(on);
         self.chaining.links.forget();
+        Ok(())
+    }
+
+    /// Give the JIT a code region of `bytes` instead of
+    /// `jit::REGION_BYTES`, for a guest that runs more code than that holds
+    /// (card #2980). The code compiled so far is dropped. After an error the
+    /// CPU runs the interpreter.
+    pub fn set_code_bytes(&mut self, bytes: usize) -> std::io::Result<()> {
+        self.code_bytes = bytes;
+        if self.jit.is_some() {
+            self.set_jit(false)?;
+            self.set_jit(true)?;
+        }
         Ok(())
     }
 
@@ -5830,7 +5846,7 @@ impl<M: Memory> Cpu<M> {
         self.chaining.jumps = on;
         self.chaining.links.forget();
         if self.jit.is_some() {
-            let mut jit = jit::Jit::new()?;
+            let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
             jit.set_perf_map(self.jit_perf_map)?;
             self.jit = Some(jit);
         }
@@ -5839,6 +5855,11 @@ impl<M: Memory> Cpu<M> {
 
     pub fn chaining_enabled(&self) -> bool {
         self.chaining.sites || self.chaining.jumps
+    }
+
+    /// The bytes of the code region of the JIT, for the tests.
+    pub fn jit_code_bytes(&self) -> Option<usize> {
+        self.jit.as_ref().map(jit::Jit::capacity)
     }
 
     /// The jumps of compiled code that are linked now, for the tests.
