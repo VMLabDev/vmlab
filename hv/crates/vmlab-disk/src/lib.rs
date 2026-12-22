@@ -195,8 +195,9 @@ pub trait DiskImage: Send {
     /// Start a flush that the caller completes in steps: what [`flush`]
     /// does, with each sync of the image file handed to the caller as a
     /// [`FlushStep::Sync`], which it may run without the image. Between the
-    /// steps the image serves reads, and nothing else changes it: no write,
-    /// discard, flush or snapshot until [`FlushStep::Done`]. A read may
+    /// steps the image serves reads, and nothing else changes it: no flush or
+    /// snapshot until [`FlushStep::Done`], and no write or discard unless
+    /// [`DiskImage::writes_during_flush`] allows them. A read may
     /// write metadata that a cache evicts, and the steps make that durable
     /// too. A start abandons a flush in steps that did not finish. An error
     /// ends the flush. The default is the whole [`flush`] at once.
@@ -208,6 +209,15 @@ pub trait DiskImage: Send {
     /// The step after a [`FlushStep::Sync`] that ran without an error.
     fn flush_continue(&mut self) -> Result<FlushStep> {
         Ok(FlushStep::Done)
+    }
+    /// Whether the image also takes writes and discards between the steps of
+    /// a flush ([`flush_start`]): its flush is a sync of the file alone, with
+    /// no metadata whose order the steps keep. The flush covers the writes
+    /// before its start and promises nothing for the later ones.
+    ///
+    /// [`flush_start`]: DiskImage::flush_start
+    fn writes_during_flush(&self) -> bool {
+        false
     }
     /// Hint that a range is unused. Implementations may ignore it.
     fn discard(&mut self, offset: u64, len: u64) -> Result<()>;

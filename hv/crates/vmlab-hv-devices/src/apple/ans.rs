@@ -68,7 +68,8 @@
 //!   holds entries the host has not consumed.
 //! - **A flush** behind [`AnsNvme`] syncs the image on a thread of its own
 //!   (card #2865, `Nvme::set_flush_wake`): the reads of the I/O queue
-//!   go on meanwhile, every other I/O command waits for it in order, and
+//!   go on meanwhile, and so do the writes on an image that takes them (a
+//!   raw one, card #2996). Every other I/O command waits for it in order, and
 //!   its completion is posted when the sync returned. On helios a sync of
 //!   the disk took up to 20 s under the host's other load, and the boot of
 //!   macOS waited for its reads behind it with every vCPU idle while the

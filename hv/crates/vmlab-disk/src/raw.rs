@@ -109,6 +109,10 @@ impl DiskImage for RawImage {
         )))
     }
 
+    fn writes_during_flush(&self) -> bool {
+        true
+    }
+
     fn discard(&mut self, _offset: u64, _len: u64) -> Result<()> {
         if self.read_only {
             return Err(Error::ReadOnly);
@@ -191,6 +195,9 @@ mod tests {
         let crate::FlushStep::Sync(job) = img.flush_start().unwrap() else {
             panic!("a writable image hands out its sync");
         };
+        // The file takes a write while the caller has the sync (card #2996).
+        assert!(img.writes_during_flush());
+        img.write_at(512, &[9; 512]).unwrap();
         job.run().unwrap();
         assert!(matches!(
             img.flush_continue().unwrap(),

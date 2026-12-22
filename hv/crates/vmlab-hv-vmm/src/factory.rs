@@ -262,6 +262,10 @@ impl DiskImage for SharedDisk {
         self.0.lock().flush_continue()
     }
 
+    fn writes_during_flush(&self) -> bool {
+        self.0.lock().writes_during_flush()
+    }
+
     fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
         self.0.lock().discard(offset, len)
     }

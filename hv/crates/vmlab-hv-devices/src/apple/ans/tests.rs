@@ -88,6 +88,8 @@ struct GatedFlushDisk {
     syncs: Arc<std::sync::atomic::AtomicUsize>,
     /// The first sync fails, and each one after it works.
     fails_once: Arc<AtomicBool>,
+    /// Takes writes while a sync runs, as a raw image does (card #2996).
+    takes_writes: bool,
 }
 
 impl GatedFlushDisk {
@@ -130,6 +132,9 @@ impl DiskImage for GatedFlushDisk {
                 Ok(())
             },
         )))
+    }
+    fn writes_during_flush(&self) -> bool {
+        self.takes_writes
     }
     fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
         Ok(())
@@ -547,7 +552,8 @@ fn posted(memory: &GuestMemory, index: u64) -> Option<(u16, u16)> {
 
 /// Card #2865: while the sync of a flush waits for the host's storage, a
 /// read submitted after the flush completes, and a write waits for the
-/// flush and runs after it. Before the fix the worker ran the sync under
+/// flush and runs after it on an image that takes no writes meanwhile (a
+/// qcow2 one). Before the fix the worker ran the sync under
 /// the controller, and the read waited behind it as long as the host took.
 #[test]
 fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
@@ -557,6 +563,7 @@ fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
         gate: Arc::default(),
         syncs: Arc::default(),
         fails_once: Arc::default(),
+        takes_writes: false,
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -622,6 +629,57 @@ fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
     assert!(rig.line.0.load(Ordering::SeqCst));
 }
 
+/// A rig whose I/O queues of 64 entries are on a disk with a gate, which
+/// takes writes while a sync runs.
+fn gated_rig() -> (Rig, GatedFlushDisk) {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+        fails_once: Arc::default(),
+        takes_writes: true,
+    };
+    rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    (rig, disk)
+}
+
+/// Card #2996: on an image that takes writes during a sync, a write, a
+/// write of zeroes and a deallocation complete while a flush waits for the
+/// host's storage, as on a real controller. Before the fix each waited for
+/// the flush.
+#[test]
+fn writes_complete_while_a_flush_syncs_on_an_image_that_takes_them() {
+    let (rig, disk) = gated_rig();
+    rig.put(DATA, &[0xa5; 4096]);
+    // One range of a deallocation: block 3.
+    let mut range = [0; 16];
+    range[4..8].copy_from_slice(&1u32.to_le_bytes());
+    range[8..16].copy_from_slice(&3u64.to_le_bytes());
+    rig.put(DATA + 0x1000, &range);
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 3, 0x08, 1, (0, 0), [1, 0, 0, 0, 0, 0]);
+    rig.stage(1, 4, 0x09, 1, (DATA + 0x1000, 0), [0, 4, 0, 0, 0, 0]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in 1u32..=4 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    nvme.drain();
+    let entries: Vec<_> = (0..4).map(|n| posted(&rig.memory, n)).collect();
+    assert_eq!(entries, [Some((2, 0)), Some((3, 0)), Some((4, 0)), None]);
+    assert_eq!(rig.disk.0.lock().unwrap()[..4096], [0xa5; 4096][..]);
+    assert_eq!(rig.disk.0.lock().unwrap()[4096..8192], [0; 4096][..]);
+
+    disk.open();
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 3), Some((1, 0)), "the flush last");
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 1);
+}
+
 /// Card #2865: a snapshot waits for the flush in flight and for the
 /// commands behind it, so that the saved state holds none of them.
 #[test]
@@ -632,6 +690,7 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
         gate: Arc::default(),
         syncs: Arc::default(),
         fails_once: Arc::default(),
+        takes_writes: false,
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -682,6 +741,7 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
         gate: Arc::default(),
         syncs: Arc::default(),
         fails_once: Arc::default(),
+        takes_writes: false,
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -746,6 +806,7 @@ fn flush_ended_without_room(fails: bool) -> (Flushed, AnsNvme) {
         gate: Arc::default(),
         syncs: Arc::default(),
         fails_once: Arc::new(AtomicBool::new(fails)),
+        takes_writes: false,
     };
     rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
     rig.boot_as_linux();

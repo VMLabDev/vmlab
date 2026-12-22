@@ -375,8 +375,9 @@ pub(crate) enum Linear {
     Full,
     /// No enabled controller, no such queue or no such slot.
     Ignored,
-    /// A flush is in flight and the command is not a read: it waits for
-    /// the flush to end, and nothing was run. Submit it again then.
+    /// A flush is in flight and the command is another flush, or a write
+    /// that the image does not take meanwhile: it waits for the flush to
+    /// end, and nothing was run. Submit it again then.
     Wait,
 }
 
@@ -562,10 +563,10 @@ impl Nvme {
     /// Make the flush on the linear queues sync the image on a thread of
     /// its own, which calls `wake` when the sync returned (card #2865).
     /// The owner then calls [`Nvme::advance_flush`], which posts the
-    /// completion. Until then the reads of the I/O queues run, and every
-    /// other I/O command waits ([`Linear::Wait`]): the image sees nothing
-    /// but reads between the steps of its flush
-    /// ([`vmlab_disk::DiskImage::flush_start`]). A sync of the host's
+    /// completion. Until then the reads of the I/O queues run, and so do the
+    /// writes where the image takes them between the steps of its flush
+    /// ([`vmlab_disk::DiskImage::writes_during_flush`], card #2996). Every
+    /// other I/O command waits ([`Linear::Wait`]). A sync of the host's
     /// storage can take seconds, and a guest whose processes all wait for
     /// a read behind it sleeps meanwhile with every CPU idle, as
     /// virtio-blk's did before card #1625.
@@ -789,8 +790,13 @@ impl Nvme {
             };
             recorder.start(qid, tag, command.opcode, command.cid, shape);
         }
-        if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
-            return Linear::Wait;
+        if qid != 0 && self.flushing.is_some() {
+            match command.opcode {
+                0x02 => {}
+                0x00 => return Linear::Wait,
+                _ if self.disk.writes_during_flush() => {}
+                _ => return Linear::Wait,
+            }
         }
         let outcome = match tcb {
             None => done(status::INTERNAL),
