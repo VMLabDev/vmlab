@@ -8251,7 +8251,10 @@ fn a_draw_with_a_fragment_shader_past_max_code_draws_the_case_it_reaches() {
     }
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
-    let (inside, outside) = (pixel_at(&scene, WIDTH / 2, HEIGHT / 3), pixel_at(&scene, 1, HEIGHT - 2));
+    let (inside, outside) = (
+        pixel_at(&scene, WIDTH / 2, HEIGHT / 3),
+        pixel_at(&scene, 1, HEIGHT - 2),
+    );
     assert!(near(inside, [1.0, 0.0, 1.0, 1.0]), "{inside:?}");
     assert!(near(outside, COLOUR), "{outside:?}");
 }
