@@ -1083,6 +1083,7 @@ fn pbe_image() -> AddressImage {
             encoding: Encoding::Channels([chan(0), chan(8), chan(16), chan(24)]),
             srgb: false,
             store_swizzle: [0, 1, 2, 3],
+            toward_zero: false,
             load_swizzle: [0, 1, 2, 3],
         },
         layout: TexelLayout {
