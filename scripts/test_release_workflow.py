@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 
 import pytest
@@ -228,8 +229,40 @@ def test_publish_only_uploads(tmp_path):
     arguments = (tmp_path / 'gh.log').read_text().splitlines()
     assert arguments[:3] == ['release', 'create', 'v1.2.3-alpha']
     assert '--prerelease' in arguments
+    assert '--generate-notes' in arguments
     assert not any(argument.endswith('.bundle') for argument in arguments)
     assert {path.name: path.read_bytes() for path in dist.iterdir()} == before
+
+
+def test_publish_notes_file_matches_preview(tmp_path):
+    stub = Signing(tmp_path)
+    dist = release_dir(tmp_path, '1.2.3-alpha')
+    notes = tmp_path / 'release notes.md'
+    notes.write_text('é' * 125000, encoding='utf-8')
+    args = ['--allow-unsigned', '--notes-file', str(notes)]
+    preview = stub.publish(dist, *args, '--print')
+    assert preview.returncode == 0, preview.stderr
+    assert not stub.gh_log.exists()
+    result = stub.publish(dist, *args)
+    assert result.returncode == 0, result.stderr
+    words = stub.gh_log.read_text().splitlines()
+    assert shlex.split(preview.stdout) == ['gh', *words]
+    assert '--generate-notes' not in words
+    assert words[words.index('--notes-file') + 1] == str(notes)
+
+
+@pytest.mark.parametrize('size', [None, 0, 125001])
+def test_publish_refuses_invalid_notes_before_gh(tmp_path, size):
+    stub = Signing(tmp_path)
+    dist = release_dir(tmp_path, '1.2.3')
+    notes = tmp_path / 'notes.md'
+    if size is not None:
+        notes.write_text('x' * size)
+    for flags in (['--print'], []):
+        result = stub.publish(dist, '--allow-unsigned', '--notes-file', str(notes), *flags)
+        assert result.returncode != 0
+        assert str(notes) in result.stderr
+        assert not stub.gh_log.exists()
 
 
 def test_publish_refuses_a_dry_run_and_a_changed_directory(tmp_path):
