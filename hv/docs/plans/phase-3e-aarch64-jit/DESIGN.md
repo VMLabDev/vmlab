@@ -380,8 +380,11 @@ go to the target's code, when all of these hold:
 - **H5c.** The exit is not after an instruction that can change the context
   or the translation: `MSR`, `ERET`, an exception, a TLBI, a hypercall.
 
-Each block keeps the list of the jumps that were patched to reach it. When the
-block is invalidated, they are set back to their stubs.
+The JIT keeps the jumps that were patched to reach each block. When the
+block is invalidated, they are set back to their stubs. After a turn of the
+block store the links are cut a few at a time, and those to a block that the
+turn dropped before that block is freed: until then it is whole and its code
+is right (card #2967). Changed code still cuts every link at once.
 
 ### H6. Indirect branches
 
@@ -523,12 +526,13 @@ a `memcpy` loop of glibc) before a card is written.
   T3-D3, T3-D3e), reserved at once and touched
   as it fills. It is inside the memory cap of the VM process, beside the 256
   MiB young generation of the block store.
-- **H13c. Eviction.** The region is cut into four parts, written one after
-  another. When the part that the JIT writes into is full, it goes on to
+- **H13c. Eviction.** The region is cut into parts of 4 MiB (four parts of
+  64 MiB until card #2967, whose drop stopped the vCPU for 8 to 17 ms; a
+  region under 16 MiB has four), written one after another. When the part that the JIT writes into is full, it goes on to
   the next one, the part written longest ago, and drops only the code in
   it: the blocks of that part lose their code address, the jumps of the
   other parts that are linked into it go back to their stubs, and the jump
-  cache is cleared. The code of the other three parts stays. The
+  cache is cleared. The code of the other parts stays. The
   pre-decoded blocks stay in the block store, so a block is compiled again
   in about a microsecond when it runs next. Until card J11 the whole region
   was dropped, and the recompiles after a drop were 56 % of the compiles of
