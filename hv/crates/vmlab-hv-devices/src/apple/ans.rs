@@ -396,7 +396,7 @@ impl Ans {
     /// Run a slot; `false` when its completion queue is full and it waits.
     /// A slot that waits for the flush in flight joins `after_flush`.
     fn run(&mut self, qid: usize, tag: u32) -> bool {
-        match self.run_slot(qid, tag) {
+        match self.run_slot(qid, tag, false) {
             Linear::Done | Linear::Ignored => true,
             Linear::Full => {
                 self.held.push_front((qid as u8, tag));
@@ -409,10 +409,10 @@ impl Ans {
         }
     }
 
-    fn run_slot(&mut self, qid: usize, tag: u32) -> Linear {
+    fn run_slot(&mut self, qid: usize, tag: u32, waited: bool) -> Linear {
         let tcb = self.tcb(qid, tag);
         let null_check = self.registers.unknown_ctrl & PRP_NULL_CHECK != 0;
-        let outcome = self.nvme.linear_submit(qid, tag, tcb, null_check);
+        let outcome = self.nvme.linear_submit(qid, tag, tcb, null_check, waited);
         if outcome == Linear::Ignored {
             log::warn!("{}: tag {tag} of queue {qid} is no command", self.id);
         }
@@ -431,8 +431,9 @@ impl Ans {
     }
 
     /// Take the flush in flight on once its sync returned, and when it
-    /// completed, run the slots that waited for it, in order, up to the
-    /// next flush among them (card #2865).
+    /// completed, run the slots that waited for it, in order (card #2865).
+    /// The first flush among them starts, the others share its sync, and
+    /// what it holds back waits on (card #2996).
     pub fn flush_synced(&mut self) {
         self.advance_flush(false);
     }
@@ -457,18 +458,16 @@ impl Ans {
     }
 
     fn release_after_flush(&mut self) {
-        while let Some((qid, tag)) = self.after_flush.pop_front() {
-            match self.run_slot(usize::from(qid), tag) {
+        let mut waited = std::mem::take(&mut self.after_flush);
+        while let Some((qid, tag)) = waited.pop_front() {
+            match self.run_slot(usize::from(qid), tag, true) {
                 Linear::Done | Linear::Ignored => {}
                 Linear::Full => {
                     self.held.push_back((qid, tag));
-                    self.held.extend(self.after_flush.drain(..));
+                    self.held.extend(waited);
                     return;
                 }
-                Linear::Wait => {
-                    self.after_flush.push_front((qid, tag));
-                    return;
-                }
+                Linear::Wait => self.after_flush.push_back((qid, tag)),
             }
         }
     }
@@ -790,7 +789,9 @@ impl Snapshot for Ans {
             .iter()
             .chain(&state.after_flush)
             .map(|(qid, _)| *qid)
-            .chain(state.ended_flush.map(|flush| flush.sqid))
+            .chain(state.ended_flush.iter().flat_map(|flush| {
+                std::iter::once(flush.sqid).chain(flush.shared.iter().map(|(sqid, _)| *sqid))
+            }))
             .any(|qid| qid > 1)
         {
             return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));

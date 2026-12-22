@@ -27,6 +27,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -348,6 +349,9 @@ pub struct Nvme {
 struct Flushing {
     sqid: usize,
     cid: u16,
+    /// The flushes that waited for the one before and share this one's sync
+    /// (card #2996).
+    shared: VecDeque<(usize, u16)>,
     /// The status of a flush that ended while its completion queue was full
     /// (card #2959). The disk is done with it, and only the completion waits.
     ended: Option<u16>,
@@ -357,11 +361,15 @@ struct Flushing {
 
 /// A flush that ended and whose completion waits for room in its queue
 /// ([`Nvme::ended_flush`]), as a snapshot keeps it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct EndedFlush {
     pub sqid: u8,
     pub cid: u16,
     pub status: u16,
+    /// The queue and the command of each flush that shared its sync. A state
+    /// from before card #2996 has none.
+    #[serde(default)]
+    pub shared: VecDeque<(u8, u16)>,
 }
 
 /// What [`Nvme::linear_submit`] did with a slot.
@@ -581,6 +589,7 @@ impl Nvme {
             let Some(flushing) = self.flushing.as_mut() else {
                 return Advance::Pending;
             };
+            let next = flushing.shared.front().copied();
             let (sqid, cid) = (flushing.sqid, flushing.cid);
             let status = if let Some(status) = flushing.ended {
                 status
@@ -619,6 +628,11 @@ impl Nvme {
                 }
                 self.complete(cqid, sqid as u16, sq.head, cid, 0, status);
             }
+            if let (Some((sqid, cid)), Some(flushing)) = (next, self.flushing.as_mut()) {
+                flushing.shared.pop_front();
+                (flushing.sqid, flushing.cid) = (sqid, cid);
+                continue;
+            }
             self.flushing = None;
             return Advance::Done;
         }
@@ -632,15 +646,25 @@ impl Nvme {
             sqid: flushing.sqid as u8,
             cid: flushing.cid,
             status: flushing.ended?,
+            shared: flushing
+                .shared
+                .iter()
+                .map(|&(sqid, cid)| (sqid as u8, cid))
+                .collect(),
         })
     }
 
     /// Put back what [`Nvme::ended_flush`] gave, after the restore of the
-    /// controller. The caller has checked the queue identifier.
+    /// controller. The caller has checked the queue identifiers.
     pub(crate) fn restore_ended_flush(&mut self, flush: Option<EndedFlush>) {
         self.flushing = flush.map(|flush| Flushing {
             sqid: usize::from(flush.sqid),
             cid: flush.cid,
+            shared: flush
+                .shared
+                .iter()
+                .map(|&(sqid, cid)| (usize::from(sqid), cid))
+                .collect(),
             ended: Some(flush.status),
             result: Arc::default(),
             thread: None,
@@ -655,6 +679,7 @@ impl Nvme {
                 self.flushing = Some(Flushing {
                     sqid,
                     cid,
+                    shared: VecDeque::new(),
                     ended: None,
                     result: Arc::default(),
                     thread: None,
@@ -745,12 +770,19 @@ impl Nvme {
     /// With `null_check`, a TCB with a PRP of zero completes with Invalid
     /// Field (the chicken bit of Linux's `apple.c`). Both statuses are
     /// vmlab-hv's own (mark D).
+    ///
+    /// `waited` says that the command waited for a flush that has ended, and
+    /// that every flush in flight now started after that. A flush among such
+    /// commands then shares the sync in flight: the guest sent it before the
+    /// sync began, so the sync covers every write that completed before the
+    /// guest sent it (card #2996).
     pub(crate) fn linear_submit(
         &mut self,
         qid: usize,
         tag: u32,
         tcb: Option<Tcb>,
         null_check: bool,
+        waited: bool,
     ) -> Linear {
         if !self.ready() || qid > IO_QUEUES {
             return Linear::Ignored;
@@ -790,9 +822,20 @@ impl Nvme {
             };
             recorder.start(qid, tag, command.opcode, command.cid, shape);
         }
-        if qid != 0 && self.flushing.is_some() {
+        if qid != 0
+            && let Some(flushing) = self.flushing.as_mut()
+        {
             match command.opcode {
                 0x02 => {}
+                0x00 if waited
+                    && flushing.ended.is_none()
+                    && tcb.is_some()
+                    && !null_check
+                    && matches!(command.nsid, 1 | 0xffff_ffff) =>
+                {
+                    flushing.shared.push_back((qid, command.cid));
+                    return Linear::Done;
+                }
                 0x00 => return Linear::Wait,
                 _ if self.disk.writes_during_flush() => {}
                 _ => return Linear::Wait,

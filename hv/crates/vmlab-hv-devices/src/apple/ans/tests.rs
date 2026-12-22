@@ -84,7 +84,8 @@ impl DiskImage for MemoryDisk {
 #[derive(Clone)]
 struct GatedFlushDisk {
     disk: MemoryDisk,
-    gate: Arc<(StdMutex<bool>, std::sync::Condvar)>,
+    /// How many syncs may pass.
+    gate: Arc<(StdMutex<usize>, std::sync::Condvar)>,
     syncs: Arc<std::sync::atomic::AtomicUsize>,
     /// The first sync fails, and each one after it works.
     fails_once: Arc<AtomicBool>,
@@ -93,8 +94,15 @@ struct GatedFlushDisk {
 }
 
 impl GatedFlushDisk {
+    /// Every sync passes from now on.
     fn open(&self) {
-        *self.gate.0.lock().unwrap() = true;
+        self.pass(usize::MAX);
+    }
+
+    /// `count` syncs more pass.
+    fn pass(&self, count: usize) {
+        let mut passes = self.gate.0.lock().unwrap();
+        *passes = passes.saturating_add(count);
         self.gate.1.notify_all();
     }
 }
@@ -121,10 +129,12 @@ impl DiskImage for GatedFlushDisk {
         let fails_once = self.fails_once.clone();
         Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
             move || {
-                let mut open = gate.0.lock().unwrap();
-                while !*open {
-                    open = gate.1.wait(open).unwrap();
+                let mut passes = gate.0.lock().unwrap();
+                while *passes == 0 {
+                    passes = gate.1.wait(passes).unwrap();
                 }
+                *passes -= 1;
+                drop(passes);
                 syncs.fetch_add(1, Ordering::SeqCst);
                 if fails_once.swap(false, Ordering::SeqCst) {
                     return Err(std::io::Error::other("the disk is gone"));
@@ -678,6 +688,93 @@ fn writes_complete_while_a_flush_syncs_on_an_image_that_takes_them() {
     nvme.quiesce();
     assert_eq!(posted(&rig.memory, 3), Some((1, 0)), "the flush last");
     assert_eq!(disk.syncs.load(Ordering::SeqCst), 1);
+}
+
+/// Card #2996: the flushes that waited for a flush in flight share the next
+/// sync, which starts after all of them were sent. A flush that arrives
+/// while that sync runs gets one of its own. Before the fix each flush had
+/// its own sync, one after the other.
+#[test]
+fn flushes_that_wait_together_share_the_next_sync() {
+    let (rig, disk) = gated_rig();
+    for tag in 1..=5 {
+        rig.stage(1, tag, 0x00, 1, (0, 0), [0; 6]);
+    }
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in 1u32..=4 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    nvme.drain();
+    let wait = |index: u64| {
+        let started = std::time::Instant::now();
+        while posted(&rig.memory, index).is_none() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        posted(&rig.memory, index)
+    };
+    // One sync passes the gate: the first flush ends alone.
+    disk.pass(1);
+    assert_eq!(wait(0), Some((1, 0)));
+    nvme.write(LINEAR_IOSQ_DB, &5u32.to_le_bytes());
+    nvme.drain();
+    assert_eq!(posted(&rig.memory, 1), None, "the second sync runs");
+    disk.pass(1);
+    assert_eq!([wait(1), wait(2), wait(3)], [2, 3, 4].map(|n| Some((n, 0))));
+    nvme.drain();
+    assert_eq!(posted(&rig.memory, 4), None, "it was sent during that sync");
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 2);
+    disk.open();
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 4), Some((5, 0)));
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 3);
+}
+
+/// Card #2996: flushes that share a sync and end without room in their
+/// completion queue all keep its status, in a snapshot too.
+#[test]
+fn flushes_that_share_a_sync_wait_for_room_and_stay_in_a_snapshot() {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+        fails_once: Arc::default(),
+        takes_writes: true,
+    };
+    rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(4);
+    for tag in 0..=3 {
+        rig.stage(1, tag, 0x00, 1, (0, 0), [0; 6]);
+    }
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in 0u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    nvme.drain();
+    disk.open();
+    nvme.quiesce();
+    // The queue of four entries holds three: the last flush waits.
+    assert_eq!(
+        [0, 1, 2, 3].map(|n| posted(&rig.memory, n)),
+        [Some((0, 0)), Some((1, 0)), Some((2, 0)), None]
+    );
+    let saved = nvme.save_state().unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(state["ended_flush"]["cid"], 3);
+    state["ended_flush"]["shared"] = serde_json::json!([[2, 0]]);
+    let bad = serde_json::to_vec(&state).unwrap();
+    drop(nvme);
+    let ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+    assert!(nvme.restore_state(&bad).is_err(), "a queue past 1");
+    nvme.restore_state(&saved).unwrap();
+    nvme.write(IO_CQ_HEAD, &3u32.to_le_bytes());
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 3), Some((3, 0)));
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 2, "one sync for three");
 }
 
 /// Card #2865: a snapshot waits for the flush in flight and for the
