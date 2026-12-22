@@ -189,7 +189,7 @@ pub struct Bindings {
     pub tile: Vec<(u32, u32)>,
     /// The samples per pixel of the tile and its images.
     pub samples: u32,
-    /// The render targets whose format holds floats (GZ26b3): a `st_tile`
+    /// The render targets whose format holds 32-bit floats (GZ26b3): a `st_tile`
     /// of format `i32` into one writes the bits of 32-bit floats, as Mesa
     /// stores a format whose tilebuffer form is `r32_uint` (a clear of
     /// `r32g32b32a32_float` copies the clear colour's words), so the

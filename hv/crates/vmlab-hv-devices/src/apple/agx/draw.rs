@@ -2578,7 +2578,7 @@ fn build(
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
                 .iter()
-                .filter(|t| background::class(t.format) == Class::Float)
+                .filter(|t| t.format.is_word_float())
                 .map(|t| t.index)
                 .collect(),
             // G45: a raw `i16` store of a target of 16-bit floats is its
