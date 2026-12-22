@@ -2545,6 +2545,13 @@ fn build(
                 .filter(|t| background::class(t.format) == Class::Float)
                 .map(|t| t.index)
                 .collect(),
+            // G45: a raw `i16` store of a target of 16-bit floats is its
+            // halves, in a draw as in the background program.
+            half_targets: targets
+                .iter()
+                .filter(|t| t.format.is_half_float())
+                .map(|t| t.index)
+                .collect(),
             // GZ28e: an integer store into a signed target writes signed.
             sint_targets: targets
                 .iter()
