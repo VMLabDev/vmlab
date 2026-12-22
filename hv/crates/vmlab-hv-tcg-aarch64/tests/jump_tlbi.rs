@@ -28,6 +28,12 @@ const KEEP: u64 = BASE + 0x14_0000;
 /// Where the tests map code: at the start of a block of 2 MiB.
 const RUN: u64 = 0x40_0020_0000;
 const KEPT: u64 = 0x40_0100_0000;
+/// Where the code sits in its page. The jump cache has one place for all PCs
+/// a multiple of 16 KiB apart, so the program, the code that changes and the
+/// code that is kept each have places of their own: an entry that another
+/// one replaced would pass a test that drops nothing.
+const AT: u64 = 0x100;
+const KEPT_AT: u64 = 0x200;
 
 const AF: u64 = 1 << 10;
 const READ_ONLY: u64 = 1 << 7;
@@ -61,6 +67,12 @@ struct Machine {
 }
 
 impl Machine {
+    /// Run to the next `HVC`.
+    fn stop(&mut self) {
+        let stop = self.cpu.run(5000);
+        assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+    }
+
     /// A CPU at EL1 with ASID 1 and 39 bits of address in pages of
     /// `1 << granule`, with `words` at `CODE`. An exception ends a run at the
     /// call that fills the vector table.
@@ -71,9 +83,9 @@ impl Machine {
             *word = HVC.to_le_bytes();
         }
         for (at, words) in [
-            (OLD, [ADD_1, asm::RET]),
-            (NEW, [ADD_5, asm::RET]),
-            (KEEP, [ADD_X6, asm::RET]),
+            (OLD + AT, [ADD_1, asm::RET]),
+            (NEW + AT, [ADD_5, asm::RET]),
+            (KEEP + KEPT_AT, [ADD_X6, asm::RET]),
         ] {
             let at = (at - BASE) as usize;
             data[at..at + 8].copy_from_slice(&asm::bytes(&words));
@@ -160,14 +172,15 @@ impl Machine {
     }
 }
 
-/// Call `RUN` and `KEPT` twice, store `x3` at `[x0]`, run `TLBI op, x4` with
-/// its barriers, and call both again.
-fn program(op: u16) -> [u32; 11] {
+/// Call the code at `RUN` and at `KEPT` twice and stop. Then store `x3` at
+/// `[x0]`, run `TLBI op, x4` with its barriers, and call both again.
+fn program(op: u16) -> [u32; 12] {
     [
         asm::blr(2),
         asm::blr(2),
         asm::blr(5),
         asm::blr(5),
+        HVC,
         STR_X3_X0,
         asm::sys(op, 4),
         DSB_ISH,
@@ -187,22 +200,25 @@ fn check(
     (op, argument): (u16, u64),
     setup: impl Fn(&mut Machine) -> (u64, u64, u64),
     x1: u64,
-) -> JitCounts {
+) -> Seen {
     let mut results = Vec::new();
-    let mut counts = JitCounts::default();
+    let mut seen = Seen::default();
     for jit in [false, true] {
         let mut machine = Machine::new(granule, &program(op), jit);
         let (run, entry, descriptor) = setup(&mut machine);
         let state = &mut machine.cpu.state;
         for (register, value) in [
             (0, entry),
-            (2, run),
+            (2, run + AT),
             (3, descriptor),
             (4, argument),
-            (5, KEPT),
+            (5, KEPT + KEPT_AT),
         ] {
             state.set_x(register, value);
         }
+        machine.stop();
+        let before = machine.cpu.jit_counts();
+        machine.cpu.state.set_pc(CODE + 5 * 4);
         assert!(
             matches!(machine.cpu.run(200), Stop::Hypercall { .. }),
             "{name}, jit {jit}: {:?}",
@@ -210,21 +226,34 @@ fn check(
         );
         assert_eq!(machine.cpu.state.x(1), x1, "{name}, jit {jit}");
         if jit {
-            counts = machine.cpu.jit_counts();
+            seen = Seen {
+                before,
+                after: machine.cpu.jit_counts(),
+            };
         }
         results.push(machine.cpu.state.slots);
     }
     assert_eq!(results[0], results[1], "{name}");
-    counts
+    seen
 }
 
-/// The TLBI dropped entries, and only a part of the cache.
-fn dropped_a_part(name: &str, counts: &JitCounts) {
-    let drops = counts.jump_drops;
-    assert!(counts.jump_hits >= 2, "{name}: {counts:?}");
-    assert!(drops.looks >= 1 && drops.dropped >= 1, "{name}: {counts:?}");
-    // The first run empties the cache at the most.
-    assert!(counts.clears <= 1, "{name}: {counts:?}");
+/// The counts at the stop before the store, and at the end.
+#[derive(Default)]
+struct Seen {
+    before: JitCounts,
+    after: JitCounts,
+}
+
+impl Seen {
+    /// The entries were hit before the `TLBI`, which dropped some of them and
+    /// did not empty the cache.
+    fn dropped_a_part(&self, name: &str) {
+        let (before, after) = (&self.before, &self.after);
+        assert!(before.jump_hits >= 1, "{name}: {before:?}");
+        assert_eq!(before.jump_drops.dropped, 0, "{name}: {before:?}");
+        assert!(after.jump_drops.dropped >= 1, "{name}: {after:?}");
+        assert_eq!(after.clears, before.clears, "{name}: {after:?}");
+    }
 }
 
 const ASID_1: u64 = 1 << 48;
@@ -255,7 +284,7 @@ fn a_page_mapped_to_other_code_is_not_reached_through_the_jump_cache() {
             ("ASIDE1IS", ASIDE1IS, ASID_1),
         ] {
             let name = format!("{name}, granule {granule}");
-            let counts = check(
+            let seen = check(
                 &name,
                 granule,
                 (op, argument),
@@ -265,14 +294,14 @@ fn a_page_mapped_to_other_code_is_not_reached_through_the_jump_cache() {
                 },
                 1 + 1 + 5,
             );
-            dropped_a_part(&name, &counts);
+            seen.dropped_a_part(&name);
         }
     }
 }
 
 #[test]
 fn a_tlbi_of_a_page_without_code_looks_at_no_entry() {
-    let counts = check(
+    let seen = check(
         "a page of data",
         12,
         (VAAE1, 0x40_0300_0000 >> 12),
@@ -283,9 +312,9 @@ fn a_tlbi_of_a_page_without_code_looks_at_no_entry() {
         },
         3,
     );
-    let drops = counts.jump_drops;
+    let drops = seen.after.jump_drops;
     assert_eq!((drops.asked, drops.looks, drops.dropped), (1, 0, 0));
-    assert!(counts.clears <= 1, "{counts:?}");
+    assert_eq!(seen.after.clears, seen.before.clears);
 }
 
 #[test]
@@ -302,7 +331,7 @@ fn a_block_split_into_pages_is_dropped_whole() {
             ("RVAAE1", RVAAE1, range(granule, 0, start + 0x8_0000)),
         ] {
             let name = format!("{name}, granule {granule}");
-            let counts = check(
+            let seen = check(
                 &name,
                 granule,
                 (op, argument),
@@ -315,14 +344,14 @@ fn a_block_split_into_pages_is_dropped_whole() {
                 },
                 1 + 1 + 5,
             );
-            dropped_a_part(&name, &counts);
+            seen.dropped_a_part(&name);
         }
     }
 }
 
 #[test]
 fn a_page_that_loses_the_right_to_execute_is_not_executed() {
-    let counts = check(
+    let seen = check(
         "PXN",
         12,
         (VAE1, ASID_1 | RUN >> 12),
@@ -333,7 +362,7 @@ fn a_page_that_loses_the_right_to_execute_is_not_executed() {
         // The third call takes the instruction abort.
         1 + 1,
     );
-    dropped_a_part("PXN", &counts);
+    seen.dropped_a_part("PXN");
 }
 
 #[test]
@@ -344,6 +373,7 @@ fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
     let program = [
         asm::blr(2),
         asm::blr(2),
+        HVC,
         asm::msr(asm::reg::TTBR0_EL1, 7),
         asm::ISB,
         asm::sys(ASIDE1, 4),
@@ -362,17 +392,19 @@ fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
         machine.map(other, VECTORS, VECTORS | LEAF);
         machine.map(other, RUN, NEW | LEAF | NOT_GLOBAL);
         let state = &mut machine.cpu.state;
-        state.set_x(2, RUN);
+        state.set_x(2, RUN + AT);
         state.set_x(4, ASID_1);
         state.set_x(7, ROOT | 2 << 48);
         state.set_x(8, other | ASID_1);
-        assert!(matches!(machine.cpu.run(100), Stop::Hypercall { .. }));
+        machine.stop();
+        let before = machine.cpu.jit_counts();
+        machine.cpu.state.set_pc(CODE + 3 * 4);
+        machine.stop();
         assert_eq!(machine.cpu.state.x(1), 1 + 1 + 5, "jit {jit}");
         if jit {
-            let counts = machine.cpu.jit_counts();
-            assert_eq!(counts.jump_spaces, 2, "{counts:?}");
-            assert!(counts.jump_drops.dropped >= 1, "{counts:?}");
-            assert!(counts.clears <= 1, "{counts:?}");
+            let after = machine.cpu.jit_counts();
+            assert_eq!(after.jump_spaces - before.jump_spaces, 2, "{after:?}");
+            Seen { before, after }.dropped_a_part("an ASID used again");
         }
         results.push(machine.cpu.state.slots);
     }
@@ -391,6 +423,7 @@ fn a_chained_jump_into_a_page_goes_to_its_new_code() {
         asm::blr(2),
         SUBS_X10,
         BNE_BACK_2,
+        HVC,
         STR_X3_X0,
         asm::sys(VAAE1, 4),
         DSB_ISH,
@@ -409,13 +442,13 @@ fn a_chained_jump_into_a_page_goes_to_its_new_code() {
         let entry = machine.map(ROOT, RUN + 0x1000, (OLD + 0x1000) | LEAF);
         let memory = &mut machine.cpu.memory;
         memory
-            .write(KEEP + 0x1000, &asm::bytes(&[asm::b(0x1000)]))
+            .write(KEEP + 0x1000, &asm::bytes(&[asm::b(0x400)]))
             .unwrap();
         for (at, add) in [(OLD, ADD_1), (NEW, ADD_5)] {
             memory
                 .write(
                     at + 0x1000,
-                    &asm::bytes(&[asm::b(8), HVC, add, asm::b(8), HVC, asm::RET]),
+                    &asm::bytes(&[asm::b(2), HVC, add, asm::b(2), HVC, asm::RET]),
                 )
                 .unwrap();
         }
@@ -424,12 +457,15 @@ fn a_chained_jump_into_a_page_goes_to_its_new_code() {
         state.set_x(2, RUN);
         state.set_x(3, (NEW + 0x1000) | LEAF | 3);
         state.set_x(4, (RUN + 0x1000) >> 12);
-        assert!(matches!(machine.cpu.run(2000), Stop::Hypercall { .. }));
+        machine.stop();
+        let before = machine.cpu.jit_counts();
+        machine.cpu.state.set_pc(CODE + 5 * 4);
+        machine.stop();
         assert_eq!(machine.cpu.state.x(1), 50 + 250, "jit {jit}");
         if jit {
-            let counts = machine.cpu.jit_counts();
-            assert!(counts.chained > 0 && counts.jump_hits > 200, "{counts:?}");
-            dropped_a_part("the chained jump", &counts);
+            let after = machine.cpu.jit_counts();
+            assert!(after.chained > 0 && after.jump_hits > 200, "{after:?}");
+            Seen { before, after }.dropped_a_part("the chained jump");
         }
         results.push(machine.cpu.state.slots);
     }
@@ -459,19 +495,32 @@ const OF_ANOTHER_CPU: [(u16, u64); 4] = [
 #[test]
 fn a_tlbi_of_another_cpu_drops_the_entries_of_this_one() {
     for (op, argument) in OF_ANOTHER_CPU {
-        let program = [asm::blr(2), asm::blr(2), HVC, asm::blr(2), HVC];
+        // The first CPU stores the descriptor itself, before the TLBI.
+        let program = [
+            asm::blr(2),
+            asm::blr(2),
+            STR_X3_X0,
+            HVC,
+            asm::blr(2),
+            HVC,
+        ];
         let (mut first, mut second) = with_another(&program, op, argument);
         let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
-        first.cpu.state.set_x(2, RUN);
-        assert!(matches!(first.cpu.run(100), Stop::Hypercall { .. }));
-        first.put(entry, NEW | LEAF | NOT_GLOBAL | 3);
-        assert!(matches!(second.cpu.run(100), Stop::Hypercall { .. }));
-        first.cpu.state.set_pc(CODE + 12);
-        assert!(matches!(first.cpu.run(100), Stop::Hypercall { .. }));
+        first.cpu.state.set_x(0, entry);
+        first.cpu.state.set_x(2, RUN + AT);
+        first
+            .cpu
+            .state
+            .set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
+        first.stop();
+        let before = first.cpu.jit_counts();
+        second.stop();
+        first.cpu.state.set_pc(CODE + 4 * 4);
+        first.stop();
         assert_eq!(first.cpu.state.x(1), 1 + 1 + 5, "{op:#x}");
-        let counts = first.cpu.jit_counts();
-        assert_eq!(counts.machine.tlbi.mailed, 1, "{op:#x}: {counts:?}");
-        dropped_a_part("another CPU", &counts);
+        let after = first.cpu.jit_counts();
+        assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}: {after:?}");
+        Seen { before, after }.dropped_a_part("another CPU");
     }
 }
 
@@ -495,12 +544,13 @@ fn a_tlbi_of_another_cpu_ends_a_loop_that_runs_in_compiled_code() {
         first
             .cpu
             .memory
-            .write(NEW, &asm::bytes(&[MOVZ_X9, asm::RET]))
+            .write(NEW + AT, &asm::bytes(&[MOVZ_X9, asm::RET]))
             .unwrap();
         first.cpu.state.set_x(0, entry);
-        first.cpu.state.set_x(2, RUN);
+        first.cpu.state.set_x(2, RUN + AT);
         first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
         assert_eq!(first.cpu.run(1000), Stop::Budget);
+        let before = first.cpu.jit_counts();
         std::thread::scope(|scope| {
             let running = scope.spawn(|| first.cpu.run(2_000_000_000));
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -508,8 +558,8 @@ fn a_tlbi_of_another_cpu_ends_a_loop_that_runs_in_compiled_code() {
             let stop = running.join().unwrap();
             assert!(matches!(stop, Stop::Hypercall { .. }), "{op:#x}: {stop:?}");
         });
-        let counts = first.cpu.jit_counts();
-        assert_eq!(counts.machine.tlbi.mailed, 1, "{op:#x}: {counts:?}");
-        dropped_a_part("another CPU", &counts);
+        let after = first.cpu.jit_counts();
+        assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}: {after:?}");
+        Seen { before, after }.dropped_a_part("another CPU");
     }
 }
