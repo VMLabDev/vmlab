@@ -45,7 +45,8 @@
 //! What the renderer does not sample is refused by name (GD8): a depth
 //! comparison of a multisampled texture or of a format that is not a depth
 //! format, unnormalised coordinates off the edge or the border wrap or
-//! with a comparison, the `XR` type, the 16-bit packed
+//! with a comparison, the `XR` type but for the two planes of G162, the
+//! 16-bit packed
 //! channels with one-bit alpha of a type other than unorm, the emulated R32G32B32, a custom border on
 //! a shader that samples more than one texture (which texture a sampler
 //! pairs with is not in the interface) or under a swizzle, and a texture
@@ -128,6 +129,9 @@ pub enum Decoded {
     /// The two planes of [`super::texture::PLANES_420`] (G52), joined to
     /// four 8-bit channels by [`join_planes`].
     Planes420,
+    /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), joined to
+    /// four half floats by [`join_xr_planes`].
+    PlanesXr10A8,
 }
 
 impl Decoded {
@@ -139,6 +143,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420 => 4,
+            Decoded::PlanesXr10A8 => 8,
         }
     }
 
@@ -153,6 +158,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420 => join_planes(host, tree.shape.width as usize),
+            Decoded::PlanesXr10A8 => join_xr_planes(host),
         }
     }
 }
@@ -174,6 +180,20 @@ pub fn join_planes(host: &[u8], width: usize) -> Vec<u8> {
             let at = x / 2 * 2;
             out.extend_from_slice(&[value, pairs[at], pairs[at + 1], 0xff]);
         }
+    }
+    out
+}
+
+/// G162 (card #2973), mark TR: the pixels of an image of an extended range
+/// colour plane and an alpha plane, the packed second plane behind the
+/// packed first one: channels 0 to 2 the ten bits of the word from the low
+/// ones up (blue, green and red), channel 3 the alpha.
+pub fn join_xr_planes(host: &[u8]) -> Vec<u8> {
+    let (colour, alpha) = host.split_at(host.len() / 5 * 4);
+    let mut out = Vec::with_capacity(alpha.len() * 8);
+    for (word, a) in colour.as_chunks::<4>().0.iter().zip(alpha) {
+        let [r, g, b, a] = super::xr::rgba(*word, *a);
+        out.extend_from_slice(&super::xr::halves([b, g, r, a]));
     }
     out
 }
@@ -279,6 +299,15 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     use vk::Format as F;
     let srgb = t.srgb;
     let k = t.kind;
+    if k == 5 && t.channels == super::texture::PLANES_XR10A8 && !srgb {
+        // G162: the two planes joined on the host CPU.
+        return Ok(HostFormat {
+            format: F::R16G16B16A16_SFLOAT,
+            decoded: Some(Decoded::PlanesXr10A8),
+            chans: [Float(16); 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
+        });
+    }
     if k == 5 {
         return Err("a texture of type XR".into());
     }

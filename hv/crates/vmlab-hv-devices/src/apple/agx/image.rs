@@ -119,7 +119,7 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         .ok_or_else(|| name(format!("layout {}", s.get("Layout"))))?;
     let channels = s.get("Channels");
     let element = texture::element(channels)
-        .filter(|_| channels != texture::PLANES_420)
+        .filter(|_| !texture::is_planar(channels))
         .ok_or_else(|| name(format!("channels {channels:#x}, which Mesa does not name")))?;
     // `Samples` is 2 (0) or 4 (1) samples of a multisampled image, and 0
     // for every other.
@@ -416,7 +416,7 @@ impl WrittenImage {
             // sparse one reaches it through its page table (GZ27, GD20).
             return Err("a loaded image in sparse mode, which a kernel does not yet".into());
         }
-        if t.channels == texture::PLANES_420 {
+        if texture::is_planar(t.channels) {
             return Err("a loaded image of two planes (G52)".into());
         }
         let dimension = match t.dimension {
