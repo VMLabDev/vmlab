@@ -1535,6 +1535,7 @@ fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
         uniforms: Vec::new(),
         outputs: vec![0],
         textures: Vec::new(),
+        samplers: Vec::new(),
         discarded: Vec::new(),
         push: false,
     };
@@ -1594,6 +1595,91 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
+}
+
+/// The linear target of [`guest_scene`] as `pattern` fills it.
+fn fill_linear(scene: &Scene, pattern: impl Fn(u32, u32) -> [u8; 4]) {
+    let mut bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = (y * STRIDE + 4 * x) as usize;
+            bytes[at..at + 4].copy_from_slice(&pattern(x, y));
+        }
+    }
+    write_pages(scene, LINEAR, &bytes);
+}
+
+/// G41 (card #2929): a background program of our own that loads its target
+/// through a sampler of unnormalised coordinates in state slot 1, where
+/// Mesa's reads the image without one: the centre of the pixel, Mesa's
+/// `smpf` at `auto_lod` and Mesa's store. `compare`: the sampler's
+/// comparison.
+fn sampled_load_scene(compare: Option<u64>) -> Scene {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let mut code = lod_main(2);
+    let smpf = code.len() - 10;
+    code[smpf - 12 + 4] = 0x03;
+    code[smpf - 6 + 4] = 0x03;
+    code[smpf..smpf + 8].copy_from_slice(&[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01]);
+    code.extend([0x48, 0x0c, 0, 0]);
+    code.extend([0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03]);
+    code.extend([0x88, 0x00]);
+    write_pages(&scene, BG_CODE, &code);
+    let sampler = super::cmdbuf::by_name("Sampler").pack(&[
+        ("Maximum anisotropy", 1),
+        ("Magnify", 1),
+        ("Minify", 1),
+        ("Pixel coordinates", 1),
+        ("Compare func", compare.unwrap_or(0)),
+        ("Compare enable", u64::from(compare.is_some())),
+    ]);
+    write_pages(&scene, USC_PAGE + 0x740, &sampler);
+    let mut word = target::encode_texture_word(1, 1, USC_PAGE + 0x740);
+    word[0] = target::usc::SAMPLER;
+    let before = [target::encode_texture_word(0, 1, USC_PAGE + 0x700), word];
+    write_pages(&scene, BG_WORDS, &program_words(&before, BG_CODE, 0, None));
+    scene
+}
+
+/// The cause of G41 (card #2929): the pipeline of a background program had
+/// no sampler in its layout and its descriptor set, so one that samples
+/// through a sampler read a descriptor that is not there, on which RADV ran
+/// 122 s until the host reset the GPU. Its sampler is now bound, and the
+/// load gives every pixel back.
+#[test]
+fn a_background_program_that_loads_through_a_sampler_keeps_every_pixel() {
+    let scene = sampled_load_scene(None);
+    let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, (x * y) as u8, 0x81];
+    fill_linear(&scene, pattern);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
+}
+
+/// A background program's sampler that no word of its list names is
+/// refused by name before the device opens, with nothing written (GD8).
+#[test]
+fn a_background_program_whose_sampler_no_word_names_is_refused() {
+    let scene = sampled_load_scene(None);
+    let texture = target::encode_texture_word(0, 1, USC_PAGE + 0x700);
+    write_pages(
+        &scene,
+        BG_WORDS,
+        &program_words(&[texture], BG_CODE, 0, None),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("the background program, sampler 1: no word names it")),
+        "{notes:?}"
+    );
+    check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
 }
 
 /// The guest's programs are translated before the device opens: a
