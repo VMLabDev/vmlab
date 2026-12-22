@@ -918,6 +918,12 @@ fn a_linear_stride_less_4_or_less_16_decodes_to_its_row() {
         let t = target::decode_pbe(0, &pbe(field)).unwrap_or_else(|why| panic!("{field}: {why}"));
         assert_eq!(linear_stride(&t), 7680, "{field}");
     }
+    // Rounding this unknown form up would also give 7680.
+    let why = target::decode_pbe(0, &pbe(7680 - 8)).unwrap_err();
+    assert!(
+        why.contains("render target 0: a linear stride field of 7672"),
+        "{why}"
+    );
     // A row wider than the field gives is still refused by name.
     let why = target::decode_pbe(0, &pbe(7680 - 32)).unwrap_err();
     assert!(why.contains("a stride of 7664 bytes"), "{why}");
