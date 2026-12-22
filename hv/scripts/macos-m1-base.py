@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""The base disk of the macos-m1 boots: a composed macOS disk that went through one full boot (card #2962).
+
+A fresh composed disk makes the work of a first boot in every run, on emulated CPUs. `make` does that work once:
+it boots a copy of the composed disk, waits until the first-boot work is over, shuts the guest down in order and
+keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
+
+`make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
+The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
+names a lock file, which is held for the second pass only.
+
+  macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
+  macos-m1-base.py use --work DIR OUT
+
+DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
+(VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
+
+The work is over when the CPU time of the guest's processes says so, not at a fixed time (settled()). The disk is
+kept only when the guest asked for the power-off itself and vmlab-hv ended by it with no panic (clean_end()). The
+disk of a guest that was cut off is removed.
+
+The disk holds files that Apple licenses (C2): it stays on the machine that made it, in a folder that is outside
+every git work tree or that git ignores, never in a cache, a template or a release.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+# The first hello to the agent, in seconds of the boot: nothing is on the guest's port before that.
+AGENT_FROM = 8.0
+# A sample every EVERY seconds of host time. The work is over after QUIET samples in a row in which no process name
+# used BUSY of one CPU or more, but for those of STEADY. In the boots of card #2962 lsd and analyticsd used 0.3 to 0.9
+# CPUs and ended. The window server draws all the time, ReportCrash reports coreaudiod, which ends with an illegal
+# instruction every 10 s (stop G140), and Spotlight, the rest of the list, did not end in 1630 s.
+EVERY = 20.0
+QUIET = 4
+BUSY = 0.25
+STEADY = {
+    "WindowServer", "ReportCrash", "mds", "mds_stores", "mdworker", "mdworker_shared", "mdsync", "mdbulkimport",
+}
+# How long the guest has from the request for the shutdown to the power-off.
+SHUTDOWN = 240.0
+POWER_OFF = "the SMC powers the machine off"
+PANIC = b"panic(cpu"
+SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
+# The guest sleeps by itself after about 750 s, and the model cannot wake it (card #2962).
+AWAKE = ["/bin/sh", "-c", "nohup /usr/bin/caffeinate -dims >/dev/null 2>&1 </dev/null &"]
+DOWN = ["/sbin/shutdown", "-h", "now"]
+# The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
+DCP_CALLBACKS = (
+    "D108,D109,D110,D111,D112,D113,D100,D206,D207,D121,D122,D574,D120,D000,D001,D577,D126,D127,D128,D576,D552,"
+    "D561,D563,D565,D567,D102,D104,D107,D413,D414,D415,D404,D406,D300,D002,D589"
+).split(",")
+DCP_ENDPOINTS = "test,dcpexpert,dpavctrl,dcpav-power,dpsac".split(",")
+
+
+def cpu_seconds(text):
+    """The seconds of a TIME of ps: [[days-]hours:]minutes:seconds."""
+    days, _, rest = text.rpartition("-")
+    seconds = 0.0
+    for part in rest.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + 86400 * int(days or 0)
+
+
+def parse_sample(text):
+    """A sample's output: the guest's clock, and the CPU seconds of each (pid, command)."""
+    lines = text.splitlines()
+    processes = {}
+    for line in lines[2:]:
+        fields = line.split(None, 2)
+        if len(fields) == 3:
+            processes[(fields[0], fields[2])] = cpu_seconds(fields[1])
+    return int(lines[0]), processes
+
+
+def busiest(before, after):
+    """The process name that used most CPU between two samples, but for STEADY, and how much: 1.0 is one whole CPU.
+    Processes of one name count together. The time of a process that ended in between is not seen."""
+    seconds = after[0] - before[0]
+    if seconds <= 0:
+        return "", float("inf")
+    names = {}
+    for key, cpu in after[1].items():
+        name = os.path.basename(key[1])
+        if name not in STEADY:
+            names[name] = names.get(name, 0.0) + cpu - before[1].get(key, 0.0)
+    name = max(names, key=names.get, default="")
+    return name, round(names.get(name, 0.0) / seconds, 2)
+
+
+def settled(loads):
+    """Whether the first-boot work is over, by what busiest() gave for all sample pairs so far."""
+    return len(loads) >= QUIET and all(load < BUSY for _, load in loads[-QUIET:])
+
+
+def clean_end(code, log, serial, asked):
+    """None when the guest went off in order, else why its disk is no base."""
+    if PANIC in serial:
+        return "the guest panicked"
+    if not asked:
+        return "the guest was never asked to shut down"
+    if code is None:
+        return "the guest did not power off in time"
+    if code != 0:
+        return f"vmlab-hv ended with {code}"
+    if POWER_OFF not in log:
+        return "vmlab-hv ended without the guest's power-off"
+    return None
+
+
+def folder_refusal(work):
+    """None when the disk may lie in `work` (C2), else why not."""
+    work = work.resolve()
+    if work == Path("/var/build/cache") or Path("/var/build/cache") in work.parents:
+        return f"{work} is in a cache of the build"
+    probe = work
+    while not probe.exists():
+        probe = probe.parent
+    if subprocess.run(["git", "-C", probe, "rev-parse"], capture_output=True).returncode != 0:
+        return None
+    if subprocess.run(["git", "-C", probe, "check-ignore", "-q", work / "base.img"]).returncode != 0:
+        return f"{work} is in a git work tree that does not ignore it"
+    return None
+
+
+def machine(boot_set, disk, run, render):
+    """The machine description of the boot."""
+    boot_set, run = str(boot_set), str(run)
+    display = {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
+    if render != "none":
+        display["gpu"] = "agx"
+        display["render_node" if render.startswith("/dev/") else "render_device"] = render
+    return {
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"}, "cpu_model": "apple-m1",
+        "vcpus": 8, "memory_mib": 8192,
+        "boot": {
+            "kind": "apple_kernel_collection",
+            "kernelcache": boot_set + "/macos-kernelcache.im4p",
+            "trust_cache": boot_set + "/macos-static.trustcache",
+            "sep_firmware": boot_set + "/macos-sep-firmware.im4p",
+            "device_tree": boot_set + "/macos-devicetree.im4p",
+            "cmdline": "-v serial=3", "stop_at_unknown": True,
+        },
+        "disks": [{"bus": "apple_nvme", "id": "disk0", "path": str(disk), "format": "raw", "read_only": False}],
+        "nics": [],
+        "ports": [{"transport": "com2", "name": "vmlab.agent.0", "socket": run + "/agent.sock"}],
+        "serial_log": run + "/serial.log", "display": display,
+        "dcp_callbacks": DCP_CALLBACKS, "apple_dcp_endpoints": DCP_ENDPOINTS,
+    }
+
+
+class Agent:
+    """The agent's exec over its socket, one command at a time (guest/agent-proto)."""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(str(path))
+        self.buffer = b""
+        self.channel = 0
+
+    def send(self, message, channel=0, kind=0):
+        body = json.dumps(message).encode()
+        self.socket.sendall(b"VMLB" + struct.pack("<IBI", len(body), kind, channel) + body)
+
+    def frames(self, seconds):
+        """The frames that come within `seconds`, as (kind, channel, payload)."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            start = self.buffer.find(b"VMLB")
+            self.buffer = self.buffer[start:] if start >= 0 else self.buffer[-3:]
+            if start >= 0 and len(self.buffer) >= 13:
+                length, kind, channel = struct.unpack("<IBI", self.buffer[4:13])
+                if len(self.buffer) >= 13 + length:
+                    payload, self.buffer = self.buffer[13:13 + length], self.buffer[13 + length:]
+                    yield kind, channel, payload
+                    continue
+            self.socket.settimeout(left)
+            try:
+                data = self.socket.recv(65536)
+            except TimeoutError:
+                return
+            if not data:
+                raise ConnectionError("the agent's socket ended")
+            self.buffer += data
+
+    def hello(self):
+        self.channel += 1
+        self.send({"cmd": "hello", "proto_version": 2, "token": f"t{self.channel}"})
+
+    def answered(self, seconds):
+        return any(kind == 0 and "features" in json.loads(payload) for kind, _, payload in self.frames(seconds))
+
+    def run(self, argv, seconds):
+        """The output of `argv`, or None when it did not exit in time."""
+        self.channel += 1
+        number, output, got = self.channel + 100, b"", 0
+        self.send({"cmd": "open_exec", "id": number, "argv": argv, "env": []})
+        self.send({"cmd": "eof", "id": number})
+        for kind, channel, payload in self.frames(seconds):
+            if kind == 0:
+                message = json.loads(payload)
+                if message.get("id") == number and message.get("event") == "exited":
+                    return output.decode(errors="replace")
+            elif channel == number:
+                output += payload if kind == 1 else b""
+                got += len(payload)
+                if got >= 65536:
+                    self.send({"cmd": "window_adjust", "id": number, "bytes": got})
+                    got = 0
+        self.send({"cmd": "close", "id": number})
+        return None
+
+
+def boot(args, render, disk, run):
+    """Boot `disk`, wait for the end of the first-boot work and shut down: the facts of the boot, and why the disk
+    is no base (None: it is one)."""
+    description = run / "machine.json"
+    description.write_text(json.dumps(machine(args.set.resolve(), disk, run, render), indent=1))
+    begin = time.monotonic()
+    facts = {"load_at_start": os.getloadavg()[0], "loads": []}
+    asked = False
+    agent = None
+
+    def since():
+        return round(time.monotonic() - begin, 1)
+
+    def panicked():
+        try:
+            return PANIC in (run / "serial.log").read_bytes()
+        except FileNotFoundError:
+            return False
+
+    log_filter = "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info"
+    environment = {"VMLAB_HV_BOOT_INSTRUCTIONS": "1", "VMLAB_HV_LOG": log_filter, **os.environ}
+    with open(run / "hv.log", "wb") as log:
+        child = subprocess.Popen(
+            [args.hv, "--machine", description, "--control", run / "control.sock"],
+            stdout=log, stderr=log, env=environment, start_new_session=True,
+        )
+
+    def going():
+        return child.poll() is None and since() < args.limit and not panicked()
+
+    try:
+        while going() and (since() < AGENT_FROM or not (run / "agent.sock").exists()):
+            time.sleep(0.1)
+        if going():
+            agent = Agent(run / "agent.sock")
+        said = -20.0
+        while going() and "agent" not in facts:
+            if since() - said >= 20:
+                said = since()
+                agent.hello()
+            if agent.answered(1):
+                facts["agent"] = since()
+                print(f"the agent answered at {since()} s", flush=True)
+        if going():
+            agent.run(AWAKE, 60)
+        before = None
+        while going() and not settled(facts["loads"]):
+            started = time.monotonic()
+            text = agent.run(SAMPLE, 60)
+            if text:
+                sample = parse_sample(text)
+                if before:
+                    facts["loads"].append(busiest(before, sample))
+                    print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
+                before = sample
+            time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
+        if going() and settled(facts["loads"]):
+            facts["settled"] = since()
+            print(f"the first-boot work is over at {since()} s, the guest shuts down", flush=True)
+            asked = True
+            agent.send({"cmd": "open_exec", "id": 99, "argv": DOWN, "env": []})
+            agent.send({"cmd": "eof", "id": 99})
+            end = time.monotonic() + SHUTDOWN
+            while child.poll() is None and time.monotonic() < end and not panicked():
+                time.sleep(0.2)
+        facts["ended"] = since()
+    except (ConnectionError, BrokenPipeError) as error:
+        print(f"the agent's connection ended: {error}", file=sys.stderr)
+    finally:
+        if agent:
+            agent.socket.close()
+        # An exit of its own is what clean_end() judges: a machine that still runs has none.
+        code = child.poll()
+        if code is None:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(30)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+    serial = run / "serial.log"
+    text = (run / "hv.log").read_text(errors="replace")
+    return facts, clean_end(code, text, serial.read_bytes() if serial.exists() else b"", asked)
+
+
+def copy(source, target):
+    """A copy that shares the blocks. It fails on a file system that cannot."""
+    subprocess.run(["cp", "--reflink=always", "--", source, target], check=True)
+    os.chmod(target, 0o600)
+
+
+@contextlib.contextmanager
+def lock(path):
+    """Hold the lock file `path`, if one is named."""
+    if path is None:
+        yield
+        return
+    with open(path, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+
+
+def make(args):
+    if why := folder_refusal(args.work):
+        return why
+    os.umask(0o077)
+    work = args.work.resolve()
+    base, disk, run, passes = work / "base.img", work / "making.img", work / "making", []
+    if base.exists():
+        return f"{base} is there already: remove it for a new one"
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        run.mkdir()
+    except FileExistsError:
+        return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
+    try:
+        source, facts = args.disk, []
+        for render in ["none"] if args.render == "none" else ["none", args.render]:
+            made = work / f"pass-{render.rsplit('/', 1)[-1]}.img"
+            passes.append(made)
+            for number in range(1, args.tries + 1):
+                log = run / f"{made.stem}-{number}"
+                log.mkdir()
+                disk.unlink(missing_ok=True)
+                with lock(args.lock if render != "none" else None):
+                    copy(source, disk)
+                    fact, why = boot(args, render, disk, log)
+                if not why:
+                    break
+                print(f"{log.name}: no base: {why} ({json.dumps(fact)}). The logs are in {log}", flush=True)
+            else:
+                return "no boot made a base"
+            disk.rename(made)
+            source = made
+            facts.append({"render": render, **fact})
+        (work / "base.json").write_text(json.dumps(facts) + "\n")
+        os.chmod(source, 0o400)
+        source.rename(base)
+    finally:
+        for left in [disk, *passes]:
+            left.unlink(missing_ok=True)
+    print(f"{base}: {json.dumps(facts)}")
+    return None
+
+
+def use(args):
+    if why := folder_refusal(args.out.parent):
+        return why
+    base = args.work / "base.img"
+    if not base.exists():
+        return f"there is no {base}: run make first"
+    if args.out.exists():
+        return f"{args.out} is there already"
+    copy(base, args.out)
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    verbs = parser.add_subparsers(required=True)
+    verb = verbs.add_parser("make", help="boot the composed disk once and keep it as the base")
+    verb.add_argument("--work", type=Path, required=True)
+    verb.add_argument("--hv", type=Path, required=True)
+    verb.add_argument("--set", type=Path, required=True)
+    verb.add_argument("--disk", type=Path, required=True)
+    verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
+    verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
+    verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
+    verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
+    verb.set_defaults(action=make)
+    verb = verbs.add_parser("use", help="copy the base for one run")
+    verb.add_argument("--work", type=Path, required=True)
+    verb.add_argument("out", type=Path)
+    verb.set_defaults(action=use)
+    args = parser.parse_args()
+    if why := args.action(args):
+        sys.exit(f"macos-m1-base: {why}")
+
+
+if __name__ == "__main__":
+    main()
