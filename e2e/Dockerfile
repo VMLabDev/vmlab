@@ -69,7 +69,9 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
 # them. Installed under /opt/virgl, apart from the distro's: vmlab-hv finds it
 # by rpath, and QEMU keeps trixie's.
 RUN python3 build/hv.py virgl-deps-install && rm -rf /var/lib/apt/lists/*
-RUN python3 build/hv.py virgl-build --prefix /opt/virgl
+RUN --mount=type=cache,target=/var/cache/vmlab-sources \
+    VMLAB_SOURCE_CACHE_DIR=/var/cache/vmlab-sources \
+    python3 build/hv.py virgl-build --prefix /opt/virgl
 # vmlab-hv (PRD §22) shares this checkout's workspace and protocol.
 RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     --mount=type=cache,target=/src/target \
