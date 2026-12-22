@@ -77,6 +77,29 @@ fn the_cores_have_the_part_numbers_and_affinities_of_an_m1() {
     assert_eq!(state.system.regs[reg::MPIDR_EL1], 0x8001_0102);
 }
 
+/// The registers of AMX at EL2 (card #2974): the core answers them, and the
+/// section of the cores keeps what was written, from which a snapshot from
+/// before the card gets its control registers.
+#[test]
+fn the_registers_of_amx_are_the_core_s_and_an_older_snapshot_gives_the_controls() {
+    let lines = vec![Arc::new(CoreFiq::new(Arc::new(Line::default())))];
+    let cores = Cores::with_model(Model::AppleM1, lines, Arc::new(|| 0));
+    let mut state = State::reset_at_el2(0, model(0));
+    assert_eq!(cores.hook(0, &mut state, amx::CTL_EL1, None), Some(0x100));
+    let on = amx::ctl::EN | amx::ctl::SET_ONCE;
+    cores.hook(0, &mut state, amx::CTL_EL1, Some(on));
+    cores.hook(0, &mut state, amx::CTL_EL12, Some(5));
+    assert_eq!(state.amx.ctl, [5, on]);
+    assert_eq!(cores.hook(0, &mut state, amx::CTL_EL2, None), Some(on));
+    assert_eq!(cores.hook(0, &mut state, amx::STATE_T, None), Some(0));
+    amx::toggle(&mut state, true);
+    assert_eq!(cores.hook(0, &mut state, amx::STATE_T, None), Some(1));
+    let section = cores.save().unwrap();
+    assert_eq!(amx_controls(&section, 0), Some([5, on]));
+    assert_eq!(amx_controls(&section, 1), None);
+    assert_eq!(amx_controls(b"{}", 0), None);
+}
+
 /// m1n1 runs AdvSIMD at EL2 without enabling it (card GZ2): the cores
 /// start with CPTR_EL2.FPEN = 3, as iBoot leaves them.
 #[test]
@@ -410,6 +433,13 @@ mod p2 {
                 let value = if id == 0 { row.icestorm } else { row.firestorm };
                 let want = match (value, row.access) {
                     (None, _) => [UNDEFINED; 3],
+                    // The registers of AMX are the core's (card #2974). The
+                    // program is at EL1: it has no name for the copy of EL2,
+                    // `AMX_CTL_EL1` is its own copy, which the page reads as
+                    // 0 under `AMX_CTL_EL12`, and `AMX_STATE_T` has bit 0.
+                    _ if matches!(row.encoding, amx::CTL_EL12 | amx::CTL_EL2) => [UNDEFINED; 3],
+                    _ if row.encoding == amx::CTL_EL1 => [0, 0, PATTERN],
+                    _ if row.encoding == amx::STATE_T => [0, 0, PATTERN & 1],
                     // The fast IPI's status: a write of 1 clears the pending
                     // bit, which is clear.
                     (Some(_), _) if row.encoding == IPI_SR => [0, 0, 0],
@@ -539,7 +569,7 @@ mod p2 {
         assert_eq!(fire.system.regs[at("MIDR_EL1")], midr(4));
         assert_eq!(
             ice.system.regs[at("AIDR_EL1")],
-            vmlab_hv_tcg_aarch64::gxf::AIDR_GXF
+            vmlab_hv_tcg_aarch64::gxf::AIDR_GXF | amx::AIDR_AMX
         );
         for name in [
             "ID_AA64PFR0_EL1",
