@@ -282,7 +282,7 @@ fn the_object_type_names_the_origin_of_the_point_coordinate() {
 fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
     use super::cmdbuf::{RECTANGLE_CULL_2, by_name, set_bits};
     use super::draw::{PolygonMode, Raster, Topology, check_rectangles};
-    use super::vdm::{Draw, Part, PppState, VertexState};
+    use super::vdm::{Draw, Indices, Part, PppState, VertexState};
     let face = |object: u64| by_name("Fragment face 2").pack(&[("Object type", object)]);
     let draw = |primitive: u32, count: u32, objects: [u64; 2], cull: &[u32]| {
         let mut ppp = PppState::default();
@@ -318,7 +318,16 @@ fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
         polygon: PolygonMode::Line,
         ..fill
     };
+    // N2 of #2943: with an index buffer.
+    let mut indexed = good.clone();
+    indexed.indices = Some(Indices {
+        va: 0x15_0000_0000,
+        bytes: 12,
+        size: 2,
+        restart: false,
+    });
     for (d, raster, clips, why) in [
+        (indexed, fill, false, "with an index buffer (G61)"),
         (draw(13, 6, [7, 0], &[]), fill, false, "object type"),
         (draw(13, 7, [7, 7], &[]), fill, false, "of 7 vertices"),
         (good.clone(), lines, false, "not filled"),

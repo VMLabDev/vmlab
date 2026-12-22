@@ -557,6 +557,32 @@ fn the_driver_probes_the_firmware_to_initialize_through_the_registers_alone() {
     );
 }
 
+/// G87 (card #2958): the driver's request to sleep, a word of the globals,
+/// is there until the firmware sleeps, which is at the IOP's power state
+/// and not at the AP's. The offset is ours, measured on the model.
+#[test]
+fn the_firmware_answers_the_request_to_sleep_when_it_sleeps() {
+    for state in [PWR_IDLE, PWR_SLEEP] {
+        let memory = memory();
+        let mut asc = gpu(&memory);
+        probe(&mut asc, &memory);
+        let request = GLOBALS + initdata::globals::SLEEP_REQUEST;
+        let beside = [0x11u32, 1, 0x22].map(u32::to_le_bytes).concat();
+        kwrite(&memory, request - 4, &beside);
+        let power = |kind, state| (EP_MGMT, with_kind(kind, u64::from(state)));
+        let (ep, msg) = power(MGMT_SET_AP_PWR_STATE, PWR_IDLE);
+        send(&mut asc, ep, msg);
+        assert_eq!(poll(&mut asc), [power(MGMT_SET_AP_PWR_STATE, PWR_IDLE)]);
+        assert_eq!(kread32(&memory, request), 1, "the firmware is still on");
+        let (ep, msg) = power(MGMT_SET_IOP_PWR_STATE, state);
+        send(&mut asc, ep, msg);
+        assert_eq!(poll(&mut asc), [power(MGMT_SET_IOP_PWR_STATE_ACK, state)]);
+        assert_eq!(kread32(&memory, request), 0);
+        assert_eq!(kread32(&memory, request - 4), 0x11);
+        assert_eq!(kread32(&memory, request + 4), 0x22);
+    }
+}
+
 /// R5: RTKit's shutdown (the AP quiesced, the IOP asleep) and a wake start
 /// the conversation again, and a new init message is read again. A stop
 /// of the CPU forgets everything, and the next `RUN` writes the magic

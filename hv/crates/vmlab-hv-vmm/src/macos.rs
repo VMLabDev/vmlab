@@ -764,7 +764,13 @@ mod tests {
             let cpu = vm
                 .create_vcpu_with_model(id, 2, vmlab_hv_proto::machine::CpuPolicy::Host, None)
                 .unwrap();
-            crate::hyperv::configure_vcpu(&vm.kvm, &cpu, crate::hyperv::WINDOWS_FEATURES).unwrap();
+            crate::hyperv::configure_vcpu(
+                &vm.kvm,
+                &cpu,
+                vmlab_hv_proto::machine::CpuPolicy::Host,
+                crate::hyperv::WINDOWS_FEATURES,
+            )
+            .unwrap();
             let before = cpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
             configure_tsc(&cpu, &desc, false).unwrap();
             assert_eq!(cpu.get_tsc_khz().unwrap(), khz);

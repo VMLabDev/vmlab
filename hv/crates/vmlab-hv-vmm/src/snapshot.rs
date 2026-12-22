@@ -1438,6 +1438,61 @@ fn decode_msrs(bytes: &[u8]) -> Result<Vec<kvm_msr_entry>, SnapshotError> {
     Ok(entries)
 }
 
+/// The VMX capability MSRs, IA32_VMX_BASIC to IA32_VMX_VMFUNC: KVM's
+/// `KVM_FIRST_EMULATED_VMX_MSR` to `KVM_LAST_EMULATED_VMX_MSR`.
+const VMX_CAPABILITY_MSRS: std::ops::RangeInclusive<u32> = 0x480..=0x491;
+
+const FEATURE_CONTROL: u32 = 0x3a;
+
+/// Take the MSRs out of the saved list that go in before the nested state.
+///
+/// The VMX capability MSRs: KVM's `vmx_set_vmx_msr` answers EBUSY to a write
+/// of one, also of the value it has already, while the vCPU is in VMX
+/// operation (after VMXON). A guest hypervisor that runs keeps it there.
+///
+/// IA32_FEATURE_CONTROL: the VMX state relies on it, and a write of 0 by the
+/// host takes the vCPU out of VMX operation (`vmx_set_msr`).
+///
+/// The other MSRs stay behind the nested state: entering the nested guest
+/// loads some of them from its VMCS, and the saved values are those of the
+/// guest that ran.
+fn take_msrs_before_nested(entries: &mut Vec<kvm_msr_entry>) -> Vec<kvm_msr_entry> {
+    let (before, rest) = entries.drain(..).partition(|entry| {
+        entry.index == FEATURE_CONTROL || VMX_CAPABILITY_MSRS.contains(&entry.index)
+    });
+    *entries = rest;
+    before
+}
+
+/// `KVM_SET_MSRS` with every entry taken, or an error that names the one KVM
+/// refused.
+fn restore_msrs(fd: &VcpuFd, vcpu: u8, entries: &[kvm_msr_entry]) -> Result<(), SnapshotError> {
+    let msrs = Msrs::from_entries(entries)
+        .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
+    let written = fd
+        .set_msrs(&msrs)
+        .map_err(|e| SnapshotError::Internal(format!("KVM_SET_MSRS: {e}")))?;
+    all_msrs_taken(vcpu, entries, written)
+}
+
+/// `KVM_SET_MSRS` writes the entries in order, stops at the first one it
+/// refuses and answers how many it wrote. So that count is the position of the
+/// refused entry.
+fn all_msrs_taken(
+    vcpu: u8,
+    entries: &[kvm_msr_entry],
+    written: usize,
+) -> Result<(), SnapshotError> {
+    match entries.get(written) {
+        None => Ok(()),
+        Some(refused) => Err(SnapshotError::Internal(format!(
+            "vcpu {vcpu}: KVM refused MSR {:#x} (restored {written} of {} MSRs)",
+            refused.index,
+            entries.len()
+        ))),
+    }
+}
+
 fn encode_lapic(lapic: &kvm_lapic_state) -> Vec<u8> {
     lapic.regs.iter().map(|&b| b as u8).collect()
 }
@@ -1451,6 +1506,26 @@ fn decode_lapic(bytes: &[u8]) -> Result<kvm_lapic_state, SnapshotError> {
         *reg = *byte as std::os::raw::c_char;
     }
     Ok(lapic)
+}
+
+/// Give every vCPU the TSC offset of the first one, until the load writes the
+/// saved offsets. KVM reports the host TSC of its clock
+/// (`KVM_CLOCK_HOST_TSC`) only while it uses its master clock, and
+/// `KVM_SET_CLOCK` turns that off when the offsets last written differ between
+/// the vCPUs (`pvclock_update_vm_gtod_copy`). They differ after the load of a
+/// guest that moved the TSC of one vCPU, and a load restores this state twice.
+fn match_tsc_offsets(
+    vcpus: &[(u8, std::sync::Arc<Mutex<VcpuFd>>)],
+) -> Result<(), kvm_ioctls::Error> {
+    let Some((_, first)) = vcpus.first() else {
+        return Ok(());
+    };
+    let mut offset = 0;
+    tsc_offset(&first.lock(), &mut offset, false)?;
+    for (_, fd) in vcpus {
+        tsc_offset(&fd.lock(), &mut offset, true)?;
+    }
+    Ok(())
 }
 
 /// Restore the in-kernel and per-vCPU state from the saved sections, in the
@@ -1494,6 +1569,14 @@ pub(crate) fn restore_kernel_state(
 
     let pit: kvm_pit_state2 = from_json(sections.get("pit").ok_or_else(|| missing("pit"))?, "pit")?;
     vm.set_pit2(&pit).map_err(io)?;
+    let vcpus = shared.vcpus.lock().clone();
+    let tsc: Option<TscState> = sections
+        .get("tsc-offsets")
+        .map(|bytes| from_json(bytes, "tsc-offsets"))
+        .transpose()?;
+    if tsc.is_some() {
+        match_tsc_offsets(&vcpus).map_err(io)?;
+    }
     let mut clock: kvm_clock_data = from_json(
         sections
             .get("kvmclock")
@@ -1505,10 +1588,6 @@ pub(crate) fn restore_kernel_state(
     clock.flags = 0;
     vm.set_clock(&clock).map_err(io)?;
 
-    let tsc: Option<TscState> = sections
-        .get("tsc-offsets")
-        .map(|bytes| from_json(bytes, "tsc-offsets"))
-        .transpose()?;
     let destination_clock = vm.get_clock().map_err(io)?;
     if tsc.is_some() && destination_clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC == 0 {
         return Err(SnapshotError::Unsupported(
@@ -1516,7 +1595,6 @@ pub(crate) fn restore_kernel_state(
         ));
     }
 
-    let vcpus = shared.vcpus.lock().clone();
     for (id, fd) in &vcpus {
         let fd = fd.lock();
         let p = |s: &str| format!("vcpu{id}/{s}");
@@ -1527,7 +1605,7 @@ pub(crate) fn restore_kernel_state(
             let entries: Vec<kvm_bindings::kvm_cpuid_entry2> = from_json(bytes, "cpuid")?;
             let cpuid = kvm_bindings::CpuId::from_entries(&entries)
                 .map_err(|e| SnapshotError::Incompatible(format!("invalid snapshot CPUID: {e}")))?;
-            fd.set_cpuid2(&cpuid).map_err(io)?;
+            fd.set_cpuid2(&cpuid).map_err(cpuid_error)?;
         }
         // Out of any live nested state before anything else goes in: KVM
         // refuses a waiting-for-SIPI state in VMX root, and leaving a
@@ -1537,18 +1615,8 @@ pub(crate) fn restore_kernel_state(
         let mut entries = decode_msrs(get("msrs")?)?;
         let mp_state: kvm_mp_state = from_json(get("mp_state")?, "mp_state")?;
         fd.set_mp_state(mp_state).map_err(io)?;
-        if nested.is_some()
-            && let Some(control) = entries.iter().find(|entry| entry.index == 0x3a)
-        {
-            // IA32_FEATURE_CONTROL before the VMX state that relies on it.
-            let msrs = Msrs::from_entries(&[*control])
-                .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
-            if fd.set_msrs(&msrs).map_err(io)? != 1 {
-                return Err(SnapshotError::Internal(format!(
-                    "vcpu {id}: restoring IA32_FEATURE_CONTROL"
-                )));
-            }
-        }
+        // After KVM_SET_CPUID2, because KVM refuses them on a vCPU without VMX.
+        restore_msrs(&fd, *id, &take_msrs_before_nested(&mut entries))?;
         let sregs: kvm_sregs = from_json(get("sregs")?, "sregs")?;
         let pdptrs = sections
             .get(&p("pdptrs"))
@@ -1605,29 +1673,13 @@ pub(crate) fn restore_kernel_state(
             tsc_offset(&fd, &mut restored, true).map_err(io)?;
             entries.retain(|entry| entry.index != 0x10);
         }
-        let msrs = Msrs::from_entries(&entries)
-            .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
-        let written = fd
-            .set_msrs(&msrs)
-            .map_err(|e| SnapshotError::Internal(format!("KVM_SET_MSRS: {e}")))?;
-        if written != entries.len() {
-            return Err(SnapshotError::Internal(format!(
-                "vcpu {id}: restored {written} of {} MSRs",
-                entries.len()
-            )));
-        }
+        restore_msrs(&fd, *id, &entries)?;
         let lapic = decode_lapic(get("lapic")?)?;
         fd.set_lapic(&lapic).map_err(io)?;
         // The LVT timer must be in deadline mode before the MSR is written.
         // SET_LAPIC can also cancel a previously armed deadline.
         if let Some(deadline) = deadline {
-            let msrs = Msrs::from_entries(&[deadline])
-                .map_err(|e| SnapshotError::Internal(format!("building deadline MSR: {e}")))?;
-            if fd.set_msrs(&msrs).map_err(io)? != 1 {
-                return Err(SnapshotError::Internal(format!(
-                    "vcpu {id}: restoring TSC deadline"
-                )));
-            }
+            restore_msrs(&fd, *id, &[deadline])?;
         }
         let events: kvm_vcpu_events = from_json(get("events")?, "events")?;
         fd.set_vcpu_events(&events).map_err(io)?;
@@ -1635,9 +1687,35 @@ pub(crate) fn restore_kernel_state(
     Ok(())
 }
 
+/// Why KVM did not take a snapshot's CPUID. A vCPU that has run refuses any
+/// CPUID but its own, so a snapshot from before a change of the guest's CPU
+/// loads only into a machine that has just been started for it.
+fn cpuid_error(error: kvm_ioctls::Error) -> SnapshotError {
+    if error.errno() == libc::EINVAL {
+        return SnapshotError::Incompatible(
+            "the snapshot was taken with another guest CPU than this running machine has; stop \
+             the machine and restore the snapshot again"
+                .into(),
+        );
+    }
+    SnapshotError::Internal(format!("KVM_SET_CPUID2: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_cpuid_says_to_stop_the_machine_first() {
+        let refused = cpuid_error(kvm_ioctls::Error::new(libc::EINVAL));
+        assert!(matches!(refused, SnapshotError::Incompatible(_)));
+        assert!(
+            refused.to_string().contains("stop the machine"),
+            "{refused}"
+        );
+        let other = cpuid_error(kvm_ioctls::Error::new(libc::ENOMEM));
+        assert!(!matches!(other, SnapshotError::Incompatible(_)));
+    }
 
     #[test]
     fn legacy_reset_control_state_validates_version_and_bits() {
@@ -1675,6 +1753,42 @@ mod tests {
         let entries = decode_msrs(&bytes).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!((entries[1].index, entries[1].data), (0xc000_0080, 0x501));
+    }
+
+    #[test]
+    fn a_refused_msr_is_named_by_its_index() {
+        let entries = [0x10, 0x480, 0x48d].map(|index| kvm_msr_entry {
+            index,
+            ..Default::default()
+        });
+        all_msrs_taken(0, &entries, 3).unwrap();
+        all_msrs_taken(0, &[], 0).unwrap();
+        let error = all_msrs_taken(2, &entries, 1).unwrap_err().to_string();
+        assert!(
+            error.contains("vcpu 2: KVM refused MSR 0x480 (restored 1 of 3 MSRs)"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_msrs_before_the_nested_state_are_taken_out_and_none_is_lost() {
+        let entry = |index| kvm_msr_entry {
+            index,
+            data: u64::from(index) + 1,
+            ..Default::default()
+        };
+        let indices = |entries: &[kvm_msr_entry]| -> Vec<u32> {
+            assert!(entries.iter().all(|e| e.data == u64::from(e.index) + 1));
+            entries.iter().map(|e| e.index).collect()
+        };
+        let mut entries = [0x10, 0x3a, 0x47f, 0x480, 0x48d, 0x491, 0x492, 0xc000_0081]
+            .map(entry)
+            .to_vec();
+        let before = take_msrs_before_nested(&mut entries);
+        assert_eq!(indices(&before), [0x3a, 0x480, 0x48d, 0x491]);
+        assert_eq!(indices(&entries), [0x10, 0x47f, 0x492, 0xc000_0081]);
+        assert!(take_msrs_before_nested(&mut entries).is_empty());
+        assert_eq!(entries.len(), 4);
     }
 
     #[test]

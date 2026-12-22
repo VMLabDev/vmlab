@@ -1649,7 +1649,13 @@ fn snapshot_load_completes_deferred_hyperv_hypercalls() {
     let displacement = (loop_at as u16).wrapping_sub(payload.len() as u16 + 2);
     payload.extend(displacement.to_le_bytes());
     let Some(m) = machine_with_setup(&payload, 8, false, |kvm, cpu| {
-        crate::hyperv::configure_vcpu(&kvm.kvm, cpu, crate::hyperv::WINDOWS_FEATURES).unwrap();
+        crate::hyperv::configure_vcpu(
+            &kvm.kvm,
+            cpu,
+            vmlab_hv_proto::machine::CpuPolicy::Host,
+            crate::hyperv::WINDOWS_FEATURES,
+        )
+        .unwrap();
         crate::loader::init_protected_16(cpu, 0x8000).unwrap();
         let msrs = kvm_bindings::Msrs::from_entries(&[
             kvm_bindings::kvm_msr_entry {
@@ -2253,6 +2259,66 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
     );
 }
 
+/// A guest can move the TSC of one vCPU, and KVM drops its master clock once
+/// such offsets are written back. A load restores the kernel state twice, and
+/// a rollback or another load follows on the same machine, so each of them has
+/// to find the host TSC again and leave the saved difference.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn kernel_state_with_unequal_tsc_offsets_restores_again() {
+    const MOVED: u64 = 25;
+
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
+        return;
+    };
+    pause_quiesced(&m);
+    let shared = m.handle.shared();
+    let second = shared.kvm.create_vcpu(1).unwrap();
+    shared
+        .vcpus
+        .lock()
+        .push((1, Arc::new(PlMutex::new(second))));
+    let cpus = shared.vcpus.lock().clone();
+    let offset = |cpu: usize| {
+        let mut value = 0;
+        snapshot::tsc_offset(&cpus[cpu].1.lock(), &mut value, false).unwrap();
+        value
+    };
+    let mut same = offset(0);
+    for (_, cpu) in &cpus {
+        snapshot::tsc_offset(&cpu.lock(), &mut same, true).unwrap();
+    }
+    // KVM looks at the offsets again when the clock is set.
+    let mut clock = shared.kvm.vm.get_clock().unwrap();
+    clock.flags = 0;
+    shared.kvm.vm.set_clock(&clock).unwrap();
+
+    let mut saved = Vec::new();
+    snapshot::save_kernel_state(shared, &mut saved).unwrap();
+    let mut sections = snapshot::SavedSections::default();
+    let mut moved = false;
+    for (key, bytes) in saved {
+        let bytes = if key == "tsc-offsets" {
+            let mut tsc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let value = tsc["offsets"][1][1].as_u64().unwrap();
+            tsc["offsets"][1][1] = value.wrapping_add(MOVED).into();
+            moved = true;
+            serde_json::to_vec(&tsc).unwrap()
+        } else {
+            bytes
+        };
+        sections.insert(key, bytes);
+    }
+    if !moved {
+        eprintln!("skipping: the host has no stable TSC");
+        return;
+    }
+    for _ in 0..3 {
+        snapshot::restore_kernel_state(shared, &sections).unwrap();
+        assert_eq!(offset(1).wrapping_sub(offset(0)), MOVED);
+    }
+}
+
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn snapshot_restores_tsc_deadline_after_lapic() {
@@ -2416,6 +2482,118 @@ fn control_snapshot_restores_nested_virtualization_state() {
     assert_eq!(flags(), 0, "GIF clear before the save");
     control_save_load(&m, || set_flags(GIF_SET));
     assert_eq!(flags(), 0, "the load must restore GIF clear");
+}
+
+/// A guest hypervisor that runs keeps its vCPU in VMX operation, where KVM
+/// answers EBUSY to a write of a VMX capability MSR. The load has to put those
+/// back before the nested state.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_a_vcpu_in_vmx_operation() {
+    vmx_operation_survives_a_load(
+        crate::kvm::FEATURE_CONTROL_LOCKED | crate::kvm::FEATURE_CONTROL_VMX_OUTSIDE_SMX,
+    );
+}
+
+/// The same with IA32_FEATURE_CONTROL at 0, where KVM ends VMX operation when
+/// the load writes that MSR after the nested state.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_vmx_operation_without_feature_control() {
+    vmx_operation_survives_a_load(0);
+}
+
+/// Save a vCPU in VMX operation, then load it into the vCPU after it left VMX
+/// operation and into the vCPU while it is still in it.
+fn vmx_operation_survives_a_load(feature_control: u64) {
+    use kvm_bindings::{Msrs, kvm_msr_entry};
+    use kvm_ioctls::KvmNestedStateBuffer;
+    use vmlab_hv_proto::machine::CpuPolicy;
+    use zerocopy::IntoBytes;
+
+    const IA32_FEATURE_CONTROL: u32 = 0x3a;
+    const VMX_BASIC: u32 = 0x480;
+    const CR4_VMXE: u64 = 1 << 13;
+    const VMXON_REGION: u64 = 0x1_0000;
+    const NONE: u64 = u64::MAX;
+
+    let mut vmx = false;
+    let Some(m) = machine_with_setup(&[0xeb, 0xfe], 8, false, |kvm, vcpu| {
+        let cpuid = kvm.guest_cpuid(0, 1, CpuPolicy::Nested, None).unwrap();
+        vmx = crate::kvm::feature_control(cpuid.as_slice()).is_some()
+            && kvm.kvm.check_extension(kvm_ioctls::Cap::NestedState);
+        vcpu.set_cpuid2(&cpuid).unwrap();
+        if vmx {
+            let mut sregs = vcpu.get_sregs().unwrap();
+            sregs.cr4 |= CR4_VMXE;
+            vcpu.set_sregs(&sregs).unwrap();
+        }
+    }) else {
+        return;
+    };
+    if !vmx {
+        eprintln!("skipping: needs Intel with nested virtualization on");
+        return;
+    }
+    pause_quiesced(&m);
+    let cpus = m.handle.shared().vcpus.lock().clone();
+    let cpu = &cpus[0].1;
+    // The header of `struct kvm_nested_state`, VMX format: `vmxon_pa` at byte
+    // 8 and `vmcs12_pa` at byte 16, all ones for none.
+    let set_vmxon = |region: u64| {
+        let mut state = KvmNestedStateBuffer::empty();
+        state.format = kvm_bindings::KVM_STATE_NESTED_FORMAT_VMX as u16;
+        state.size = std::mem::size_of::<kvm_bindings::kvm_nested_state>() as u32;
+        let bytes = state.as_mut_bytes();
+        bytes[8..16].copy_from_slice(&region.to_le_bytes());
+        bytes[16..24].copy_from_slice(&NONE.to_le_bytes());
+        cpu.lock().set_nested_state(&state).unwrap();
+    };
+    let vmxon = || {
+        let mut state = KvmNestedStateBuffer::empty();
+        cpu.lock().nested_state(&mut state).unwrap();
+        u64::from_le_bytes(state.as_bytes()[8..16].try_into().unwrap())
+    };
+    let write = |index, data| {
+        let msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index,
+            data,
+            ..Default::default()
+        }]);
+        cpu.lock().set_msrs(&msrs.unwrap()).unwrap()
+    };
+    let read = |index| {
+        let msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index,
+            ..Default::default()
+        }]);
+        let mut msrs = msrs.unwrap();
+        assert_eq!(cpu.lock().get_msrs(&mut msrs).unwrap(), 1);
+        msrs.as_slice()[0].data
+    };
+
+    // The rule of KVM that the order is for.
+    let basic = read(VMX_BASIC);
+    assert_eq!(write(IA32_FEATURE_CONTROL, feature_control), 1);
+    assert_eq!(write(VMX_BASIC, basic), 1);
+    set_vmxon(VMXON_REGION);
+    assert_eq!(vmxon(), VMXON_REGION);
+    assert_eq!(write(VMX_BASIC, basic), 0);
+
+    control_save_load(&m, || set_vmxon(NONE));
+    assert_eq!(vmxon(), VMXON_REGION, "the load must restore VMX operation");
+    let mut client =
+        vmlab_hv_proto::client::Client::connect(m._dir.path().join("control.sock")).unwrap();
+    let outcome = client
+        .call(vmlab_hv_proto::control::Command::SnapshotLoad { name: "cpu".into() })
+        .unwrap();
+    assert!(
+        matches!(outcome, vmlab_hv_proto::control::Outcome::Ok { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(vmxon(), VMXON_REGION);
+    assert_eq!(read(VMX_BASIC), basic);
+    assert_eq!(read(IA32_FEATURE_CONTROL), feature_control);
 }
 
 #[test]

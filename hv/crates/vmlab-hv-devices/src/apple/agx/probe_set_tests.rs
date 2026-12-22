@@ -835,3 +835,69 @@ fn a_table_of_a_dependent_program_that_does_not_decode_is_refused_as_rung_3() {
     assert_eq!(draw::dependent_note(plan.dependence(&plain)), "");
     assert!(draw::dependent_note(dependence).starts_with("; rung 3 of GD18 (GD38"));
 }
+
+/// N1 of #2944: an unnormalised sampler among those a program chooses from
+/// as it runs, the samplers of a computed offset and the bound slots that a
+/// register indexes, is refused by name when the program samples an array, a
+/// cube or a 3D image through them. The job's sampler heap is not: it holds
+/// the samplers of other programs too.
+#[test]
+fn an_unnormalised_sampler_a_program_may_choose_is_refused_on_other_views() {
+    use super::cmdbuf::by_name;
+    use super::fuzzing::{Scene, TTBS, VM_SLOT};
+    use super::target::{TextureWord, UscList};
+    use super::texture::SAMPLER_SIZE;
+    use super::uat::UserVm;
+    use vmlab_hv_agx::translate::Interface;
+    let sampler = |pixel: u64| -> [u8; SAMPLER_SIZE] {
+        let bytes = by_name("Sampler").pack(&[
+            ("Maximum anisotropy", 1),
+            ("Mip filter", 0),
+            ("Pixel coordinates", pixel),
+        ]);
+        bytes[..].try_into().unwrap()
+    };
+    let words = UscList {
+        samplers: vec![TextureWord {
+            start: 0,
+            count: 2,
+            buffer: 0x15_0000_0000,
+        }],
+        ..UscList::default()
+    };
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), TTBS);
+    users.bind(VM_SLOT).unwrap();
+    let mut run = |pixel: u64, other_views: bool| {
+        let table = draw::Table {
+            samplers: vec![sampler(0), sampler(pixel)],
+            ..draw::Table::default()
+        };
+        let i = Interface {
+            table_samplers: 2,
+            table_sampler_other_views: other_views,
+            ..Interface::default()
+        };
+        let computed = draw::table_parts(&i, &table, &[], &[], "the draw").map(|_| ());
+        let i = Interface {
+            heap_samplers: 2,
+            heap_bound: true,
+            heap_other_views: other_views,
+            ..Interface::default()
+        };
+        let found = draw::SlotDescriptors {
+            samplers: [(0, sampler(0)), (1, sampler(pixel))].into(),
+            ..Default::default()
+        };
+        let what = "the draw";
+        let bound = draw::sampled(&mut users, VM_SLOT, &words, &i, &found, false, 0, what);
+        [computed, bound.map(|_| ())]
+    };
+    for (pixel, other_views) in [(0, false), (0, true), (1, false)] {
+        assert_eq!(run(pixel, other_views), [Ok(()), Ok(())]);
+    }
+    let [computed, bound] = run(1, true).map(Result::unwrap_err);
+    for (why, which) in [(computed, "computed sampler 1"), (bound, "sampler 1")] {
+        assert!(why.contains(which) && why.contains("unnormalised"), "{why}");
+    }
+}

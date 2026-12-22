@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
-/// The most bytes that wait for the file. Past it a writer waits, so a
-/// guest that writes without pause takes no more memory than this.
+/// The bytes in the queue at which a writer waits. The queue holds this and
+/// one write at most, and the thread holds as much again while it writes
+/// what it took: a guest that writes without pause takes about 2 MiB, and
+/// not more.
 const LIMIT: usize = 1 << 20;
 
 /// How long the exit of the process waits for the last bytes.
@@ -42,14 +44,16 @@ struct Queue {
 }
 
 impl Queue {
-    /// Wait until every byte is written, at most until `deadline`.
-    fn drain(&self, deadline: Instant) {
+    /// Wait until every byte is written, at most until `deadline`. Whether
+    /// they are.
+    fn drain(&self, deadline: Instant) -> bool {
         let mut state = self.state.lock();
         while state.writing || !state.bytes.is_empty() {
             if self.changed.wait_until(&mut state, deadline).timed_out() {
-                return;
+                return false;
             }
         }
+        true
     }
 
     fn run(&self, mut file: impl Write) {
@@ -78,7 +82,8 @@ impl Queue {
 }
 
 /// A file that a thread of its own writes. An error of the file is the
-/// error of the next write. Dropping it writes what is left.
+/// error of the next write, which takes no bytes: the caller can offer them
+/// again. Dropping it writes what is left.
 pub(crate) struct Background {
     queue: Arc<Queue>,
     thread: Option<JoinHandle<()>>,
@@ -109,20 +114,27 @@ impl Background {
         })
     }
 
-    /// Wait until every byte is written, at most for `wait`.
-    pub(crate) fn drain(&self, wait: Duration) {
-        self.queue.drain(Instant::now() + wait);
+    /// Wait until every byte is written, at most for `wait`. Whether they
+    /// are.
+    pub(crate) fn drain(&self, wait: Duration) -> bool {
+        self.queue.drain(Instant::now() + wait)
     }
 
-    /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead.
+    /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead. An
+    /// error is one of the bytes before, and then none of `bytes` is taken
+    /// (card #2959): a UART offers them again after some errors, and the
+    /// file would have them twice.
     pub(crate) fn push(&self, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.queue.state.lock();
-        while state.bytes.len() >= LIMIT {
+        while state.bytes.len() >= LIMIT && state.error.is_none() {
             self.queue.changed.wait(&mut state);
+        }
+        if let Some(error) = state.error.take() {
+            return Err(error);
         }
         state.bytes.extend_from_slice(bytes);
         self.queue.changed.notify_all();
-        state.error.take().map_or(Ok(()), Err)
+        Ok(())
     }
 }
 
@@ -250,6 +262,34 @@ mod tests {
             out.write_all(b"next").unwrap_err().to_string(),
             "the disk is gone"
         );
+    }
+
+    /// Card #2959: the write that gets the error queued its bytes too, and a
+    /// caller that offered them again had them in the file twice.
+    #[test]
+    fn a_write_that_gets_the_error_takes_no_bytes() {
+        struct FailsOnce(bool, Arc<Mutex<Vec<u8>>>);
+        impl Write for FailsOnce {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, false) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.1.lock().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let file = Arc::new(Mutex::new(Vec::new()));
+        let mut out = Background::new("test-output", FailsOnce(true, file.clone())).unwrap();
+        out.write_all(b"lost").unwrap();
+        assert!(out.drain(Duration::from_secs(60)));
+        let error = out.write(b"next").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(out.write(b"next").unwrap(), 4);
+        drop(out);
+        assert_eq!(*file.lock(), b"next");
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //! Every test skips with a printed reason when `/dev/kvm`, the kernel and
 //! initramfs assets, or `/usr/lib/virtiofsd` are missing.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -201,22 +201,12 @@ impl TestFactory {
 impl DeviceFactory for TestFactory {
     fn serial(
         &self,
-        log_path: &Path,
+        log: vmlab_hv_vmm::serial_log::SerialLog,
         irq: Arc<dyn IrqLine>,
     ) -> Result<BuiltSerial, DeviceUnavailable> {
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .map_err(|e| {
-                DeviceUnavailable::new(
-                    "serial-16550a",
-                    format!("cannot open serial log {}: {e}", log_path.display()),
-                )
-            })?;
         let dev = Arc::new(Mutex::new(Serial::new(
             "serial0",
-            SerialOut::new(Box::new(file)),
+            SerialOut::new(Box::new(log)),
             irq,
         )));
         Ok(BuiltSerial {

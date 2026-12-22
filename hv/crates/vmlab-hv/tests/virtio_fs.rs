@@ -89,17 +89,12 @@ struct TestFactory;
 impl DeviceFactory for TestFactory {
     fn serial(
         &self,
-        log_path: &Path,
+        log: vmlab_hv_vmm::serial_log::SerialLog,
         irq: Arc<dyn vmlab_hv_devices::IrqLine>,
     ) -> Result<vmlab_hv_vmm::factory::BuiltSerial, DeviceUnavailable> {
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .map_err(|e| DeviceUnavailable::new("serial-16550a", format!("{e}")))?;
         let dev = Arc::new(Mutex::new(vmlab_hv_devices::serial::Serial::new(
             "serial0",
-            vmlab_hv_devices::serial::SerialOut::new(Box::new(file)),
+            vmlab_hv_devices::serial::SerialOut::new(Box::new(log)),
             irq,
         )));
         Ok(vmlab_hv_vmm::factory::BuiltSerial {
