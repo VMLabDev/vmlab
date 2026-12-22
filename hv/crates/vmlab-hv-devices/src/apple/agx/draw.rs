@@ -3173,6 +3173,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let sampler = sampling::sampler_of_program(sampler, i);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {
