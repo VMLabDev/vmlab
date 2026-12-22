@@ -635,6 +635,17 @@ pub const APCTL_APPLE_MODE: u64 = 1 << 0;
 /// The registers of AMX (card #2974).
 const AMX_REGISTERS: [u16; 4] = [amx::STATE_T, amx::CTL_EL1, amx::CTL_EL12, amx::CTL_EL2];
 
+/// The control registers of AMX for EL1 and EL2 that core `id` had in a
+/// snapshot from before card #2974, from the section of the cores: a stored
+/// row for each name then. The guests of such a snapshot wrote the `_EL1`
+/// name at EL2, which reaches the EL2 copy.
+pub fn amx_controls(section: &[u8], id: usize) -> Option<[u64; 2]> {
+    let saved: SavedCores = serde_json::from_slice(section).ok()?;
+    let rows = saved.rows.get(id)?;
+    let value = |encoding| rows.iter().find(|row| row.0 == encoding).map(|row| row.1);
+    Some([value(amx::CTL_EL12)?, value(amx::CTL_EL1)?])
+}
+
 /// `CYC_OVRD` (A2c, W1 "System Registers"): bits 25:24 say whether the core
 /// may power down in `WFI`, 3 forcing it down, and bit 0 disables the
 /// return from it, the state retention (card Z22, N28).

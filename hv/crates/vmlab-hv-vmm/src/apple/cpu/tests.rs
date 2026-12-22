@@ -94,6 +94,10 @@ fn the_registers_of_amx_are_the_core_s_and_an_older_snapshot_gives_the_controls(
     assert_eq!(cores.hook(0, &mut state, amx::STATE_T, None), Some(0));
     amx::toggle(&mut state, true);
     assert_eq!(cores.hook(0, &mut state, amx::STATE_T, None), Some(1));
+    let section = cores.save().unwrap();
+    assert_eq!(amx_controls(&section, 0), Some([5, on]));
+    assert_eq!(amx_controls(&section, 1), None);
+    assert_eq!(amx_controls(b"{}", 0), None);
 }
 
 /// m1n1 runs AdvSIMD at EL2 without enabling it (card GZ2): the cores
