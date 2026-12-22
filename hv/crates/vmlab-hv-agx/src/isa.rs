@@ -1310,6 +1310,9 @@ struct Spec {
     first_only: u128,
     /// Bits the decoder takes, unread, at any offset (`Spec::unread`).
     unread: u128,
+    /// A flag's bit, and the bits the decoder takes, unread, while that
+    /// flag is clear (`Spec::unread_without`).
+    unread_without: (u128, u128),
 }
 
 impl Spec {
@@ -1325,6 +1328,7 @@ impl Spec {
             parts: Vec::new(),
             first_only: 0,
             unread: 0,
+            unread_without: (0, 0),
         }
     }
 
@@ -1334,6 +1338,17 @@ impl Spec {
     /// Mark TR (HM4): a guess one trace supports.
     fn unread(mut self, spec: &str) -> Spec {
         self.unread |= self.field(spec).mask();
+        self
+    }
+
+    /// A bit that a public source names as part of a field which acts only
+    /// with the flag `flag`, seen set where that flag is clear. The decoder
+    /// takes it there and does not read it; with the flag set it stays an
+    /// unknown bit. This is no use of the rule for bits that no source
+    /// names (Q9 = O1): each bit here has an answer of the operator of its
+    /// own. Mark TR (HM4), unproven.
+    fn unread_without(mut self, flag: &str, spec: &str) -> Spec {
+        self.unread_without = (self.field(flag).mask(), self.field(spec).mask());
         self
     }
 
@@ -1867,8 +1882,15 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         let spec = Spec::new(op, name, (8, 12));
         // G29 of YC10 (TR, Q9 = O1): bit 30 of `smpf`, below `query_lod`,
         // in the fragment shaders of the window server's draws.
+        // G36 of YC10 (TR, unproven): bit 86 of `smpf` in a sample with no
+        // reference (`shadow`, bit 23, clear), in the same shaders. The
+        // applegpu documentation names it, the low bit of its field
+        // `compare`, and does not say what it does without a reference, so
+        // the rule for unnamed bits (Q9 = O1) does not cover it. The
+        // operator's own answer of 2026-12-22 (question 15 of card #2928)
+        // is to ignore it. A wrong pixel is the accepted risk.
         let spec = if op == Op::Smpf {
-            spec.unread("30")
+            spec.unread("30").unread_without("23", "86")
         } else {
             spec
         };
@@ -2340,7 +2362,9 @@ pub fn decode_one(code: &[u8], offset: usize) -> Result<Instr, DecodeError> {
             return Err(DecodeError::Truncated { offset });
         }
         let first = if offset == 0 { s.first_only } else { 0 };
-        let unknown = masked & !s.known() & !first & !s.unread;
+        let (flag, bits) = s.unread_without;
+        let without = if masked & flag == 0 { bits } else { 0 };
+        let unknown = masked & !s.known() & !first & !s.unread & !without;
         if unknown != 0 {
             return Err(DecodeError::UnknownBit {
                 offset,
@@ -2568,17 +2592,43 @@ mod tests {
         // fragment shaders of the window server's draws in the YC10 run
         // r3. The word is Mesa's, of the corpus: `smpf r4_r5_r6_r7, ts0,
         // ss1, r2, u10l, 2d, xyzw, auto_lod_bias, a`, with that bit set.
-        // Bit 86 of the 12-byte form (G36) stays refused: the applegpu
-        // table names it `compare`.
+        // Bit 86 of the 12-byte form stays refused in a sample with a
+        // reference (G36, below).
         taken_unread(
             "3111041400621f01",
             "3111045400621f01",
-            "318140000062010000004000",
+            "3181c0000062010000004000",
             86,
         );
         // `smpi`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("7101404000e20100"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 30, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_86_of_smpf_is_taken_unread_without_a_reference() {
+        // G36 (card #2928, GPU YC14; question 15, 2026-12-22), mark TR,
+        // unproven: seen in the fragment shaders of the window server's
+        // draws in the YC12 run kyw1. The words are our own, in the
+        // 12-byte form. With a reference the bit stays refused.
+        taken_unread(
+            "318140000062010000000000",
+            "318140000062010000004000",
+            "3181c0000062010000004000",
+            86,
+        );
+        // The other bits of applegpu's field are Mesa's `gather`, read as
+        // before.
+        let gather = |code: &str| decode_one(&hex(code), 0).unwrap().modifier("gather");
+        assert_eq!(gather("318140000062010000004000"), Some(0));
+        assert_eq!(
+            gather("318140000062010000004001"),
+            gather("318140000062010000000001")
+        );
+        assert_ne!(gather("318140000062010000000001"), Some(0));
+        // `smpi`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("718140000062010000004000"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 86, .. }), "{e}");
     }
 
     #[test]
