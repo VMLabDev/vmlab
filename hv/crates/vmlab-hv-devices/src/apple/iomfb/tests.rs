@@ -1762,13 +1762,13 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
 }
 
 /// The model's own table lies inside the whole one: every call it answers
-/// and every callback it makes is there under the same tag, and where the
+/// (but `A500`, which no open text has, stop G163) and every callback it makes is there under the same tag, and where the
 /// model's layouts have a size, it is T2's. The five places where the
 /// model's callbacks are Linux's size and not T2's are named here, so that
 /// a change of either shows (`MS6-REPORT.md`, YC1).
 #[test]
 fn the_models_table_lies_inside_the_whole_one_with_t2s_sizes() {
-    for (tag, call) in V13_5.calls {
+    for (tag, call) in V13_5.calls.iter().filter(|(tag, _)| *tag != "A500") {
         let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {call:?}"));
         assert!(method.is_call());
     }
