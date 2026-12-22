@@ -253,7 +253,7 @@ const JUMP_SPACE_SHIFT: u32 = 32;
 /// The bits of a key that hold the generation.
 const JUMP_GENERATIONS: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 /// The generation after which the cache is emptied and starts again.
-const JUMP_GENERATION_LAST: u64 = (1 << 62) - JUMP_GENERATION_STEP;
+const JUMP_GENERATION_LAST: u64 = JUMP_GENERATIONS;
 
 /// The entries of the jump cache, a power of two.
 pub const JUMP_ENTRIES: usize = 4096;

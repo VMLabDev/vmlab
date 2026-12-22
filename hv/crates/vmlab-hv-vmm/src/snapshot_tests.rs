@@ -2259,19 +2259,39 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
     );
 }
 
-/// A guest can move the TSC of one vCPU, and KVM drops its master clock once
-/// such offsets are written back. A load restores the kernel state twice, and
-/// a rollback or another load follows on the same machine, so each of them has
-/// to find the host TSC again and leave the saved difference.
-#[test]
-#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
-fn kernel_state_with_unequal_tsc_offsets_restores_again() {
-    const MOVED: u64 = 25;
+type Cpus = Vec<(u8, Arc<PlMutex<kvm_ioctls::VcpuFd>>)>;
 
-    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
-        return;
-    };
-    pause_quiesced(&m);
+/// How far the guest moved the TSC of vCPU 1 in the next two tests.
+const TSC_MOVED: u64 = 25;
+
+fn tsc_offset_of(cpus: &Cpus, cpu: usize) -> u64 {
+    let mut value = 0;
+    snapshot::tsc_offset(&cpus[cpu].1.lock(), &mut value, false).unwrap();
+    value
+}
+
+/// Let KVM decide on its master clock again: it looks at the TSC offsets when
+/// a vCPU runs or the clock is set, and these vCPUs stay paused.
+fn set_same_clock(vm: &kvm_ioctls::VmFd) {
+    let mut clock = vm.get_clock().unwrap();
+    clock.flags = 0;
+    vm.set_clock(&clock).unwrap();
+}
+
+fn kernel_sections(shared: &crate::vm::VmShared) -> snapshot::SavedSections {
+    let mut saved = Vec::new();
+    snapshot::save_kernel_state(shared, &mut saved).unwrap();
+    let mut sections = snapshot::SavedSections::default();
+    for (key, bytes) in saved {
+        sections.insert(key, bytes);
+    }
+    sections
+}
+
+/// The kernel state of a paused `m` with a second vCPU whose TSC the guest
+/// moved by [`TSC_MOVED`]. `None` on a host without a stable TSC.
+fn state_with_unequal_tsc_offsets(m: &Machine) -> Option<(Cpus, snapshot::SavedSections)> {
+    pause_quiesced(m);
     let shared = m.handle.shared();
     let second = shared.kvm.create_vcpu(1).unwrap();
     shared
@@ -2279,44 +2299,88 @@ fn kernel_state_with_unequal_tsc_offsets_restores_again() {
         .lock()
         .push((1, Arc::new(PlMutex::new(second))));
     let cpus = shared.vcpus.lock().clone();
-    let offset = |cpu: usize| {
-        let mut value = 0;
-        snapshot::tsc_offset(&cpus[cpu].1.lock(), &mut value, false).unwrap();
-        value
-    };
-    let mut same = offset(0);
+    let mut same = tsc_offset_of(&cpus, 0);
     for (_, cpu) in &cpus {
         snapshot::tsc_offset(&cpu.lock(), &mut same, true).unwrap();
     }
-    // KVM looks at the offsets again when the clock is set.
-    let mut clock = shared.kvm.vm.get_clock().unwrap();
-    clock.flags = 0;
-    shared.kvm.vm.set_clock(&clock).unwrap();
+    set_same_clock(&shared.kvm.vm);
 
-    let mut saved = Vec::new();
-    snapshot::save_kernel_state(shared, &mut saved).unwrap();
-    let mut sections = snapshot::SavedSections::default();
-    let mut moved = false;
-    for (key, bytes) in saved {
-        let bytes = if key == "tsc-offsets" {
-            let mut tsc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            let value = tsc["offsets"][1][1].as_u64().unwrap();
-            tsc["offsets"][1][1] = value.wrapping_add(MOVED).into();
-            moved = true;
-            serde_json::to_vec(&tsc).unwrap()
-        } else {
-            bytes
-        };
-        sections.insert(key, bytes);
-    }
-    if !moved {
+    let mut sections = kernel_sections(shared);
+    let Some(bytes) = sections.get("tsc-offsets") else {
         eprintln!("skipping: the host has no stable TSC");
+        return None;
+    };
+    let mut tsc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    let value = tsc["offsets"][1][1].as_u64().unwrap();
+    tsc["offsets"][1][1] = value.wrapping_add(TSC_MOVED).into();
+    sections.insert("tsc-offsets".into(), serde_json::to_vec(&tsc).unwrap());
+    Some((cpus, sections))
+}
+
+/// A guest can move the TSC of one vCPU, and KVM drops its master clock once
+/// such offsets are written back. A load restores the kernel state twice, and
+/// a rollback or another load follows on the same machine, so each of them has
+/// to find the host TSC again and leave the saved difference.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn kernel_state_with_unequal_tsc_offsets_restores_again() {
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
         return;
-    }
+    };
+    let Some((cpus, sections)) = state_with_unequal_tsc_offsets(&m) else {
+        return;
+    };
     for _ in 0..3 {
-        snapshot::restore_kernel_state(shared, &sections).unwrap();
-        assert_eq!(offset(1).wrapping_sub(offset(0)), MOVED);
+        snapshot::restore_kernel_state(m.handle.shared(), &sections).unwrap();
+        assert_eq!(
+            tsc_offset_of(&cpus, 1).wrapping_sub(tsc_offset_of(&cpus, 0)),
+            TSC_MOVED
+        );
     }
+}
+
+/// After that restore KVM reports no host TSC with its clock. A snapshot taken
+/// then still holds the exact offsets, and a load of it gives the difference
+/// between the vCPUs and the guest TSC at each time of the clock back.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn a_second_snapshot_keeps_unequal_tsc_offsets() {
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
+        return;
+    };
+    let Some((cpus, first)) = state_with_unequal_tsc_offsets(&m) else {
+        return;
+    };
+    let shared = m.handle.shared();
+    snapshot::restore_kernel_state(shared, &first).unwrap();
+    set_same_clock(&shared.kvm.vm);
+    let clock = shared.kvm.vm.get_clock().unwrap();
+    assert_eq!(clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC, 0);
+
+    let khz = u64::from(cpus[0].1.lock().get_tsc_khz().unwrap());
+    // The TSC of vCPU 0 when the clock of the VM was zero, and the difference
+    // to vCPU 1.
+    let read = |sections: &snapshot::SavedSections| {
+        let bytes = sections.get("tsc-offsets").expect("exact TSC offsets");
+        let tsc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        let word = |value: &serde_json::Value| value.as_u64().unwrap();
+        let cycles = u128::from(word(&tsc["clock"])) * u128::from(khz) / 1_000_000;
+        let origin = word(&tsc["host_tsc"])
+            .wrapping_add(word(&tsc["offsets"][0][1]))
+            .wrapping_sub(cycles as u64);
+        let moved = word(&tsc["offsets"][1][1]).wrapping_sub(word(&tsc["offsets"][0][1]));
+        (origin, moved)
+    };
+    let second = kernel_sections(shared);
+    let (saved, moved) = read(&second);
+    assert_eq!(moved, TSC_MOVED);
+
+    snapshot::restore_kernel_state(shared, &second).unwrap();
+    let (restored, moved) = read(&kernel_sections(shared));
+    assert_eq!(moved, TSC_MOVED);
+    let drift = (restored.wrapping_sub(saved) as i64).unsigned_abs();
+    eprintln!("the guest TSC moved {drift} cycles against the clock at {khz} kHz");
+    assert!(drift < khz / 10, "over 100 us: {drift} cycles at {khz} kHz");
 }
 
 #[test]

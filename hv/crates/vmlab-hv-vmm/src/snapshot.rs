@@ -78,6 +78,82 @@ pub(super) fn tsc_offset(
     }
 }
 
+/// The clock of a VM in ns, with the host TSC at the same instant.
+#[derive(Clone, Copy)]
+struct ClockPair {
+    clock: u64,
+    host_tsc: u64,
+}
+
+/// The pair as KVM reports it, which it does only under its master clock.
+fn reported_pair(clock: &kvm_clock_data) -> Option<ClockPair> {
+    (clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC != 0).then_some(ClockPair {
+        clock: clock.clock,
+        host_tsc: clock.host_tsc,
+    })
+}
+
+/// The pair for a VM without the master clock: the host TSC read before and
+/// after `KVM_GET_CLOCK`, from the shortest of a few tries. The error is under
+/// the length of one ioctl and the same for every vCPU, so the differences
+/// between the vCPUs stay exact. `None` when the host TSC is not stable. A
+/// scratch VM answers that, because this VM can be without the master clock
+/// for a reason of its own: unequal TSC offsets, or a guest on the first
+/// version of the kvmclock MSRs (`pvclock_update_vm_gtod_copy`).
+fn measured_pair(kvm: &crate::kvm::KvmVm) -> Result<Option<ClockPair>, kvm_ioctls::Error> {
+    use crate::diagnostics::flight::ordered_tsc;
+    if !crate::host::stable_tsc(&kvm.kvm) {
+        return Ok(None);
+    }
+    let mut best: Option<(u64, ClockPair)> = None;
+    for _ in 0..5 {
+        let before = ordered_tsc();
+        let clock = kvm.vm.get_clock()?.clock;
+        let span = ordered_tsc().wrapping_sub(before);
+        if best.is_none_or(|(shortest, _)| span < shortest) {
+            let host_tsc = before.wrapping_add(span / 2);
+            best = Some((span, ClockPair { clock, host_tsc }));
+        }
+    }
+    Ok(best.map(|(_, pair)| pair))
+}
+
+/// The exact TSC offsets of the vCPUs, or `None` where KVM has no offset
+/// interface or nothing relates the offsets to the clock: the load then
+/// writes IA32_TSC. KVM reports no host TSC while the offsets differ between
+/// the vCPUs, as after the load of a guest that moved one of them, so the
+/// pair is measured there. Setting the offsets equal for the capture would
+/// need `KVM_SET_CLOCK` as well, and that moves the clock of the guest.
+fn save_tsc(
+    kvm: &crate::kvm::KvmVm,
+    vcpus: &[(u8, Arc<Mutex<VcpuFd>>)],
+    clock: &kvm_clock_data,
+) -> Result<Option<TscState>, kvm_ioctls::Error> {
+    let mut khz = 0;
+    let mut offsets = Vec::with_capacity(vcpus.len());
+    for (id, fd) in vcpus {
+        let fd = fd.lock();
+        let mut offset = 0;
+        match tsc_offset(&fd, &mut offset, false) {
+            Ok(()) => offsets.push((*id, offset)),
+            Err(error) if error.errno() == libc::ENXIO => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        khz = fd.get_tsc_khz()?;
+    }
+    let unequal = offsets.windows(2).any(|pair| pair[0].1 != pair[1].1);
+    let pair = match reported_pair(clock) {
+        None if unequal => measured_pair(kvm)?,
+        reported => reported,
+    };
+    Ok(pair.map(|pair| TscState {
+        host_tsc: pair.host_tsc,
+        clock: pair.clock,
+        khz,
+        offsets,
+    }))
+}
+
 /// Why a snapshot operation failed, mapped onto control error codes.
 #[derive(Debug, thiserror::Error)]
 pub enum SnapshotError {
@@ -700,25 +776,9 @@ pub(crate) fn save_kernel_state(
 
     let msr_indices = shared.kvm.kvm.get_msr_index_list().map_err(io)?;
     let vcpus = shared.vcpus.lock().clone();
-    let mut tsc = (clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC != 0).then_some(TscState {
-        host_tsc: clock.host_tsc,
-        clock: clock.clock,
-        khz: 0,
-        offsets: Vec::new(),
-    });
+    let tsc = save_tsc(&shared.kvm, &vcpus, &clock).map_err(io)?;
     for (id, fd) in &vcpus {
         let fd = fd.lock();
-        if let Some(state) = tsc.as_mut() {
-            let mut offset = 0;
-            match tsc_offset(&fd, &mut offset, false) {
-                Ok(()) => {
-                    state.khz = fd.get_tsc_khz().map_err(io)?;
-                    state.offsets.push((*id, offset));
-                }
-                Err(error) if error.errno() == libc::ENXIO => tsc = None,
-                Err(error) => return Err(io(error)),
-            }
-        }
         let p = |s: &str| format!("vcpu{id}/{s}");
         sections.push((
             p("cpuid"),
@@ -1588,12 +1648,21 @@ pub(crate) fn restore_kernel_state(
     clock.flags = 0;
     vm.set_clock(&clock).map_err(io)?;
 
-    let destination_clock = vm.get_clock().map_err(io)?;
-    if tsc.is_some() && destination_clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC == 0 {
-        return Err(SnapshotError::Unsupported(
-            "restoring TSC offsets requires a stable host TSC".into(),
-        ));
-    }
+    let tsc = match tsc {
+        None => None,
+        Some(saved) => {
+            let pair = match reported_pair(&vm.get_clock().map_err(io)?) {
+                None => measured_pair(&shared.kvm).map_err(io)?,
+                reported => reported,
+            };
+            let pair = pair.ok_or_else(|| {
+                SnapshotError::Unsupported(
+                    "restoring TSC offsets requires a stable host TSC".into(),
+                )
+            })?;
+            Some((saved, pair))
+        }
+    };
 
     for (id, fd) in &vcpus {
         let fd = fd.lock();
@@ -1646,7 +1715,7 @@ pub(crate) fn restore_kernel_state(
         )?;
         let deadline = entries.iter().find(|entry| entry.index == 0x6e0).copied();
         entries.retain(|entry| entry.index != 0x6e0);
-        if let Some(tsc) = &tsc {
+        if let Some((tsc, destination)) = &tsc {
             if fd.get_tsc_khz().map_err(io)? != tsc.khz {
                 return Err(SnapshotError::Unsupported(
                     "snapshot TSC frequency differs from this vCPU".into(),
@@ -1664,11 +1733,11 @@ pub(crate) fn restore_kernel_state(
             // successive loads are less than a second apart. The offset API
             // applies an exact value. Use one clock pair for every vCPU so
             // the saved inter-vCPU offsets and reference-time relation survive.
-            let elapsed = i128::from(destination_clock.clock) - i128::from(tsc.clock);
+            let elapsed = i128::from(destination.clock) - i128::from(tsc.clock);
             let cycles = elapsed * i128::from(tsc.khz) / 1_000_000;
             let mut restored = offset
                 .wrapping_add(tsc.host_tsc)
-                .wrapping_sub(destination_clock.host_tsc)
+                .wrapping_sub(destination.host_tsc)
                 .wrapping_add(cycles as u64);
             tsc_offset(&fd, &mut restored, true).map_err(io)?;
             entries.retain(|entry| entry.index != 0x10);

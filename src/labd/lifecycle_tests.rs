@@ -24,7 +24,7 @@
 //! hypervisor reports none refuses exactly as a stopped one does, and one the
 //! script grants it to gets through to the in-memory double.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -2289,6 +2289,77 @@ async fn a_booting_guest_that_ignores_acpi_is_stopped_through_its_agent() {
 
     let exit = observed.exit().await;
     assert_eq!(exit.status, "exit status: 0", "the agent shut it down");
+}
+
+/// A VM with a TSC pin asks its host at each start (§5.2). A host whose TSC
+/// is no longer stable, or that cannot be asked, gives one warning per start;
+/// the VM starts and the pin stays.
+#[tokio::test]
+async fn a_pinned_vm_warns_at_each_start_on_a_host_without_a_stable_tsc() {
+    let fixture = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    };
+    for (probe, says) in [
+        (fixture("tsc-probe"), None),
+        (
+            fixture("tsc-probe-unstable"),
+            Some("KVM does not report the TSC of this host as stable"),
+        ),
+        (PathBuf::from("/no/vmlab-hv"), Some("could not be checked")),
+    ] {
+        let dirs = Dirs::new();
+        let (vm, _hv) = vm(
+            &dirs,
+            r#"vm "pinned" { template = "scratch" arch = "x86_64" profile = "linux-modern" disk = 1GiB tsc = "host" }"#,
+            Script {
+                emulator_binary: Some(probe.clone()),
+                ..Script::healthy()
+            },
+        );
+        let pin = vm.dirs.tsc_pin();
+        crate::qemu::tsc::write_pin(&pin, 3_000_000_000).expect("pin");
+        let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+        let lab = Arc::new(TestLab::new(events)) as Arc<dyn LabServices>;
+        let m: Arc<dyn Machine> = vm.clone();
+        for start in 1..=2 {
+            let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sink: crate::scripting::OutputSink = {
+                let said = said.clone();
+                Arc::new(move |line| said.lock().unwrap().push(line))
+            };
+            m.clone()
+                .start(lab.clone(), Some(&sink))
+                .await
+                .expect("the VM starts");
+            let warnings: Vec<String> = said
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("tsc = \"host\""))
+                .cloned()
+                .collect();
+            assert_eq!(
+                warnings.len(),
+                usize::from(says.is_some()),
+                "start {start} with {}: {warnings:?}",
+                probe.display()
+            );
+            if let Some(says) = says {
+                assert!(warnings[0].starts_with("warning: vm \"pinned\""));
+                assert!(warnings[0].contains(says), "{warnings:?}");
+            }
+            assert_eq!(
+                crate::qemu::tsc::read_pin(&pin).expect("pin"),
+                Some(3_000_000_000)
+            );
+            vm.stop(true).await.expect("stop");
+            m.wait_state(PowerState::Stopped, SETTLE)
+                .await
+                .expect("stopped");
+        }
+    }
 }
 
 /// Card #2698: a template build verifies the agent with a handshake of its
