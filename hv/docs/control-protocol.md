@@ -18,13 +18,21 @@ The object uses `vmlab_hv_proto::host::HostFacts`:
 `kvm` reports whether KVM can create a scratch VM and vCPU. `tsc_khz` is
 the unscaled frequency from `KVM_GET_TSC_KHZ`, or null without KVM or a stable
 TSC. `invariant_tsc` is host CPUID.80000007H:EDX[8]. `stable_tsc` reports
-a successful, nonzero KVM frequency query. No guest memory or devices are
-created, and the vCPU never runs. Missing or inaccessible KVM produces
+that `KVM_GET_CLOCK` sets `KVM_CLOCK_TSC_STABLE` for the scratch VM, after a
+`KVM_SET_CLOCK` that makes KVM decide, and that the frequency is not zero.
+KVM sets the flag while the clock source of the host is the TSC or the
+Hyper-V TSC page (`hyperv_clocksource_tsc_page`, for example under WSL 2).
+`KVM_GET_TSC_KHZ` succeeds on a host with an unstable TSC too. No guest
+memory or devices are created, and the vCPU never runs. Missing or inaccessible KVM produces
 `kvm: false`; other probe errors exit 2 with a diagnostic on stderr.
 
 On a q35 KVM machine, `tsc_khz` in the launch description sets every vCPU's
 frequency before execution. Zero is invalid; an unsupported frequency fails
-launch. `invtsc` advertises CPUID.80000007H:EDX[8]. Existing timing leaves
+launch. `invtsc` advertises CPUID.80000007H:EDX[8]. Without `invtsc` and
+`tsc_khz`, a machine with `cpu: "nested"` and the Hyper-V `time` feature on
+an Intel host gets that bit too, when `invariant_tsc` and `stable_tsc` are
+both true. When only `stable_tsc` is false, vmlab-hv logs one line and leaves
+the bit clear. Existing timing leaves
 0x15 and 0x16 reflect the configured frequency. `vmware_cpuid_freq` additionally
 exposes leaf 0x40000010 and remains exclusive with Hyper-V. A pin without
 that flag preserves the Hyper-V CPUID range.
