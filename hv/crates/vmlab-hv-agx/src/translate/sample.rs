@@ -685,25 +685,24 @@ impl Tx<'_> {
         // before it writes the `auto_lod`, so any kernel's samples level 0,
         // a shadow sample's too.
         // Card #2918: the sampler of unnormalised coordinates has the
-        // base level alone.
+        // base level alone and one filter, so no bias and no least level
+        // changes what it reads. Mesa's GL driver samples a rectangle
+        // texture through one at `auto_lod_bias`
+        // (`lower_sampler_lod_bias`).
         let pixel = sampler.kind == Kind::Ss
             && self
                 .bindings
                 .pixel_samplers
                 .contains(&(sampler.value as u32));
+        let no_bias = lod_type == "auto_lod" && lod.kind == Kind::Imm && lod.value == 0;
         let level0 = auto
             && !fetch
             && gather == 0
-            && !sparse
-            && lod_type == "auto_lod"
-            && lod.kind == Kind::Imm
-            && lod.value == 0
-            && (pixel || matches!(self.stage, Stage::Kernel | Stage::Vertex));
-        if pixel && auto && !fetch && gather == 0 && !level0 {
-            return Err(format!(
-                "a sample of unnormalised coordinates at {lod_type}"
-            ));
-        }
+            && if pixel {
+                no_bias || (lod_type != "auto_lod" && matches!(lod.kind, Kind::Reg | Kind::Uniform))
+            } else {
+                no_bias && !sparse && matches!(self.stage, Stage::Kernel | Stage::Vertex)
+            };
         if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }
@@ -1041,9 +1040,12 @@ impl Tx<'_> {
                 };
                 let mut lookup_lod = None;
                 match lod_type {
-                    "auto_lod" if level0 => {
+                    _ if level0 => {
                         let zero = self.m.constant_f32(0.0);
                         ops.add(num::IMAGE_OPERANDS_LOD, &[zero]);
+                        if sparse {
+                            lookup_lod = Some(Lod::Float(zero));
+                        }
                     }
                     "auto_lod" if lod.kind == Kind::Imm && lod.value == 0 => {
                         if sparse && gather == 0 {
