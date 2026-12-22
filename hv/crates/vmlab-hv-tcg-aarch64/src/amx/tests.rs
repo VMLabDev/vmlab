@@ -2,6 +2,7 @@
 //! worked out by hand from the rules of A1 (`amx.rs`).
 
 use super::*;
+use crate::sysreg::{APPLE_M1_FIRESTORM, APPLE_M1_ICESTORM, V8_5_EL2};
 
 /// Registers in which each byte says where it is.
 fn marked() -> Box<File> {
@@ -48,6 +49,72 @@ fn the_forms_are_the_operations_0_to_22_with_set_and_clr_under_17() {
     assert_eq!(form(0x0020_12c1), Form::Data(22, 1));
     assert_eq!(form(0x0020_12e0), Form::Undefined);
     assert_eq!(form(0x0020_13ff), Form::Undefined);
+}
+
+#[test]
+fn the_control_registers_of_each_level_decide_who_takes_the_exception() {
+    use crate::sysreg::{HCR_E2H, HCR_RW, HCR_TGE, reg};
+    let mut state = State::reset_at_el2(0, &APPLE_M1_FIRESTORM);
+    assert_eq!(access(&mut state, CTL_EL1, None), Some(0x100));
+    assert_eq!(access(&mut state, CTL_EL12, None), Some(0));
+    let refused = |state: &State, form| match check(state, form) {
+        Ok(()) => None,
+        Err(Exception::AppleAmx { iss, el2 }) => Some((iss, el2)),
+        Err(other) => panic!("{other:?}"),
+    };
+    let data = Form::Data(12, 0);
+    assert_eq!(refused(&state, Form::Set), Some((iss::OFF, false)));
+    assert_eq!(refused(&state, data), Some((iss::OFF, false)));
+    // The _EL1 name at EL2 is the EL2 copy.
+    access(&mut state, CTL_EL1, Some(ctl::EN | ctl::SET_ONCE));
+    assert_eq!(access(&mut state, CTL_EL2, None), Some(ctl::EN | 0x100));
+    assert_eq!(refused(&state, data), Some((iss::NOT_SET, false)));
+    assert_eq!(refused(&state, Form::Clr), Some((iss::TOGGLE, false)));
+    assert_eq!(access(&mut state, STATE_T, None), Some(0));
+    toggle(&mut state, true);
+    assert_eq!(access(&mut state, STATE_T, None), Some(1));
+    assert_eq!(refused(&state, Form::Set), Some((iss::TOGGLE, false)));
+    assert_eq!(
+        (refused(&state, data), refused(&state, Form::Clr)),
+        (None, None)
+    );
+    // Without bit 8 a second SET is let through, and the registers stay.
+    access(&mut state, CTL_EL2, Some(ctl::EN));
+    assert_eq!(refused(&state, Form::Set), None);
+    state.amx.file.as_mut().unwrap().x[0] = 9;
+    toggle(&mut state, true);
+    assert_eq!(state.amx.file.as_ref().unwrap().x[0], 9);
+    // A guest at EL1: its own copy first, then the bit of EL2.
+    state.system.regs[reg::HCR_EL2] = HCR_RW | HCR_E2H;
+    assert!(state.set_cpsr(0x3c5));
+    assert_eq!(refused(&state, data), Some((iss::OFF, false)));
+    assert_eq!(access(&mut state, CTL_EL2, None), None);
+    assert_eq!(access(&mut state, CTL_EL12, None), None);
+    access(&mut state, CTL_EL1, Some(ctl::EN));
+    assert_eq!(state.amx.ctl, [ctl::EN, ctl::EN]);
+    assert_eq!(refused(&state, data), Some((iss::OFF, true)));
+    state.amx.ctl[1] = ctl::EN_EL1;
+    assert_eq!(refused(&state, data), None);
+    // EL0 of a host at EL2 is under the copy of EL2.
+    state.system.regs[reg::HCR_EL2] = HCR_RW | HCR_E2H | HCR_TGE;
+    assert!(state.set_cpsr(0x3c0));
+    assert_eq!(refused(&state, data), Some((iss::OFF, false)));
+    assert_eq!(access(&mut state, STATE_T, None), None, "EL0 has no name");
+    let exception = check(&state, data).unwrap_err();
+    assert_eq!(exception.syndrome_to(0, 2), 0xfe00_0003);
+}
+
+#[test]
+fn only_the_cores_of_the_m1_have_amx_and_their_id_register_says_so() {
+    for model in [&APPLE_M1_ICESTORM, &APPLE_M1_FIRESTORM] {
+        let state = State::reset_as(0, model);
+        assert!(present(&state));
+        let aidr = state.system.regs[crate::sysreg::index("AIDR_EL1")];
+        assert_eq!(aidr, crate::gxf::AIDR_GXF | AIDR_AMX);
+    }
+    let mut other = State::reset_at_el2(0, &V8_5_EL2);
+    assert!(!present(&other));
+    assert_eq!(access(&mut other, CTL_EL1, None), None);
 }
 
 #[test]
