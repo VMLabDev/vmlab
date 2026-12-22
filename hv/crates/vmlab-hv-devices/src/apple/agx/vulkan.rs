@@ -67,7 +67,7 @@ use vmlab_hv_agx::translate::{
     Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
     PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
-use vmlab_hv_agx::translate::{LineParts, LineStage};
+use vmlab_hv_agx::translate::{LineParts, LineStage, RectStage};
 
 use super::background::{self, Background};
 use super::compute;
@@ -1081,6 +1081,12 @@ impl VulkanRenderer {
                 if let Some((va, size)) = meta {
                     ranges.extend(self::ranges(users, slot, va, size).map_err(what)?);
                 }
+                // G52: the second plane is read and watched beside the first.
+                let plane = super::texture::second_plane(&t.descriptor, &t.texture);
+                let plane = plane.map_err(what)?;
+                if let Some((va, tree)) = &plane {
+                    ranges.extend(self::ranges(users, slot, *va, tree.size).map_err(what)?);
+                }
                 let host = self
                     .cache
                     .get_or_convert_hashed(
@@ -1105,11 +1111,13 @@ impl VulkanRenderer {
                                 }
                                 None => Vec::new(),
                             };
+                            let second = second_plane_bytes(users, slot, &plane)?;
                             // The hash of GD14's check, range by range as
                             // the check reads them.
                             let mut h = Vec::new();
                             let mut at = 0usize;
-                            let read = [&guest[..span as usize], &metadata[..]].concat();
+                            let read =
+                                [&guest[..span as usize], &metadata[..], &second[..]].concat();
                             for &(_, len) in &ranges {
                                 let part = &read[at..at + len as usize];
                                 h.extend_from_slice(&texcache::hash(part).to_le_bytes());
@@ -1117,7 +1125,10 @@ impl VulkanRenderer {
                             }
                             let undefined = tree.resolve_compression(&mut guest, &metadata)?;
                             note_undefined_tiles(t.texture.address, undefined);
-                            let host = tree.to_host(&guest);
+                            let mut host = tree.to_host(&guest);
+                            if let Some((_, tree)) = &plane {
+                                host.extend(tree.to_host(&second));
+                            }
                             Ok((
                                 match t.image.format.decoded {
                                     Some(d) => d.decode_host(&tree, &host),
@@ -1232,6 +1243,23 @@ pub fn metadata_span(
         (Some(m), Some(va)) => Ok(Some((va, m.size))),
         (Some(_), None) => Err("a compressed texture with no acceleration buffer".into()),
     }
+}
+
+/// The guest's bytes of the second plane `plane` of a texture (G52), from
+/// its address; none for a texture of one plane.
+fn second_plane_bytes(
+    users: &mut UserVm,
+    slot: u32,
+    plane: &Option<(u64, super::miptree::Miptree)>,
+) -> Result<Vec<u8>, String> {
+    let Some((va, tree)) = plane else {
+        return Ok(Vec::new());
+    };
+    let mut bytes = vec![0u8; tree.size as usize];
+    users
+        .read(slot, *va, &mut bytes)
+        .map_err(|f| format!("the second plane at {va:#x}: {f}"))?;
+    Ok(bytes)
 }
 
 /// GZ28j (F10): one debug line for a compressed texture read with
@@ -3215,6 +3243,24 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The features that every translated module needs of a device whose
+/// features are `base`: the capabilities `Int64` (GD4) and `Int16` (F2 of
+/// card #2929), which each module declares. A device that lacks one runs no
+/// job: it is refused by the feature's name when it is opened.
+pub(super) fn module_features(
+    base: &vk::PhysicalDeviceFeatures,
+) -> Result<vk::PhysicalDeviceFeatures, &'static str> {
+    if base.shader_int64 == 0 {
+        return Err("shaderInt64 (GH2, GD4)");
+    }
+    if base.shader_int16 == 0 {
+        return Err("shaderInt16, which every translated module declares");
+    }
+    Ok(vk::PhysicalDeviceFeatures::default()
+        .shader_int64(true)
+        .shader_int16(true))
+}
+
 /// A translated module as a host takes it: with `fused_fma`, each `Fma`
 /// the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`), and without
 /// `float_preserve` (`shaderSignedZeroInfNanPreserveFloat32`) with no
@@ -3581,7 +3627,7 @@ impl Gpu {
             let mut fseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default();
             let mut fclip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
             let mut flines = vk::PhysicalDeviceLineRasterizationFeaturesEXT::default();
-            let (int64, base) = {
+            let base = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
                     .push_next(&mut f13)
@@ -3592,13 +3638,14 @@ impl Gpu {
                     .push_next(&mut fclip)
                     .push_next(&mut flines);
                 instance.get_physical_device_features2(physical, &mut features);
-                (features.features.shader_int64, features.features)
+                features.features
             };
-            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 || int64 == 0 {
+            if f13.dynamic_rendering == 0 || f12.buffer_device_address == 0 {
                 return Err(format!(
-                    "{name} lacks dynamicRendering (GH1), bufferDeviceAddress or shaderInt64 (GH2, GD4)"
+                    "{name} lacks dynamicRendering (GH1) or bufferDeviceAddress (GH2, GD4)"
                 ));
             }
+            let required = module_features(&base).map_err(|e| format!("{name} lacks {e}"))?;
             let family = instance
                 .get_physical_device_queue_family_properties(physical)
                 .iter()
@@ -3771,8 +3818,7 @@ impl Gpu {
             let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
                 .custom_border_colors(true)
                 .custom_border_color_without_format(true);
-            let enabled = vk::PhysicalDeviceFeatures::default()
-                .shader_int64(true)
+            let enabled = required
                 .sampler_anisotropy(features.anisotropy.is_some())
                 .image_cube_array(features.cube_array)
                 .shader_sampled_image_array_dynamic_indexing(features.dynamic_indexing)
@@ -4962,6 +5008,28 @@ impl Gpu {
                 {
                     Err(format!(
                         "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if let Some(why) = plan.draws.iter().find_map(|d| {
+                        let vs = &plan.shaders[d.vs];
+                        // The position, and the layer beside the varyings.
+                        let gives = 4 + vs.varyings.len() + usize::from(vs.layer);
+                        let most = self.features.geometry_components;
+                        if d.topology != Topology::Rectangles {
+                            None
+                        } else if gives as u32 > most {
+                            Some(format!("gives out {gives} components, past the {most} of a geometry shader"))
+                        } else if vs.layer && vs.layer_varying.is_none() {
+                            Some("writes the layer at no place a geometry shader reads".into())
+                        } else {
+                            None
+                        }
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw of rectangles whose vertex shader {why}, on {} (G61)",
                         self.name
                     ))
                 }
@@ -8339,17 +8407,20 @@ impl Gpu {
                     .device
                     .create_pipeline_layout(&info, None)
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let rectangles = topology == Topology::Rectangles;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
                     Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
                     Topology::LineStrip => vk::PrimitiveTopology::LINE_STRIP,
-                    Topology::Triangles => vk::PrimitiveTopology::TRIANGLE_LIST,
+                    Topology::Triangles | Topology::Rectangles => {
+                        vk::PrimitiveTopology::TRIANGLE_LIST
+                    }
                     Topology::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
                     Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
                 };
                 // GZ34a: wide Bresenham lines in parts.
-                if let Some(parts) = rasterize.lines {
-                    let words = vmlab_hv_agx::translate::wide_lines(
+                let words = if let Some(parts) = rasterize.lines {
+                    Some(vmlab_hv_agx::translate::wide_lines(
                         &LineStage {
                             varyings: &vs.varyings,
                             clip_distances: vs.clip_distances,
@@ -8357,16 +8428,27 @@ impl Gpu {
                             layer: vs.layer_varying,
                         },
                         &parts,
-                    );
+                    ))
+                } else {
+                    // G61: the fourth corner of each rectangle.
+                    rectangles.then(|| {
+                        vmlab_hv_agx::translate::rectangles(&RectStage {
+                            varyings: &vs.varyings,
+                            flat: &fs.flat,
+                            provoking_last,
+                            primitive_id: fs.primitive_id,
+                            layer: vs.layer_varying,
+                        })
+                    })
+                };
+                if let Some(words) = words {
                     p.gs = self
                         .device
                         .create_shader_module(
                             &vk::ShaderModuleCreateInfo::default().code(&words),
                             None,
                         )
-                        .map_err(vkerr(
-                            "vkCreateShaderModule of the geometry shader of wide lines",
-                        ))?;
+                        .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
                 p.pipeline = self.pipeline_of(
                     p.vs,

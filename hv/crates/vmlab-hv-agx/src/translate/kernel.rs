@@ -179,6 +179,9 @@ pub(super) struct KernelState {
     /// The work group array of each block of an imageblock, by tile
     /// offset, and the class of its texels (GZ18c, `block.rs`).
     pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
+    /// G71: the samples a thread can reach after it wrote an image
+    /// ([`super::flow::late_samples`]).
+    pub(super) late_samples: std::collections::HashSet<(bool, usize)>,
     /// The steps the thread has taken in its loops (#1882).
     steps: Option<Id>,
     /// #1912: a kernel whose thread saves itself at the end of a pass

@@ -21,6 +21,7 @@ use crate::loader;
 use crate::memory::{GuestRam, register_memslots};
 use crate::pci::{PciConfigIo, PciEcam, PciRoot};
 use crate::pm::{PM_BLOCK_LEN, PM1A_EVT_BASE, PmDevice, SCI_GSI, SleepSignal};
+use crate::serial_log::SerialLog;
 use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
 use crate::vm::{Vm, VmShared};
 
@@ -1016,6 +1017,8 @@ pub fn build(
             .map_err(VmmError::Other)?;
         snap_nodes.push(DeviceNode::Plain(inventory));
     }
+    // The UART writes it, and the debug port of the firmware.
+    let serial_log = SerialLog::of(desc, "serial-16550a")?;
     // Capture ordinary RAM before the firmware views add PAM and SMRAM.
     let ordinary_ram = ram.mem.clone();
     let mch = if let Boot::Firmware {
@@ -1029,11 +1032,7 @@ pub fn build(
         let image = std::fs::read(code)
             .map_err(|e| VmmError::Other(format!("reading firmware {}: {e}", code.display())))?;
         let first_slot = layout.regions.len() as u32;
-        // The guest decides how much it writes here, so this handle has the
-        // serial log's cap too.
-        let debug_port =
-            crate::q35::DebugPort::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
-                .map_err(|e| VmmError::Other(format!("opening firmware debug log: {e}")))?;
+        let debug_port = crate::q35::DebugPort(serial_log.clone());
         io_bus
             .register(0x402, 1, Arc::new(Mutex::new(debug_port)))
             .map_err(VmmError::Other)?;
@@ -1164,7 +1163,7 @@ pub fn build(
     );
     let serial =
         factory
-            .serial(&desc.serial_log, irq4)
+            .serial(serial_log.clone(), irq4)
             .map_err(|e| VmmError::DeviceUnavailable {
                 device: e.device,
                 reason: format!("serial (COM1): {}", e.reason),
@@ -1957,6 +1956,7 @@ pub fn build(
         sleep_signal,
         layout.mmio64_base,
     );
+    let _ = shared.serial_log.set(serial_log);
     *shared.mch.lock() = mch;
     *shared.serials.lock() = serials;
     *shared.vfio.lock() = vfio;

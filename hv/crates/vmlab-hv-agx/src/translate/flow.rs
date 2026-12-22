@@ -95,6 +95,34 @@ pub(super) fn part_has_loop(code: &[Instr]) -> bool {
         .any(|i| i.op == Op::JmpAny && jump_target(i) < i.offset as i64)
 }
 
+/// G71 (card #2944): the samples that a thread can reach after it wrote an
+/// image, by their part (whether the preamble) and offset.
+pub(super) fn late_samples(program: &Program) -> HashSet<(bool, usize)> {
+    let preamble = program.preamble.as_deref().unwrap_or_default();
+    [(true, preamble), (false, &program.main)]
+        .into_iter()
+        .flat_map(|(pre, code)| code.iter().map(move |i| (pre, i)))
+        .filter(|(pre, i)| i.op == Op::Smpf && image_written_before(program, *pre, i.offset))
+        .map(|(pre, i)| (pre, i.offset))
+        .collect()
+}
+
+/// Whether a thread can write an image before it runs the instruction at
+/// `at` of a part: an `imgw` or `imgwblk` is ahead of it in the part, or in
+/// a loop that comes back to it, or in a preamble that runs before it.
+fn image_written_before(program: &Program, in_preamble: bool, at: usize) -> bool {
+    let writes = |i: &Instr| matches!(i.op, Op::Imgw | Op::Imgwblk);
+    let preamble = program.preamble.as_deref().unwrap_or_default();
+    let code = if in_preamble { preamble } else { &program.main };
+    (!in_preamble && preamble.iter().any(writes))
+        || code.iter().filter(|i| writes(i)).any(|w| {
+            w.offset < at
+                || code.iter().any(|j| {
+                    j.op == Op::JmpAny && j.offset > w.offset && jump_target(j) <= at as i64
+                })
+        })
+}
+
 pub(super) fn jump_target(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }

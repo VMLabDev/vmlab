@@ -153,6 +153,7 @@ use crate::error::VmmError;
 use crate::layout::MemLayout;
 use crate::memory::GuestRam;
 use crate::pci::PciRoot;
+use crate::serial_log::SerialLog;
 use crate::snapshot::{DeviceNode, DiskNode, SnapshotRegistry};
 use crate::vcpu::VcpuHost;
 use crate::vcpu::emulated::{EmulatedVcpu, TimerLines};
@@ -1773,13 +1774,8 @@ pub fn assemble(
     };
 
     // The PL011 is the console: the serial log, and com1 as a socket.
-    let log =
-        crate::serial_log::CappedLog::open(&desc.serial_log, crate::serial_log::SERIAL_LOG_CAP)
-            .map_err(|e| VmmError::DeviceUnavailable {
-                device: "pl011",
-                reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
-            })?;
-    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
+    let serial_log = SerialLog::of(desc, "pl011")?;
+    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(serial_log.clone())];
     let mut console = None;
     let mut agent = None;
     for port in &desc.ports {
@@ -2169,6 +2165,7 @@ pub fn assemble(
         },
     };
     let shared = VmShared::emulated(IoBus::new(), mmio_bus, pci_root, ((0, 0), (0, 0)));
+    let _ = shared.serial_log.set(serial_log);
     // The keyboard and the tablet of the Pi 3B are on its DWC2; those of
     // group B3 are on RP1's first DWC3 host, and its DWC2 has none; those
     // of the Pi 4B and the 400 on the VL805, and its DWC2 has none; those

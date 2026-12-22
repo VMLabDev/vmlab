@@ -1880,3 +1880,17 @@ fn rp1_has_its_network_usb_and_agent_uart_on_the_pi_5() {
     assert_eq!(log, "rp1 peripherals\n");
     assert_eq!(reason, OFF);
 }
+
+/// Card #2948: the console of a guest does not wait for the disk that holds
+/// its serial log.
+#[test]
+fn the_console_does_not_wait_for_a_disk_that_stands_still() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::serial_log::stalled::make(&dir.path().join("serial.log"));
+    let desc = description(dir.path(), 1, 2048, &Program::new().finish());
+    let parts = super::assemble(&desc, super::Options::default()).unwrap();
+    let bus = parts.shared.mmio_bus();
+    crate::serial_log::stalled::check(&desc.serial_log, |byte| {
+        bus.write(map::UART0, &[byte]);
+    });
+}

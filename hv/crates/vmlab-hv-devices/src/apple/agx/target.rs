@@ -730,6 +730,15 @@ impl Format {
         self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
     }
 
+    /// Whether the memory and the tile both hold each component as a
+    /// 32-bit float: `r32`, `r32g32` and `r32g32b32a32` of the type float.
+    /// A raw `i32` store of a tile writes the bits of these alone (R2 of
+    /// card #2932): a normalised target's tile holds no floats.
+    pub fn is_word_float(self) -> bool {
+        use pbe::*;
+        self.kind == FLOAT && matches!(self.channels, R32 | R32G32 | R32G32B32A32)
+    }
+
     /// The components of the format.
     pub fn components(self) -> u32 {
         use pbe::*;

@@ -417,7 +417,7 @@ impl TestFactory {
 impl DeviceFactory for TestFactory {
     fn serial(
         &self,
-        _log_path: &Path,
+        _log: crate::serial_log::SerialLog,
         _irq: Arc<dyn IrqLine>,
     ) -> Result<crate::factory::BuiltSerial, DeviceUnavailable> {
         Ok(crate::factory::BuiltSerial {
@@ -570,7 +570,10 @@ fn payload_vm(payload: &[u8], paused: bool, protected: bool) -> Option<PayloadVm
     let pci_root = Arc::new(PlMutex::new(PciRoot::new(layout.mmio64_base)));
 
     let serial = factory
-        .serial(Path::new("/dev/null"), Arc::new(NullIrq))
+        .serial(
+            crate::serial_log::SerialLog::open(Path::new("/dev/null"), 1 << 20).unwrap(),
+            Arc::new(NullIrq),
+        )
         .ok()?;
     io_bus.register(0x3F8, 8, serial.device).ok()?;
 

@@ -242,6 +242,8 @@ pub struct Shader {
     /// The places (location, component) of a vertex shader's user varyings,
     /// or of a fragment shader's inputs.
     pub varyings: Vec<(u32, u32)>,
+    /// Those of a fragment shader's inputs that are flat.
+    pub flat: Vec<(u32, u32)>,
     /// A fragment shader's flat bindings take the last vertex of a
     /// primitive, GL's provoking vertex (GZ9c).
     pub flat_last: bool,
@@ -333,6 +335,7 @@ impl Shader {
             writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
+            flat: Vec::new(),
             flat_last: false,
             computed_push: false,
             steps: false,
@@ -421,6 +424,9 @@ pub enum Topology {
     Triangles,
     TriangleStrip,
     TriangleFan,
+    /// G61 (card #2943): rectangles of three corners each, drawn with the
+    /// geometry shader of [`translate::rectangles`].
+    Rectangles,
 }
 
 impl Topology {
@@ -432,6 +438,7 @@ impl Topology {
             0x6 => Topology::Triangles,
             0x9 => Topology::TriangleStrip,
             0xb => Topology::TriangleFan,
+            0xd => Topology::Rectangles,
             0x5 => return Err("a draw of a line loop, which has no host topology".into()),
             0xe | 0xf => return Err("a draw of quads, which have no host topology".into()),
             other => return Err(format!("a draw of primitive {other:#x}")),
@@ -1154,7 +1161,7 @@ pub fn primitive_vertices(topology: Topology) -> Option<u32> {
     match topology {
         Topology::Points => Some(1),
         Topology::Lines => Some(2),
-        Topology::Triangles => Some(3),
+        Topology::Triangles | Topology::Rectangles => Some(3),
         Topology::LineStrip | Topology::TriangleStrip | Topology::TriangleFan => None,
     }
 }
@@ -1600,6 +1607,54 @@ pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader>
     if no_op { None } else { ppp.fragment_shader }
 }
 
+/// G44 and G61 (card #2943), mark TR (HM4): why a draw of `topology` is
+/// not one that a rectangle of three corners models. The window server's
+/// draws of primitive 13 have the object type 7, no index buffer, and
+/// groups of three vertices; a draw of another form is refused by name, and
+/// so is what the fourth corner has no measured value for. The bits of
+/// `Cull 2` that only their draws may have (G60) are refused in others.
+pub fn check_rectangles(
+    topology: Topology,
+    d: &vdm::Draw,
+    raster: &Raster,
+    clips: bool,
+) -> Result<(), String> {
+    let typed = [Part::FrontFace2, Part::BackFace2]
+        .map(|p| d.ppp.part(p).is_some_and(|f| f.get("Object type") == 0x7));
+    if topology != Topology::Rectangles {
+        let cull = d.ppp.part(Part::Cull2);
+        let bit = super::cmdbuf::RECTANGLE_CULL_2.iter().find(|bit| {
+            cull.as_ref()
+                .is_some_and(|c| super::cmdbuf::bits(c.bytes, **bit, 1) != 0)
+        });
+        return match (typed, bit) {
+            ([false, false], None) => Ok(()),
+            ([false, false], Some(bit)) => Err(format!(
+                "a draw of primitive {:#x} with bit {bit} of Cull 2 set (G60)",
+                d.primitive
+            )),
+            _ => Err(format!(
+                "a draw of primitive {:#x} with the object type of rectangles (G44)",
+                d.primitive
+            )),
+        };
+    }
+    let why = if typed != [true, true] {
+        "without the object type of rectangles".into()
+    } else if d.indices.is_some() {
+        "with an index buffer".into()
+    } else if !d.count.is_multiple_of(3) {
+        format!("of {} vertices, which are not three a rectangle", d.count)
+    } else if raster.polygon != PolygonMode::Fill {
+        "that are not filled".into()
+    } else if clips {
+        "with user clip distances".into()
+    } else {
+        return Ok(());
+    };
+    Err(format!("a draw of rectangles {why} (G61)"))
+}
+
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
 const NO_FRAGMENT_SHADER: ShaderKey = (
@@ -1670,6 +1725,7 @@ fn one(
         clip = clip_planes(|n| o.flag(&format!("Clip distance plane {n}")))?;
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
+    check_rectangles(topology, d, &raster, clip != 0)?;
     // G51: a draw in screen space takes no viewport transform, so each of
     // its viewports is the host's of [`position_form`].
     let position = position_form(&d.ppp, extent, clip != 0)?;
@@ -1895,8 +1951,8 @@ fn one(
             }
         }
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?})",
-            missing.0, missing.1
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?}; the fragment shader reads {:?}, in a draw of {topology:?})",
+            missing.0, missing.1, shaders[fs].varyings
         ));
     }
     let mut count = d.count;
@@ -2402,7 +2458,9 @@ pub fn background_samplers(
         .map(|s| {
             Ok(SamplerUse {
                 binding: s.binding,
-                sampler: one(s.slot).map_err(|e| format!("sampler {}: {e}", s.slot))?,
+                sampler: one(s.slot)
+                    .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+                    .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
         })
         .collect()
@@ -2485,8 +2543,7 @@ fn shader(
 /// streams, each with one such draw). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `kill`, and `elide` on either, stay refused by
-/// the translation.
+/// returned. `iter` with `kill` stays refused by the translation.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -2511,13 +2568,15 @@ pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usi
 /// name 742 times, once G25 was taken). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `elide` stays refused by the translation.
-pub fn iterproj_elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+/// returned. G80 (card #2943, question 20 = option 1 of the operator, mark
+/// TR): so is `iter` with it, which was refused until then.
+pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
     for ins in parts
         .flatten()
-        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+        .filter(|i| matches!(i.op, Op::Iterproj | Op::Iter))
     {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "elide" && *value != 0 {
@@ -2584,10 +2643,10 @@ fn build(
                 "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
             );
         }
-        let elided = iterproj_elide_unread(&mut program);
+        let elided = elide_unread(&mut program);
         if elided > 0 {
             log::debug!(
-                "apple/agx: {what} at {va:#x}: {elided} iterproj with elide taken without it (G28, TR)"
+                "apple/agx: {what} at {va:#x}: {elided} iter or iterproj with elide taken without it (G28, G80, TR)"
             );
         }
     }
@@ -2673,7 +2732,7 @@ fn build(
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
                 .iter()
-                .filter(|t| background::class(t.format) == Class::Float)
+                .filter(|t| t.format.is_word_float())
                 .map(|t| t.index)
                 .collect(),
             // G45: a raw `i16` store of a target of 16-bit floats is its
@@ -2846,7 +2905,9 @@ fn build(
             .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };
+    let flat = i.inputs.iter().filter(|x| x.flat);
     Ok(Shader {
+        flat: flat.map(|x| (x.location, x.component)).collect(),
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
         writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),
@@ -3395,7 +3456,9 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
+        let sampler = one(users, ss)
+            .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+            .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
             binding: s.binding,
             sampler,

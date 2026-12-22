@@ -17,7 +17,7 @@ use vmlab_hv_devices::{GuestMemory, IrqLine, VirtioDevice};
 use vmlab_hv_proto::machine::{Disk, FsBacking, FsShare, Nic, NicAttachment, SerialPort};
 use vmlab_hv_vmm::DeviceUnavailable;
 use vmlab_hv_vmm::factory::{BuiltBlk, BuiltPci, BuiltSerial, SharedDisk};
-use vmlab_hv_vmm::serial_log::{CappedLog, SERIAL_LOG_CAP};
+use vmlab_hv_vmm::serial_log::SerialLog;
 
 /// The device set the binary ships.
 #[derive(Debug, Default)]
@@ -71,19 +71,12 @@ impl DeviceSet {
 impl vmlab_hv_vmm::DeviceFactory for DeviceSet {
     fn serial(
         &self,
-        log_path: &Path,
+        log: SerialLog,
         irq: Arc<dyn IrqLine>,
     ) -> Result<BuiltSerial, DeviceUnavailable> {
-        // The guest decides how much lands here, so the file has a cap.
-        let file = CappedLog::open(log_path, SERIAL_LOG_CAP).map_err(|e| {
-            DeviceUnavailable::new(
-                "serial-16550a",
-                format!("cannot open serial log {}: {e}", log_path.display()),
-            )
-        })?;
         let dev = Arc::new(Mutex::new(Serial::new(
             "serial0",
-            SerialOut::new(Box::new(file)),
+            SerialOut::new(Box::new(log)),
             irq,
         )));
         Ok(BuiltSerial {

@@ -9,8 +9,8 @@ use vmlab_hv_agx::translate::{Class, Image, Interface};
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
-    Chan, Decoded, HostBorder, custom_border, host_format, host_image, host_sampler, sampler_flags,
-    sampler_of_program,
+    Chan, Decoded, HostBorder, check_views, custom_border, host_format, host_image, host_sampler,
+    sampler_flags, sampler_of_program,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
@@ -607,6 +607,54 @@ fn unnormalised_coordinates_are_the_hosts_on_the_base_level() {
     );
 }
 
+/// F3 of card #2929: Vulkan allows a sampler of unnormalised coordinates on
+/// a 2D view that is not an array. The interface of a translated program
+/// says which samplers have another view, and those are refused by name. The
+/// programs are Mesa's `smpf r0_r1_r2_r3, ts0, ss1` at `auto_lod`, and the
+/// same word with its `dim` (bits 40 to 42) made another.
+#[test]
+fn a_sampler_of_unnormalised_coordinates_is_refused_on_an_array_a_cube_and_3d() {
+    use vmlab_hv_agx::program::from_parts;
+    use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+    let sampler_of = |dims: &[u8]| {
+        let mut code = Vec::new();
+        for dim in dims {
+            code.extend([0x31, 0x01, 0x40, 0, 0, 0x60 | dim, 0x0f, 0x01]);
+        }
+        code.extend([0x88, 0x00]);
+        let b = Bindings {
+            textures: vec![(0, Class::Float)],
+            samples: 1,
+            ..Bindings::default()
+        };
+        let program = from_parts(&code, None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert_eq!(t.interface.samplers.len(), 1);
+        t.interface.samplers[0]
+    };
+    let mut s = sampler();
+    let plain = host_sampler(&s, None, Class::Float, None).unwrap();
+    s.pixel_coordinates = true;
+    s.wrap = [Wrap::ClampToEdge; 3];
+    let pixel = host_sampler(&s, None, Class::Float, None).unwrap();
+    let dim = |name: &str| {
+        let found = vmlab_hv_agx::isa::DIM.iter().find(|(_, n)| *n == name);
+        found.unwrap().0 as u8
+    };
+    let flat = sampler_of(&[dim("2d")]);
+    assert!(flat.plain_2d);
+    check_views(&pixel, &flat).unwrap();
+    for name in ["2d_array", "cube", "3d"] {
+        let other = sampler_of(&[dim(name)]);
+        let why = check_views(&pixel, &other).unwrap_err();
+        assert!(
+            why.contains("unnormalised") && why.contains("array"),
+            "{why}"
+        );
+        check_views(&plain, &other).unwrap();
+    }
+}
+
 /// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with
 /// a comparison enabled, as Apple's driver writes the samplers of the
 /// window server's draws (YC10 run s2, YC12 run kyp2: `Never`, 7), in a
@@ -820,4 +868,26 @@ fn an_8_bit_unorm_texture_of_one_or_two_channels_widens_to_16_bits_of_the_same_v
     kept(0x0a, 1, false, 2);
     kept(0x28, 0, false, 4);
     kept(0x09, 0, false, 2);
+}
+
+/// G52 (card #2943), mark TR: each pixel of an image of two planes takes
+/// its own byte of the first and the pair of its 2 by 2 square of the
+/// second. The bytes are our own.
+#[test]
+fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
+    let first = [1, 2, 3, 4, 5, 6, 7, 8];
+    let second = [10, 20, 30, 40];
+    let got = super::sampling::join_planes(&[&first[..], &second].concat(), 4);
+    let want: Vec<u8> = [
+        [1, 10, 20, 255],
+        [2, 10, 20, 255],
+        [3, 30, 40, 255],
+        [4, 30, 40, 255],
+        [5, 10, 20, 255],
+        [6, 10, 20, 255],
+        [7, 30, 40, 255],
+        [8, 30, 40, 255],
+    ]
+    .concat();
+    assert_eq!(got, want);
 }

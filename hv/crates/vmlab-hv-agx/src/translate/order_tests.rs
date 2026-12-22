@@ -114,3 +114,23 @@ fn a_loop_enters_with_what_its_body_accesses() {
     // A loop that only reads needs nothing.
     assert!(points(&[Load, Load, JmpAny, Stop], 32).is_empty());
 }
+
+/// G71 (card #2944): a sample is late when its thread can write an image
+/// before it: after the write in the part, or in a loop with the write, but
+/// not ahead of every write.
+#[test]
+fn a_sample_is_late_after_a_write_and_in_a_loop_with_one() {
+    use Op::{Imgw, Imgwblk, JmpAny, Smpf, Stop};
+    let late = |ops: &[Op]| {
+        let mut at: Vec<_> = flow::late_samples(&program(ops)).into_iter().collect();
+        at.sort_unstable();
+        at
+    };
+    assert_eq!(late(&[Smpf, Smpf, Imgwblk, Stop]), []);
+    assert_eq!(late(&[Smpf, Imgw, Smpf, Stop]), [(false, 8)]);
+    assert_eq!(late(&[Smpf, Imgwblk, JmpAny, Stop]), [(false, 0)]);
+    assert_eq!(late(&[Smpf, JmpAny, Imgwblk, Stop]), []);
+    let mut p = program(&[Smpf, Stop]);
+    p.preamble = Some(program(&[Imgw, Stop]).main);
+    assert!(flow::late_samples(&p).contains(&(false, 0)));
+}

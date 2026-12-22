@@ -255,7 +255,8 @@ agx-render: require-cargo hv-virgl-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	export PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig"
-	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"][-1])')
+	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; print(next((m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"), ""))')
+	[[ -n "$tests" ]] || { echo "agx-render: cargo reported no vmlab-hv-devices test binary" >&2; exit 1; }
 	bash hv/scripts/agx-render-lavapipe.sh "$tests" "{{ci_cache}}/{{hv_virgl_key}}/lib"
 
 # Run the seams of asahi GZ11, GZ20 and GZ29 and the sample of GZ28 on lavapipe in a container (cards GZ11b, GZ20, GZ29 and GZ28, MD15): the known picture of Mesa's asahi, the proof scene of GS2 (a compute shader, transform feedback and tessellation) and the known picture through Vulkan of GS3 (Mesa's honeykrisp) on the agx GPU's software render_device match their references, and the fixed sample of the dEQP-VK baseline passes; inputs is the directory of hv/scripts/asahi-g1.sh, else its --gz11 inputs are built into the gate's cache; the log goes to test-results/gz11/seam.log
