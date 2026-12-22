@@ -1682,6 +1682,24 @@ fn a_background_program_whose_sampler_no_word_names_is_refused() {
     check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
 }
 
+/// Found with G41 (card #2929): the first barrier of a render, of the
+/// colour aspect, held the depth and stencil attachment too, which is not
+/// valid Vulkan for a stencil buffer alone. The attachment follows the
+/// colour attachments and the loads' copies, and is in neither range.
+#[test]
+fn the_colour_barrier_of_a_render_leaves_out_the_depth_and_stencil_attachment() {
+    // Two attachments and a load's copy, the depth and stencil attachment
+    // at 3, and two one-sample images of a multisampled render.
+    for (wide_at, raw_at) in [(4, 4), (4, 6)] {
+        let copied: Vec<usize> = vulkan::colour_copies(3, wide_at, raw_at)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(!copied.contains(&3), "{copied:?}");
+        assert_eq!(copied.len(), 3 + raw_at - wide_at);
+    }
+}
+
 /// The guest's programs are translated before the device opens: a
 /// background program the translation refuses fails the job by name (GD8),
 /// the fragment queue takes a channel error (GZ4), and nothing is written.

@@ -1619,6 +1619,31 @@ unsafe fn stage_targets(
     Ok(())
 }
 
+/// The images of a render that take a copy of guest RAM as colour images:
+/// the `filled` first ones (the attachments and the copies a background
+/// program loads) and the one-sample images from `wide_at` to `raw_at`.
+/// The depth and stencil attachment between them has other aspects and its
+/// own barrier: a barrier of the colour aspect on it is not valid Vulkan
+/// (found with G41, card #2929).
+pub(super) fn colour_copies(
+    filled: usize,
+    wide_at: usize,
+    raw_at: usize,
+) -> [std::ops::Range<usize>; 2] {
+    [0..filled, wide_at..raw_at]
+}
+
+/// The images of `ranges`, in order.
+fn images_of(
+    images: &[(vk::Image, vk::ImageView, vk::DeviceMemory)],
+    ranges: &[std::ops::Range<usize>],
+) -> Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    ranges
+        .iter()
+        .flat_map(|r| images[r.clone()].iter().copied())
+        .collect()
+}
+
 /// What the submissions of a render gave (GZ32l): the last one's time,
 /// the host's queries of the parts before the last, added, the last part's
 /// number of a render in parts, and the budget of a render's steps after
@@ -6498,7 +6523,7 @@ impl Gpu {
                 // The load: the attachment as guest RAM holds it.
                 self.barrier(
                     cb,
-                    &images[..raw_at],
+                    &images_of(images, &colour_copies(n + ntex, wide_at, raw_at)),
                     vk::ImageLayout::UNDEFINED,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::AccessFlags::empty(),
