@@ -877,7 +877,16 @@ impl<'a> Dispatches<'a> {
             }
             guest
         };
-        let host = tree.to_host(&guest);
+        let mut host = tree.to_host(&guest);
+        // G52: the second plane behind the first, as a draw's.
+        let plane = super::super::texture::second_plane(&t.descriptor, &t.texture);
+        let plane = plane.map_err(what)?;
+        if let Some((va, second)) = &plane {
+            super::ranges(users, self.slot, *va, second.size).map_err(what)?;
+            sampling::charge_texture_bytes(&mut before_read, second.size).map_err(what)?;
+            let bytes = super::second_plane_bytes(users, self.slot, &plane).map_err(what)?;
+            host.extend(second.to_host(&bytes));
+        }
         let host = match t.image.format.decoded {
             Some(d) => d.decode_host(&tree, &host),
             None => host,

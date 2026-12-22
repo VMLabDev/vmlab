@@ -28,6 +28,8 @@ pub struct Keyboard {
     reports: VecDeque<[u8; 8]>,
     current: [u8; 8],
     leds: u8,
+    /// See [`Keyboard::quiet_at_rest`].
+    quiet_at_rest: bool,
 }
 
 impl Keyboard {
@@ -38,7 +40,20 @@ impl Keyboard {
             reports: VecDeque::new(),
             current: [0; 8],
             leds: 0,
+            quiet_at_rest: false,
         }
+    }
+    /// The keyboard with no idle reports while every key is up.
+    ///
+    /// HID 1.11 (7.2.4) has a keyboard repeat an unchanged report at the
+    /// rate of the host's `SET_IDLE`. macOS asks for 24 ms, so a keyboard
+    /// that nobody touched woke the guest's HID driver about 40 times a
+    /// second. On the emulated CPUs that cost up to a quarter of one vCPU,
+    /// and `configd` missed the userspace watchdog (card #2923). A report
+    /// of a key that is down still repeats, and every change is sent.
+    pub fn quiet_at_rest(mut self) -> Self {
+        self.quiet_at_rest = true;
+        self
     }
     fn report(&self) -> [u8; 8] {
         let mut report = [0; 8];
@@ -183,6 +198,7 @@ impl UsbDevice for Keyboard {
         if let Some(report) = self.reports.pop_front() {
             self.current = report;
         } else if self.control.idle == 0
+            || (self.quiet_at_rest && self.current == [0; 8])
             || self.control.idle_elapsed + self.control.clock.elapsed()
                 < Duration::from_millis(u64::from(self.control.idle) * 4)
         {
@@ -348,6 +364,45 @@ mod tests {
         );
         keyboard.inject_key("a", false).unwrap();
         assert_eq!(keyboard.transfer(0x81, &[], 8), UsbTransfer::Nak);
+    }
+
+    #[test]
+    fn a_keyboard_quiet_at_rest_repeats_only_a_key_that_is_down() {
+        let nothing = UsbTransfer::Ack(vec![0; 8]);
+        let a_down = UsbTransfer::Ack(vec![0, 0, 4, 0, 0, 0, 0, 0]);
+        for quiet in [false, true] {
+            let mut keyboard = Keyboard::new("fake");
+            if quiet {
+                keyboard = keyboard.quiet_at_rest();
+            }
+            // The configuration, then SET_IDLE of 24 ms, as macOS sets it.
+            for (request_type, request, value) in [(0, 9, 1), (0x21, 10, 6 << 8)] {
+                let setup = SetupPacket {
+                    request_type,
+                    request,
+                    value,
+                    index: 0,
+                    length: 0,
+                };
+                assert_eq!(keyboard.control(setup, &[]), UsbTransfer::Ack(vec![]));
+            }
+            let after_idle = |keyboard: &mut Keyboard| {
+                keyboard.control.idle_elapsed = Duration::from_millis(24);
+                keyboard.transfer(0x81, &[], 8)
+            };
+            let at_rest = if quiet {
+                UsbTransfer::Nak
+            } else {
+                nothing.clone()
+            };
+            assert_eq!(after_idle(&mut keyboard), at_rest);
+            keyboard.inject_key("a", true).unwrap();
+            assert_eq!(keyboard.transfer(0x81, &[], 8), a_down);
+            assert_eq!(after_idle(&mut keyboard), a_down);
+            keyboard.inject_key("a", false).unwrap();
+            assert_eq!(keyboard.transfer(0x81, &[], 8), nothing);
+            assert_eq!(after_idle(&mut keyboard), at_rest);
+        }
     }
 
     #[test]

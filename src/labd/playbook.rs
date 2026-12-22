@@ -800,7 +800,7 @@ async fn run_inner(
                             "reboot required — restarting {machine} (attempt {reboots}/{MAX_REBOOTS})"
                         ));
                         set_phase("rebooting", reboots);
-                        m.reboot_guest().await?;
+                        let request = m.reboot_guest().await?;
                         // Wait for the agent to actually drop before waiting for
                         // it to come back; some guests keep answering briefly.
                         let grace = tokio::time::Instant::now() + Duration::from_secs(120);
@@ -834,6 +834,7 @@ async fn run_inner(
                             }
                             tokio::time::sleep(Duration::from_secs(2)).await;
                         }
+                        drop(request);
                         log_line(&format!(
                             "{machine} is back after {}s — re-running {}",
                             started.elapsed().as_secs(),

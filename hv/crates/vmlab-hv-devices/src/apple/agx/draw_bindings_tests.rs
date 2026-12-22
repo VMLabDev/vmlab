@@ -275,6 +275,67 @@ fn the_object_type_names_the_origin_of_the_point_coordinate() {
     }
 }
 
+/// G44, G60 and G61 (card #2943): what a draw of rectangles must be, each
+/// other form refused by name; the bits of `Cull 2` whose places PowerVR
+/// names are taken in a draw of rectangles and refused in another one.
+#[test]
+fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
+    use super::cmdbuf::{RECTANGLE_CULL_2, by_name, set_bits};
+    use super::draw::{PolygonMode, Raster, Topology, check_rectangles};
+    use super::vdm::{Draw, Part, PppState, VertexState};
+    let face = |object: u64| by_name("Fragment face 2").pack(&[("Object type", object)]);
+    let draw = |primitive: u32, count: u32, objects: [u64; 2], cull: &[u32]| {
+        let mut ppp = PppState::default();
+        ppp.parts.insert(Part::FrontFace2, face(objects[0]));
+        ppp.parts.insert(Part::BackFace2, face(objects[1]));
+        let mut word = by_name("Cull 2").pack(&[]);
+        for bit in cull {
+            set_bits(&mut word, *bit, 1, 1);
+        }
+        ppp.parts.insert(Part::Cull2, word);
+        Draw {
+            primitive,
+            indices: None,
+            count,
+            instances: 1,
+            start: 0,
+            indirect: None,
+            vertex: VertexState::default(),
+            ppp: ppp.into(),
+        }
+    };
+    let check = |d: &Draw, raster: &Raster, clips| {
+        let topology = match d.primitive {
+            13 => Topology::Rectangles,
+            _ => Topology::Triangles,
+        };
+        check_rectangles(topology, d, raster, clips)
+    };
+    let fill = Raster::default();
+    let good = draw(13, 6, [7, 7], RECTANGLE_CULL_2);
+    assert_eq!(check(&good, &fill, false), Ok(()));
+    let lines = Raster {
+        polygon: PolygonMode::Line,
+        ..fill
+    };
+    for (d, raster, clips, why) in [
+        (draw(13, 6, [7, 0], &[]), fill, false, "object type"),
+        (draw(13, 7, [7, 7], &[]), fill, false, "of 7 vertices"),
+        (good.clone(), lines, false, "not filled"),
+        (good.clone(), fill, true, "clip distances"),
+        (draw(6, 6, [0, 7], &[]), fill, false, "(G44)"),
+    ] {
+        let e = check(&d, &raster, clips).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+    }
+    let other = draw(6, 6, [0, 0], &[18, 28]);
+    assert_eq!(check(&other, &fill, false), Ok(()));
+    for bit in RECTANGLE_CULL_2 {
+        let e = check(&draw(6, 6, [0, 0], &[*bit]), &fill, false).unwrap_err();
+        assert!(e.contains(&format!("bit {bit} of Cull 2")), "{e}");
+    }
+}
+
 /// GZ31k: an Output Select of clip distance planes 0 to n less one is n
 /// user clip distances, and of none is 0; planes that are not 0 to n less
 /// one are refused by name, as where their distances sit is not known.
@@ -571,6 +632,56 @@ fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
             "clip {clip}, clamp {clamp}"
         );
     }
+}
+
+/// G51 (card #2938, Q17 = O1), TR: the `Cull` word's clamp of w takes the
+/// `W Clamp` word's value and its screen space a square viewport of a power
+/// of two past the framebuffer, with no clip in depth. A draw that
+/// contradicts either is refused, and a word of neither changes nothing.
+#[test]
+fn the_cull_word_names_the_form_of_the_position() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, position_form, raster};
+    use super::vdm::{Part, PppState};
+    let state = |clamp: u64, screen: u64, least: Option<f32>| {
+        let mut ppp = PppState::default();
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Clamp W", clamp),
+            ("Pretransform", screen),
+        ]);
+        ppp.parts.insert(Part::Cull, cull);
+        if let Some(least) = least {
+            let word = by_name("W Clamp").pack(&[("W Clamp", least.to_bits().into())]);
+            ppp.parts.insert(Part::WClamp, word);
+        }
+        ppp
+    };
+    let form = |clamp, screen, least, clips| {
+        position_form(&state(clamp, screen, least), (1000, 600), clips)
+            .map(|f| (f.w_clamp.map(f32::from_bits), f.screen))
+    };
+    assert_eq!(form(0, 0, Some(2.0), true), Ok((None, None)));
+    assert_eq!(form(1, 0, Some(2.0), true), Ok((Some(2.0), None)));
+    assert_eq!(form(0, 1, None, false), Ok((None, Some(1024))));
+    assert_eq!(form(1, 1, Some(2.0), false), Ok((Some(2.0), Some(1024))));
+    assert!(form(1, 0, None, false).unwrap_err().contains("no W Clamp"));
+    for least in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let e = form(1, 0, Some(least), false).unwrap_err();
+        assert!(e.contains("not finite and above 0"), "{least}: {e}");
+    }
+    assert!(
+        form(0, 1, None, true)
+            .unwrap_err()
+            .contains("clip distances")
+    );
+    let clips = |screen| {
+        raster(Topology::Triangles, &state(0, screen, None))
+            .unwrap()
+            .depth_clip
+    };
+    assert!(clips(0) && !clips(1));
 }
 
 /// GZ33q (N1 of GZ33o): a draw that clamps its depth to scissor entries

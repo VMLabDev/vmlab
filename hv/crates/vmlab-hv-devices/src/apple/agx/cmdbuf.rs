@@ -42,8 +42,33 @@ pub use super::cmdbuf_table::*;
 ///   of the window server's draws (macos-m1 GPU YC12, run kyp2).
 ///   `Fragment face` has its `Line width` there, `Fragment face 2`
 ///   nothing. Q9 = O1's rule: ignored.
+/// - `Cull 2` bits 3, 8, 10, 13 to 15, 18 to 21 and 25 to 28 (G60): set in
+///   the PPP records of the window server's draws of rectangles (macos-m1
+///   GPU YC18). Bits 18 up have no name in any public source: Q9 = O1's
+///   rule. PowerVR's `STATE_PPP_CTRL` (Mesa's `csbgen/rogue/ppp.xml`),
+///   which has bits 5, 9 and 12 where `Cull 2` has them, names the places
+///   of the others: 3 `resetbbox`, 8 in `flatshade_vtx`, 10 in `clip_mode`,
+///   13 and 14 `gs_output_topology`, 15 `prim_msaa`. Whether they mean that
+///   here is not known (both bits of the topology are set, a value that
+///   PowerVR does not name). The operator's answer to question 19 takes
+///   them in a draw of rectangles, and `draw::check_rectangles` refuses
+///   [`RECTANGLE_CULL_2`] in any other.
 pub static UNREAD: &[(&str, u32)] = &[
+    ("Cull 2", 3),
     ("Cull 2", 7),
+    ("Cull 2", 8),
+    ("Cull 2", 10),
+    ("Cull 2", 13),
+    ("Cull 2", 14),
+    ("Cull 2", 15),
+    ("Cull 2", 18),
+    ("Cull 2", 19),
+    ("Cull 2", 20),
+    ("Cull 2", 21),
+    ("Cull 2", 25),
+    ("Cull 2", 26),
+    ("Cull 2", 27),
+    ("Cull 2", 28),
     ("Fragment control", 20),
     ("Fragment control", 23),
     ("Fragment face", 28),
@@ -54,6 +79,10 @@ pub static UNREAD: &[(&str, u32)] = &[
     ("Fragment face 2", 10),
     ("Fragment face 2", 11),
 ];
+
+/// The bits of `Cull 2` that are taken unread in a draw of rectangles only
+/// (G60, `UNREAD`).
+pub const RECTANGLE_CULL_2: &[u32] = &[3, 8, 10, 13, 14, 15];
 
 /// Fields that Mesa's `cmdbuf.xml` fixes and that the reader does not hold
 /// to that value, each as the structure's name and the field's. Mark TR

@@ -242,6 +242,8 @@ pub struct Shader {
     /// The places (location, component) of a vertex shader's user varyings,
     /// or of a fragment shader's inputs.
     pub varyings: Vec<(u32, u32)>,
+    /// Those of a fragment shader's inputs that are flat.
+    pub flat: Vec<(u32, u32)>,
     /// A fragment shader's flat bindings take the last vertex of a
     /// primitive, GL's provoking vertex (GZ9c).
     pub flat_last: bool,
@@ -333,6 +335,7 @@ impl Shader {
             writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
+            flat: Vec::new(),
             flat_last: false,
             computed_push: false,
             steps: false,
@@ -421,6 +424,9 @@ pub enum Topology {
     Triangles,
     TriangleStrip,
     TriangleFan,
+    /// G61 (card #2943): rectangles of three corners each, drawn with the
+    /// geometry shader of [`translate::rectangles`].
+    Rectangles,
 }
 
 impl Topology {
@@ -432,6 +438,7 @@ impl Topology {
             0x6 => Topology::Triangles,
             0x9 => Topology::TriangleStrip,
             0xb => Topology::TriangleFan,
+            0xd => Topology::Rectangles,
             0x5 => return Err("a draw of a line loop, which has no host topology".into()),
             0xe | 0xf => return Err("a draw of quads, which have no host topology".into()),
             other => return Err(format!("a draw of primitive {other:#x}")),
@@ -523,7 +530,9 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
     let mut raster = Raster::default();
     if let Some(cull) = ppp.part(Part::Cull) {
         raster.depth_clamp = cull.flag("Depth clamp");
-        raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
+        // G51: a position in screen space is not clipped, in depth neither.
+        raster.depth_clip =
+            !cull.flag("Pretransform") && (cull.flag("Depth clip") || !raster.depth_clamp);
         raster.bresenham = cull.flag("Primitive MSAA")
             && matches!(topology, Topology::Lines | Topology::LineStrip);
         raster.discard = cull.flag("Rasterizer discard");
@@ -568,6 +577,58 @@ impl Raster {
         {
             self.depth_clamp = false;
         }
+    }
+}
+
+/// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
+/// what bits 5 and 6 of the draw's `Cull` word make of its positions, in a
+/// framebuffer of `extent`. A draw that contradicts the PowerVR meaning of
+/// a bit is refused: a clamp of w with no value to clamp to, or user clip
+/// distances (`clips`) in screen space, where nothing is clipped.
+///
+/// The host viewport of a draw in screen space is a square of a power of
+/// two, so that a pixel's position survives the way through the clip
+/// coordinates and back ([`screen_viewport`]).
+pub fn position_form(
+    ppp: &vdm::PppState,
+    extent: (u32, u32),
+    clips: bool,
+) -> Result<translate::PositionForm, String> {
+    let mut form = translate::PositionForm::default();
+    let Some(cull) = ppp.part(Part::Cull) else {
+        return Ok(form);
+    };
+    if cull.flag("Clamp W") {
+        let least = ppp
+            .part(Part::WClamp)
+            .ok_or("a Cull word that clamps w, and no W Clamp in the PPP state (G51)")?
+            .float("W Clamp");
+        if !(least.is_finite() && least > 0.0) {
+            return Err(
+                "a Cull word that clamps w to a value that is not finite and above 0 (G51)".into(),
+            );
+        }
+        form.w_clamp = Some(least.to_bits());
+    }
+    if cull.flag("Pretransform") {
+        if clips {
+            return Err(
+                "a draw in screen space, which is not clipped, with user clip distances (G51)"
+                    .into(),
+            );
+        }
+        form.screen = Some(extent.0.max(extent.1).max(1).next_power_of_two());
+    }
+    Ok(form)
+}
+
+/// The viewport that gives a position of [`position_form`]'s screen space
+/// its own pixel and depth, for a square of `side` pixels.
+fn screen_viewport(side: u32) -> vdm::Viewport {
+    let half = side as f32 / 2.0;
+    vdm::Viewport {
+        translate: [half, half, 0.0],
+        scale: [half, half, 1.0],
     }
 }
 
@@ -1100,7 +1161,7 @@ pub fn primitive_vertices(topology: Topology) -> Option<u32> {
     match topology {
         Topology::Points => Some(1),
         Topology::Lines => Some(2),
-        Topology::Triangles => Some(3),
+        Topology::Triangles | Topology::Rectangles => Some(3),
         Topology::LineStrip | Topology::TriangleStrip | Topology::TriangleFan => None,
     }
 }
@@ -1546,13 +1607,79 @@ pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader>
     if no_op { None } else { ppp.fragment_shader }
 }
 
+/// G44 and G61 (card #2943), mark TR (HM4): why a draw of `topology` is
+/// not one that a rectangle of three corners models. The window server's
+/// draws of primitive 13 have the object type 7, no index buffer, and
+/// groups of three vertices; a draw of another form is refused by name, and
+/// so is what the fourth corner has no measured value for. The bits of
+/// `Cull 2` that only their draws may have (G60) are refused in others.
+pub fn check_rectangles(
+    topology: Topology,
+    d: &vdm::Draw,
+    raster: &Raster,
+    clips: bool,
+) -> Result<(), String> {
+    let typed = [Part::FrontFace2, Part::BackFace2]
+        .map(|p| d.ppp.part(p).is_some_and(|f| f.get("Object type") == 0x7));
+    if topology != Topology::Rectangles {
+        let cull = d.ppp.part(Part::Cull2);
+        let bit = super::cmdbuf::RECTANGLE_CULL_2.iter().find(|bit| {
+            cull.as_ref()
+                .is_some_and(|c| super::cmdbuf::bits(c.bytes, **bit, 1) != 0)
+        });
+        return match (typed, bit) {
+            ([false, false], None) => Ok(()),
+            ([false, false], Some(bit)) => Err(format!(
+                "a draw of primitive {:#x} with bit {bit} of Cull 2 set (G60)",
+                d.primitive
+            )),
+            _ => Err(format!(
+                "a draw of primitive {:#x} with the object type of rectangles (G44)",
+                d.primitive
+            )),
+        };
+    }
+    let why = if typed != [true, true] {
+        "without the object type of rectangles".into()
+    } else if d.indices.is_some() {
+        "with an index buffer".into()
+    } else if !d.count.is_multiple_of(3) {
+        format!("of {} vertices, which are not three a rectangle", d.count)
+    } else if raster.polygon != PolygonMode::Fill {
+        "that are not filled".into()
+    } else if clips {
+        "with user clip distances".into()
+    } else {
+        return Ok(());
+    };
+    Err(format!("a draw of rectangles {why} (G61)"))
+}
+
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: ShaderKey = (false, 0, u64::MAX, 0, None);
+const NO_FRAGMENT_SHADER: ShaderKey = (
+    false,
+    0,
+    u64::MAX,
+    0,
+    None,
+    translate::PositionForm {
+        w_clamp: None,
+        screen: None,
+    },
+);
 
 /// The key of a plan's `known` shaders: the stage, the word list, the
-/// link's words and the UVS size, and (GZ33c) a fragment shader's tests.
-type ShaderKey = (bool, u64, u64, u32, Option<translate::ZsTests>);
+/// link's words and the UVS size, (GZ33c) a fragment shader's tests, and
+/// (G51) the form of a vertex shader's position.
+type ShaderKey = (
+    bool,
+    u64,
+    u64,
+    u32,
+    Option<translate::ZsTests>,
+    translate::PositionForm,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -1598,9 +1725,23 @@ fn one(
         clip = clip_planes(|n| o.flag(&format!("Clip distance plane {n}")))?;
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
+    check_rectangles(topology, d, &raster, clip != 0)?;
+    // G51: a draw in screen space takes no viewport transform, so each of
+    // its viewports is the host's of [`position_form`].
+    let position = position_form(&d.ppp, extent, clip != 0)?;
+    let screen: Option<Vec<vdm::Viewport>> = position
+        .screen
+        .map(|side| vec![screen_viewport(side); d.ppp.viewports.len().max(1)]);
+    if position != translate::PositionForm::default() {
+        log::debug!(
+            "apple/agx: a draw with w clamped {}, in screen space {} (G51, TR)",
+            position.w_clamp.is_some(),
+            position.screen.is_some()
+        );
+    }
     // GZ28d: the viewports of the draw. A vertex shader that writes no
     // layer and viewport word draws into the first, whatever the count.
-    let guest = match d.ppp.viewports.as_slice() {
+    let guest = match screen.as_deref().unwrap_or(&d.ppp.viewports) {
         [] => return Err("no viewport in the PPP state".into()),
         v if v.len() > MAX_VIEWPORTS => {
             return Err(format!(
@@ -1729,6 +1870,7 @@ fn one(
             layer,
             clip,
             outputs,
+            position,
         },
         vs_extended,
         shaders,
@@ -1809,8 +1951,8 @@ fn one(
             }
         }
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?})",
-            missing.0, missing.1
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?}; the fragment shader reads {:?}, in a draw of {topology:?})",
+            missing.0, missing.1, shaders[fs].varyings
         ));
     }
     let mut count = d.count;
@@ -2155,6 +2297,8 @@ enum Link {
         /// count of them.
         clip: Option<(u32, u32)>,
         outputs: u32,
+        /// G51: what the draw's `Cull` word makes of the position.
+        position: translate::PositionForm,
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
@@ -2348,6 +2492,7 @@ fn shader(
                 layer,
                 clip,
                 outputs,
+                ..
             } => {
                 // GZ31k: the clip distances' count is enough, as they are
                 // the last indices of the UVS.
@@ -2370,6 +2515,10 @@ fn shader(
         match link {
             Link::Fragment { zs_tests, .. } => zs_tests,
             Link::Vertex { .. } => None,
+        },
+        match link {
+            Link::Vertex { position, .. } => position,
+            Link::Fragment { .. } => translate::PositionForm::default(),
         },
     );
     if let Some(at) = known.get(&key) {
@@ -2394,8 +2543,7 @@ fn shader(
 /// streams, each with one such draw). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `kill`, and `elide` on either, stay refused by
-/// the translation.
+/// returned. `iter` with `kill` stays refused by the translation.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -2420,13 +2568,15 @@ pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usi
 /// name 742 times, once G25 was taken). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `elide` stays refused by the translation.
-pub fn iterproj_elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+/// returned. G80 (card #2943, question 20 = option 1 of the operator, mark
+/// TR): so is `iter` with it, which was refused until then.
+pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
     for ins in parts
         .flatten()
-        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+        .filter(|i| matches!(i.op, Op::Iterproj | Op::Iter))
     {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "elide" && *value != 0 {
@@ -2493,10 +2643,10 @@ fn build(
                 "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
             );
         }
-        let elided = iterproj_elide_unread(&mut program);
+        let elided = elide_unread(&mut program);
         if elided > 0 {
             log::debug!(
-                "apple/agx: {what} at {va:#x}: {elided} iterproj with elide taken without it (G28, TR)"
+                "apple/agx: {what} at {va:#x}: {elided} iter or iterproj with elide taken without it (G28, G80, TR)"
             );
         }
     }
@@ -2554,7 +2704,9 @@ fn build(
             layer,
             clip,
             outputs,
+            position,
         } => Bindings {
+            position,
             uvs_point_size: point_size,
             uvs_layer: layer,
             uvs_clip: clip,
@@ -2753,7 +2905,9 @@ fn build(
             .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };
+    let flat = i.inputs.iter().filter(|x| x.flat);
     Ok(Shader {
+        flat: flat.map(|x| (x.location, x.component)).collect(),
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
         writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),

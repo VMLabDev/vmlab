@@ -36,6 +36,113 @@ use crate::template::store::Purpose;
 
 mod reload;
 
+/// One observer per machine for the lifetime of this up --wait, including
+/// time spent waiting for other machines in the wave or provisioning.
+#[derive(Default)]
+struct UpRestarts {
+    machines: std::sync::Mutex<HashMap<String, Arc<RestartProgress>>>,
+    tasks: std::sync::Mutex<tokio::task::JoinSet<()>>,
+}
+
+struct RestartProgress {
+    start: tokio::time::Instant,
+    resets: tokio::sync::watch::Receiver<u64>,
+    counts: std::sync::Mutex<RestartCounts>,
+    output: crate::scripting::OutputSink,
+}
+
+struct RestartCounts {
+    // None while this machine's script may be rebooting it through exec.
+    last: Option<u64>,
+    reported: u64,
+}
+
+struct ScriptResets(Arc<RestartProgress>);
+
+impl Drop for ScriptResets {
+    fn drop(&mut self) {
+        let mut counts = self.0.counts.lock_recover();
+        counts.last = Some(*self.0.resets.borrow());
+    }
+}
+
+impl RestartProgress {
+    fn report(&self, name: &str, counts: &mut RestartCounts) {
+        let Some(last) = counts.last else {
+            return;
+        };
+        let current = *self.resets.borrow();
+        // A watch may coalesce several resets between polls.
+        for _ in last..current {
+            counts.reported += 1;
+            (self.output)(format!(
+                "{name}: guest restart #{} after {}s\n",
+                counts.reported,
+                self.start.elapsed().as_secs()
+            ));
+        }
+        counts.last = Some(current);
+    }
+
+    fn drain(&self, name: &str) -> u64 {
+        let mut counts = self.counts.lock_recover();
+        self.report(name, &mut counts);
+        counts.reported
+    }
+}
+
+impl UpRestarts {
+    // Drain events up to the script boundary under the same lock as the
+    // watcher. On return, skip even resets the watcher has yet to process.
+    fn script(&self, name: &str) -> Option<ScriptResets> {
+        let progress = self.machines.lock_recover().get(name)?.clone();
+        {
+            let mut counts = progress.counts.lock_recover();
+            progress.report(name, &mut counts);
+            counts.last = None;
+        }
+        Some(ScriptResets(progress))
+    }
+
+    fn track(
+        &self,
+        name: String,
+        start: tokio::time::Instant,
+        mut resets: tokio::sync::watch::Receiver<u64>,
+        baseline: u64,
+        output: crate::scripting::OutputSink,
+    ) {
+        let progress = Arc::new(RestartProgress {
+            start,
+            resets: resets.clone(),
+            counts: std::sync::Mutex::new(RestartCounts {
+                last: Some(baseline),
+                reported: 0,
+            }),
+            output,
+        });
+        self.machines
+            .lock_recover()
+            .insert(name.clone(), progress.clone());
+        self.tasks.lock_recover().spawn(async move {
+            progress.drain(&name);
+            while resets.changed().await.is_ok() {
+                progress.drain(&name);
+            }
+        });
+    }
+
+    // Drain a reset racing the last probe without restarting the wait.
+    fn finish(&self, name: &str, result: Result<()>) -> Result<()> {
+        let progress = self.machines.lock_recover().get(name).cloned();
+        let count = progress.map_or(0, |p| p.drain(name));
+        match result {
+            Err(e) if count > 0 => Err(anyhow!("{e:#} (guest restarts: {count})")),
+            other => other,
+        }
+    }
+}
+
 /// [`share_plan::BindProbe`] with the ports a test holds reported taken.
 #[cfg(test)]
 struct HeldOrBound(BTreeSet<u16>);
@@ -2502,7 +2609,8 @@ impl LabRuntime {
     ) -> Result<()> {
         // The instance that booted: a reload may have rebuilt it (§7.1).
         let m = self.machine(name)?;
-        self.run_first_boot(&m, output).await
+        self.run_first_boot(&m, output, &UpRestarts::default())
+            .await
     }
 
     /// What the running network knows about `scope`'s machines — the only
@@ -3149,6 +3257,7 @@ impl LabRuntime {
             .iter()
             .map(|p| (p.machine.clone(), tokio::sync::watch::channel(false).0))
             .collect();
+        let restarts = Arc::new(UpRestarts::default());
         let mut provisioning: tokio::task::JoinSet<Result<()>> = tokio::task::JoinSet::new();
         for wave in &plan.waves {
             let wave = wave.clone();
@@ -3171,6 +3280,7 @@ impl LabRuntime {
                 // refresh inline (§19.4); `up` must not start waiting on a
                 // machine nothing waits for — one whose guest can never answer
                 // would hold it for the whole ready timeout.
+                let restarts = restarts.clone();
                 let first_boot = me.machine(&n)?.pending_first_boot().is_some();
                 // Autologon of the default login waits on the agent too
                 // (apps console H7).
@@ -3191,6 +3301,16 @@ impl LabRuntime {
                     } else {
                         StartRefresh::Inline
                     };
+                    let start = tokio::time::Instant::now();
+                    // Exclude the history of an already running machine.
+                    let previous = if wait_ready {
+                        me.machine(&n)?
+                            .reset_watch()
+                            .await
+                            .map(|rx| (*rx.borrow(), rx.clone()))
+                    } else {
+                        None
+                    };
                     let hold = me.start_machine_at(&n, Some(&out), ticket, refresh).await?;
                     // The instance that booted: a reload may have rebuilt the
                     // one looked up above while it was still stopped (§7.1).
@@ -3199,7 +3319,13 @@ impl LabRuntime {
                     // no-op for machines carrying no first-boot script, so
                     // leaf timing is unchanged. It refreshes the agent itself,
                     // between the script and readiness.
-                    me.run_first_boot(&m, &out).await?;
+                    if wait_ready && let Some(rx) = m.reset_watch().await {
+                        let baseline = previous
+                            .filter(|(_, old)| old.same_channel(&rx))
+                            .map_or(0, |(count, _)| count);
+                        restarts.track(n.clone(), start, rx, baseline, out.clone());
+                    }
+                    me.run_first_boot(&m, &out, &restarts).await?;
                     // Detached, so the wave does not block on the mount
                     // retry window; this machine's provisions and playbooks
                     // wait for it instead, and `up` reports what it did before
@@ -3249,7 +3375,7 @@ impl LabRuntime {
                     // Only gate the wave on readiness when something later
                     // depends on this machine.
                     if me.has_dependents(&n) {
-                        m.wait_ready(m.ready_timeout()).await?;
+                        restarts.finish(&n, m.wait_ready(m.ready_timeout()).await)?;
                     }
                     Ok::<_, anyhow::Error>(n)
                 });
@@ -3278,6 +3404,7 @@ impl LabRuntime {
                                 &mounts,
                                 &output,
                                 &cancel,
+                                restarts.clone(),
                             );
                         }
                     }
@@ -3306,7 +3433,7 @@ impl LabRuntime {
         // answer (no agent channel, or a template that sealed no agent)
         // is ready once it runs, so it does not hold this (§7.4).
         if wait_ready {
-            self.wait_all_ready(&targets, &output).await?;
+            self.wait_all_ready(&targets, &output, &restarts).await?;
         }
 
         for line in self.install_forwards(&targets).await {
@@ -3339,12 +3466,15 @@ impl LabRuntime {
         &self,
         targets: &[String],
         output: &crate::scripting::OutputSink,
+        restarts: &UpRestarts,
     ) -> Result<()> {
         let mut pending = Vec::new();
         for name in targets {
             let m = self.machine(name)?;
             if !m.is_ready().await {
                 pending.push(m);
+            } else {
+                restarts.finish(name, Ok(()))?;
             }
         }
         if pending.is_empty() {
@@ -3353,8 +3483,10 @@ impl LabRuntime {
         let names: Vec<&str> = pending.iter().map(|m| m.name()).collect();
         output(format!("waiting for {} to be ready\n", names.join(", ")));
         let results =
-            futures::future::join_all(pending.iter().map(|m| m.wait_ready(m.ready_timeout())))
-                .await;
+            futures::future::join_all(pending.iter().map(|m| async {
+                restarts.finish(m.name(), m.wait_ready(m.ready_timeout()).await)
+            }))
+            .await;
         let failed: Vec<String> = results
             .into_iter()
             .filter_map(|r| r.err().map(|e| format!("{e:#}")))
@@ -3657,6 +3789,7 @@ impl LabRuntime {
         mounts: &Arc<std::sync::Mutex<Vec<ShareMounts>>>,
         output: &crate::scripting::OutputSink,
         cancel: &tokio_util::sync::CancellationToken,
+        restarts: Arc<UpRestarts>,
     ) {
         let Some(done) = finished.get(&work.machine).cloned() else {
             return;
@@ -3683,7 +3816,7 @@ impl LabRuntime {
         set.spawn(async move {
             let name = work.machine.clone();
             let mut result = me
-                .provision_machine(&work, after, &mounts, &output, &cancel)
+                .provision_machine(&work, after, &mounts, &output, &cancel, &restarts)
                 .await;
             if result.is_ok() && autologon {
                 result = until_cancelled(&cancel, me.apply_autologon(&name, &output))
@@ -3739,6 +3872,7 @@ impl LabRuntime {
         mounts: &std::sync::Mutex<Vec<ShareMounts>>,
         output: &crate::scripting::OutputSink,
         cancel: &tokio_util::sync::CancellationToken,
+        restarts: &UpRestarts,
     ) -> Result<()> {
         let m = &work.machine;
         // A step may read the machine's shares, so it starts once they
@@ -3772,7 +3906,9 @@ impl LabRuntime {
             .provisions_wait_ready
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            until_cancelled(cancel, machine.wait_ready(machine.ready_timeout())).await??;
+            let ready =
+                until_cancelled(cancel, machine.wait_ready(machine.ready_timeout())).await?;
+            restarts.finish(m, ready)?;
             // A Windows clone can be ready while specialize or OOBE still
             // runs; a step or autologon's restart then breaks setup (#1472).
             let autologon = super::autologon::wanted(&machine.logins()).is_some();
@@ -3801,7 +3937,7 @@ impl LabRuntime {
         let lines = super::provisioning::OutputLines::prefixed(m, output.clone());
         let out = lines.sink();
         for step in &work.steps {
-            let ran = self.run_step(step, &out, cancel).await;
+            let ran = self.run_step(step, &out, cancel, restarts).await;
             lines.flush();
             ran?;
         }
@@ -3815,11 +3951,13 @@ impl LabRuntime {
         step: &plan::Step,
         output: &crate::scripting::OutputSink,
         cancel: &tokio_util::sync::CancellationToken,
+        restarts: &UpRestarts,
     ) -> Result<()> {
         let m = &step.machine;
         output(format!("{}\n", step.describe()));
         match &step.kind {
             plan::StepKind::Provision(p) => {
+                let _script = restarts.script(m);
                 let script = self.root.join(&p.script);
                 // The script reaches its own machine with `lab.this_vm()`.
                 let owner =
@@ -3882,6 +4020,7 @@ impl LabRuntime {
         self: &Arc<Self>,
         m: &Arc<dyn Machine>,
         output: &crate::scripting::OutputSink,
+        restarts: &UpRestarts,
     ) -> Result<()> {
         let name = m.name();
         // Claimed before it is asked for, so a run that has just finished
@@ -3900,9 +4039,11 @@ impl LabRuntime {
         .map_err(anyhow::Error::msg)?;
 
         output(format!("first-boot: provisioning {name}...\n"));
-        m.wait_agent_up(m.ready_timeout())
+        let ready = m
+            .wait_agent_up(m.ready_timeout())
             .await
-            .with_context(|| format!("first-boot {name}: agent did not come up"))?;
+            .with_context(|| format!("first-boot {name}: agent did not come up"));
+        restarts.finish(name, ready)?;
 
         // Windows specialize/OOBE can be slow. At the deadline, cancel the
         // script and wait for it and its recordings to finish.
@@ -3915,7 +4056,9 @@ impl LabRuntime {
         let script_output = output.clone();
         // If up abandons this start, the task still owns the claim while
         // cancellation unwinds the script and the runner finalises recordings.
+        let script_resets = restarts.script(name);
         let mut run = tokio::spawn(async move {
+            let _script = script_resets;
             let result = crate::scripting::run_script_source(
                 runtime,
                 first_boot.script.source,
@@ -5793,6 +5936,7 @@ mod tests {
     /// hypervisor, a template or a network.
     struct FakeMachine {
         name: String,
+        resets: Arc<super::super::hypervisor::GuestResets>,
         binaries: Vec<String>,
         kind: MachineKind,
         ready_timeout: Duration,
@@ -6013,6 +6157,7 @@ mod tests {
                 binaries: vec!["sh".to_string()],
                 kind,
                 ready_timeout: Duration::from_secs(300),
+                resets: Arc::default(),
                 boot: Duration::from_millis(0),
                 settle: Duration::from_millis(0),
                 state: tokio::sync::RwLock::new(PowerState::Stopped),
@@ -6265,6 +6410,21 @@ mod tests {
         }
         fn ready_timeout(&self) -> Duration {
             self.ready_timeout
+        }
+
+        async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            Some(self.resets.subscribe())
+        }
+        async fn reboot_guest(
+            &self,
+        ) -> Result<Option<Arc<super::super::hypervisor::RebootRequest>>> {
+            let request = self.resets.request();
+            let resets = self.resets.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                resets.observe();
+            });
+            Ok(Some(request))
         }
 
         async fn state(&self) -> PowerState {
@@ -8184,6 +8344,272 @@ lab "t" {
         );
     }
 
+    async fn wait_with_resets(settle: Duration, resets: u64) -> (String, Result<()>) {
+        wait_during_setup(settle, resets, "", false).await
+    }
+
+    async fn wait_during_setup(
+        settle: Duration,
+        resets: u64,
+        setup: &str,
+        first_boot: bool,
+    ) -> (String, Result<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut m = Arc::into_inner(FakeMachine::new("t", MachineKind::Vm, &sh)).expect("sole");
+        m.settle = settle;
+        m.ready_timeout = Duration::from_secs(3);
+        if first_boot {
+            *m.first_boot.lock().unwrap() = Some("fn main(lab: Lab) { }".into());
+        }
+        std::fs::write(dir.path().join("setup.ws"), "fn main(lab: Lab) { }\n").unwrap();
+        let events = m.resets.clone();
+        let lab = lab_of(
+            dir.path(),
+            &format!(
+                r#"import <vmlab.wcl>
+lab "t" {{
+  vm "t" {{ template = "x86_64/t" {setup} }}
+}}"#
+            ),
+            vec![Arc::new(m)],
+        );
+        // A requested reset arrives after the hook returns, during the wait.
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(|m, _| {
+            Box::pin(async move {
+                let request = m.reboot_guest().await?;
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    drop(request);
+                });
+                Ok(())
+            })
+        }));
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for _ in 0..resets {
+                events.observe();
+            }
+        });
+        let said = Arc::new(std::sync::Mutex::new(String::new()));
+        let lines = said.clone();
+        let sink = Arc::new(move |line: String| lines.lock().unwrap().push_str(&line));
+        let result = lab.up_with(&[], true, sink).await;
+        let output = said.lock().unwrap().clone();
+        (output, result)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_reports_a_restart_before_ready() {
+        let (out, result) = wait_with_resets(Duration::from_secs(2), 1).await;
+        result.unwrap();
+        assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
+        assert_eq!(out.matches("guest restart").count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_coalesced_restarts_without_extending_the_timeout() {
+        let (out, result) = wait_with_resets(Duration::from_millis(3500), 2).await;
+        assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
+        assert!(out.contains("t: guest restart #2 after 1s\n"), "{out}");
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "--wait: t: not ready after 3s (guest restarts: 2)");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_excludes_setup_reboot() {
+        let (out, result) = wait_with_resets(Duration::from_secs(60), 0).await;
+        assert!(!out.contains("restart"), "{out}");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "--wait: t: not ready after 3s"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_reports_restart_before_provisioning() {
+        let (out, result) = wait_during_setup(
+            Duration::from_secs(2),
+            1,
+            r#"provision "setup.ws" { }"#,
+            false,
+        )
+        .await;
+        result.unwrap();
+        assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
+        assert_eq!(out.matches("guest restart").count(), 1);
+        assert!(!out.contains("waiting for t to be ready"), "{out}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_restarts_when_provisioning_never_starts() {
+        let (out, result) = wait_during_setup(
+            Duration::from_secs(60),
+            2,
+            r#"provision "setup.ws" { }"#,
+            false,
+        )
+        .await;
+        assert_eq!(out.matches("guest restart").count(), 2);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "t: not ready after 3s (guest restarts: 2)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_restarts_before_first_boot_agent() {
+        let (out, result) = wait_during_setup(Duration::from_secs(60), 1, "", true).await;
+        assert_eq!(out.matches("guest restart").count(), 1);
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("first-boot t: agent did not come up"),
+            "{error}"
+        );
+        assert!(error.contains("guest restarts: 1"), "{error}");
+    }
+
+    // Drive the guest's reset event from the script's "before" line,
+    // bypassing reboot_guest just as an in-guest reboot command does.
+    async fn script_reboot(first_boot: bool, surrounding_resets: bool) -> (String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut m = Arc::into_inner(FakeMachine::new("box", MachineKind::Vm, &sh)).unwrap();
+        m.ready_timeout = Duration::from_secs(1);
+        *m.boot_ids.lock().unwrap() = vec![Ok("a"), Ok("b")];
+        let setup = if first_boot {
+            *m.first_boot.lock().unwrap() = Some(REBOOT_SCRIPT.into());
+            ""
+        } else {
+            std::fs::write(dir.path().join("setup.ws"), REBOOT_SCRIPT).unwrap();
+            r#"provision "setup.ws" { }"#
+        };
+        let m = Arc::new(m);
+        let lab = lab_of(
+            dir.path(),
+            &format!(
+                r#"import <vmlab.wcl>
+lab "t" {{
+  vm "box" {{ template = "x86_64/t" {setup} }}
+}}"#
+            ),
+            vec![m.clone()],
+        );
+        if surrounding_resets {
+            let events = m.resets.clone();
+            *lab.pre_provision.write().unwrap() = Some(Arc::new(move |_, _| {
+                events.observe();
+                Box::pin(async { Ok(()) })
+            }));
+        }
+        let said = Arc::new(std::sync::Mutex::new(String::new()));
+        let lines = said.clone();
+        let sink = Arc::new(move |line: String| {
+            if line.contains("before a") {
+                m.resets.observe();
+            }
+            if line.contains("after b") {
+                // Fail the final wait after the script has verified the reboot.
+                *m.ready.try_write().unwrap() = false;
+            }
+            if surrounding_resets && line.contains("waiting for box to be ready") {
+                m.resets.observe();
+            }
+            lines.lock().unwrap().push_str(&line);
+        });
+        let err = lab.up_with(&[], true, sink).await.unwrap_err();
+        let out = said.lock().unwrap().clone();
+        assert!(out.contains("before a") && out.contains("after b"), "{out}");
+        (out, err.to_string())
+    }
+
+    #[tokio::test]
+    async fn up_wait_excludes_first_boot_script_reboot() {
+        let (out, err) = script_reboot(true, false).await;
+        assert!(!out.contains("guest restart"), "{out}");
+        assert_eq!(err, "--wait: box: not ready after 1s");
+    }
+
+    #[tokio::test]
+    async fn up_wait_excludes_provision_script_reboot() {
+        let (out, err) = script_reboot(false, false).await;
+        assert!(!out.contains("guest restart"), "{out}");
+        assert_eq!(err, "--wait: box: not ready after 1s");
+    }
+
+    #[tokio::test]
+    async fn up_wait_keeps_resets_on_both_sides_of_a_provision_script() {
+        let (out, err) = script_reboot(false, true).await;
+        assert_eq!(out.matches("guest restart").count(), 2, "{out}");
+        assert!(out.contains("box: guest restart #2"), "{out}");
+        assert_eq!(err, "--wait: box: not ready after 1s (guest restarts: 2)");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_resets_while_another_machine_provisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut a = Arc::into_inner(FakeMachine::never_ready("a", MachineKind::Vm, &sh)).unwrap();
+        a.ready_timeout = Duration::from_secs(3);
+        let events = a.resets.clone();
+        timed_script(dir.path(), "b", 0);
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+  vm "a" { template = "x86_64/t" }
+  vm "b" { template = "x86_64/t" provision "b.ws" { } }
+}"#,
+            vec![Arc::new(a), FakeMachine::new("b", MachineKind::Vm, &sh)],
+        );
+        let started = Arc::new(tokio::sync::Barrier::new(2));
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(move |_, _| {
+            let started = started.clone();
+            Box::pin(async move {
+                started.wait().await;
+                Ok(())
+            })
+        }));
+        let (sink, said) = numbered(&sh);
+        let output = Arc::new(move |line: String| {
+            if line.contains("b-begin") || line.contains("waiting for a to be ready") {
+                events.observe();
+            }
+            sink(line);
+        });
+        let err = lab.up_with(&[], true, output).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--wait: a: not ready after 3s (guest restarts: 2)"
+        );
+        assert!(said_at(&said, "a: guest restart #1") < said_at(&said, "a: guest restart #2"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_resets_before_a_dependent_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let db = FakeMachine::never_ready("db", MachineKind::Vm, &sh);
+        let events = db.resets.clone();
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+  vm "db" { template = "x86_64/t" }
+  vm "app" { template = "x86_64/t" depends_on = ["db"] }
+}"#,
+            vec![db, FakeMachine::new("app", MachineKind::Vm, &sh)],
+        );
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(move |_, _| {
+            events.observe();
+            Box::pin(async { Ok(()) })
+        }));
+        let (sink, said) = numbered(&sh);
+        let err = lab.up_with(&[], true, sink).await.unwrap_err();
+        assert!(err.to_string().contains("guest restarts: 1"), "{err}");
+        said_at(&said, "db: guest restart #1");
+    }
+
     /// `up --wait` fails, naming the machine, when a guest does not become
     /// ready within its ready timeout.
     #[tokio::test]
@@ -9217,7 +9643,8 @@ fn main(lab: Lab) {
             }
             sink(line);
         });
-        let mut run = std::pin::pin!(lab.run_first_boot(&m, &output));
+        let restarts = UpRestarts::default();
+        let mut run = std::pin::pin!(lab.run_first_boot(&m, &output, &restarts));
         tokio::select! {
             result = &mut run => panic!("first boot finished before reaching the gate: {result:?}"),
             entered = at_gate => entered.unwrap(),

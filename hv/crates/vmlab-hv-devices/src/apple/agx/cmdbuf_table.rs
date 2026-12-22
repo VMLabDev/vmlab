@@ -95,6 +95,8 @@ pub static PRIMITIVE: Enum = Enum {
         ("Triangles", 0x6),
         ("Triangle strip", 0x9),
         ("Triangle fan", 0xb),
+        // G61 (card #2943), TR: no public source names it.
+        ("Rectangles", 0xd),
         ("Quads", 0xe),
         ("Quad strip", 0xf),
     ],
@@ -106,6 +108,10 @@ pub static OBJECT_TYPE: Enum = Enum {
         ("Line", 0x1),
         ("Point sprite UV=10", 0x2),
         ("Point sprite UV=01", 0x4),
+        // G44 (card #2943), TR: Mesa says that a rectangle type exists,
+        // without its number. PowerVR's name for 7, a tessellated object
+        // with no geometry shader, does not fit the draws that have it.
+        ("Rectangle", 0x7),
     ],
 };
 pub static LAYOUT: Enum = Enum {
@@ -139,6 +145,8 @@ pub static CHANNELS: Enum = Enum {
         ("R32G32B32A32", 0x38),
         ("GBGR 422", 0x40),
         ("BGRG 422", 0x41),
+        // G52 (card #2943), TR: no public source names it.
+        ("Two planes 420", 0x42),
         ("PVRTC 2bpp", 0x50),
         ("PVRTC 4bpp", 0x51),
         ("ETC2 RGB8", 0x58),
@@ -694,6 +702,10 @@ pub static STRUCTS: [Struct; 84] = [
         fields: &[
             f("Cull front", 0, 1, Kind::Bool, Modifier::None, None),
             f("Cull back", 1, 1, Kind::Bool, Modifier::None, None),
+            // G51 (card #2938), TR: named by PowerVR's `STATE_PPP_CTRL`
+            // (`wclampen`, `pretransform`), not by Mesa's `cmdbuf.xml`.
+            f("Clamp W", 5, 1, Kind::Bool, Modifier::None, None),
+            f("Pretransform", 6, 1, Kind::Bool, Modifier::None, None),
             f("Flat shading vertex", 7, 2, Kind::Enum(&PPP_VERTEX), Modifier::None, None),
             f("Depth clip", 10, 1, Kind::Bool, Modifier::None, None),
             f("Depth clamp", 11, 1, Kind::Bool, Modifier::None, None),
