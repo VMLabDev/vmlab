@@ -2023,6 +2023,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // window server's draws. Mesa's table and the applegpu
             // documentation both give that form and name no bit past 61.
             .unread("64")
+            // G81 (card #2943): bit 72 of the 10-byte form stays refused.
+            // The 26 programs that a boot of 13.5 listed with it each have
+            // four loads of one tile offset, one for each combination of
+            // the bits 64 and 72. So the two seem to select one of four.
             .done(),
         Spec::new(Op::SampleMask, "sample_mask", (4, 4))
             .exact("0:7", "11000001")
@@ -2773,6 +2777,17 @@ mod tests {
             "3680c0000108d000",
             52,
         );
+    }
+
+    #[test]
+    fn bit_72_of_ld_tile_is_refused() {
+        // G81 (card #2943, GPU YC18): with bit 64 it seems to select one of
+        // four loads, so to ignore it could give wrong pixels. The
+        // word is our own: Mesa's `ld_tile r4l_r4h, 0, 255, 0, u8norm, yz`
+        // in the 10-byte form, with that bit set.
+        assert!(decode_one(&hex("4990000468fc00030000"), 0).is_ok());
+        let e = decode_one(&hex("4990000468fc00030001"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 72, .. }), "{e}");
     }
 
     #[test]

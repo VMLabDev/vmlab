@@ -50,9 +50,9 @@
 //!
 //! `st_var` is of the vertex stage ([`super::vertex`], GZ7b).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::{Class, Stage, TranslateError, Tx, class_type, outside, vec4};
+use super::{Class, Stage, TranslateError, Tx, class_type, flow, outside, vec4};
 use crate::isa::{Instr, Kind, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -158,6 +158,48 @@ pub(super) struct FragState {
     nan_failed: Option<Id>,
     /// GZ33z: the `SampleMask` input (`gl_SampleMaskIn`).
     sample_mask_in: Option<Id>,
+    /// G43: the offsets of the `ld_tile`s whose coordinate is register 0's
+    /// pair before anything wrote it ([`unwritten_pair_loads`]).
+    own_loads: HashSet<usize>,
+}
+
+/// G43 (card #2943, GPU YC18, question 17 of the operator), mark TR: the
+/// offsets of the `ld_tile`s of a main part whose coordinate is the whole
+/// 16-bit pair at register 0 while nothing of the part has written either
+/// half. The pair holds the invocation's own position when the shader
+/// starts, or the load does not read it, as G17 found for a store; both
+/// readings give the own pixel. A control flow instruction writes the low
+/// half, its nesting counter. In a loop a write later in the code comes
+/// before the load of the next pass, so it counts too. The preamble runs
+/// once for the draw with registers of its own, so its writes do not count.
+fn unwritten_pair_loads(code: &[Instr]) -> HashSet<usize> {
+    let writes = |i: &Instr| {
+        flow::is_flow(i.op)
+            || i.dests
+                .iter()
+                .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h < 2))
+    };
+    let first = code.iter().position(writes).unwrap_or(code.len());
+    let looped = |at: usize| {
+        code.iter().any(|j| {
+            j.op == Op::JmpAny
+                && j.offset >= code[at].offset
+                && flow::jump_target(j) <= code[at].offset as i64
+        })
+    };
+    code.iter()
+        .enumerate()
+        .filter(|(n, i)| {
+            // The load reads its coordinate before it writes its own result.
+            i.op == Op::LdTile
+                && *n <= first
+                && !looped(*n)
+                && i.srcs[0].kind == Kind::Reg
+                && i.srcs[0].size == 16
+                && i.srcs[0].halves().eq([0, 1])
+        })
+        .map(|(_, i)| i.offset)
+        .collect()
 }
 
 /// Where an iterator interpolates.
@@ -641,6 +683,7 @@ impl Tx<'_> {
     /// Load the colour output of every render target that `code` reads
     /// with `ld_tile` from its input attachment, at the start.
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        self.fs.own_loads = unwritten_pair_loads(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             let offset = ins.immediate("offset").unwrap_or(0) as u32;
             let rt = self.render_target(offset).ok_or_else(|| {
@@ -746,10 +789,11 @@ impl Tx<'_> {
         // G43 of YC14 (card #2928, Q13 = O1): a load is taken at the
         // invocation's own pixel only, which the immediate 0 is. Mesa sets
         // the register case of the coordinate (bit 55) for a pixel that the
-        // program names. No source says that a register is ignored in a
-        // load, as G17 found for a store, so it is refused, by its number.
+        // program names, so a register is refused, by its number, but for
+        // the pair at register 0 that nothing wrote ([`unwritten_pair_loads`]).
         match coord.kind {
             Kind::Imm if coord.value == 0 => {}
+            Kind::Reg if self.fs.own_loads.contains(&ins.offset) => {}
             Kind::Reg => {
                 return Err(format!(
                     "at the pixel that register {} names: only the \

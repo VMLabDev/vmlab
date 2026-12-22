@@ -889,24 +889,63 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
 
-/// G43 of card #2928 (GPU YC14, Q13 = O1): a tile load whose coordinate is
-/// a register (bit 55) is refused, and the refusal names the register; the
-/// same load with the immediate 0 is at the invocation's own pixel. The
-/// word is Mesa's `LOAD_YZ` with bit 55 set.
+/// G43 (card #2943, question 17 of the operator), mark TR: a tile load
+/// whose coordinate is the whole pair at register 0 (bit 55), which nothing
+/// wrote before it, is at the invocation's own pixel, as with the immediate
+/// 0. A pair of another register, one that a register write or the nesting
+/// counter wrote in part, and one that a later pass of a loop reads after a
+/// write are refused by the register's number. The words are Mesa's
+/// `LOAD_YZ` with bit 55 set, and Mesa's `ldimm`, `if`, `pop_exec` and
+/// `jmp_any`.
 #[test]
-fn a_tile_load_at_a_pixel_a_register_names_is_refused_with_the_register() {
-    const EXPLICIT: &str = "4910000468fc8003";
+fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    // Bit 17: the pair at register 2.
+    const PAIR_2: &str = "4910020468fc8003";
+    // `ld_tile` of the pair at register 0 into that same pair.
+    const INTO_0: &str = "4900000468fc8003";
+    const LDIMM_R0L: &str = "62000000";
+    const LDIMM_R0H: &str = "62020000";
+    const LDIMM_R4L: &str = "62100000";
+    // `if r0, 0, 1, ieq` and `pop_exec 1`.
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
     let b = bindings(Vec::new());
-    let program = from_parts(&hex(&["480c0000", LOAD_YZ, "8800"]), None).unwrap();
-    translate(&program, Stage::Fragment, &b).unwrap();
-    let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
-    let coord = &program.main[1].srcs[0];
-    assert_eq!(coord.kind, crate::isa::Kind::Reg);
-    let why = translate(&program, Stage::Fragment, &b)
-        .unwrap_err()
-        .to_string();
-    let words = format!("ld_tile: at the pixel that register {} names", coord.value);
-    assert!(why.contains(&words), "{why}");
+    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
+    let run = |main: &[&str]| {
+        translate(&program(main), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let coord = program(&[OWN, "8800"]).main[0].srcs[0];
+    assert_eq!(
+        (coord.kind, coord.value, coord.size, coord.count),
+        (crate::isa::Kind::Reg, 0, 16, 2)
+    );
+    let half = |w: &str| program(&[w, "8800"]).main[0].dests[0];
+    assert_eq!((half(LDIMM_R0L).value, half(LDIMM_R0L).size), (0, 16));
+    assert_eq!((half(LDIMM_R0H).value, half(LDIMM_R0H).size), (1, 16));
+    assert_eq!(program(&[INTO_0, "8800"]).main[0].dests[0].value, 0);
+
+    // The same module as at the immediate 0, also after a write elsewhere.
+    for before in [&["480c0000"][..], &["480c0000", LDIMM_R4L]] {
+        let at = |load| run(&[before, &[load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ));
+    }
+    run(&["480c0000", INTO_0, "8800"]).unwrap();
+
+    let refused = |main: &[&str], register: u32| {
+        let why = run(main).unwrap_err();
+        let words = format!("ld_tile: at the pixel that register {register} names");
+        assert!(why.contains(&words), "{main:?}: {why}");
+    };
+    refused(&["480c0000", PAIR_2, "8800"], 2);
+    refused(&["480c0000", LDIMM_R0L, OWN, "8800"], 0);
+    refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
+    refused(&["480c0000", INTO_0, OWN, "8800"], 0);
+    refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
+    // `jmp_any` back over the load and a write after it, 12 bytes.
+    refused(&["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"], 0);
 }
 
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of

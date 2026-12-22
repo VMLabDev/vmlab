@@ -528,7 +528,7 @@ fn bit_7_of_cull_2_is_taken_unread() {
         assert_eq!(u.get(f), 0, "{f}");
     }
     // Its neighbours stay refused.
-    for bit in [6, 8] {
+    for bit in [4, 6] {
         let mut bytes = s.pack(&[]);
         put(&mut bytes, bit, 1, 1);
         assert!(s.unpack(&bytes).is_err(), "Cull 2 bit {bit}");
@@ -600,13 +600,49 @@ fn bits_8_to_11_of_fragment_face_2_are_taken_unread() {
     bits_are_unread("Fragment face 2", &values, &[8, 9, 10, 11], &[7, 12, 27]);
 }
 
+/// G60 (card #2943, GPU YC18, Q9 = O1 and question 19 of the operator),
+/// mark TR: fourteen more bits of `Cull 2`, which no field of Mesa's
+/// `cmdbuf.xml` covers, are taken unread by the reader. Seen in the PPP
+/// records of the window server's draws of rectangles. The word is our own.
+#[test]
+fn the_bits_of_cull_2_beside_its_fields_are_taken_unread() {
+    let values = [("Clamp W", 1), ("Needs Primitive ID", 1)];
+    let bits = [3, 8, 10, 13, 14, 15, 18, 19, 20, 21, 25, 26, 27, 28];
+    bits_are_unread("Cull 2", &values, &bits, &[2, 11, 16, 22, 24, 29]);
+}
+
+/// G44 and G61 (card #2943, GPU YC18), mark TR: the object type and the
+/// primitive of the window server's rectangles have a name. The values
+/// beside them stay without one.
+#[test]
+fn the_rectangles_have_an_object_type_and_a_primitive() {
+    assert_eq!(cmdbuf::OBJECT_TYPE.name_of(0x7), Some("Rectangle"));
+    assert_eq!(cmdbuf::OBJECT_TYPE.name_of(0x6), None);
+    assert_eq!(cmdbuf::PRIMITIVE.name_of(0xd), Some("Rectangles"));
+    assert_eq!(cmdbuf::PRIMITIVE.name_of(0xc), None);
+}
+
 /// The bits taken unread, all of them: a new one is a decision.
 #[test]
 fn the_unread_bits_are_those_the_operator_took() {
     assert_eq!(
         cmdbuf::UNREAD,
         &[
+            ("Cull 2", 3),
             ("Cull 2", 7),
+            ("Cull 2", 8),
+            ("Cull 2", 10),
+            ("Cull 2", 13),
+            ("Cull 2", 14),
+            ("Cull 2", 15),
+            ("Cull 2", 18),
+            ("Cull 2", 19),
+            ("Cull 2", 20),
+            ("Cull 2", 21),
+            ("Cull 2", 25),
+            ("Cull 2", 26),
+            ("Cull 2", 27),
+            ("Cull 2", 28),
             ("Fragment control", 20),
             ("Fragment control", 23),
             ("Fragment face", 28),
