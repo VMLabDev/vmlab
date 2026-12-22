@@ -101,6 +101,9 @@ fn measured() -> Vec<(&'static str, Target)> {
     let mut compressed = tiled(Format::Bgra8Unorm, 1920, 1080);
     // Behind the texels, in a page of its own.
     compressed.view.meta = Some(VA + compressed.span() as u64);
+    // The two planes of G162, the second behind the rows of the first.
+    let mut planes = tiled(Format::Bgr10A8Planes, 1920, 1080);
+    planes.view.alpha_plane = Some(VA + 1920 * 4 * 1088);
     let strip = Layout::Linear { stride: 7680 };
     vec![
         (
@@ -109,6 +112,7 @@ fn measured() -> Vec<(&'static str, Target)> {
         ),
         ("tiled", tiled(Format::Bgra8Unorm, 1920, 1080)),
         ("tiled, compressed", compressed),
+        ("two planes", planes),
         ("tiled, 8 bytes", tiled(Format::Rgba16Float, 1920, 1080)),
         ("tiled", tiled(Format::Bgra8Unorm, 2056, 1216)),
         ("tiled, small", tiled(Format::Bgra8Unorm, 242, 137)),
@@ -127,8 +131,16 @@ fn a_target_of_a_desktops_size_is_written_back_with_the_same_bytes() {
         return;
     }
     for (what, target) in measured() {
-        let len = target.span() + target.meta_bytes();
+        // To the end of the texels, of the second plane where there is one.
+        let last = target.planes().pop().unwrap();
+        let texels = (last.address - VA) as usize + last.span();
+        let len = texels + target.meta_bytes();
         let mut before = pattern(len);
+        if let Some(alpha) = target.view.alpha_plane {
+            // A word of the first plane has 30 bits of colour.
+            let words = &mut before[..(alpha - VA) as usize];
+            words.iter_mut().skip(3).step_by(4).for_each(|b| *b &= 0x3f);
+        }
         if target.format == Format::Rgba16Float {
             // No half is a NaN, whose bits a host may change.
             before
@@ -138,7 +150,7 @@ fn a_target_of_a_desktops_size_is_written_back_with_the_same_bytes() {
                 .for_each(|b| *b &= 0xbf);
         }
         // The metadata of a fresh image: every tile holds its texels.
-        before[target.span()..].fill(0);
+        before[texels..].fill(0);
         let mut times = Vec::new();
         for _ in 0..3 {
             write(&memory, &before);
@@ -146,7 +158,7 @@ fn a_target_of_a_desktops_size_is_written_back_with_the_same_bytes() {
             times.push(renderer.preserve(&mut users, SLOT, &[target]).unwrap());
             let after = read(&memory, len);
             assert!(
-                after[..target.span()] == before[..target.span()],
+                after[..texels] == before[..texels],
                 "{what}: the bytes changed"
             );
         }

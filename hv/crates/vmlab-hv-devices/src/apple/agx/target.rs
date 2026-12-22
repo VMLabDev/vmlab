@@ -1244,6 +1244,7 @@ impl Target {
     /// green, blue and alpha as half floats.
     pub fn join(colour: &[u8], alpha: &[u8], packed: &mut [u8]) {
         let words = colour.as_chunks::<COLOUR_BYTES>().0;
+        let tables = super::xr::Tables::get();
         for ((out, word), a) in packed
             .as_chunks_mut::<8>()
             .0
@@ -1251,7 +1252,7 @@ impl Target {
             .zip(words)
             .zip(alpha)
         {
-            *out = super::xr::halves(super::xr::rgba(*word, *a));
+            *out = tables.halves(*word, *a);
         }
     }
 
@@ -1259,12 +1260,12 @@ impl Target {
     /// [`Target::join`].
     pub fn split(packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let texels = packed.as_chunks::<8>().0;
-        let mut colour = Vec::with_capacity(texels.len() * COLOUR_BYTES);
-        let mut alpha = Vec::with_capacity(texels.len());
-        for texel in texels {
-            let (word, a) = super::xr::planes(super::xr::floats(*texel));
-            colour.extend_from_slice(&word);
-            alpha.push(a);
+        let tables = super::xr::Tables::get();
+        let mut colour = vec![0; texels.len() * COLOUR_BYTES];
+        let mut alpha = vec![0; texels.len()];
+        let words = colour.as_chunks_mut::<COLOUR_BYTES>().0;
+        for ((word, a), texel) in words.iter_mut().zip(&mut alpha).zip(texels) {
+            (*word, *a) = tables.planes(*texel);
         }
         (colour, alpha)
     }
