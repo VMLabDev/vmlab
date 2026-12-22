@@ -2415,8 +2415,7 @@ fn shader(
 /// streams, each with one such draw). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `kill`, and `elide` on either, stay refused by
-/// the translation.
+/// returned. `iter` with `kill` stays refused by the translation.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -2441,13 +2440,15 @@ pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usi
 /// name 742 times, once G25 was taken). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `elide` stays refused by the translation.
-pub fn iterproj_elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+/// returned. G80 (card #2943, question 20 = option 1 of the operator, mark
+/// TR): so is `iter` with it, which was refused until then.
+pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
     for ins in parts
         .flatten()
-        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+        .filter(|i| matches!(i.op, Op::Iterproj | Op::Iter))
     {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "elide" && *value != 0 {
@@ -2514,10 +2515,10 @@ fn build(
                 "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
             );
         }
-        let elided = iterproj_elide_unread(&mut program);
+        let elided = elide_unread(&mut program);
         if elided > 0 {
             log::debug!(
-                "apple/agx: {what} at {va:#x}: {elided} iterproj with elide taken without it (G28, TR)"
+                "apple/agx: {what} at {va:#x}: {elided} iter or iterproj with elide taken without it (G28, G80, TR)"
             );
         }
     }
