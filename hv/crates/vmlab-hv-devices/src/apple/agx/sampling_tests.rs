@@ -643,15 +643,15 @@ fn a_sampler_of_unnormalised_coordinates_is_refused_on_an_array_a_cube_and_3d() 
     };
     let flat = sampler_of(&[dim("2d")]);
     assert!(flat.plain_2d);
-    check_views(&pixel, &flat).unwrap();
+    check_views(&pixel, flat.plain_2d).unwrap();
     for name in ["2d_array", "cube", "3d"] {
         let other = sampler_of(&[dim(name)]);
-        let why = check_views(&pixel, &other).unwrap_err();
+        let why = check_views(&pixel, other.plain_2d).unwrap_err();
         assert!(
             why.contains("unnormalised") && why.contains("array"),
             "{why}"
         );
-        check_views(&plain, &other).unwrap();
+        check_views(&plain, other.plain_2d).unwrap();
     }
 }
 

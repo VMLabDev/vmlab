@@ -2459,7 +2459,7 @@ pub fn background_samplers(
             Ok(SamplerUse {
                 binding: s.binding,
                 sampler: one(s.slot)
-                    .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+                    .and_then(|h| sampling::check_views(&h, s.plain_2d).map(|()| h))
                     .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
         })
@@ -3457,7 +3457,7 @@ pub fn sampled(
     for s in &i.samplers {
         let ss = s.slot;
         let sampler = one(users, ss)
-            .and_then(|h| sampling::check_views(&h, s).map(|()| h))
+            .and_then(|h| sampling::check_views(&h, s.plain_2d).map(|()| h))
             .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
             binding: s.binding,
@@ -3472,7 +3472,11 @@ pub fn sampled(
         let mut out = Vec::with_capacity(i.heap_samplers as usize);
         for ss in 0..i.heap_samplers {
             out.push(match slot_va(&words.samplers, ss, stride) {
-                Some(_) => Some(one(users, ss).map_err(|e| format!("{what}, sampler {ss}: {e}"))?),
+                Some(_) => Some(
+                    one(users, ss)
+                        .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
+                        .map_err(|e| format!("{what}, sampler {ss}: {e}"))?,
+                ),
                 None => None,
             });
         }
@@ -3650,6 +3654,10 @@ pub fn table_parts(
         samplers: table_samplers_of(table, i.table_samplers).map_err(|e| format!("{what}: {e}"))?,
         ..TableParts::default()
     };
+    for (n, h) in out.samplers.iter().enumerate() {
+        sampling::check_views(h, !i.table_sampler_other_views)
+            .map_err(|e| format!("{what}, computed sampler {n}: {e}"))?;
+    }
     // GZ28v: a program whose computed state stores are all samplers
     // declares no image table.
     if table.textures.is_empty() && i.table_image.is_none() {

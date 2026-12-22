@@ -465,6 +465,10 @@ pub struct Interface {
     /// element `i` slot `i`, not the job's heap (GZ24,
     /// [`Bindings::bound_samplers`]).
     pub heap_bound: bool,
+    /// A sample whose sampler is an element of that array, which a register
+    /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
+    /// host allows no sampler of unnormalised coordinates there.
+    pub heap_other_views: bool,
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,
@@ -481,6 +485,10 @@ pub struct Interface {
     /// The size of the array of the table's samplers at
     /// [`SAMPLER_TABLE_BINDING`] (GZ28v); 0 when the module declares none.
     pub table_samplers: u32,
+    /// A sample whose sampler is an element of that array is of a view that
+    /// is not a plain 2D one (N1 of #2944), as
+    /// [`Interface::heap_other_views`].
+    pub table_sampler_other_views: bool,
     /// The module has samples at a computed offset: its push constants
     /// are [`COMPUTED_PUSH_BYTES`], with the table's keys and the probe's
     /// buffer, and a draw of it runs the probe first (GZ24).
