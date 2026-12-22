@@ -95,6 +95,14 @@ apk_cache="$(realpath -- "$apk_cache")"
 [ -n "$apk_cache" ] && [ "$apk_cache" != / ] || exit 1
 mounts+=(-v "$apk_cache:/var/cache/vmlab-apk")
 env_args+=(-e VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk)
+# The verified source archives of build/hv.py (`source_cache`), which checks
+# each one against its pin at every use.
+source_cache="${VMLAB_SOURCE_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME:?}/.cache}/vmlab/sources}"
+mkdir -p -- "$source_cache"
+source_cache="$(realpath -- "$source_cache")"
+[ -n "$source_cache" ] && [ "$source_cache" != / ] || exit 1
+mounts+=(-v "$source_cache:/var/cache/vmlab-sources")
+env_args+=(-e VMLAB_SOURCE_CACHE_DIR=/var/cache/vmlab-sources)
 [[ -z "${SOURCE_DATE_EPOCH:-}" ]] || env_args+=(-e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH")
 
 # Root for the chown alone; everything after setpriv runs as the host uid:gid.

@@ -1,11 +1,16 @@
 """Exercise the release desktop payload and the real per-user installer."""
 
+import bz2
 import configparser
+import contextlib
+import gzip
 import hashlib
+import io
 import os
 import json
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -42,26 +47,26 @@ print(json.dumps([str(hv['CACHE']), str(ipxe['PROFILES']['hv']['output']),
         self.assertTrue(any(patch.name.startswith("0003-") for patch in hv.PATCHES))
 
     def test_virgl_cache_key_changes_with_the_pin_and_the_patch_set(self):
-        key = hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS)
+        key = hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_TAR_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS)
         self.assertEqual(key, hv.CACHE_KEY)
-        self.assertNotEqual(hv.cache_key("9.9.9", hv.VIRGL_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS), key)
+        self.assertNotEqual(hv.cache_key("9.9.9", hv.VIRGL_TAR_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS), key)
         self.assertNotEqual(hv.cache_key(hv.VIRGL_VERSION, "0" * 64, hv.PATCHES, hv.VIRGL_MESON_OPTIONS), key)
-        self.assertNotEqual(hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_SHA256, hv.PATCHES[:-1], hv.VIRGL_MESON_OPTIONS), key)
+        self.assertNotEqual(hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_TAR_SHA256, hv.PATCHES[:-1], hv.VIRGL_MESON_OPTIONS), key)
         with tempfile.TemporaryDirectory() as temporary:
             edited = Path(temporary) / hv.PATCHES[-1].name
             edited.write_bytes(hv.PATCHES[-1].read_bytes() + b"\n")
             self.assertNotEqual(
-                hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_SHA256, [*hv.PATCHES[:-1], edited], hv.VIRGL_MESON_OPTIONS), key)
+                hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_TAR_SHA256, [*hv.PATCHES[:-1], edited], hv.VIRGL_MESON_OPTIONS), key)
 
     def test_virgl_cache_key_changes_with_a_meson_option(self):
         """Review install-release-2 F13: a commit that changes one meson option
         must not get the libraries of the earlier build."""
-        key = hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS)
+        key = hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_TAR_SHA256, hv.PATCHES, hv.VIRGL_MESON_OPTIONS)
         self.assertEqual(key, hv.CACHE_KEY)
         changed = [*hv.VIRGL_MESON_OPTIONS[:-1], hv.VIRGL_MESON_OPTIONS[-1] + "x"]
         for options in (changed, hv.VIRGL_MESON_OPTIONS[:-1], [*hv.VIRGL_MESON_OPTIONS, "-Dextra=true"]):
             self.assertNotEqual(
-                hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_SHA256, hv.PATCHES, options), key, options)
+                hv.cache_key(hv.VIRGL_VERSION, hv.VIRGL_TAR_SHA256, hv.PATCHES, options), key, options)
 
     def virgl_cache(self, root):
         """`hv` with its cache under `root`, pkg-config stubbed, and a
@@ -152,11 +157,11 @@ print(json.dumps([str(hv['CACHE']), str(ipxe['PROFILES']['hv']['output']),
     def test_the_pin_file_is_the_one_definition(self):
         pins = tomllib.loads((hv.ROOT / "build/hv-pins.toml").read_text())
         self.assertEqual(hv.VIRGL_VERSION, pins["virglrenderer"]["version"])
-        self.assertEqual(hv.VIRGL_SHA256, pins["virglrenderer"]["sha256"])
+        self.assertEqual(hv.VIRGL_TAR_SHA256, pins["virglrenderer"]["tar-sha256"])
         # Nothing else carries the pin.
         for consumer in ("e2e/Dockerfile", "build/Dockerfile", ".github/workflows/ci.yml"):
             text = (hv.ROOT / consumer).read_text()
-            self.assertNotIn(hv.VIRGL_SHA256, text, consumer)
+            self.assertNotIn(hv.VIRGL_TAR_SHA256, text, consumer)
             self.assertNotIn(f"virglrenderer-{hv.VIRGL_VERSION}", text, consumer)
         # Each install names a package once, and both share the virgl group.
         for groups in (("virgl", "hypervisor", "release"), ("virgl", "hypervisor", "test")):
@@ -243,6 +248,107 @@ print(json.dumps([str(hv['CACHE']), str(ipxe['PROFILES']['hv']['output']),
             result = subprocess.run([stage / "install-viewer-icons.sh"], env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / "data").exists())
+
+
+def small_tar(text):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        info = tarfile.TarInfo("source-1/file")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    return raw.getvalue()
+
+
+class SourceTarTest(unittest.TestCase):
+    """The pin names the unpacked tar. curl reads a file:// address here."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.served = root / "served"
+        self.cache = root / "cache"
+        self.tar = small_tar(b"pinned\n")
+        self.sha256 = hashlib.sha256(self.tar).hexdigest()
+        self.copy = self.cache / f"source-1-{self.sha256}.tar"
+        env = mock.patch.dict(os.environ, {"VMLAB_SOURCE_CACHE_DIR": str(self.cache)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def fetch(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return hv.source_tar("source-1", self.served.as_uri(), self.sha256)
+
+    def refused(self):
+        with self.assertRaises(RuntimeError) as raised:
+            self.fetch()
+        self.assertFalse(self.copy.exists())
+        self.assertIn(self.served.as_uri(), str(raised.exception))
+        return str(raised.exception)
+
+    def test_the_same_tar_is_taken_in_any_compression(self):
+        for compress in (gzip.compress, bz2.compress, hv.lzma.compress, bytes):
+            with self.subTest(compress=compress):
+                self.copy.unlink(missing_ok=True)
+                self.served.write_bytes(compress(self.tar))
+                self.assertEqual(self.fetch(), self.tar)
+                self.assertEqual([path.name for path in self.cache.iterdir()], [self.copy.name])
+                self.assertEqual(self.copy.read_bytes(), self.tar)
+
+    def test_other_contents_are_refused(self):
+        other = small_tar(b"other\n")
+        for compress, kind in ((gzip.compress, "gzip"), (bz2.compress, "bzip2")):
+            with self.subTest(kind=kind):
+                served = compress(other)
+                self.served.write_bytes(served)
+                message = self.refused()
+                for part in (f" {kind},", self.sha256, hashlib.sha256(other).hexdigest(),
+                             hashlib.sha256(served).hexdigest()):
+                    self.assertIn(part, message)
+
+    def test_what_is_no_whole_archive_is_refused(self):
+        for served, kind in ((b"", "0 bytes, no known archive"),
+                             (b"<!DOCTYPE html><html>", "<!DOCTYPE html>"),
+                             (gzip.compress(self.tar)[:-12], "damaged gzip"),
+                             (bz2.compress(self.tar)[:-12], "damaged bzip2")):
+            with self.subTest(kind=kind):
+                self.served.write_bytes(served)
+                self.assertIn(kind, self.refused())
+        self.served.write_bytes(gzip.compress(self.tar))
+        with mock.patch.object(hv, "SOURCE_TAR_LIMIT", len(self.tar) - 1):
+            self.assertIn("gzip of more than", self.refused())
+
+    def test_a_failed_download_names_the_address(self):
+        self.assertIn("cannot download", self.refused())
+
+    def test_the_copy_of_the_host_needs_no_server(self):
+        self.served.write_bytes(gzip.compress(self.tar))
+        self.fetch()
+        self.served.unlink()
+        self.assertEqual(self.fetch(), self.tar)
+
+    def test_a_damaged_copy_is_downloaded_again(self):
+        self.served.write_bytes(bz2.compress(self.tar))
+        self.cache.mkdir()
+        for damaged in (b"", self.tar[:-1], small_tar(b"planted\n")):
+            self.copy.write_bytes(damaged)
+            self.assertEqual(self.fetch(), self.tar)
+            self.assertEqual(self.copy.read_bytes(), self.tar)
+        # With no server a damaged copy is not taken either.
+        self.copy.write_bytes(b"damaged")
+        self.served.unlink()
+        with self.assertRaises(RuntimeError):
+            self.fetch()
+
+    def test_a_copy_that_cannot_be_kept_does_not_stop_the_build(self):
+        self.served.write_bytes(gzip.compress(self.tar))
+        self.cache.write_text("not a directory")
+        self.assertEqual(self.fetch(), self.tar)
+
+    def test_the_cache_is_outside_the_checkout_and_the_target_root(self):
+        with mock.patch.dict(os.environ, {"VMLAB_SOURCE_CACHE_DIR": "", "XDG_CACHE_HOME": "/x",
+                                          "VMLAB_TARGET_ROOT": "/t"}):
+            self.assertEqual(hv.source_cache(), Path("/x/vmlab/sources"))
 
 
 if __name__ == "__main__":

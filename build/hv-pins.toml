@@ -8,9 +8,13 @@
 version = "1.3.0"
 # `{version}` is filled in from above.
 url = "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/{version}/virglrenderer-{version}.tar.gz"
-sha256 = "065bc56e89e6f631f96101cd62eba0748e48eb888b434edc86e89d05395e76f3"
+# The SHA-256 of the unpacked tar. The server compresses the archive when it
+# is asked for it, and can change how: only the tar inside is stable. It is
+#   git archive --prefix=virglrenderer-1.3.0/ 1.3.0 | sha256sum
+# of the tag 1.3.0, commit ca50e008863837e094747a69974dde3ae148aeaa.
+tar-sha256 = "dd03060a74c49831835d9a980b2f5cda2b6a7c280f98c07708c7b6587ab4a392"
 # Applied after patches/virglrenderer/*.patch (D15), in name order. The
-# version, the sha256, the patch set and these options make up the cache key.
+# version, the tar-sha256, the patch set and these options make up the cache key.
 meson-options = ["--libdir=lib", "--buildtype=release", "-Dvenus=true", "-Dtests=false"]
 
 # Ubuntu 24.04 and Debian trixie packages, in groups. Each install takes

@@ -2,9 +2,12 @@
 """Build the in-tree hypervisor and its relocatable release bundle."""
 
 import argparse
+import bz2
 import contextlib
 import gzip
 import hashlib
+import io
+import lzma
 import os
 from pathlib import Path
 import re
@@ -13,13 +16,14 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
+import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = "https://github.com/VMLabDev/vmlab.git"
 # The one definition of the virglrenderer pin and the native packages (D12).
 PINS = tomllib.loads((ROOT / "build/hv-pins.toml").read_text())
 VIRGL_VERSION = PINS["virglrenderer"]["version"]
-VIRGL_SHA256 = PINS["virglrenderer"]["sha256"]
+VIRGL_TAR_SHA256 = PINS["virglrenderer"]["tar-sha256"]
 VIRGL_URL = PINS["virglrenderer"]["url"].format(version=VIRGL_VERSION)
 VIRGL_MESON_OPTIONS = PINS["virglrenderer"]["meson-options"]
 PATCHES = sorted((ROOT / "patches/virglrenderer").glob("*.patch"))
@@ -34,15 +38,15 @@ def options_digest(options):
     return hashlib.sha256(b"".join(option.encode() + b"\0" for option in options)).hexdigest()
 
 
-def cache_key(version, sha256, patches, options):
+def cache_key(version, tar_sha256, patches, options):
     """The virglrenderer build's identity: a new pin, patch set or meson
     option is a new key. The compiler is not in it: a build that must not
     inherit one (a release) does not read the cache at all (`package_virgl`)."""
-    return f"virglrenderer-{version}-{sha256}-{patch_digest(patches)}-{options_digest(options)[:16]}"
+    return f"virglrenderer-{version}-{tar_sha256}-{patch_digest(patches)}-{options_digest(options)[:16]}"
 
 
 PATCH_SHA256 = patch_digest(PATCHES)
-CACHE_KEY = cache_key(VIRGL_VERSION, VIRGL_SHA256, PATCHES, VIRGL_MESON_OPTIONS)
+CACHE_KEY = cache_key(VIRGL_VERSION, VIRGL_TAR_SHA256, PATCHES, VIRGL_MESON_OPTIONS)
 CACHE = Path(os.environ["VMLAB_TARGET_ROOT"]) / ".ci-cache" if os.environ.get("VMLAB_TARGET_ROOT") else ROOT / ".ci-cache"
 VIRGL = CACHE / CACHE_KEY
 # Where a dist build makes its own virglrenderer (`package_virgl`).
@@ -182,14 +186,102 @@ def package_virgl():
         remove_tree(DIST_VIRGL, "hv-virgl")
 
 
+def source_cache():
+    """Where verified source archives stay on this host, shared by every
+    checkout and branch. build/run.sh mounts the same directory."""
+    if configured := os.environ.get("VMLAB_SOURCE_CACHE_DIR"):
+        return Path(configured)
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "vmlab/sources"
+
+
+# First bytes, name, opener. A tar has no compression of its own.
+COMPRESSIONS = (
+    (b"\x1f\x8b", "gzip", gzip.open),
+    (b"BZh", "bzip2", bz2.open),
+    (b"\xfd7zXZ\0", "xz", lzma.open),
+)
+# No pinned source is near this size: a file that unpacks to more is refused.
+SOURCE_TAR_LIMIT = 256 * 1024 * 1024
+
+
+def unpack(data):
+    """The type of `data` by its first bytes, and what it holds unpacked
+    (None when it cannot be unpacked)."""
+    for magic, kind, opener in COMPRESSIONS:
+        if data.startswith(magic):
+            try:
+                with opener(io.BytesIO(data)) as stream:
+                    unpacked = stream.read(SOURCE_TAR_LIMIT + 1)
+            except (OSError, EOFError, ValueError, lzma.LZMAError, zlib.error):
+                return f"damaged {kind}", None
+            if len(unpacked) > SOURCE_TAR_LIMIT:
+                return f"{kind} of more than {SOURCE_TAR_LIMIT} bytes unpacked", None
+            return kind, unpacked
+    if data[257:262] == b"ustar":
+        return "uncompressed tar", data
+    return f"no known archive, first bytes {data[:16]!r}", data
+
+
+def source_tar(name, url, tar_sha256):
+    """The bytes of the source tar with the pinned SHA-256: the copy of this
+    host if it has that checksum, else a download, which is then kept. The
+    checksum is of the unpacked tar, so the server may compress it as it likes."""
+    copy = source_cache() / f"{name}-{tar_sha256}.tar"
+    try:
+        data = copy.read_bytes()
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        print(f"cannot read {copy}: {error}", flush=True)
+    else:
+        if hashlib.sha256(data).hexdigest() == tar_sha256:
+            print(f"Using the verified source {copy}", flush=True)
+            return data
+        print(f"{copy} does not have its checksum: downloading it again", flush=True)
+    with tempfile.TemporaryDirectory(prefix="source-") as temporary:
+        archive = Path(temporary) / "archive"
+        try:
+            run("curl", "-fsSL", "--retry", "3", "-o", archive, url)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"cannot download {url}: curl exit code {error.returncode}") from error
+        # curl makes no file for an empty answer.
+        received = archive.read_bytes() if archive.exists() else b""
+    kind, data = unpack(received)
+    found = hashlib.sha256(data).hexdigest() if data is not None else "none, it does not unpack"
+    if found != tar_sha256:
+        raise RuntimeError(
+            f"checksum mismatch of the source {name}\n"
+            f"  address: {url}\n"
+            f"  received: {len(received)} bytes, {kind}, "
+            f"SHA-256 {hashlib.sha256(received).hexdigest()}\n"
+            f"  expected SHA-256 of the unpacked tar: {tar_sha256}\n"
+            f"  found SHA-256 of the unpacked tar: {found}")
+    try:
+        keep_source(copy, data)
+    except OSError as error:
+        print(f"cannot keep the source at {copy}: {error}", flush=True)
+    return data
+
+
+def keep_source(copy, data):
+    """Write `copy` with a rename, so that no reader sees a part of it."""
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".source-", dir=copy.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+        os.replace(temporary, copy)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
 def virgl_install(prefix, scratch=None):
     with tempfile.TemporaryDirectory(prefix="virgl-", dir=scratch or CACHE) as temporary:
         work = Path(temporary)
-        archive = work / "virgl.tar.gz"
-        run("curl", "-fsSL", "--retry", "3", "-o", archive, VIRGL_URL)
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != VIRGL_SHA256:
-            raise RuntimeError("virglrenderer tarball checksum mismatch")
-        with tarfile.open(archive) as tar:
+        data = source_tar(f"virglrenderer-{VIRGL_VERSION}", VIRGL_URL, VIRGL_TAR_SHA256)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             tar.extractall(work, filter="data")
         source = work / f"virglrenderer-{VIRGL_VERSION}"
         for patch in PATCHES:
@@ -200,7 +292,7 @@ def virgl_install(prefix, scratch=None):
         run("ninja", "-C", work / "build", "install")
         shutil.copy2(source / "COPYING", prefix / "COPYING")
         (prefix / "BUILDINFO").write_text(
-            f"virglrenderer: {VIRGL_VERSION}\nsource-sha256: {VIRGL_SHA256}\n"
+            f"virglrenderer: {VIRGL_VERSION}\nsource-tar-sha256: {VIRGL_TAR_SHA256}\n"
             f"patch-sha256: {PATCH_SHA256}\n" + "".join(
                 f"patch: {patch.name}\n" for patch in PATCHES)
             + f"server-sha256: {hashlib.sha256((prefix / 'libexec/virgl_render_server').read_bytes()).hexdigest()}\n")
@@ -295,7 +387,7 @@ exec "$root/libexec/vmlab-hv" "$@"
 vmlab commit: {commit}
 Source: {REPOSITORY}
 virglrenderer: {VIRGL_VERSION}
-Source SHA256: {VIRGL_SHA256}
+Source SHA256 (uncompressed tar): {VIRGL_TAR_SHA256}
 Patch set SHA256: {PATCH_SHA256}
 Applied patches: {', '.join(patch.name for patch in PATCHES)}
 
