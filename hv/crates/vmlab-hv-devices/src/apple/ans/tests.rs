@@ -662,6 +662,159 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
     assert_eq!(state["after_flush"], serde_json::json!([]));
 }
 
+/// Card #2927: reads that complete while a flush syncs can fill the
+/// completion queue. The flush's completion then waits for room. Before the
+/// fix it was written over the entry at the head, the queue looked empty,
+/// the interrupt fell and every completion in it was lost.
+#[test]
+fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+    };
+    rig.ans = Ans::new(
+        "apple/ans",
+        rig.memory.clone(),
+        rig.line.clone(),
+        Box::new(disk.clone()),
+        "vmlab-ans",
+        rig.sart.clone(),
+    )
+    .unwrap();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    // A completion queue of four entries holds three.
+    rig.io_queues(4);
+    rig.stage(1, 0, 0x00, 1, (0, 0), [0; 6]);
+    for tag in 1..=3 {
+        rig.stage(1, tag, 0x02, 1, (DATA, 0), [0; 6]);
+    }
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    for tag in 0u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    let wait = |index: u64, phase: bool| {
+        let started = std::time::Instant::now();
+        loop {
+            let mut entry = [0; 16];
+            rig.memory
+                .read_slice(&mut entry, GuestAddress(IOCQ + index * 16))
+                .unwrap();
+            if (entry[14] & 1 != 0) == phase {
+                return u16::from_le_bytes([entry[12], entry[13]]);
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "no completion at {index}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    assert_eq!([wait(0, true), wait(1, true), wait(2, true)], [1, 2, 3]);
+    disk.open();
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 3), None, "no room for the flush");
+    assert!(
+        rig.line.0.load(Ordering::SeqCst),
+        "three completions wait for the guest"
+    );
+    nvme.write(IO_CQ_HEAD, &3u32.to_le_bytes());
+    assert_eq!(wait(3, true), 0, "then the flush");
+    nvme.quiesce();
+    assert!(rig.line.0.load(Ordering::SeqCst));
+}
+
+/// Card #2927: a write and a read of 129 blocks of 4096 bytes (516 KiB), as
+/// the driver of macOS sends them (the count is from the recorder's line of
+/// a boot), and of 256 blocks, the limit that identify controller gives.
+/// Before the fix the controller refused all of them with Invalid Field.
+#[test]
+fn a_transfer_of_up_to_one_mebibyte_runs_and_a_larger_one_is_refused() {
+    let mut rig = Rig::new();
+    let disk = MemoryDisk(Arc::new(StdMutex::new(vec![0; 4 << 20])));
+    rig.ans = Rig::ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(rig.complete(0, 2), Some((0, 0)));
+    assert_eq!(rig.get(DATA + 77, 1), [8], "MDTS");
+
+    // The pages of the data, from 8 MiB on, and their list.
+    let source = RAM + (8 << 20);
+    let target = RAM + (12 << 20);
+    let bytes: Vec<u8> = (0..1usize << 20).map(|at| (at / 4096 + at) as u8).collect();
+    rig.put(source, &bytes);
+    let list = |rig: &Rig, base: u64| {
+        for page in 1..257u64 {
+            rig.put(LIST + 8 * (page - 1), &(base + page * 4096).to_le_bytes());
+        }
+    };
+    for blocks in [129u32, 256] {
+        let len = blocks as usize * 4096;
+        list(&rig, source);
+        rig.submit(1, 1, 0x01, 1, (source, LIST), [0, 0, blocks - 1, 0, 0, 0]);
+        assert_eq!(rig.complete(1, 64), Some((1, 0)), "a write of {blocks}");
+        assert_eq!(disk.0.lock().unwrap()[..len], bytes[..len]);
+        list(&rig, target);
+        rig.submit(1, 2, 0x02, 1, (target, LIST), [0, 0, blocks - 1, 0, 0, 0]);
+        assert_eq!(rig.complete(1, 64), Some((2, 0)), "a read of {blocks}");
+        assert_eq!(rig.get(target, len), bytes[..len]);
+    }
+    rig.submit(1, 3, 0x01, 1, (source, LIST), [0, 0, 256, 0, 0, 0]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0x4002)), "257 blocks");
+}
+
+/// Card #2927: the recorder tells a command that runs from one whose
+/// completion the guest has not consumed, and keeps the finished ones.
+#[test]
+fn the_recorder_names_where_a_command_waits() {
+    let mut rig = Rig::new();
+    let recorder = recorder::Recorder::new();
+    rig.ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart)
+        .with_recorder(Some(recorder.clone()));
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.stage(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    while recorder.summary().running.0 == 0 {
+        std::thread::yield_now();
+    }
+    let summary = recorder.summary();
+    assert_eq!(
+        (summary.queued.0, summary.running.0, summary.posted.0),
+        (0, 1, 0)
+    );
+    assert_eq!(summary.line_high, None);
+    drop(disk);
+
+    nvme.quiesce();
+    let summary = recorder.summary();
+    assert_eq!(
+        (summary.queued.0, summary.running.0, summary.posted.0),
+        (0, 0, 1)
+    );
+    assert!(summary.line_high.is_some());
+    nvme.write(IO_CQ_HEAD, &1u32.to_le_bytes());
+    let summary = recorder.summary();
+    assert_eq!((summary.posted.0, summary.line_high), (0, None));
+    let ring = recorder.ring();
+    let [entry] = ring.as_slice() else {
+        panic!("{ring:?}");
+    };
+    assert_eq!((entry.qid, entry.tag, entry.opcode), (1, 3, Some(0x02)));
+    assert!(Some(entry.submit) <= entry.start && entry.start <= entry.completion);
+    assert!(entry.completion <= entry.interrupt && entry.interrupt <= entry.consumed);
+}
+
 #[test]
 fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     let mut rig = Rig::new();

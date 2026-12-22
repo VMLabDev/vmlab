@@ -889,6 +889,26 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
 
+/// G43 of card #2928 (GPU YC14, Q13 = O1): a tile load whose coordinate is
+/// a register (bit 55) is refused, and the refusal names the register; the
+/// same load with the immediate 0 is at the invocation's own pixel. The
+/// word is Mesa's `LOAD_YZ` with bit 55 set.
+#[test]
+fn a_tile_load_at_a_pixel_a_register_names_is_refused_with_the_register() {
+    const EXPLICIT: &str = "4910000468fc8003";
+    let b = bindings(Vec::new());
+    let program = from_parts(&hex(&["480c0000", LOAD_YZ, "8800"]), None).unwrap();
+    translate(&program, Stage::Fragment, &b).unwrap();
+    let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
+    let coord = &program.main[1].srcs[0];
+    assert_eq!(coord.kind, crate::isa::Kind::Reg);
+    let why = translate(&program, Stage::Fragment, &b)
+        .unwrap_err()
+        .to_string();
+    let words = format!("ld_tile: at the pixel that register {} names", coord.value);
+    assert!(why.contains(&words), "{why}");
+}
+
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
 /// a sampler has; Vulkan allows no implicit level with it. The first word

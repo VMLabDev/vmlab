@@ -2425,7 +2425,23 @@ fn build(
     };
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
-    let mut program = background::program(users, slot, fragment.usc_base, &words, what)?;
+    // G40 (card #2928): a fragment shader past `MAX_CODE` is the case that
+    // the draw's uniforms reach. Its loads stay loads, so what it reads for
+    // a pixel is what memory holds when the draw runs; what decided a branch
+    // is what memory held when the draw was translated, as its uniforms are.
+    let mut program = if stage == Stage::Fragment {
+        let (program, _) = background::program_or_case(
+            users,
+            slot,
+            fragment.usc_base,
+            &words,
+            what,
+            super::eot::Loads::Kept,
+        )?;
+        program
+    } else {
+        background::program(users, slot, fragment.usc_base, &words, what)?
+    };
     if stage == Stage::Fragment {
         let killed = iterproj_kill_unread(&mut program);
         if killed > 0 {
