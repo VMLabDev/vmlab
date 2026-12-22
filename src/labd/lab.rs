@@ -8507,7 +8507,9 @@ lab "t" {{
         let sink = Arc::new(move |line: String| {
             if line.contains("before a") {
                 m.resets.observe();
-                // The boot identity changes but full readiness never returns.
+            }
+            if line.contains("after b") {
+                // Fail the final wait after the script has verified the reboot.
                 *m.ready.try_write().unwrap() = false;
             }
             if surrounding_resets && line.contains("waiting for box to be ready") {
