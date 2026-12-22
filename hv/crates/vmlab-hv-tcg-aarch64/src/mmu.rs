@@ -1252,8 +1252,9 @@ impl Mmu {
     /// The count of changes of the translation that the jump cache of the
     /// JIT must be emptied for (3e DESIGN.md H6, card J10): every change but
     /// a new table base that comes with a new ASID, a change of the
-    /// guarded state (`flip`), and an invalidation that `jump_drops` holds. The jump cache tags its entries with the ASID
-    /// and the guarded state (`jump_space`), so that a change of either
+    /// guarded state (`flip`), and an invalidation that `jump_drops` holds.
+    /// The jump cache tags its entries with the ASID and the guarded state
+    /// (`jump_space`), so that a change of either
     /// keeps the entries of the others, as the TLB keeps its own. A new base
     /// under the same ASID cannot be told apart and empties it.
     #[inline]

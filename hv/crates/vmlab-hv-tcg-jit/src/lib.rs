@@ -46,7 +46,10 @@
 //! `LOOKUP`, and the owner fills the entry (`fill`). The key of an entry
 //! holds the address space (`set_jump_space`, the ASID), so that an owner
 //! can keep the cache across a change of the translation tables that the
-//! ASID tells apart.
+//! ASID tells apart. An entry also holds the size of the guest mapping that
+//! its PC was fetched through, so that an invalidation of some pages or of
+//! one address space drops the entries that it names and no other
+//! (`drop_jump_pages`, `drop_jump_space`, card #2990).
 //! When the region is full, the code of the part of it written longest ago
 //! is dropped (H13c, card J11), with every link to it and from it, and every
 //! entry of the jump cache.

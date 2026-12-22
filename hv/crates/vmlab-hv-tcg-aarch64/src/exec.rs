@@ -3480,7 +3480,8 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
 /// next without a step of its own, else 0. The loop takes its mail, looks
 /// at the code again after a store into it, reads the interrupt lines and
 /// takes an interrupt or the illegal state, and leaves for its owner;
-/// before a run it empties the jump cache or moves its address space for
+/// before a run it empties the jump cache, drops a part of it (`drop_jumps`)
+/// or moves its address space for
 /// a change of the translation (`execute`). Here the same, and the level
 /// of the new context goes into the context of the run: the tables of the
 /// fast TLB, and the level of the accesses of the thunk. The block is found
@@ -3806,7 +3807,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
             // tells the other CPUs and waits for them, J7c). An
             // invalidation of the TLB that it took then leaves the links
             // and the jump cache of the run on translations that are gone:
-            // the run ends, and the next one empties the jump cache.
+            // the run ends, and the next one drops them from the jump cache.
             if (!written && env.side.code_written) || env.side.mmu.changes() != changes {
                 // SAFETY: the context of the run, which compiled code does
                 // not hold while it calls.
@@ -5177,7 +5178,8 @@ unsafe fn execute<M: Memory>(
     };
     // The jump cache holds the translations of the MMU as they were, in
     // the address space of each entry: a new table base with a new ASID
-    // keeps it (card J10).
+    // keeps it (card J10), and an invalidation that names pages or an ASID
+    // drops those entries (card #2990).
     let jumps = side.mmu.jump_changes();
     if chaining.seen != jumps {
         jit.clear_jumps();
