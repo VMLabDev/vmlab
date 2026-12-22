@@ -154,6 +154,8 @@ pub(crate) trait CommandRecorder: Send + Sync {
     fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape);
     /// The completion entry of command `cid` is in guest memory.
     fn complete(&self, qid: usize, cid: u16, status: u16);
+    /// A sync of the image returned after `took` (card #2996).
+    fn synced(&self, took: std::time::Duration);
     /// The level of the interrupt line.
     fn line(&self, high: bool);
     /// The head doorbell of queue `qid` consumed `count` entries.
@@ -736,12 +738,18 @@ impl Nvme {
         };
         let result = flushing.result.clone();
         let wake = self.flush_wake.clone();
+        let recorder = self.cqs.lock().recorder.clone();
         let job = Arc::new(Mutex::new(Some(job)));
         let run = {
             let job = job.clone();
             move || {
                 if let Some(job) = job.lock().take() {
-                    *result.lock() = Some(job.run());
+                    let began = std::time::Instant::now();
+                    let synced = job.run();
+                    if let Some(recorder) = recorder {
+                        recorder.synced(began.elapsed());
+                    }
+                    *result.lock() = Some(synced);
                 }
                 if let Some(wake) = wake {
                     wake();

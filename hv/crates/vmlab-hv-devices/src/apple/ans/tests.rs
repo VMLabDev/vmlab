@@ -1130,6 +1130,34 @@ fn the_recorder_names_where_a_command_waits() {
     assert!(entry.completion <= entry.interrupt && entry.interrupt <= entry.consumed);
 }
 
+/// Card #2996: the recorder counts the flushes, those that came while
+/// another was open, the syncs, and what ran beside a flush.
+#[test]
+fn the_recorder_counts_the_flushes_and_what_runs_beside_them() {
+    let (mut rig, disk) = gated_rig();
+    let recorder = recorder::Recorder::new();
+    rig.ans = rig.ans.with_recorder(Some(recorder.clone()));
+    for tag in 1..=3 {
+        rig.stage(1, tag, 0x00, 1, (0, 0), [0; 6]);
+    }
+    rig.stage(1, 4, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 5, 0x02, 1, (DATA, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in [1u32, 4, 5, 2, 3] {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    nvme.drain();
+    let flushes = recorder.summary().flushes;
+    assert_eq!((flushes.count, flushes.behind, flushes.syncs), (3, 2, 0));
+    assert_eq!((flushes.reads.0, flushes.writes.0), (1, 1));
+    assert_eq!(flushes.time, std::time::Duration::ZERO);
+    disk.open();
+    nvme.quiesce();
+    let flushes = recorder.summary().flushes;
+    assert_eq!((flushes.count, flushes.behind, flushes.syncs), (3, 2, 2));
+    assert!(flushes.longest > std::time::Duration::ZERO && flushes.longest <= flushes.time);
+}
+
 #[test]
 fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     let mut rig = Rig::new();
