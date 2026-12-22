@@ -640,3 +640,26 @@ fn views_of_two_formats_of_one_texel_size_name_the_same_texels() {
         assert!(!r32.same_texels(&other), "{other:?}");
     }
 }
+
+/// G52 (N2 of #2943): a texture of two planes that a kernel writes, or
+/// loads as an image, is refused by name.
+#[test]
+fn an_image_of_two_planes_is_not_written_and_not_loaded() {
+    let raw = super::texture_tests::two_planes(ADDRESS, ADDRESS + 0x4000);
+    let why = WrittenImage::from_texture(&decode_texture(&raw).unwrap()).unwrap_err();
+    assert!(why.contains("a loaded image of two planes (G52)"), "{why}");
+    let image = |channels| WrittenImage {
+        dimension: Dimension::D2,
+        channels,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: ADDRESS,
+        shape: shape(Tiling::Gpu, 1, 16, 6, 1),
+    };
+    decode_pbe(&encode_pbe(&image(0))).unwrap();
+    let two = encode_pbe(&image(super::texture::PLANES_420));
+    let why = decode_pbe(&two).unwrap_err();
+    assert!(why.contains("a written image: channels 0x42"), "{why}");
+}

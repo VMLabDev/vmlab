@@ -814,7 +814,7 @@ fn translate_kernel(
         if i.rw_samples.contains(&ts)
             && written_images
                 .iter()
-                .any(|w| samples_written(&t.texture, w))
+                .any(|w| samples_written(&t.descriptor, &t.texture, w))
         {
             return Err(format!(
                 "{what}, texture {ts}: a sample with rw after a write of an image, of an image that the kernel writes (G71)"
@@ -874,20 +874,22 @@ fn translate_kernel(
     })
 }
 
-/// G71 (card #2944): whether the view `t`, which a kernel samples, holds
-/// texels of `w`, which it writes. Two views of one layout at one address
-/// meet only at a common level. Of any others the bytes are compared, and
-/// a view with no readable layout is taken to meet every one after it.
-fn samples_written(t: &texture::Texture, w: &WrittenImage) -> bool {
+/// G71 (card #2944): whether the view `t` of `descriptor`, which a kernel
+/// samples, holds texels of `w`, which it writes. Two views of one layout at
+/// one address meet only at a common level. Of any others the bytes of each
+/// plane are compared ([`texture::plane_spans`]), and a view with no readable
+/// layout is taken to meet every one after it.
+pub(super) fn samples_written(descriptor: &[u8], t: &texture::Texture, w: &WrittenImage) -> bool {
     if t.sparse || (t.address == w.address && t.shape == w.shape) {
         return t.sparse || (t.first_level..=t.last_level).contains(&w.level);
     }
-    let end = |at: u64, tree: Result<super::miptree::Miptree, String>| {
-        tree.map_or(u64::MAX, |m| at.saturating_add(m.size.max(1)))
-    };
-    let read_end = end(t.address, t.read_tree());
-    let written_end = end(w.address, w.miptree().map(|m| m.through_level(w.level)));
-    t.address < written_end && w.address < read_end
+    let written_end = w.miptree().map_or(u64::MAX, |m| {
+        w.address
+            .saturating_add(m.through_level(w.level).size.max(1))
+    });
+    texture::plane_spans(descriptor, t)
+        .iter()
+        .any(|plane| plane.start < written_end && w.address < plane.end)
 }
 
 /// Decompress the compressed image `c` in guest memory (GZ28b, GD6): the

@@ -390,3 +390,16 @@ fn a_chain_in_a_loop_is_marked_as_one_place_may_be_many_links() {
     assert!(d.looped);
     assert!(d.name().contains(", in a loop)"), "{}", d.name());
 }
+
+/// N1 of #2944: the interface says whether a sample whose sampler a register
+/// chooses is of a view that is not a plain 2D one. The second word is
+/// [`SMPF_MEMORY`] with its `dim` made `cube`.
+#[test]
+fn a_sampler_in_a_register_says_whether_its_views_are_plain_2d() {
+    const CUBE: &str = "31814000c8660f4a01000000";
+    for (sample, other) in [(SMPF_MEMORY, false), (CUBE, true)] {
+        let p = program(&[LDIMM_R0, MOV_U10, STOP], &[MOV_R4, sample, STOP]);
+        let t = translate(&p, Stage::Fragment, &bindings(&[MEMORY_SLOT], 8)).unwrap();
+        assert_eq!(t.interface.heap_other_views, other);
+    }
+}
