@@ -2646,11 +2646,7 @@ mod tests {
                 |mmu, _| mmu.flush_page(Regime::El10, 0x7f_0000_3000 >> 12, Some(7)),
                 [true; 3],
             ),
-            (
-                "asid",
-                |mmu, _| mmu.flush_asid(Regime::El10, 7),
-                [true; 3],
-            ),
+            ("asid", |mmu, _| mmu.flush_asid(Regime::El10, 7), [true; 3]),
             (
                 "another asid",
                 |mmu, _| mmu.flush_asid(Regime::El10, 8),

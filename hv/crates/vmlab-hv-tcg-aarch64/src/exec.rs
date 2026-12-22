@@ -3635,11 +3635,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
                 .and_then(|fast| fast.lookup(level, true, at, bytes.min(8)))
                 .map(|entry| entry.phys)
             {
-                env.side.wrote_watched(
-                    env.memory,
-                    phys | (at & 0xfff),
-                    usize::from(bytes),
-                );
+                env.side
+                    .wrote_watched(env.memory, phys | (at & 0xfff), usize::from(bytes));
                 let changes = env.side.mmu.changes();
                 env.side.tell_code(env.memory);
                 // Code mail, or an invalidation of the TLB, that the CPU
@@ -6714,7 +6711,7 @@ impl<M: Memory> Cpu<M> {
         );
         builder.set_features(features);
         builder.set_bti(self.state.system.model.extensions.contains(Extensions::BTI));
-        builder.set_inline_pac(crate::helpers::pauth::inline_instruction_keys(&self.state));
+        builder.set_inline_pac(crate::helpers::pauth::inline_keys(&self.state));
         let mut at = pc;
         let mut count = 0;
         let mut ldp_x = 0;

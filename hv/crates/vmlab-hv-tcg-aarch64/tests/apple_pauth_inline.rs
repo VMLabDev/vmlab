@@ -1,7 +1,8 @@
-//! The hint forms of pointer authentication inline (card 1528): on
-//! `apple-m1`, whose function is `folded_multiply` and whose level is
+//! Pointer authentication inline (card 1528; the register forms, the data
+//! keys, the strips, the branches, the returns and the loads since card
+//! #2916): on `apple-m1`, whose function is `folded_multiply` and whose level is
 //! FEAT_PAuth without PAuth2 or FPAC, `PACIASP`, `AUTIASP`, `PACIBSP`,
-//! `AUTIBSP` and the other `PAC*` and `AUT*` hint forms sign and check in
+//! `AUTIBSP` and the other `PAC*` and `AUT*` forms sign and check in
 //! the scalar operations of the block, with the keys and the code fields
 //! from the register slots that `State::refresh` copies them into. Each
 //! sequence of hints here runs in the interpreter, as compiled code and
@@ -24,10 +25,10 @@ const HALT: u32 = 0x1400_0000;
 /// EnIA, EnIB, EnDA and EnDB.
 const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
 
-/// The hint forms that sign or check, with what each does: the operation,
-/// the key, the register of the pointer, and that of the modifier (31 SP,
-/// `None` zero).
-const HINTS: [(u32, Operation, Key, usize, Option<usize>); 12] = [
+/// The hint forms that sign or check, and after them register forms, with
+/// what each does: the operation, the key, the register of the pointer, and
+/// that of the modifier (31 SP, `None` zero).
+const HINTS: [(u32, Operation, Key, usize, Option<usize>); 28] = [
     (0xd503_233f, Operation::Add, Key::Ia, 30, Some(31)), // PACIASP
     (0xd503_237f, Operation::Add, Key::Ib, 30, Some(31)), // PACIBSP
     (0xd503_23bf, Operation::Auth, Key::Ia, 30, Some(31)), // AUTIASP
@@ -40,6 +41,22 @@ const HINTS: [(u32, Operation, Key, usize, Option<usize>); 12] = [
     (0xd503_215f, Operation::Add, Key::Ib, 17, Some(16)), // PACIB1716
     (0xd503_219f, Operation::Auth, Key::Ia, 17, Some(16)), // AUTIA1716
     (0xd503_21df, Operation::Auth, Key::Ib, 17, Some(16)), // AUTIB1716
+    (0xdac1_0230, Operation::Add, Key::Ia, 16, Some(17)), // PACIA X16, X17
+    (0xdac1_07fe, Operation::Add, Key::Ib, 30, Some(31)), // PACIB X30, SP
+    (0xdac1_1230, Operation::Auth, Key::Ia, 16, Some(17)), // AUTIA X16, X17
+    (0xdac1_17fe, Operation::Auth, Key::Ib, 30, Some(31)), // AUTIB X30, SP
+    (0xdac1_23f1, Operation::Add, Key::Ia, 17, None),     // PACIZA X17
+    (0xdac1_27f0, Operation::Add, Key::Ib, 16, None),     // PACIZB X16
+    (0xdac1_33f1, Operation::Auth, Key::Ia, 17, None),    // AUTIZA X17
+    (0xdac1_37f0, Operation::Auth, Key::Ib, 16, None),    // AUTIZB X16
+    (0xdac1_0a30, Operation::Add, Key::Da, 16, Some(17)), // PACDA X16, X17
+    (0xdac1_0ffe, Operation::Add, Key::Db, 30, Some(31)), // PACDB X30, SP
+    (0xdac1_1a30, Operation::Auth, Key::Da, 16, Some(17)), // AUTDA X16, X17
+    (0xdac1_1ffe, Operation::Auth, Key::Db, 30, Some(31)), // AUTDB X30, SP
+    (0xdac1_2bf1, Operation::Add, Key::Da, 17, None),     // PACDZA X17
+    (0xdac1_3ff1, Operation::Auth, Key::Db, 17, None),    // AUTDZB X17
+    (0xdac1_43f0, Operation::Strip, Key::Ia, 16, None),   // XPACI X16
+    (0xdac1_47f1, Operation::Strip, Key::Da, 17, None),   // XPACD X17
 ];
 
 /// xorshift64*, so that a failure names its seed.
@@ -116,6 +133,10 @@ fn machine(random: &mut Random, el: u8, e2h: bool, words: &[u32], mode: Mode) ->
         "APIAKeyHi_EL1",
         "APIBKeyLo_EL1",
         "APIBKeyHi_EL1",
+        "APDAKeyLo_EL1",
+        "APDAKeyHi_EL1",
+        "APDBKeyLo_EL1",
+        "APDBKeyHi_EL1",
     ] {
         regs[sysreg::index(name)] = random.next();
     }
@@ -155,15 +176,9 @@ fn expected(state: &State, hints: &[usize]) -> [u64; 4] {
 
 #[test]
 fn the_model_with_the_inline_forms_is_apple_m1_alone() {
-    assert!(pauth::inline_instruction_keys(&State::reset_as(
-        0,
-        &APPLE_M1_ICESTORM
-    )));
-    assert!(!pauth::inline_instruction_keys(&State::reset_as(
-        0,
-        &V8_5_PAUTH
-    )));
-    assert!(!pauth::inline_instruction_keys(&State::reset_as(0, &V8_5)));
+    assert!(pauth::inline_keys(&State::reset_as(0, &APPLE_M1_ICESTORM)));
+    assert!(!pauth::inline_keys(&State::reset_as(0, &V8_5_PAUTH)));
+    assert!(!pauth::inline_keys(&State::reset_as(0, &V8_5)));
 }
 
 #[test]
@@ -268,10 +283,10 @@ fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
 }
 
 #[test]
-fn the_hint_forms_sign_and_check_inline_as_the_helper_does() {
+fn every_form_signs_checks_and_strips_inline_as_the_helper_does() {
     let mut random = Random(0x1528_0000_c0de_0001);
     let mut compiled = 0;
-    for round in 0..400 {
+    for round in 0..900 {
         let (el, e2h) = [(1, false), (2, true), (2, false)][round % 3];
         let length = 1 + random.below(4) as usize;
         let hints: Vec<usize> = (0..length)
@@ -358,5 +373,110 @@ fn a_sign_and_a_check_round_trip_and_another_modifier_fails() {
         assert_eq!(cpu.state.x(1), lr, "{mode:?}");
         // The check failed: the error code of key A in bits 62:61.
         assert_eq!(cpu.state.x(30), lr & !(3 << 61) | 1 << 61, "{mode:?}");
+    }
+}
+
+/// Card #2916: the branches and the returns check inline. A pointer that
+/// the helper signed is reached without its code, and one signed under
+/// another modifier goes to the address with the error code.
+#[test]
+fn the_branches_and_the_returns_go_where_the_helper_says() {
+    // The word, the key, the registers of the pointer and of the modifier,
+    // and whether it links.
+    let forms: [(u32, Key, usize, Option<usize>, bool); 10] = [
+        (0xd71f_0a30, Key::Ia, 17, Some(16), false), // BRAA X17, X16
+        (0xd71f_0e30, Key::Ib, 17, Some(16), false), // BRAB X17, X16
+        (0xd73f_0a30, Key::Ia, 17, Some(16), true),  // BLRAA X17, X16
+        (0xd73f_0e30, Key::Ib, 17, Some(16), true),  // BLRAB X17, X16
+        (0xd61f_0a3f, Key::Ia, 17, None, false),     // BRAAZ X17
+        (0xd61f_0e3f, Key::Ib, 17, None, false),     // BRABZ X17
+        (0xd63f_0a3f, Key::Ia, 17, None, true),      // BLRAAZ X17
+        (0xd63f_0e3f, Key::Ib, 17, None, true),      // BLRABZ X17
+        (0xd65f_0bff, Key::Ia, 30, Some(31), false), // RETAA
+        (0xd65f_0fff, Key::Ib, 30, Some(31), false), // RETAB
+    ];
+    const TARGET: u64 = CODE + 0x100;
+    for (word, key, pointer, modifier, links) in forms {
+        for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
+            for good in [true, false] {
+                // Also the vectors halt.
+                let mut words = vec![HALT; 0x400];
+                words[0] = word;
+                let mut cpu = machine(&mut Random(0x2916), 1, false, &words, mode);
+                let regs = &mut cpu.state.system.regs;
+                regs[reg::SCTLR_EL1] |= ENABLES;
+                regs[reg::TCR_EL1] = 16 | 16 << 16;
+                regs[reg::VBAR_EL1] = CODE + 0x800;
+                cpu.state.refresh();
+                let with = match modifier {
+                    Some(31) => cpu.state.sp(),
+                    Some(n) => cpu.state.x(n),
+                    None => 0,
+                };
+                let under = if good { with } else { with ^ 0x10 };
+                let (signed, _) = pauth::run(&cpu.state, Operation::Add, key, TARGET, under);
+                assert_ne!(signed, TARGET);
+                cpu.state.set_x(pointer, signed);
+                let link = if links { CODE + 4 } else { cpu.state.x(30) };
+                let (want, _) = pauth::run(&cpu.state, Operation::Combined, key, signed, with);
+                assert_eq!(want == TARGET, good);
+                let start = cpu.state.clone();
+                for _ in 0..2 {
+                    cpu.state = start.clone();
+                    let stop = cpu.run(50);
+                    let name = format!("{word:#x} {mode:?} good {good}: {stop:?}");
+                    assert_eq!(cpu.state.x(30), link, "{name}");
+                    if good {
+                        assert!(matches!(stop, Stop::Budget), "{name}");
+                        assert_eq!(cpu.state.pc(), TARGET, "{name}");
+                    } else {
+                        // The fetch at the address with the error code faulted.
+                        assert_eq!(cpu.state.system.regs[reg::ELR_EL1], want, "{name}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Card #2916: `LDRAA` and `LDRAB` check the base with a data key inline
+/// and load from it; with writeback the base becomes the address.
+#[test]
+fn the_loads_that_authenticate_read_through_the_checked_base() {
+    const PLACE: u64 = CODE + 0x4000;
+    const VALUE: u64 = 0x0123_4567_89ab_cdef;
+    // The word (offset 8), the key, and whether it writes the base back.
+    let forms = [
+        (0xf820_1630 | 1 << 12, Key::Da, false), // LDRAA X16, [X17, #8]
+        (0xf8a0_1630 | 1 << 12, Key::Db, false), // LDRAB X16, [X17, #8]
+        (0xf820_1e30 | 1 << 12, Key::Da, true),  // LDRAA X16, [X17, #8]!
+        (0xf8a0_1e30 | 1 << 12, Key::Db, true),  // LDRAB X16, [X17, #8]!
+    ];
+    for (word, key, writeback) in forms {
+        for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
+            let mut cpu = machine(&mut Random(0x2916), 1, false, &[word, HALT], mode);
+            let regs = &mut cpu.state.system.regs;
+            regs[reg::SCTLR_EL1] |= ENABLES;
+            regs[reg::TCR_EL1] = 16 | 16 << 16;
+            cpu.state.refresh();
+            use vmlab_hv_tcg::Memory;
+            // The offset is in units of eight bytes from bit 12 on.
+            let offset = 8 * u64::from(word >> 12 & 0x1ff);
+            cpu.memory
+                .write(PLACE + offset, &VALUE.to_le_bytes())
+                .unwrap();
+            let (signed, _) = pauth::run(&cpu.state, Operation::Add, key, PLACE, 0);
+            assert_ne!(signed, PLACE);
+            cpu.state.set_x(17, signed);
+            let start = cpu.state.clone();
+            for _ in 0..2 {
+                cpu.state = start.clone();
+                let stop = cpu.run(50);
+                let name = format!("{word:#x} {mode:?}: {stop:?}");
+                assert_eq!(cpu.state.x(16), VALUE, "{name}");
+                let base = if writeback { PLACE + offset } else { signed };
+                assert_eq!(cpu.state.x(17), base, "{name}");
+            }
+        }
     }
 }
