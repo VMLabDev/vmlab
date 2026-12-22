@@ -159,16 +159,10 @@ impl DeviceMemory for Paged {
     }
 }
 
-#[test]
-fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
-    let (code, lines) = spilling_kernel();
-    let program = from_parts(&code, None).unwrap();
-    assert_eq!(program.main.len(), lines.len());
-    for (i, want) in program.main.iter().zip(&lines) {
-        let ours = i.disasm(i.offset);
-        assert_eq!(ours[28..].trim(), *want);
-    }
-    let local = [8, 1, 1];
+/// `OUT`'s page after `threads` threads in groups of up to 8 ran `code`.
+fn run(code: &[u8], threads: u32) -> Paged {
+    let program = from_parts(code, None).unwrap();
+    let local = [threads.min(8), 1, 1];
     let bindings = Bindings {
         local_size: local,
         ..Bindings::default()
@@ -179,14 +173,14 @@ fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
         words: (0..PAGE / 4).map(|i| (DEVICE + 4 * i, UNWRITTEN)).collect(),
     };
     let mut push = vec![TABLE as u32, (TABLE >> 32) as u32, ZERO as u32, 0];
-    for g in [THREADS, 1, 1] {
+    for g in [threads, 1, 1] {
         push.extend([g, 0]);
     }
     push.extend([u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0]);
     let ran = exec::dispatch(
         &t.spirv,
         &Grid {
-            groups: [THREADS / local[0], 1, 1],
+            groups: [threads / local[0], 1, 1],
             local,
             limit: None,
         },
@@ -195,7 +189,20 @@ fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
         &mut memory,
     )
     .unwrap();
-    assert_eq!(ran, u64::from(THREADS));
+    assert_eq!(ran, u64::from(threads));
+    memory
+}
+
+#[test]
+fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
+    let (code, lines) = spilling_kernel();
+    let program = from_parts(&code, None).unwrap();
+    assert_eq!(program.main.len(), lines.len());
+    for (i, want) in program.main.iter().zip(&lines) {
+        let ours = i.disasm(i.offset);
+        assert_eq!(ours[28..].trim(), *want);
+    }
+    let memory = run(&code, THREADS);
     for i in 0..PAGE / 4 {
         let want = if i < u64::from(THREADS) {
             4 * i as u32 + 7
@@ -203,5 +210,136 @@ fn a_kernel_that_spills_to_its_stack_fills_what_each_thread_spilled() {
             UNWRITTEN
         };
         assert_eq!(memory.words[&(DEVICE + 4 * i)], want, "OUT[{i}]");
+    }
+}
+
+/// `ldimm r<n>, <bits>`.
+fn ldimm(n: u8, bits: u32) -> Vec<u8> {
+    let mut code = vec![0x62, 1 | (4 * n)];
+    code.extend(bits.to_le_bytes());
+    code
+}
+
+/// `store r1, dr2, r0.sx, i32, x, a` at `OUT[index]`.
+fn out(index: u32) -> Vec<u8> {
+    let mut code = ldimm(0, index);
+    code.extend(hex("4509040400c01200"));
+    code
+}
+
+/// What the bytes around a converting store hold before it.
+const FILL: u32 = 0xa5a5_a5a5;
+
+/// Each value a store as `u8norm` converts, and the byte it writes: 0, 1,
+/// one that is a byte's own, one that rounds up, a tie, which goes to the
+/// even byte, and one below 0 and one above 1, which clamp.
+const U8NORM: [(f32, u8); 8] = [
+    (0.0, 0),
+    (1.0, 255),
+    (0.2, 51),
+    (0.25, 64),
+    (0.5, 128),
+    (0.75, 191),
+    (-1.0, 0),
+    (2.0, 255),
+];
+
+/// The half float of a value of [`U8NORM`], all but one exact.
+fn half(f: f32) -> u32 {
+    match f {
+        0.0 => 0,
+        0.2 => 0x3266,
+        f => {
+            let bits = f.to_bits();
+            (bits >> 31) << 15 | (((bits >> 23) & 0xff) - 112) << 10 | (bits >> 13) & 0x3ff
+        }
+    }
+}
+
+/// G42: a store as `u8norm` writes the byte of a float in a 32-bit or a
+/// 16-bit register, and no other byte of its half or its word, and a load
+/// as `u8norm` gives the float of the byte. The words are our own, in the
+/// encoding of Mesa's `agx_pack.c`; that the stack converts as device
+/// memory does is inferred (TR, `translate/stack.rs`).
+#[test]
+fn a_u8norm_stack_access_converts_and_keeps_the_other_byte_of_the_half() {
+    let store = stack_op(false, 2, true, Ix::Imm(5), 4, 1);
+    let line = vmlab_hv_agx::isa::decode_one(&store, 0).unwrap().disasm(0);
+    assert_eq!(line[28..].trim(), "stack_store r1, 5, u8norm, x, a");
+    for wide in [true, false] {
+        for byte in 0..4u16 {
+            let mut code = hex("b500010521800000"); // stack_adjust 16
+            code.extend(ldimm(2, 0));
+            code.extend(ldimm(3, 16));
+            for (k, (f, _)) in U8NORM.iter().enumerate() {
+                let k = k as u32;
+                code.extend(ldimm(1, FILL));
+                code.extend(stack_op(false, 2, true, Ix::Imm(4), 2, 1));
+                code.extend(ldimm(1, if wide { f.to_bits() } else { half(*f) }));
+                code.extend(stack_op(false, 2, wide, Ix::Imm(4 + byte), 4, 1));
+                code.extend(stack_op(true, 2, true, Ix::Imm(4), 2, 1));
+                code.extend(out(2 * k));
+                code.extend(ldimm(1, 0));
+                code.extend(stack_op(true, 2, wide, Ix::Imm(4 + byte), 4, 1));
+                code.extend(out(2 * k + 1));
+            }
+            code.extend(hex("8800"));
+            let memory = run(&code, 1);
+            for (k, (f, want)) in U8NORM.iter().enumerate() {
+                let at = |i: usize| memory.words[&(DEVICE + 4 * i as u64)];
+                let mut word = FILL.to_le_bytes();
+                word[usize::from(byte)] = *want;
+                let case = format!("{f} at byte {byte}, 32-bit {wide}");
+                assert_eq!(at(2 * k), u32::from_le_bytes(word), "{case}");
+                let got = at(2 * k + 1);
+                let back = f32::from(*want) / 255.0;
+                if wide {
+                    assert_eq!(got, back.to_bits(), "{case}");
+                } else {
+                    let got = vmlab_hv_agx::exec::f16_to_f32(got as u16);
+                    assert!((got - back).abs() <= 1.0 / 4096.0, "{case}: {got}");
+                }
+            }
+        }
+    }
+}
+
+/// The other normalised formats, by the same code: four components of
+/// each, every one the next element, and the word after them kept. A
+/// signed one clamps to -1 and has no other value for it.
+#[test]
+fn a_normalised_stack_store_of_four_components_writes_four_elements() {
+    let floats = [1.0f32, -1.0, 0.5, -2.0];
+    for (format, name, want) in [
+        (4, "u8norm", [0x0080_00ff, FILL, FILL]),
+        (5, "s8norm", [0x8140_817f, FILL, FILL]),
+        (6, "u16norm", [0x0000_ffff, 0x0000_8000, FILL]),
+        (7, "s16norm", [0x8001_7fff, 0x8001_4000, FILL]),
+    ] {
+        let mut code = hex("b500010521800000"); // stack_adjust 16
+        code.extend(ldimm(1, FILL));
+        for word in 0..3 {
+            code.extend(stack_op(false, 2, true, Ix::Imm(8 + 4 * word), 2, 1));
+        }
+        for (r, f) in floats.iter().enumerate() {
+            code.extend(ldimm(4 + r as u8, f.to_bits()));
+        }
+        code.extend(stack_op(false, 8, true, Ix::Imm(8), format, 0xf));
+        code.extend(ldimm(2, 0));
+        code.extend(ldimm(3, 16));
+        for word in 0..3 {
+            code.extend(stack_op(true, 2, true, Ix::Imm(8 + 4 * word), 2, 1));
+            code.extend(out(u32::from(word)));
+        }
+        // The fourth component alone, at its own offset.
+        let size = if format < 6 { 1 } else { 2 };
+        code.extend(stack_op(true, 2, true, Ix::Imm(8 + 3 * size), format, 1));
+        code.extend(out(3));
+        code.extend(hex("8800"));
+        let memory = run(&code, 1);
+        let got: [u32; 4] = std::array::from_fn(|i| memory.words[&(DEVICE + 4 * i as u64)]);
+        assert_eq!(got[..3], want, "{name}");
+        let last = if format % 2 == 0 { 0.0 } else { -1.0f32 };
+        assert_eq!(f32::from_bits(got[3]), last, "{name}");
     }
 }
