@@ -551,6 +551,12 @@ pub trait Machine: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// Cumulative in-place resets on the current run, even before the
+    /// first agent handshake. Absent without a supporting control channel.
+    async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
     /// Wait until the machine is fully usable: agent up and any first-boot
     /// work complete (PRD §10.3).
     ///

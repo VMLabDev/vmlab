@@ -3344,17 +3344,55 @@ impl LabRuntime {
         for name in targets {
             let m = self.machine(name)?;
             if !m.is_ready().await {
-                pending.push(m);
+                // Provisioning, config-weave and autologon have finished
+                // their requested reboots. Count only new resets from here.
+                let mut resets = m.reset_watch().await;
+                let baseline = resets.as_mut().map(|rx| *rx.borrow_and_update());
+                pending.push((m, resets.zip(baseline)));
             }
         }
         if pending.is_empty() {
             return Ok(());
         }
-        let names: Vec<&str> = pending.iter().map(|m| m.name()).collect();
+        let names: Vec<&str> = pending.iter().map(|(m, _)| m.name()).collect();
+        let start = tokio::time::Instant::now();
         output(format!("waiting for {} to be ready\n", names.join(", ")));
-        let results =
-            futures::future::join_all(pending.iter().map(|m| m.wait_ready(m.ready_timeout())))
-                .await;
+        let results = futures::future::join_all(pending.into_iter().map(|(m, watch)| async move {
+            let ready = m.wait_ready(m.ready_timeout());
+            let Some((mut resets, baseline)) = watch else {
+                return ready.await;
+            };
+            // Keep the original wait and its deadline across every reset.
+            tokio::pin!(ready);
+            let mut reported = 0;
+            loop {
+                let result = tokio::select! {
+                    result = &mut ready => Some(result),
+                    changed = resets.changed() => match changed {
+                        Ok(()) => None,
+                        Err(_) => Some(ready.as_mut().await),
+                    },
+                };
+                // A watch can coalesce resets, including one that raced
+                // the last readiness probe.
+                let count = *resets.borrow_and_update() - baseline;
+                while reported < count {
+                    reported += 1;
+                    output(format!(
+                        "{}: guest restart #{reported} after {}s\n",
+                        m.name(),
+                        start.elapsed().as_secs()
+                    ));
+                }
+                if let Some(result) = result {
+                    return match result {
+                        Err(e) if count > 0 => Err(anyhow!("{e:#} (guest restarts: {count})")),
+                        other => other,
+                    };
+                }
+            }
+        }))
+        .await;
         let failed: Vec<String> = results
             .into_iter()
             .filter_map(|r| r.err().map(|e| format!("{e:#}")))
@@ -5793,6 +5831,7 @@ mod tests {
     /// hypervisor, a template or a network.
     struct FakeMachine {
         name: String,
+        resets: tokio::sync::watch::Sender<u64>,
         binaries: Vec<String>,
         kind: MachineKind,
         ready_timeout: Duration,
@@ -6013,6 +6052,7 @@ mod tests {
                 binaries: vec!["sh".to_string()],
                 kind,
                 ready_timeout: Duration::from_secs(300),
+                resets: tokio::sync::watch::channel(0).0,
                 boot: Duration::from_millis(0),
                 settle: Duration::from_millis(0),
                 state: tokio::sync::RwLock::new(PowerState::Stopped),
@@ -6265,6 +6305,14 @@ mod tests {
         }
         fn ready_timeout(&self) -> Duration {
             self.ready_timeout
+        }
+
+        async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+            Some(self.resets.subscribe())
+        }
+        async fn reboot_guest(&self) -> Result<()> {
+            self.resets.send_modify(|n| *n += 1);
+            Ok(())
         }
 
         async fn state(&self) -> PowerState {
@@ -8182,6 +8230,66 @@ lab "t" {
             "{:?}",
             said.lock().unwrap()
         );
+    }
+
+    async fn wait_with_resets(settle: Duration, resets: u64) -> (String, Result<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut m = Arc::into_inner(FakeMachine::new("t", MachineKind::Vm, &sh)).expect("sole");
+        m.settle = settle;
+        m.ready_timeout = Duration::from_secs(3);
+        let events = m.resets.clone();
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+  vm "t" { template = "x86_64/t" }
+}"#,
+            vec![Arc::new(m)],
+        );
+        *lab.pre_provision.write().unwrap() =
+            Some(Arc::new(|m, _| Box::pin(async move { m.reboot_guest().await })));
+        let said = Arc::new(std::sync::Mutex::new(String::new()));
+        let lines = said.clone();
+        let sink = Arc::new(move |line: String| {
+            if line.starts_with("waiting for t ") {
+                let events = events.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    for _ in 0..resets {
+                        events.send_modify(|n| *n += 1);
+                    }
+                });
+            }
+            lines.lock().unwrap().push_str(&line);
+        });
+        let result = lab.up_with(&[], true, sink).await;
+        let output = said.lock().unwrap().clone();
+        (output, result)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_reports_a_restart_before_ready() {
+        let (out, result) = wait_with_resets(Duration::from_secs(2), 1).await;
+        result.unwrap();
+        assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
+        assert_eq!(out.matches("guest restart").count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_coalesced_restarts_without_extending_the_timeout() {
+        let (out, result) = wait_with_resets(Duration::from_millis(3500), 2).await;
+        assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
+        assert!(out.contains("t: guest restart #2 after 1s\n"), "{out}");
+        let error = result.unwrap_err().to_string();
+        assert_eq!(error, "--wait: t: not ready after 3s (guest restarts: 2)");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_excludes_setup_reboot() {
+        let (out, result) = wait_with_resets(Duration::from_secs(60), 0).await;
+        assert!(!out.contains("restart"), "{out}");
+        assert_eq!(result.unwrap_err().to_string(), "--wait: t: not ready after 3s");
     }
 
     /// `up --wait` fails, naming the machine, when a guest does not become

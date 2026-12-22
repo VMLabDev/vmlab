@@ -2945,6 +2945,10 @@ impl super::machine::Machine for VmInstance {
         self.power_state().await
     }
 
+    async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.running_control().await.ok()?.reset_watch()
+    }
+
     async fn is_ready(&self) -> bool {
         if self.ready_flag().await {
             return true;
