@@ -741,6 +741,15 @@ fn the_edid_agrees_with_the_mode_list() {
     assert!(e[42..54].iter().all(|b| *b == 1));
 }
 
+/// Stop G161 (card #2973): the UUID of the display is the EDID's bytes 8
+/// to 23 with the serial number as zeros, in the groups of a UUID.
+#[test]
+fn the_uuid_of_the_display_is_the_start_of_its_edid() {
+    assert_eq!(edid::uuid(), "59AC2800-0000-0000-0024-0104A2351E78");
+    let edid = edid::edid();
+    assert_ne!(edid[12..16], [0; 4], "the serial number that it leaves out");
+}
+
 #[test]
 fn both_rings_wrap_and_every_command_is_answered() {
     let mut ap = Ap::new();
@@ -1544,6 +1553,36 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
     send(&mut ap.asc, iomfb::ENDPOINT, iomfb::set_shmem(shmem));
     poll(&mut ap.asc);
     assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(shmem));
+    // A swap, and the call that the driver makes before the stop. The swap
+    // is still owed, and the DCP says nothing of it (stop G163).
+    let black = iomfb::scanout::Swap {
+        id: 7,
+        mask: iomfb::scanout::SET_BACKGROUND,
+        background: 0xff00_0000,
+        layers: [None; iomfb::scanout::SURFACES],
+        clear: false,
+    };
+    for (tag, input, out) in [("A408", black.encode(), 12u32), ("A500", vec![0; 4], 0)] {
+        let mut packet = iomfb::wire_tag(tag).to_vec();
+        packet.extend((input.len() as u32).to_le_bytes());
+        packet.extend(out.to_le_bytes());
+        packet.extend(&input);
+        let at = shmem as usize;
+        ap.memory.lock().unwrap()[at..at + packet.len()].copy_from_slice(&packet);
+        let length = packet.len() as u32 + out;
+        send(
+            &mut ap.asc,
+            iomfb::ENDPOINT,
+            iomfb::msg(iomfb::CONTEXT_CMD, length, 0, false),
+        );
+        assert_eq!(
+            poll(&mut ap.asc),
+            vec![(iomfb::ENDPOINT, iomfb::ack(iomfb::CONTEXT_CMD))],
+            "the ack of {tag}"
+        );
+    }
+    ap.asc.tick(1_000_000_000);
+    assert_eq!(poll(&mut ap.asc), vec![], "at rest");
 
     send(&mut ap.asc, DPAV_ENDPOINT, STOP << 48);
     assert_eq!(poll(&mut ap.asc), vec![(DPAV_ENDPOINT, STOP_ACK << 48)]);
@@ -1603,6 +1642,16 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
         Some(shmem),
         "IOMFB goes on"
     );
+    // The swap completes before the driver's first call, with no wait for a
+    // blank: `D589` on the asynchronous context, at 0x40000.
+    ap.asc.tick(1_000_000_001);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].0, got[0].1 >> 8 & 0xf), (iomfb::ENDPOINT, 3));
+    let at = shmem as usize + 0x4_0000;
+    let packet = ap.memory.lock().unwrap()[at..at + 16].to_vec();
+    assert_eq!(packet[..4], iomfb::wire_tag("D589"));
+    assert_eq!(packet[12..], 7u32.to_le_bytes(), "the swap's ID");
 
     send(&mut ap.asc, DPAV_ENDPOINT, START << 48);
     ap.work(&mut dpav);

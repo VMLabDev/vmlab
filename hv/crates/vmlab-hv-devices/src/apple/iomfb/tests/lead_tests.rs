@@ -7,6 +7,7 @@
 //! facts, nothing copied.
 
 use super::*;
+use crate::apple::afk::edid;
 use lead::{Group, Lead};
 
 /// Every callback that the model can make, in an order of ours (mark D).
@@ -23,7 +24,8 @@ fn full_boot() -> Vec<&'static str> {
     for tag in FULL {
         match tag {
             "D002" | "D589" => {}
-            "D128" => tags.extend(["D128", "D126", "D127", "D128"]),
+            "D126" => tags.extend(transfer_tags()),
+            "D127" | "D128" => {}
             tag => tags.push(tag),
         }
     }
@@ -300,8 +302,8 @@ fn the_packets_of_the_card_have_t2s_layouts() {
     for callback in lead::DEFAULT {
         assert!(lead::packet(callback, facts).is_none());
     }
-    // Both dictionaries fit the 0x1000 bytes of a property callback.
-    assert!(dict::letters(&display_attributes()).unwrap().len() <= lead::DICTIONARY);
+    // The dictionary fits the 0x1000 bytes of a property callback.
+    assert!(dict::letters(&elements::image_size()).unwrap().len() <= lead::DICTIONARY);
 }
 
 /// Stop D11 of YC7b, with made-up values: the format of letters has no
@@ -343,7 +345,7 @@ fn the_dictionary_of_a_property_callback_is_in_letters() {
         mode: 2,
         modes: 3,
     };
-    let letters = dict::letters(&display_attributes()).unwrap();
+    let letters = dict::letters(&elements::image_size()).unwrap();
     for (callback, at) in [
         (Callback::SetPropertyDict0, KEY),
         (Callback::SetPropertyDict, KEY),
@@ -424,15 +426,20 @@ fn linux_answers_every_callback_of_the_full_list() {
     }
     assert_eq!(
         dicts.keys().collect::<Vec<_>>(),
-        ["DisplayAttributes", "TimingElements"]
+        [
+            "ColorElements",
+            "DisplayAttributes",
+            "TimingElements",
+            "Transport"
+        ]
     );
     assert_eq!(
         dicts["DisplayAttributes"],
-        dict::serialize(&display_attributes())
+        dict::serialize(&elements::display_attributes())
     );
     assert_eq!(
         dicts["TimingElements"],
-        dict::serialize(&timing_elements(&MODES))
+        dict::serialize(&elements::timing_elements(&MODES))
     );
 
     // Hotplug: connected, the block as zeros, the pointer given. Linux
@@ -448,10 +455,10 @@ fn linux_answers_every_callback_of_the_full_list() {
     // What is published on the framebuffer object.
     for tag in ["D552", "D561"] {
         let got = one(&boot, tag);
-        assert_eq!(key_at(&got.input, 0), "DisplayAttributes", "{tag}");
+        assert_eq!(key_at(&got.input, 0), "vmlab,image", "{tag}");
         // In the format of letters (stop D11 of YC7b). Linux reads none
         // of it.
-        let letters = dict::letters(&display_attributes()).unwrap();
+        let letters = dict::letters(&elements::image_size()).unwrap();
         assert_eq!(got.input[KEY..KEY + letters.len()], letters, "{tag}");
         assert_eq!(got.input[KEY + lead::DICTIONARY], 0, "the pointer is given");
     }
@@ -466,8 +473,10 @@ fn linux_answers_every_callback_of_the_full_list() {
     assert_eq!(key_at(&connected.input, 0), "vmlab,connected");
     assert_eq!(le32(&connected.input, KEY), 1);
     let name = one(&boot, "D567");
-    assert_eq!(key_at(&name.input, 0), "vmlab,display");
-    assert_eq!(key_at(&name.input, KEY), "vmlab");
+    // The UUID of the display, without which the window server of 13.5
+    // turns no display on (stop G161).
+    assert_eq!(key_at(&name.input, 0), "IOMFBUUID");
+    assert_eq!(key_at(&name.input, KEY), edid::uuid());
 
     // What is published on the pipeline.
     let number = one(&boot, "D102");
@@ -481,7 +490,7 @@ fn linux_answers_every_callback_of_the_full_list() {
     // What is published on a service: the object is the framebuffer's
     // code with its bytes reversed, as Linux compares it.
     for (tag, key) in [
-        ("D413", "DisplayAttributes"),
+        ("D413", "vmlab,image"),
         ("D414", "vmlab,modes"),
         ("D415", "vmlab,connected"),
         ("D404", "vmlab,modes"),
@@ -491,7 +500,7 @@ fn linux_answers_every_callback_of_the_full_list() {
         assert_eq!(&got.input[..4], b"FMOI", "{tag}");
         assert_eq!(key_at(&got.input, 4), key, "{tag}");
     }
-    let letters = dict::letters(&display_attributes()).unwrap();
+    let letters = dict::letters(&elements::image_size()).unwrap();
     assert_eq!(
         one(&boot, "D413").input[4 + KEY..4 + KEY + letters.len()],
         letters
@@ -595,10 +604,7 @@ fn the_list_says_which_callbacks_and_in_what_order() {
     let mut ap = Ap::leading(true, &five);
     ap.set_shmem();
     let (boot, _) = run(&mut ap, "A401", &[], 4);
-    assert_eq!(
-        tags(&boot),
-        ["D120", "D126", "D127", "D128", "D126", "D127", "D128"]
-    );
+    assert_eq!(tags(&boot), [vec!["D120"], transfer_tags()].concat());
     has_t2s_lengths(&boot);
     assert!(boot.iter().all(|got| got.out_len == 4));
     let (_, input) = swap_and_blank(&mut ap, 1).expect("a D589");
@@ -609,10 +615,7 @@ fn the_list_says_which_callbacks_and_in_what_order() {
     let mut ap = Ap::new();
     ap.set_shmem();
     let (boot, _) = run(&mut ap, "A401", &[], 4);
-    assert_eq!(
-        tags(&boot),
-        ["D120", "D126", "D127", "D128", "D126", "D127", "D128"]
-    );
+    assert_eq!(tags(&boot), [vec!["D120"], transfer_tags()].concat());
     assert!(boot.iter().all(|got| got.out_len == 1));
     assert!(run(&mut ap, "A412", &mode_set(2), 4).0.is_empty());
     assert!(run(&mut ap, "A472", &power(true), 8).0.is_empty());
