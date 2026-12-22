@@ -256,7 +256,8 @@ agx-render: require-cargo hv-virgl-build
 	#!/usr/bin/env bash
 	set -euo pipefail
 	export PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig"
-	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; print(next((m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"), ""))')
+	# Drain cargo's JSON stream before selecting the binary to avoid a broken pipe.
+	tests=$({{hv_gate_target_env}}cargo test -p vmlab-hv-devices --lib --no-run --message-format=json | python3 -c 'import json, sys; matches = [m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "vmlab_hv_devices"]; print(matches[0] if matches else "")')
 	[[ -n "$tests" ]] || { echo "agx-render: cargo reported no vmlab-hv-devices test binary" >&2; exit 1; }
 	bash hv/scripts/agx-render-lavapipe.sh "$tests" "{{ci_cache}}/{{hv_virgl_key}}/lib"
 

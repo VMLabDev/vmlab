@@ -7,8 +7,10 @@ if [[ ! -f "$tests" || ! -x "$tests" ]]; then
 	exit 1
 fi
 tests=$(realpath "$tests")
-virgl=$(realpath "${2:?give the virgl lib directory}")
-[ -d "$virgl" ] || exit 1
+if ! virgl=$(realpath -- "${2:?give the virgl lib directory}" 2>/dev/null) || [[ ! -d "$virgl" ]]; then
+	printf 'agx-render: missing or inaccessible virgl lib directory: %s\n' "$2" >&2
+	exit 1
+fi
 
 # The image kernels read fixtures via CARGO_MANIFEST_DIR/../vmlab-hv-agx.
 # Create the manifest directory in the container so that .. resolves.
