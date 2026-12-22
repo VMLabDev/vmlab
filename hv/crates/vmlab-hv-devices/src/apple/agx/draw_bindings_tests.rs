@@ -634,6 +634,56 @@ fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
     }
 }
 
+/// G51 (card #2938, Q17 = O1), TR: the `Cull` word's clamp of w takes the
+/// `W Clamp` word's value and its screen space a square viewport of a power
+/// of two past the framebuffer, with no clip in depth. A draw that
+/// contradicts either is refused, and a word of neither changes nothing.
+#[test]
+fn the_cull_word_names_the_form_of_the_position() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, position_form, raster};
+    use super::vdm::{Part, PppState};
+    let state = |clamp: u64, screen: u64, least: Option<f32>| {
+        let mut ppp = PppState::default();
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Clamp W", clamp),
+            ("Pretransform", screen),
+        ]);
+        ppp.parts.insert(Part::Cull, cull);
+        if let Some(least) = least {
+            let word = by_name("W Clamp").pack(&[("W Clamp", least.to_bits().into())]);
+            ppp.parts.insert(Part::WClamp, word);
+        }
+        ppp
+    };
+    let form = |clamp, screen, least, clips| {
+        position_form(&state(clamp, screen, least), (1000, 600), clips)
+            .map(|f| (f.w_clamp.map(f32::from_bits), f.screen))
+    };
+    assert_eq!(form(0, 0, Some(2.0), true), Ok((None, None)));
+    assert_eq!(form(1, 0, Some(2.0), true), Ok((Some(2.0), None)));
+    assert_eq!(form(0, 1, None, false), Ok((None, Some(1024))));
+    assert_eq!(form(1, 1, Some(2.0), false), Ok((Some(2.0), Some(1024))));
+    assert!(form(1, 0, None, false).unwrap_err().contains("no W Clamp"));
+    for least in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let e = form(1, 0, Some(least), false).unwrap_err();
+        assert!(e.contains("not finite and above 0"), "{least}: {e}");
+    }
+    assert!(
+        form(0, 1, None, true)
+            .unwrap_err()
+            .contains("clip distances")
+    );
+    let clips = |screen| {
+        raster(Topology::Triangles, &state(0, screen, None))
+            .unwrap()
+            .depth_clip
+    };
+    assert!(clips(0) && !clips(1));
+}
+
 /// GZ33q (N1 of GZ33o): a draw that clamps its depth to scissor entries
 /// of 0 to 1, as Mesa's Vulkan driver writes a pipeline whose
 /// `depthClampEnable` is off and whose depth clip is off, clamps nothing

@@ -5314,12 +5314,23 @@ pub fn host_flags_from_environment() -> bool {
 /// full threw away the code of the running programs with the rest, and a
 /// boot of Debian translated three times out of four what it had
 /// translated before.
+///
+/// A generation that is dropped is freed a little at a time, by the blocks
+/// that go into the store after it (`free_retired`). Freeing 256 MiB of
+/// small blocks at once took 50 to 100 ms inside the run loop, and every
+/// other CPU that broadcast a `TLBI` then waited for it: macOS panics when a
+/// spinlock is held for 125 ms (card #2923).
 struct Cache {
     entries: Vec<Option<Box<Compiled>>>,
     young: FastMap<BlockKey, Box<Compiled>>,
     old: FastMap<BlockKey, Box<Compiled>>,
     /// The heap bytes of the blocks in `young`.
     young_bytes: usize,
+    /// The generation that was dropped last, as far as it is not freed yet.
+    /// No block of it is ever used again.
+    retired: Option<std::collections::hash_map::IntoIter<BlockKey, Box<Compiled>>>,
+    /// The bound of `young_bytes`: `SPARE_BYTES`, or less in a test.
+    spare_bytes: usize,
     /// A block was dropped since the owner last looked: compiled code
     /// that chains to it must be unlinked (3e DESIGN.md H5).
     dropped: bool,
@@ -5341,6 +5352,8 @@ impl Cache {
             young: FastMap::default(),
             old: FastMap::default(),
             young_bytes: 0,
+            retired: None,
+            spare_bytes: SPARE_BYTES,
             dropped: false,
         }
     }
@@ -5365,16 +5378,36 @@ impl Cache {
 
     fn keep(&mut self, block: Box<Compiled>) {
         let bytes = block.heap_bytes();
-        if self.young_bytes + bytes > SPARE_BYTES {
+        if self.young_bytes + bytes > self.spare_bytes {
             self.dropped |= !self.old.is_empty();
-            self.old = std::mem::take(&mut self.young);
+            let old = std::mem::replace(&mut self.old, std::mem::take(&mut self.young));
+            self.retired = Some(old.into_iter());
             self.young_bytes = 0;
         }
+        self.free_retired(2 * bytes);
         self.young_bytes += bytes;
         let key = (block.phys, block.context);
         if let Some(replaced) = self.young.insert(key, block) {
             self.young_bytes = self.young_bytes.saturating_sub(replaced.heap_bytes());
             self.dropped = true;
+        }
+    }
+
+    /// Free blocks of the retired generation until `bytes` are free. Each
+    /// block that the store takes frees twice its own size, so a retired
+    /// generation is gone when the young one is half full, before the next
+    /// one retires.
+    fn free_retired(&mut self, bytes: usize) {
+        let Some(retired) = &mut self.retired else {
+            return;
+        };
+        let mut freed = 0;
+        while freed < bytes {
+            let Some((_, block)) = retired.next() else {
+                self.retired = None;
+                return;
+            };
+            freed += block.heap_bytes();
         }
     }
 
@@ -8594,6 +8627,70 @@ mod tests {
         assert_eq!(cpu.run(15), Stop::Budget);
         assert_eq!(cpu.state.x(0), 5);
         assert!(cpu.translations > translations);
+    }
+
+    /// A block with no code, for a test of the store.
+    fn stored(phys: u64) -> Box<Compiled> {
+        Box::new(Compiled {
+            phys,
+            context: State::reset(BASE).context,
+            stamp: None,
+            epoch: 0,
+            instructions: 1,
+            ops: Vec::new(),
+            generics: Vec::new(),
+            accesses: Vec::new(),
+            leaves: Vec::new(),
+            leave_ops: Vec::new(),
+            leave_inputs: Vec::new(),
+            leave_outputs: Vec::new(),
+            sides: Vec::new(),
+            frame: vec![0; 32],
+            calls: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            terminal: None,
+            next: None,
+            code: None,
+            refused: false,
+            written: Vec::new(),
+            checks: 0,
+            origin: Origin::First,
+        })
+    }
+
+    /// Card #2923: a CPU that freed a whole generation of the store at once
+    /// answered the broadcasts of the others 50 to 100 ms late, and macOS
+    /// panicked on a spinlock.
+    #[test]
+    fn a_dropped_generation_is_freed_a_few_blocks_at_a_time() {
+        const BLOCKS: usize = 1000;
+        let mut cache = Cache::new();
+        cache.spare_bytes = BLOCKS * stored(0).heap_bytes();
+        let context = State::reset(BASE).context;
+        let left = |cache: &Cache| cache.retired.as_ref().map_or(0, |retired| retired.len());
+        let mut turns = 0;
+        for n in 0..BLOCKS * 6 {
+            let (old, before) = (cache.old.len(), left(&cache));
+            let turned = cache.young.len() == BLOCKS;
+            cache.keep(stored(n as u64 * 4));
+            if turned {
+                // The generation before is gone, and this one is not freed
+                // at once.
+                assert_eq!(before, 0, "block {n}");
+                assert_eq!(left(&cache), old.saturating_sub(2), "block {n}");
+                assert_eq!(cache.dropped, old > 0, "block {n}");
+                cache.dropped = false;
+                turns += 1;
+            } else {
+                assert!(before - left(&cache) <= 2, "block {n}");
+                assert!(!cache.dropped);
+            }
+        }
+        assert_eq!(turns, 5);
+        // A block of a retired generation does not come back.
+        assert!(!cache.revive(0, 0, context));
+        assert!(cache.revive(0, (BLOCKS as u64 * 6 - 1) * 4, context));
     }
 
     #[test]

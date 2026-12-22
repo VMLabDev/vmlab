@@ -530,7 +530,9 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
     let mut raster = Raster::default();
     if let Some(cull) = ppp.part(Part::Cull) {
         raster.depth_clamp = cull.flag("Depth clamp");
-        raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
+        // G51: a position in screen space is not clipped, in depth neither.
+        raster.depth_clip =
+            !cull.flag("Pretransform") && (cull.flag("Depth clip") || !raster.depth_clamp);
         raster.bresenham = cull.flag("Primitive MSAA")
             && matches!(topology, Topology::Lines | Topology::LineStrip);
         raster.discard = cull.flag("Rasterizer discard");
@@ -575,6 +577,58 @@ impl Raster {
         {
             self.depth_clamp = false;
         }
+    }
+}
+
+/// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
+/// what bits 5 and 6 of the draw's `Cull` word make of its positions, in a
+/// framebuffer of `extent`. A draw that contradicts the PowerVR meaning of
+/// a bit is refused: a clamp of w with no value to clamp to, or user clip
+/// distances (`clips`) in screen space, where nothing is clipped.
+///
+/// The host viewport of a draw in screen space is a square of a power of
+/// two, so that a pixel's position survives the way through the clip
+/// coordinates and back ([`screen_viewport`]).
+pub fn position_form(
+    ppp: &vdm::PppState,
+    extent: (u32, u32),
+    clips: bool,
+) -> Result<translate::PositionForm, String> {
+    let mut form = translate::PositionForm::default();
+    let Some(cull) = ppp.part(Part::Cull) else {
+        return Ok(form);
+    };
+    if cull.flag("Clamp W") {
+        let least = ppp
+            .part(Part::WClamp)
+            .ok_or("a Cull word that clamps w, and no W Clamp in the PPP state (G51)")?
+            .float("W Clamp");
+        if !(least.is_finite() && least > 0.0) {
+            return Err(
+                "a Cull word that clamps w to a value that is not finite and above 0 (G51)".into(),
+            );
+        }
+        form.w_clamp = Some(least.to_bits());
+    }
+    if cull.flag("Pretransform") {
+        if clips {
+            return Err(
+                "a draw in screen space, which is not clipped, with user clip distances (G51)"
+                    .into(),
+            );
+        }
+        form.screen = Some(extent.0.max(extent.1).max(1).next_power_of_two());
+    }
+    Ok(form)
+}
+
+/// The viewport that gives a position of [`position_form`]'s screen space
+/// its own pixel and depth, for a square of `side` pixels.
+fn screen_viewport(side: u32) -> vdm::Viewport {
+    let half = side as f32 / 2.0;
+    vdm::Viewport {
+        translate: [half, half, 0.0],
+        scale: [half, half, 1.0],
     }
 }
 
@@ -1603,11 +1657,29 @@ pub fn check_rectangles(
 
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: ShaderKey = (false, 0, u64::MAX, 0, None);
+const NO_FRAGMENT_SHADER: ShaderKey = (
+    false,
+    0,
+    u64::MAX,
+    0,
+    None,
+    translate::PositionForm {
+        w_clamp: None,
+        screen: None,
+    },
+);
 
 /// The key of a plan's `known` shaders: the stage, the word list, the
-/// link's words and the UVS size, and (GZ33c) a fragment shader's tests.
-type ShaderKey = (bool, u64, u64, u32, Option<translate::ZsTests>);
+/// link's words and the UVS size, (GZ33c) a fragment shader's tests, and
+/// (G51) the form of a vertex shader's position.
+type ShaderKey = (
+    bool,
+    u64,
+    u64,
+    u32,
+    Option<translate::ZsTests>,
+    translate::PositionForm,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -1654,9 +1726,22 @@ fn one(
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
     check_rectangles(topology, d, &raster, clip != 0)?;
+    // G51: a draw in screen space takes no viewport transform, so each of
+    // its viewports is the host's of [`position_form`].
+    let position = position_form(&d.ppp, extent, clip != 0)?;
+    let screen: Option<Vec<vdm::Viewport>> = position
+        .screen
+        .map(|side| vec![screen_viewport(side); d.ppp.viewports.len().max(1)]);
+    if position != translate::PositionForm::default() {
+        log::debug!(
+            "apple/agx: a draw with w clamped {}, in screen space {} (G51, TR)",
+            position.w_clamp.is_some(),
+            position.screen.is_some()
+        );
+    }
     // GZ28d: the viewports of the draw. A vertex shader that writes no
     // layer and viewport word draws into the first, whatever the count.
-    let guest = match d.ppp.viewports.as_slice() {
+    let guest = match screen.as_deref().unwrap_or(&d.ppp.viewports) {
         [] => return Err("no viewport in the PPP state".into()),
         v if v.len() > MAX_VIEWPORTS => {
             return Err(format!(
@@ -1785,6 +1870,7 @@ fn one(
             layer,
             clip,
             outputs,
+            position,
         },
         vs_extended,
         shaders,
@@ -2211,6 +2297,8 @@ enum Link {
         /// count of them.
         clip: Option<(u32, u32)>,
         outputs: u32,
+        /// G51: what the draw's `Cull` word makes of the position.
+        position: translate::PositionForm,
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
@@ -2298,7 +2386,7 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
 /// descriptor takes unnormalised coordinates (card #2918), for
 /// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
 /// read or decode is left out: [`sampled`] refuses it by name.
-fn pixel_samplers(
+pub fn pixel_samplers(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
@@ -2340,6 +2428,42 @@ fn pixel_samplers(
     slots
 }
 
+/// The samplers of a background program of interface `i` (G41, card
+/// #2929), each from the `Sampler` word of `words` that names its slot. The
+/// job's words that size a background program's sampler states are not
+/// read, so whether a border follows each sampler is not known: a slot
+/// that is not the first of its word, and a sampler of a custom border,
+/// are refused by name (GD8).
+pub fn background_samplers(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    i: &translate::Interface,
+) -> Result<Vec<SamplerUse>, String> {
+    let class = i.textures.first().map_or(Class::Float, |t| t.class);
+    let mut one = |ss: u32| -> Result<HostSampler, String> {
+        let at = slot_va(&words.samplers, ss, 0).ok_or("no word names it")?;
+        if !words.samplers.iter().any(|w| w.start == ss) {
+            return Err("it is not the first of its word".into());
+        }
+        let mut bytes = [0u8; SAMPLER_SIZE];
+        users
+            .read(slot, at, &mut bytes)
+            .map_err(|f| format!("at {at:#x}: {f}"))?;
+        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i);
+        sampling::host_sampler(&sampler, None, class, None)
+    };
+    i.samplers
+        .iter()
+        .map(|s| {
+            Ok(SamplerUse {
+                binding: s.binding,
+                sampler: one(s.slot).map_err(|e| format!("sampler {}: {e}", s.slot))?,
+            })
+        })
+        .collect()
+}
+
 /// The program of the USC word list at `list` (relative to the heap) for
 /// `stage`, translated, with its uniforms, textures and samplers: an index
 /// into `shaders`. `extended`: the shader word's samplers carry borders.
@@ -2366,6 +2490,7 @@ fn shader(
                 layer,
                 clip,
                 outputs,
+                ..
             } => {
                 // GZ31k: the clip distances' count is enough, as they are
                 // the last indices of the UVS.
@@ -2388,6 +2513,10 @@ fn shader(
         match link {
             Link::Fragment { zs_tests, .. } => zs_tests,
             Link::Vertex { .. } => None,
+        },
+        match link {
+            Link::Vertex { position, .. } => position,
+            Link::Fragment { .. } => translate::PositionForm::default(),
         },
     );
     if let Some(at) = known.get(&key) {
@@ -2573,7 +2702,9 @@ fn build(
             layer,
             clip,
             outputs,
+            position,
         } => Bindings {
+            position,
             uvs_point_size: point_size,
             uvs_layer: layer,
             uvs_clip: clip,
@@ -3302,6 +3433,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let sampler = sampling::sampler_of_program(sampler, i);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {

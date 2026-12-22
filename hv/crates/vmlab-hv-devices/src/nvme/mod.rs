@@ -138,6 +138,8 @@ impl Cq {
 pub(crate) struct CompletionQueues {
     queues: [Option<Cq>; IO_QUEUES + 1],
     irq: Arc<dyn IrqLine>,
+    /// INTMS. It is here and nowhere else, so that a write of it takes
+    /// effect while the owner of the controller waits for the disk.
     mask: u32,
     intx_enabled: bool,
     pin_enabled: bool,
@@ -166,6 +168,16 @@ impl CompletionQueues {
         }
         self.update_line();
         true
+    }
+
+    /// A write of INTMS (`set`) or INTMC.
+    pub(crate) fn set_mask(&mut self, vectors: u32, set: bool) {
+        if set {
+            self.mask |= vectors;
+        } else {
+            self.mask &= !vectors;
+        }
+        self.update_line();
     }
 
     fn set_head(&mut self, qid: usize, head: u32) -> bool {
@@ -263,7 +275,6 @@ pub struct Nvme {
     disk: Box<dyn DiskImage>,
     serial: [u8; SERIAL_BYTES],
     config: [u8; 256],
-    intms: u32,
     cc: u32,
     csts: u32,
     aqa: u32,
@@ -414,7 +425,6 @@ impl Nvme {
             disk,
             serial: field,
             config: power_on_config(),
-            intms: 0,
             cc: 0,
             csts: 0,
             aqa: 0,
@@ -762,12 +772,12 @@ impl Nvme {
         {
             let mut cqs = self.cqs.lock();
             cqs.queues = [None; IO_QUEUES + 1];
+            cqs.mask = 0;
             if let Some(recorder) = &cqs.recorder {
                 recorder.reset();
             }
         }
         self.events = 0;
-        self.intms = 0;
         self.cc = 0;
         self.csts = 0;
         self.update_interrupts();
@@ -799,7 +809,6 @@ impl Nvme {
     /// host has not consumed, and its vector clear in INTMS.
     fn update_interrupts(&mut self) {
         let mut cqs = self.cqs.lock();
-        cqs.mask = self.intms;
         cqs.intx_enabled = !self.msix_enabled();
         cqs.pin_enabled = self.config[5] & 0x04 == 0;
         let level = cqs.update_line();
@@ -930,10 +939,11 @@ impl Nvme {
     /// The controller registers from 0 to 0x40 as bytes.
     fn register_bytes(&self) -> [u8; 0x40] {
         let mut r = [0; 0x40];
+        let intms = self.cqs.lock().mask;
         r[0..8].copy_from_slice(&CAP.to_le_bytes());
         r[8..12].copy_from_slice(&VS.to_le_bytes());
-        r[0x0c..0x10].copy_from_slice(&self.intms.to_le_bytes());
-        r[0x10..0x14].copy_from_slice(&self.intms.to_le_bytes());
+        r[0x0c..0x10].copy_from_slice(&intms.to_le_bytes());
+        r[0x10..0x14].copy_from_slice(&intms.to_le_bytes());
         r[0x14..0x18].copy_from_slice(&self.cc.to_le_bytes());
         r[0x1c..0x20].copy_from_slice(&self.csts.to_le_bytes());
         r[0x24..0x28].copy_from_slice(&self.aqa.to_le_bytes());
@@ -980,11 +990,11 @@ impl Nvme {
     fn register_write32(&mut self, offset: u64, value: u32) {
         match offset {
             0x0c => {
-                self.intms |= value;
+                self.cqs.lock().set_mask(value, true);
                 self.update_interrupts();
             }
             0x10 => {
-                self.intms &= !value;
+                self.cqs.lock().set_mask(value, false);
                 self.update_interrupts();
             }
             0x14 => self.write_cc(value),
@@ -1789,7 +1799,8 @@ impl Nvme {
     fn save(&self) -> Vec<u8> {
         let mut s = b"NVM1".to_vec();
         s.extend(self.config);
-        for value in [self.intms, self.cc, self.csts, self.aqa, self.events] {
+        let intms = self.cqs.lock().mask;
+        for value in [intms, self.cc, self.csts, self.aqa, self.events] {
             s.extend(value.to_le_bytes());
         }
         s.extend(self.asq.to_le_bytes());
@@ -1919,17 +1930,16 @@ impl Nvme {
         // before the save), and one in flight here is abandoned.
         self.flushing = None;
         self.config = config;
-        [self.intms, self.cc, self.csts, self.aqa, self.events] = [
-            words[0],
-            words[1],
-            words[2],
-            words[3],
-            words[4].min(AER_LIMIT),
-        ];
+        [self.cc, self.csts, self.aqa, self.events] =
+            [words[1], words[2], words[3], words[4].min(AER_LIMIT)];
         self.asq = asq;
         self.acq = acq;
         self.sqs = sqs;
-        self.cqs.lock().queues = cqs;
+        {
+            let mut shared = self.cqs.lock();
+            shared.queues = cqs;
+            shared.mask = words[0];
+        }
         self.table = table;
         self.pending = pending;
         self.features = Features {

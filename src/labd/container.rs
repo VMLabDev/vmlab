@@ -1741,6 +1741,10 @@ impl super::machine::Machine for ContainerInstance {
         self.power_state().await
     }
 
+    async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.running_control().await.ok()?.reset_watch()
+    }
+
     async fn is_ready(&self) -> bool {
         self.ready_flag().await
     }

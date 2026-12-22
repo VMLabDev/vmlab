@@ -992,6 +992,70 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
     }
 }
 
+/// Card #2929 (GPU YC15): the draw of G41 has one sample at `auto_lod`
+/// through a sampler of unnormalised coordinates and no jump. A program of
+/// our own of that shape ends on the executor, under its budget of steps:
+/// the centre of the pixel interpolated by hand (`tex2d` of the corpus
+/// with the scale 1), Mesa's `smpf` and Mesa's store. It asks for one
+/// sample, at the pixel's own coordinate and the explicit level 0, and
+/// writes what the sample gives.
+#[test]
+fn a_program_of_one_sample_at_unnormalised_coordinates_ends() {
+    let main = [
+        "72021004",
+        "72041104",
+        "be8906140c00",
+        "aa89c4020200",
+        "be8d06240c00",
+        "aa85c6020200",
+        "9a89c4020300",
+        "9a8dc2020300",
+        "3111040000620f01",
+        "3800",
+        "480c0000",
+        "09110004f0fc0003",
+        "8800",
+    ];
+    let program = from_parts(&hex(&main), None).unwrap();
+    assert!(
+        !program
+            .main
+            .iter()
+            .any(|i| matches!(i.op, crate::isa::Op::JmpAny | crate::isa::Op::JmpNone))
+    );
+    let mut b = bindings(Vec::new());
+    b.textures = vec![(0, Class::Float)];
+    b.pixel_samplers = vec![1];
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(!t.interface.textures[0].depth);
+    for (x, y) in [(0.5f32, 0.5f32), (1876.5, 23.5)] {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sample = |s: &exec::Sample| {
+            asked.borrow_mut().push((s.kind, s.coord.clone(), s.lod));
+            [0.25f32, 0.5, 0.75, 1.0].map(f32::to_bits)
+        };
+        let env = exec::Env {
+            frag_coord: [x, y, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0; 64],
+            fetch: &|_, _, _, _| [0; 4],
+            read: &|_, _, _, _| [0; 4],
+            inputs: &exec::no_inputs,
+            sample: &sample,
+            vertex: [0; 2],
+            push: &[0; 16],
+            memory: &exec::no_memory,
+        };
+        let out = exec::run(&t.spirv, &env).unwrap().outputs[&0];
+        assert_eq!(out.map(f32::from_bits), [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(
+            asked.into_inner(),
+            [(exec::SampleKind::Explicit, vec![x, y], Some(0.0))]
+        );
+    }
+}
+
 /// `mov r5, u11`, after [`MOV_R4`].
 const MOV_R5: &str = "7e1596098000";
 /// `st_tile r4l_r4h_r5l_r5h, 0, 255, 0, i16, xyzw`: the store of

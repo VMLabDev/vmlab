@@ -32,10 +32,52 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+/// Per run, separate the resets to report to the user from all resets
+/// (which must still invalidate the agent). Reset events carry no cause.
+/// A pending agent reboot accounts for the next in-place reset.
+pub struct GuestResets {
+    requested: std::sync::Mutex<std::sync::Weak<RebootRequest>>,
+    count: tokio::sync::watch::Sender<u64>,
+}
+
+/// Held until the caller finishes waiting for the guest to reboot.
+/// A missing shutdown acknowledgement does not prove a reset will occur.
+#[derive(Debug)]
+pub struct RebootRequest;
+
+impl Default for GuestResets {
+    fn default() -> Self {
+        Self {
+            requested: Default::default(),
+            count: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
+
+impl GuestResets {
+    pub fn request(&self) -> Arc<RebootRequest> {
+        let request = Arc::new(RebootRequest);
+        *self.requested.lock_recover() = Arc::downgrade(&request);
+        request
+    }
+
+    pub fn observe(&self) {
+        let request = std::mem::take(&mut *self.requested.lock_recover());
+        if request.upgrade().is_none() {
+            self.count.send_modify(|n| *n += 1);
+        }
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.count.subscribe()
+    }
+}
+
 use crate::guest_asset::GuestAsset;
 use crate::qemu::container::ContainerVmPaths;
 use crate::qemu::process::{ChildEnv, ChildFd};
 use crate::qemu::{Accel, ResolvedContainer, ResolvedVm, VmPaths};
+use crate::sync::LockRecover;
 
 mod host;
 pub(crate) mod vmlab_hv;
@@ -116,6 +158,10 @@ pub trait Control: Send + Sync + 'static {
     /// again behind them (PRD §22). `None` from an adapter that reports none,
     /// whose resets the machine leaves to the agent's lazy reconnect.
     fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
+    fn guest_resets(&self) -> Option<&GuestResets> {
         None
     }
 
@@ -455,6 +501,15 @@ pub fn classify_exit(
 mod tests {
     use super::*;
     use crate::labd::vm::StopReason;
+
+    #[test]
+    fn an_unfulfilled_reboot_request_expires_with_its_wait() {
+        let resets = GuestResets::default();
+        let count = resets.subscribe();
+        drop(resets.request());
+        resets.observe();
+        assert_eq!(*count.borrow(), 1);
+    }
 
     /// The sleep watch is only as good as this table: a missed way out of S3
     /// leaves a running guest reported `suspended` for good, and a missed way
