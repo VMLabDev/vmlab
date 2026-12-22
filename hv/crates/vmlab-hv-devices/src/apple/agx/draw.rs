@@ -3699,13 +3699,14 @@ pub fn table_parts(
                 .get(n)
                 .is_some_and(|k| by_address.iter().any(|(b, _)| b == k));
             // GZ32e (N3 of #2136): a written image that starts before the
-            // texture and reaches into it overlaps it too.
-            let span = texture.address..texture.address.saturating_add(tree.size);
+            // texture and reaches into it overlaps it too. N3 of #2943: so
+            // does one that reaches into the second plane alone.
+            let spans = texture::plane_spans(&descriptor, &texture);
             if used.is_some_and(|u| u.load)
                 && !loaded_by_address
                 && let Some(w) = written
                     .iter()
-                    .find(|w| w.start < span.end && span.start < w.end)
+                    .find(|w| spans.iter().any(|s| w.start < s.end && s.start < w.end))
             {
                 return Err(format!(
                     "a load at a computed offset of the image at {:#x}, which the program also writes (at {:#x} to {:#x}): the load reads the table's copy from before the draw, which holds none of the program's stores",
@@ -3733,7 +3734,8 @@ pub fn table_parts(
 /// program's own stores (`Bindings::computed_loads`). A texture that is
 /// no image by address, or past `translate::MAX_COMPUTED_LOADS`, has none,
 /// and a load of it stays refused by name ([`table_parts`]); a sample of
-/// it reads the table's copy as before.
+/// it reads the table's copy as before. So does a texture of two planes
+/// (G52), which is no image by address.
 pub fn computed_loads(
     table: &Table,
     written: &[Range<u64>],

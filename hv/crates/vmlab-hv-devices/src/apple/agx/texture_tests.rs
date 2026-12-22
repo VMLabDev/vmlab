@@ -1129,3 +1129,50 @@ fn a_view_of_one_level_in_a_format_of_its_blocks_is_its_level_0() {
     assert_eq!((got.first_level, got.last_level), (0, 1));
     assert!(got.miptree().unwrap().levels.len() > 1);
 }
+
+/// N3 of #2943, N4 of #2944: the memory of a texture is that of each of its
+/// planes, so a kernel that writes the second plane alone writes the texture
+/// that it samples. A write between the planes or behind them does not.
+#[test]
+fn a_write_of_the_second_plane_alone_is_a_write_of_the_texture() {
+    use super::compute::samples_written;
+    use super::image::WrittenImage;
+    use super::texture::plane_spans;
+    let (first, second) = (0x15_0000_0040, 0x15_0000_4000);
+    let raw = two_planes(first, second);
+    let t = decode_texture(&raw).unwrap();
+    let ends = [first + 32 * 5 + 16, second + 48 * 2 + 16];
+    assert_eq!(plane_spans(&raw, &t), [first..ends[0], second..ends[1]]);
+    let one = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
+    let size = one.read_tree().unwrap().size;
+    assert_eq!(
+        plane_spans(&encode_texture(&one), &one),
+        [one.address..one.address + size]
+    );
+    // One pixel of r8, a linear image.
+    let mut sh = shape(Tiling::Linear, Element::pixel(1), 1, 1);
+    sh.linear_stride = 16;
+    let meets = |address| {
+        let written = WrittenImage {
+            dimension: Dimension::D2,
+            channels: 0,
+            kind: 0,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            level: 0,
+            address,
+            shape: sh,
+        };
+        samples_written(&raw, &t, &written)
+    };
+    for (address, want) in [
+        (first, true),
+        (ends[0], false),
+        (second - 16, false),
+        (second, true),
+        (ends[1] - 1, true),
+        (ends[1], false),
+    ] {
+        assert_eq!(meets(address), want, "a write at {address:#x}");
+    }
+}
