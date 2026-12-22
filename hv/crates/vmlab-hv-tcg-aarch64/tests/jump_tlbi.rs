@@ -501,22 +501,12 @@ const OF_ANOTHER_CPU: [(u16, u64); 4] = [
 fn a_tlbi_of_another_cpu_drops_the_entries_of_this_one() {
     for (op, argument) in OF_ANOTHER_CPU {
         // The first CPU stores the descriptor itself, before the TLBI.
-        let program = [
-            asm::blr(2),
-            asm::blr(2),
-            STR_X3_X0,
-            HVC,
-            asm::blr(2),
-            HVC,
-        ];
+        let program = [asm::blr(2), asm::blr(2), STR_X3_X0, HVC, asm::blr(2), HVC];
         let (mut first, mut second) = with_another(&program, op, argument);
         let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
         first.cpu.state.set_x(0, entry);
         first.cpu.state.set_x(2, RUN + AT);
-        first
-            .cpu
-            .state
-            .set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
+        first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
         first.stop();
         let before = first.cpu.jit_counts();
         second.stop();

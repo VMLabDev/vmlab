@@ -1900,7 +1900,11 @@ fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
         (seed >> 33) % limit
     };
     // The low half, the high half and the end of the addresses.
-    let bases = [0x40_0000_0000u64, 0xffff_ff80_0000_0000, 0xffff_ffff_ffc0_0000];
+    let bases = [
+        0x40_0000_0000u64,
+        0xffff_ff80_0000_0000,
+        0xffff_ffff_ffc0_0000,
+    ];
     let spans = [12, 12, 12, 14, 14, 16, 21, 25, 30, SPAN_UNKNOWN];
     let mut model: Vec<Option<Filled>> = vec![None; JUMP_ENTRIES];
     let (mut gone, mut stayed) = (0u64, 0u64);
