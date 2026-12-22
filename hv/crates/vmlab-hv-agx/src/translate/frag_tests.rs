@@ -948,6 +948,40 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
     refused(&["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"], 0);
 }
 
+/// G166 (card #2973), mark TR: the pair at register 0 that a texture sample
+/// wrote is a colour and no place, so the load is at the invocation's own
+/// pixel. A register that something else wrote after the sample, in part or
+/// whole, stays refused. The words are Mesa's `smpf`, `ldimm` and `if`.
+#[test]
+fn a_tile_load_at_a_pair_that_holds_a_sampled_colour_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    // `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
+    const SMPF: &str = "3101400000620f01";
+    const LDIMM_R0H: &str = "62020000";
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    let mut b = bindings(Vec::new());
+    b.textures = vec![(0, Class::Float)];
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[SMPF, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    for main in [
+        &[SMPF, LDIMM_R0H, "480c0000", OWN, "8800"][..],
+        &[SMPF, IF_R0, "480c0000", OWN, POP_EXEC, "8800"],
+        &[SMPF, "480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"],
+    ] {
+        let why = run(main).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{main:?}: {why}"
+        );
+    }
+}
+
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
 /// a sampler has; Vulkan allows no implicit level with it. The first word

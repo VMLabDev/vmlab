@@ -167,8 +167,8 @@ pub(super) struct FragState {
     nan_failed: Option<Id>,
     /// GZ33z: the `SampleMask` input (`gl_SampleMaskIn`).
     sample_mask_in: Option<Id>,
-    /// G43: the offsets of the `ld_tile`s whose coordinate is register 0's
-    /// pair before anything wrote it ([`unwritten_pair_loads`]).
+    /// G43 and G166: the offsets of the `ld_tile`s whose coordinate is
+    /// register 0's pair, and is no place ([`own_pixel_loads`]).
     own_loads: HashSet<usize>,
 }
 
@@ -181,12 +181,31 @@ pub(super) struct FragState {
 /// half, its nesting counter. In a loop a write later in the code comes
 /// before the load of the next pass, so it counts too. The preamble runs
 /// once for the draw with registers of its own, so its writes do not count.
-fn unwritten_pair_loads(code: &[Instr]) -> HashSet<usize> {
+///
+/// G166 (card #2973), mark TR: also those where a texture sample wrote the
+/// whole pair last. The window server's program has the colour it sampled
+/// there, which is no place, so the load does not read the pair, as G17
+/// found for a store. A pair that anything else wrote stays refused.
+fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
             || i.dests
                 .iter()
                 .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h < 2))
+    };
+    let sampled = |n: usize| {
+        let last = |half: u16| {
+            code[..n].iter().rfind(|i| {
+                i.dests
+                    .iter()
+                    .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
+            })
+        };
+        !code[..n].iter().any(|i| flow::is_flow(i.op))
+            && [0, 1]
+                .map(last)
+                .iter()
+                .all(|i| i.is_some_and(|i| i.op == Op::Smpf))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {
@@ -201,7 +220,7 @@ fn unwritten_pair_loads(code: &[Instr]) -> HashSet<usize> {
         .filter(|(n, i)| {
             // The load reads its coordinate before it writes its own result.
             i.op == Op::LdTile
-                && *n <= first
+                && (*n <= first || sampled(*n))
                 && !looped(*n)
                 && i.srcs[0].kind == Kind::Reg
                 && i.srcs[0].size == 16
@@ -692,7 +711,7 @@ impl Tx<'_> {
     /// Load the colour output of every render target that `code` reads
     /// with `ld_tile` from its input attachment, at the start.
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
-        self.fs.own_loads = unwritten_pair_loads(code);
+        self.fs.own_loads = own_pixel_loads(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             if self.placed(ins) {
                 continue;
@@ -809,7 +828,7 @@ impl Tx<'_> {
         // invocation's own pixel only, which the immediate 0 is. Mesa sets
         // the register case of the coordinate (bit 55) for a pixel that the
         // program names, so a register is refused, by its number, but for
-        // the pair at register 0 that nothing wrote ([`unwritten_pair_loads`]).
+        // the pair at register 0 where it is no place ([`own_pixel_loads`]).
         match coord.kind {
             Kind::Imm if coord.value == 0 => {}
             Kind::Reg if self.fs.own_loads.contains(&ins.offset) => {}
