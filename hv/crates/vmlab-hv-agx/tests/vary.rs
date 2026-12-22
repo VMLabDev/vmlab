@@ -134,6 +134,7 @@ fn bindings(p: &Value) -> Bindings {
         uvs_point_size: None,
         uvs_layer: None,
         uvs_clip: None,
+        position: Default::default(),
         uvs_outputs: 0,
         uvs_varyings: false,
         float_targets: Vec::new(),
