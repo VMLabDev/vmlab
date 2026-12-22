@@ -660,7 +660,7 @@ fn gated_rig() -> (Rig, GatedFlushDisk) {
 /// Card #2996: on an image that takes writes during a sync, a write, a
 /// write of zeroes and a deallocation complete while a flush waits for the
 /// host's storage, as on a real controller. Before the fix each waited for
-/// the flush.
+/// the flush. A command of the admin queue never did.
 #[test]
 fn writes_complete_while_a_flush_syncs_on_an_image_that_takes_them() {
     let (rig, disk) = gated_rig();
@@ -674,11 +674,20 @@ fn writes_complete_while_a_flush_syncs_on_an_image_that_takes_them() {
     rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
     rig.stage(1, 3, 0x08, 1, (0, 0), [1, 0, 0, 0, 0, 0]);
     rig.stage(1, 4, 0x09, 1, (DATA + 0x1000, 0), [0, 4, 0, 0, 0, 0]);
+    rig.stage(0, 0, 0x02, 1, (DATA + 0x2000, 0), [2 | 127 << 16, 0, 0, 0, 0, 0]);
     let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
     for tag in 1u32..=4 {
         nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
     }
+    // The SMART log on the admin queue: its temperature, as `nvme/mod.rs`
+    // has it, is at byte 1.
+    nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
     nvme.drain();
+    let mut smart = [0; 3];
+    rig.memory
+        .read_slice(&mut smart, GuestAddress(DATA + 0x2000))
+        .unwrap();
+    assert_eq!(smart, [0, 0x43, 0x01], "the admin queue goes on");
     let entries: Vec<_> = (0..4).map(|n| posted(&rig.memory, n)).collect();
     assert_eq!(entries, [Some((2, 0)), Some((3, 0)), Some((4, 0)), None]);
     assert_eq!(rig.disk.0.lock().unwrap()[..4096], [0xa5; 4096][..]);
