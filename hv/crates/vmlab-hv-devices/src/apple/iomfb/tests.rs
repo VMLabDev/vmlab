@@ -998,6 +998,41 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(poll(&mut ap.asc), vec![], "nothing owed, nothing sent");
 }
 
+/// Stop G163 (card #2973): the 13.5 driver calls `A500` before it takes the
+/// DCP's power away, so its ack waits until the swap owed has completed and
+/// its `D589` is acked. With nothing owed the ack comes at once.
+#[test]
+fn the_call_before_the_idle_waits_for_the_swap_that_is_owed() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert!(ap.call("A500", &[0; 4], 0).is_empty(), "nothing is owed");
+
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0x7,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    ap.push("A500", &[0; 4], 0);
+    assert_eq!(poll(&mut ap.asc), vec![], "the swap is still owed");
+    ap.asc.tick(FRAME / 2);
+    assert_eq!(poll(&mut ap.asc), vec![], "no blank yet");
+    ap.asc.tick(FRAME);
+    let completes = ap.answer();
+    let (tag, input) = async_callback(&mut ap, completes);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+    assert_eq!(poll(&mut ap.asc), vec![], "its ack is still to come");
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    let message = ap.answer();
+    assert!(ap.ack_of(message, "A500").is_empty());
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+}
+
 /// A mode set after the first swap changes the size of the frame, and a
 /// swap of `clear` takes every surface off.
 #[test]

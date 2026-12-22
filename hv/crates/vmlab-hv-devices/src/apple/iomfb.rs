@@ -296,6 +296,9 @@ pub enum Call {
     DisplayHeight,
     GetDisplaySize,
     IsKeepOnScreen,
+    /// `A500`: the 13.5 driver makes it before it puts the DCP to idle. No
+    /// open text has it, so the name is ours, and it is not in `table.rs`.
+    BeforeIdle,
 }
 
 /// The callbacks the model makes: the five of cards Z25 and Z26, and the
@@ -421,6 +424,7 @@ pub const V13_5: Table = Table {
         ("A468", Call::RemoveGainMaps),
         ("A472", Call::SetPowerState),
         ("A473", Call::IsKeepOnScreen),
+        ("A500", Call::BeforeIdle),
     ],
     callbacks: &[
         ("D000", Callback::DidBootSignal),
@@ -611,6 +615,10 @@ struct Frame {
 }
 
 impl Frame {
+    fn is(&self, call: Call) -> bool {
+        tag_of(self.tag) == V13_5.call_tag(call)
+    }
+
     fn len(&self) -> u64 {
         HEADER + self.input.len() as u64 + self.output.len() as u64
     }
@@ -786,10 +794,29 @@ impl Iomfb {
         self.state.events.extend(callbacks);
     }
 
+    /// Whether the only open call is `A500`, held for what is still to be
+    /// said ([`Self::holds`]).
+    fn idling(&self) -> bool {
+        matches!(&self.state.frames[..], [frame] if frame.is(Call::BeforeIdle))
+    }
+
+    /// `A500` is not acked while a swap is owed or a callback of the
+    /// asynchronous context is not sent or not acked: after its ack the
+    /// 13.5 driver takes the DCP's power away, and a message of the DCP
+    /// then stops the guest (stop G163, card #2973, mark TR).
+    fn holds(&self) -> bool {
+        self.idling()
+            && (self.state.completing.is_some()
+                || !self.state.events.is_empty()
+                || !self.state.owed.is_empty())
+    }
+
     /// The next callback of an event goes out on the asynchronous context,
-    /// once no call is open and the last one there is acked.
+    /// once no call is open but a held `A500` and the last one there is
+    /// acked.
     fn pump(&mut self, rtkit: &mut Rtkit) {
-        if !self.state.frames.is_empty() || self.state.completing.is_some() {
+        let open = !self.state.frames.is_empty() && !self.idling();
+        if open || self.state.completing.is_some() {
             return;
         }
         let Some(callback) = self.state.events.pop_front() else {
@@ -1451,6 +1478,7 @@ impl Iomfb {
             Call::SetDisplayDevice
             | Call::GetSystemType
             | Call::IsKeepOnScreen
+            | Call::BeforeIdle
             | Call::GetDfbInfo
             | Call::GetDfbCompressionInfo => {}
             _ => {}
@@ -1462,6 +1490,9 @@ impl Iomfb {
     /// ack.
     fn advance(&mut self, rtkit: &mut Rtkit) {
         loop {
+            if self.holds() {
+                return;
+            }
             let callback_offset = self.callback_end();
             let Some(frame) = self.state.frames.last_mut() else {
                 return;
@@ -1566,6 +1597,7 @@ impl Iomfb {
             );
             self.state.owed.clear();
             self.state.blank = None;
+            self.advance(rtkit);
             return;
         }
         let frame = self.mode().frame_ns();
@@ -1595,6 +1627,8 @@ impl Iomfb {
                 Some(callback) => {
                     self.answered(channel_offset(CONTEXT_ASYNC).unwrap(), &callback);
                     self.pump(rtkit);
+                    // An `A500` that waited for this ack.
+                    self.advance(rtkit);
                 }
                 None => log::warn!("{}: an asynchronous ack with nothing sent", self.name),
             }
