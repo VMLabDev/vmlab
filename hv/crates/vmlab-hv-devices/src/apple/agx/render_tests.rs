@@ -647,7 +647,10 @@ fn a_prepared_device_that_does_not_open_is_refused_at_its_first_use() {
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), missing);
     renderer.prepare();
     let why = renderer.open().err().expect("no such node");
-    assert!(why.starts_with("the Vulkan device does not open: "), "{why}");
+    assert!(
+        why.starts_with("the Vulkan device does not open: "),
+        "{why}"
+    );
     renderer.prepare();
     assert!(!renderer.is_opening());
     assert_eq!(renderer.open().err(), Some(why));
