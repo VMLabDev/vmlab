@@ -801,7 +801,11 @@ fn translate_kernel(
     )?;
     for t in &sampled.textures {
         let ts = t.binding - translate::TEXTURE_BINDING;
-        if i.rw_samples.contains(&ts) && written_images.iter().any(|w| samples_written(&t.texture, w)) {
+        if i.rw_samples.contains(&ts)
+            && written_images
+                .iter()
+                .any(|w| samples_written(&t.texture, w))
+        {
             return Err(format!(
                 "{what}, texture {ts}: a sample with rw of an image that the kernel writes (G71)"
             ));

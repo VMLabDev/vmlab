@@ -3783,5 +3783,8 @@ fn a_kernels_sample_with_rw_is_a_sample_of_an_image_it_does_not_write() {
     assert_eq!(d.sampled.textures[0].texture.address, src);
     assert_eq!((d.images.len(), d.images[0].written), (1, true));
     let why = run(src).unwrap_err();
-    assert!(why.contains("texture 0: a sample with rw of an image"), "{why}");
+    assert!(
+        why.contains("texture 0: a sample with rw of an image"),
+        "{why}"
+    );
 }

@@ -9,8 +9,8 @@ use vmlab_hv_agx::translate::{Class, Image, Interface};
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
-    Chan, Decoded, HostBorder, check_views, custom_border, host_format, host_image, host_sampler, sampler_flags,
-    sampler_of_program,
+    Chan, Decoded, HostBorder, check_views, custom_border, host_format, host_image, host_sampler,
+    sampler_flags, sampler_of_program,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
@@ -647,7 +647,10 @@ fn a_sampler_of_unnormalised_coordinates_is_refused_on_an_array_a_cube_and_3d() 
     for name in ["2d_array", "cube", "3d"] {
         let other = sampler_of(&[dim(name)]);
         let why = check_views(&pixel, &other).unwrap_err();
-        assert!(why.contains("unnormalised") && why.contains("array"), "{why}");
+        assert!(
+            why.contains("unnormalised") && why.contains("array"),
+            "{why}"
+        );
         check_views(&plain, &other).unwrap();
     }
 }
