@@ -423,9 +423,11 @@ impl Dart {
     /// swap, while the display goes on showing the frame (stop G167, card
     /// #2973, mark TR). A stream with no tables then reads through those it
     /// had last, and a page that they do not map is no DART error, because
-    /// the DART is off.
+    /// the DART is off. A stream in bypass needs no tables and reads as
+    /// [`Dart::translate`] says.
     pub fn display_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
-        if self.tables(stream).is_none()
+        let off = !matches!(self.mode(stream), Mode::Bypass) && self.tables(stream).is_none();
+        if off
             && let Some(held) = self.held.get(stream).copied().flatten()
         {
             return self.read_pages(iova, bytes, |at| {
