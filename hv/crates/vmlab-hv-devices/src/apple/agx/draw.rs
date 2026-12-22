@@ -524,8 +524,8 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
     if let Some(cull) = ppp.part(Part::Cull) {
         raster.depth_clamp = cull.flag("Depth clamp");
         // G51: a position in screen space is not clipped, in depth neither.
-        raster.depth_clip = !cull.flag("Pretransform")
-            && (cull.flag("Depth clip") || !raster.depth_clamp);
+        raster.depth_clip =
+            !cull.flag("Pretransform") && (cull.flag("Depth clip") || !raster.depth_clamp);
         raster.bresenham = cull.flag("Primitive MSAA")
             && matches!(topology, Topology::Lines | Topology::LineStrip);
         raster.discard = cull.flag("Rasterizer discard");
@@ -597,7 +597,9 @@ pub fn position_form(
             .ok_or("a Cull word that clamps w, and no W Clamp in the PPP state (G51)")?
             .float("W Clamp");
         if !(least.is_finite() && least > 0.0) {
-            return Err("a Cull word that clamps w to a value that is not finite and above 0 (G51)".into());
+            return Err(
+                "a Cull word that clamps w to a value that is not finite and above 0 (G51)".into(),
+            );
         }
         form.w_clamp = Some(least.to_bits());
     }

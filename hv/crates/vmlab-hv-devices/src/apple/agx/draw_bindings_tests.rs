@@ -585,6 +585,7 @@ fn the_cull_word_names_the_form_of_the_position() {
     let state = |clamp: u64, screen: u64, least: Option<f32>| {
         let mut ppp = PppState::default();
         let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
             ("Depth clip", 1),
             ("Clamp W", clamp),
             ("Pretransform", screen),
@@ -609,7 +610,11 @@ fn the_cull_word_names_the_form_of_the_position() {
         let e = form(1, 0, Some(least), false).unwrap_err();
         assert!(e.contains("not finite and above 0"), "{least}: {e}");
     }
-    assert!(form(0, 1, None, true).unwrap_err().contains("clip distances"));
+    assert!(
+        form(0, 1, None, true)
+            .unwrap_err()
+            .contains("clip distances")
+    );
     let clips = |screen| {
         raster(Topology::Triangles, &state(0, screen, None))
             .unwrap()
