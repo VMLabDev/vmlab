@@ -76,6 +76,12 @@ fn kvm_facts(invariant_tsc: bool, khz: u32, clock_flags: u32) -> HostFacts {
     }
 }
 
+/// Whether KVM trusts the host TSC as a clock now. Asked again on each call:
+/// Linux can mark the TSC unstable while a machine runs.
+pub(crate) fn stable_tsc(kvm: &Kvm) -> bool {
+    probe_kvm(kvm).is_ok_and(|facts| facts.stable_tsc)
+}
+
 /// Whether a nested guest is offered the host's invariant TSC. The host is
 /// probed once per process, so a machine logs at most one line.
 pub(crate) fn offers_invariant_tsc(kvm: &Kvm) -> bool {
