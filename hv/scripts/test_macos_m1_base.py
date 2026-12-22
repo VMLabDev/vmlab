@@ -107,7 +107,7 @@ class Boots(unittest.TestCase):
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
         self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="software", limit=30.0, tries=1)
+                                    render="none", lock=None, limit=30.0, tries=1)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
@@ -132,19 +132,41 @@ class Boots(unittest.TestCase):
         self.assertEqual(base.read_bytes(), b"composedbooted")
         self.assertEqual(base.stat().st_mode & 0o777, 0o400)
         self.assertEqual((self.root / "disk").read_bytes(), b"composed")
-        loads = json.loads((self.root / "work/base.json").read_text())["loads"]
+        [facts] = json.loads((self.root / "work/base.json").read_text())
+        loads = facts["loads"]
         self.assertEqual(loads, [["one", 1.0]] * 2 + [["one", 0.0]] * BASE.QUIET)
         self.assertIsNotNone(self.make("off"), "a base is not written over")
         self.args.out = self.root / "run.img"
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), base.read_bytes())
 
+    def test_the_second_pass_boots_the_disk_of_the_first_with_the_gpu_and_its_lock(self):
+        self.args.render, self.args.lock = "/dev/dri/renderD9", self.root / "lock"
+        held = []
+        lock = BASE.lock
+
+        def watched(path):
+            held.append(path)
+            return lock(path)
+
+        with mock.patch.object(BASE, "lock", watched):
+            self.assertIsNone(self.make("off"))
+        self.assertEqual(held, [None, self.args.lock])
+        work = self.root / "work"
+        self.assertEqual((work / "base.img").read_bytes(), b"composedbootedbooted")
+        self.assertEqual([path.name for path in work.glob("*.img")], ["base.img"])
+        displays = [json.loads((work / f"making/{log}/machine.json").read_text())["display"]
+                    for log in ["pass-none-1", "pass-renderD9-1"]]
+        self.assertNotIn("gpu", displays[0])
+        self.assertEqual(displays[1]["render_node"], "/dev/dri/renderD9")
+
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2
         for end in ["exit", "panic", "hang"]:
             self.args.work = self.root / end
             self.assertIn("no boot made a base", self.make(end))
-            self.assertEqual(sorted(log.name for log in (self.args.work / "making").iterdir()), ["1", "2"])
+            logs = sorted(log.name for log in (self.args.work / "making").iterdir())
+            self.assertEqual(logs, ["pass-none-1", "pass-none-2"])
             self.assertEqual(list(self.args.work.glob("*.img")), [], end)
 
 

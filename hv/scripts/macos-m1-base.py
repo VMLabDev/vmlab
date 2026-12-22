@@ -5,7 +5,11 @@ A fresh composed disk makes the work of a first boot in every run, on emulated C
 it boots a copy of the composed disk, waits until the first-boot work is over, shuts the guest down in order and
 keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
-  macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software] [--limit SECONDS]
+`make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
+The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
+names a lock file, which is held for the second pass only.
+
+  macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
   macos-m1-base.py use --work DIR OUT
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
@@ -20,6 +24,8 @@ every git work tree or that git ignores, never in a cache, a template or a relea
 """
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -33,13 +39,15 @@ import time
 # The first hello to the agent, in seconds of the boot: nothing is on the guest's port before that.
 AGENT_FROM = 8.0
 # A sample every EVERY seconds of host time. The work is over after QUIET samples in a row in which no process name
-# used BUSY of one CPU or more. In the boots of card #2962 lsd, analyticsd and the importers of Spotlight used 0.3 to
-# 1.3 CPUs in turn, and after 521 to 574 s nothing was over 0.25 but the two of STEADY: the window server draws all
-# the time, and ReportCrash reports coreaudiod, which ends with an illegal instruction every 10 s (stop G140).
+# used BUSY of one CPU or more, but for those of STEADY. In the boots of card #2962 lsd and analyticsd used 0.3 to 0.9
+# CPUs and ended. The window server draws all the time, ReportCrash reports coreaudiod, which ends with an illegal
+# instruction every 10 s (stop G140), and Spotlight, the rest of the list, did not end in 1630 s.
 EVERY = 20.0
 QUIET = 4
 BUSY = 0.25
-STEADY = {"WindowServer", "ReportCrash"}
+STEADY = {
+    "WindowServer", "ReportCrash", "mds", "mds_stores", "mdworker", "mdworker_shared", "mdsync", "mdbulkimport",
+}
 # How long the guest has from the request for the shutdown to the power-off.
 SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
@@ -214,11 +222,11 @@ class Agent:
         return None
 
 
-def boot(args, disk, run):
+def boot(args, render, disk, run):
     """Boot `disk`, wait for the end of the first-boot work and shut down: the facts of the boot, and why the disk
     is no base (None: it is one)."""
     description = run / "machine.json"
-    description.write_text(json.dumps(machine(args.set.resolve(), disk, run, args.render), indent=1))
+    description.write_text(json.dumps(machine(args.set.resolve(), disk, run, render), indent=1))
     begin = time.monotonic()
     facts = {"load_at_start": os.getloadavg()[0], "loads": []}
     asked = False
@@ -305,12 +313,23 @@ def copy(source, target):
     os.chmod(target, 0o600)
 
 
+@contextlib.contextmanager
+def lock(path):
+    """Hold the lock file `path`, if one is named."""
+    if path is None:
+        yield
+        return
+    with open(path, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        yield
+
+
 def make(args):
     if why := folder_refusal(args.work):
         return why
     os.umask(0o077)
     work = args.work.resolve()
-    base, disk, run = work / "base.img", work / "making.img", work / "making"
+    base, disk, run, passes = work / "base.img", work / "making.img", work / "making", []
     if base.exists():
         return f"{base} is there already: remove it for a new one"
     try:
@@ -319,22 +338,31 @@ def make(args):
     except FileExistsError:
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
-        for number in range(1, args.tries + 1):
-            log = run / str(number)
-            log.mkdir()
-            disk.unlink(missing_ok=True)
-            copy(args.disk, disk)
-            facts, why = boot(args, disk, log)
-            if not why:
-                break
-            print(f"boot {number}: no base: {why} ({json.dumps(facts)}). The logs are in {log}", flush=True)
-        else:
-            return "no boot made a base"
+        source, facts = args.disk, []
+        for render in ["none"] if args.render == "none" else ["none", args.render]:
+            made = work / f"pass-{render.rsplit('/', 1)[-1]}.img"
+            passes.append(made)
+            for number in range(1, args.tries + 1):
+                log = run / f"{made.stem}-{number}"
+                log.mkdir()
+                disk.unlink(missing_ok=True)
+                with lock(args.lock if render != "none" else None):
+                    copy(source, disk)
+                    fact, why = boot(args, render, disk, log)
+                if not why:
+                    break
+                print(f"{log.name}: no base: {why} ({json.dumps(fact)}). The logs are in {log}", flush=True)
+            else:
+                return "no boot made a base"
+            disk.rename(made)
+            source = made
+            facts.append({"render": render, **fact})
         (work / "base.json").write_text(json.dumps(facts) + "\n")
-        os.chmod(disk, 0o400)
-        disk.rename(base)
+        os.chmod(source, 0o400)
+        source.rename(base)
     finally:
-        disk.unlink(missing_ok=True)
+        for left in [disk, *passes]:
+            left.unlink(missing_ok=True)
     print(f"{base}: {json.dumps(facts)}")
     return None
 
@@ -359,9 +387,10 @@ def main():
     verb.add_argument("--hv", type=Path, required=True)
     verb.add_argument("--set", type=Path, required=True)
     verb.add_argument("--disk", type=Path, required=True)
-    verb.add_argument("--render", default="software", help="the render node of the GPU, software, or none: no GPU")
+    verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
+    verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
     verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
-    verb.add_argument("--tries", type=int, default=3, help="the most boots: a slow one can end in a watchdog (S30)")
+    verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
     verb.set_defaults(action=make)
     verb = verbs.add_parser("use", help="copy the base for one run")
     verb.add_argument("--work", type=Path, required=True)
