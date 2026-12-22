@@ -68,12 +68,15 @@
 //!   holds entries the host has not consumed.
 //! - **A flush** behind [`AnsNvme`] syncs the image on a thread of its own
 //!   (card #2865, `Nvme::set_flush_wake`): the reads of the I/O queue
-//!   go on meanwhile, and so do the writes on an image that takes them (a
-//!   raw one, card #2996). Every other I/O command waits for it in order, and
+//!   go on meanwhile, and so do the writes on an image with a writer (a raw
+//!   one). Every other I/O command waits for it in order, and
 //!   its completion is posted when the sync returned. On helios a sync of
 //!   the disk took up to 20 s under the host's other load, and the boot of
 //!   macOS waited for its reads behind it with every vCPU idle while the
 //!   guest's clock ran on, into the 60 s busy timeout of its registry.
+//! - **A write** to an image with a writer runs on a thread of its own too
+//!   (card #2996): the host held a write for up to 2.3 s, and the reads behind
+//!   it on the worker waited as long.
 //! - **The recorder** ([`recorder`], card #2927) is a diagnosis aid, off
 //!   unless the environment asks for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
@@ -91,7 +94,7 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{Advance, CommandRecorder, CompletionQueues, EndedFlush, Linear, Nvme, Tcb};
+use crate::nvme::{Advance, CommandRecorder, CompletionQueues, Ended, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
@@ -179,8 +182,12 @@ struct State {
     after_flush: VecDeque<(u8, u32)>,
     /// A state from before card #2959 has none: the slot of such a flush is
     /// in `held`, and the flush runs again.
+    /// A state from before card #2996 has at most one flush here, and a new
+    /// one has everything in `ended`.
+    #[serde(default, skip_serializing)]
+    ended_flush: Option<Ended>,
     #[serde(default)]
-    ended_flush: Option<EndedFlush>,
+    ended: VecDeque<Ended>,
     /// A state from before card #2996 has none.
     #[serde(default)]
     sync_lost: bool,
@@ -422,7 +429,7 @@ impl Ans {
         outcome
     }
 
-    /// Post the completion of a flush that waited for room, then run the
+    /// Post the completions that waited for room, then run the
     /// slots that waited for it, in order.
     fn release(&mut self) {
         self.advance_flush(false);
@@ -441,15 +448,17 @@ impl Ans {
         self.advance_flush(false);
     }
 
-    /// Wait for the flush in flight and for every flush that the slots
-    /// behind it start, as a snapshot and a drain need.
+    /// Wait for the flush in flight, for every flush that the slots behind
+    /// it start, and for the writes in flight, as a snapshot and a drain
+    /// need.
     pub fn finish_flush(&mut self) {
         while self.advance_flush(true) {}
+        self.nvme.finish_writes();
     }
 
-    /// `true` when a flush completed. A flush that ends with its completion
-    /// queue full keeps its status and waits for room, and the slots behind
-    /// it wait on (card #2959).
+    /// `true` when a flush ended. One that ends with its completion queue
+    /// full keeps its status and waits for room (card #2959), and so do the
+    /// slots behind it.
     fn advance_flush(&mut self, wait: bool) -> bool {
         match self.nvme.advance_flush(wait) {
             Advance::Pending => false,
@@ -555,7 +564,7 @@ enum NvmeWork {
         len: usize,
     },
     Release(u64),
-    /// The sync of a flush returned (card #2865).
+    /// The sync of a flush or a write returned (cards #2865 and #2996).
     Synced,
     Drain(mpsc::SyncSender<()>),
     Stop,
@@ -780,7 +789,8 @@ impl Snapshot for Ans {
                 registers: self.registers.clone(),
                 held: self.held.clone(),
                 after_flush: self.after_flush.clone(),
-                ended_flush: self.nvme.ended_flush(),
+                ended_flush: None,
+                ended: self.nvme.ended().clone(),
                 sync_lost: self.nvme.sync_lost(),
             },
         )
@@ -793,16 +803,16 @@ impl Snapshot for Ans {
             .iter()
             .chain(&state.after_flush)
             .map(|(qid, _)| *qid)
-            .chain(state.ended_flush.iter().flat_map(|flush| {
-                std::iter::once(flush.sqid).chain(flush.shared.iter().map(|(sqid, _)| *sqid))
-            }))
+            .chain(state.ended_flush.iter().map(|ended| ended.sqid))
+            .chain(state.ended.iter().map(|ended| ended.sqid))
             .any(|qid| qid > 1)
         {
             return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));
         }
         self.asc.restore_state(&state.asc)?;
         self.nvme.restore_state(&state.nvme)?;
-        self.nvme.restore_ended_flush(state.ended_flush);
+        self.nvme
+            .restore_ended(state.ended_flush.into_iter().chain(state.ended).collect());
         self.nvme.restore_sync_lost(state.sync_lost);
         self.nvme
             .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);

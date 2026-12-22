@@ -142,6 +142,22 @@ impl std::fmt::Debug for SyncJob {
     }
 }
 
+/// Writes to an image beside its owner ([`DiskImage::writer`]).
+pub struct ImageWriter(Box<WriteAt>);
+
+type WriteAt = dyn FnMut(u64, &[u8]) -> std::io::Result<()> + Send;
+
+impl ImageWriter {
+    /// A writer that calls `write` with the offset and the bytes.
+    pub fn new(write: impl FnMut(u64, &[u8]) -> std::io::Result<()> + Send + 'static) -> Self {
+        Self(Box::new(write))
+    }
+
+    pub fn write_at(&mut self, offset: u64, bytes: &[u8]) -> std::io::Result<()> {
+        (self.0)(offset, bytes)
+    }
+}
+
 /// What a flush in steps needs next ([`DiskImage::flush_start`]).
 #[derive(Debug)]
 pub enum FlushStep {
@@ -196,8 +212,8 @@ pub trait DiskImage: Send {
     /// does, with each sync of the image file handed to the caller as a
     /// [`FlushStep::Sync`], which it may run without the image. Between the
     /// steps the image serves reads, and nothing else changes it: no flush or
-    /// snapshot until [`FlushStep::Done`], and no write or discard unless
-    /// [`DiskImage::writes_during_flush`] allows them. A read may
+    /// snapshot until [`FlushStep::Done`], and no write or discard but
+    /// through a [`DiskImage::writer`]. A read may
     /// write metadata that a cache evicts, and the steps make that durable
     /// too. A start abandons a flush in steps that did not finish. An error
     /// ends the flush. The default is the whole [`flush`] at once.
@@ -210,14 +226,15 @@ pub trait DiskImage: Send {
     fn flush_continue(&mut self) -> Result<FlushStep> {
         Ok(FlushStep::Done)
     }
-    /// Whether the image also takes writes and discards between the steps of
-    /// a flush ([`flush_start`]): its flush is a sync of the file alone, with
-    /// no metadata whose order the steps keep. The flush covers the writes
-    /// before its start and promises nothing for the later ones.
+    /// A second way to write to the image, for a thread that does not hold
+    /// it (card #2996): beside any other call, and between the steps of a
+    /// flush too ([`flush_start`]). `None` where a write changes more than
+    /// the bytes of the disk, as the tables of a qcow2 image. A flush covers
+    /// the writes that returned before its start.
     ///
     /// [`flush_start`]: DiskImage::flush_start
-    fn writes_during_flush(&self) -> bool {
-        false
+    fn writer(&self) -> Result<Option<ImageWriter>> {
+        Ok(None)
     }
     /// Hint that a range is unused. Implementations may ignore it.
     fn discard(&mut self, offset: u64, len: u64) -> Result<()>;

@@ -262,8 +262,9 @@ impl DiskImage for SharedDisk {
         self.0.lock().flush_continue()
     }
 
-    fn writes_during_flush(&self) -> bool {
-        self.0.lock().writes_during_flush()
+    // The writer never takes the lock of the image (card #2996).
+    fn writer(&self) -> vmlab_disk::Result<Option<vmlab_disk::ImageWriter>> {
+        self.0.lock().writer()
     }
 
     fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
