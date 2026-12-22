@@ -651,7 +651,12 @@ impl Tx<'_> {
             if computed.is_some() {
                 return Err("rw on a sample of a texture at a computed offset".into());
             }
-            if self.ks.late_samples.contains(&(self.in_preamble, ins.offset)) && !self.iface.rw_samples.contains(&slot) {
+            if self
+                .ks
+                .late_samples
+                .contains(&(self.in_preamble, ins.offset))
+                && !self.iface.rw_samples.contains(&slot)
+            {
                 self.iface.rw_samples.push(slot);
             }
         }

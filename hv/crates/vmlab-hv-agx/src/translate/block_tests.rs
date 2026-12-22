@@ -162,8 +162,9 @@ fn an_imgwblk_of_a_block_that_nothing_stored_is_refused_by_name() {
     let program = from_parts(&code, None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
     assert!(
-        e.to_string()
-            .contains("the block at tile offset 0, where the kernel stores none: it stores at [64]"),
+        e.to_string().contains(
+            "the block at tile offset 0, where the kernel stores none: it stores at [64]"
+        ),
         "{e}"
     );
 }
