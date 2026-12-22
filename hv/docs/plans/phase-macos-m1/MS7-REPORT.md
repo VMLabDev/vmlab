@@ -1948,12 +1948,24 @@ Task 2, the boots for our Metal program (no DCP lists set):
 | kym1 to kym5 | `4bfe9b554` | S30 at 116.1, 123.1, 114.8, 112.9 and 111.2 s |
 | kym6 | `4bfe9b554` | the agent at 323.5 s, then the hang of G41 and a panic of the guest's GPU driver at 404.0 s; no Metal job ended |
 | kyw1, kyw3 | M, 900 s | past S30 without the agent, both drew (below), then a panic whose line holds the word `nvme`, at 283.5 s and 261.3 s |
-| kyw2, kyw4 | M, 900 s | S30 at 108.3 s and 98.3 s |
+| kyw2, kyw4, kyx1 | M, 900 s | S30 at 108.3 s, 98.3 s and 88.4 s |
+| kyx2 | M, stopped by us after the jobs | the agent at 242.4 s, the four Metal jobs ended at 507.1 s, below |
 
-**The 12 Metal passes were not read back on this card's build.** No boot
-of task 2 got as far as our program: it needs the agent, and only kym6
-had it. The last measurement of the passes is t4 of YC10. The GPU model
-is covered by the merge bar's tests and by the render tests named above.
+**All 12 Metal passes read back right** in kyx2, a quiet boot: no refusal,
+no `RecoverChannel`, 15 vertex jobs, 15 fragment jobs and 14 end-of-tile
+runs, no swap call, the frame source the boot framebuffer at 20 s, 252 s,
+312 s, 432 s and 522 s. The bytes are in memory order, 4,096 pixels,
+every pass with status 4 and error 0:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | the same | the same |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+These are the values of t4 in YC10. The GPU model of M is the committed
+one, and what M adds is CPU code of card #2916.
 
 The probe boots:
 
@@ -2022,7 +2034,7 @@ and gets a channel recovery after a refused one. No swap call follows.
 | G43 | `ld_tile` with a coordinate that is not the immediate 0 | new in kyp2, refused: Q13 |
 | G44 | `Fragment face 2` with an `Object type` Mesa's list has no name for | new in kyw1, behind G42, refused: Q15 |
 | G37 | a kernel launch's linear stride | card #2917 |
-| S30 | the registry's busy timeout | 20 of the 28 boots; card #2916 |
+| S30 | the registry's busy timeout | 21 of the 30 boots; card #2916 |
 
 G40 is not a length or a field our decoder reads wrongly: 9,843
 instructions decode one after the other with no stop, up to the 64 KiB
@@ -2093,7 +2105,7 @@ Apple string or byte left helios.
   job had given its results. The kill script now matches the work folder.
 - **Boots.** The card allows six drawing boots, and the committed build
   had six. The study of G38 to G41 took twelve probe boots with the same
-  devices, and task 2 took ten. The boots of task 2 were to run
+  devices, and task 2 took twelve. The boots of task 2 were to run
   without the display, but `NODCP=1` leaves the default lists on, so
   they draw as the others do.
 - **A stale build.** One pair of binaries was built from the tip before
