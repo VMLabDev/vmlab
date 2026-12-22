@@ -926,5 +926,8 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
         assert_eq!(got, (implicit, explicit), "{slots:?}");
     }
     let why = run(BIAS, vec![1]).unwrap_err();
-    assert!(why.contains("unnormalised coordinates at auto_lod_bias"), "{why}");
+    assert!(
+        why.contains("unnormalised coordinates at auto_lod_bias"),
+        "{why}"
+    );
 }
