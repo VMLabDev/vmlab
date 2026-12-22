@@ -4780,6 +4780,76 @@ fn a_kernel_that_spills_to_its_stack_stores_what_it_filled() {
     }
 }
 
+/// G42 on a device: the stack's `u8norm`, the kernel of `vmlab-hv-agx`'s
+/// `tests/stack.rs` in short, on words of our own in the encoding of
+/// Mesa's `agx_pack.c`. For each of 0, 1, a middle value, one below 0 and
+/// one above 1, one thread fills a word of its stack, stores the float
+/// into byte 1 of it as `u8norm`, and stores to `OUT` the word as an `i32`
+/// (the byte, its three neighbours kept) and byte 1 loaded as `u8norm`.
+/// That the stack converts as device memory does is inferred (TR).
+#[test]
+fn a_kernel_that_stores_u8norm_to_its_stack_converts_the_float_and_its_byte() {
+    use super::cdm_tests::Stream;
+    const FILL: u32 = 0xa5a5_a5a5;
+    let bytes = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    // `ldimm r<n>, <bits>`.
+    let ldimm = |n: u8, bits: u32| {
+        let mut code = vec![0x62, 1 | (4 * n)];
+        code.extend(bits.to_le_bytes());
+        code
+    };
+    let cases = [
+        (0.0f32, 0u32),
+        (1.0, 255),
+        (0.25, 64),
+        (-1.0, 0),
+        (2.0, 255),
+    ];
+    let mut code = bytes("b500010521800000"); // stack_adjust 16
+    code.extend(ldimm(2, 0));
+    code.extend(ldimm(3, 16)); // dr2, the address of `OUT`
+    for (k, (f, _)) in cases.iter().enumerate() {
+        code.extend(ldimm(1, FILL));
+        code.extend(bytes("b50a400500c01200")); // stack_store r1, 4, i32, x, a
+        code.extend(ldimm(1, f.to_bits()));
+        code.extend(bytes("b508500500c01600")); // stack_store r1, 5, u8norm, x, a
+        code.extend(bytes("350a400500c01200")); // stack_load r1, 4, i32, x, a
+        code.extend(ldimm(0, 2 * k as u32));
+        code.extend(bytes("4509040400c01200")); // store r1, dr2, r0.sx, i32, x, a
+        code.extend(bytes("3508500500c01600")); // stack_load r1, 5, u8norm, x, a
+        code.extend(ldimm(0, 2 * k as u32 + 1));
+        code.extend(bytes("4509040400c01200")); // store r1, dr2, r0.sx, i32, x, a
+    }
+    code.extend(bytes("8800")); // stop
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &[("u8norm".to_string(), code, 0)]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([1, 1, 1], [1, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let got = out_words(&scene, 2 * cases.len() + 1);
+    for (k, (f, byte)) in cases.iter().enumerate() {
+        assert_eq!(got[2 * k], (FILL & !0xff00) | byte << 8, "{f}");
+        // Vulkan's division is within 2.5 units in the last place.
+        let back = f32::from_bits(got[2 * k + 1]);
+        assert!((back - *byte as f32 / 255.0).abs() < 1e-6, "{f}: {back}");
+    }
+    assert_eq!(got[2 * cases.len()], UNWRITTEN);
+}
+
 /// #1882 on a device: a launch of more thread groups than
 /// `cdm::first_part` gives runs as several submissions, each part from its
 /// own first group. Mesa's `linear` (`OUT[i] = 3i + 7`) over 8,000 threads
