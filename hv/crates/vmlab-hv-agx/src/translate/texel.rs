@@ -1238,7 +1238,12 @@ impl Tx<'_> {
         coord: &Operand,
         s: Shape,
     ) -> Result<(Id, Id), String> {
-        if coord.kind != Kind::Reg || coord.size != 32 {
+        // G102 (card #2957): the pair of a 2D image can be of 16-bit
+        // registers, as applegpu gives the size bit of the coordinate. The
+        // forms with a layer or a sample stay refused: no source read says
+        // where their 16-bit form holds the two.
+        let plain = s.comps == 2 && !s.arrayed && !s.ms;
+        if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && plain) {
             return Err("coordinates not in 32-bit registers".into());
         }
         let l = img.layout;
