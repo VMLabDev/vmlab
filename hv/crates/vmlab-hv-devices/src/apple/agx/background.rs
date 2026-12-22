@@ -42,7 +42,8 @@ pub const MAX_CODE: usize = 0x10000;
 /// The most bytes of a background program's part read to run it as a
 /// dispatch ([`eot::dispatch`], G26 of card #2903, Q6 = O2, card #2906):
 /// the generic background program of Apple's driver ends at about 0x4d000.
-/// Only that run reads past [`MAX_CODE`]; what it leaves must fit in it.
+/// Only that run, and since G40 (card #2928) the same run of a draw's
+/// fragment shader, reads past [`MAX_CODE`]; what it leaves must fit in it.
 pub const MAX_RUN_CODE: usize = 0x10_0000;
 
 /// The component type a render target's format holds in a shader.
@@ -359,7 +360,8 @@ fn ends_short(e: &ProgramError) -> bool {
 /// G26 (card #2903, GPU YC8; Q6 = O2, card #2906): a background program
 /// longer than [`MAX_CODE`], read to [`MAX_RUN_CODE`] and run as a
 /// dispatch on the job's uniforms and memory ([`eot::dispatch`]): the case
-/// it reaches, which must fit in [`MAX_CODE`].
+/// it reaches, which must fit in [`MAX_CODE`]. `loads`: how it gives back
+/// the loads whose values it knows.
 fn reached_case(
     users: &mut UserVm,
     slot: u32,
@@ -367,16 +369,17 @@ fn reached_case(
     list: &UscList,
     what: &str,
     short: String,
+    loads: eot::Loads,
 ) -> Result<Program, String> {
     let (long, _) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
         .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
     let halves = uniform_halves(users, slot, list)?;
-    let (case, run) = eot::dispatch(&long, &halves, &mut |va: u64, buf: &mut [u8]| {
+    let (case, run) = eot::dispatch(&long, &halves, loads, &mut |va: u64, buf: &mut [u8]| {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
     log::debug!(
-        "apple/agx: {what} run as a dispatch (G26): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads, {} loads and {} texture registers known",
+        "apple/agx: {what} run as a dispatch (G26, G40): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads, {} loads and {} texture registers known",
         run.kept,
         run.read,
         run.kept_bytes,
@@ -401,6 +404,33 @@ fn reached_case(
         ));
     }
     Ok(case)
+}
+
+/// [`program`], and whether it is the case that a dispatch reaches: a
+/// program longer than [`MAX_CODE`] is run on the job's uniforms and
+/// memory, and only what the run went through is given ([`eot::dispatch`]).
+/// The background program (G26, Q6 = O2) and, since G40 (card #2928, GPU
+/// YC14, Q12 = O1), a draw's fragment shader are read so; [`MAX_CODE`]
+/// stays the bound of every other program and of the case.
+///
+/// The case has no jump at all, so the host runs each of its instructions
+/// at most once a thread: the bound of its loops is the run's own
+/// [`eot::MAX_STEPS`], and the bound of the case is [`MAX_CODE`] bytes.
+pub fn program_or_case(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+    loads: eot::Loads,
+) -> Result<(Program, bool), String> {
+    match program_code_max(users, slot, base, list, what, MAX_CODE) {
+        Ok((program, _)) => Ok((program, false)),
+        Err((short, true)) => {
+            reached_case(users, slot, base, list, what, short, loads).map(|p| (p, true))
+        }
+        Err((why, false)) => Err(why),
+    }
 }
 
 /// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
@@ -530,15 +560,14 @@ pub fn background(
         target::usc_words(fragment.usc_base, fragment.bg_usc),
         what,
     )?;
-    let (mut program, reached) =
-        match program_code_max(users, slot, fragment.usc_base, &list, what, MAX_CODE) {
-            Ok((program, _)) => (program, false),
-            Err((short, true)) => (
-                reached_case(users, slot, fragment.usc_base, &list, what, short)?,
-                true,
-            ),
-            Err((why, false)) => return Err(why),
-        };
+    let (mut program, reached) = program_or_case(
+        users,
+        slot,
+        fragment.usc_base,
+        &list,
+        what,
+        eot::Loads::Values,
+    )?;
     // G26b (card #2903): the USC words of the generic background program
     // name the texture slots of every case; the case the dispatch reaches
     // samples only some of them, and the rest are not bound.
