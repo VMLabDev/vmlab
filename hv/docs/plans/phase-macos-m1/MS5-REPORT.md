@@ -1581,10 +1581,9 @@ both.
   checkout, `git status --porcelain` empty); after: see the card's result.
 - What left helios: names of kernel classes and of processes that the
   panic line of the kernel prints, counts, sizes, host times and load
-  averages. One slip: a first summary of our own log showed one guest
-  instruction word, partly masked, of our "undefined instruction" warning
-  in the session of the worker. It is in no commit and in no card entry,
-  and the later summaries leave that line out.
+  averages. One slip: a first summary of our own log showed a line that
+  it had to leave out, in the session of the worker only. It is in no
+  commit and in no card entry.
 - The composed disk, the runs, the scratch builds and the logs on helios
   are removed at the end, and no VM or daemon of the card is left.
 
