@@ -86,6 +86,8 @@ struct GatedFlushDisk {
     disk: MemoryDisk,
     gate: Arc<(StdMutex<bool>, std::sync::Condvar)>,
     syncs: Arc<std::sync::atomic::AtomicUsize>,
+    /// The first sync fails, and each one after it works.
+    fails_once: Arc<AtomicBool>,
 }
 
 impl GatedFlushDisk {
@@ -114,6 +116,7 @@ impl DiskImage for GatedFlushDisk {
     fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
         let gate = self.gate.clone();
         let syncs = self.syncs.clone();
+        let fails_once = self.fails_once.clone();
         Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
             move || {
                 let mut open = gate.0.lock().unwrap();
@@ -121,6 +124,9 @@ impl DiskImage for GatedFlushDisk {
                     open = gate.1.wait(open).unwrap();
                 }
                 syncs.fetch_add(1, Ordering::SeqCst);
+                if fails_once.swap(false, Ordering::SeqCst) {
+                    return Err(std::io::Error::other("the disk is gone"));
+                }
                 Ok(())
             },
         )))
@@ -550,6 +556,7 @@ fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        fails_once: Arc::default(),
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -624,6 +631,7 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        fails_once: Arc::default(),
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -673,6 +681,7 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        fails_once: Arc::default(),
     };
     rig.ans = Ans::new(
         "apple/ans",
@@ -725,6 +734,117 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
     assert_eq!(wait(3, true), 0, "then the flush");
     nvme.quiesce();
     assert!(rig.line.0.load(Ordering::SeqCst));
+}
+
+/// An ANS2 whose flush (tag 0) ended while its completion queue of four
+/// entries held the completions of three reads. The sync failed if `fails`,
+/// and the next one would work. A write (tag 3) waits behind the flush.
+fn flush_ended_without_room(fails: bool) -> (Flushed, AnsNvme) {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+        fails_once: Arc::new(AtomicBool::new(fails)),
+    };
+    rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(4);
+    rig.stage(1, 0, 0x00, 1, (0, 0), [0; 6]);
+    for tag in 1..=2 {
+        rig.stage(1, tag, 0x02, 1, (DATA, 0), [0; 6]);
+    }
+    rig.stage(1, 3, 0x01, 1, (DATA, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    // The flush, three reads (tag 1 twice) and the write behind the flush.
+    for tag in [0u32, 3, 1, 2, 1] {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    nvme.drain();
+    disk.open();
+    nvme.quiesce();
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 1);
+    assert_eq!(posted(&rig.memory, 3), None, "no room for the flush");
+    let rig = Flushed {
+        memory: rig.memory,
+        line: rig.line,
+        sart: rig.sart,
+        disk,
+    };
+    (rig, nvme)
+}
+
+/// What stays of a [`Rig`] whose controller is behind its worker.
+struct Flushed {
+    memory: GuestMemory,
+    line: Arc<Line>,
+    sart: Arc<Mutex<Sart>>,
+    disk: GatedFlushDisk,
+}
+
+fn gated_ans(
+    memory: &GuestMemory,
+    line: &Arc<Line>,
+    disk: &GatedFlushDisk,
+    sart: &Arc<Mutex<Sart>>,
+) -> Ans {
+    Ans::new(
+        "apple/ans",
+        memory.clone(),
+        line.clone(),
+        Box::new(disk.clone()),
+        "vmlab-ans",
+        sart.clone(),
+    )
+    .unwrap()
+}
+
+/// The guest consumes the three reads. It gets one completion of the flush,
+/// with `status`, then the write's, and the disk got one sync.
+fn flush_completes_once(rig: &Flushed, nvme: &mut AnsNvme, status: u16) {
+    nvme.write(IO_CQ_HEAD, &3u32.to_le_bytes());
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 3), Some((0, status)), "the flush");
+    // The next entry is the first of the second lap, with the phase clear.
+    let mut entry = [0; 16];
+    rig.memory
+        .read_slice(&mut entry, GuestAddress(IOCQ))
+        .unwrap();
+    assert_eq!(entry[12..16], [3, 0, 0, 0], "then the write");
+    rig.memory
+        .read_slice(&mut entry, GuestAddress(IOCQ + 16))
+        .unwrap();
+    assert_eq!(entry[14] & 1, 1, "and nothing after it");
+    assert_eq!(rig.disk.syncs.load(Ordering::SeqCst), 1, "one flush");
+}
+
+/// Card #2959: a flush that ends with its completion queue full keeps its
+/// status. Before the fix it ran again when there was room, and the guest
+/// got the status of the second one: a failed flush became a success.
+#[test]
+fn a_flush_that_waits_for_room_completes_once_with_its_first_status() {
+    for (fails, status) in [(false, 0), (true, 0x06)] {
+        let (rig, mut nvme) = flush_ended_without_room(fails);
+        flush_completes_once(&rig, &mut nvme, status);
+    }
+}
+
+/// Card #2959: the status of such a flush is in a snapshot.
+#[test]
+fn a_snapshot_keeps_the_status_of_a_flush_that_waits_for_room() {
+    let (rig, nvme) = flush_ended_without_room(true);
+    let saved = nvme.save_state().unwrap();
+    drop(nvme);
+    let ans = gated_ans(&rig.memory, &rig.line, &rig.disk, &rig.sart);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+    nvme.restore_state(&saved).unwrap();
+    flush_completes_once(&rig, &mut nvme, 0x06);
+
+    let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    state["ended_flush"]["sqid"] = 2.into();
+    let state = serde_json::to_vec(&state).unwrap();
+    assert!(nvme.restore_state(&state).is_err(), "a queue past 1");
 }
 
 /// Card #2927: a write and a read of 129 blocks of 4096 bytes (516 KiB), as
