@@ -694,6 +694,10 @@ pub static STRUCTS: [Struct; 84] = [
         fields: &[
             f("Cull front", 0, 1, Kind::Bool, Modifier::None, None),
             f("Cull back", 1, 1, Kind::Bool, Modifier::None, None),
+            // G51 (card #2938), TR: named by PowerVR's `STATE_PPP_CTRL`
+            // (`wclampen`, `pretransform`), not by Mesa's `cmdbuf.xml`.
+            f("Clamp W", 5, 1, Kind::Bool, Modifier::None, None),
+            f("Pretransform", 6, 1, Kind::Bool, Modifier::None, None),
             f("Flat shading vertex", 7, 2, Kind::Enum(&PPP_VERTEX), Modifier::None, None),
             f("Depth clip", 10, 1, Kind::Bool, Modifier::None, None),
             f("Depth clamp", 11, 1, Kind::Bool, Modifier::None, None),
