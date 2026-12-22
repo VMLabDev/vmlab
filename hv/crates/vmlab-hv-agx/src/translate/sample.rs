@@ -99,6 +99,10 @@ pub const SAMPLER_BINDING: u32 = 128;
 pub struct Sampler {
     pub slot: u32,
     pub binding: u32,
+    /// Every sample through it is of a view that is one 2D image: no array,
+    /// no cube and no 3D image. Vulkan allows a sampler of unnormalised
+    /// coordinates on no other view (F3 of card #2929).
+    pub plain_2d: bool,
 }
 
 /// The image a `dim` names.
@@ -247,8 +251,13 @@ impl Tx<'_> {
         Ok(var)
     }
 
-    fn sampler(&mut self, slot: u32) -> Id {
+    /// The sampler of state slot `slot`, for a sample of a view of `shape`.
+    fn sampler(&mut self, slot: u32, shape: Shape) -> Id {
+        let plain_2d = shape.dim == num::DIM_2D && !shape.arrayed;
         if let Some(id) = self.samplers.get(&slot) {
+            for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
+                s.plain_2d &= plain_2d;
+            }
             return *id;
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
@@ -257,7 +266,11 @@ impl Tx<'_> {
             .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
         self.samplers.insert(slot, var);
-        self.iface.samplers.push(Sampler { slot, binding });
+        self.iface.samplers.push(Sampler {
+            slot,
+            binding,
+            plain_2d,
+        });
         var
     }
 
@@ -480,7 +493,7 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler)?
         } else if sampler.kind == Kind::Ss {
-            let v = self.sampler(sampler.value as u32);
+            let v = self.sampler(sampler.value as u32, s);
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
             return Err("a sampler that is not a state slot or a register".into());
@@ -600,7 +613,16 @@ impl Tx<'_> {
         // `rw` and `coherent` mark the load of an image (GZ16): a fetch in
         // a kernel. One of an image the kernel writes reads its storage
         // binding (GD14).
-        let image_load = ins.modifier("rw") == Some(1);
+        // G71 of macos-m1 (card #2944): on a sample, `rw` changes only what
+        // the texture cache may answer: Mesa names it "Read/write image
+        // (affects caching)" (`AGX2.xml`), and `agx_pack.c` sets it so that a
+        // load sees the latest store. A kernel's `smpf` with it is a sample
+        // of the image as the launches before it left it. The interface
+        // names the texture of one that a thread can reach after it wrote
+        // an image, for the renderer to refuse it when this kernel writes
+        // that texture, whose copy would be stale.
+        let rw = ins.modifier("rw") == Some(1);
+        let image_load = rw && fetch;
         // GZ26b4: a fragment program loads a spilled render target, which
         // it blends into, by a fetch of the texture descriptor of the
         // table of `hk_usc_upload_spilled_rt_descs`: the device names an
@@ -622,7 +644,23 @@ impl Tx<'_> {
         // through a state slot that a state store filled at an offset the
         // preamble computes, by the key the store kept.
         let computed_load = fetch && computed.is_some() && self.stage == Stage::Fragment;
-        if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
+        if rw && !fetch {
+            if self.stage != Stage::Kernel {
+                return Err("rw on a sample outside a kernel".into());
+            }
+            if computed.is_some() {
+                return Err("rw on a sample of a texture at a computed offset".into());
+            }
+            if self
+                .ks
+                .late_samples
+                .contains(&(self.in_preamble, ins.offset))
+                && !self.iface.rw_samples.contains(&slot)
+            {
+                self.iface.rw_samples.push(slot);
+            }
+        }
+        if image_load && self.stage != Stage::Kernel && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }
         if ins.modifier("coherent") == Some(1) && !image_load {
@@ -942,7 +980,7 @@ impl Tx<'_> {
                 });
                 self.table_sampler(samplers, index)?
             } else {
-                let sampler_var = self.sampler(sampler.value as u32);
+                let sampler_var = self.sampler(sampler.value as u32, s);
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));

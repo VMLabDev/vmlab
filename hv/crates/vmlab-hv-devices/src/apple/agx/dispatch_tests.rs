@@ -834,6 +834,37 @@ fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
     }
 }
 
+/// R2 of card #2932: a raw `i32` clear writes the bits of 32-bit floats.
+/// A target that holds none, a normalised one first of all, is refused by
+/// name and not given the bits as floats. Our own clear ([`body`]) in the
+/// reached case, the format of its `st_tile` made `i32`.
+#[test]
+fn a_raw_i32_clear_is_taken_for_a_target_of_32_bit_floats_alone() {
+    let run = |format: Format| {
+        let mut code = dispatch_code();
+        let st = REACHED as usize * CASE + 18 + 24;
+        assert_eq!(code[st..st + 8], body()[24..]);
+        code[st + 3] = (code[st + 3] & 0xf0) | 2;
+        let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
+        targets[0].format = format;
+        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+    };
+    use target::values::{FLOAT, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, UNORM};
+    for channels in [R32, R32G32, R32G32B32A32] {
+        let bg = run(Format::of(channels, FLOAT, false, false)).unwrap();
+        assert_eq!(bg.outputs, [0], "{channels:#x}");
+    }
+    for format in [
+        Format::Rgba8Unorm,
+        Format::of(R16G16, UNORM, false, false),
+        Format::of(R16G16B16A16, UNORM, false, false),
+        Format::Rgba16Float,
+    ] {
+        let e = run(format).unwrap_err();
+        assert!(e.contains("writes render target 0 as Uint"), "{e}");
+    }
+}
+
 /// G40 (card #2928, GPU YC14, Q12 = O1): a draw's
 /// fragment shader past `MAX_CODE` is read as the case that the draw's
 /// uniforms reach, by the run of G26. The program is our own dispatch of

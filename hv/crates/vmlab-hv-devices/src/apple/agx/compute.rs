@@ -556,7 +556,7 @@ fn translate_kernel(
     let what = what.to_string();
     let (written, loaded) = image_slots(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
-    let imageblock = imageblock(&kernel.list);
+    let imageblock = imageblock(kernel).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let mut bindings = Bindings {
@@ -722,9 +722,24 @@ fn translate_kernel(
                 let at = |n: u32| (n >> image.level).max(1);
                 (*ts, [at(image.shape.width), at(image.shape.height)])
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // G70: under the Vertex/compute layout nothing gives the size of
+        // the block, which an image of one texel does not ask for.
+        if local_bytes != 0
+            && let Some((ts, [w, h])) = extents.iter().find(|(_, e)| *e != [1, 1])
+        {
+            return Err(format!(
+                "{what}: slot {ts}: a block of the Vertex/compute layout into an image of \
+                 {w} by {h}, whose size of block no word gives (G70)"
+            ));
+        }
         bindings.imageblock = Some(translate::Imageblock { extents });
     }
+    let written_images: Vec<WrittenImage> = found
+        .iter()
+        .filter(|(_, _, written, _)| *written)
+        .map(|(_, image, _, _)| *image)
+        .collect();
     let mut images = Vec::new();
     let mut writes_by_address = false;
     if by_address {
@@ -794,6 +809,18 @@ fn translate_kernel(
         job.sampler_heap,
         &what,
     )?;
+    for t in &sampled.textures {
+        let ts = t.binding - translate::TEXTURE_BINDING;
+        if i.rw_samples.contains(&ts)
+            && written_images
+                .iter()
+                .any(|w| samples_written(&t.texture, w))
+        {
+            return Err(format!(
+                "{what}, texture {ts}: a sample with rw after a write of an image, of an image that the kernel writes (G71)"
+            ));
+        }
+    }
     let mut uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
     background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
     // GZ27b, #1890: the residency block of each texture the kernel samples
@@ -845,6 +872,22 @@ fn translate_kernel(
         decompress,
         computed,
     })
+}
+
+/// G71 (card #2944): whether the view `t`, which a kernel samples, holds
+/// texels of `w`, which it writes. Two views of one layout at one address
+/// meet only at a common level. Of any others the bytes are compared, and
+/// a view with no readable layout is taken to meet every one after it.
+fn samples_written(t: &texture::Texture, w: &WrittenImage) -> bool {
+    if t.sparse || (t.address == w.address && t.shape == w.shape) {
+        return t.sparse || (t.first_level..=t.last_level).contains(&w.level);
+    }
+    let end = |at: u64, tree: Result<super::miptree::Miptree, String>| {
+        tree.map_or(u64::MAX, |m| at.saturating_add(m.size.max(1)))
+    };
+    let read_end = end(t.address, t.read_tree());
+    let written_end = end(w.address, w.miptree().map(|m| m.through_level(w.level)));
+    t.address < written_end && w.address < read_end
 }
 
 /// Decompress the compressed image `c` in guest memory (GZ28b, GD6): the
@@ -927,12 +970,47 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
     }
 }
 
-/// Whether a kernel's `USC Shared` word names the 32x32 imageblock layout
-/// (GZ18c): its `st_tile` and `imgwblk` reach a block of the host's work
-/// group memory (`translate/block.rs` of `vmlab-hv-agx`).
-pub fn imageblock(list: &UscList) -> bool {
-    list.shared
-        .is_some_and(|w| w.uses && w.layout == target::SHARED_LAYOUT_32X32)
+/// Whether a kernel has an imageblock (GZ18c): its `st_tile` and `imgwblk`
+/// reach a block of the host's work group memory (`translate/block.rs` of
+/// `vmlab-hv-agx`). The 32x32 layout of its `USC Shared` word names one.
+///
+/// G70 of macos-m1 (card #2944): so does the Vertex/compute layout when the
+/// kernel has an `st_tile`, which accesses shared memory by the pixel
+/// (applegpu's `ld_tile` and `st_tile`). That layout names no size of a
+/// block, so only a group of one thread is taken, whose block is one texel,
+/// and none that reaches the same memory as local memory too.
+pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
+    let Some(shared) = kernel.list.shared.filter(|w| w.uses) else {
+        return Ok(false);
+    };
+    if shared.layout == target::SHARED_LAYOUT_32X32 {
+        return Ok(true);
+    }
+    let program = &kernel.program;
+    let has = |ops: &[Op]| {
+        program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&program.main)
+            .any(|i| ops.contains(&i.op))
+    };
+    if shared.layout != target::SHARED_LAYOUT_COMPUTE || !has(&[Op::StTile]) {
+        return Ok(false);
+    }
+    let [x, y, z] = kernel.grid.local;
+    if [x, y, z] != [1, 1, 1] {
+        return Err(format!(
+            "st_tile under the Vertex/compute layout in a group of {x} by {y} by {z}, \
+             whose size of block no word gives (G70)"
+        ));
+    }
+    if has(&[Op::Lload, Op::Lstore, Op::Latomic]) {
+        return Err(
+            "st_tile under the Vertex/compute layout in a kernel with local memory (G70)".into(),
+        );
+    }
+    Ok(true)
 }
 
 /// GZ31o: a use of `images` is another view of the texels of an image in
