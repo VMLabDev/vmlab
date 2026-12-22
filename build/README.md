@@ -72,14 +72,16 @@ just buildbox::image
 ```
 
 The bundle contains both hypervisor and viewer, virglrenderer 1.3.0 and its
-Venus render server. The build verifies the SHA256 of the unpacked
-source tar (`tar-sha256` in `build/hv-pins.toml`) before compiling, so the
-server may change the compression but not the contents. The verified tar stays
+Venus render server. The build verifies the SHA256 of the
+sources in the archive (`tree-sha256` in `build/hv-pins.toml`: each path below
+the top directory, its type, executable bit and content) before compiling. The
+server may change the compression and the name of the top directory, but not
+the sources. The verified tar stays
 on the host in `${XDG_CACHE_HOME:-$HOME/.cache}/vmlab/sources`, or in
 `VMLAB_SOURCE_CACHE_DIR`. Every checkout, the build container and a dist build
-use it, and check it against the pin each time. `.ci-cache/virglrenderer-<version>-<tar-sha256>-<patches>-<options>/`
+use it, and check it against the pin each time. `.ci-cache/virglrenderer-<version>-<tree-sha256>-<patches>-<options>/`
 holds the installed native library outside `target/`, so Rust cache restores
-cannot overwrite it. The name holds the version, the SHA256 of the source tar, the patch
+cannot overwrite it. The name holds the version, the SHA256 of the sources, the patch
 set and the meson options. Its `.complete` file is the manifest of the tree
 that the build left, and a tree that differs from it is built again. That
 finds a damaged tree, and it is no proof against code that can write the

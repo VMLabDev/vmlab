@@ -118,7 +118,7 @@ Meson options in `build/hv-pins.toml`, as vmlab's e2e image does, then caches
 the install. Run
 `just ci::hv-native-deps-install` and `just ci::hv-virgl-build` to reproduce that
 setup on Ubuntu 24.04. The install lives under the root
-`.ci-cache/virglrenderer-<version>-<tar-sha256>-<patches>-<options>/`, outside `target/`. The recipes
+`.ci-cache/virglrenderer-<version>-<tree-sha256>-<patches>-<options>/`, outside `target/`. The recipes
 set the build and runtime library paths.
 
 The workflow sets `--cfg vmlab_ci_no_kvm` in `RUSTFLAGS` because hosted runners

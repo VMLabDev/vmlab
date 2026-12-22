@@ -7,6 +7,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import json
 import lzma
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ REPOSITORY = "https://github.com/VMLabDev/vmlab.git"
 # The one definition of the virglrenderer pin and the native packages (D12).
 PINS = tomllib.loads((ROOT / "build/hv-pins.toml").read_text())
 VIRGL_VERSION = PINS["virglrenderer"]["version"]
-VIRGL_TAR_SHA256 = PINS["virglrenderer"]["tar-sha256"]
+VIRGL_TREE_SHA256 = PINS["virglrenderer"]["tree-sha256"]
 VIRGL_URL = PINS["virglrenderer"]["url"].format(version=VIRGL_VERSION)
 VIRGL_MESON_OPTIONS = PINS["virglrenderer"]["meson-options"]
 PATCHES = sorted((ROOT / "patches/virglrenderer").glob("*.patch"))
@@ -38,15 +39,15 @@ def options_digest(options):
     return hashlib.sha256(b"".join(option.encode() + b"\0" for option in options)).hexdigest()
 
 
-def cache_key(version, tar_sha256, patches, options):
+def cache_key(version, tree_sha256, patches, options):
     """The virglrenderer build's identity: a new pin, patch set or meson
     option is a new key. The compiler is not in it: a build that must not
     inherit one (a release) does not read the cache at all (`package_virgl`)."""
-    return f"virglrenderer-{version}-{tar_sha256}-{patch_digest(patches)}-{options_digest(options)[:16]}"
+    return f"virglrenderer-{version}-{tree_sha256}-{patch_digest(patches)}-{options_digest(options)[:16]}"
 
 
 PATCH_SHA256 = patch_digest(PATCHES)
-CACHE_KEY = cache_key(VIRGL_VERSION, VIRGL_TAR_SHA256, PATCHES, VIRGL_MESON_OPTIONS)
+CACHE_KEY = cache_key(VIRGL_VERSION, VIRGL_TREE_SHA256, PATCHES, VIRGL_MESON_OPTIONS)
 CACHE = Path(os.environ["VMLAB_TARGET_ROOT"]) / ".ci-cache" if os.environ.get("VMLAB_TARGET_ROOT") else ROOT / ".ci-cache"
 VIRGL = CACHE / CACHE_KEY
 # Where a dist build makes its own virglrenderer (`package_virgl`).
@@ -223,11 +224,47 @@ def unpack(data):
     return f"no known archive, first bytes {data[:16]!r}", data
 
 
-def source_tar(name, url, tar_sha256):
-    """The bytes of the source tar with the pinned SHA-256: the copy of this
-    host if it has that checksum, else a download, which is then kept. The
-    checksum is of the unpacked tar, so the server may compress it as it likes."""
-    copy = source_cache() / f"{name}-{tar_sha256}.tar"
+def tree_digest(data):
+    """The top directory of the tar `data` and the SHA-256 of the sources
+    below it: path, type, executable bit and content of each. Raises
+    ValueError for what is no tar of one directory of files and links."""
+    entries, tops = [], set()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+            for member in tar:
+                top, _, path = member.name.partition("/")
+                tops.add(top)
+                if member.isdir():
+                    entry = ["dir", False, ""]
+                elif member.issym():
+                    entry = ["link", False, member.linkname]
+                elif member.isreg():
+                    content = tar.extractfile(member).read()
+                    entry = ["file", bool(member.mode & 0o100), hashlib.sha256(content).hexdigest()]
+                else:
+                    raise ValueError(f"{member.name!r} is no file, directory or link")
+                entries.append([path, *entry])
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise ValueError(f"no whole tar: {error}") from error
+    if len(tops) != 1 or tops & {"", ".", ".."}:
+        raise ValueError(f"not one top directory: {sorted(tops)[:5]}")
+    return tops.pop(), hashlib.sha256(json.dumps(sorted(entries)).encode()).hexdigest()
+
+
+def tree_or_reason(data):
+    """`tree_digest`, or None and why there is none."""
+    try:
+        return tree_digest(data)
+    except ValueError as error:
+        return None, f"none, {error}"
+
+
+def source_tar(name, url, tree_sha256):
+    """The source tar whose sources have the pinned SHA-256, and its top
+    directory: the copy of this host if it has that checksum, else a download,
+    which is then kept. The server may compress it and name its top directory
+    as it likes."""
+    copy = source_cache() / f"{name}-{tree_sha256}.tar"
     try:
         data = copy.read_bytes()
     except FileNotFoundError:
@@ -235,9 +272,10 @@ def source_tar(name, url, tar_sha256):
     except OSError as error:
         print(f"cannot read {copy}: {error}", flush=True)
     else:
-        if hashlib.sha256(data).hexdigest() == tar_sha256:
+        top, found = tree_or_reason(data)
+        if found == tree_sha256:
             print(f"Using the verified source {copy}", flush=True)
-            return data
+            return data, top
         print(f"{copy} does not have its checksum: downloading it again", flush=True)
     with tempfile.TemporaryDirectory(prefix="source-") as temporary:
         archive = Path(temporary) / "archive"
@@ -248,20 +286,20 @@ def source_tar(name, url, tar_sha256):
         # curl makes no file for an empty answer.
         received = archive.read_bytes() if archive.exists() else b""
     kind, data = unpack(received)
-    found = hashlib.sha256(data).hexdigest() if data is not None else "none, it does not unpack"
-    if found != tar_sha256:
+    top, found = tree_or_reason(data) if data is not None else (None, "none, it does not unpack")
+    if found != tree_sha256:
         raise RuntimeError(
             f"checksum mismatch of the source {name}\n"
             f"  address: {url}\n"
             f"  received: {len(received)} bytes, {kind}, "
             f"SHA-256 {hashlib.sha256(received).hexdigest()}\n"
-            f"  expected SHA-256 of the unpacked tar: {tar_sha256}\n"
-            f"  found SHA-256 of the unpacked tar: {found}")
+            f"  expected SHA-256 of the sources: {tree_sha256}\n"
+            f"  found SHA-256 of the sources: {found}")
     try:
         keep_source(copy, data)
     except OSError as error:
         print(f"cannot keep the source at {copy}: {error}", flush=True)
-    return data
+    return data, top
 
 
 def keep_source(copy, data):
@@ -280,10 +318,12 @@ def keep_source(copy, data):
 def virgl_install(prefix, scratch=None):
     with tempfile.TemporaryDirectory(prefix="virgl-", dir=scratch or CACHE) as temporary:
         work = Path(temporary)
-        data = source_tar(f"virglrenderer-{VIRGL_VERSION}", VIRGL_URL, VIRGL_TAR_SHA256)
+        data, top = source_tar(f"virglrenderer-{VIRGL_VERSION}", VIRGL_URL, VIRGL_TREE_SHA256)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             tar.extractall(work, filter="data")
         source = work / f"virglrenderer-{VIRGL_VERSION}"
+        if top != source.name:
+            (work / top).rename(source)
         for patch in PATCHES:
             print(f"Applying {patch.name}", flush=True)
             run("patch", "--batch", "--forward", "-p1", "-i", patch, cwd=source)
@@ -292,7 +332,7 @@ def virgl_install(prefix, scratch=None):
         run("ninja", "-C", work / "build", "install")
         shutil.copy2(source / "COPYING", prefix / "COPYING")
         (prefix / "BUILDINFO").write_text(
-            f"virglrenderer: {VIRGL_VERSION}\nsource-tar-sha256: {VIRGL_TAR_SHA256}\n"
+            f"virglrenderer: {VIRGL_VERSION}\nsource-tree-sha256: {VIRGL_TREE_SHA256}\n"
             f"patch-sha256: {PATCH_SHA256}\n" + "".join(
                 f"patch: {patch.name}\n" for patch in PATCHES)
             + f"server-sha256: {hashlib.sha256((prefix / 'libexec/virgl_render_server').read_bytes()).hexdigest()}\n")
@@ -387,7 +427,7 @@ exec "$root/libexec/vmlab-hv" "$@"
 vmlab commit: {commit}
 Source: {REPOSITORY}
 virglrenderer: {VIRGL_VERSION}
-Source SHA256 (uncompressed tar): {VIRGL_TAR_SHA256}
+Source tree SHA256 (tree_digest in build/hv.py): {VIRGL_TREE_SHA256}
 Patch set SHA256: {PATCH_SHA256}
 Applied patches: {', '.join(patch.name for patch in PATCHES)}
 
