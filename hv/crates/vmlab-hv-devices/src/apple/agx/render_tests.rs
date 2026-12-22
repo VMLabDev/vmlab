@@ -3208,6 +3208,85 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
     }
 }
 
+/// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
+/// Mesa puts the point size is a varying as any other. The blended scene's
+/// shaders of Mesa's, with our own coefficient binding of four components
+/// one UVS index further on: the fragment shader reads the green, blue and
+/// alpha that the vertices give out and, as its alpha, the word of the point
+/// size, a uniform that the test sets to a half.
+#[test]
+fn a_triangle_reads_the_word_of_the_point_size_as_a_varying() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, pack};
+    const SIZE: f32 = 0.5;
+    let scene = blend_scene(false);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    write(VS_UNIFORMS + 2 * half, &SIZE.to_bits().to_le_bytes());
+    // The header of the table, then the entry of each binding.
+    let mut moved = 0;
+    for n in 1..=2 {
+        let at = CF_TABLE + 4 * n;
+        let raw = read(&scene, at, 4);
+        let e = by_name("CF binding").unpack(&raw).unwrap();
+        if e.get("Base slot") != 0 {
+            assert_eq!(e.get("Components"), 4);
+            let entry = [
+                "Components",
+                "Shade model",
+                "Base slot",
+                "Base coefficient register",
+            ]
+            .map(|f| (f, e.get(f) + u64::from(f == "Base slot")));
+            write(at, &pack("CF binding", &entry));
+            moved += 1;
+        }
+    }
+    assert_eq!(moved, 1);
+    // The words of the record: the scene's, to the end of its fragment
+    // shader (GZ9b).
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .draw(6, 3, 0)
+        .terminate();
+    write(STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (mut inside, mut outside) = (0, 0);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let want = match cover(&A[0], x, y) {
+                None => continue,
+                Some(None) => {
+                    outside += 1;
+                    COLOUR
+                }
+                Some(Some(w)) => {
+                    inside += 1;
+                    let varying = |c: usize| (0..3).map(|v| w[v] * A[0][v].1[c]).sum::<f32>();
+                    let src = [varying(1), varying(2), varying(3), SIZE];
+                    [0, 1, 2, 3].map(|c| src[c] * SIZE + COLOUR[c] * (1.0 - SIZE))
+                }
+            };
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, want), "({x}, {y}): {got:?}, want {want:?}");
+        }
+    }
+    assert!(inside > 100 && outside > 100, "{inside}, {outside}");
+}
+
 /// G44 and G61 (card #2943): a draw of primitive 13 that the rectangle of
 /// three corners does not model is refused by name, with nothing written:
 /// a count of vertices that is not three a rectangle, and another object

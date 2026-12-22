@@ -1591,6 +1591,22 @@ pub fn point_coord(topology: Topology, ppp: &vdm::PppState) -> translate::PointC
     }
 }
 
+/// The UVS index that a vertex shader of a draw of `topology` writes its
+/// point size at, of `index`, where Mesa puts it (`agx_uvs.h`), in a draw
+/// whose state selects one: `None` in a draw that draws no points.
+///
+/// G85 (card #2957, GPU YC20), mark TR (HM4): a draw of triangles of the
+/// window server's selects a point size, and its fragment shader reads the
+/// UVS index of it as the last component of a varying. Nothing but a point
+/// has a size, so there the word is a varying as any other. A triangle in
+/// the polygon mode `Point` is drawn as points. An index past the host's
+/// locations stays the point size, which needs no location: no fragment
+/// shader could read it.
+pub fn point_size_index(topology: Topology, raster: &Raster, index: u32) -> Option<u32> {
+    let points = topology == Topology::Points || raster.polygon == PolygonMode::Point;
+    (points || index >= translate::UVS_LIMIT).then_some(index)
+}
+
 /// The fragment shader a draw runs: none when the PPP state names none,
 /// and none when its second Fragment Control word sets `Tag write
 /// disable` (GZ28m, F16). Mesa's linker marks a fragment program that
@@ -1850,7 +1866,9 @@ fn one(
     };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
-        _ => Some(
+        _ => point_size_index(
+            topology,
+            &raster,
             clip_first
                 .checked_sub(1 + u32::from(layered))
                 .ok_or("a UVS of no outputs")?,

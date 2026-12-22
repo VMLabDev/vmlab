@@ -790,3 +790,35 @@ fn a_draw_of_triangles_in_polygon_mode_line_keeps_the_default_line_mode() {
         assert!(r.bresenham, "{topology:?}");
     }
 }
+
+/// G85 (card #2957), mark TR: a vertex shader writes a point size only in a
+/// draw that draws points: a draw of points, or of triangles in the polygon
+/// mode `Point`. In any other draw the word is a varying, but for an index
+/// past the host's locations, which no fragment shader reads.
+#[test]
+fn only_a_draw_of_points_has_a_point_size() {
+    use super::draw::{PolygonMode, Raster, Topology, point_size_index};
+    use vmlab_hv_agx::translate::UVS_LIMIT;
+    let fill = Raster::default();
+    let of = |polygon| Raster {
+        polygon,
+        ..Raster::default()
+    };
+    assert_eq!(point_size_index(Topology::Points, &fill, 8), Some(8));
+    let points = of(PolygonMode::Point);
+    assert_eq!(point_size_index(Topology::Triangles, &points, 8), Some(8));
+    for topology in [
+        Topology::Triangles,
+        Topology::TriangleStrip,
+        Topology::Lines,
+        Topology::Rectangles,
+    ] {
+        assert_eq!(point_size_index(topology, &fill, 8), None);
+        assert_eq!(
+            point_size_index(topology, &fill, UVS_LIMIT),
+            Some(UVS_LIMIT)
+        );
+    }
+    let lines = of(PolygonMode::Line);
+    assert_eq!(point_size_index(Topology::Triangles, &lines, 8), None);
+}
