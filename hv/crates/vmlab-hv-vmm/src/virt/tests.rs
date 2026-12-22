@@ -15,6 +15,49 @@ use crate::vm::ExitReason;
 
 const KERNEL: u64 = map::RAM_BASE + 0x8_0000;
 
+#[test]
+fn console_receives_each_byte_once_across_serial_log_errors() {
+    use std::io::{self, ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    struct Log(std::array::IntoIter<ErrorKind, 2>);
+    impl Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            match self.0.next() {
+                Some(kind) => Err(kind.into()),
+                None => Ok(bytes.len().min(1)),
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (socket, mut reader) = UnixStream::pair().unwrap();
+    let retries = [ErrorKind::Interrupted, ErrorKind::WouldBlock];
+    let log = Log(retries.into_iter());
+    let mut tee = super::Tee(vec![Box::new(log), Box::new(socket)]);
+    for kind in retries {
+        assert_eq!(tee.write(b"ab").unwrap_err().kind(), kind);
+    }
+    tee.write_all(b"ab").unwrap();
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    tee.0[0] = Box::new(full);
+    for byte in b"cd" {
+        let error = tee.write(&[*byte]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+    }
+    drop(tee);
+    let mut received = Vec::new();
+    reader.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"abcd");
+}
+
 fn strb(rt: u32, rn: u32) -> u32 {
     0x3900_0000 | rn << 5 | rt
 }
