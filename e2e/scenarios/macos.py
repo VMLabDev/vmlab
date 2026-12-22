@@ -40,14 +40,14 @@ def stage_template(h) -> None:
 
 
 def with_key(config: str, key: str) -> str:
-    """`config` (a host config holding one `host {` block) with `apple_smc_osk`
+    """`config` (a host config holding one `host {` block) with `apple { smc_osk }`
     set to `key`, escaped as a WCL string."""
     if len(key) != 64 or not all(" " <= c <= "~" for c in key):
         raise ScenarioFailed(f"{OSK_VARIABLE} is not 64 printable ASCII characters")
     quoted = key.replace("\\", "\\\\").replace('"', '\\"')
     if "host {\n" not in config:
         raise ScenarioFailed("the run's host config has no host block")
-    return config.replace("host {\n", f'host {{\n  apple_smc_osk = "{quoted}"\n', 1)
+    return config.replace("host {\n", f'host {{\n  apple {{ smc_osk = "{quoted}" }}\n', 1)
 
 
 def config_path() -> pathlib.Path:

@@ -1370,6 +1370,172 @@ open. If the operator picks O1, that is a card of its own.
 - Our model's logs and the guest trace of the runs, by offsets, names of
   kernel extensions and counts.
 
+# MS5j: the PMP device name for the CLPC, from the user's host config (card #2915, Q4 = O1)
+
+Card #2915, 2026-12-21/22, after the operator's answer to Q4 of MS5i (O1,
+the user supplies the value) and the change of its place (overseer mail
+2259): a setting of the whole host, in a block of the host config for
+Apple's values, and no field in the lab file. Base: `next` at `fda4a90e7`.
+Work folder on helios: `b2915`. Every boot is 8 vCPUs, 8 GiB, `com2`, no
+`gpu`, on a disk composed there from the branch. By V6 and MD10 this
+section holds names of kernel extensions, counts, CPU seconds and host
+times, and nothing about B0 beyond MS5i.
+
+## The result in short
+
+- R1. **The host config has a block for Apple's values**,
+  `host { apple { smc_osk, pmp_clpc_name } }`. `pmp_clpc_name` carries B0
+  to the PMP model, which adds it as one more record of list B after the
+  tree's perf domains. Every VM on the `macos-m1` profile on that host gets
+  it, and a lab file carries nothing. vmlab ships no value: the tests use
+  `ZZZ`, a placeholder of ours.
+- R2. **With the name, the CLPC starts and vCPUs 4 to 7 work** on both
+  disks. Of the first 9 boots with the name none shows a CLPC failure
+  line; vCPUs 4 to 7 get 36 s to 75 s of CPU each at 100 s, against 1.8 s
+  to 2.1 s unset. 7 of the 9 reach the agent, at a median of 202 s against
+  283 s for the 3 unset boots (which vary from 202 s to 299 s).
+- R3. **Two of the first six 13.5 boots with the name panic** (`a1` at
+  13 s, a spinlock timeout; `a2` at 117 s, a busy timeout): see "The runs"
+  and Q5. The three 13.7.8 boots reach the agent.
+- R4. **The whole path works through vmlab's own CLI**: with the name only in a host config,
+  `vmlab up --wait` starts the CLPC and `vmlab exec` answers (`v2`, `v4`).
+  That path also stalls in some boots, set or unset, and it does so
+  on the vmlab-hv of `next` as well (F1).
+
+## The design (the choices the card asked to write down)
+
+- D1. **The place.** `apple {}` is a child of `host {}`, as `hypervisor {}`
+  is. Each field is optional, validated and without a default, and later
+  values join the block. `pmp_clpc_name` is exactly 3 printable ASCII
+  characters. An error names the field and the rule, never the value, and
+  an issue in a host config shows no text of the file. There is no field on
+  a vm or a template block, so no lab and no template can hold it.
+- D2. **The SMC key moved into the block** as `smc_osk`.
+  `host.apple_smc_osk` still works and gives a warning in `vmlab
+  validate`, `vmlab up` and the lab daemon's log. The two places read as
+  the same config, so the move does not make a running lab stale. Both at
+  once are an error.
+- D3. **The pass-through.** The lab daemon reads the host config at each
+  launch of a macos-m1 VM and puts the name into
+  `MachineDescription::apple_pmp_clpc_name`, whose `Debug` is redacted.
+  `has_secrets()` is true with it, so the description goes to vmlab-hv
+  through the mode-600 FIFO that the SMC key uses (`SecretHandover`),
+  never a file and never an argv. `redacted()` hides it in every dump.
+- D4. **Snapshots and restore.** The snapshot digest is computed on the
+  redacted description, so it records only whether the name was set, and
+  no device state keeps the name (`PmpState` holds only the RTKit context
+  of `Startup`). A restore launches vmlab-hv with a new description, so
+  the name comes from the host config again. An online snapshot taken with
+  the name set does not restore while it is unset, nor the reverse; with a
+  host setting this holds for every such VM on the host, and the manual
+  says so. Guest RAM in an online snapshot holds what the guest holds.
+- D5. **vmlab-hv.** The vmm refuses the field off the macOS boot of an
+  apple machine, checks its form again, and logs one line at boot: `PMP:
+  CLPC device name set; ...` or `PMP: CLPC device name unset in the host
+  config; the second CPU cluster stays idle (see the manual)`.
+
+## The runs
+
+B0 was taken on helios only, by the facts of MS5i (F4, F5) and one short
+boot of each candidate, into mode-600 files of the work folder, and was
+never printed.
+
+**The rate** (`db046c999`, the first version of the branch; what vmlab-hv
+does with the name has not changed since, only the wording of its unset
+line). The harness built the description itself and handed it over through
+a FIFO. Host times from the start of vmlab-hv; the agent hello is the first
+answer of the agent client, and its `exec` of `/bin/echo` gave exit 0 and
+the expected output in every boot that reached it. Host load 11 to 17 of
+32 threads. No display.
+
+| Run | Disk | Name | CLPC failure line | Agent hello (s) | vCPUs 0 to 3 at 100 s | vCPUs 4 to 7 at 100 s | All eight |
+|---|---|---|---|---|---|---|---|
+| `a1` | 13.5 | set | none | panic at 13.4 s | | | |
+| `a2` | 13.5 | set | none | panic at 116.8 s | 53 s to 61 s | 36 s to 52 s | 403 s |
+| `a3` | 13.5 | set | none | 202.3 | 62 s to 70 s | 43 s to 66 s | 483 s |
+| `a4` | 13.5 | set | none | 203.5 | 68 s to 77 s | 47 s to 70 s | 522 s |
+| `a5` | 13.5 | set | none | 192.0 | 69 s to 79 s | 49 s to 71 s | 538 s |
+| `a6` | 13.5 | set | none | 199.7 | 71 s to 80 s | 42 s to 68 s | 522 s |
+| `b1` | 13.7.8 | set | none | 208.9 | 69 s to 78 s | 56 s to 75 s | 552 s |
+| `b2` | 13.7.8 | set | none | 201.7 | 69 s to 78 s | 50 s to 71 s | 537 s |
+| `b3` | 13.7.8 | set | none | 222.8 | 68 s to 78 s | 48 s to 72 s | 527 s |
+| `u1` | 13.5 | unset | at 10.0 s | 283.1 | 76 s to 89 s | 2.0 s to 2.1 s | 333 s |
+| `u2` | 13.5 | unset | at 9.6 s | 299.3 | 77 s to 91 s | 1.8 s to 1.9 s | 339 s |
+| `u3` | 13.5 | unset | at 9.3 s | 201.6 | 76 s to 90 s | 2.0 s to 2.1 s | 337 s |
+
+The card asked for 3 boots per disk and one unset; `a4` to `a6`, `u2` and
+`u3` were added to tell the panics of `a1` and `a2` from the rate.
+
+**Through vmlab** (vmlab and vmlab-hv of `e94ec7405`, the host config version; only
+formatting and documents changed after it). `vmlab up --wait` of a lab whose VM clones a
+local 13.5 template, staged in a private store from the composed disk and
+its boot set, with a private host config; then `vmlab exec` and `vmlab
+down`. This boot has the board's frame buffer, as every VM of vmlab has.
+
+| Run | vmlab-hv | Name | Clone | `up --wait` | `exec` | vCPUs 0 to 3 at 100 s | vCPUs 4 to 7 at 100 s |
+|---|---|---|---|---|---|---|---|
+| `v1` | branch | set | fresh | not asked to wait; stopped at 100 s | | 69 s to 79 s | 44 s to 70 s |
+| `v2` | branch | set | as `v1` left it | ready at 250 s | ok | 70 s to 80 s | 38 s to 70 s |
+| `n1` | branch | unset | as `v2` left it | not ready in 600 s | | 75 s to 91 s | 2.4 s to 2.5 s |
+| `v3` | branch | set | as `n1` left it | not ready in 600 s | | 68 s to 79 s | 44 s to 72 s |
+| `n2` | branch | unset | fresh | not ready in 600 s | | 76 s to 93 s | 1.9 s to 2.0 s |
+| `v4` | branch | set | fresh | ready at 203 s | ok | 70 s to 80 s | 55 s to 74 s |
+| `n3` | branch | unset | fresh | ready at 242 s | ok | 75 s to 90 s | 2.2 s to 2.4 s |
+| `c1` | `next` | unset | fresh | ready at 354 s | ok | 75 s to 91 s | 1.4 s to 1.5 s |
+| `c2` | `next` | unset | fresh | not ready in 600 s | | 76 s to 92 s | 1.2 s to 1.3 s |
+| `c3` | `next` | unset | fresh | not ready in 600 s | | 74 s to 90 s | 2.3 s |
+
+Each boot of the branch logged the PMP's line for its setting, set or
+unset. In the boots on a fresh clone (`n2`, `v4`, `n3`), whose logs start
+empty, it is the only one of the two. vmlab-hv's argv did not have the name
+in any boot, and in the last search no file that vmlab wrote (the logs, the
+state, the runtime folder with its hidden files) had it as a quoted value.
+The serial log of these boots is empty, because vmlab gives the kernel no
+`serial=3`: they show the CLPC by the vCPU seconds alone, and say nothing
+about panics.
+
+- F1. **Through vmlab the 13.5 guest sometimes does not reach the agent in
+  600 s**, with the name (1 of 3) and without (2 of 3) on the branch, and
+  with the vmlab-hv of `next` (2 of 3, the controls `c1` to `c3`). So the
+  stall is older than this branch. It was not traced: the empty console
+  hides its cause. The harness boots, with `-v serial=3` and no display,
+  did not stall. This is work for a card of its own.
+
+The panics, by which words of a fixed list of ours the panic line and the
+six lines after it hold (no text shown): `a1` "Spinlock", "timeout",
+"owner", cpu 1 and cpu 6, at 13.4 s, about 4 s after the CLPC starts;
+`a2` "busy", "timeout", "kernelmanagerd", the class of MS5c. With the
+CLPC off, the host runs four busy vCPU threads; with it on, eight. A vCPU
+that holds a spinlock while the host does not run it is the likely cause
+of `a1`; this was not traced.
+
+## Question for the operator (MS5j)
+
+- **Q5.** With the name set, 2 of the first 6 boots of 13.5 panicked, and
+  the setting applies to every macos-m1 VM on the host. Options:
+  - O1: merge the setting as built, unset by default; measure the rate with
+    the name in a card of its own (10 to 20 boots on a quieter host), and
+    look at the spinlock timeout there if it repeats.
+  - O2: hold the setting off until the rate is measured.
+  Recommendation: O1, because a host that does not set it is as before.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets`: exit 0 before (clean checkout, `git status
+  --porcelain` empty); after: see the card's result.
+- What left helios: counts, host times, CPU seconds, names of kernel
+  extensions, vmlab's own messages, and which words of our own list a
+  panic line holds. At the end the composed disks, the private template
+  store, the runs, the candidates and the host config of the runs are
+  removed, and no VM or daemon of the card is left.
+
+## Sources read (MS5j)
+
+- MS5i of this report (F1 to F5).
+- The boot set of the 13.5 restore image on helios, by count only.
+- Our model's logs, the console by counts and fixed words, and
+  `/proc/<pid>/task/*/schedstat` of our own vmlab-hv.
+
 # MS5k: why S30 ends half of the boots with the GPU and the display (card #2916)
 
 Card #2916, 2026-12-21 and 2026-12-22. Base: `next` at `c92564801`. Work

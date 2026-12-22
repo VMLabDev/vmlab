@@ -440,7 +440,7 @@ fn macos_tahoe_p1_agent_display_keyboard_network_reset_snapshot_stop() {
         .expect("loading host key failed; contents suppressed")
     else {
         eprintln!(
-            "skipping macOS P1: host.apple_smc_osk absent; alternatively set VMLAB_HV_TEST_APPLE_SMC_OSK"
+            "skipping macOS P1: host.apple.smc_osk absent; alternatively set VMLAB_HV_TEST_APPLE_SMC_OSK"
         );
         return;
     };

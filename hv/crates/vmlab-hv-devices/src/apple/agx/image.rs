@@ -71,6 +71,25 @@ pub struct WrittenImage {
     pub shape: Shape,
 }
 
+/// The bytes of a linear row by the `Stride` field of a PBE.
+/// A linear stride is a whole number of 16 bytes
+/// (Mesa's `ail` asserts it, and its driver documentation says it). Mesa
+/// writes the field as the stride less 4 (`pack_pbe`, `hk_buffer_view.c`),
+/// so it is 12 past a multiple of 16. Apple's driver writes the stride less
+/// 16, as Mesa and Apple both write a texture descriptor's: measured for a
+/// render target in card #2867 (stop G14) and for the images of kernels in
+/// card #2917 (stop G37), mark TR. Read as less 4, that is 12 bytes short:
+/// no multiple of 16, and below the row where the rows are packed.
+pub(super) fn linear_stride(field: u32) -> Result<u32, String> {
+    match field % 16 {
+        12 => Ok(field + 4),
+        0 => Ok(field + 16),
+        _ => Err(format!(
+            "a linear stride field of {field}, neither 4 nor 16 below a whole number of 16 bytes"
+        )),
+    }
+}
+
 /// Decode a PBE descriptor of a written image that is not compressed.
 pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
     match decode_written(bytes)? {
@@ -145,7 +164,8 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
     if tiling == Tiling::Linear {
         // The stride shares its bits with the levels and the layers of a
         // non-linear image.
-        shape.linear_stride = s.get("Stride") as u32 + 4;
+        let field = s.get("Stride") as u32;
+        shape.linear_stride = linear_stride(field).map_err(name)?;
         if s.flag("Extended") {
             shape.layers = s.get("Depth (linear)") as u32;
             shape.linear_layer_stride = s.get("Layer stride (linear)") + 0x80;

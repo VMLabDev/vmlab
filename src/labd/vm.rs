@@ -1237,7 +1237,16 @@ impl VmInstance {
         let (bootsplash, boot_logo) = self.stage_boot_logo(t)?;
         Ok(VmPaths {
             apple_smc_osk: if t.resolved.apple_smc {
-                (self.host_config)()?.apple_smc_osk
+                (self.host_config)()?.apple.smc_osk
+            } else {
+                None
+            },
+            // Read at each launch, a restore's included (card #2915).
+            apple_pmp_clpc_name: if model::is_macos_m1(
+                t.resolved.board,
+                t.resolved.profile.as_deref(),
+            ) {
+                (self.host_config)()?.apple.pmp_clpc_name
             } else {
                 None
             },
@@ -1627,7 +1636,7 @@ impl VmInstance {
     fn check_apple_smc_osk(&self) -> Result<()> {
         if self.template().resolved.apple_smc {
             anyhow::ensure!(
-                (self.host_config)()?.apple_smc_osk.is_some(),
+                (self.host_config)()?.apple.smc_osk.is_some(),
                 crate::config::host::APPLE_SMC_OSK_REQUIRED
             );
         }

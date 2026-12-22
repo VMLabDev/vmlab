@@ -405,9 +405,10 @@ impl Hypervisor for VmlabHv {
             std::fs::create_dir_all(dir)?;
         }
         write_launched_digest(control_sock, &description)?;
-        // A description carrying the Apple SMC key goes through a pipe at the
-        // usual path, never a file (HV macOS phase: no file ever holds it).
-        let handover = if description.applesmc.is_some() {
+        // A description carrying the Apple SMC key or the PMP's CLPC device
+        // name (card #2915) goes through a pipe at the usual path, never a
+        // file (HV macOS phase: no file ever holds either).
+        let handover = if description.has_secrets() {
             Some(SecretHandover::prepare(
                 &machine,
                 serde_json::to_vec(&description)?,

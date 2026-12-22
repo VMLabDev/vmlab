@@ -1867,3 +1867,134 @@ more only, so one refusal line ("no instruction of the table matches
 kernel launch's program, into the session. The counter now masks every
 token of hex digits, and no later count printed one. No other Apple
 string or byte left helios.
+
+## GPU YC11. The linear stride of a kernel's image slot (G37, card #2917)
+
+### What it was
+
+G37 was a wrong reading of our model: the right slot and the right field,
+in the wrong form. The refused slots are PBE descriptors of 2D images,
+of one level, with no extended word and more than one row. None is a
+buffer view, another dimension or another layout.
+
+| Reader | The stride field | The stride |
+|---|---|---|
+| Mesa, texture (`hk_image_view.c`, `hk_buffer_view.c`, `agx_state.c`) | 18 bits at 110, in 16 bytes | written less 16 |
+| Mesa, PBE (the same files) | 21 bits at 104, in bytes ("Off by 4?" in `cmdbuf.xml`) | written less 4 |
+| Apple's driver, PBE | the same 21 bits | written less 16: measured for a render target in YC5 (G14), here for a kernel's image |
+| Our model, texture (`texture.rs`) | as Mesa | the field and 16 |
+| Our model, a render target's PBE (`target.rs`, since YC5) | the same 21 bits | the field and 4, rounded up to 16 |
+| Our model, a kernel's PBE (`image.rs`, before this card) | the same 21 bits | the field and 4 |
+
+A stride that Apple's driver writes was so read 12 bytes short. That is
+never a multiple of 16, and it is below the row where the rows are
+packed. A texture descriptor cannot give G37: its field is in 16 bytes.
+
+The rule that a linear stride is a multiple of 16 stays. Mesa's driver
+documentation states it ("Strides must be a multiple of 16 bytes") and
+`ail` asserts it (`src/asahi/layout/layout.c`).
+
+### The change
+
+`image::linear_stride`, called in `image::decode_written`, which reads
+every PBE of a kernel or a draw that writes an image: a field 12 past a
+multiple of 16 is the stride less 4, a field that is a multiple of 16 is
+the stride less 16, and any other field is refused by name. The form less
+16 is marked TR: it rests on the two measurements and on the texture
+descriptor's form, and no public source states it for a PBE. Test
+`a_kernels_linear_stride_less_4_or_less_16_is_the_textures` in
+`agx/image_tests.rs`, on strides of our own. Commit `2c36d336c`.
+
+### The runs
+
+On helios in `b2917`, as the account vmlab: b2897's macOS agent, the disk
+composed at `c92564801` and accepted by the checker, renderD129 under the
+GPU's lock, the five endpoints that boot, `gpu` and the display on, YC7's
+Metal program and jobs. The probe is a scratch patch, never committed,
+that logs the class of each linear descriptor and changes nothing else.
+
+| Run | Build | What it showed |
+|---|---|---|
+| p1, p2, p3 | `c92564801` and the probe, at most 420 s | S30 at 121.9 s, 116.9 s and 110.1 s |
+| f1 | `2c36d336c` and the probe, 600 s | S30 at 112.6 s |
+| f2 | the same | draws: below |
+| m1 to m6 | `2c36d336c`, 600 s | S30 at 110.7 s, 107.1 s, 121.1 s, 110.2 s, 106.0 s and 112.5 s |
+| m7 | the same | stopped by us before it had an end |
+| m8 | `2c36d336c` and the two CPU commits of #2916's branch, a scratch build | a quiet boot: the agent at 207.6 s, all 12 passes right (below) |
+
+The limit of 6 boots was taken as the limit for the search for a boot
+that draws: f2 was the fifth. The read-back of our Metal program needed a
+quiet boot, and S30 had ended 10 of the 11 boots that ran to an end, on
+the old code and the new. Card #2916 found why (a slow boot in the CPU
+model), so m8 took its two commits (`44beac57a`, `a992dd8c6`, about the
+CPU model only). m8 is not the committed build for that reason. It has
+no probe and no other patch.
+
+f2: no panic to the stop at 600.6 s, the agent at 548.9 s. 22,571 lines of
+vertex jobs, 22,523 `RecoverChannel`, 73 fragment jobs, 12 end-of-tile
+runs. No stride refusal of any kind, where r3, q1 and s2 of YC10 had 38
+each.
+
+f2's 34 linear PBE descriptors, by class (all of 16-byte texels):
+
+| The field mod 16 | The field and 4 (before) | The field and 16 (now) | Count |
+|---|---|---|---|
+| 0 | above the row, not a multiple of 16 | above the row, a multiple of 16 | 24 |
+| 0 | below the row | the row exactly | 10 |
+
+The 25 linear texture descriptors of f2 decode to a multiple of 16 at or
+above the row, 23 of them packed.
+
+Refusals in f2: `smpf` with a bit the table does not know (G29) 17,891,
+`fmul` (G30) 2,970, `Fragment control` (G31) 1,494, `ffma` (G32) 158,
+`stack_store` with `u8norm` in a kernel (G42, new) 26, `smpf` with
+`kill` (G33) 9, a background program that writes a target as Uint 4, a
+kernel at an instruction the table does not know 2. G42 is behind G37:
+YC10 did not have it. Swap calls to IOMFB: none. The frame source stays
+the boot framebuffer, 2 colours. The Metal passes did not run in f2: the
+agent answered 52 s before its end, in the flood.
+
+The Metal jobs of m8 (bytes in memory order, 4,096 pixels), all 12
+passes status 4, error 0:
+
+| Job | Pass 1 | Pass 2 | Pass 3 |
+|---|---|---|---|
+| clear, 70 | 4,096 green | the same | the same |
+| triangle, 70 | 3,600 blue, 496 red | the same | the same |
+| clear, 80 | 4,096 green | the same | the same |
+| triangle, 80 | 3,600 red, 496 blue | the same | the same |
+
+m8's model counts: 15 vertex jobs, 15 fragment jobs, 16 end-of-tile runs,
+no refusal, no `RecoverChannel`. The proof of the fix is f2, not m8: a
+quiet boot refuses nothing without the fix too (t4 of YC10).
+
+### The stops
+
+| Stop | What | Kind |
+|---|---|---|
+| G37 | a kernel's linear PBE whose stride field is the stride less 16 | fixed, TR: 38 in each boot that drew in YC10, none in f2 |
+| G42 | `stack_store` with the format `u8norm` in a kernel, which our translation does not convert | new, behind G37: 26 launches in f2, for a card of its own |
+| G29 to G33 | the draws of the window server | as in YC10, refused, Q9 and Q10 |
+| S30 | the registry's busy timeout | 10 of 11 boots without #2916's commits, a card of its own |
+
+No question for the operator comes from this card.
+
+### Sources read
+
+Mesa at `mesa-26.3.1` on helios: `src/asahi/genxml/cmdbuf.xml` (the
+texture and PBE `Stride`), `src/asahi/layout/layout.c` and `layout.h`,
+`src/asahi/vulkan/hk_image_view.c` and `hk_buffer_view.c`,
+`src/gallium/drivers/asahi/agx_state.c`. Mesa's driver documentation,
+https://docs.mesa3d.org/drivers/asahi.html. No Apple binary was read for
+code, disassembled or patched.
+
+### F5 steps 2 and 6
+
+`git status --porcelain` was empty and `just ci::apple-assets` exited 0
+at `c92564801` before the runs, and both are checked again on the card's
+last commit. The composed disk, the run copies, the frames and the logs
+stayed in `b2917` and are removed at the end. What left helios: host
+times, counts, our model's refusal words with every hex token and number
+masked, the class of a stride against its row, the size of a texel in
+bytes, and the status codes and read-back pixels of our own program. No
+Apple string or byte left helios.

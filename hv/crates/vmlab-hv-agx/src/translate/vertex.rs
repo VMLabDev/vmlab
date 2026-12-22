@@ -573,15 +573,7 @@ impl Tx<'_> {
                     let at = self.m.emit(op::I_ADD, &w, &[element, k]);
                     let raw = self.read_bytes(at, size);
                     match &norm {
-                        Some(f) => {
-                            let x = self.decode_texel(f, &[raw])[0];
-                            if dest.size == 16 {
-                                let x = self.m.emit(op::BITCAST, &Type::Float, &[x]);
-                                self.half(x)
-                            } else {
-                                x
-                            }
-                        }
+                        Some(f) => self.norm_to_register(f, raw, dest.size),
                         None => raw,
                     }
                 }

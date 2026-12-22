@@ -152,6 +152,41 @@ fn a_linear_image_is_written_back_in_its_rows() {
     write_back_against_gz10("linear 2D", s, Dimension::D2, 0x28, 0);
 }
 
+/// Card #2917 (GPU YC11, stop G37): the stride field of a kernel's linear
+/// PBE is the stride less 4 as Mesa writes it (`pack_pbe`) or less 16 as
+/// Apple's driver writes it, and both decode to the stride the texture
+/// descriptor of the same image names, with padded rows and with packed
+/// ones. A field of neither form, and a stride below the row, are refused.
+/// The sides and strides are the test's own.
+#[test]
+fn a_kernels_linear_stride_less_4_or_less_16_is_the_textures() {
+    let with_field = |s: Shape, field: u32| {
+        let (mut pbe, tex) = pair(s, Dimension::D2, 0x28, 0, 0);
+        super::cmdbuf::set_bits(&mut pbe, 104, 21, u64::from(field));
+        (decode_pbe(&pbe), decode_texture(&tex).unwrap())
+    };
+    // 40 pixels of 4 bytes: packed rows of 160 bytes, and padded ones.
+    for stride in [160, 176, 256] {
+        let mut s = shape(Tiling::Linear, 4, 40, 11, 1);
+        s.linear_stride = stride;
+        for less in [4, 16] {
+            let (image, texture) = with_field(s, stride - less);
+            let image = image.unwrap_or_else(|e| panic!("{stride} less {less}: {e}"));
+            assert_eq!(image.shape, texture.shape, "{stride} less {less}");
+        }
+        for less in [1, 8, 12, 15] {
+            let err = with_field(s, stride - less).0.unwrap_err();
+            assert!(err.contains("a linear stride field of"), "{less}: {err}");
+        }
+    }
+    let mut s = shape(Tiling::Linear, 4, 40, 11, 1);
+    s.linear_stride = 160;
+    for field in [144 - 4, 144 - 16] {
+        let err = with_field(s, field).0.unwrap_err();
+        assert!(err.contains("a linear stride of 144 bytes"), "{err}");
+    }
+}
+
 #[test]
 fn a_linear_array_is_written_back_layer_by_layer() {
     let mut s = shape(Tiling::Linear, 8, 20, 9, 3);
