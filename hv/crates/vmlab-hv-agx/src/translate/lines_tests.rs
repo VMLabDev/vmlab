@@ -177,7 +177,7 @@ fn a_wide_line_in_parts_of_an_odd_width_gives_the_pixels_of_the_whole_line() {
 }
 
 /// `spirv-val` on a module for Vulkan 1.2, where the tool is installed.
-fn spirv_valid(words: &[u32], name: &str) {
+pub(in crate::translate) fn spirv_valid(words: &[u32], name: &str) {
     if std::process::Command::new("spirv-val")
         .arg("--version")
         .output()

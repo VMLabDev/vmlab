@@ -58,7 +58,7 @@
 //! under D3, nothing copied.
 
 use ash::vk;
-use vmlab_hv_agx::translate::{Class, Image, Interface};
+use vmlab_hv_agx::translate::{self, Class, Image, Interface};
 
 use super::astc::Astc;
 use super::etc::Etc;
@@ -125,6 +125,9 @@ pub enum Decoded {
     /// The 8-bit unorm channels of one or two channels, each widened to a
     /// 16-bit unorm channel of the same value (GZ33i, [`widened_unorm8`]).
     Unorm8(u8),
+    /// The two planes of [`super::texture::PLANES_420`] (G52), joined to
+    /// four 8-bit channels by [`join_planes`].
+    Planes420,
 }
 
 impl Decoded {
@@ -135,19 +138,44 @@ impl Decoded {
             Decoded::Astc(a) => a.pixel_bytes(),
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
+            Decoded::Planes420 => 4,
         }
     }
 
     /// The host form of an image of this format (`Miptree::to_host`,
-    /// blocks) decoded to pixels, level by level and layer by layer.
+    /// blocks) decoded to pixels, level by level and layer by layer. For
+    /// two planes `host` is the first plane's form with the second's behind
+    /// it.
     pub fn decode_host(self, tree: &Miptree, host: &[u8]) -> Vec<u8> {
         match self {
             Decoded::Etc(e) => super::etc::decode_host(tree, e, host),
             Decoded::Astc(a) => super::astc::decode_host(tree, a, host),
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
+            Decoded::Planes420 => join_planes(host, tree.shape.width as usize),
         }
     }
+}
+
+/// G52 (card #2943), mark TR: the pixels of an image of two planes, `width`
+/// wide, from the packed first plane and the packed second one of half the
+/// width and height behind it: channel 0 the first plane's byte, channels 1
+/// and 2 the two bytes of the second plane's pixel over it, channel 3 one.
+/// Each pixel of the second plane is that of 2 by 2 pixels: a sampler that
+/// filters blends the first plane as it is, and the second one only at the
+/// edges of those squares. No source says how the hardware places it.
+pub fn join_planes(host: &[u8], width: usize) -> Vec<u8> {
+    // The second plane has half the bytes of the first.
+    let (first, second) = host.split_at(host.len() / 3 * 2);
+    let mut out = Vec::with_capacity(first.len() * 4);
+    for (y, row) in first.chunks_exact(width).enumerate() {
+        let pairs = &second[y / 2 * width..][..width];
+        for (x, &value) in row.iter().enumerate() {
+            let at = x / 2 * 2;
+            out.extend_from_slice(&[value, pairs[at], pairs[at + 1], 0xff]);
+        }
+    }
+    out
 }
 
 /// The host form of an image of 8-bit unorm channels as 16-bit unorm
@@ -315,6 +343,13 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             ]),
             c8(4),
         ),
+        // G52: the two planes joined on the host CPU.
+        super::texture::PLANES_420 if k == 0 && !srgb => Some(HostFormat {
+            format: F::R8G8B8A8_UNORM,
+            decoded: Some(Decoded::Planes420),
+            chans: [Unorm(8); 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
+        }),
         0x09 => plain(
             pick([
                 F::R16_UNORM,
@@ -1120,6 +1155,19 @@ pub fn sampler_of_program(s: Sampler, i: &Interface) -> Sampler {
         compare: s.compare.filter(|_| compares),
         ..s
     }
+}
+
+/// F3 of card #2929: Vulkan allows a sampler of unnormalised coordinates on
+/// a 1D or a 2D view alone (`VUID-vkCmdDraw-None-08609`), so the host
+/// sampler `h` of the module's sampler `s` is refused by name when a sample
+/// through it is of an array, a cube or a 3D image.
+pub fn check_views(h: &HostSampler, s: &translate::Sampler) -> Result<(), String> {
+    if h.unnormalised && !s.plain_2d {
+        return Err(
+            "a sampler of unnormalised coordinates on a view that is an array, a cube or 3D".into(),
+        );
+    }
+    Ok(())
 }
 
 /// The host sampler of `s`, whose custom border words are `border`, for

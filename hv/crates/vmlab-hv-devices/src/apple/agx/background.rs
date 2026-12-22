@@ -655,7 +655,7 @@ pub fn background(
         // GZ26b3: a clear of a 32-bit float target copies the words.
         float_targets: targets
             .iter()
-            .filter(|t| class(t.format) == Class::Float)
+            .filter(|t| t.format.is_word_float())
             .map(|t| t.index)
             .collect(),
         // GZ28e: the clear of a signed integer target writes signed.
