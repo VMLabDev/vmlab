@@ -1279,6 +1279,40 @@ fn a_raw_i16_clear_of_a_half_float_target_arrives_in_guest_ram_as_its_halves() {
     }
 }
 
+/// G45 in a draw (card #2932): a fragment shader that writes a target of
+/// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
+/// scene, its fragment shader [`raw_i16_code`] with halves of its own:
+/// inside the triangle they arrive in guest RAM, outside the clear's.
+#[test]
+fn a_raw_i16_store_of_a_draw_into_a_half_float_target_writes_its_halves() {
+    const DRAWN: [u16; 4] = [0x3800, 0x4900, 0xbc00, 0x0001];
+    let scene = triangle_scene(
+        &[[-0.9, -0.8], [0.9, -0.8], [0.0, 0.8]],
+        false,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+    );
+    half_float_target(&scene);
+    write(&scene, FS_CODE, &raw_i16_code());
+    let colour: Vec<u8> = DRAWN.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(&scene, FS_UNIFORMS, &colour);
+    let uniform = target::encode_uniform_word(12, 4, FS_UNIFORMS);
+    write(
+        &scene,
+        FS_WORDS,
+        &program_words(&[uniform], FS_CODE, 0, None),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(halves_at(&scene, WIDTH / 2, HEIGHT / 2), DRAWN);
+    for (x, y) in [(0, 0), (WIDTH - 1, 0), (0, HEIGHT - 1)] {
+        assert_eq!(halves_at(&scene, x, y), HALVES, "({x}, {y})");
+    }
+}
+
 /// Where the metadata of the compressed targets of GZ11e L10 is: free
 /// bytes of the USC page.
 const GL_META: u64 = USC_PAGE + 0x3800;

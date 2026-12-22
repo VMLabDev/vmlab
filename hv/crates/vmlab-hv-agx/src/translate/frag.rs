@@ -750,6 +750,7 @@ impl Tx<'_> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
+        self.raw_halves(ins.modifier("format").unwrap_or(0), rt, dest.size)?;
         let class = match self.outputs.get(&rt) {
             Some((_, c)) => *c,
             None => self.integer_class(ins.modifier("format").unwrap_or(0), rt),
