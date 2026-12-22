@@ -376,3 +376,140 @@ fn matint_fills_a_grid_with_one_mask() {
         assert_eq!(out, file);
     }
 }
+
+// --- floats ----------------------------------------------------------------------
+
+#[test]
+fn fma32_and_fms32_fill_a_grid_or_a_row() {
+    let mut file = File::zero();
+    put_f32(&mut file.x, &[1.0, 2.0, 3.0]);
+    put_f32(&mut file.y, &[10.0, 0.5]);
+    for row in 0..64 {
+        put_f32(&mut file.z[row * ROW..], &[100.0, 100.0]);
+    }
+    let start = file.clone();
+    data(&mut file, 12, 2 << 20);
+    // z[4 * j + 2][i] += x[i] * y[j].
+    assert_eq!(f32_at(&file, 2, 0), 110.0);
+    assert_eq!(f32_at(&file, 2, 2), 30.0);
+    assert_eq!(f32_at(&file, 6, 1), 101.0);
+    assert_eq!(f32_at(&file, 3, 0), 100.0);
+    let mut file = start.clone();
+    data(&mut file, 13, 1 << 63 | 9 << 20);
+    assert_eq!((f32_at(&file, 9, 0), f32_at(&file, 9, 1)), (90.0, 99.0));
+    // The bits 27 to 29 leave out Z, Y and X.
+    for (skip, plus, minus) in [
+        (1, 1.0, -1.0),
+        (2, 102.0, 98.0),
+        (3, 2.0, -2.0),
+        (4, 100.5, 99.5),
+        (5, 0.5, -0.5),
+        (6, 100.0, 100.0),
+        (7, 0.0, -0.0),
+    ] {
+        for (operation, expected) in [(12, plus), (13, minus)] {
+            let mut file = start.clone();
+            data(&mut file, operation, 1 << 63 | skip << 27);
+            let found = f32_at(&file, 0, 1);
+            assert_eq!(
+                found.to_bits(),
+                f32::to_bits(expected),
+                "{operation} {skip}"
+            );
+        }
+    }
+    // X as halves (bit 61): the low half of each lane, 1.5 here.
+    let mut file = start;
+    put(&mut file.x, 0, 4, 0xffff_3e00);
+    data(&mut file, 12, 1 << 63 | 1 << 61);
+    assert_eq!(f32_at(&file, 0, 0), 115.0);
+}
+
+#[test]
+fn a_computed_nan_is_the_default_one_and_a_moved_one_keeps_its_bits() {
+    let mut file = File::zero();
+    put(&mut file.x, 0, 4, 0xff81_2345);
+    put_f32(&mut file.y, &[1.0]);
+    let run = |operation, operand: u64| {
+        let mut file = file.clone();
+        data(&mut file, operation, 1 << 63 | operand);
+        get(&file.z, 0, 4)
+    };
+    assert_eq!(run(12, 0), 0x7fc0_0000);
+    assert_eq!(run(12, 3 << 27), 0xff81_2345);
+    assert_eq!(run(13, 3 << 27), 0x7f81_2345);
+    // A half that is a NaN becomes the default one, for fms32 too.
+    file.x[..4].copy_from_slice(&[0x01, 0xfc, 0, 0]);
+    let run = |operation| {
+        let mut file = file.clone();
+        data(&mut file, operation, 1 << 63 | 1 << 61 | 3 << 27);
+        get(&file.z, 0, 4)
+    };
+    assert_eq!((run(12), run(13)), (0x7fc0_0000, 0x7fc0_0000));
+}
+
+#[test]
+fn the_other_widths_of_fma_have_one_rounding_and_keep_denormals() {
+    let mut file = File::zero();
+    // (1 + 2^-52)^2 - 1 with one rounding is 2^-51 + 2^-104.
+    let near = 1.0 + f64::EPSILON;
+    put(&mut file.x, 8, 8, near.to_bits());
+    put(&mut file.y, 8, 8, near.to_bits());
+    put(&mut file.z, 3 * ROW + 8, 8, (-1.0f64).to_bits());
+    data(&mut file, 10, 1 << 63 | 3 << 20);
+    assert_eq!(
+        f64::from_bits(get(&file.z, 3 * ROW + 8, 8)),
+        2f64.powi(-51) + 2f64.powi(-104)
+    );
+    // Halves: the smallest denormal times 1, taken away from 0.
+    let mut file = File::zero();
+    put(&mut file.x, 0, 2, 1);
+    put(&mut file.y, 0, 2, 0x3c00);
+    data(&mut file, 16, 1 << 63);
+    assert_eq!(u16_at(&file, 0, 0), 0x8001);
+    // The wide grid (bit 62): x[1] * y[2] in row 5, lane 0, as a single.
+    let mut file = File::zero();
+    put(&mut file.x, 2, 2, 0x4000); // 2.0
+    put(&mut file.y, 4, 2, 0x4200); // 3.0
+    data(&mut file, 15, 1 << 62);
+    assert_eq!(f32_at(&file, 5, 0), 6.0);
+    assert_eq!(f32_at(&file, 4, 0), 0.0);
+}
+
+#[test]
+fn vecfp_and_matfp_select_least_greatest_and_positive() {
+    let mut file = File::zero();
+    put_f32(&mut file.x, &[-1.0, 2.0, f32::NAN, 0.0]);
+    put_f32(&mut file.y, &[7.0, 8.0, 9.0, 10.0]);
+    put_f32(&mut file.z, &[0.5, 0.5, 0.5, -0.0]);
+    let run = |operation, operand: u64| {
+        let mut file = file.clone();
+        data(&mut file, operation, 4 << 42 | operand);
+        [0, 1, 2, 3].map(|lane| f32_at(&file, 0, lane).to_bits())
+    };
+    let bits = |values: [f32; 4]| values.map(f32::to_bits);
+    let nan = f32::from_bits(0x7fc0_0000);
+    assert_eq!(run(19, 4 << 47), bits([0.0, 8.0, 9.0, 0.0]));
+    assert_eq!(run(19, 5 << 47), bits([-1.0, 0.5, nan, -0.0]));
+    assert_eq!(run(19, 7 << 47), bits([0.5, 2.0, nan, 0.0]));
+    assert_eq!(run(19, 1 << 47), bits([7.5, -15.5, nan, -0.0]));
+    // Y lane 1 for every lane, and value 3 that writes zeros.
+    assert_eq!(run(19, 1 << 38 | 1 << 32)[0], (-7.5f32).to_bits());
+    assert_eq!(run(19, 3 << 32), [0; 4]);
+    // An indexed load takes the mode 0: the table is Y0 and the indices of 2
+    // bits are the bytes of Y at 32, which are 0: y[0] for every lane.
+    assert_eq!(run(19, 1 << 53 | 1 << 47 | 32)[1], 14.5f32.to_bits());
+    // matfp: x lane 1 with every y, and y lane 2 alone (bits 23 and 58).
+    let mut out = file.clone();
+    data(
+        &mut out,
+        21,
+        4 << 42 | 1 << 38 | 1 << 32 | 1 << 23 | 2 << 58,
+    );
+    assert_eq!(f32_at(&out, 8, 1), 18.0);
+    assert_eq!(out.z[..8 * ROW], file.z[..8 * ROW]);
+    // Mode 5 is none of matfp's.
+    let mut out = file.clone();
+    data(&mut out, 21, 4 << 42 | 5 << 47);
+    assert_eq!(out, file);
+}

@@ -45,6 +45,7 @@ use crate::state::State;
 use crate::sysreg::{Extensions, encoding};
 
 mod extract;
+mod float;
 mod integer;
 #[cfg(test)]
 mod tests;
@@ -359,9 +360,17 @@ pub fn data(file: &mut File, operation: u8, operand: u64) {
     match operation {
         8 => extract::rows(file, operand),
         9 => extract::columns(file, operand),
+        10 => float::multiply(file, operand, float::Width::F64, false),
+        11 => float::multiply(file, operand, float::Width::F64, true),
+        12 => float::multiply(file, operand, float::Width::F32, false),
+        13 => float::multiply(file, operand, float::Width::F32, true),
         14 => integer::multiply(file, operand),
+        15 => float::multiply(file, operand, float::Width::F16, false),
+        16 => float::multiply(file, operand, float::Width::F16, true),
         18 => integer::vector(file, operand),
+        19 => float::vector(file, operand),
         20 => integer::matrix(file, operand),
+        21 => float::matrix(file, operand),
         _ => {}
     }
 }
