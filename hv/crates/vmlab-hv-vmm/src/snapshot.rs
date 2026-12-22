@@ -1527,7 +1527,7 @@ pub(crate) fn restore_kernel_state(
             let entries: Vec<kvm_bindings::kvm_cpuid_entry2> = from_json(bytes, "cpuid")?;
             let cpuid = kvm_bindings::CpuId::from_entries(&entries)
                 .map_err(|e| SnapshotError::Incompatible(format!("invalid snapshot CPUID: {e}")))?;
-            fd.set_cpuid2(&cpuid).map_err(io)?;
+            fd.set_cpuid2(&cpuid).map_err(cpuid_error)?;
         }
         // Out of any live nested state before anything else goes in: KVM
         // refuses a waiting-for-SIPI state in VMX root, and leaving a
@@ -1635,9 +1635,32 @@ pub(crate) fn restore_kernel_state(
     Ok(())
 }
 
+/// Why KVM did not take a snapshot's CPUID. A vCPU that has run refuses any
+/// CPUID but its own, so a snapshot from before a change of the guest's CPU
+/// loads only into a machine that has just been started for it.
+fn cpuid_error(error: kvm_ioctls::Error) -> SnapshotError {
+    if error.errno() == libc::EINVAL {
+        return SnapshotError::Incompatible(
+            "the snapshot was taken with another guest CPU than this running machine has; stop \
+             the machine and restore the snapshot again"
+                .into(),
+        );
+    }
+    SnapshotError::Internal(format!("KVM_SET_CPUID2: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_cpuid_says_to_stop_the_machine_first() {
+        let refused = cpuid_error(kvm_ioctls::Error::new(libc::EINVAL));
+        assert!(matches!(refused, SnapshotError::Incompatible(_)));
+        assert!(refused.to_string().contains("stop the machine"), "{refused}");
+        let other = cpuid_error(kvm_ioctls::Error::new(libc::ENOMEM));
+        assert!(!matches!(other, SnapshotError::Incompatible(_)));
+    }
 
     #[test]
     fn legacy_reset_control_state_validates_version_and_bits() {
