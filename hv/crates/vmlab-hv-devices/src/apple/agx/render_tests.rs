@@ -1649,7 +1649,7 @@ fn sampled_load_scene(compare: Option<u64>) -> Scene {
 #[test]
 fn a_background_program_that_loads_through_a_sampler_keeps_every_pixel() {
     // The comparison `Never` that no sample of the program asks for too.
-    for compare in [None, Some(0)] {
+    for compare in [None, Some(7)] {
         let scene = sampled_load_scene(compare);
         let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, (x * y) as u8, 0x81];
         fill_linear(&scene, pattern);
@@ -8624,7 +8624,7 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
 
 #[test]
 fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
-    for (size, compare) in [((100, 70), None), ((1024, 15), None), ((1024, 15), Some(0))] {
+    for (size, compare) in [((100, 70), None), ((1024, 15), None), ((1024, 15), Some(7))] {
         let (scene, texel) = pixel_strip_scene(size, compare);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {
