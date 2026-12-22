@@ -245,6 +245,11 @@ pub struct Bindings {
     /// the array a sampler in a register indexes; 0 when the job names no
     /// heap.
     pub heap_samplers: u32,
+    /// The sampler state slots whose sampler takes unnormalised
+    /// coordinates (card #2918). Such a sampler reads the base level
+    /// alone, and Vulkan allows no sample at an implicit level with it: a
+    /// sample at `auto_lod` through one is at level 0.
+    pub pixel_samplers: Vec<u32>,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
     /// sampler in a register is one of them. Mesa's GL driver indexes an

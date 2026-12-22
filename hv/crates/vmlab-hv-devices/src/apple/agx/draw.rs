@@ -2238,6 +2238,52 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
         .map(|w| w.buffer.wrapping_add(u64::from(n - w.start) * stride))
 }
 
+/// The sampler state slots that `program` samples through and whose
+/// descriptor takes unnormalised coordinates (card #2918), for
+/// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
+/// read or decode is left out: [`sampled`] refuses it by name.
+fn pixel_samplers(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    found: &SlotDescriptors,
+    extended: bool,
+    program: &vmlab_hv_agx::program::Program,
+) -> Vec<u32> {
+    let stride = if extended {
+        (SAMPLER_SIZE + BORDER_SIZE) as u64
+    } else {
+        SAMPLER_SIZE as u64
+    };
+    let mut slots: Vec<u32> = program
+        .preamble
+        .iter()
+        .flatten()
+        .chain(&program.main)
+        .flat_map(|i| i.srcs.iter())
+        .filter(|o| o.kind == vmlab_hv_agx::isa::Kind::Ss)
+        .map(|o| o.value as u32)
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    slots.retain(|ss| {
+        let mut bytes = [0u8; SAMPLER_SIZE];
+        match found.samplers.get(ss) {
+            Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
+            None => {
+                let Some(at) = slot_va(&words.samplers, *ss, stride) else {
+                    return false;
+                };
+                if users.read(slot, at, &mut bytes).is_err() {
+                    return false;
+                }
+            }
+        }
+        texture::decode_sampler(&bytes).is_ok_and(|s| s.pixel_coordinates)
+    });
+    slots
+}
+
 /// The program of the USC word list at `list` (relative to the heap) for
 /// `stage`, translated, with its uniforms, textures and samplers: an index
 /// into `shaders`. `extended`: the shader word's samplers carry borders.
@@ -2379,12 +2425,34 @@ fn build(
     };
     let va = fragment.usc_base.wrapping_add(list);
     let words = background::usc(users, slot, va, what)?;
-    let mut program = background::program(users, slot, fragment.usc_base, &words, what)?;
+    // G40 (card #2928): a fragment shader past `MAX_CODE` is the case that
+    // the draw's uniforms reach. Its loads stay loads, so what it reads for
+    // a pixel is what memory holds when the draw runs; what decided a branch
+    // is what memory held when the draw was translated, as its uniforms are.
+    let mut program = if stage == Stage::Fragment {
+        let (program, _) = background::program_or_case(
+            users,
+            slot,
+            fragment.usc_base,
+            &words,
+            what,
+            super::eot::Loads::Kept,
+        )?;
+        program
+    } else {
+        background::program(users, slot, fragment.usc_base, &words, what)?
+    };
     if stage == Stage::Fragment {
         let killed = iterproj_kill_unread(&mut program);
         if killed > 0 {
             log::debug!(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
+            );
+        }
+        let sampled = background::smpf_kill_unread(&mut program);
+        if sampled > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
             );
         }
         let elided = iterproj_elide_unread(&mut program);
@@ -2501,6 +2569,7 @@ fn build(
     // GZ32c (V11): a level query of a null descriptor reads 0.
     bindings.null_textures = sampling::null_slots(&found.textures);
     bindings.bound_samplers = bound_samplers(&words);
+    bindings.pixel_samplers = pixel_samplers(users, slot, &words, &found, extended, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // GZ26b3: the spilled render targets a fragment program writes as

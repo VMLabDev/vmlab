@@ -888,3 +888,67 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
         .to_string();
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
+
+/// G43 of card #2928 (GPU YC14, Q13 = O1): a tile load whose coordinate is
+/// a register (bit 55) is refused, and the refusal names the register; the
+/// same load with the immediate 0 is at the invocation's own pixel. The
+/// word is Mesa's `LOAD_YZ` with bit 55 set.
+#[test]
+fn a_tile_load_at_a_pixel_a_register_names_is_refused_with_the_register() {
+    const EXPLICIT: &str = "4910000468fc8003";
+    let b = bindings(Vec::new());
+    let program = from_parts(&hex(&["480c0000", LOAD_YZ, "8800"]), None).unwrap();
+    translate(&program, Stage::Fragment, &b).unwrap();
+    let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
+    let coord = &program.main[1].srcs[0];
+    assert_eq!(coord.kind, crate::isa::Kind::Reg);
+    let why = translate(&program, Stage::Fragment, &b)
+        .unwrap_err()
+        .to_string();
+    let words = format!("ld_tile: at the pixel that register {} names", coord.value);
+    assert!(why.contains(&words), "{why}");
+}
+
+/// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
+/// unnormalised coordinates is at the explicit level 0, the one level such
+/// a sampler has; Vulkan allows no implicit level with it. The first word
+/// is Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
+/// The second is Mesa's at `auto_lod_bias`, `u10l` the bias, which its GL
+/// driver uses for a rectangle texture: the base level is all there is, so
+/// the bias changes nothing. The third is the second at
+/// `auto_lod_bias_min`, the last the first in its sparse form.
+#[test]
+fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
+    const AUTO: &str = "3101400000620f01";
+    const BIAS: &str = "3111041400621f01";
+    const BIAS_MIN: &str = "3111041400629f01";
+    const SPARSE: &str = "3181400000620f0140000000";
+    let run = |smpf: &str, pixel_samplers: Vec<u32>| {
+        let program = from_parts(&hex(&[smpf, "8800"]), None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, crate::translate::Class::Float)],
+            samples: 1,
+            pixel_samplers,
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    let count = |spirv: &[u32], opcode: u16| {
+        let (mut at, mut n) = (5, 0);
+        while at < spirv.len() {
+            n += u32::from(spirv[at] as u16 == opcode);
+            at += (spirv[at] >> 16) as usize;
+        }
+        n
+    };
+    for smpf in [AUTO, BIAS, BIAS_MIN, SPARSE] {
+        for (slots, implicit, explicit) in [(vec![], 1, 0), (vec![0], 1, 0), (vec![1], 0, 1)] {
+            let t = run(smpf, slots.clone()).unwrap();
+            let got = (
+                count(&t.spirv, op::IMAGE_SAMPLE_IMPLICIT_LOD),
+                count(&t.spirv, op::IMAGE_SAMPLE_EXPLICIT_LOD),
+            );
+            assert_eq!(got, (implicit, explicit), "{smpf} {slots:?}");
+        }
+    }
+}
