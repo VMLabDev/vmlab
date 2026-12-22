@@ -120,6 +120,12 @@ popup must extend past both edges of the parent. The scenario then resizes
 the host window, which the guest window must follow, and resizes it past the
 guest desktop, which the guest clamps and the host window takes back.
 
+The `shares_windows` scenario boots a new clone of
+`x86_64/windows-server-2025@26100.1742.9` with no `login {}` and two SMB
+shares, one on a folder and one on a drive letter. As SYSTEM it reads a file
+of the host through each. It copies the template from
+`VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC
