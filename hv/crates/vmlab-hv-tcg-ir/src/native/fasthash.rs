@@ -20,8 +20,27 @@ pub type FastSet<K> = std::collections::HashSet<K, BuildHasherDefault<FastHasher
 /// The maps of a `SplitMap`, a power of two.
 const SPLITS: usize = 64;
 
-/// A map for the many blocks of a CPU, cut into `SPLITS` maps by the hash of
-/// the key. A `HashMap` that is full moves every entry at one insert, which
+/// A key of a `SplitMap`: it begins with the address of code.
+pub trait CodeKey: Eq + Hash {
+    fn address(&self) -> u64;
+}
+
+impl<A: Eq + Hash> CodeKey for (u64, A) {
+    #[inline(always)]
+    fn address(&self) -> u64 {
+        self.0
+    }
+}
+
+impl<A: Eq + Hash, B: Eq + Hash> CodeKey for (u64, A, B) {
+    #[inline(always)]
+    fn address(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A map for the many blocks of a CPU, cut into `SPLITS` maps by the address
+/// of the key. A `HashMap` that is full moves every entry at one insert, which
 /// stopped a vCPU for 2 to 7 ms at half a million blocks (card #2967); here
 /// that insert moves the entries of one of the maps.
 #[derive(Clone, Debug)]
@@ -41,12 +60,13 @@ impl<K, V, S: Default> Default for SplitMap<K, V, S> {
     }
 }
 
-impl<K: Eq + Hash, V, S: BuildHasher + Default> SplitMap<K, V, S> {
-    /// The map of `key`. A map picks the bucket by the low bits of the hash
-    /// and tells keys apart by the seven highest.
-    #[inline]
+impl<K: CodeKey, V, S: BuildHasher + Default> SplitMap<K, V, S> {
+    /// The map of `key`. It is no second hash: a miss of the jump cache looks
+    /// blocks up here.
+    #[inline(always)]
     fn split(&self, key: &K) -> usize {
-        (S::default().hash_one(key) >> 48) as usize & (SPLITS - 1)
+        let address = key.address();
+        ((address >> 2) ^ (address >> 8) ^ (address >> 14)) as usize & (SPLITS - 1)
     }
 
     pub fn len(&self) -> usize {

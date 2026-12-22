@@ -33,7 +33,8 @@ fn new_generation() -> u64 {
 /// written into one part after another, and a full region drops only the
 /// part that it writes into next, the one written longest ago. A drop cuts
 /// every link into the part while the vCPU waits: with parts of 64 MiB it
-/// took 8 to 17 ms (card #2967).
+/// took 8 to 17 ms (card #2967). A power of two: a jump that misses the jump
+/// cache asks for the part of its target.
 const PART_BYTES: usize = 4 << 20;
 /// The fewest parts: those of a small region are smaller.
 const FEWEST_PARTS: usize = 4;
@@ -55,10 +56,10 @@ pub struct Region {
     len: usize,
     /// The first byte after the code that lives for the whole region.
     floor: usize,
-    /// The parts, each of `part_bytes`, but the last one, which ends at
-    /// `len`.
+    /// The parts, each of `1 << part_shift` bytes. The first one begins
+    /// after the floor, and the last one ends at `len`.
     parts: Box<[Part]>,
-    part_bytes: usize,
+    part_shift: u32,
     /// The part that code is written into.
     current: usize,
 }
@@ -120,14 +121,15 @@ impl Region {
                 return close(error);
             }
         };
+        let part_shift = (len / FEWEST_PARTS).min(PART_BYTES).ilog2();
         let mut region = Self {
             fd,
             write,
             exec,
             len,
             floor: 0,
-            parts: vec![Part::default(); (len / PART_BYTES).max(FEWEST_PARTS)].into(),
-            part_bytes: len,
+            parts: vec![Part::default(); len.div_ceil(1 << part_shift)].into(),
+            part_shift,
             current: 0,
         };
         region.split();
@@ -135,16 +137,10 @@ impl Region {
     }
 
     /// Cut the code after the floor into its parts, each empty and of a
-    /// new generation. Before `seal_floor` the first part is the whole
-    /// region.
+    /// new generation.
     fn split(&mut self) {
-        self.part_bytes = if self.floor == 0 {
-            self.len
-        } else {
-            (((self.len - self.floor) / self.parts.len()) & !63).max(64)
-        };
         for (index, part) in self.parts.iter_mut().enumerate() {
-            let start = (self.floor + index * self.part_bytes).min(self.len);
+            let start = (index << self.part_shift).max(self.floor);
             *part = Part {
                 start,
                 end: start,
@@ -173,7 +169,7 @@ impl Region {
         if offset < self.floor || offset >= self.len {
             return None;
         }
-        Some(((offset - self.floor) / self.part_bytes).min(self.parts.len() - 1))
+        Some(offset >> self.part_shift)
     }
 
     /// The part that holds `address`, a byte of the executable view after
@@ -205,7 +201,7 @@ impl Region {
             + self
                 .parts
                 .iter()
-                .map(|part| part.end - part.start.max(self.floor))
+                .map(|part| part.end - part.start)
                 .sum::<usize>()
     }
 
@@ -299,6 +295,7 @@ impl Region {
     /// trampoline. The rest is cut into its parts.
     pub fn seal_floor(&mut self) {
         self.floor = self.parts[self.current].end.next_multiple_of(64);
+        assert!(self.floor < 1 << self.part_shift);
         self.split();
     }
 
