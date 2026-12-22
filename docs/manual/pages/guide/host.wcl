@@ -765,7 +765,9 @@ reads the host's TSC frequency from KVM at the VM's first KVM start and pins it
 in `.vmlab/vms/<vm>/tsc-hz`, and every later start reuses that value. QEMU
 probes through a paused emulator. On a q35 VM with `hypervisor = "vmlab"`,
 `vmlab-hv --probe` reads an unstarted scratch vCPU instead and requires an
-invariant, stable host TSC. vmlab-hv receives the pin as `tsc_khz` and applies
+invariant, stable host TSC. Every later start probes the host again, and
+prints [a warning](apx_troubleshooting) when it no longer offers one. The VM
+starts all the same and keeps its pin. vmlab-hv receives the pin as `tsc_khz` and applies
 it to every vCPU, with `invtsc` enabled. Reading
 it afresh would break restores: the host kernel recalibrates its TSC at each
 boot, and both hypervisors refuse to load an online snapshot taken at another
