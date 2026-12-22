@@ -116,6 +116,17 @@ key and the `deqp-vk` image is built again (1755 s at b786b2fb3), and about
 only, or `just ci::hv-gate-gz11 <inputs>` on a directory that `asahi-g1.sh`
 printed. It needs docker and the network for the containers' packages.
 
+The gate then runs `just ci::agx-render` (#2931). It builds the
+`vmlab-hv-devices` unit test binary on the host and runs the entire
+`apple::agx::render_tests` module in a fresh Arch container with only
+lavapipe, without a guest, KVM or host render node. The container sets
+`VMLAB_HV_TEST_REQUIRE_VULKAN=1` so a missing device fails the run.
+The recipe lists unsupported subcases by test name and reason. On helios
+with a warm build cache and `vulkan-swrast` 26.3.2, it took 21.3 seconds
+including setup (11.4 seconds in libtest). All 118 tests passed, with
+four skipping the 2× multisampling subcase. No whole tests were excluded.
+This stage runs outside `ci::check`.
+
 Test VM permits count only this user's vmlab test VMs through shared slot
 locks in `/tmp/vmlab-hv-vm-slots-<uid>`, across checkouts and test processes.
 The default hard cap is two, configurable with a positive
