@@ -684,6 +684,13 @@ impl Tx<'_> {
         // lowers an implicit level outside a fragment shader to level 0
         // before it writes the `auto_lod`, so any kernel's samples level 0,
         // a shadow sample's too.
+        // G41 (card #2918): the sampler of unnormalised coordinates has the
+        // base level alone.
+        let pixel = sampler.kind == Kind::Ss
+            && self
+                .bindings
+                .pixel_samplers
+                .contains(&(sampler.value as u32));
         let level0 = auto
             && !fetch
             && gather == 0
@@ -691,13 +698,19 @@ impl Tx<'_> {
             && lod_type == "auto_lod"
             && lod.kind == Kind::Imm
             && lod.value == 0
-            && matches!(self.stage, Stage::Kernel | Stage::Vertex);
+            && (pixel || matches!(self.stage, Stage::Kernel | Stage::Vertex));
+        if pixel && auto && !fetch && gather == 0 && !level0 {
+            return Err(format!(
+                "a sample of unnormalised coordinates at {lod_type}"
+            ));
+        }
         if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }
         // In a structured part the gradients of the coordinate were taken
         // where the whole quad runs, and the sample takes them (GR3).
         let grads = match self.hoisted.take() {
+            Some(Hoisted::Grad(..)) if level0 => None,
             Some(Hoisted::Grad(dx, dy)) if auto && !fetch && gather == 0 => Some((dx, dy)),
             Some(_) => return Err("derivatives for an instruction that takes none".into()),
             None => None,

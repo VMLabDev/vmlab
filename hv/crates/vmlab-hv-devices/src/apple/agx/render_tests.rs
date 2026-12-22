@@ -8148,6 +8148,78 @@ fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
     assert!(drawn[0] == drawn[1], "the flag changed a pixel");
 }
 
+/// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates whose
+/// comparison is enabled and `Never`, as Apple's driver writes it for the
+/// window server's draws (YC10 run s2, YC12 run kyp2), in a program whose
+/// `smpf` has no reference: each pixel reads the texel its centre names.
+/// The program is [`lod_main`]'s with its scale 1 for 0.5, and Mesa's
+/// `smpf` at `auto_lod` with no level query; the texture is 3 by 3, R8,
+/// linear, each texel another value.
+#[test]
+fn unnormalised_coordinates_with_an_unused_comparison_read_the_texel_they_name() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::encode_texture;
+    const HALF_X: [u8; 6] = [0x9a, 0x89, 0xc4, 0x02, 0x02, 0x00];
+    const HALF_Y: [u8; 6] = [0x9a, 0x8d, 0xc2, 0x02, 0x02, 0x00];
+    const SMPF: [u8; 8] = [0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01];
+    let mut code = lod_main(2);
+    let smpf = code.len() - 10;
+    assert_eq!(code[smpf - 12..smpf - 6], HALF_X);
+    assert_eq!(code[smpf - 6..smpf], HALF_Y);
+    // The immediates 0.5 made 1.
+    code[smpf - 12 + 4] = 0x03;
+    code[smpf - 6 + 4] = 0x03;
+    code[smpf..smpf + 8].copy_from_slice(&SMPF);
+    let mut t = lod_texture(2);
+    t.last_level = 0;
+    t.shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(1),
+        mipmapped: false,
+        linear_stride: 16,
+        ..t.shape
+    };
+    let texel = |x: u32, y: u32| (40 + 60 * x + 90 * y).min(255) as u8;
+    let mut texels = vec![0u8; 16 * 3];
+    for y in 0..3u32 {
+        for x in 0..3u32 {
+            texels[(16 * y + x) as usize] = texel(x, y);
+        }
+    }
+    let sampler = by_name("Sampler").pack(&[
+        ("Maximum LOD", 0),
+        ("Maximum anisotropy", 1),
+        ("Pixel coordinates", 1),
+        ("Compare func", 7),
+        ("Compare enable", 1),
+    ]);
+    let scene = lod_scene(2, 0.0, 0);
+    let put = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    put(MS_TEXELS, &texels);
+    put(PICK_SET, &encode_texture(&t));
+    put(PICK_SET + 24, &sampler);
+    put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let (notes, _) = run_kicks(&scene, &mut renderer, None);
+    assert!(notes.is_empty(), "{notes:?}");
+    let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    for y in 0..2u32 {
+        for x in 0..2u32 {
+            let at = (y * STRIDE + 4 * x) as usize;
+            assert_eq!(bytes[at], texel(x, y), "pixel ({x}, {y})");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 

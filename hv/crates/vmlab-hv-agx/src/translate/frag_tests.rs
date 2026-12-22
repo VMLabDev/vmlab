@@ -888,3 +888,43 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
         .to_string();
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
+
+/// G41 (card #2918, GPU YC12): a sample at `auto_lod` through a sampler of
+/// unnormalised coordinates is at the explicit level 0, the one level such
+/// a sampler has; Vulkan allows no implicit level with it, and on RADV the
+/// implicit one ran until the host lost its device (run kyr1). The word is
+/// Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`. A
+/// bias, which only an implicit level has, is refused by name.
+#[test]
+fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
+    const AUTO: &str = "3101400000620f01";
+    const BIAS: &str = "3111041400621f01";
+    let run = |smpf: &str, pixel_samplers: Vec<u32>| {
+        let program = from_parts(&hex(&[smpf, "8800"]), None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, crate::translate::Class::Float)],
+            samples: 1,
+            pixel_samplers,
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    let count = |spirv: &[u32], opcode: u16| {
+        let (mut at, mut n) = (5, 0);
+        while at < spirv.len() {
+            n += u32::from(spirv[at] as u16 == opcode);
+            at += (spirv[at] >> 16) as usize;
+        }
+        n
+    };
+    for (slots, implicit, explicit) in [(vec![], 1, 0), (vec![0], 1, 0), (vec![1], 0, 1)] {
+        let t = run(AUTO, slots.clone()).unwrap();
+        let got = (
+            count(&t.spirv, op::IMAGE_SAMPLE_IMPLICIT_LOD),
+            count(&t.spirv, op::IMAGE_SAMPLE_EXPLICIT_LOD),
+        );
+        assert_eq!(got, (implicit, explicit), "{slots:?}");
+    }
+    let why = run(BIAS, vec![1]).unwrap_err();
+    assert!(why.contains("unnormalised coordinates at auto_lod_bias"), "{why}");
+}
