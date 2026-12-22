@@ -660,6 +660,12 @@ pub fn background(
             .collect(),
         // The background program stores every component.
         target_components: Vec::new(),
+        // G45: the raw halves of a clear of a 16-bit float target.
+        half_targets: targets
+            .iter()
+            .filter(|t| t.format.is_half_float())
+            .map(|t| t.index)
+            .collect(),
         local_size: [0; 3],
         heap_samplers: 0,
         pixel_samplers: Vec::new(),
@@ -803,6 +809,7 @@ pub fn end_of_tile(
         uvs_outputs: 0,
         uvs_varyings: false,
         float_targets: Vec::new(),
+        half_targets: Vec::new(),
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         heap_samplers: 0,

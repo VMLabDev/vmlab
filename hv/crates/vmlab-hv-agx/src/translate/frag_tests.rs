@@ -14,7 +14,7 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, PointCoord, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID, Stage, translate,
+    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID, Stage, translate,
 };
 
 /// `mov r4, u10`.
@@ -951,4 +951,48 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
             assert_eq!(got, (implicit, explicit), "{smpf} {slots:?}");
         }
     }
+}
+
+/// `mov r5, u11`, after [`MOV_R4`].
+const MOV_R5: &str = "7e1596098000";
+/// `st_tile r4l_r4h_r5l_r5h, 0, 255, 0, i16, xyzw`: the store of
+/// [`VARYING_ARRAY`] with the format `i16` in place of `u8norm`.
+const STORE_I16: &str = "09100001f0fc0003";
+
+/// G45 of macos-m1 (card #2932): `st_tile` of the format `i16` into a
+/// target whose tile holds 16-bit floats ([`Bindings::half_targets`])
+/// writes the floats whose bits the registers hold, as Mesa reads such a
+/// tile (`load_tilebuffer` of `agx_nir_lower_tilebuffer.c`). Into any other
+/// target it stays an integer store. The program is our own: two `mov`s
+/// from uniforms and the store.
+#[test]
+fn an_i16_store_into_a_half_float_target_writes_the_floats_of_its_bits() {
+    let main = [MOV_R4, MOV_R5, "480c0000", STORE_I16, "8800"];
+    let program = from_parts(&hex(&main), None).unwrap();
+    assert!(
+        program.main[3].disasm(0).ends_with("i16, xyzw"),
+        "{}",
+        program.main[3].disasm(0)
+    );
+    let mut b = bindings(Vec::new());
+    let class = |b: &Bindings| {
+        translate(&program, Stage::Fragment, b)
+            .unwrap()
+            .interface
+            .outputs[0]
+            .class
+    };
+    assert_eq!(class(&b), Class::Uint);
+    // `i32` into a target of floats does not make `i16` one.
+    b.float_targets = vec![0];
+    assert_eq!(class(&b), Class::Uint);
+    b.half_targets = vec![0];
+    assert_eq!(class(&b), Class::Float);
+    // The halves 1.0, -2.0, 0.5 and the largest half, 65504.
+    let words = [0xc000_3c00, 0x7bff_3800];
+    assert_eq!(run_with(&b, &main, &words, 0, 0), [1.0, -2.0, 0.5, 65504.0]);
+    // From 32-bit registers (bit 8 set) it is refused by name.
+    let wide = [MOV_R4, MOV_R5, "480c0000", "09110001f0fc0003", "8800"];
+    let e = translate(&from_parts(&hex(&wide), None).unwrap(), Stage::Fragment, &b).unwrap_err();
+    assert!(e.to_string().contains("with 32-bit registers"), "{e}");
 }

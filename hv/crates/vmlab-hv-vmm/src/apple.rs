@@ -4990,7 +4990,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             &disk.id,
             sart.clone(),
         )
-        .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?;
+        .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
+        .with_recorder(ans::recorder::Recorder::from_env());
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));

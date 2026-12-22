@@ -195,6 +195,13 @@ pub struct Bindings {
     /// `r32g32b32a32_float` copies the clear colour's words), so the
     /// output is the target's float class with those bits.
     pub float_targets: Vec<u32>,
+    /// The render targets whose tile holds 16-bit floats (G45 of
+    /// macos-m1, card #2932): a `st_tile` of format `i16` into one writes
+    /// the bits of those floats, so the output is the target's float class
+    /// with them. Mesa reads such a tile the same way: `load_tilebuffer`
+    /// of `agx_nir_lower_tilebuffer.c` loads a format whose tilebuffer
+    /// form is `r16_float` as `r16_uint` and takes each half as a float.
+    pub half_targets: Vec<u32>,
     /// The render targets whose format holds signed integers (GZ28e): a
     /// `st_tile` of an integer format (`i8`, `i16`, `i32`) into one writes
     /// the integers that the target holds, so the output is of the signed
@@ -1773,7 +1780,9 @@ impl<'a> Tx<'a> {
         let rt = self
             .render_target(offset)
             .ok_or_else(|| format!("no render target at tile offset {offset}"))?;
-        let class = self.store_class(ins.modifier("format").unwrap_or(0), rt);
+        let format = ins.modifier("format").unwrap_or(0);
+        let class = self.store_class(format, rt);
+        self.raw_halves(format, rt, value.size)?;
         let out_ty = vec4(class);
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
@@ -1853,15 +1862,36 @@ impl<'a> Tx<'a> {
     /// The class of the output a `st_tile` of `format` into render target
     /// `rt` writes: the format's, but a float target's for `i32`, whose
     /// words are the floats' bits (GZ26b3, [`Bindings::float_targets`]).
+    /// G45: so is `i16` into a target of 16-bit floats
+    /// ([`Bindings::half_targets`]).
     /// GZ28e: an integer format into a signed target
     /// ([`Bindings::sint_targets`]) writes the signed class.
     pub(super) fn store_class(&self, format: u32, rt: u32) -> Class {
-        if enum_name(crate::isa::FORMAT, format) == Some("i32")
-            && self.bindings.float_targets.contains(&rt)
-        {
+        let raw = match enum_name(crate::isa::FORMAT, format) {
+            Some("i32") => self.bindings.float_targets.contains(&rt),
+            Some("i16") => self.bindings.half_targets.contains(&rt),
+            _ => false,
+        };
+        if raw {
             return Class::Float;
         }
         self.integer_class(format, rt)
+    }
+
+    /// G45: a raw `i16` access of a tile of 16-bit floats
+    /// ([`Bindings::half_targets`]) is the half itself in a 16-bit
+    /// register. In a 32-bit register it is the half's integer, which the
+    /// output's float class does not hold: refused by name.
+    pub(super) fn raw_halves(&self, format: u32, rt: u32, size: u8) -> Result<(), String> {
+        if size != 16
+            && enum_name(crate::isa::FORMAT, format) == Some("i16")
+            && self.bindings.half_targets.contains(&rt)
+        {
+            return Err(format!(
+                "an i16 access of render target {rt}, of 16-bit floats, with {size}-bit registers"
+            ));
+        }
+        Ok(())
     }
 
     /// The class of the tile of `format` of render target `rt`: the
