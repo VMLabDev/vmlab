@@ -55,7 +55,7 @@ use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
 use crate::apple::pmp::{self, Pmp, PmpState};
-use crate::apple::rtkit::{Buffers, Dma, Phase, Rtkit, RtkitState};
+use crate::apple::rtkit::{Buffers, Dma, PWR_ON, Phase, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 use vmlab_hv_proto::machine::AppleDcpEndpoint;
@@ -512,7 +512,14 @@ impl Asc {
                 message.msg1 as u8,
                 message.msg0
             );
+            let on = self.rtkit.iop_power() == PWR_ON;
             let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
+            if let Function::Agx(firmware) = &mut self.function
+                && on
+                && self.rtkit.iop_power() != PWR_ON
+            {
+                firmware.sleeps();
+            }
             self.follow_epoch();
             self.follow_resume();
             if let Some((ep, msg)) = delivered {
