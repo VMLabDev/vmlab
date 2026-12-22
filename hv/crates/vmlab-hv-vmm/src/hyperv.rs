@@ -5,7 +5,7 @@ use std::os::fd::{AsRawFd, RawFd};
 
 use kvm_bindings::{CpuId, KVM_MAX_CPUID_ENTRIES, kvm_cpuid_entry2, kvm_enable_cap};
 use kvm_ioctls::{Cap, Kvm, VcpuFd, VmFd};
-use vmlab_hv_proto::machine::HyperV;
+use vmlab_hv_proto::machine::{CpuPolicy, HyperV};
 
 use crate::error::VmmError;
 
@@ -126,7 +126,8 @@ pub fn compose_cpuid(
     }
     if has(HyperV::Evmbcs) {
         return Err(invalid(
-            "Hyper-V enlightened VMCS is not supported by this CPU policy",
+            "Hyper-V enlightened VMCS is not a feature to ask for: a nested VMX machine gets it \
+             where KVM has it",
         ));
     }
     let mut access = 1 << 5; // Guest OS ID and hypercall page
@@ -259,9 +260,81 @@ pub fn compose_cpuid(
     CpuId::from_entries(&entries).map_err(|e| invalid(format!("building Hyper-V CPUID: {e}")))
 }
 
+/// Leaf 4 EAX: the guest's hypervisor should use the enlightened VMCS.
+const ENLIGHTENED_VMCS_RECOMMENDED: u32 = 1 << 14;
+/// Leaf 0xA EAX: KVM handles the TLB flush hypercalls of a nested guest.
+const NESTED_DIRECT_FLUSH: u32 = 1 << 17;
+/// Leaf 0xA EAX: a clean field covers the MSR bitmap of a nested guest.
+const NESTED_MSR_BITMAP: u32 = 1 << 19;
+/// Leaf 0xA EBX: the enlightened VMCS has the PERF_GLOBAL_CTRL fields.
+const NESTED_PERF_GLOBAL_CTRL: u32 = 1;
+
+/// Whether these vCPUs get the enlightened VMCS: a nested machine that sees
+/// VMX, with the VP assist page (`Vapic`) it is announced through. Without
+/// it each VMREAD and VMWRITE of the Windows hypervisor is an exit on a host
+/// without shadow VMCS, which is a KVM that is nested itself (WSL 2).
+fn wants_enlightened_vmcs(cpuid: &CpuId, policy: CpuPolicy, features: &[HyperV]) -> bool {
+    policy == CpuPolicy::Nested
+        && features.contains(&HyperV::Vapic)
+        && cpuid
+            .as_slice()
+            .iter()
+            .any(|e| e.function == 1 && e.ecx & (1 << 5) != 0)
+}
+
+/// Offer the enlightened VMCS of `version` (the TLFS range: lowest in the low
+/// byte, highest in the high byte), and what goes with it as far as KVM
+/// supports it: the MSR bitmap's clean field and the direct TLB flush.
+fn offer_enlightened_vmcs(cpuid: &mut CpuId, supported: &CpuId, version: u16, features: &[HyperV]) {
+    let available = supported
+        .as_slice()
+        .iter()
+        .find(|e| e.function == BASE + 0xa)
+        .copied()
+        .unwrap_or_default();
+    let mut extras = NESTED_MSR_BITMAP;
+    if features.contains(&HyperV::Tlbflush) {
+        extras |= NESTED_DIRECT_FLUSH;
+    }
+    for entry in cpuid.as_mut_slice() {
+        match entry.function.wrapping_sub(BASE) {
+            0 => entry.eax = BASE + 0xa,
+            4 => entry.eax |= ENLIGHTENED_VMCS_RECOMMENDED,
+            0xa => {
+                entry.eax = u32::from(version) | (available.eax & extras);
+                entry.ebx = available.ebx & NESTED_PERF_GLOBAL_CTRL;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Turn the enlightened VMCS on for a vCPU: the version range KVM serves, or
+/// `None` where this KVM has none.
+fn enable_enlightened_vmcs(kvm: &Kvm, vcpu: &VcpuFd) -> Result<Option<u16>, VmmError> {
+    if kvm.check_extension_raw(kvm_bindings::KVM_CAP_HYPERV_ENLIGHTENED_VMCS as _) <= 0 {
+        return Ok(None);
+    }
+    let mut version = 0u16;
+    let mut cap = kvm_enable_cap {
+        cap: kvm_bindings::KVM_CAP_HYPERV_ENLIGHTENED_VMCS,
+        ..Default::default()
+    };
+    // KVM writes the version through this pointer before the call returns.
+    cap.args[0] = &raw mut version as u64;
+    vcpu.enable_cap(&cap)
+        .map_err(|e| VmmError::ioctl("KVM_ENABLE_CAP(HYPERV_ENLIGHTENED_VMCS)", e))?;
+    Ok((version != 0).then_some(version))
+}
+
 /// Configure a vCPU after topology/VMX/SVM policy and before its first run.
 /// The VM must already have an in-kernel irqchip.
-pub fn configure_vcpu(kvm: &Kvm, vcpu: &VcpuFd, features: &[HyperV]) -> Result<(), VmmError> {
+pub fn configure_vcpu(
+    kvm: &Kvm,
+    vcpu: &VcpuFd,
+    policy: CpuPolicy,
+    features: &[HyperV],
+) -> Result<(), VmmError> {
     if features.is_empty() {
         return Ok(());
     }
@@ -269,7 +342,7 @@ pub fn configure_vcpu(kvm: &Kvm, vcpu: &VcpuFd, features: &[HyperV]) -> Result<(
     let base = vcpu
         .get_cpuid2(KVM_MAX_CPUID_ENTRIES)
         .map_err(|e| VmmError::ioctl("KVM_GET_CPUID2", e))?;
-    let cpuid = compose_cpuid(&base, &supported, features)?;
+    let mut cpuid = compose_cpuid(&base, &supported, features)?;
     if features.contains(&HyperV::Synic) {
         if !kvm.check_extension(Cap::HypervSynic2) {
             return Err(VmmError::KvmCap("Hyper-V SynIC2"));
@@ -279,6 +352,11 @@ pub fn configure_vcpu(kvm: &Kvm, vcpu: &VcpuFd, features: &[HyperV]) -> Result<(
             ..Default::default()
         })
         .map_err(|e| VmmError::ioctl("KVM_ENABLE_CAP(HYPERV_SYNIC2)", e))?;
+    }
+    if wants_enlightened_vmcs(&base, policy, features)
+        && let Some(version) = enable_enlightened_vmcs(kvm, vcpu)?
+    {
+        offer_enlightened_vmcs(&mut cpuid, &supported, version, features);
     }
     vcpu.set_cpuid2(&cpuid)
         .map_err(|e| VmmError::ioctl("KVM_SET_CPUID2(Hyper-V)", e))
@@ -482,6 +560,100 @@ mod tests {
         assert_eq!(leaf4(&no_vapic) & (1 << 3), 0);
     }
 
+    /// CPUID leaf 1 with or without VMX.
+    fn leaf1(vmx: bool) -> CpuId {
+        CpuId::from_entries(&[kvm_cpuid_entry2 {
+            function: 1,
+            ecx: if vmx { 1 << 5 } else { 0 },
+            ..Default::default()
+        }])
+        .unwrap()
+    }
+
+    fn hyperv_leaf(cpuid: &CpuId, function: u32) -> (u32, u32) {
+        cpuid
+            .as_slice()
+            .iter()
+            .find(|e| e.function == BASE + function)
+            .map(|e| (e.eax, e.ebx))
+            .unwrap()
+    }
+
+    #[test]
+    fn only_a_nested_vmx_machine_with_the_assist_page_gets_the_enlightened_vmcs() {
+        let wants = wants_enlightened_vmcs;
+        assert!(wants(&leaf1(true), CpuPolicy::Nested, WINDOWS_FEATURES));
+        assert!(!wants(&leaf1(true), CpuPolicy::Host, WINDOWS_FEATURES));
+        // An AMD host, or one with nested virtualization off.
+        assert!(!wants(&leaf1(false), CpuPolicy::Nested, WINDOWS_FEATURES));
+        // `hyperv = false`, and a set without the VP assist page.
+        assert!(!wants(&leaf1(true), CpuPolicy::Nested, &[]));
+        assert!(!wants(
+            &leaf1(true),
+            CpuPolicy::Nested,
+            &[HyperV::Vpindex, HyperV::Tlbflush]
+        ));
+    }
+
+    #[test]
+    fn the_enlightened_vmcs_changes_three_leaves_and_offers_what_kvm_has() {
+        let plain = compose_cpuid(&leaf1(true), &full_support(), WINDOWS_FEATURES).unwrap();
+        assert_eq!(hyperv_leaf(&plain, 0).0, BASE + 5);
+        // KVM's leaf 0xA, with a bit vmlab-hv does not know (18).
+        let kvm_has = |eax, ebx| CpuId::from_entries(&[leaf(0xa, eax, ebx, 0, 0)]).unwrap();
+        let offer = |supported: &CpuId, features: &[HyperV]| {
+            let mut cpuid = plain.clone();
+            offer_enlightened_vmcs(&mut cpuid, supported, 0x0101, features);
+            cpuid
+        };
+        let full = offer(&kvm_has(0x000e_0101, 1), WINDOWS_FEATURES);
+        assert_eq!(hyperv_leaf(&full, 0).0, BASE + 0xa);
+        assert_eq!(hyperv_leaf(&full, 4).0, 0xc2c | (1 << 14));
+        assert_eq!(hyperv_leaf(&full, 0xa), (0x000a_0101, 1));
+        for (before, after) in plain.as_slice().iter().zip(full.as_slice()) {
+            if ![BASE, BASE + 4, BASE + 0xa].contains(&before.function) {
+                assert_eq!(before, after);
+            }
+        }
+        // No direct flush without the flush hypercalls, and nothing more than
+        // the VMCS from a KVM that has nothing more.
+        assert_eq!(
+            hyperv_leaf(&offer(&kvm_has(0x000e_0101, 1), &[HyperV::Vapic]), 0xa),
+            (0x0008_0101, 1)
+        );
+        assert_eq!(
+            hyperv_leaf(&offer(&kvm_has(0x0101, 0), WINDOWS_FEATURES), 0xa),
+            (0x0101, 0)
+        );
+    }
+
+    #[test]
+    #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+    fn a_nested_vmx_vcpu_is_given_the_enlightened_vmcs() {
+        for policy in [CpuPolicy::Host, CpuPolicy::Nested] {
+            let Some(vm) = kvm() else { return };
+            let vcpu = vm.create_vcpu_with_policy(0, 1, policy).unwrap();
+            let base = vcpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
+            configure_vcpu(&vm.kvm, &vcpu, policy, WINDOWS_FEATURES).unwrap();
+            let cpuid = vcpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
+            let nested = hyperv_leaf(&cpuid, 0xa).0;
+            if policy == CpuPolicy::Host
+                || crate::kvm::feature_control(base.as_slice()).is_none()
+                || vm
+                    .kvm
+                    .check_extension_raw(kvm_bindings::KVM_CAP_HYPERV_ENLIGHTENED_VMCS as _)
+                    <= 0
+            {
+                assert_eq!(nested, 0, "{policy:?}");
+                assert_eq!(hyperv_leaf(&cpuid, 0).0, BASE + 5);
+            } else {
+                assert_eq!(nested & 0xff, 1, "version 1 is the lowest");
+                assert_ne!(nested & NESTED_DIRECT_FLUSH, 0);
+                assert_ne!(hyperv_leaf(&cpuid, 4).0 & ENLIGHTENED_VMCS_RECOMMENDED, 0);
+            }
+        }
+    }
+
     #[test]
     fn dependencies_and_unsupported_bits_fail_before_installation() {
         let base = CpuId::new(0).unwrap();
@@ -559,7 +731,7 @@ mod tests {
         }
         result.unwrap();
         let cpu = vm.create_vcpu(0).unwrap();
-        configure_vcpu(&vm.kvm, &cpu, &features).unwrap();
+        configure_vcpu(&vm.kvm, &cpu, CpuPolicy::Host, &features).unwrap();
         let cpuid = cpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
         let recommendations = cpuid
             .as_slice()
@@ -576,10 +748,8 @@ mod tests {
         let ram =
             crate::memory::GuestRam::anonymous(crate::layout::MemLayout::new(16).unwrap()).unwrap();
         crate::memory::register_memslots(&vm.vm, &ram).unwrap();
-        let mut vcpu = vm
-            .create_vcpu_with_policy(0, 1, vmlab_hv_proto::machine::CpuPolicy::Host)
-            .unwrap();
-        configure_vcpu(&vm.kvm, &vcpu, WINDOWS_FEATURES).unwrap();
+        let mut vcpu = vm.create_vcpu_with_policy(0, 1, CpuPolicy::Host).unwrap();
+        configure_vcpu(&vm.kvm, &vcpu, CpuPolicy::Host, WINDOWS_FEATURES).unwrap();
         // Flat real mode, operand-size prefixes select 32-bit registers.
         // Store each CPUID result and each RDMSR pair in guest RAM.
         let mut code = Vec::new();
@@ -655,7 +825,7 @@ mod tests {
             crate::memory::GuestRam::anonymous(crate::layout::MemLayout::new(16).unwrap()).unwrap();
         crate::memory::register_memslots(&vm.vm, &ram).unwrap();
         let mut cpu = vm.create_vcpu(0).unwrap();
-        configure_vcpu(&vm.kvm, &cpu, WINDOWS_FEATURES).unwrap();
+        configure_vcpu(&vm.kvm, &cpu, CpuPolicy::Host, WINDOWS_FEATURES).unwrap();
         let writes = [
             (BASE + 0x83, 0x9001u32, Some(0x9000)),
             (BASE + 0x82, 0xa001, Some(0xa000)),
@@ -706,7 +876,7 @@ mod tests {
         let dst = destination.create_vcpu(0).unwrap();
         assert!(snapshot_msr_indices(&source.kvm, &src).unwrap().is_empty());
         for (vm, fd) in [(&source, &src), (&destination, &dst)] {
-            configure_vcpu(&vm.kvm, fd, WINDOWS_FEATURES).unwrap();
+            configure_vcpu(&vm.kvm, fd, CpuPolicy::Host, WINDOWS_FEATURES).unwrap();
         }
         let state = Msrs::from_entries(&[
             msr(BASE, 0x8100_0000_0000_0001),
@@ -788,7 +958,7 @@ mod tests {
         ];
         ram.mem.write_slice(&code, GuestAddress(0x8000)).unwrap();
         let mut cpu = kvm.create_vcpu(0).unwrap();
-        configure_vcpu(&kvm.kvm, &cpu, WINDOWS_FEATURES).unwrap();
+        configure_vcpu(&kvm.kvm, &cpu, CpuPolicy::Host, WINDOWS_FEATURES).unwrap();
         crate::loader::init_real_mode(&mut cpu, 0x8000).unwrap();
         let saved_state = Msrs::from_entries(&[
             msr(BASE, 42),
