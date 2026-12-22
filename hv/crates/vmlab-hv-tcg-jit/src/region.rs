@@ -277,8 +277,8 @@ impl Region {
         }
     }
 
-    /// The displacement of the jump at `address`, whose code is in the
-    /// region: the four bytes there.
+    /// The displacement of a jump whose code is in the region: the four
+    /// bytes at `address`, as `patch` writes them.
     ///
     /// # Panics
     /// When the bytes are not inside the region.

@@ -5396,7 +5396,13 @@ impl Cache {
         if self.young_bytes + bytes > self.spare_bytes {
             self.turned = true;
             // Nothing is left of the generation before (`free_retired`).
-            self.left.extend(self.retired.take().into_iter().flatten().map(|(_, block)| block));
+            self.left.extend(
+                self.retired
+                    .take()
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, block)| block),
+            );
             let old = std::mem::replace(&mut self.old, std::mem::take(&mut self.young));
             self.retired = Some(old.into_iter());
             self.young_bytes = 0;
@@ -8755,13 +8761,16 @@ mod tests {
         /// Places whose blocks take the same entries of the cache.
         const PLACES: u64 = 8;
         const STRIDE: u64 = 4 * CACHE_ENTRIES as u64;
-        /// Blocks of `add x0, x0, #1 ; b .+4`, and at the end `b .`.
-        const CHAIN: u64 = 12;
+        /// Blocks of `add x0, x0, #1 ; b .+4`, more than one look of the
+        /// loop unlinks, and at the end `br x2`, to the first.
+        const CHAIN: u64 = 100;
+        /// Two passes over the blocks of a place.
+        const PASSES: u64 = 2 * (2 * CHAIN + 1);
         let mut data = vec![0u8; (PLACES * STRIDE) as usize];
         for place in 0..PLACES {
             for n in 0..=2 * CHAIN {
                 let word: u32 = match n {
-                    n if n == 2 * CHAIN => 0x1400_0000,
+                    n if n == 2 * CHAIN => 0xd61f_0040,
                     n if n % 2 == 0 => 0x9100_0400,
                     _ => 0x1400_0001,
                 };
@@ -8784,62 +8793,87 @@ mod tests {
             let cache = &cpu.blocks;
             let jit = cpu.jit.as_ref().unwrap();
             let entries = cache.entries.iter().flatten();
-            let found = code(entries.chain(cache.young.values()).chain(cache.old.values()));
+            let found = code(
+                entries
+                    .chain(cache.young.values())
+                    .chain(cache.old.values()),
+            );
             let links = jit.link_targets().filter(|at| !found.contains(at));
             let jumps = jit.jump_targets().filter(|at| !found.contains(at));
             (links.count(), jumps.count())
         };
-        let (mut sum, mut turns, mut late) = (0, 0, 0);
-        let mut visit = |cpu: &mut Cpu<FlatMemory>, place: u64, step: u64| {
-            cpu.state.set_pc(BASE + place * STRIDE);
+        let (mut sum, mut turns) = (0, 0);
+        // Whether the visit unlinked a turn or a replaced block.
+        let mut visit = |cpu: &mut Cpu<FlatMemory>, place: u64| {
+            let start = BASE + place * STRIDE;
+            cpu.state.set_pc(start);
+            cpu.state.set_x(2, start);
             let before = cpu.jit_counts().unlinks_dropped;
-            assert_eq!(cpu.run(2 * CHAIN), Stop::Budget);
-            sum += CHAIN;
+            assert_eq!(cpu.run(PASSES), Stop::Budget);
+            sum += 2 * CHAIN;
             assert_eq!(cpu.state.x(0), sum, "place {place}");
-            turns += u64::from(cpu.jit_counts().unlinks_dropped > before);
-            let retired = cpu.blocks.retired.as_ref().map_or(0, |retired| retired.len());
+            let dropped = cpu.jit_counts().unlinks_dropped > before;
+            let retired = cpu
+                .blocks
+                .retired
+                .as_ref()
+                .map_or(0, ExactSizeIterator::len);
             let (links, jumps) = dangling(cpu);
-            assert_eq!(jumps, 0, "step {step}");
+            assert_eq!(jumps, 0, "place {place}");
             // A link that leads to no block that a lookup finds leads to one
             // of the retired generation, which are whole.
-            assert!(links <= 2 * retired, "step {step}: {links}, {retired} blocks");
-            late += usize::from(links > 0);
+            assert!(links <= 2 * retired, "{links} links, {retired} blocks");
+            dropped
         };
-        visit(&mut cpu, 0, 0);
-        cpu.blocks.spare_bytes = 5
-            * cpu
-                .blocks
-                .entries
-                .iter()
-                .flatten()
-                .map(|block| block.heap_bytes())
-                .sum::<usize>()
+        visit(&mut cpu, 0);
+        cpu.blocks.spare_bytes = 5 * cpu
+            .blocks
+            .entries
+            .iter()
+            .flatten()
+            .map(|block| block.heap_bytes())
+            .sum::<usize>()
             / 2;
-        for step in 1..400u64 {
+        for step in 1..200u64 {
             // The place 0 runs in every window, and the others in turn.
-            let place = if step % 2 == 0 { 0 } else { 1 + step / 2 % (PLACES - 1) };
+            let place = if step % 2 == 0 {
+                0
+            } else {
+                1 + step / 2 % (PLACES - 1)
+            };
             if step % 37 == 0 {
                 // Other bytes, whose blocks take the place of those before.
-                let word: u32 = if step % 2 == 0 { 0x1400_0001 } else { 0xd503_201f };
+                let word: u32 = if step % 2 == 0 {
+                    0x1400_0001
+                } else {
+                    0xd503_201f
+                };
                 cpu.memory
                     .write(BASE + place * STRIDE + 4, &word.to_le_bytes())
                     .unwrap();
             }
-            visit(&mut cpu, place, step);
+            turns += u32::from(visit(&mut cpu, place));
         }
-        // Until every block of a generation is freed no more than its links
-        // can last: after it, none leads out of the cache.
-        cpu.blocks.left.extend(
-            cpu.blocks
-                .retired
-                .take()
-                .into_iter()
-                .flatten()
-                .map(|(_, block)| block),
-        );
-        assert_eq!(dangling(&mut cpu), (0, 0));
         assert!(turns > 10, "{turns} turns");
-        assert!(cpu.jit_links() > 0);
+        // The blocks that compiled code just chained leave at once, for each
+        // of the two reasons: a turn dropped them, or others took their
+        // places. Their links are more than `UNLINKS`.
+        for turned in [true, false] {
+            visit(&mut cpu, 0);
+            visit(&mut cpu, 0);
+            let links = cpu.jit_links();
+            assert!(links > UNLINKS + 16, "{links}");
+            assert!(cpu.jit.as_ref().unwrap().jump_targets().count() > 0);
+            let cache = &mut cpu.blocks;
+            let gone = cache.entries.iter_mut().filter_map(Option::take);
+            if turned {
+                cache.left.extend(gone);
+                cache.turned = true;
+            } else {
+                cache.replaced.extend(gone);
+            }
+            assert_eq!(dangling(&mut cpu), (0, 0), "turned {turned}");
+        }
         // A reset drops every block.
         cpu.replace_state(State::reset(BASE));
         assert_eq!((cpu.jit_links(), dangling(&mut cpu)), (0, (0, 0)));

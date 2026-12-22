@@ -522,7 +522,7 @@ impl Jit {
     /// and the jump leads to its target.
     fn leads(region: &Region, link: &Link) -> bool {
         region.generation_of(link.jump) == Some(link.generation)
-            && i64::from(region.displacement(link.jump))
+            && i64::from(region.displacement(link.jump + 1))
                 == link.target.wrapping_sub(link.jump + 5) as i64
     }
 
