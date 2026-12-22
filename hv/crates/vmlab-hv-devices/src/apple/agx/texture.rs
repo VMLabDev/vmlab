@@ -53,6 +53,21 @@ pub enum Dimension {
 /// from 1 and A one, is then Vulkan's `G8_B8R8_2PLANE_420_UNORM`.
 pub const PLANES_420: u64 = 0x42;
 
+/// The `Channels` of an image of an extended range colour plane and an alpha
+/// plane (stop G162, card #2973), mark TR. No public source names the value.
+/// Public texts name the pair: `b3a8` of Core Video's list, whose first
+/// plane is `BGR10_XR` words and whose second is one byte of alpha a pixel,
+/// and m1n1's `experiments/dcp.py` has the planes of such a surface, each
+/// its tiles of 16 by 16 pixels and its metadata behind them.
+pub const PLANES_XR10A8: u64 = 0x4c;
+/// The side of a tile of those planes, in pixels.
+pub const PLANE_TILE: u32 = 16;
+
+/// Whether `channels` names an image of two planes.
+pub fn is_planar(channels: u64) -> bool {
+    matches!(channels, PLANES_420 | PLANES_XR10A8)
+}
+
 /// The element of each value of `Channels`, or `None` for one that Mesa's
 /// format table does not name for a sampled image (the 4:2:2 and PVRTC
 /// values).
@@ -63,7 +78,8 @@ pub fn element(channels: u64) -> Option<Element> {
         // R16, R8G8, the 16-bit packed
         0x09..=0x0e => Element::pixel(2),
         // R32 .. R8G8B8A8
-        0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 => Element::pixel(4),
+        // and the first plane of G162
+        0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 | PLANES_XR10A8 => Element::pixel(4),
         // R32G32, R16G16B16A16
         0x31 | 0x32 => Element::pixel(8),
         // R32G32B32 (emulated)
@@ -199,22 +215,33 @@ pub fn buffer_elements(descriptor: &[u8], t: &Texture) -> Option<u64> {
     buffer.then(|| size + s.get("Buffer offset (sw)"))
 }
 
-/// G52 (card #2943), mark TR: the address and the layout of the second
-/// plane of `t`, whose descriptor is `descriptor`, when its `Channels` is
-/// [`PLANES_420`]. Its extended word names them: the address in the 36 bits
+/// The address and the layout of the second plane of `t`, whose descriptor
+/// is `descriptor`, when its `Channels` names two ([`is_planar`]).
+///
+/// G52 (card #2943), mark TR, of [`PLANES_420`]: its extended word names them: the address in the 36 bits
 /// where a compressed image has its metadata's, in units of 16 bytes, and
 /// the stride behind it, encoded as the first plane's. Counted in all 24
 /// launches of a boot of 13.5 that sample such a texture: the address is a
 /// whole first plane behind the first, the stride is the first plane's, and
 /// the pages of one and a half planes are mapped.
 pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptree)>, String> {
-    if t.channels != PLANES_420 {
+    if !is_planar(t.channels) {
         return Ok(None);
     }
     if descriptor.len() < TEXTURE_SIZE {
         return Err("a texture of two planes with no extended word".into());
     }
     let bits = |start, size| super::cmdbuf::bits(descriptor, start, size);
+    if t.channels == PLANES_XR10A8 {
+        // G162: checked by `decode_texture`.
+        let tree = Miptree::new(Shape {
+            element: Element::pixel(1),
+            linear_stride: t.shape.linear_stride / 4,
+            ..t.shape
+        })
+        .map_err(|e| format!("the second plane of a texture: {e}"))?;
+        return Ok(Some((bits(128, 36) << 4, tree)));
+    }
     // G84 (card #2943, TR, Q9 = O1): bit 185 is set in all those launches,
     // the only bit past the stride, and no public source names it.
     if let Some(bit) = (180..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
@@ -305,7 +332,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     if first_level > last_level {
         return Err(name(format!("levels {first_level} to {last_level}")));
     }
-    let compressed = s.flag("Compressed");
+    let mut compressed = s.flag("Compressed");
     let extended = s.flag("Extended");
     if compressed && !extended {
         return Err(name("compressed with no extended word".into()));
@@ -330,6 +357,37 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
             return Err(name(format!("two planes {why} (G52)")));
         }
     }
+    // G162: the form of the render targets of that format
+    // (`target::alpha_plane`), read in the layout they are written in
+    // (`Target::planes`).
+    let xr_planes = channels == PLANES_XR10A8;
+    let mut tiling = tiling;
+    if xr_planes {
+        let across = u64::from(width.div_ceil(PLANE_TILE) - 1);
+        let tiles = [110, 164].map(|at| super::cmdbuf::bits(bytes, at, 14));
+        let why = if dimension != Dimension::D2 || ms || sparse || s.flag("Unk mipmapped") {
+            "that is not a plain 2D image".to_owned()
+        } else if s.get("Layout") != super::miptree::INTERCHANGE || !compressed {
+            "that is not compressed in the interchange layout".to_owned()
+        } else if (first_level, last_level) != (0, 0) {
+            "with more than one level".to_owned()
+        } else if s.get("Type") != 5 || s.flag("sRGB") {
+            "of a type other than XR".to_owned()
+        } else if tiles != [across; 2] {
+            format!(
+                "of {width} pixels with {} and {} tiles in a row",
+                tiles[0] + 1,
+                tiles[1] + 1
+            )
+        } else {
+            String::new()
+        };
+        if !why.is_empty() {
+            return Err(name(format!("two planes {why} (G162)")));
+        }
+        tiling = Tiling::Linear;
+        compressed = false;
+    }
     let mut shape = Shape {
         tiling,
         element,
@@ -346,7 +404,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         compressed,
         samples,
     };
-    if tiling == Tiling::Linear {
+    if xr_planes {
+        shape.linear_stride = width.next_multiple_of(PLANE_TILE) * 4;
+    } else if tiling == Tiling::Linear {
         // The stride shares bits 126 and 127 with the two flags of a
         // non-linear image: Mesa's strides fit in the 16 bits below them.
         if s.flag("Page-aligned layers") {

@@ -1176,3 +1176,57 @@ fn a_write_of_the_second_plane_alone_is_a_write_of_the_texture() {
         assert_eq!(meets(address), want, "a write at {address:#x}");
     }
 }
+
+/// A descriptor of our own of a texture of an extended range colour plane
+/// and an alpha plane (stop G162, card #2973), in the form of the render
+/// targets of that format (`target_tests::planes_pbe`).
+pub(super) fn xr_planes(width: u32, height: u32, colour: u64, alpha: u64) -> Vec<u8> {
+    let mut raw = encode_texture(&Texture {
+        channels: super::texture::PLANES_XR10A8,
+        kind: 5,
+        swizzle: [2, 1, 0, 3],
+        address: colour,
+        ..texture(shape(Tiling::Gpu, RGBA8, width, height), Dimension::D2)
+    });
+    let across = u64::from(width.div_ceil(16) - 1);
+    let compressed = super::cmdbuf::by_name("Texture").field("Compressed").start;
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(4, 2, super::miptree::INTERCHANGE);
+    set(compressed, 1, 1);
+    set(110, 14, across);
+    set(127, 1, 1);
+    set(128, 36, alpha >> 4);
+    set(164, 16, across);
+    raw
+}
+
+/// G162 (card #2973), mark TR: the texture of two planes is read in the
+/// rows that `Target::planes` writes, and every other form is refused.
+#[test]
+fn a_texture_of_a_colour_and_an_alpha_plane_is_read_as_its_target_is_written() {
+    use super::texture::second_plane;
+    let (colour, alpha) = (0x15_0000_0000, 0x15_0001_0000);
+    let raw = xr_planes(100, 20, colour, alpha);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!((t.address, t.acceleration), (colour, None));
+    assert_eq!(
+        (t.shape.tiling, t.shape.linear_stride),
+        (Tiling::Linear, 448)
+    );
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!((va, tree.shape.linear_stride), (alpha, 112));
+    assert_eq!(tree.shape.element, Element::pixel(1));
+    for (start, size, v, why) in [
+        (0, 4, 3, "that is not a plain 2D image"),
+        (4, 2, 2, "in the interchange layout"),
+        (60, 4, 1, "with more than one level"),
+        (13, 3, 0, "of a type other than XR"),
+        (110, 14, 3, "with 4 and 7 tiles in a row"),
+        (164, 14, 3, "with 7 and 4 tiles in a row"),
+    ] {
+        let mut odd = raw.clone();
+        super::cmdbuf::set_bits(&mut odd, start, size, v);
+        let got = decode_texture(&odd).unwrap_err();
+        assert!(got.contains(why), "{why}: {got}");
+    }
+}

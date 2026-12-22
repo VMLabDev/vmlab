@@ -1012,3 +1012,95 @@ fn the_render_targets_are_the_descriptors_the_end_of_tile_program_stores_into() 
         "{why}"
     );
 }
+
+/// A PBE of our own of a target of two planes (stop G162, card #2973), in
+/// the form of the window server's of 13.5: compressed, in the interchange
+/// layout, with the tiles of a row less 1 where the layers are and behind
+/// the second plane's address.
+pub(super) fn planes_pbe(
+    width: u32,
+    height: u32,
+    colour: u64,
+    alpha: u64,
+) -> [u8; target::PBE_SIZE as usize] {
+    let layout = Layout::GpuTiled;
+    let mut raw = target::encode_pbe(
+        values::PLANES_XR10A8,
+        values::XR,
+        [2, 1, 0, 3],
+        width,
+        height,
+        colour,
+        layout,
+    );
+    let across = u64::from(width.div_ceil(16) - 1);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(4, 2, 3);
+    set(59, 1, 1);
+    set(108, 14, across);
+    set(127, 1, 1);
+    set(128, 36, alpha >> 4);
+    set(164, 16, across);
+    raw
+}
+
+/// G162 (card #2973), mark TR: a target of an extended range colour plane
+/// and an alpha plane is two images of rows as wide as the tiles, each
+/// inside its plane's texels, and every other form is refused by name.
+#[test]
+fn a_target_of_two_planes_names_its_second_in_the_extended_word() {
+    let (colour, alpha) = (0x15_0000_0000, 0x15_0039_4000);
+    // 1280 by 720: 80 by 45 tiles of 1024 bytes, then the metadata.
+    let raw = planes_pbe(1280, 720, colour, alpha);
+    let t = target::decode_pbe(0, &raw).unwrap();
+    assert_eq!(t.format, Format::Bgr10A8Planes);
+    assert_eq!((t.width, t.height), (1280, 720));
+    assert_eq!((t.view.meta, t.view.alpha_plane), (None, Some(alpha)));
+    assert_eq!(t.packed_size(), 1280 * 720 * 8);
+    let planes = t.planes();
+    let of = |p: &Target| (p.address, p.span());
+    assert_eq!(
+        planes.iter().map(of).collect::<Vec<_>>(),
+        [(colour, 80 * 45 * 1024), (alpha, 80 * 45 * 256)]
+    );
+    // A width that is no multiple of a tile has the row of its tiles.
+    let t = target::decode_pbe(0, &planes_pbe(100, 20, colour, alpha)).unwrap();
+    let strides: Vec<u32> = t.planes().iter().map(linear_stride).collect();
+    assert_eq!(strides, [112 * 4, 112]);
+    // Any other target is its own one image.
+    let one = gpu(Format::Rgba8Unorm, 64, 64, View::PLAIN);
+    assert_eq!(one.planes(), [one]);
+
+    for (start, size, v, why) in [
+        (0, 4, 3, "that is not a plain 2D image"),
+        (4, 2, 2, "in the interchange layout"),
+        (59, 1, 0, "in the interchange layout"),
+        (104, 4, 1, "with more than one level"),
+        (108, 14, 5, "with 6 and 80 tiles in a row"),
+        (164, 16, 5, "with 80 and 6 tiles in a row"),
+        (185, 1, 1, "with bits set past its second plane"),
+        (13, 3, 0, "not a renderable format"),
+    ] {
+        let mut odd = raw;
+        super::cmdbuf::set_bits(&mut odd, start, size, v);
+        let got = target::decode_pbe(0, &odd).unwrap_err();
+        assert!(got.contains(why), "{why}: {got}");
+    }
+}
+
+/// G162: the packed form of a target of two planes, four half floats a
+/// pixel, comes from the two planes and goes back into them.
+#[test]
+fn the_packed_form_of_two_planes_comes_from_both_and_goes_back() {
+    let colour: Vec<u8> = (0..64u32)
+        .flat_map(|n| (n << 20 | (n + 384) << 10 | 894).to_le_bytes())
+        .collect();
+    let alpha: Vec<u8> = (0..64).map(|n| n * 4).collect();
+    let mut packed = vec![0; 64 * 8];
+    Target::join(&colour, &alpha, &mut packed);
+    // Pixel 0: red below 0, green 0, blue 1, alpha 0.
+    let half = |n: usize| u16::from_le_bytes([packed[2 * n], packed[2 * n + 1]]);
+    assert_eq!([half(1), half(2), half(3)], [0, 0x3c00, 0]);
+    assert!(half(0) & 0x8000 != 0);
+    assert_eq!(Target::split(&packed), (colour, alpha));
+}

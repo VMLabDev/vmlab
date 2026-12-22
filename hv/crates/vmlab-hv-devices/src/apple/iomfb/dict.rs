@@ -56,8 +56,31 @@ impl Value {
     }
 }
 
-/// `value` serialized, behind the header word.
+/// Whether a dictionary or an array anywhere in `value` ends in an empty
+/// one.
+pub fn ends_in_an_empty_one(value: &Value) -> bool {
+    let empty = |v: &Value| match v {
+        Value::Dictionary(pairs) => pairs.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
+    };
+    let within = |items: &[&Value]| {
+        items.last().is_some_and(|last| empty(last))
+            || items.iter().any(|item| ends_in_an_empty_one(item))
+    };
+    match value {
+        Value::Dictionary(pairs) => within(&pairs.iter().map(|(_, v)| v).collect::<Vec<_>>()),
+        Value::Array(items) => within(&items.iter().collect::<Vec<_>>()),
+        _ => false,
+    }
+}
+
+/// `value` serialized, behind the header word. No dictionary or array in
+/// it may end in an empty one: the 13.5 driver answers `D128` with false
+/// for such a value, and takes it with the empty one in another place
+/// (card #2973, mark TR).
 pub fn serialize(value: &Value) -> Vec<u8> {
+    debug_assert!(!ends_in_an_empty_one(value), "{value:?}");
     let mut out = HEADER.to_le_bytes().to_vec();
     write(&mut out, value, true);
     out

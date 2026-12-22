@@ -132,6 +132,7 @@ pub mod vdm;
 #[cfg(test)]
 pub mod vdm_fuzzing;
 pub mod vulkan;
+pub mod xr;
 pub mod zs;
 
 use std::collections::BTreeSet;
