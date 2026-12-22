@@ -38,6 +38,8 @@
 //! warning.
 
 use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling};
+use crate::apple::agx::texture::PLANE_TILE;
+use crate::apple::agx::xr;
 use crate::apple::iomfb::DmaRead;
 
 /// The surfaces of one swap (`SWAP_SURFACES`).
@@ -78,6 +80,8 @@ const SURF_HEIGHT: usize = 0x25;
 // the three planes of 0x50 bytes.
 const SURF_PLANE0: usize = 0x59;
 const PLANE_ADDRESS_FORMAT: usize = 0x29;
+const PLANE_BASE: usize = 8;
+const PLANE_SIZE: usize = 0x50;
 const SURF_HAS_PLANES: usize = 0x149;
 const SURF_IOVA: usize = 0xd18;
 const CLEAR: usize = 0x186e;
@@ -105,6 +109,19 @@ pub const FORMAT_RGBA: u32 = fourcc(b"ABGR");
 /// `XRGB2101010` and `ARGB2101010`: a 32-bit word of blue in bits 0 to
 /// 9, green, red, and alpha in bits 30 and 31.
 pub const FORMAT_L10R: u32 = fourcc(b"r01l");
+/// `b3a8` (stop G162, card #2973): a plane of 32-bit words of ten bits of
+/// blue, green and red in an extended range (`agx::xr`), and one of an
+/// 8-bit alpha. The window server of 13.5 draws and shows it.
+pub const FORMAT_PLANES: u32 = fourcc(b"8a3b");
+/// `&b38`, the same two planes compressed (`30RGBLE_8A_BiPlanar` and its
+/// `Lossless_` variant in the public lists of Core Video's codes). This is
+/// the one that the window server's swaps name.
+pub const FORMAT_PLANES_LOSSLESS: u32 = fourcc(b"83b&");
+
+/// Whether `format` is one of the two of two planes.
+pub fn is_planar(format: u32) -> bool {
+    matches!(format, FORMAT_PLANES | FORMAT_PLANES_LOSSLESS)
+}
 
 /// A rectangle: a corner and a size, as `dcp_rect`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -131,6 +148,13 @@ pub struct Layer {
     /// others), linear when the request names no planes.
     #[serde(default)]
     pub address_format: u8,
+    /// Where the second plane starts, from `iova` ([`FORMAT_PLANES`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub second_plane: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// What the display shows after the swaps so far.
@@ -279,6 +303,11 @@ impl Swap {
                 } else {
                     ADDRESS_LINEAR
                 },
+                second_plane: if is_planar(u32_at(input, surface + SURF_FORMAT)) {
+                    u32_at(input, surface + SURF_PLANE0 + PLANE_SIZE + PLANE_BASE)
+                } else {
+                    0
+                },
             })
         });
         Some(Self {
@@ -317,6 +346,10 @@ impl Swap {
             if layer.address_format != ADDRESS_LINEAR {
                 out[surface + SURF_HAS_PLANES] = 1;
                 out[surface + SURF_PLANE0 + PLANE_ADDRESS_FORMAT] = layer.address_format;
+            }
+            if is_planar(layer.format) {
+                let base = surface + SURF_PLANE0 + PLANE_SIZE + PLANE_BASE;
+                put(&mut out, base, layer.second_plane);
             }
             out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8]
                 .copy_from_slice(&layer.iova.to_le_bytes());
@@ -425,6 +458,45 @@ fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), St
     Ok((tree, bytes))
 }
 
+/// The most pixels of a surface of two planes: the largest side of the GPU's
+/// images times the largest mode's height, with room.
+const MAX_PLANE_PIXELS: u64 = 16384 * 4096;
+
+/// A surface of two planes ([`FORMAT_PLANES`]) as rows of red, green, blue
+/// and alpha of 8 bits. The GPU model writes both as rows as wide as their
+/// tiles (`agx::target::Target::planes`), so an interchange surface is read
+/// so. The colours are clamped to the range of the display.
+fn plane_surface(layer: &Layer, read: &DmaRead) -> Result<Vec<u8>, String> {
+    if layer.address_format != ADDRESS_INTERCHANGE {
+        return Err(format!(
+            "two planes of the address format {}, which is not shown (G162)",
+            layer.address_format
+        ));
+    }
+    let row = u64::from(layer.width).next_multiple_of(u64::from(PLANE_TILE));
+    let pixels = row * u64::from(layer.height);
+    if pixels > MAX_PLANE_PIXELS {
+        return Err(format!("{} by {} pixels", layer.width, layer.height));
+    }
+    let plane = |at: u64, bytes: u64| {
+        let mut out = vec![0u8; (pixels * bytes) as usize];
+        read(at, &mut out)
+            .then_some(out)
+            .ok_or_else(|| format!("the plane at bus address {at:#x} of disp0_dart reads nothing"))
+    };
+    let colour = plane(layer.iova, 4)?;
+    let alpha = plane(layer.iova + u64::from(layer.second_plane), 1)?;
+    let (row, width) = (row as usize, layer.width as usize);
+    let mut out = Vec::with_capacity(width * layer.height as usize * 4);
+    for (words, alphas) in colour.chunks_exact(row * 4).zip(alpha.chunks_exact(row)) {
+        for (word, a) in words.as_chunks::<4>().0.iter().zip(alphas).take(width) {
+            let [r, g, b] = xr::rgb8(*word);
+            out.extend_from_slice(&[r, g, b, *a]);
+        }
+    }
+    Ok(out)
+}
+
 /// The scene as XRGB8888, `width * height * 4` bytes, the surfaces read
 /// through `read`. A surface that `read` cannot give shows nothing, and
 /// `warn` is called once for it with the reason.
@@ -440,7 +512,10 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
         let Some(layer) = layer else {
             continue;
         };
-        if rgba(layer.format, [0; 4]).is_none() {
+        // The two planes are read as rows of `FORMAT_RGBA`.
+        let planar = is_planar(layer.format);
+        let format = if planar { FORMAT_RGBA } else { layer.format };
+        if rgba(format, [0; 4]).is_none() {
             warn(format!(
                 "surface {l}: the format {:?} is not shown",
                 layer.format.to_le_bytes().map(char::from)
@@ -453,7 +528,15 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
         if src_w == 0 || src_h == 0 || layer.dst.w == 0 || layer.dst.h == 0 {
             continue;
         }
+        let rows = match planar.then(|| plane_surface(layer, read)).transpose() {
+            Ok(rows) => rows,
+            Err(why) => {
+                warn(format!("surface {l}: {why}"));
+                continue;
+            }
+        };
         let tiled = match layer.address_format {
+            _ if planar => None,
             ADDRESS_LINEAR => None,
             ADDRESS_GPU_TILED | ADDRESS_INTERCHANGE => match tiled_surface(layer, read) {
                 Ok(t) => Some(t),
@@ -477,7 +560,11 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
             let sy = layer.src.y as u64
                 + (y as u64 - u64::from(layer.dst.y)) * u64::from(src_h) / u64::from(layer.dst.h);
             if row_y != Some(sy) {
-                if let Some((tree, bytes)) = &tiled {
+                if let Some(rows) = &rows {
+                    let at = (sy as usize * layer.width as usize + layer.src.x as usize) * 4;
+                    let len = row.len();
+                    row.copy_from_slice(&rows[at..at + len]);
+                } else if let Some((tree, bytes)) = &tiled {
                     for (n, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         let at = tree.offset(0, 0, layer.src.x + n as u32, sy as u32) as usize;
                         px.copy_from_slice(&bytes[at..at + 4]);
@@ -499,7 +586,7 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
                     (x as u64 - u64::from(layer.dst.x)) * u64::from(src_w) / u64::from(layer.dst.w);
                 let i = sx as usize * 4;
                 let [r, g, b, a] =
-                    rgba(layer.format, row[i..i + 4].try_into().unwrap()).unwrap_or_default();
+                    rgba(format, row[i..i + 4].try_into().unwrap()).unwrap_or_default();
                 let o = x * 4;
                 out[o] = blend(out[o], b, a, layer.premultiplied);
                 out[o + 1] = blend(out[o + 1], g, a, layer.premultiplied);

@@ -193,6 +193,9 @@ pub enum Unknown {
     /// `SYS` or `SYSL` of an operation that the CPU does not have, by
     /// op1:CRn:CRm:op2.
     Operation { encoding: u16, read: bool },
+    /// A word in the range of AMX whose form no public text describes, on a
+    /// CPU with AMX (`crate::amx`): its operation and its operand.
+    Matrix { operation: u8, operand: u8 },
 }
 
 impl std::fmt::Display for Unknown {
@@ -210,6 +213,17 @@ impl std::fmt::Display for Unknown {
                 "{} of the system operation {}, which this CPU does not have",
                 if *read { "SYSL" } else { "SYS" },
                 operation_name(*encoding)
+            ),
+            Self::Matrix {
+                operation: 17,
+                operand,
+            } => write!(
+                f,
+                "undefined matrix instruction (AMX operation 17, immediate {operand})"
+            ),
+            Self::Matrix { operation, .. } => write!(
+                f,
+                "undefined matrix instruction (AMX operation {operation})"
             ),
         }
     }
@@ -5601,6 +5615,10 @@ pub struct Cpu<M> {
     /// of the counter, for the budget of a run of compiled code before the
     /// deadline of its timer (`chain_budget`). 0: not measured yet.
     rate: u64,
+    /// The run loop of a test reads its counter from the instructions that
+    /// have run, this many a tick, and not from `clock`.
+    #[cfg(test)]
+    instructions_per_tick: Option<u64>,
     blocks: Cache,
     /// Blocks of one instruction, for `step` and for the end of a budget.
     singles: Cache,
@@ -5739,6 +5757,8 @@ impl<M: Memory> Cpu<M> {
             seat: Default::default(),
             seated: None,
             rate: 0,
+            #[cfg(test)]
+            instructions_per_tick: None,
             blocks: Cache::new(),
             singles: Cache::new(),
             generation,
@@ -6520,6 +6540,118 @@ impl<M: Memory> Cpu<M> {
         Ok(ran)
     }
 
+    /// An instruction of AMX (card #2974, `crate::amx`). The inner `Err`: the
+    /// exception that it takes, and then nothing of it happened.
+    fn amx(&mut self, word: u32) -> Result<Result<(), Exception>, Stop> {
+        use crate::amx::{self, Form, Transfer};
+        let form = amx::form(word);
+        if form == Form::Undefined {
+            self.note(Unknown::Matrix {
+                operation: (word >> 5 & 31) as u8,
+                operand: (word & 31) as u8,
+            });
+            return Ok(Err(Exception::Undefined));
+        }
+        if let Err(exception) = amx::check(&self.state, form) {
+            return Ok(Err(exception));
+        }
+        let operand = |register: u8| match register {
+            31 => 0,
+            n => self.state.x(n.into()),
+        };
+        match form {
+            Form::Data(operation, register) => {
+                let operand = operand(register);
+                if let Some(file) = &mut self.state.amx.file {
+                    amx::data(file, operation, operand);
+                }
+            }
+            Form::Memory(operation, register) => {
+                let transfer = Transfer::of(operation, operand(register));
+                return self.amx_transfer(transfer);
+            }
+            Form::Set | Form::Clr | Form::Undefined => {
+                amx::toggle(&mut self.state, form == Form::Set);
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// A load or a store of AMX. A load changes the registers once every
+    /// byte is read. A store writes once every page is found to take it.
+    fn amx_transfer(
+        &mut self,
+        transfer: crate::amx::Transfer,
+    ) -> Result<Result<(), Exception>, Stop> {
+        let user = self.state.context.el == 0;
+        let (va, write) = (transfer.address, transfer.write);
+        let failed = |fault: Fault| match fault {
+            Fault::Abort(fault, at) => Ok(Err(Exception::of_data_fault(fault, write, false, at))),
+            Fault::Host(message) => Err(Stop::Host(message)),
+        };
+        // A pair is aligned to its 128 bytes, a single needs no alignment.
+        if transfer.bytes == 128 && va % 128 != 0 {
+            return Ok(Err(Exception::of_data_fault(
+                mmu::Fault::ALIGNMENT,
+                write,
+                false,
+                va,
+            )));
+        }
+        let Some(mut file) = self.state.amx.file.take() else {
+            return Ok(Ok(()));
+        };
+        let mut bytes = [0; 128];
+        let parts = (0..transfer.bytes).step_by(8);
+        let mut done = Ok(Ok(()));
+        if write {
+            transfer.store(&mut file, &mut bytes);
+            let last = va.wrapping_add(transfer.bytes as u64 - 1);
+            let pages = [va, last & !0xfff];
+            let pages = &pages[..1 + usize::from(last & !0xfff > va)];
+            for at in pages {
+                if let Err(fault) = self
+                    .side
+                    .resolve(&mut self.memory, *at, 1, Kind::Write, user)
+                {
+                    done = failed(fault);
+                    break;
+                }
+            }
+        }
+        for part in parts {
+            if !matches!(done, Ok(Ok(()))) {
+                break;
+            }
+            let at = va.wrapping_add(part as u64);
+            let lane = &mut bytes[part..part + 8];
+            if write {
+                let mut value = [0; 16];
+                value[..8].copy_from_slice(lane);
+                let value = u128::from_le_bytes(value);
+                match self.side.store(&mut self.memory, at, 8, value, user, true) {
+                    Ok(()) | Err(Unstored::Retry) => {}
+                    Err(Unstored::Fault(fault) | Unstored::ReadFault(fault)) => {
+                        done = failed(fault);
+                    }
+                }
+            } else {
+                match self.side.load(&mut self.memory, at, 8, false, user) {
+                    Ok(value) => lane.copy_from_slice(&value.to_le_bytes()[..8]),
+                    Err(fault) => done = failed(fault),
+                }
+            }
+        }
+        if !write && matches!(done, Ok(Ok(()))) {
+            transfer.load(&mut file, &bytes);
+        }
+        self.state.amx.file = Some(file);
+        if self.side.code_written {
+            self.settle();
+        }
+        done
+    }
+
     /// `MSR` of a PSTATE field with an immediate.
     fn pstate(&mut self, field: PstateField, immediate: u8) -> Result<(), Exception> {
         let done = pstate(&mut self.state, field, immediate);
@@ -6585,6 +6717,9 @@ impl<M: Memory> Cpu<M> {
             Trap::Exception(exception) => Err(exception),
             Trap::Unknown(word) if crate::gxf::present(&self.state) && self.gxf(word, pc)? => {
                 return Ok(());
+            }
+            Trap::Unknown(word) if crate::amx::is(word) && crate::amx::present(&self.state) => {
+                self.amx(word)?
             }
             Trap::Unknown(word) => {
                 if let Some(hook) = self.hooks.instruction
@@ -7415,6 +7550,15 @@ impl<M: Memory> Cpu<M> {
         stop
     }
 
+    /// The counter, as the run loop reads it.
+    fn loop_count(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(instructions) = self.instructions_per_tick {
+            return self.instructions / instructions;
+        }
+        self.clock.count()
+    }
+
     fn run_inner(&mut self, budget: u64) -> Stop {
         let mut left = budget;
         // A machine CPU leaves the loop when a timer line is due to rise,
@@ -7424,7 +7568,7 @@ impl<M: Memory> Cpu<M> {
         // clock is read every `CLOCK_BLOCKS` blocks, not before each, and
         // after each run of compiled code, whose budget ends before the
         // deadline (`chain_budget`, #1217).
-        let mut clocked = self.clock.count();
+        let mut clocked = self.loop_count();
         let deadline = if self.lines.is_some() {
             timer::deadline(
                 &self.state.system.timers,
@@ -7443,7 +7587,7 @@ impl<M: Memory> Cpu<M> {
             if let Some(deadline) = deadline {
                 blocks += 1;
                 if blocks.is_multiple_of(CLOCK_BLOCKS) || unclocked >= chain {
-                    let now = self.clock.count();
+                    let now = self.loop_count();
                     self.rate = learn_rate(self.rate, unclocked, now.saturating_sub(clocked));
                     clocked = now;
                     unclocked = 0;
@@ -9899,7 +10043,9 @@ mod tests {
 
     /// Card #1217: with the JIT and chaining on, a machine CPU whose budget
     /// is many times what runs up to the deadline of its timer leaves its
-    /// loop near the deadline, and its speed is measured on the way.
+    /// loop near the deadline, and its speed is measured on the way. The
+    /// counter is the instructions that ran, four a tick: a counter of host
+    /// time went on while a loaded host did not run the thread.
     #[test]
     fn a_machine_cpu_in_chained_code_leaves_its_loop_when_its_timer_is_due() {
         let budget = 300_000_000;
@@ -9907,15 +10053,22 @@ mod tests {
         cpu.set_jit(true).unwrap();
         cpu.set_chaining(true).unwrap();
         cpu.state.set_x(1, budget);
-        cpu.clock = Clock::host(0, 1_000_000_000);
+        cpu.instructions_per_tick = Some(4);
         cpu.lines = Some(std::sync::Arc::new(Lines::default()));
         let timer = &mut cpu.state.system.timers[1];
-        timer.compare = cpu.clock.count() + 200_000;
+        timer.compare = 200_000;
         timer.set_control(1);
         assert_eq!(cpu.run(budget), Stop::Budget);
-        assert!(cpu.instructions < budget / 10, "{}", cpu.instructions);
-        assert!(cpu.clock.count() >= cpu.state.system.timers[1].compare);
-        assert!(cpu.rate > 0);
+        // Not before the deadline, and past it by the run that crossed it
+        // and at most one more, which ends the wait for the next reading.
+        let due = 4 * 200_000;
+        assert!(
+            (due..due + 2 * CHAIN_NEAR).contains(&cpu.instructions),
+            "{}",
+            cpu.instructions
+        );
+        // Four instructions a tick are 4,096 per 1,024 ticks.
+        assert!((4000..=4200).contains(&cpu.rate), "{}", cpu.rate);
         assert!(cpu.jit_counts().compiled_runs > 0);
     }
 

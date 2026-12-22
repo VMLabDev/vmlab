@@ -1323,6 +1323,38 @@ fn a_raw_i16_clear_of_a_half_float_target_arrives_in_guest_ram_as_its_halves() {
     }
 }
 
+/// G162 (card #2973), mark TR: the same clear into a target of two planes.
+/// The colour arrives as a word of ten bits a channel, blue in the low
+/// bits, clamped to the range of the format, and the alpha as a byte of the
+/// second plane.
+#[test]
+fn a_clear_of_a_target_of_two_planes_arrives_in_both() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let row = WIDTH.next_multiple_of(16);
+    let alpha = LINEAR + u64::from(row * 4 * HEIGHT).next_multiple_of(16);
+    assert!(
+        row * 5 * HEIGHT + 16 <= WIDTH * 8 * HEIGHT,
+        "inside the scene's target"
+    );
+    let pbe = super::target_tests::planes_pbe(WIDTH, HEIGHT, LINEAR, alpha);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (word, a) = super::xr::planes(HALVES.map(super::cmdbuf::half));
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = u64::from(y * row + x);
+            assert_eq!(read(&scene, LINEAR + at * 4, 4), word, "({x}, {y})");
+            assert_eq!(read(&scene, alpha + at, 1), [a], "({x}, {y})");
+        }
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:
@@ -8572,6 +8604,50 @@ fn a_draw_fetches_both_planes_of_a_texture() {
     for y in 0..6 {
         for x in 0..16 {
             assert_eq!(pixel_at(&scene, x, y), two_planes_pixel(x, y), "({x}, {y})");
+        }
+    }
+}
+
+/// G162 (card #2973), mark TR: a draw fetches each pixel of a texture of an
+/// extended range colour plane and an alpha plane: the values from 0 to 1
+/// of its channels, through the swizzle.
+#[test]
+fn a_draw_fetches_the_colour_and_the_alpha_plane_of_a_texture() {
+    let scene = ms_texture_scene(4, 0);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    // The channels of 8 bits, each two numbers of the ten bits.
+    let pixel = |x: u32, y: u32| [x * 16, y * 40, 255 - x, 200 + x + y];
+    let (mut colour, mut alpha) = (Vec::new(), Vec::new());
+    for y in 0..6 {
+        for x in 0..16 {
+            let [r, g, b, a] = pixel(x, y);
+            let word = (r * 2 + 384) << 20 | (g * 2 + 384) << 10 | (b * 2 + 384);
+            colour.extend_from_slice(&word.to_le_bytes());
+            alpha.push(a as u8);
+        }
+    }
+    write(MS_TEXELS, &colour);
+    write(MS_TEXELS + 0x1000, &alpha);
+    let raw = super::texture_tests::xr_planes(16, 6, MS_TEXELS, MS_TEXELS + 0x1000);
+    write(PICK_SET, &raw);
+    let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+    main.extend(FETCH_2D);
+    write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let (notes, _) = run_kicks(&scene, &mut renderer, None);
+    assert!(notes.is_empty(), "{notes:?}");
+    for y in 0..6 {
+        for x in 0..16 {
+            let got = pixel_at(&scene, x, y).map(u32::from);
+            assert_eq!(got, pixel(x, y), "({x}, {y})");
         }
     }
 }

@@ -931,6 +931,23 @@ MSG
     `tsc = "host"` is for an x86 guest.
   DOC
 
+  h2 "A pinned TSC on a host whose TSC is not stable"
+  code text { source = "warning: vm \"{machine}\": tsc = \"host\": KVM does not report the TSC of this host as stable, so the guest can see clock errors. {what to do}. The VM starts with the TSC frequency it was pinned at (PRD §5.2)" }
+  p <<DOC
+    A VM with `tsc = "host"` keeps the frequency of its first start and shows
+    its guest an invariant TSC. vmlab asks the host again at each start,
+    because its TSC can become unstable and a lab can move to another host.
+    The warning also comes, with its own reason, when the host CPU has no
+    invariant TSC and when `vmlab-hv --probe` fails. The VM starts, and its
+    guest can see a clock that jumps or drifts. Look in `dmesg` for the line in
+    which Linux gives the reason, and in
+    `/sys/devices/system/clocksource/clocksource0/current_clocksource`, which
+    must be `tsc` or, under WSL 2, can be `hyperv_clocksource_tsc_page`. Linux
+    does not trust a TSC again that it marked unstable until the host
+    restarts. A first start on such a host is refused, because there is no
+    frequency to pin.
+  DOC
+
   h2 "apple_smc or tsc on a VM that is not x86"
   code text { source = "vm \"{machine}\": apple_smc = true (from {layer}) is x86 only, and this VM is {arch} (PRD §5.2)" }
   p <<DOC

@@ -21,7 +21,8 @@
 //! and the DCP answers `INITIALIZED`. Every later message names a context,
 //! an offset and a length. The AP writes its calls at the start of the
 //! memory (contexts callback and command) or at +0x8000 (the out-of-band
-//! pair), and reads what the DCP writes at its channel's offset: the
+//! pair) or, from inside its completion of an asynchronous message, at
+//! +0x20000 (context 1), and reads what the DCP writes at its channel's offset: the
 //! callbacks at +0x60000 (+0x68000 out of band), an asynchronous message
 //! at +0x40000 (+0x48000). A packet is a header (the tag with its bytes
 //! reversed, the input's length, the output's length), the input, then
@@ -125,6 +126,7 @@
 //! this one disconnected (`res_is_main_display`).
 
 pub mod dict;
+pub mod elements;
 pub mod lead;
 pub mod scanout;
 pub mod table;
@@ -133,7 +135,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
-use dict::Value;
+pub use elements::IMAGE_SIZE_CM;
 use lead::Lead;
 use scanout::{Scene, Swap};
 
@@ -160,8 +162,12 @@ pub const SHMEM_FLAG: u64 = 4;
 /// The ack bit of a message.
 pub const MSG_ACK: u64 = 1 << 6;
 
-/// The contexts.
+/// The contexts. No open text has context 1: the 13.5 driver calls `A500`
+/// on it from inside its completion of a `D589`, a callback of the
+/// asynchronous context, as it calls on context 0 from inside a callback of
+/// context 0 (stop G165, card #2973, mark TR).
 pub const CONTEXT_CB: u8 = 0;
+pub const CONTEXT_ASYNC_CB: u8 = 1;
 pub const CONTEXT_CMD: u8 = 2;
 pub const CONTEXT_ASYNC: u8 = 3;
 pub const CONTEXT_OOBCB: u8 = 4;
@@ -201,6 +207,10 @@ pub fn tx_offset(context: u8) -> Option<u64> {
     match context {
         CONTEXT_CB | CONTEXT_CMD => Some(0),
         CONTEXT_OOBCB | CONTEXT_OOBCMD => Some(0x8000),
+        // The one place of 0x20000 bytes that no other context has. The
+        // lengths of a packet have to be those of its message
+        // ([`Iomfb::call`]), so another place would be refused.
+        CONTEXT_ASYNC_CB => Some(0x20000),
         _ => None,
     }
 }
@@ -295,6 +305,9 @@ pub enum Call {
     DisplayHeight,
     GetDisplaySize,
     IsKeepOnScreen,
+    /// `A500`: the 13.5 driver makes it before it puts the DCP to idle. No
+    /// open text has it, so the name is ours, and it is not in `table.rs`.
+    BeforeIdle,
 }
 
 /// The callbacks the model makes: the five of cards Z25 and Z26, and the
@@ -420,6 +433,7 @@ pub const V13_5: Table = Table {
         ("A468", Call::RemoveGainMaps),
         ("A472", Call::SetPowerState),
         ("A473", Call::IsKeepOnScreen),
+        ("A500", Call::BeforeIdle),
     ],
     callbacks: &[
         ("D000", Callback::DidBootSignal),
@@ -481,6 +495,17 @@ pub struct Mode {
     pub refresh: u32,
     pub preferred: bool,
     pub score: i64,
+    /// The standard that the timings are of.
+    pub standard: Standard,
+}
+
+/// The standard of a mode's timings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standard {
+    /// VESA DMT.
+    Vesa,
+    /// CTA-861, once CEA-861.
+    Cea,
 }
 
 /// The ID of the one colour mode of each mode: RGB of 8 bits, SDR, full
@@ -507,6 +532,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: true,
         score: 300,
+        standard: Standard::Vesa,
     },
     Mode {
         id: 2,
@@ -515,6 +541,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: false,
         score: 200,
+        standard: Standard::Cea,
     },
     Mode {
         id: 3,
@@ -523,6 +550,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: false,
         score: 100,
+        standard: Standard::Cea,
     },
 ];
 
@@ -530,6 +558,17 @@ impl Mode {
     /// The time of one frame, in nanoseconds.
     pub fn frame_ns(&self) -> u64 {
         1_000_000_000 / u64::from(self.refresh.max(1))
+    }
+
+    /// Whether the sync pulses are positive. DMT's 1024x768 at 60 Hz has
+    /// both negative, CTA-861's 1280x720 and 1920x1080 both positive.
+    pub fn positive_syncs(&self) -> bool {
+        self.standard == Standard::Cea
+    }
+
+    /// The pixel clock in Hz.
+    pub fn clock_hz(&self) -> u64 {
+        u64::from(self.horizontal.total) * u64::from(self.vertical.total) * u64::from(self.refresh)
     }
 }
 
@@ -542,66 +581,6 @@ pub fn mode(id: u32) -> Option<&'static Mode> {
 /// framebuffer's.
 pub fn preferred() -> &'static Mode {
     MODES.iter().find(|mode| mode.preferred).unwrap()
-}
-
-/// The size of the display's image, in centimetres (mark D: 24 inches).
-pub const IMAGE_SIZE_CM: (i64, i64) = (53, 30);
-
-fn axis_value(axis: &Axis, refresh: u32) -> Value {
-    Value::dict([
-        ("Active", Value::Int(axis.active.into())),
-        ("FrontPorch", Value::Int(axis.front_porch.into())),
-        ("SyncWidth", Value::Int(axis.sync_width.into())),
-        ("Total", Value::Int(axis.total.into())),
-        ("PreciseSyncRate", Value::Int(i64::from(refresh) << 16)),
-    ])
-}
-
-/// `TimingElements`: an array of the modes, each with its colour modes.
-pub fn timing_elements(modes: &[Mode]) -> Value {
-    Value::Array(
-        modes
-            .iter()
-            .map(|mode| {
-                Value::dict([
-                    ("ID", Value::Int(mode.id.into())),
-                    ("IsVirtual", Value::Bool(false)),
-                    ("IsPreferred", Value::Bool(mode.preferred)),
-                    ("Score", Value::Int(mode.score)),
-                    (
-                        "HorizontalAttributes",
-                        axis_value(&mode.horizontal, mode.refresh),
-                    ),
-                    (
-                        "VerticalAttributes",
-                        axis_value(&mode.vertical, mode.refresh),
-                    ),
-                    (
-                        "ColorModes",
-                        Value::Array(vec![Value::dict([
-                            ("ID", Value::Int(COLOR_MODE.into())),
-                            ("IsVirtual", Value::Bool(false)),
-                            ("Score", Value::Int(100)),
-                            ("Depth", Value::Int(8)),
-                            // RGB, SDR gamma, "Default RGB", full range.
-                            ("PixelEncoding", Value::Int(0)),
-                            ("EOTF", Value::Int(0)),
-                            ("Colorimetry", Value::Int(16)),
-                            ("DynamicRange", Value::Int(0)),
-                        ])]),
-                    ),
-                ])
-            })
-            .collect(),
-    )
-}
-
-/// `DisplayAttributes`: the size of the image.
-pub fn display_attributes() -> Value {
-    Value::dict([
-        ("MaxHorizontalImageSize", Value::Int(IMAGE_SIZE_CM.0)),
-        ("MaxVerticalImageSize", Value::Int(IMAGE_SIZE_CM.1)),
-    ])
 }
 
 /// A callback the model makes or has to make.
@@ -645,6 +624,10 @@ struct Frame {
 }
 
 impl Frame {
+    fn is(&self, call: Call) -> bool {
+        tag_of(self.tag) == V13_5.call_tag(call)
+    }
+
     fn len(&self) -> u64 {
         HEADER + self.input.len() as u64 + self.output.len() as u64
     }
@@ -682,6 +665,15 @@ pub struct IomfbState {
     /// nanoseconds of the machine's clock.
     #[serde(default)]
     blank: Option<u64>,
+    /// The driver has called `A500` ([`Iomfb::tick`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    idles: bool,
+    /// `A500` is acked and the driver has made no call since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
+    /// The driver has made a call since the last blank.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    called: bool,
     /// The display is off: the last `A472` gave 0 (card Z27). A section
     /// from before has it on.
     #[serde(default)]
@@ -773,10 +765,7 @@ impl Iomfb {
                 // The dictionaries are the display's: with none connected
                 // the boot has none (card YC3, mark D).
                 Callback::PropStart if self.connected => {
-                    for (key, value) in [
-                        ("DisplayAttributes", display_attributes()),
-                        ("TimingElements", timing_elements(&MODES)),
-                    ] {
+                    for (key, value) in elements::dictionaries() {
                         pending.extend(transfer(key, &dict::serialize(&value)));
                     }
                 }
@@ -823,10 +812,28 @@ impl Iomfb {
         self.state.events.extend(callbacks);
     }
 
+    /// Whether the only open call is `A500`, held for what is still to be
+    /// said ([`Self::holds`]).
+    fn idling(&self) -> bool {
+        matches!(&self.state.frames[..], [frame] if frame.is(Call::BeforeIdle))
+    }
+
+    /// `A500` is not acked while an event is not said or not acked: the
+    /// 13.5 driver acks it inside `A500`, and takes the DCP's power away
+    /// after it ([`IomfbState::quiet`]).
+    fn holds(&self) -> bool {
+        let swap = V13_5.callback_tag(Callback::SwapComplete);
+        let event = self.state.completing.as_ref();
+        self.idling()
+            && (event.is_some_and(|callback| callback.tag != swap) || !self.state.events.is_empty())
+    }
+
     /// The next callback of an event goes out on the asynchronous context,
-    /// once no call is open and the last one there is acked.
+    /// once no call is open but a held `A500` and the last one there is
+    /// acked.
     fn pump(&mut self, rtkit: &mut Rtkit) {
-        if !self.state.frames.is_empty() || self.state.completing.is_some() {
+        let open = !self.state.frames.is_empty() && !self.idling();
+        if open || self.state.completing.is_some() {
             return;
         }
         let Some(callback) = self.state.events.pop_front() else {
@@ -1063,6 +1070,10 @@ impl Iomfb {
             swap_id: self.state.swap_id,
             off: self.state.off,
             matrix: self.state.matrix,
+            quiet: false,
+            called: false,
+            // A swap still owed completes before the driver's first call.
+            blank: Some(0),
             ..kept
         };
         self.publish();
@@ -1189,6 +1200,8 @@ impl Iomfb {
         let Some(input) = self.read_at(at + HEADER, in_len) else {
             return;
         };
+        self.state.quiet = false;
+        self.state.called = true;
         let (output, pending) = self.answer(&tag_of(tag), &input, out_len as usize);
         self.state.frames.push(Frame {
             context,
@@ -1488,6 +1501,7 @@ impl Iomfb {
             Call::SetDisplayDevice
             | Call::GetSystemType
             | Call::IsKeepOnScreen
+            | Call::BeforeIdle
             | Call::GetDfbInfo
             | Call::GetDfbCompressionInfo => {}
             _ => {}
@@ -1534,6 +1548,9 @@ impl Iomfb {
                 rtkit.send_app(ENDPOINT, message);
                 continue;
             }
+            if self.holds() {
+                return;
+            }
             // The output goes where the AP wrote the call, after its
             // input, whichever context the call came in: m1n1 reads it
             // there (`DCPCallChannel.call`), and an ack names no place.
@@ -1561,6 +1578,10 @@ impl Iomfb {
                 }
             }
             rtkit.send_app(ENDPOINT, ack(frame.context));
+            if frame.is(Call::BeforeIdle) {
+                self.state.quiet = true;
+                self.state.idles = true;
+            }
         }
     }
 
@@ -1588,6 +1609,16 @@ impl Iomfb {
     /// The machine's clock at `now` nanoseconds: at each vertical blank of
     /// the mode one swap that is owed completes with `D589` on the
     /// asynchronous context, once the last `D589` is acked.
+    ///
+    /// The 13.5 driver makes `A500` some milliseconds after each other
+    /// call, also while a swap is owed, and then takes the DCP's power away
+    /// (stop G163, card #2973, mark TR). A `D589` between the two stops the
+    /// guest, and one shortly before or behind `A500` never ends: the
+    /// driver's completion of a swap with a surface and `A500` wait for
+    /// each other. So with this driver the DCP sends nothing from the ack
+    /// of `A500` to the next conversation, whose first message is the
+    /// `D589` ([`Self::resume_conversation`]), and while it is awake only
+    /// at the blank of a frame in which the driver made no call.
     pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
         if self.state.shmem.is_none() || self.state.owed.is_empty() {
             self.state.blank = None;
@@ -1603,6 +1634,7 @@ impl Iomfb {
             );
             self.state.owed.clear();
             self.state.blank = None;
+            self.advance(rtkit);
             return;
         }
         let frame = self.mode().frame_ns();
@@ -1610,11 +1642,19 @@ impl Iomfb {
             .state
             .blank
             .get_or_insert_with(|| (now / frame + 1) * frame);
-        if now < blank || self.state.completing.is_some() {
+        if now < blank || self.state.completing.is_some() || self.state.quiet {
             return;
         }
-        let id = self.state.owed.pop_front().unwrap();
         self.state.blank = Some((now / frame + 1) * frame);
+        if std::mem::take(&mut self.state.called) && self.state.idles {
+            return;
+        }
+        self.complete(rtkit);
+    }
+
+    /// The oldest swap owed completes with `D589`.
+    fn complete(&mut self, rtkit: &mut Rtkit) {
+        let id = self.state.owed.pop_front().unwrap();
         let mut input = vec![0; scanout::COMPLETE_SIZE];
         input[..4].copy_from_slice(&id.to_le_bytes());
         input[scanout::COMPLETE_SHOWN] = 1;
@@ -1632,6 +1672,8 @@ impl Iomfb {
                 Some(callback) => {
                     self.answered(channel_offset(CONTEXT_ASYNC).unwrap(), &callback);
                     self.pump(rtkit);
+                    // An `A500` that waited for this ack.
+                    self.advance(rtkit);
                 }
                 None => log::warn!("{}: an asynchronous ack with nothing sent", self.name),
             }

@@ -3480,6 +3480,17 @@ impl DisplayDma {
             }
         }
     }
+
+    /// A read of the display, which goes on while the driver has taken the
+    /// stream's tables away ([`Dart::display_read`]).
+    fn display_read(&self) -> vmlab_hv_devices::apple::iomfb::DmaRead {
+        match self.clone() {
+            Self::Window(_) => self.read(),
+            Self::Walk(dart) => {
+                Arc::new(move |iova, bytes: &mut [u8]| dart.lock().display_read(0, iova, bytes))
+            }
+        }
+    }
 }
 
 /// An EPIC endpoint of the DCP that the machine leaves out of the DCP's map
@@ -3641,7 +3652,7 @@ fn display_parts(
         Ok(DisplayDma::Window(window))
     });
     let (dcp, surfaces, second) = (dcp?, surfaces?, second?);
-    let surfaces = surfaces.read();
+    let surfaces = surfaces.display_read();
     for (base, dart) in DARTS.into_iter().zip(darts) {
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);

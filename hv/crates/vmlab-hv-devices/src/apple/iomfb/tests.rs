@@ -22,6 +22,7 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{BusDevice, Snapshot};
 
+mod element_tests;
 mod lead_tests;
 
 /// The guest memory the DCP's DART shows it: bus addresses from 0.
@@ -355,6 +356,18 @@ fn boot_1(ap: &mut Ap, d120: &Got) {
     ap.ack(d120, &[1]);
 }
 
+/// The tags of the transfers of the display's dictionaries: `D126`, a
+/// `D127` for each chunk of 4 KiB, and `D128`.
+fn transfer_tags() -> Vec<&'static str> {
+    let mut tags = Vec::new();
+    for (_, value) in elements::dictionaries() {
+        tags.push("D126");
+        tags.extend(vec!["D127"; dict::serialize(&value).len().div_ceil(CHUNK)]);
+        tags.push("D128");
+    }
+    tags
+}
+
 /// The dictionaries the DCP sent through `D126` to `D128`, by key, each
 /// checked as the driver's `dcpep_cb_prop_*` check it.
 fn properties(ap: &mut Ap, mut message: u64) -> (BTreeMap<String, Vec<u8>>, u64) {
@@ -513,9 +526,7 @@ fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
 
     let mut expected: Vec<&str> = vec!["A401", "D120"];
     expected.extend(["A373", "A445", "A029", "A466", "A000", "A463"]);
-    for _ in 0..2 {
-        expected.extend(["D126", "D127", "D128"]);
-    }
+    expected.extend(transfer_tags());
     expected.extend(["A426", "A449", "A456", "A411"]);
     assert_eq!(ap.script, expected);
 
@@ -604,8 +615,6 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
             ),
         ])
     );
-    let modes = dict::serialize(&timing_elements(&MODES));
-    assert!(modes.len() <= CHUNK, "the modes of ours take one chunk");
     let long = transfer("k", &[7; 5000]);
     let tags: Vec<&str> = long.iter().map(|cb| cb.tag.as_str()).collect();
     assert_eq!(tags, ["D126", "D127", "D127", "D128"]);
@@ -766,7 +775,7 @@ fn a_snapshot_inside_the_boot_finishes_it_after_a_restore() {
     ap.ack(&d120, &[1]);
     let message = ap.answer();
     let (dicts, message) = properties(&mut ap, message);
-    assert_eq!(dicts.len(), 2);
+    assert_eq!(dicts.len(), elements::dictionaries().len());
     ap.ack_of(message, "A401");
 
     let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
@@ -859,6 +868,7 @@ fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
 fn layer(format: u32, width: u32, height: u32, x: u32, y: u32) -> scanout::Layer {
     scanout::Layer {
         address_format: scanout::ADDRESS_LINEAR,
+        second_plane: 0,
         iova: SURFACE,
         format,
         stride: width * 4,
@@ -989,6 +999,50 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(poll(&mut ap.asc), vec![], "nothing owed, nothing sent");
 }
 
+/// Stops G163 and G165 (card #2973): the 13.5 driver calls `A500` before it
+/// takes the DCP's power away. Nothing follows its ack, whatever is owed,
+/// and while the DCP is awake a swap completes only at the blank of a frame
+/// without a call, for `A500` may follow a call. The driver's completion
+/// makes its own `A500` on context 1, whose packet is at 0x20000, before it
+/// acks the `D589`. (`afk/tests.rs` has the power down between.)
+#[test]
+fn no_swap_completes_between_a_call_and_the_idle_that_follows_it() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert!(ap.call("A500", &[0; 4], 0).is_empty(), "nothing is owed");
+    let black = scanout::Swap {
+        id: 0,
+        mask: scanout::SET_BACKGROUND | 0x7,
+        background: 0xff00_0000,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    let id = swap(&mut ap, black);
+    ap.call("A500", &[0; 4], 0);
+    for blank in 1..4 {
+        ap.asc.tick(blank * FRAME);
+        assert_eq!(poll(&mut ap.asc), vec![], "at rest");
+    }
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+
+    ap.call("A411", &[], 4);
+    ap.asc.tick(5 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![], "a call in this frame");
+    ap.asc.tick(6 * FRAME);
+    let message = ap.answer();
+    let (tag, input) = async_callback(&mut ap, message);
+    assert_eq!((tag.as_str(), le32(&input, 0)), ("D589", id));
+
+    // Inside the completion, on context 1.
+    let mut packet = wire_tag("A500").to_vec();
+    packet.extend([4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    ap.poke(0x20000, &packet);
+    send(&mut ap.asc, ENDPOINT, msg(1, 16, 0, false));
+    assert_eq!(ap.answer(), msg(1, 0, 0, true), "the ack of context 1");
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+}
+
 /// A mode set after the first swap changes the size of the frame, and a
 /// swap of `clear` takes every surface off.
 #[test]
@@ -1100,6 +1154,62 @@ fn the_formats_of_a_desktop_blend_scale_and_a_missing_surface_warns() {
     let mut warned = Vec::new();
     scanout::compose(&scene, &read, &mut |w| warned.push(w));
     assert_eq!(warned.len(), 1, "{warned:?}");
+}
+
+/// Stop G162 (card #2973): a surface of an extended range colour plane and
+/// an alpha plane, as the window server of 13.5 shows its frame. The
+/// request names the second plane's place, the rows are as wide as the
+/// tiles, the colours are clamped to the display's range, and the alpha
+/// blends over the background. Another layout of it is not shown.
+#[test]
+fn a_surface_of_two_planes_shows_its_colours_and_its_alpha() {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x8000]));
+    let word = |r: u32, g: u32, b: u32| (r << 20 | g << 10 | b).to_le_bytes();
+    let second = 0x400;
+    {
+        let mut bytes = memory.lock().unwrap();
+        let mut put = |x: usize, y: usize, colour: [u8; 4], alpha: u8| {
+            let at = SURFACE as usize + y * 32 + x;
+            bytes[SURFACE as usize + (y * 32 + x) * 4..][..4].copy_from_slice(&colour);
+            bytes[at + second] = alpha;
+        };
+        put(0, 0, word(894, 384, 384 + 2 * 0x40), 255);
+        put(17, 1, word(1023, 0, 384), 255);
+        put(1, 1, word(384, 384, 384), 0);
+    }
+    assert_eq!(
+        scanout::FORMAT_PLANES_LOSSLESS,
+        u32::from_be_bytes(*b"&b38")
+    );
+    let mut planes = layer(scanout::FORMAT_PLANES_LOSSLESS, 18, 2, 0, 0);
+    planes.address_format = scanout::ADDRESS_INTERCHANGE;
+    planes.second_plane = second as u32;
+    let mut request = scanout::Swap {
+        id: 1,
+        mask: 1,
+        background: 0,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    request.layers[0] = Some(planes);
+    let parsed = scanout::Swap::parse(&request.encode()).unwrap();
+    assert_eq!(parsed, request);
+    let mut scene = scanout::Scene::new(18, 2);
+    scene.background = 0xff10_2030;
+    scene.apply(&parsed);
+    let read = surfaces(&memory);
+    let pixels = scanout::compose(&scene, &read, &mut |w| panic!("{w}"));
+    let at = |x: usize, y: usize| &pixels[(y * 18 + x) * 4..][..3];
+    assert_eq!(at(0, 0), [0x40, 0, 0xff]);
+    assert_eq!(at(17, 1), [0, 0, 0xff], "clamped");
+    assert_eq!(at(1, 1), [0x30, 0x20, 0x10], "the background under alpha 0");
+
+    planes.address_format = scanout::ADDRESS_GPU_TILED;
+    scene.layers[0] = Some(planes);
+    let mut warned = Vec::new();
+    scanout::compose(&scene, &read, &mut |w| warned.push(w));
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("G162"), "{warned:?}");
 }
 
 fn fourcc_of(code: &[u8; 4]) -> u32 {
@@ -1718,13 +1828,13 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
 }
 
 /// The model's own table lies inside the whole one: every call it answers
-/// and every callback it makes is there under the same tag, and where the
+/// (but `A500`, which no open text has, stop G163) and every callback it makes is there under the same tag, and where the
 /// model's layouts have a size, it is T2's. The five places where the
 /// model's callbacks are Linux's size and not T2's are named here, so that
 /// a change of either shows (`MS6-REPORT.md`, YC1).
 #[test]
 fn the_models_table_lies_inside_the_whole_one_with_t2s_sizes() {
-    for (tag, call) in V13_5.calls {
+    for (tag, call) in V13_5.calls.iter().filter(|(tag, _)| *tag != "A500") {
         let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {call:?}"));
         assert!(method.is_call());
     }

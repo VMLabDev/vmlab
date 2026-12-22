@@ -191,16 +191,25 @@ pub(crate) struct Tee(pub(crate) Vec<Box<dyn std::io::Write + Send>>);
 
 impl std::io::Write for Tee {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let mut result = Ok(bytes.len());
-        for (index, writer) in self.0.iter_mut().enumerate() {
-            // The log is the first writer and its error is the error. A
-            // client that does not read its socket loses output and stops
-            // nothing.
-            if let Err(error) = writer.write_all(bytes)
-                && index == 0
-            {
-                result = Err(error);
+        use std::io::ErrorKind;
+
+        let Some((log, sockets)) = self.0.split_first_mut() else {
+            return Ok(bytes.len());
+        };
+        // The log determines the result. Mirror only the accepted prefix,
+        // since the UART retries the rest. On a permanent error (e.g. a
+        // full disk) the UART discards the bytes, so send them all now.
+        let result = log.write(bytes);
+        let accepted = match &result {
+            Ok(n) => &bytes[..*n],
+            Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {
+                return result;
             }
+            Err(_) => bytes,
+        };
+        for socket in sockets {
+            // A client that does not read loses output and stops nothing.
+            let _ = socket.write_all(accepted);
         }
         result
     }

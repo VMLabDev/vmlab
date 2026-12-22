@@ -1695,6 +1695,16 @@ unsafe fn stage_targets(
     for (((target, span), at), meta) in targets.iter().zip(spans).zip(offsets).zip(metas) {
         // SAFETY: the function's contract.
         let packed = unsafe { std::slice::from_raw_parts_mut(map.add(*at), target.packed_size()) };
+        let planes = target.planes();
+        if let [colour, alpha] = &planes[..] {
+            // G162: the two planes, one behind the other in the span.
+            let (first, second) = span.split_at(colour.span());
+            let [mut c, mut a] = [colour, alpha].map(|p| vec![0u8; p.packed_size()]);
+            colour.load(first, &mut c);
+            alpha.load(second, &mut a);
+            Target::join(&c, &a, packed);
+            continue;
+        }
         target.load(span, packed);
         // GZ11e L10: a target the background program overwrites takes
         // nothing from its metadata, whose modes may be stale
@@ -3130,6 +3140,8 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
+        // G162: `Target::join` makes the packed form.
+        (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,
     }
 }
@@ -4727,13 +4739,20 @@ impl Gpu {
         // write-back of the padding.
         let mut spans = Vec::with_capacity(targets.len());
         for target in targets {
-            let mut span = vec![0u8; target.span()];
-            users.read(slot, target.address, &mut span).map_err(|f| {
-                format!(
-                    "render target {} at {:#x}: {f}",
-                    target.index, target.address
-                )
-            })?;
+            // One image, or the planes of G162 one behind the other.
+            let mut span = Vec::new();
+            for plane in target.planes() {
+                let at = span.len();
+                span.resize(at + plane.span(), 0u8);
+                users
+                    .read(slot, plane.address, &mut span[at..])
+                    .map_err(|f| {
+                        format!(
+                            "render target {} at {:#x}: {f}",
+                            target.index, plane.address
+                        )
+                    })?;
+            }
             spans.push(span);
         }
         // The metadata of each compressed target (GD6), at its address.
@@ -5438,23 +5457,39 @@ impl Gpu {
                 .enumerate()
             {
                 let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
-                target.store(packed, span);
-                // Page by page (GZ27b, GD20): a page of a sparse
-                // attachment that no table maps is dropped.
-                match users.write_bound(slot, target.address, span) {
-                    Ok(0) => {}
-                    Ok(dropped) => log::debug!(
-                        "apple/agx: the write-back of render target {} at {:#x} dropped {dropped} bytes on pages that are not mapped",
-                        target.index,
-                        target.address
-                    ),
-                    Err(f) => {
-                        out = Err(format!(
-                            "the write-back of render target {} at {:#x}: {f}",
-                            target.index, target.address
-                        ));
-                        break;
+                let planes = target.planes();
+                let parts: Vec<&mut [u8]> = if let [colour, alpha] = &planes[..] {
+                    // G162: the two planes, one behind the other.
+                    let (first, second) = span.split_at_mut(colour.span());
+                    let (c, a) = Target::split(packed);
+                    colour.store(&c, first);
+                    alpha.store(&a, second);
+                    vec![first, second]
+                } else {
+                    target.store(packed, span);
+                    vec![&mut span[..]]
+                };
+                for (plane, part) in planes.iter().zip(parts) {
+                    // Page by page (GZ27b, GD20): a page of a sparse
+                    // attachment that no table maps is dropped.
+                    match users.write_bound(slot, plane.address, part) {
+                        Ok(0) => {}
+                        Ok(dropped) => log::debug!(
+                            "apple/agx: the write-back of render target {} at {:#x} dropped {dropped} bytes on pages that are not mapped",
+                            target.index,
+                            plane.address
+                        ),
+                        Err(f) => {
+                            out = Err(format!(
+                                "the write-back of render target {} at {:#x}: {f}",
+                                target.index, plane.address
+                            ));
+                            break;
+                        }
                     }
+                }
+                if out.is_err() {
+                    break;
                 }
                 if let Some((address, meta)) = &mut metas[target_n] {
                     target.mark_meta(meta);

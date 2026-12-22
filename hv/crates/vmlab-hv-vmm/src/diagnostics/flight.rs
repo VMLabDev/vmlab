@@ -6,6 +6,7 @@ use serde::Serialize;
 
 mod clock;
 use clock::Clock;
+pub(crate) use clock::ordered_tsc;
 
 pub const EXIT_CAPACITY: usize = 256;
 const WRITING: u64 = 1 << 63;

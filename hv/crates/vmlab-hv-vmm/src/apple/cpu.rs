@@ -97,8 +97,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
-use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
+use vmlab_hv_tcg_aarch64::{State, amx};
 
 use super::pmu;
 
@@ -207,11 +207,11 @@ pub struct AppleRow {
 /// The Apple instructions of `apple-m1` (A5): `sdsb` in its four forms
 /// (W1 "Apple Proprietary Instructions"), a barrier, which the emulator
 /// runs as `SB` runs: it goes on at the next instruction. Every other word
-/// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53`, the
-/// page compression and AMX (A5d to A5f). `genter`, `gexit` and
-/// `at_as1elx` are the core's on `apple-m1` (card Z18, `gxf`), which runs
-/// them before it asks this hook; on the CPU of the bring-up they stay
-/// undefined.
+/// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53` and
+/// the page compression (A5d, A5e). `genter`, `gexit` and `at_as1elx`
+/// (card Z18, `gxf`) and the matrix instructions (A5f, card #2974, `amx`)
+/// are the core's on `apple-m1`, which runs them before it asks this hook;
+/// on the CPU of the bring-up they stay undefined.
 pub fn instruction(_state: &mut State, word: u32) -> bool {
     matches!(word, 0x0020_1460..=0x0020_1463)
 }
@@ -632,6 +632,20 @@ pub type Leave = Arc<dyn Fn() + Send + Sync>;
 pub const APCTL: u16 = row(4, 15, 0, 4);
 pub const APCTL_APPLE_MODE: u64 = 1 << 0;
 
+/// The registers of AMX (card #2974).
+const AMX_REGISTERS: [u16; 4] = [amx::STATE_T, amx::CTL_EL1, amx::CTL_EL12, amx::CTL_EL2];
+
+/// The control registers of AMX for EL1 and EL2 that core `id` had in a
+/// snapshot from before card #2974, from the section of the cores: a stored
+/// row for each name then. The guests of such a snapshot wrote the `_EL1`
+/// name at EL2, which reaches the EL2 copy.
+pub fn amx_controls(section: &[u8], id: usize) -> Option<[u64; 2]> {
+    let saved: SavedCores = serde_json::from_slice(section).ok()?;
+    let rows = saved.rows.get(id)?;
+    let value = |encoding| rows.iter().find(|row| row.0 == encoding).map(|row| row.1);
+    Some([value(amx::CTL_EL12)?, value(amx::CTL_EL1)?])
+}
+
 /// `CYC_OVRD` (A2c, W1 "System Registers"): bits 25:24 say whether the core
 /// may power down in `WFI`, 3 forcing it down, and bit 0 disables the
 /// return from it, the state retention (card Z22, N28).
@@ -993,6 +1007,12 @@ impl Cores {
         write: Option<u64>,
     ) -> Option<u64> {
         let read = self.register(id, state, encoding, write)?;
+        // The registers of AMX are the core's (card #2974): the row keeps
+        // what was written, for the log and a snapshot, and the core
+        // answers.
+        if self.model == Model::AppleM1 && AMX_REGISTERS.contains(&encoding) {
+            return amx::access(state, encoding, write);
+        }
         if self.model == Model::AppleM1 && encoding == APCTL && write.is_some() {
             state.pac_el0_enables = read & APCTL_APPLE_MODE != 0;
             state.refresh_pac();
