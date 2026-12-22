@@ -6415,7 +6415,9 @@ mod tests {
         async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
             Some(self.resets.subscribe())
         }
-        async fn reboot_guest(&self) -> Result<Option<Arc<super::super::hypervisor::RebootRequest>>> {
+        async fn reboot_guest(
+            &self,
+        ) -> Result<Option<Arc<super::super::hypervisor::RebootRequest>>> {
             let request = self.resets.request();
             let resets = self.resets.clone();
             tokio::spawn(async move {
