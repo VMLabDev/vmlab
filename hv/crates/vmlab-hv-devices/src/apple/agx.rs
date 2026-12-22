@@ -392,6 +392,10 @@ impl Renderer for Counted<'_> {
         self.renderer.run(job, users)
     }
 
+    fn prepare(&mut self) {
+        self.renderer.prepare();
+    }
+
     fn reset(&mut self) {
         self.renderer.reset();
     }
@@ -760,6 +764,7 @@ impl Firmware {
                 Ok(device_control::INITIALIZE) => {
                     log::info!("{}: Initialize", self.id);
                     self.state.initialized = true;
+                    self.renderer.prepare();
                 }
                 Ok(device_control::DESTROY_CONTEXT) => {
                     // A cache flush for the driver when either context

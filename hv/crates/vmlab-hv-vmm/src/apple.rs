@@ -4845,7 +4845,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
         // The host renderer of GZ5 on the render node of the host pick
-        // (GF18); its device opens at the first fragment job.
+        // (GF18); its device opens once the guest's driver initialized
+        // the firmware, on a thread of its own (card #2980).
         // Card GZ11b: or on the software Vulkan that `render_device` names.
         // Card #2829 (G7): a macOS machine without `gpu = "agx"` has the
         // coprocessor with the renderer that draws nothing.

@@ -647,6 +647,10 @@ impl std::fmt::Display for RenderError {
 /// returns: the model runs one job at a time, in the order of the queues.
 pub trait Renderer: Send {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError>;
+    /// The guest's driver initialized the firmware, so jobs will come: start
+    /// what takes long now, and not in the call of the first job (card
+    /// #2980). It returns at once.
+    fn prepare(&mut self) {}
     /// The GPU lost its state (the power domain went off): drop every
     /// cache (GD7).
     fn reset(&mut self) {}
