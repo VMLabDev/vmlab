@@ -789,13 +789,19 @@ fn the_recorder_names_where_a_command_waits() {
         std::thread::yield_now();
     }
     let summary = recorder.summary();
-    assert_eq!((summary.queued.0, summary.running.0, summary.posted.0), (0, 1, 0));
+    assert_eq!(
+        (summary.queued.0, summary.running.0, summary.posted.0),
+        (0, 1, 0)
+    );
     assert_eq!(summary.line_high, None);
     drop(disk);
 
     nvme.quiesce();
     let summary = recorder.summary();
-    assert_eq!((summary.queued.0, summary.running.0, summary.posted.0), (0, 0, 1));
+    assert_eq!(
+        (summary.queued.0, summary.running.0, summary.posted.0),
+        (0, 0, 1)
+    );
     assert!(summary.line_high.is_some());
     nvme.write(IO_CQ_HEAD, &1u32.to_le_bytes());
     let summary = recorder.summary();

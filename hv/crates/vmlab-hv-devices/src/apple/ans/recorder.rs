@@ -181,9 +181,11 @@ impl Recorder {
             log.failed += 1;
         }
         let high = log.line_high.is_some();
-        if let Some(entry) = log.open.iter_mut().find(|e| {
-            usize::from(e.qid) == qid && e.cid == Some(cid) && e.completion.is_none()
-        }) {
+        if let Some(entry) = log
+            .open
+            .iter_mut()
+            .find(|e| usize::from(e.qid) == qid && e.cid == Some(cid) && e.completion.is_none())
+        {
             entry.completion = Some(now);
             entry.status = status;
             entry.interrupt = high.then_some(now);
@@ -335,7 +337,8 @@ impl Entry {
 
 impl Summary {
     fn line(&self, now: Duration) -> String {
-        let group = |(n, oldest): (usize, Duration)| format!("{n} oldest {} ms", oldest.as_millis());
+        let group =
+            |(n, oldest): (usize, Duration)| format!("{n} oldest {} ms", oldest.as_millis());
         format!(
             "{:.1} s: submitted {} completed {} consumed {} failed {} resets {} raises {}; queued {}; running {}; posted {}; line {}; longest of the ring: queue {} ms, run {} ms, guest {} ms",
             now.as_secs_f64(),
