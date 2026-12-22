@@ -65,6 +65,8 @@ pub enum SmbError {
     CreateUser { user: String, detail: String },
     #[error("no free port is left for the SMB server of \"{machine}\"")]
     NoPort { machine: String },
+    #[error("port {port} is taken: {source}")]
+    PortTaken { port: u16, source: std::io::Error },
     #[error("spawning smbd failed: {0}")]
     Spawn(std::io::Error),
     #[error("smbd failed to start (code {code:?}): {reason}; check log {log}")]
@@ -170,6 +172,17 @@ impl SmbServer {
         })?;
         let startup_logs = startup_logs(&config);
 
+        let reserved = match reserve_port(config.listen_port) {
+            Ok(reserved) => reserved,
+            Err(source) => {
+                remove_run_dir(&config);
+                return Err(SmbError::PortTaken {
+                    port: config.listen_port,
+                    source,
+                });
+            }
+        };
+
         let mut child = Command::new("smbd")
             .process_group(0)
             .arg("-F")
@@ -195,6 +208,9 @@ impl SmbServer {
             remove_run_dir(&config);
             return Err(error);
         }
+        // smbd's own listener keeps every later reservation out now, and the
+        // kernel must hand no connection to this one.
+        drop(reserved);
 
         Ok(SmbServer {
             child: Some(child),
@@ -234,6 +250,22 @@ impl Drop for SmbServer {
     }
 }
 
+/// Take `port` on loopback for the `smbd` about to start, or fail when another
+/// process holds it.
+///
+/// smbd sets `SO_REUSEPORT` on its listener, so two of them under one user
+/// bind the same port without an error, and the kernel spreads the
+/// connections over both: a guest then reaches a server that does not know
+/// its password. This listener is bound without the option, so it fails on a
+/// port that any other listener has, a starting server's reservation
+/// included. The option is set afterwards, which lets our smbd in beside it.
+fn reserve_port(port: u16) -> std::io::Result<socket2::Socket> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
+    let socket = socket2::Socket::from(listener);
+    socket.set_reuse_port(true)?;
+    Ok(socket)
+}
+
 /// Give smbd time to report a bind failure even if another server already
 /// accepts connections on the port.
 const START_MIN: std::time::Duration = std::time::Duration::from_millis(300);
@@ -266,12 +298,14 @@ fn bind_failure(log: &Path, offset: u64) -> Option<String> {
 }
 
 /// Linux lists every socket in the network namespace in /proc/net/tcp.
-/// Match the LISTEN row to an open descriptor of the foreground child.
+/// Match a LISTEN row to an open descriptor of the foreground child. The
+/// port has a row for [`reserve_port`]'s listener too.
 fn owns_listener(pid: u32, port: u16) -> std::io::Result<bool> {
     use std::io::BufRead;
 
     let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
     let local = format!("{loopback:08X}:{port:04X}");
+    let mut listeners = Vec::new();
     let tcp = std::fs::File::open("/proc/net/tcp")?;
     for line in std::io::BufReader::new(tcp).lines().skip(1) {
         let line = line?;
@@ -280,19 +314,20 @@ fn owns_listener(pid: u32, port: u16) -> std::io::Result<bool> {
             continue;
         }
         // The inode is column 10, six fields after the state.
-        let Some(inode) = fields.nth(5) else {
-            return Ok(false);
-        };
-        let socket = PathBuf::from(format!("socket:[{inode}]"));
-        for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
-            match std::fs::read_link(fd?.path()) {
-                Ok(target) if target == socket => return Ok(true),
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e),
-            }
+        if let Some(inode) = fields.nth(5) {
+            listeners.push(PathBuf::from(format!("socket:[{inode}]")));
         }
+    }
+    if listeners.is_empty() {
         return Ok(false);
+    }
+    for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+        match std::fs::read_link(fd?.path()) {
+            Ok(target) if listeners.contains(&target) => return Ok(true),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
     }
     Ok(false)
 }
@@ -579,11 +614,10 @@ mod tests {
     }
 
     /// Start smbd on the first port of `ports` it can bind. A port from
-    /// [`free_high_port`] is released before smbd binds it, so a parallel
-    /// test can take it in between: smbd then panics with "Address already
-    /// in use", and a core dump can keep it alive past the start wait. A
-    /// start that lost its port is retried on the next one. The server is
-    /// returned once its port accepts, or after 20 s for the caller to judge.
+    /// [`free_high_port`] is released before the start reserves it, so a
+    /// parallel test can take it in between. A start that lost its port is
+    /// retried on the next one. The server is returned once its port
+    /// accepts, or after 20 s for the caller to judge.
     fn spawn_on_a_free_port(
         mut ports: impl Iterator<Item = u16>,
         config_for: impl Fn(u16) -> SmbConfig,
@@ -599,6 +633,7 @@ mod tests {
             };
             let mut server = match SmbServer::spawn(config, creds.clone()) {
                 Ok(server) => server,
+                Err(SmbError::PortTaken { .. }) => continue,
                 Err(SmbError::DiedOnStart { .. }) if lost_its_port() => continue,
                 Err(e) => return Err(e),
             };
@@ -659,6 +694,42 @@ mod tests {
             "{result:?}"
         );
         assert!(reaped);
+    }
+
+    /// smbd binds with `SO_REUSEPORT`: two servers that found the same port
+    /// free both started on it, and each got half of the other's logons. The
+    /// second start fails, while the first one starts and once it serves.
+    #[test]
+    fn a_port_has_one_server() {
+        let (reserved, port) = loop {
+            let port = free_high_port();
+            if let Ok(reserved) = reserve_port(port) {
+                break (reserved, port);
+            }
+        };
+        assert!(reserve_port(port).is_err(), "reserved twice");
+        // What smbd does: SO_REUSEADDR and SO_REUSEPORT, then listen.
+        let smbd =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        smbd.set_reuse_address(true).unwrap();
+        smbd.set_reuse_port(true).unwrap();
+        smbd.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .unwrap();
+        smbd.listen(50).unwrap();
+        assert!(owns_listener(std::process::id(), port).unwrap());
+        drop(reserved);
+        assert!(reserve_port(port).is_err(), "reserved under a server");
+        // The whole start: refused, and not served beside the first server.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = test_config(tmp.path().to_path_buf());
+        config.listen_port = port;
+        if which("smbd").is_some() && which("pdbedit").is_some() {
+            let second = SmbServer::spawn(config, HashMap::new());
+            assert!(
+                matches!(second, Err(SmbError::PortTaken { port: taken, .. }) if taken == port),
+                "{second:?}"
+            );
+        }
     }
 
     #[test]
@@ -1219,16 +1290,15 @@ mod tests {
             rand::random::<u64>()
         ));
         let mut config = test_config(tmp.join("smb"));
-        // Held bound but not listening for the whole test: nothing else can
-        // listen there, so the port never answers and only smbd's own exit
-        // ends the start wait (VML-61).
-        let held =
-            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-        held.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into())
-            .unwrap();
-        config.listen_port = held.local_addr().unwrap().as_socket().unwrap().port();
         config.run_dir = tmp.join("r".repeat(120));
-        let err = SmbServer::spawn(config.clone(), HashMap::new()).unwrap_err();
+        // The start reserves its port, so nothing else listens there and only
+        // smbd's own exit ends the start wait (VML-61).
+        let config_for = |listen_port| SmbConfig {
+            listen_port,
+            ..config.clone()
+        };
+        let ports = std::iter::repeat_with(free_high_port);
+        let err = spawn_on_a_free_port(ports, config_for, &HashMap::new()).unwrap_err();
         let _ = std::fs::remove_dir_all(&tmp);
         match err {
             SmbError::DiedOnStart { reason, .. } => {
