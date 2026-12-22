@@ -684,6 +684,34 @@ fn a_hung_up_client_loses_the_bytes_the_guest_had_not_taken() {
     assert_eq!(read(&mut serial, 0), b'z');
 }
 
+/// Card #2923: a guest whose agent has not opened the port reads nothing,
+/// so the hello of a host that gave up fills the FIFO. The dead clients
+/// leave then too, and the guest's first byte reaches the live one.
+#[test]
+fn a_hung_up_client_leaves_while_the_receive_fifo_is_full() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("agent.sock");
+    let mut serial = socket_serial(&path);
+    configure(&mut serial, 1, 3, 1);
+    let mut client = UnixStream::connect(&path).unwrap();
+    client.write_all(&[b'h'; 72]).unwrap();
+    serial.advance(0);
+    drop(client);
+    for _ in 0..3 {
+        drop(UnixStream::connect(&path).unwrap());
+    }
+    let mut live = UnixStream::connect(&path).unwrap();
+    live.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    for _ in 0..5 {
+        serial.advance(0);
+    }
+    write(&mut serial, 0, 0);
+    serial.advance(CHARACTER_NS * 2);
+    let mut byte = [0xff];
+    live.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [0]);
+}
+
 #[test]
 fn a_blocked_socket_keeps_accepted_transmit_bytes_until_the_client_reads() {
     let directory = tempfile::tempdir().unwrap();
