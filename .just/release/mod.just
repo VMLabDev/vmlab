@@ -46,7 +46,7 @@ trust pub:
 doctor way='':
 	@./scripts/release-doctor.sh {{way}}
 
-# Upload a release directory (--print previews it, --allow-unsigned permits a missing signature)
-[group('release')]
+# Upload a release directory (--notes-file <file> supplies notes, --print previews it, --allow-unsigned permits a missing signature)
+[group('release'), positional-arguments]
 publish dir *args:
-	./scripts/release-publish.sh {{quote(dir)}} {{args}}
+	./scripts/release-publish.sh "$@"

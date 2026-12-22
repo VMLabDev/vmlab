@@ -86,6 +86,11 @@ class Rules(unittest.TestCase):
         self.assertEqual(display("software")["render_device"], "software")
         self.assertNotIn("gpu", display("none"))
 
+    def test_git_failure_refuses_the_folder_with_the_diagnostic(self):
+        error = "fatal: detected dubious ownership in repository"
+        with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 128, stderr=error)):
+            self.assertIn(error, BASE.folder_refusal(Path.cwd()))
+
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
         with tempfile.TemporaryDirectory() as name:
@@ -118,6 +123,24 @@ class Boots(unittest.TestCase):
     def make(self, end):
         with mock.patch.dict(os.environ, FAKE_END=end), contextlib.redirect_stdout(io.StringIO()):
             return BASE.make(self.args)
+
+    def test_each_output_must_be_ignored_before_writing(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.args.render = "/dev/dri/renderD9"
+        ignore = self.root / ".gitignore"
+        for name in ["base.img", "making.img", "base.json", "pass-none.img", "pass-renderD9.img"]:
+            with self.subTest(name=name):
+                ignore.write_text(f"/work/*\n!/work/{name}\n")
+                self.assertIn(name, BASE.make(self.args))
+                self.assertFalse(self.args.work.exists())
+        self.args.work.mkdir()
+        (self.args.work / "base.img").write_bytes(b"fake")
+        self.args.out = self.args.work / "custom.img"
+        ignore.write_text("/work/*\n!/work/custom.img\n")
+        self.assertIn("custom.img", BASE.use(self.args))
+        self.assertFalse(self.args.out.exists())
+        ignore.write_text("/work/custom.img\n")
+        self.assertIsNone(BASE.use(self.args))
 
     def test_a_panic_before_the_agent_answers_is_named(self):
         output = io.StringIO()
