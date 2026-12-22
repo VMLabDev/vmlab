@@ -58,7 +58,7 @@
 //! under D3, nothing copied.
 
 use ash::vk;
-use vmlab_hv_agx::translate::{Class, Image};
+use vmlab_hv_agx::translate::{Class, Image, Interface};
 
 use super::astc::Astc;
 use super::etc::Etc;
@@ -1103,6 +1103,23 @@ fn address(w: Wrap) -> Result<vk::SamplerAddressMode, String> {
         Wrap::MirroredClampToEdge => vk::SamplerAddressMode::MIRROR_CLAMP_TO_EDGE,
         Wrap::ClampGl => return Err("a wrap of GL's clamp".into()),
     })
+}
+
+/// The sampler `s` as a program of interface `i` uses it. A sampler's
+/// comparison is that of the samples with a reference, the `shadow` form
+/// of `smpf` (Mesa's and applegpu's tables), the only ones for which
+/// Vulkan defines a sampler that compares. Where no sample of the program
+/// has one, `s` compares nothing: G41 (card #2918, GPU YC12), Apple's
+/// driver enables the comparison `Never` in the samplers of the window
+/// server's draws, whose programs have no `shadow` sample. `Never` is the
+/// default of Metal's `MTLSamplerDescriptor.compareFunction`. A program
+/// with a table of computed textures keeps the sampler as it is.
+pub fn sampler_of_program(s: Sampler, i: &Interface) -> Sampler {
+    let compares = i.table_images != 0 || i.textures.iter().any(|t| t.depth);
+    Sampler {
+        compare: s.compare.filter(|_| compares),
+        ..s
+    }
 }
 
 /// The host sampler of `s`, whose custom border words are `border`, for

@@ -2306,7 +2306,7 @@ pub fn background_samplers(
         users
             .read(slot, at, &mut bytes)
             .map_err(|f| format!("at {at:#x}: {f}"))?;
-        let sampler = texture::decode_sampler(&bytes)?;
+        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i);
         sampling::host_sampler(&sampler, None, class, None)
     };
     i.samplers
@@ -3279,6 +3279,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
+            let sampler = sampling::sampler_of_program(sampler, i);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {
