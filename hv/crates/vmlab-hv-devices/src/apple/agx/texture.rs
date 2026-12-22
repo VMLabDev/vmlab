@@ -300,7 +300,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
             "with more than one level"
         } else if s.get("Type") != 0 || s.flag("sRGB") {
             "of a type other than unorm"
-        } else if width % 2 != 0 || height % 2 != 0 {
+        } else if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             "of an odd width or height"
         } else {
             ""
