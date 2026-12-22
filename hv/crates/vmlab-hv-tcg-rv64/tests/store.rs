@@ -210,6 +210,8 @@ fn the_longest_stop_of_a_turn() {
                 cold += 1;
             }
         }
-        println!("jit {jit}: hot {percent}%, {hot} blocks, longest other step {others:?}, turns {turns:?}");
+        println!(
+            "jit {jit}: hot {percent}%, {hot} blocks, longest other step {others:?}, turns {turns:?}"
+        );
     }
 }
