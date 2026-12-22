@@ -559,6 +559,37 @@ fn bits_20_and_23_of_fragment_control_are_taken_unread() {
     }
 }
 
+/// The structure `name` with `values` and with `bits` set reads as it does
+/// without them, and each of `refused`, bits beside them that no field
+/// covers either, stays refused.
+fn bits_are_unread(name: &str, values: &[(&str, u64)], bits: &[u32], refused: &[u32]) {
+    let s = by_name(name);
+    let plain = s.pack(values);
+    let mut bytes = plain.clone();
+    for bit in bits {
+        put(&mut bytes, *bit, 1, 1);
+    }
+    let (u, p) = (s.unpack(&bytes).unwrap(), s.unpack(&plain).unwrap());
+    for f in s.fields {
+        assert_eq!(u.get(f.name), p.get(f.name), "{name}: {}", f.name);
+    }
+    for bit in refused {
+        let mut bytes = plain.clone();
+        put(&mut bytes, *bit, 1, 1);
+        assert!(s.unpack(&bytes).is_err(), "{name} bit {bit}");
+    }
+}
+
+/// G38 (card #2918, GPU YC12, the rule of Q9 = O1), mark TR: bits 28 to 30
+/// of `Fragment face`, which no field of Mesa's `cmdbuf.xml` covers, are
+/// taken unread. Seen in the PPP records of the window server's draws in
+/// the YC10 run s2 and the YC12 run kyp2. The word is our own.
+#[test]
+fn bits_28_to_30_of_fragment_face_are_taken_unread() {
+    let values = [("Stencil reference", 5), ("Depth function", 3)];
+    bits_are_unread("Fragment face", &values, &[28, 29, 30], &[20, 27, 31]);
+}
+
 /// The bits taken unread, all of them: a new one is a decision.
 #[test]
 fn the_unread_bits_are_those_the_operator_took() {
@@ -567,7 +598,10 @@ fn the_unread_bits_are_those_the_operator_took() {
         &[
             ("Cull 2", 7),
             ("Fragment control", 20),
-            ("Fragment control", 23)
+            ("Fragment control", 23),
+            ("Fragment face", 28),
+            ("Fragment face", 29),
+            ("Fragment face", 30),
         ]
     );
 }

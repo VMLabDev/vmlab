@@ -34,10 +34,17 @@ pub use super::cmdbuf_table::*;
 /// - `Fragment control` bits 20 and 23 (G31): set in the PPP records of the
 ///   window server's draws (macos-m1 GPU YC10, run r3). Q9 of the operator,
 ///   2026-12-21, O1: ignored.
+/// - `Fragment face` bits 28 to 30 (G38): all three set in the PPP records
+///   of the window server's draws (macos-m1 GPU YC10, run s2; YC12, run
+///   kyp2). `Fragment face 2` has its `Object type` there, `Fragment face`
+///   nothing. Q9 = O1's rule: ignored.
 pub static UNREAD: &[(&str, u32)] = &[
     ("Cull 2", 7),
     ("Fragment control", 20),
     ("Fragment control", 23),
+    ("Fragment face", 28),
+    ("Fragment face", 29),
+    ("Fragment face", 30),
 ];
 
 /// Fields that Mesa's `cmdbuf.xml` fixes and that the reader does not hold
