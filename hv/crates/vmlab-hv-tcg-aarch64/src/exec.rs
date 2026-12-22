@@ -5615,6 +5615,10 @@ pub struct Cpu<M> {
     /// of the counter, for the budget of a run of compiled code before the
     /// deadline of its timer (`chain_budget`). 0: not measured yet.
     rate: u64,
+    /// The run loop of a test reads its counter from the instructions that
+    /// have run, this many a tick, and not from `clock`.
+    #[cfg(test)]
+    instructions_per_tick: Option<u64>,
     blocks: Cache,
     /// Blocks of one instruction, for `step` and for the end of a budget.
     singles: Cache,
@@ -5751,6 +5755,8 @@ impl<M: Memory> Cpu<M> {
             seat: Default::default(),
             seated: None,
             rate: 0,
+            #[cfg(test)]
+            instructions_per_tick: None,
             blocks: Cache::new(),
             singles: Cache::new(),
             generation,
@@ -7523,6 +7529,15 @@ impl<M: Memory> Cpu<M> {
         stop
     }
 
+    /// The counter, as the run loop reads it.
+    fn loop_count(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(instructions) = self.instructions_per_tick {
+            return self.instructions / instructions;
+        }
+        self.clock.count()
+    }
+
     fn run_inner(&mut self, budget: u64) -> Stop {
         let mut left = budget;
         // A machine CPU leaves the loop when a timer line is due to rise,
@@ -7532,7 +7547,7 @@ impl<M: Memory> Cpu<M> {
         // clock is read every `CLOCK_BLOCKS` blocks, not before each, and
         // after each run of compiled code, whose budget ends before the
         // deadline (`chain_budget`, #1217).
-        let mut clocked = self.clock.count();
+        let mut clocked = self.loop_count();
         let deadline = if self.lines.is_some() {
             timer::deadline(
                 &self.state.system.timers,
@@ -7551,7 +7566,7 @@ impl<M: Memory> Cpu<M> {
             if let Some(deadline) = deadline {
                 blocks += 1;
                 if blocks.is_multiple_of(CLOCK_BLOCKS) || unclocked >= chain {
-                    let now = self.clock.count();
+                    let now = self.loop_count();
                     self.rate = learn_rate(self.rate, unclocked, now.saturating_sub(clocked));
                     clocked = now;
                     unclocked = 0;
@@ -10007,7 +10022,9 @@ mod tests {
 
     /// Card #1217: with the JIT and chaining on, a machine CPU whose budget
     /// is many times what runs up to the deadline of its timer leaves its
-    /// loop near the deadline, and its speed is measured on the way.
+    /// loop near the deadline, and its speed is measured on the way. The
+    /// counter is the instructions that ran, four a tick: a counter of host
+    /// time went on while a loaded host did not run the thread.
     #[test]
     fn a_machine_cpu_in_chained_code_leaves_its_loop_when_its_timer_is_due() {
         let budget = 300_000_000;
@@ -10015,15 +10032,22 @@ mod tests {
         cpu.set_jit(true).unwrap();
         cpu.set_chaining(true).unwrap();
         cpu.state.set_x(1, budget);
-        cpu.clock = Clock::host(0, 1_000_000_000);
+        cpu.instructions_per_tick = Some(4);
         cpu.lines = Some(std::sync::Arc::new(Lines::default()));
         let timer = &mut cpu.state.system.timers[1];
-        timer.compare = cpu.clock.count() + 200_000;
+        timer.compare = 200_000;
         timer.set_control(1);
         assert_eq!(cpu.run(budget), Stop::Budget);
-        assert!(cpu.instructions < budget / 10, "{}", cpu.instructions);
-        assert!(cpu.clock.count() >= cpu.state.system.timers[1].compare);
-        assert!(cpu.rate > 0);
+        // Not before the deadline, and past it by the run that crossed it
+        // and at most one more, which ends the wait for the next reading.
+        let due = 4 * 200_000;
+        assert!(
+            (due..due + 2 * CHAIN_NEAR).contains(&cpu.instructions),
+            "{}",
+            cpu.instructions
+        );
+        // Four instructions a tick are 4,096 per 1,024 ticks.
+        assert!((4000..=4200).contains(&cpu.rate), "{}", cpu.rate);
         assert!(cpu.jit_counts().compiled_runs > 0);
     }
 
