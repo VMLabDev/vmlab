@@ -215,8 +215,12 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
         return Err("a texture of two planes with no extended word".into());
     }
     let bits = |start, size| super::cmdbuf::bits(descriptor, start, size);
-    if bits(180, 12) != 0 {
-        return Err("a texture of two planes with bits set past its second stride (G52)".into());
+    // G84 (card #2943, TR, Q9 = O1): bit 185 is set in all those launches,
+    // the only bit past the stride, and no public source names it.
+    if let Some(bit) = (180..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
+        return Err(format!(
+            "a texture of two planes with bit {bit} set, past its second stride (G52)"
+        ));
     }
     let tree = Miptree::new(Shape {
         element: Element::pixel(2),
