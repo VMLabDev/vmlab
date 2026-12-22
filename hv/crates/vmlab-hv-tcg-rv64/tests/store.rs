@@ -158,8 +158,9 @@ fn a_store_without_a_turn_translates_each_block_once() {
 }
 
 /// The longest stop of the hart where the store turns, at the default
-/// budget (card #2948). Between two turns a hot set of a third of the
-/// budget runs again, so a turn has blocks to keep and blocks to drop.
+/// budget (card #2948). Between two turns a hot set runs again, so a turn
+/// has blocks to keep and blocks to drop: a third of the budget, which the
+/// store keeps whole, and four fifths, which is more than it keeps.
 #[test]
 #[ignore = "a measurement, of a release build: it takes 1 GiB of RAM"]
 fn the_longest_stop_of_a_turn() {
@@ -179,7 +180,7 @@ fn the_longest_stop_of_a_turn() {
             data.extend_from_slice(&word.to_le_bytes());
         }
     }
-    for jit in [false, true] {
+    for (jit, percent) in [(false, 33), (false, 80), (true, 33), (true, 80)] {
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data.clone()));
         cpu.set_jit(jit);
         let mut turns = Vec::new();
@@ -197,7 +198,7 @@ fn the_longest_stop_of_a_turn() {
             }
         };
         step(&mut cpu, 0);
-        let hot = cpu.store_budget() / cpu.stored_bytes() / 3;
+        let hot = cpu.store_budget() / cpu.stored_bytes() * percent / 100;
         let mut cold = hot;
         while cpu.store_turns() < TURNS {
             let turn = cpu.store_turns();
@@ -209,6 +210,6 @@ fn the_longest_stop_of_a_turn() {
                 cold += 1;
             }
         }
-        println!("jit {jit}: hot {hot} blocks, longest other step {others:?}, turns {turns:?}");
+        println!("jit {jit}: hot {percent}%, {hot} blocks, longest other step {others:?}, turns {turns:?}");
     }
 }

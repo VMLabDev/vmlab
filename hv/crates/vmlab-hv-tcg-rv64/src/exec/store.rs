@@ -5,8 +5,9 @@
 //! into the young one. When the young one would pass the budget in bytes,
 //! the store *turns*: the young generation becomes the old one, and the old
 //! one leaves the store. A block of the old generation that the hart uses
-//! goes back into the young one, up to half the budget between two turns.
-//! So the blocks that run stay, and those that did not run since the last
+//! goes back into the young one, a few at each insert (`MOVES`) and up to
+//! half the budget between two turns. So the blocks that run stay, while
+//! they fill no more than that, and those that did not run since the last
 //! turn go: the store holds at most twice the budget, and a guest that
 //! starts processes without end no longer grows it without end.
 //!
@@ -210,8 +211,10 @@ impl Store {
     }
 
     /// Turn the generations: the young one becomes the old one, and the old
-    /// one is retired. The blocks of it that were used in the window that
-    /// ends and that no insert moved yet go into the new young one.
+    /// one is retired. Of the blocks of it that were used in the window that
+    /// ends and that no insert moved yet, a few go into the new young one, as
+    /// at every insert. The others leave, and are translated again when they
+    /// run again.
     fn turn(&mut self, freed: impl FnMut(&Translated)) {
         // Nothing is left of the generation before, but when the budget
         // was made smaller.
@@ -222,7 +225,7 @@ impl Store {
         // The noted blocks are in the old generation, so they move before
         // it retires.
         let ended = std::mem::take(&mut self.young);
-        self.move_used(usize::MAX);
+        self.move_used(MOVES);
         self.used.get_mut().clear();
         self.retired = std::mem::replace(&mut self.old, ended);
     }
@@ -359,9 +362,10 @@ mod tests {
     }
 
     /// A guest that uses all of the old generation keeps half a budget of
-    /// it, and the store stays under its bound.
+    /// it, and what one insert moves, also the one that turns the store: a
+    /// turn that moved all that was left stopped the hart for 33 ms.
     #[test]
-    fn the_used_blocks_that_stay_fill_half_the_budget_at_most() {
+    fn a_turn_moves_a_few_of_the_used_blocks() {
         const BLOCKS: usize = 1000;
         let mut store = Store::new(BLOCKS * block(0).bytes());
         for n in 0..=BLOCKS {
@@ -372,13 +376,16 @@ mod tests {
             assert!(store.get(&key(n)).is_some(), "block {n}");
         }
         let mut next = BLOCKS + 1;
-        while store.turns < 3 {
-            store.insert(key(next), block(next as u64), |_| {});
+        while store.turns < 2 {
+            let before = store.young.blocks.len();
+            let turned = store.insert(key(next), block(next as u64), |_| {}).turned;
+            let taken = store.young.blocks.len() - if turned { 0 } else { before };
+            assert!(taken <= MOVES + 1, "block {next}: {taken} blocks");
             assert!(store.bytes() <= 2 * store.budget() + block(0).bytes());
             next += 1;
         }
         let kept = (0..BLOCKS).filter(|n| store.get(&key(*n)).is_some());
-        assert_eq!(kept.count(), BLOCKS / 2);
+        assert_eq!(kept.count(), BLOCKS / 2 + MOVES);
     }
 
     /// A block that is translated again and again leaves nothing behind.
