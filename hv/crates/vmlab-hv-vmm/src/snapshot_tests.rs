@@ -2427,7 +2427,8 @@ fn control_snapshot_restores_nested_virtualization_state() {
 /// A guest hypervisor that runs keeps its vCPU in VMX operation, where KVM
 /// answers EBUSY to a write of a VMX capability MSR. The load has to put those
 /// back before the nested state, into a vCPU that left VMX operation since the
-/// save and into one that is still in it.
+/// save and into one that is still in it. IA32_FEATURE_CONTROL is 0 here, and
+/// a write of 0 after the nested state would end VMX operation again.
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn control_snapshot_restores_a_vcpu_in_vmx_operation() {

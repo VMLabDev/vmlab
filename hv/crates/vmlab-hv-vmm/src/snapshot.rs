@@ -1442,18 +1442,26 @@ fn decode_msrs(bytes: &[u8]) -> Result<Vec<kvm_msr_entry>, SnapshotError> {
 /// `KVM_FIRST_EMULATED_VMX_MSR` to `KVM_LAST_EMULATED_VMX_MSR`.
 const VMX_CAPABILITY_MSRS: std::ops::RangeInclusive<u32> = 0x480..=0x491;
 
-/// Take the VMX capability MSRs out of the saved list. KVM's
-/// `vmx_set_vmx_msr` answers EBUSY to a write of one of them, the value it
-/// has already included, while the vCPU is in VMX operation (after VMXON), and
-/// a guest hypervisor that runs is in it. So they go in before the nested
-/// state. The other MSRs stay behind it: entering the nested guest loads some
-/// of them from its VMCS, and the saved values are those of the running guest.
-fn take_vmx_capabilities(entries: &mut Vec<kvm_msr_entry>) -> Vec<kvm_msr_entry> {
-    let (vmx, rest) = entries
-        .drain(..)
-        .partition(|entry| VMX_CAPABILITY_MSRS.contains(&entry.index));
+const FEATURE_CONTROL: u32 = 0x3a;
+
+/// Take the MSRs out of the saved list that go in before the nested state.
+///
+/// The VMX capability MSRs: KVM's `vmx_set_vmx_msr` answers EBUSY to a write
+/// of one, also of the value it has already, while the vCPU is in VMX
+/// operation (after VMXON). A guest hypervisor that runs keeps it there.
+///
+/// IA32_FEATURE_CONTROL: the VMX state relies on it, and a write of 0 by the
+/// host takes the vCPU out of VMX operation (`vmx_set_msr`).
+///
+/// The other MSRs stay behind the nested state: entering the nested guest
+/// loads some of them from its VMCS, and the saved values are those of the
+/// guest that ran.
+fn take_msrs_before_nested(entries: &mut Vec<kvm_msr_entry>) -> Vec<kvm_msr_entry> {
+    let (before, rest) = entries.drain(..).partition(|entry| {
+        entry.index == FEATURE_CONTROL || VMX_CAPABILITY_MSRS.contains(&entry.index)
+    });
     *entries = rest;
-    vmx
+    before
 }
 
 /// `KVM_SET_MSRS` with every entry taken, or an error that names the one KVM
@@ -1584,15 +1592,8 @@ pub(crate) fn restore_kernel_state(
         let mut entries = decode_msrs(get("msrs")?)?;
         let mp_state: kvm_mp_state = from_json(get("mp_state")?, "mp_state")?;
         fd.set_mp_state(mp_state).map_err(io)?;
-        // Before the nested state: KVM refuses them once the vCPU is in VMX
-        // operation. After KVM_SET_CPUID2: it refuses them without VMX there.
-        restore_msrs(&fd, *id, &take_vmx_capabilities(&mut entries))?;
-        if nested.is_some()
-            && let Some(control) = entries.iter().find(|entry| entry.index == 0x3a)
-        {
-            // IA32_FEATURE_CONTROL before the VMX state that relies on it.
-            restore_msrs(&fd, *id, &[*control])?;
-        }
+        // After KVM_SET_CPUID2, because KVM refuses them on a vCPU without VMX.
+        restore_msrs(&fd, *id, &take_msrs_before_nested(&mut entries))?;
         let sregs: kvm_sregs = from_json(get("sregs")?, "sregs")?;
         let pdptrs = sections
             .get(&p("pdptrs"))
@@ -1747,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vmx_capability_msrs_are_taken_out_and_no_msr_is_lost() {
+    fn the_msrs_before_the_nested_state_are_taken_out_and_none_is_lost() {
         let entry = |index| kvm_msr_entry {
             index,
             data: u64::from(index) + 1,
@@ -1757,13 +1758,13 @@ mod tests {
             assert!(entries.iter().all(|e| e.data == u64::from(e.index) + 1));
             entries.iter().map(|e| e.index).collect()
         };
-        let mut entries = [0x3a, 0x47f, 0x480, 0x48d, 0x491, 0x492, 0xc000_0081]
+        let mut entries = [0x10, 0x3a, 0x47f, 0x480, 0x48d, 0x491, 0x492, 0xc000_0081]
             .map(entry)
             .to_vec();
-        let vmx = take_vmx_capabilities(&mut entries);
-        assert_eq!(indices(&vmx), [0x480, 0x48d, 0x491]);
-        assert_eq!(indices(&entries), [0x3a, 0x47f, 0x492, 0xc000_0081]);
-        assert!(take_vmx_capabilities(&mut entries).is_empty());
+        let before = take_msrs_before_nested(&mut entries);
+        assert_eq!(indices(&before), [0x3a, 0x480, 0x48d, 0x491]);
+        assert_eq!(indices(&entries), [0x10, 0x47f, 0x492, 0xc000_0081]);
+        assert!(take_msrs_before_nested(&mut entries).is_empty());
         assert_eq!(entries.len(), 4);
     }
 
