@@ -702,6 +702,47 @@ fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     assert!(!rig.line.0.load(Ordering::SeqCst));
 }
 
+/// Card #2923: macOS masks and unmasks the interrupt around its handler,
+/// and the write waited for the disk with every other access behind it.
+#[test]
+fn masking_the_interrupt_takes_effect_while_backing_io_is_blocked() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+    // A completion that the host has not consumed.
+    rig.submit(1, 4, 0x02, 1, (DATA, 0), [0; 6]);
+    assert!(rig.line.0.load(Ordering::SeqCst));
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    // The worker holds Ans as it waits for this disk lock.
+    while ans.try_lock().is_some() {
+        std::thread::yield_now();
+    }
+    nvme.write(INTMS, &1u32.to_le_bytes());
+    assert!(!rig.line.0.load(Ordering::SeqCst), "masked");
+    nvme.write(INTMC, &1u32.to_le_bytes());
+    assert!(rig.line.0.load(Ordering::SeqCst), "unmasked");
+    nvme.write(INTMS, &1u32.to_le_bytes());
+    drop(disk);
+
+    // The completion of the blocked read leaves the mask as it is.
+    nvme.quiesce();
+    assert!(!rig.line.0.load(Ordering::SeqCst), "still masked");
+    for offset in [INTMS, INTMC] {
+        let mut mask = [0; 4];
+        nvme.read(offset, &mut mask);
+        assert_eq!(u32::from_le_bytes(mask), 1);
+    }
+    nvme.write(INTMC, &1u32.to_le_bytes());
+    assert!(rig.line.0.load(Ordering::SeqCst));
+}
+
 #[test]
 fn linux_boots_the_coprocessor_and_the_boot_status_says_so() {
     let mut rig = Rig::new();

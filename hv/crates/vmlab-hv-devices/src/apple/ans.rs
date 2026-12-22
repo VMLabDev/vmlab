@@ -105,6 +105,9 @@ pub const LINEAR_SQ_CTRL: u64 = 0x2_4908;
 pub const LINEAR_SQ_EN: u32 = 1;
 pub const LINEAR_ASQ_DB: u64 = 0x2_490c;
 pub const LINEAR_IOSQ_DB: u64 = 0x2_4910;
+/// The core's interrupt mask registers, set and clear.
+const INTMS: u64 = 0x0c;
+const INTMC: u64 = 0x10;
 const ADMIN_CQ_HEAD: u64 = 0x1004;
 const IO_CQ_HEAD: u64 = 0x100c;
 pub const NVMMU_NUM_TCBS: u64 = 0x2_8100;
@@ -619,6 +622,18 @@ impl BusDevice for AnsNvme {
                     .send(NvmeWork::Release(generation))
                     .expect("ANS2 worker is alive");
             }
+            return;
+        }
+        // macOS writes these for its interrupts. Behind `drain` such a write
+        // waited for the disk and kept the other CPUs' doorbells waiting:
+        // up to 94 ms on helios, longer than a spinlock of the guest may be
+        // held (card #2923).
+        if matches!(offset, INTMS | INTMC)
+            && let Ok(vectors) = <[u8; 4]>::try_from(data)
+        {
+            self.completions
+                .lock()
+                .set_mask(u32::from_le_bytes(vectors), offset == INTMS);
             return;
         }
         if matches!(offset, LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL) && data.len() <= 4 {
