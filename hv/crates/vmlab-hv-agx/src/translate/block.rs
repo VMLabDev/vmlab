@@ -133,6 +133,26 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// The tile offset whose block an `imgwblk` of tile offset `offset`
+    /// writes: `offset` itself, but for one form.
+    ///
+    /// R1 (card #2944): a kernel can store its one block at tile offset
+    /// 64 and more, and write it with an `imgwblk` of the offset less 64
+    /// whose bits 67 and 68 are 0 and 1, where Mesa writes 1 and 0. No
+    /// public source names this. That the two mean one block is inferred:
+    /// a sample holds at most 64 bytes (`MAX_BYTES_PER_SAMPLE` of Mesa's
+    /// `agx_tilebuffer.c`), so 64 is no place in one, and the kernel stores
+    /// no other block that its `imgwblk` could write.
+    fn stored_block(&self, ins: &Instr, offset: u32) -> u32 {
+        const PAST_A_SAMPLE: u32 = 64;
+        let bits = ins.bytes.get(8).map_or(0, |b| (b >> 3) & 3);
+        let mut stored = self.ks.blocks.keys();
+        match (stored.next(), stored.next()) {
+            (Some(one), None) if bits == 0b10 && *one == offset + PAST_A_SAMPLE => *one,
+            _ => offset,
+        }
+    }
+
     /// `imgwblk` with explicit coordinates in a kernel with an imageblock:
     /// every texel of the block into the image of the PBE slot, at the
     /// coordinate plus its place in the block, inside the image.
@@ -178,6 +198,7 @@ impl Tx<'_> {
                 .ok_or("a tile offset that is not a known constant")?,
             _ => return Err("tile offset".into()),
         };
+        let offset = self.stored_block(ins, u32::from(offset));
         let slot = texture.value as u32;
         let [width, height] = block
             .extents
@@ -190,7 +211,7 @@ impl Tx<'_> {
         // `st_tile` before it filled as `f16` (`i16`): the block keeps the
         // class its texels were stored in.
         let format = ins.modifier("format").unwrap_or(0);
-        let tile_class = match self.ks.blocks.get(&u32::from(offset)) {
+        let tile_class = match self.ks.blocks.get(&offset) {
             Some((_, stored)) if format_class(format) == Class::Uint => *stored,
             Some(_) => format_class(format),
             // R1 (card #2944): the image would take a block of no value.
@@ -202,7 +223,7 @@ impl Tx<'_> {
                 ));
             }
         };
-        let var = self.block(u32::from(offset), tile_class)?;
+        let var = self.block(offset, tile_class)?;
         // GZ28n: the image of a slot the device names by address (a format
         // with no host storage image, GZ16c) is written in guest memory.
         let address = self.address_image(slot);

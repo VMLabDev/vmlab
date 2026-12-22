@@ -154,19 +154,34 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 }
 
 /// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
-/// no block is refused with both offsets. The blit with bit 34 of its
-/// `st_tile` set stores at offset 64 and still writes the block at 0.
+/// no block is refused with both offsets, but for one form. The blit with
+/// bit 34 of its `st_tile` set stores at offset 64 and writes the block at
+/// 0. With bits 67 and 68 of the `imgwblk` at 0 and 1 it is the module of
+/// the blit, and with Mesa's 1 and 0, or a store at 65, it is refused.
 #[test]
-fn an_imgwblk_of_a_block_that_nothing_stored_is_refused_by_name() {
-    let code = hex(&BLIT.replace("09111204f8048000", "09111204fc048000"));
-    let program = from_parts(&code, None).unwrap();
-    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
-    assert!(
-        e.to_string().contains(
-            "the block at tile offset 0, where the kernel stores none: it stores at [64]"
-        ),
-        "{e}"
-    );
+fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed() {
+    let run = |st_tile: &str, imgwblk: &str| {
+        let blit = BLIT
+            .replace("09111204f8048000", st_tile)
+            .replace("b1848480024a00000a00", imgwblk);
+        let program = from_parts(&hex(&blit), None).unwrap();
+        translate(&program, Stage::Kernel, &bindings(true))
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    const MESA: [&str; 2] = ["09111204f8048000", "b1848480024a00000a00"];
+    const AT_64: &str = "09111204fc048000";
+    const AT_65: &str = "09111214fc048000";
+    const CHANGED: &str = "b1848480024a00001200";
+    let mesa = run(MESA[0], MESA[1]).unwrap();
+    assert_eq!(run(AT_64, CHANGED).unwrap(), mesa);
+    assert_eq!(run(MESA[0], CHANGED).unwrap(), mesa);
+    for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
+        let e = run(st_tile, imgwblk).unwrap_err();
+        let want =
+            format!("tile offset 0, where the kernel stores none: it stores at [{at}]");
+        assert!(e.contains(&want), "{e}");
+    }
 }
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
