@@ -45,7 +45,7 @@ const CASE: usize = 56;
 /// 1,250 starts at 70,000 bytes, past `MAX_CODE`; with every body and no
 /// jump, the cases are 70,000 bytes too.
 const CASES: u32 = 1400;
-const REACHED: u32 = 1250;
+pub(super) const REACHED: u32 = 1250;
 
 /// A 32-bit register `r<half / 2>` in the encoding `alu`: the hint "none"
 /// (1) in bits 6 and 7, 32 bits in bit 9.
@@ -67,7 +67,7 @@ fn body() -> Vec<u8> {
 }
 
 /// The dispatch of [`CASES`] cases and its `stop`.
-fn dispatch_code() -> Vec<u8> {
+pub(super) fn dispatch_code() -> Vec<u8> {
     let mut code = Vec::new();
     cases(&mut code, 4 | 1 << 8);
     code.extend([0x88, 0x00]);
@@ -797,7 +797,7 @@ fn a_tile_store_with_bit_23_stores_every_sample() {
     );
 }
 
-/// G40 (card #2928, GPU YC14, Q12 = O1 of the operator's board): a draw's
+/// G40 (card #2928, GPU YC14, Q12 = O1): a draw's
 /// fragment shader past `MAX_CODE` is read as the case that the draw's
 /// uniforms reach, by the run of G26. The program is our own dispatch of
 /// 1,400 cases. The case holds no jump, so its translation has no loop
