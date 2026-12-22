@@ -4,6 +4,7 @@
 //! to host code and knows no guest architecture. The pieces:
 //!
 //! - `asm`: the assembler.
+//! - `links`: the jumps that lead from block to block (H5).
 //! - `region`: the code memory, one `memfd` mapped twice (H13d, Q3).
 //! - `emit`: the one-pass allocator with its spill (H3), the inline forms of
 //!   the operations of one word and of the common ones of two words, the
@@ -31,8 +32,11 @@
 //! Chaining (H5): the exit of a block to a constant target in its page is a
 //! jump that starts at a stub, which leaves with `CHAIN` and the index of
 //! the exit. The owner finds the target and links the jump to its code
-//! (`link`). Each block keeps the jumps that were linked to it, and
-//! `unlink_to` and `unlink_all` set them back to their stubs. Every other
+//! (`link`). The JIT keeps the jumps that were linked to each block
+//! (`links`), and `unlink_to` and `unlink_all` set them back to their
+//! stubs. `retire_links` and `unlink_some` do the work of `unlink_all` a
+//! few links at a time, for an owner whose blocks stay whole until each is
+//! unlinked by itself (`drop_links`, card #2967). Every other
 //! exit looks its target up in the jump cache of the CPU (H6): an entry is
 //! the virtual PC, the key of the context and the code, direct-mapped by the
 //! PC. A miss of a block whose `Chain::serve` is set first calls the thunk
@@ -53,6 +57,7 @@
 
 pub mod asm;
 pub mod emit;
+mod links;
 pub mod perf;
 pub mod region;
 pub mod seat;
@@ -63,9 +68,9 @@ pub use emit::{
     Chain, Defect, Effect, FlagOperation, FlagTest, LazyCondition, Memory, Next, NextPc, Refused,
     Registers, Shape, Side, add_flags, sub_flags,
 };
+use links::{Link, LinkSet};
 use region::Region;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 
 /// The block ran to its end.
@@ -245,6 +250,8 @@ const JUMP_GENERATION_STEP: u64 = 1 << (JUMP_SPACE_SHIFT + JUMP_SPACE_BITS);
 const JUMP_SPACE_BITS: u32 = 17;
 /// Where the address space sits in the key of an entry.
 const JUMP_SPACE_SHIFT: u32 = 32;
+/// The bits of a key that hold the generation.
+const JUMP_GENERATIONS: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 /// The generation after which the cache is emptied and starts again.
 const JUMP_GENERATION_LAST: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 
@@ -260,14 +267,6 @@ pub(crate) const JUMP_SHIFT: u8 = 5;
 /// The entry of the jump cache for `pc`.
 pub fn jump_index(pc: u64) -> usize {
     (pc >> 2) as usize & (JUMP_ENTRIES - 1)
-}
-
-/// A jump of a block that `link` points at the code of another block: the
-/// address of its `jmp rel32`, and that of the stub it starts at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Site {
-    jump: u64,
-    stub: u64,
 }
 
 /// The instructions of the host that the emitter may use beyond x86-64.
@@ -346,13 +345,12 @@ pub struct Jit {
     enter: Enter,
     exit: u64,
     features: Features,
-    /// The linked jumps to each block, by the address of its code.
-    incoming: HashMap<u64, Vec<Site>>,
-    /// The lists of `incoming` that unlinking emptied, with their memory,
-    /// for the blocks that are linked to next (card #1282): unlinking and
-    /// linking make no heap call once the lists have grown. It holds at
-    /// most as many lists as `incoming` held at once.
-    spare: Vec<Vec<Site>>,
+    /// The linked jumps, by the part of the region that they lead into.
+    links: Box<[LinkSet]>,
+    /// The links that `retire_links` found, as far as `unlink_some` has not
+    /// cut them yet, and the first part that may have any.
+    retired: Box<[LinkSet]>,
+    retired_part: usize,
     /// The jump cache. Compiled code reads it, and the thunk of a run fills
     /// it while the run holds the JIT shared (`fill_shared`).
     jump: Box<[Cell<JumpEntry>]>,
@@ -421,6 +419,8 @@ impl Jit {
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
         region.put(base, &code);
         region.seal_floor();
+        let parts = region.parts();
+        let sets = || (0..parts).map(|_| LinkSet::default()).collect();
         // SAFETY: `base` is the start of the code just written to the
         // executable view: a function of the System V ABI with the
         // signature of `Enter`, which returns through the common exit.
@@ -430,8 +430,9 @@ impl Jit {
             enter,
             exit: base + exit_offset as u64,
             features,
-            incoming: HashMap::new(),
-            spare: Vec::new(),
+            links: sets(),
+            retired: sets(),
+            retired_part: parts,
             jump: (0..JUMP_ENTRIES)
                 .map(|_| Cell::new(JumpEntry::EMPTY))
                 .collect(),
@@ -454,8 +455,8 @@ impl Jit {
     pub fn set_memory(&mut self, memory: Memory) {
         if memory != self.memory {
             self.region.reset();
-            for (_, sites) in self.incoming.drain() {
-                Self::spare(&mut self.spare, sites);
+            for links in self.links.iter_mut().chain(&mut self.retired) {
+                links.clear();
             }
             self.clear_jumps();
             self.memory = memory;
@@ -498,30 +499,38 @@ impl Jit {
         if !self.current(from) || !self.current(to) || site >= usize::from(from.site_count) {
             return false;
         }
-        let (jump, stub) = from.sites[site];
-        let site = Site {
-            jump: from.address + u64::from(jump),
-            stub: from.address + u64::from(stub),
+        let Some(part) = self.region.part_of(to.address) else {
+            return false;
         };
-        let spare = &mut self.spare;
-        let list = self
-            .incoming
-            .entry(to.address)
-            .or_insert_with(|| spare.pop().unwrap_or_default());
-        if list.contains(&site) {
+        let (jump, stub) = from.sites[site];
+        let link = Link::new(
+            to.address,
+            from.address + u64::from(jump),
+            from.address + u64::from(stub),
+            from.generation,
+        );
+        if Self::leads(&self.region, &link) {
             return true;
         }
-        list.push(site);
-        Self::point(&mut self.region, site.jump, to.address);
+        self.links[part].push(link);
+        Self::point(&mut self.region, link.jump, to.address);
         self.stats.links += 1;
         true
     }
 
-    /// Keep the list `sites`, emptied, for a block linked to later.
-    fn spare(spare: &mut Vec<Vec<Site>>, mut sites: Vec<Site>) {
-        if sites.capacity() > 0 {
-            sites.clear();
-            spare.push(sites);
+    /// Whether `link` is a link now: the code of its jump is in the region,
+    /// and the jump leads to its target.
+    fn leads(region: &Region, link: &Link) -> bool {
+        region.generation_of(link.jump) == Some(link.generation)
+            && i64::from(region.displacement(link.jump))
+                == link.target.wrapping_sub(link.jump + 5) as i64
+    }
+
+    /// Set the jump of `link` back to its stub, when it is a link now.
+    fn cut(region: &mut Region, stats: &mut Stats, link: &Link) {
+        if Self::leads(region, link) {
+            Self::point(region, link.jump, link.stub);
+            stats.unlinks += 1;
         }
     }
 
@@ -533,32 +542,14 @@ impl Jit {
         region.patch(jump + 1, &displacement.to_le_bytes());
     }
 
-    /// Forget the code from `start` to `end`, which the region dropped: a
-    /// jump of the code that stays and that is linked into it goes back to
-    /// its stub, a jump inside it is no code any more, and the jump cache is
-    /// emptied.
-    fn drop_code(&mut self, start: u64, end: u64) {
-        let dropped = start..end;
-        let region = &mut self.region;
-        let stats = &mut self.stats;
-        let spare = &mut self.spare;
-        self.incoming.retain(|target, sites| {
-            if dropped.contains(target) {
-                for site in sites.iter() {
-                    if !dropped.contains(&site.jump) {
-                        Self::point(region, site.jump, site.stub);
-                        stats.unlinks += 1;
-                    }
-                }
-            } else {
-                sites.retain(|site| !dropped.contains(&site.jump));
-                if !sites.is_empty() {
-                    return true;
-                }
-            }
-            Self::spare(spare, std::mem::take(sites));
-            false
-        });
+    /// Forget the code of the part `part`, which the region dropped: a jump
+    /// of the code that stays and that is linked into it goes back to its
+    /// stub, and the jump cache is emptied. A jump inside the part is no code
+    /// any more, and `cut` leaves it alone.
+    fn drop_code(&mut self, part: usize) {
+        for links in [&mut self.links[part], &mut self.retired[part]] {
+            links.take_all(|link| Self::cut(&mut self.region, &mut self.stats, link));
+        }
         self.clear_jumps();
     }
 
@@ -566,13 +557,7 @@ impl Jit {
     /// stub, and drop the entries of the jump cache that name it: its
     /// block is gone or holds other code now.
     pub fn unlink_to(&mut self, address: u64) {
-        if let Some(sites) = self.incoming.remove(&address) {
-            for site in &sites {
-                Self::point(&mut self.region, site.jump, site.stub);
-                self.stats.unlinks += 1;
-            }
-            Self::spare(&mut self.spare, sites);
-        }
+        self.cut_links(address);
         for entry in self.jump.iter() {
             if entry.get().code == address {
                 entry.set(JumpEntry::EMPTY);
@@ -580,25 +565,92 @@ impl Jit {
         }
     }
 
-    /// Set every linked jump back to its stub and empty the jump cache: the
-    /// code of the memory changed, or blocks were dropped.
-    pub fn unlink_all(&mut self) {
-        // The lists keep their memory for the links that follow (card
-        // #1282): a boot unlinks at every epoch, and freeing them was 1.6
-        // % of it at one vCPU (3e DESIGN.md P3a).
-        for (_, sites) in self.incoming.drain() {
-            for site in &sites {
-                Self::point(&mut self.region, site.jump, site.stub);
-                self.stats.unlinks += 1;
-            }
-            Self::spare(&mut self.spare, sites);
+    /// `unlink_to` for code that the jump cache does not name: no block was
+    /// filled into it for that code since it was emptied last.
+    pub fn drop_links(&mut self, address: u64) {
+        debug_assert!(
+            self.jump_targets().all(|code| code != address),
+            "the jump cache names the code at {address:#x}"
+        );
+        self.cut_links(address);
+    }
+
+    fn cut_links(&mut self, address: u64) {
+        let Some(part) = self.region.part_of(address) else {
+            return;
+        };
+        for links in [&mut self.links[part], &mut self.retired[part]] {
+            links.take(address, |link| {
+                Self::cut(&mut self.region, &mut self.stats, link);
+            });
         }
+    }
+
+    /// Set every linked jump back to its stub and empty the jump cache: the
+    /// code of the memory changed, or every block is dropped.
+    pub fn unlink_all(&mut self) {
+        // The logs keep their memory for the links that follow (card
+        // #1282): a boot unlinks at every epoch.
+        for links in self.links.iter_mut().chain(&mut self.retired) {
+            links.take_all(|link| Self::cut(&mut self.region, &mut self.stats, link));
+        }
+        self.retired_part = self.retired.len();
         self.clear_jumps();
+    }
+
+    /// Empty the jump cache now, and leave every link of now to
+    /// `unlink_some`: the owner starts to drop blocks, and wants to see which
+    /// of the others still run. Until it is cut a link leads to its block as
+    /// before, so the owner keeps each block whole until it dropped the links
+    /// to it (`drop_links`). When links of the call before are left, those
+    /// are cut first, and the links of now stay. The work does not grow with
+    /// the count of links (card #2967: cutting them all took up to 39 ms).
+    pub fn retire_links(&mut self) {
+        self.clear_jumps();
+        if self.retired.iter().all(LinkSet::is_empty) {
+            std::mem::swap(&mut self.links, &mut self.retired);
+            self.retired_part = 0;
+        }
+    }
+
+    /// Cut at most `most` of the links that `retire_links` left.
+    pub fn unlink_some(&mut self, most: usize) {
+        let mut left = most;
+        while left > 0
+            && let Some(links) = self.retired.get_mut(self.retired_part)
+        {
+            left -= links.take_some(left, |link| {
+                Self::cut(&mut self.region, &mut self.stats, link);
+            });
+            if links.is_empty() {
+                self.retired_part += 1;
+            }
+        }
+    }
+
+    /// The code that each linked jump leads to, for the tests of an owner.
+    pub fn link_targets(&self) -> impl Iterator<Item = u64> {
+        self.links
+            .iter()
+            .chain(&self.retired)
+            .flat_map(LinkSet::entries)
+            .filter(|link| Self::leads(&self.region, link))
+            .map(|link| link.target)
+    }
+
+    /// The code that each entry of the jump cache names which can hit, in
+    /// any address space, for the tests of an owner.
+    pub fn jump_targets(&self) -> impl Iterator<Item = u64> {
+        self.jump
+            .iter()
+            .map(Cell::get)
+            .filter(|entry| entry.key & JUMP_GENERATIONS == self.jump_generation.get())
+            .map(|entry| entry.code)
     }
 
     /// The count of jumps that are linked now.
     pub fn linked(&self) -> usize {
-        self.incoming.values().map(Vec::len).sum()
+        self.link_targets().count()
     }
 
     /// Empty the jump cache: the translation of virtual addresses changed.
@@ -816,8 +868,8 @@ impl Jit {
             Some(base) => base,
             None => {
                 // H13c: the code of the next part goes.
-                if let Some((start, end)) = self.region.advance() {
-                    self.drop_code(start, end);
+                if let Some(part) = self.region.advance() {
+                    self.drop_code(part);
                     self.stats.resets += 1;
                 }
                 self.region.next(len).ok_or(Refused::Size)?

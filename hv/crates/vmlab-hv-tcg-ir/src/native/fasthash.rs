@@ -9,13 +9,123 @@
 //! from its description: each word is added in, rotated, and multiplied by
 //! an odd constant.
 
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 
 /// A `HashMap` with [`FastHasher`].
 pub type FastMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 /// A `HashSet` with [`FastHasher`].
 pub type FastSet<K> = std::collections::HashSet<K, BuildHasherDefault<FastHasher>>;
+
+/// The maps of a `SplitMap`, a power of two.
+const SPLITS: usize = 64;
+
+/// A map for the many blocks of a CPU, cut into `SPLITS` maps by the hash of
+/// the key. A `HashMap` that is full moves every entry at one insert, which
+/// stopped a vCPU for 2 to 7 ms at half a million blocks (card #2967); here
+/// that insert moves the entries of one of the maps.
+#[derive(Clone, Debug)]
+pub struct SplitMap<K, V, S = BuildHasherDefault<FastHasher>> {
+    maps: Box<[std::collections::HashMap<K, V, S>]>,
+    len: usize,
+}
+
+impl<K, V, S: Default> Default for SplitMap<K, V, S> {
+    fn default() -> Self {
+        Self {
+            maps: (0..SPLITS)
+                .map(|_| std::collections::HashMap::default())
+                .collect(),
+            len: 0,
+        }
+    }
+}
+
+impl<K: Eq + Hash, V, S: BuildHasher + Default> SplitMap<K, V, S> {
+    /// The map of `key`. A map picks the bucket by the low bits of the hash
+    /// and tells keys apart by the seven highest.
+    #[inline]
+    fn split(&self, key: &K) -> usize {
+        (S::default().hash_one(key) >> 48) as usize & (SPLITS - 1)
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub fn get(&self, key: &K) -> Option<&V> {
+        self.maps[self.split(key)].get(key)
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.maps[self.split(key)].get_mut(key)
+    }
+
+    /// Put `value` in under `key`. The value that was there.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        let before = self.maps[self.split(&key)].insert(key, value);
+        self.len += usize::from(before.is_none());
+        before
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let value = self.maps[self.split(key)].remove(key);
+        self.len -= usize::from(value.is_some());
+        value
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.maps.iter().flat_map(|map| map.values())
+    }
+}
+
+impl<K, V, S> IntoIterator for SplitMap<K, V, S> {
+    type Item = (K, V);
+    type IntoIter = SplitIter<K, V, S>;
+
+    fn into_iter(self) -> SplitIter<K, V, S> {
+        SplitIter {
+            left: self.len,
+            now: None,
+            maps: self.maps.into_vec().into_iter(),
+        }
+    }
+}
+
+/// The entries of a `SplitMap`, which frees each of its maps when their
+/// entries are taken.
+#[derive(Debug)]
+pub struct SplitIter<K, V, S = BuildHasherDefault<FastHasher>> {
+    maps: std::vec::IntoIter<std::collections::HashMap<K, V, S>>,
+    now: Option<std::collections::hash_map::IntoIter<K, V>>,
+    left: usize,
+}
+
+impl<K, V, S> Iterator for SplitIter<K, V, S> {
+    type Item = (K, V);
+
+    fn next(&mut self) -> Option<(K, V)> {
+        loop {
+            if let Some(entry) = self.now.as_mut().and_then(Iterator::next) {
+                self.left -= 1;
+                return Some(entry);
+            }
+            self.now = Some(self.maps.next()?.into_iter());
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<K, V, S> ExactSizeIterator for SplitIter<K, V, S> {}
 
 /// The multiplier: an odd constant with its bits spread, the fractional part
 /// of the golden ratio.
@@ -89,6 +199,37 @@ impl Hasher for FastHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card #2967: the insert that made the map of a store grow moved every
+    /// block of it.
+    #[test]
+    fn a_split_map_holds_what_a_map_holds_and_grows_a_part_at_a_time() {
+        const KEYS: u64 = 100_000;
+        let mut split: SplitMap<(u64, u32), u64> = SplitMap::default();
+        let mut whole: FastMap<(u64, u32), u64> = FastMap::default();
+        for n in 0..KEYS {
+            let key = (n * 20 % (KEYS * 16), (n % 3) as u32);
+            assert_eq!(split.insert(key, n), whole.insert(key, n));
+            if n % 5 == 0 {
+                let gone = (n * 4, 0);
+                assert_eq!(split.remove(&gone), whole.remove(&gone));
+            }
+        }
+        assert_eq!(split.len(), whole.len());
+        assert!(!split.is_empty());
+        for (key, value) in &whole {
+            assert_eq!(split.get(key), Some(value));
+            assert_eq!(split.get_mut(key), Some(&mut value.clone()));
+        }
+        let sum = |values: &mut dyn Iterator<Item = &u64>| values.sum::<u64>();
+        assert_eq!(sum(&mut split.values()), sum(&mut whole.values()));
+        // One map that grows moves a few times its share of the entries.
+        let most = split.maps.iter().map(|map| map.len()).max();
+        assert!(most.is_some_and(|most| most < 4 * split.len() / SPLITS));
+        let entries = split.into_iter();
+        assert_eq!(entries.len(), whole.len());
+        assert_eq!(entries.collect::<FastMap<_, _>>(), whole);
+    }
 
     #[test]
     fn equal_keys_hash_equal_and_near_keys_spread() {

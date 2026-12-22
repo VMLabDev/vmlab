@@ -1951,6 +1951,96 @@ fn a_full_region_drops_the_part_written_longest_ago_and_the_links_into_it() {
     assert_eq!((code, context.budget, context.chained), (CHAIN, 8, 2));
 }
 
+/// Card #2967: a turn of a block store that cut every link stopped the vCPU
+/// for up to 39 ms.
+#[test]
+fn retired_links_are_cut_a_few_at_a_time_and_at_once_before_a_block_goes() {
+    const BLOCKS: usize = 1000;
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let relative = NextPc::Relative(word(4));
+    let mut blocks: Vec<Looping> = (0..BLOCKS).map(|_| Looping::new()).collect();
+    let entries: Vec<Entry> = blocks
+        .iter_mut()
+        .map(|block| block.compile(&mut jit, relative, 9))
+        .collect();
+    assert!(entries.iter().all(|entry| jit.current(entry)));
+    // A ring: each block goes on to the next one.
+    for n in 0..BLOCKS {
+        assert!(jit.link(&entries[n], 0, &entries[(n + 1) % BLOCKS]));
+    }
+    let pc = 0x4000_0100u64;
+    jit.fill(pc, 9, &entries[7]);
+    jit.retire_links();
+    // Nothing is cut yet, and the jump cache names no block.
+    assert_eq!((jit.linked(), jit.stats.unlinks), (BLOCKS, 0));
+    assert_eq!(jit.jump_target(pc, 9), None);
+    assert_eq!(jit.jump_targets().count(), 0);
+    let mut slots = [0u128, u128::from(pc), 0];
+    let (code, context) = blocks[4].run(&jit, &entries[4], &mut slots, 3);
+    assert_eq!((code, context.chained), (BUDGET, 3));
+    // Block 7 goes: 6 leaves at its stub, and 5 still goes on to 6.
+    jit.drop_links(entries[7].address);
+    assert_eq!((jit.linked(), jit.stats.unlinks), (BLOCKS - 1, 1));
+    assert!(jit.link_targets().all(|code| code != entries[7].address));
+    let (code, context) = blocks[4].run(&jit, &entries[4], &mut slots, 10);
+    assert_eq!((code, context.budget, context.chained), (CHAIN, 7, 3));
+    // The others go a few at a time, and a new link stays.
+    assert!(jit.link(&entries[6], 0, &entries[8]));
+    let mut linked = jit.linked();
+    while linked > 1 {
+        jit.unlink_some(64);
+        let left = jit.linked();
+        assert!(linked - left <= 64 && left < linked, "{linked} to {left}");
+        linked = left;
+    }
+    assert_eq!(jit.link_targets().collect::<Vec<_>>(), [entries[8].address]);
+    let (code, context) = blocks[6].run(&jit, &entries[6], &mut slots, 10);
+    assert_eq!((code, context.chained), (CHAIN, 2));
+    // A second call while links of the first are left cuts those first.
+    assert!(jit.link(&entries[1], 0, &entries[2]));
+    jit.retire_links();
+    assert!(jit.link(&entries[2], 0, &entries[3]));
+    jit.retire_links();
+    jit.unlink_some(1 << 20);
+    assert_eq!(jit.link_targets().collect::<Vec<_>>(), [entries[3].address]);
+    // Changed code cuts them all, retired or not.
+    jit.retire_links();
+    assert!(jit.link(&entries[1], 0, &entries[2]));
+    jit.unlink_all();
+    assert_eq!(jit.linked(), 0);
+}
+
+/// Card #2967: a full region that dropped a quarter of its code cut the
+/// links into 64 MiB at once.
+#[test]
+fn a_large_region_drops_a_small_part_with_the_retired_links_into_it() {
+    let mut jit = Jit::with_capacity(32 << 20).expect("a code region");
+    let relative = NextPc::Relative(word(4));
+    let mut first = Looping::new();
+    let mut second = Looping::new();
+    let mut filler = Looping::new();
+    let to_first = first.compile(&mut jit, relative, 9);
+    let mut bytes = 0;
+    while filler.compile(&mut jit, relative, 9).generation == to_first.generation {
+        bytes = jit.stats.bytes;
+    }
+    assert!(bytes <= 4 << 20, "{bytes} bytes in one part");
+    let to_second = second.compile(&mut jit, relative, 9);
+    assert!(jit.link(&to_second, 0, &to_first));
+    assert!(jit.link(&to_first, 0, &to_second));
+    jit.retire_links();
+    while jit.stats.resets == 0 {
+        filler.compile(&mut jit, relative, 9);
+    }
+    // The first part went with its code: the link into it is cut, and the
+    // one out of it is none any more.
+    assert!(!jit.current(&to_first) && jit.current(&to_second));
+    assert_eq!((jit.linked(), jit.stats.unlinks), (0, 1));
+    let mut slots = [0u128, 0x4000_0100, 0];
+    let (code, context) = second.run(&jit, &to_second, &mut slots, 10);
+    assert_eq!((code, context.budget), (CHAIN, 9));
+}
+
 #[test]
 fn the_jump_cache_serves_its_pc_and_its_key_and_is_dropped_with_the_region() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
