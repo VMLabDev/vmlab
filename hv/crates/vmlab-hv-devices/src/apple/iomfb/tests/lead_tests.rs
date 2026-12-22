@@ -7,6 +7,7 @@
 //! facts, nothing copied.
 
 use super::*;
+use crate::apple::afk::edid;
 use lead::{Group, Lead};
 
 /// Every callback that the model can make, in an order of ours (mark D).
@@ -472,8 +473,10 @@ fn linux_answers_every_callback_of_the_full_list() {
     assert_eq!(key_at(&connected.input, 0), "vmlab,connected");
     assert_eq!(le32(&connected.input, KEY), 1);
     let name = one(&boot, "D567");
-    assert_eq!(key_at(&name.input, 0), "vmlab,display");
-    assert_eq!(key_at(&name.input, KEY), "vmlab");
+    // The UUID of the display, without which the window server of 13.5
+    // turns no display on (stop G161).
+    assert_eq!(key_at(&name.input, 0), "IOMFBUUID");
+    assert_eq!(key_at(&name.input, KEY), edid::uuid());
 
     // What is published on the pipeline.
     let number = one(&boot, "D102");

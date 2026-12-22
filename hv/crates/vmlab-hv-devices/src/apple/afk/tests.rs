@@ -741,6 +741,15 @@ fn the_edid_agrees_with_the_mode_list() {
     assert!(e[42..54].iter().all(|b| *b == 1));
 }
 
+/// Stop G161 (card #2973): the UUID of the display is the EDID's bytes 8
+/// to 23 with the serial number as zeros, in the groups of a UUID.
+#[test]
+fn the_uuid_of_the_display_is_the_start_of_its_edid() {
+    assert_eq!(edid::uuid(), "59AC2800-0000-0000-0024-0104A2351E78");
+    let edid = edid::edid();
+    assert_ne!(edid[12..16], [0; 4], "the serial number that it leaves out");
+}
+
 #[test]
 fn both_rings_wrap_and_every_command_is_answered() {
     let mut ap = Ap::new();

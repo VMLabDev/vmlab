@@ -44,13 +44,15 @@
 //! `D126`, `D127` and `D128` are one transfer: a list names all three,
 //! side by side, and both dictionaries go where they stand.
 //!
-//! What is published (group c) is ours (mark D), except the timing mode ID:
-//! no text names another key of a real firmware. A key of ours starts with
+//! What is published (group c) is ours (mark D), except the timing mode ID
+//! and the display's UUID: no text names another key of a real firmware. A key of ours starts with
 //! `vmlab,`, so that nothing reads it as a fact of a firmware. The record
 //! of YC5 and the trace of YC7 are to replace them.
 //!
 //! With no display connected (card YC3) groups c and h are not made: they
 //! say what the display is.
+
+use crate::apple::afk::edid;
 
 use super::{CHUNK, Callback, KEY, Outgoing, V13_5, dict, elements, table, wire_tag};
 
@@ -136,6 +138,11 @@ pub fn answers_true(callback: Callback) -> bool {
 /// The key of the timing mode ID, which T2's experiment waits for after a
 /// mode set.
 pub const KEY_TIMING_MODE: &str = "DPTimingModeId";
+/// The key of the display's UUID ([`edid::uuid`]). Without it the window
+/// server of 13.5 reads the modes of the display and never turns it on: no
+/// `A472`, `A412` or swap (stop G161, card #2973, mark TR). The name is that
+/// of a public registry dump of a T8103 machine.
+pub const KEY_UUID: &str = "IOMFBUUID";
 /// Keys of ours (mark D). The dictionary of a property callback is the
 /// size of the image under a key of ours, not `DisplayAttributes`: the
 /// letters of these callbacks have none for a bool or an array, so a second
@@ -143,10 +150,7 @@ pub const KEY_TIMING_MODE: &str = "DPTimingModeId";
 pub const KEY_IMAGE: &str = "vmlab,image";
 pub const KEY_CONNECTED: &str = "vmlab,connected";
 pub const KEY_MODES: &str = "vmlab,modes";
-pub const KEY_DISPLAY: &str = "vmlab,display";
 pub const KEY_REMOVED: &str = "vmlab,removed";
-/// The value of [`KEY_DISPLAY`].
-pub const DISPLAY: &str = "vmlab";
 /// The object of the service properties: the framebuffer service, the one
 /// object that T4 compares a code with.
 pub const OBJECT: &str = "IOMF";
@@ -333,7 +337,7 @@ pub fn packet(callback: Callback, facts: Facts) -> Option<Outgoing> {
         ]
         .concat(),
         SetPropertyBool => [key(KEY_CONNECTED), 1u32.to_le_bytes().to_vec()].concat(),
-        SetPropertyStr => [key(KEY_DISPLAY), key(DISPLAY)].concat(),
+        SetPropertyStr => [key(KEY_UUID), key(&edid::uuid())].concat(),
         // Connected, and the block of 13.5 as zeros (mark D): T4 reads the
         // first eight bytes as one number, connected or not.
         HotPlug => [1u32.to_le_bytes().to_vec(), vec![0; HOTPLUG_BLOCK]].concat(),

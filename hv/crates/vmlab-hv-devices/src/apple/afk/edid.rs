@@ -102,6 +102,20 @@ pub fn vendor() -> u16 {
         .fold(0, |id, c| (id << 5) | u16::from(c - b'A' + 1))
 }
 
+/// The UUID of the display (stop G161, card #2973): the 16 bytes of the EDID
+/// from the vendor to the gamma, with the serial number as zeros, written as
+/// a UUID. Three displays of public registry dumps have it in this form
+/// (the report of the card names the dumps).
+pub fn uuid() -> String {
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&edid()[8..24]);
+    id[4..8].fill(0);
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    [&id[..4], &id[4..6], &id[6..8], &id[8..10], &id[10..]]
+        .map(hex)
+        .join("-")
+}
+
 /// The EDID: one base block.
 pub fn edid() -> Vec<u8> {
     let mut e = vec![0u8; BLOCK];
