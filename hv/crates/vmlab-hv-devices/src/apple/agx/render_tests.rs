@@ -1200,6 +1200,85 @@ fn a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts() {
     }
 }
 
+/// The halves that the raw clear of [`half_float_target`] writes.
+const HALVES: [u16; 4] = [0x3c00, 0xc000, 0x3555, 0x7bff];
+
+/// Mesa's `mov r0, u6`, `mov r1, u7`, `st_tile` of `i16`, `stop`: the main
+/// part of the clear of `r16g16b16a16_uint` in the corpus. Its preamble only
+/// clamps the colour into `u6` and `u7`, which a uniform word fills here.
+fn raw_i16_code() -> Vec<u8> {
+    use vmlab_hv_agx::isa::Op;
+    let (code, main, _) = corpus_program("r16g16b16a16_uint", "clear");
+    assert_eq!(main, 0);
+    let ops: Vec<Op> = vmlab_hv_agx::program::decode_run(&code, "main")
+        .unwrap()
+        .iter()
+        .map(|i| i.op)
+        .collect();
+    assert_eq!(ops, [Op::Mov, Op::Mov, Op::StTile, Op::Stop]);
+    code
+}
+
+/// The scene's linear target made `r16g16b16a16_float`, with Mesa's
+/// end-of-tile store of that format and the raw clear of [`HALVES`]
+/// ([`raw_i16_code`]). The stride is the row.
+fn half_float_target(scene: &Scene) {
+    let stride = WIDTH * 8;
+    let pbe = target::encode_pbe(
+        values::R16G16B16A16,
+        values::FLOAT,
+        RGBA,
+        WIDTH,
+        HEIGHT,
+        LINEAR,
+        Layout::Linear { stride },
+    );
+    write(scene, PBE0, &pbe);
+    let (code, main, preamble) = corpus_program("r16g16b16a16_float", "store");
+    write(scene, EOT_CODE, &code);
+    let pbe_word = target::encode_texture_word(0, 1, PBE0);
+    write(
+        scene,
+        EOT_WORDS,
+        &program_words(&[pbe_word], EOT_CODE, main, preamble),
+    );
+    write(scene, BG_CODE, &raw_i16_code());
+    let colour: Vec<u8> = HALVES.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(scene, CLEAR, &colour);
+    let uniform = target::encode_uniform_word(12, 4, CLEAR);
+    write(
+        scene,
+        BG_WORDS,
+        &program_words(&[uniform], BG_CODE, 0, None),
+    );
+}
+
+/// The halves of pixel (`x`, `y`) of the target of [`half_float_target`].
+fn halves_at(scene: &Scene, x: u32, y: u32) -> [u16; 4] {
+    let bytes = read(scene, LINEAR + u64::from((y * WIDTH + x) * 8), 8);
+    std::array::from_fn(|c| u16::from_le_bytes([bytes[2 * c], bytes[2 * c + 1]]))
+}
+
+/// G45 of macos-m1 (card #2932): a background program that clears a target
+/// of 16-bit floats with a raw `i16` store ([`half_float_target`]) arrives
+/// in guest RAM as the halves its registers held.
+#[test]
+fn a_raw_i16_clear_of_a_half_float_target_arrives_in_guest_ram_as_its_halves() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            assert_eq!(halves_at(&scene, x, y), HALVES, "({x}, {y})");
+        }
+    }
+}
+
 /// Where the metadata of the compressed targets of GZ11e L10 is: free
 /// bytes of the USC page.
 const GL_META: u64 = USC_PAGE + 0x3800;
