@@ -299,7 +299,7 @@ fn vm_with_floppy(
     );
     let on_vmlab = script.vmlab_hv;
     vm.set_host_config(crate::config::host::HostConfig::parse(
-        "import <vmlab-host.wcl>\nhost { apple_smc_osk = \"TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST\" }",
+        "import <vmlab-host.wcl>\nhost { apple { smc_osk = \"TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST\" } }",
         "<test>",
     ).unwrap());
     let hv = FakeHypervisor::new(script);
@@ -5548,6 +5548,37 @@ async fn apple_smc_preflight_refuses_the_whole_lab_before_any_boot() {
     );
     assert!(!linux.run_dir().exists());
     assert!(!mac.run_dir().exists());
+}
+
+/// Card #2915: a macos-m1 VM gets the host config's PMP device name at each
+/// launch, none where the host sets none, and no other VM gets it. "ZZZ" is
+/// a placeholder of ours, not the real name, which vmlab never ships.
+#[tokio::test]
+async fn a_macos_m1_vm_takes_the_pmp_clpc_name_from_the_host_config() {
+    use vmlab_hv_proto::machine::ApplePmpName;
+    const MAC: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "macos-m1" board = "j274" disk = 10GiB }"#;
+    const ASAHI: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB }"#;
+    let host = |body: &str| {
+        crate::config::host::HostConfig::parse(
+            &format!("import <vmlab-host.wcl>\nhost {{ {body} }}"),
+            "<test>",
+        )
+        .unwrap()
+    };
+    let set = r#"apple { pmp_clpc_name = "ZZZ" }"#;
+    for (decl, config, expected) in [
+        (MAC, set, Some(ApplePmpName::new("ZZZ"))),
+        (MAC, "", None),
+        (ASAHI, set, None),
+    ] {
+        let dirs = Dirs::new();
+        let (mut vm, hv) = vm(&dirs, decl, Script::healthy());
+        vm.set_host_config(host(config));
+        let (cbs, _observed) = callbacks();
+        start_vm(&vm, cbs).await.expect("start");
+        vm.stop(true).await.expect("stop");
+        assert_eq!(hv.launched_clpc_names(), [expected], "{decl} {config}");
+    }
 }
 
 /// A guest reset on vmlab-hv happens in place (PRD §22): the same process

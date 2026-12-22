@@ -179,6 +179,52 @@ pub struct MachineDescription {
     /// no repeater. Only with `apple_typec_host`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apple_usb2_repeater_gate: bool,
+    /// The device name that the CLPC of macOS asks the PMP's device
+    /// information for (phase macos-m1, MS5j, card #2915): three printable
+    /// ASCII characters that the PMP model adds as a record of the second
+    /// list. It is a constant of Apple's kernel extensions, so it comes
+    /// from the user's host config and is a secret as the SMC key is: it
+    /// reaches vmlab-hv only in the description handed over through the
+    /// private pipe, and [`MachineDescription::redacted`] hides it.
+    /// Absent, the default: the CLPC does not start. Only the macOS boot of
+    /// an `apple` machine takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_pmp_clpc_name: Option<ApplePmpName>,
+}
+
+/// The PMP device name of [`MachineDescription::apple_pmp_clpc_name`]. Its
+/// `Debug` never shows the value; vmlab-hv checks its form at boot.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ApplePmpName(String);
+
+impl ApplePmpName {
+    /// The number of characters of the name.
+    pub const LEN: usize = 3;
+
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// The name's bytes when it is exactly [`Self::LEN`] printable ASCII
+    /// characters; `None` otherwise.
+    pub fn bytes(&self) -> Option<[u8; Self::LEN]> {
+        let bytes: [u8; Self::LEN] = self.0.as_bytes().try_into().ok()?;
+        bytes
+            .iter()
+            .all(|byte| (0x20..=0x7e).contains(byte))
+            .then_some(bytes)
+    }
+}
+
+impl std::fmt::Debug for ApplePmpName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApplePmpName([redacted])")
+    }
 }
 
 /// An EPIC endpoint of the display coprocessor of an Apple machine that the
@@ -341,6 +387,15 @@ impl std::fmt::Debug for AppleSmc {
 }
 
 impl MachineDescription {
+    /// Whether the description holds a secret of the user's (the SMC key
+    /// or the PMP device name), so that vmlab hands it over through the
+    /// private pipe and never writes it to a file.
+    pub fn has_secrets(&self) -> bool {
+        self.applesmc.is_some() || self.apple_pmp_clpc_name.is_some()
+    }
+}
+
+impl MachineDescription {
     /// In-process shares on Arm virt still use anonymous guest RAM.
     pub fn uses_memfd_ram(&self) -> bool {
         matches!(self.machine, Machine::Pc | Machine::Apple(_))
@@ -384,6 +439,9 @@ impl MachineDescription {
         let mut description = self.clone();
         if let Some(smc) = &mut description.applesmc {
             smc.osk = "[redacted]".into();
+        }
+        if let Some(name) = &mut description.apple_pmp_clpc_name {
+            *name = ApplePmpName::new("[redacted]");
         }
         description
     }

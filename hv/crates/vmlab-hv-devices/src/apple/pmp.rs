@@ -36,8 +36,10 @@
 //!   comes and sends `Init1` only when each has a record. Their layout is
 //!   that of a real M1's shared memory at `Configure_Ack` (#2815's reading,
 //!   layout only); the names are the guest's own, the perf domains of its
-//!   tree's `/arm-io/pmgr` ([`device_information`]), and the rest is ours
-//!   (mark D). The other parts of the memory stay as the AP left them.
+//!   tree's `/arm-io/pmgr` ([`device_information`]), with the CLPC's
+//!   device name that the user sets in the host config (card #2915) as one
+//!   more record of the second list, and the rest is ours (mark D). The
+//!   other parts of the memory stay as the AP left them.
 //! - `Init1`, `Init2` and 0x100 are acknowledged with their two fields as
 //!   they came.
 //! - The AP's later requests 0x204, 0x208, 0x20a and 0x20c are acknowledged
@@ -147,9 +149,13 @@ pub const PERF_DOMAIN_NAME: usize = 0xc;
 /// second, in the order of the tree, the names cut to their fields. The
 /// tags and numbers of the first list's entries are ours (mark D): `d`,
 /// the record's and the entry's digits and `x`, and 0x100 plus 0x10 times
-/// the record plus the entry. Empty when the property names no domain: the
-/// model then writes nothing.
-pub fn device_information(perf_domains: &[u8]) -> Vec<u8> {
+/// the record plus the entry. `clpc_name`, the user's PMP device name for
+/// the CLPC (card #2915, MS5j of MS5-REPORT.md), is one more record of the
+/// second list, after the tree's: `AppleT8103CLPCv3` asks `ApplePMP` for it
+/// and starts only when it is there (S38 of MS5i). The order of the
+/// records does not matter (MS5i F4). Empty when the property names no
+/// domain: the model then writes nothing, the name or not.
+pub fn device_information(perf_domains: &[u8], clpc_name: Option<[u8; 3]>) -> Vec<u8> {
     let name = |record: &[u8], limit: usize| {
         let field = &record[PERF_DOMAIN_NAME..];
         let len = field
@@ -172,6 +178,7 @@ pub fn device_information(perf_domains: &[u8]) -> Vec<u8> {
     if domains.is_empty() && nodes.is_empty() {
         return Vec::new();
     }
+    nodes.extend(clpc_name.map(|name| name.to_vec()));
     let mut info = vec![0; DEVICE_INFO_SIZE];
     for (n, name) in domains.iter().take(DOMAIN_SLOTS).enumerate() {
         let at = n * DOMAIN_RECORD;

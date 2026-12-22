@@ -109,7 +109,9 @@ The profile declares no GPU: a guest with Asahi's GPU driver and Mesa's
 DOC
 
   p <<'DOC'
-`macos-m1` is macOS on the same machine (phase macos-m1). The machine boots
+`macos-m1` is macOS on the same machine (phase macos-m1). Its second CPU
+cluster takes work only when the host config's `apple { pmp_clpc_name }` is
+set (see [Host configuration](ref_host)). The machine boots
 the macOS boot set that its template carries, not an m1n1 Mach-O: an `m1n1`
 beside the profile is refused, and so are a `gpu {}` and a `display`. The
 machine's screen is the board's boot framebuffer, on which the kernel

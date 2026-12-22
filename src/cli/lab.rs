@@ -368,6 +368,9 @@ pub fn cmd_up(
         let file = super::validate::validate_current()?;
         let (name, root) = current_lab()?;
         let picked = |vm: &crate::config::model::Vm| vms.is_empty() || vms.contains(&vm.name);
+        for warning in crate::config::host::HostConfig::deprecations() {
+            eprintln!("WARNING: {warning}");
+        }
         for warning in super::validate::gpu_warnings(&file, picked) {
             eprintln!("WARNING: {warning}");
         }
