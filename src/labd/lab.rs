@@ -85,7 +85,9 @@ impl UpRestarts {
             reported: Default::default(),
             output,
         });
-        self.machines.lock_recover().insert(name.clone(), progress.clone());
+        self.machines
+            .lock_recover()
+            .insert(name.clone(), progress.clone());
         self.tasks.lock_recover().spawn(async move {
             progress.report(&name);
             while resets.changed().await.is_ok() {
@@ -2571,7 +2573,8 @@ impl LabRuntime {
     ) -> Result<()> {
         // The instance that booted: a reload may have rebuilt it (§7.1).
         let m = self.machine(name)?;
-        self.run_first_boot(&m, output, &UpRestarts::default()).await
+        self.run_first_boot(&m, output, &UpRestarts::default())
+            .await
     }
 
     /// What the running network knows about `scope`'s machines — the only
@@ -3265,7 +3268,10 @@ impl LabRuntime {
                     let start = tokio::time::Instant::now();
                     // Exclude the history of an already running machine.
                     let previous = if wait_ready {
-                        me.machine(&n)?.reset_watch().await.map(|rx| (*rx.borrow(), rx.clone()))
+                        me.machine(&n)?
+                            .reset_watch()
+                            .await
+                            .map(|rx| (*rx.borrow(), rx.clone()))
                     } else {
                         None
                     };
@@ -3440,10 +3446,11 @@ impl LabRuntime {
         }
         let names: Vec<&str> = pending.iter().map(|m| m.name()).collect();
         output(format!("waiting for {} to be ready\n", names.join(", ")));
-        let results = futures::future::join_all(pending.iter().map(|m| async {
-            restarts.finish(m.name(), m.wait_ready(m.ready_timeout()).await)
-        }))
-        .await;
+        let results =
+            futures::future::join_all(pending.iter().map(|m| async {
+                restarts.finish(m.name(), m.wait_ready(m.ready_timeout()).await)
+            }))
+            .await;
         let failed: Vec<String> = results
             .into_iter()
             .filter_map(|r| r.err().map(|e| format!("{e:#}")))
@@ -3863,7 +3870,8 @@ impl LabRuntime {
             .provisions_wait_ready
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            let ready = until_cancelled(cancel, machine.wait_ready(machine.ready_timeout())).await?;
+            let ready =
+                until_cancelled(cancel, machine.wait_ready(machine.ready_timeout())).await?;
             restarts.finish(m, ready)?;
             // A Windows clone can be ready while specialize or OOBE still
             // runs; a step or autologon's restart then breaks setup (#1472).
@@ -3993,7 +4001,8 @@ impl LabRuntime {
         .map_err(anyhow::Error::msg)?;
 
         output(format!("first-boot: provisioning {name}...\n"));
-        let ready = m.wait_agent_up(m.ready_timeout())
+        let ready = m
+            .wait_agent_up(m.ready_timeout())
             .await
             .with_context(|| format!("first-boot {name}: agent did not come up"));
         restarts.finish(name, ready)?;
@@ -8315,10 +8324,12 @@ lab "t" {
         let events = m.resets.clone();
         let lab = lab_of(
             dir.path(),
-            &format!(r#"import <vmlab.wcl>
+            &format!(
+                r#"import <vmlab.wcl>
 lab "t" {{
   vm "t" {{ template = "x86_64/t" {setup} }}
-}}"#),
+}}"#
+            ),
             vec![Arc::new(m)],
         );
         // A requested reset arrives after the hook returns, during the wait.
@@ -8368,7 +8379,13 @@ lab "t" {{
 
     #[tokio::test(start_paused = true)]
     async fn up_wait_reports_restart_before_provisioning() {
-        let (out, result) = wait_during_setup(Duration::from_secs(2), 1, r#"provision "setup.ws" { }"#, false).await;
+        let (out, result) = wait_during_setup(
+            Duration::from_secs(2),
+            1,
+            r#"provision "setup.ws" { }"#,
+            false,
+        )
+        .await;
         result.unwrap();
         assert!(out.contains("t: guest restart #1 after 1s\n"), "{out}");
         assert_eq!(out.matches("guest restart").count(), 1);
@@ -8377,9 +8394,18 @@ lab "t" {{
 
     #[tokio::test(start_paused = true)]
     async fn up_wait_counts_restarts_when_provisioning_never_starts() {
-        let (out, result) = wait_during_setup(Duration::from_secs(60), 2, r#"provision "setup.ws" { }"#, false).await;
+        let (out, result) = wait_during_setup(
+            Duration::from_secs(60),
+            2,
+            r#"provision "setup.ws" { }"#,
+            false,
+        )
+        .await;
         assert_eq!(out.matches("guest restart").count(), 2);
-        assert_eq!(result.unwrap_err().to_string(), "t: not ready after 3s (guest restarts: 2)");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "t: not ready after 3s (guest restarts: 2)"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -8387,8 +8413,76 @@ lab "t" {{
         let (out, result) = wait_during_setup(Duration::from_secs(60), 1, "", true).await;
         assert_eq!(out.matches("guest restart").count(), 1);
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("first-boot t: agent did not come up"), "{error}");
+        assert!(
+            error.contains("first-boot t: agent did not come up"),
+            "{error}"
+        );
         assert!(error.contains("guest restarts: 1"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_resets_while_another_machine_provisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut a = Arc::into_inner(FakeMachine::never_ready("a", MachineKind::Vm, &sh)).unwrap();
+        a.ready_timeout = Duration::from_secs(3);
+        let events = a.resets.clone();
+        timed_script(dir.path(), "b", 0);
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+  vm "a" { template = "x86_64/t" }
+  vm "b" { template = "x86_64/t" provision "b.ws" { } }
+}"#,
+            vec![Arc::new(a), FakeMachine::new("b", MachineKind::Vm, &sh)],
+        );
+        let started = Arc::new(tokio::sync::Barrier::new(2));
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(move |_, _| {
+            let started = started.clone();
+            Box::pin(async move {
+                started.wait().await;
+                Ok(())
+            })
+        }));
+        let (sink, said) = numbered(&sh);
+        let output = Arc::new(move |line: String| {
+            if line.contains("b-begin") || line.contains("waiting for a to be ready") {
+                events.observe();
+            }
+            sink(line);
+        });
+        let err = lab.up_with(&[], true, output).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "--wait: a: not ready after 3s (guest restarts: 2)"
+        );
+        assert!(said_at(&said, "a: guest restart #1") < said_at(&said, "a: guest restart #2"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn up_wait_counts_resets_before_a_dependent_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let db = FakeMachine::never_ready("db", MachineKind::Vm, &sh);
+        let events = db.resets.clone();
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+  vm "db" { template = "x86_64/t" }
+  vm "app" { template = "x86_64/t" depends_on = ["db"] }
+}"#,
+            vec![db, FakeMachine::new("app", MachineKind::Vm, &sh)],
+        );
+        *lab.pre_provision.write().unwrap() = Some(Arc::new(move |_, _| {
+            events.observe();
+            Box::pin(async { Ok(()) })
+        }));
+        let (sink, said) = numbered(&sh);
+        let err = lab.up_with(&[], true, sink).await.unwrap_err();
+        assert!(err.to_string().contains("guest restarts: 1"), "{err}");
+        said_at(&said, "db: guest restart #1");
     }
 
     /// `up --wait` fails, naming the machine, when a guest does not become

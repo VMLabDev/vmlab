@@ -2946,7 +2946,13 @@ impl super::machine::Machine for VmInstance {
     }
 
     async fn reset_watch(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(self.running_control().await.ok()?.guest_resets()?.subscribe())
+        Some(
+            self.running_control()
+                .await
+                .ok()?
+                .guest_resets()?
+                .subscribe(),
+        )
     }
 
     async fn is_ready(&self) -> bool {
@@ -3300,7 +3306,9 @@ impl super::machine::Machine for VmInstance {
                 Duration::from_secs(10),
             )
             .await;
-        if result.is_err() && let Some(resets) = resets {
+        if result.is_err()
+            && let Some(resets) = resets
+        {
             resets.request(false);
         }
         result.map_err(|e| anyhow!("rebooting {}: {e}", self.cfg.name))

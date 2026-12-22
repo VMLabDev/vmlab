@@ -51,11 +51,15 @@ impl Default for GuestResets {
 
 impl GuestResets {
     pub fn request(&self, pending: bool) {
-        self.requested.store(pending, std::sync::atomic::Ordering::SeqCst);
+        self.requested
+            .store(pending, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn observe(&self) {
-        if !self.requested.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if !self
+            .requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             self.count.send_modify(|n| *n += 1);
         }
     }
