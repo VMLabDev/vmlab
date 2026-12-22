@@ -119,7 +119,7 @@ def clean_end(code, log, serial, asked):
     return None
 
 
-def folder_refusal(work):
+def folder_refusal(work, names=("base.img",)):
     """None when the disk may lie in `work` (C2), else why not."""
     work = work.resolve()
     if work == Path("/var/build/cache") or Path("/var/build/cache") in work.parents:
@@ -127,6 +127,7 @@ def folder_refusal(work):
     probe = work
     while not probe.exists():
         probe = probe.parent
+
     def git(*args):
         return subprocess.run(["git", "-C", probe, *args], capture_output=True,
                               env={**os.environ, "LC_ALL": "C"}, text=True, errors="replace")
@@ -137,13 +138,15 @@ def folder_refusal(work):
             if result.returncode == 128 and result.stderr.startswith("fatal: not a git repository (or any "):
                 return None
             return f"cannot check {work}: {result.stderr.strip()}"
-        result = git("check-ignore", "-q", work / "base.img")
+        for name in names:
+            path = work / name
+            result = git("check-ignore", "-q", "--", path)
+            if result.returncode == 1:
+                return f"{work} is in a git work tree that does not ignore {path}"
+            if result.returncode:
+                return f"cannot check {path}: {result.stderr.strip()}"
     except OSError as error:
         return f"cannot check {work}: {error}"
-    if result.returncode == 1:
-        return f"{work} is in a git work tree that does not ignore it"
-    if result.returncode:
-        return f"cannot check {work}: {result.stderr.strip()}"
     return None
 
 
@@ -338,7 +341,9 @@ def lock(path):
 
 
 def make(args):
-    if why := folder_refusal(args.work):
+    renders = ["none"] if args.render == "none" else ["none", args.render]
+    pass_names = [f"pass-{render.rsplit('/', 1)[-1]}.img" for render in renders]
+    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", *pass_names]):
         return why
     os.umask(0o077)
     work = args.work.resolve()
@@ -352,8 +357,8 @@ def make(args):
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
         source, facts = args.disk, []
-        for render in ["none"] if args.render == "none" else ["none", args.render]:
-            made = work / f"pass-{render.rsplit('/', 1)[-1]}.img"
+        for render, name in zip(renders, pass_names):
+            made = work / name
             passes.append(made)
             for number in range(1, args.tries + 1):
                 log = run / f"{made.stem}-{number}"
@@ -381,7 +386,7 @@ def make(args):
 
 
 def use(args):
-    if why := folder_refusal(args.out.parent):
+    if why := folder_refusal(args.out.parent, [args.out.name]):
         return why
     base = args.work / "base.img"
     if not base.exists():

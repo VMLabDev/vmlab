@@ -124,6 +124,24 @@ class Boots(unittest.TestCase):
         with mock.patch.dict(os.environ, FAKE_END=end), contextlib.redirect_stdout(io.StringIO()):
             return BASE.make(self.args)
 
+    def test_each_output_must_be_ignored_before_writing(self):
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.args.render = "/dev/dri/renderD9"
+        ignore = self.root / ".gitignore"
+        for name in ["base.img", "making.img", "base.json", "pass-none.img", "pass-renderD9.img"]:
+            with self.subTest(name=name):
+                ignore.write_text(f"/work/*\n!/work/{name}\n")
+                self.assertIn(name, BASE.make(self.args))
+                self.assertFalse(self.args.work.exists())
+        self.args.work.mkdir()
+        (self.args.work / "base.img").write_bytes(b"fake")
+        self.args.out = self.args.work / "custom.img"
+        ignore.write_text("/work/*\n!/work/custom.img\n")
+        self.assertIn("custom.img", BASE.use(self.args))
+        self.assertFalse(self.args.out.exists())
+        ignore.write_text("/work/custom.img\n")
+        self.assertIsNone(BASE.use(self.args))
+
     def test_a_panic_before_the_agent_answers_is_named(self):
         output = io.StringIO()
         with mock.patch.dict(os.environ, FAKE_END="early"), contextlib.redirect_stdout(output):
