@@ -426,6 +426,13 @@ fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
     assert_eq!(USC_EXEC_BASE, 0x108 + 8 + 6 * 8);
     assert_eq!(WIDTH, 0x30 + 8);
     assert_eq!(HEIGHT, WIDTH + 4);
+    // G86: `utile_config` as the kernel driver writes it, its sides in 16
+    // pixels, for the three tiles of the hardware and a word of none.
+    let config = |w: u32, h: u32| (w / 16) << 12 | (h / 16) << 14 | 1;
+    for size in [(32, 32), (32, 16), (16, 16)] {
+        assert_eq!(super::queue::tile_size(config(size.0, size.1)), Some(size));
+    }
+    assert_eq!(super::queue::tile_size(1), None);
     // The start operation of the scene points at the second block.
     let scene = Scene::new();
     let mut op = [0u8; 8];
@@ -3299,7 +3306,9 @@ fn a_triangle_reads_the_word_of_the_point_size_as_a_varying() {
 /// Mesa's forms: `mfsr` of `thread_in_threadgroup_x` and `_y` (the pair at
 /// `r0`), the tile load at that place with the bits `x1` and `y1` added,
 /// and the store of what it loaded at the tile offset `store`.
-fn tile_place_scene(utile_config: u32, x1: bool, y1: bool, store: u8) -> Scene {
+/// With `grid`, the pair is the place of the tile, `threadgroup_in_grid_x`
+/// and `_y` (G100).
+fn tile_place_scene(utile_config: u32, grid: bool, x1: bool, y1: bool, store: u8) -> Scene {
     use super::tilebuffer_tests::{GENERIC_TABLE, generic_eot};
     // The first corner, the next on x and the last on y: the whole target.
     let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
@@ -3357,9 +3366,10 @@ fn tile_place_scene(utile_config: u32, x1: bool, y1: bool, store: u8) -> Scene {
         &program_words(&before, EOT_CODE, 0, None),
     );
     let mut code = bytes(&[
-        "480c0000",         // pixwait 12, 0
-        "72003000",         // mfsr r0l, sr48
-        "72023100",         // mfsr r0h, sr49
+        "480c0000", // pixwait 12, 0
+        // mfsr r0l, sr0 or sr48, and mfsr r0h, sr1 or sr49
+        if grid { "72000000" } else { "72003000" },
+        if grid { "72020100" } else { "72023100" },
         "49900004fc048000", // ld_tile r4l_r4h_r5l_r5h, r0l_r0h, 1, 64, u8norm, xyzw
     ]);
     code.extend([u8::from(x1), u8::from(y1)]);
@@ -3387,7 +3397,7 @@ fn place_pattern(x: u32, y: u32) -> [u8; 4] {
 #[test]
 fn a_fragment_shader_reads_the_places_of_the_tile_that_it_names() {
     for (x1, y1) in [(false, false), (true, false), (false, true), (true, true)] {
-        let scene = tile_place_scene(2 << 12 | 1 << 14, x1, y1, 4);
+        let scene = tile_place_scene(2 << 12 | 1 << 14, false, x1, y1, 4);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {
             return;
@@ -3405,6 +3415,26 @@ fn a_fragment_shader_reads_the_places_of_the_tile_that_it_names() {
     }
 }
 
+/// G100 (card #2957), mark TR: `threadgroup_in_grid_x` and `_y` in a
+/// fragment program are the place of the tile, in tiles. The shader reads
+/// the pixel of its tile that the two name, so each tile of the second
+/// target has the colour of one pixel, another in each tile.
+#[test]
+fn a_fragment_shader_reads_the_place_of_its_tile() {
+    let scene = tile_place_scene(2 << 12 | 1 << 14, true, false, false, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[1], |x, y, _| {
+        let (tx, ty) = (x / 32, y / 16);
+        let [r, g, b, a] = place_pattern(tx * 32 + tx, ty * 16 + ty);
+        [b, g, r, a]
+    });
+}
+
 /// G86: a read of places of the tile is refused by name, with nothing
 /// written, when the job names no tile size, and when the program stores
 /// the target that it reads.
@@ -3414,7 +3444,7 @@ fn a_read_of_the_tile_outside_the_model_is_refused_by_name() {
         (0, 4, "tile size is not known"),
         (2 << 12 | 2 << 14, 0, "which the program stores"),
     ] {
-        let scene = tile_place_scene(utile_config, false, false, store);
+        let scene = tile_place_scene(utile_config, false, false, false, store);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         let notes = run_job_to(&scene, &mut renderer, false);
         assert!(notes.iter().any(|n| n.contains(why)), "{why}: {notes:?}");

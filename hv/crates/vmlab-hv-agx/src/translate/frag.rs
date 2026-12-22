@@ -855,6 +855,22 @@ impl Tx<'_> {
         Ok(self.m.emit(op::BITWISE_AND, &u32_type(), &[pixel, mask]))
     }
 
+    /// G100 (card #2957), mark TR: component `c` of the place of the
+    /// invocation's tile, in tiles: `threadgroup_in_grid` of a program that
+    /// is drawn as one rectangle a tile. It writes its image at 16 times
+    /// this place plus the pixel in the tile.
+    pub(super) fn tile_in_grid(&mut self, c: u32) -> Result<Id, String> {
+        let place = self.bindings.tile_place.ok_or(
+            "threadgroup_in_grid in a fragment program, of a render pass whose tile size is not known (G100)",
+        )?;
+        let size = [place.tile.0, place.tile.1][c as usize];
+        let pixel = self.pixel(c);
+        let shift = self.m.constant_u32(size.trailing_zeros());
+        Ok(self
+            .m
+            .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[pixel, shift]))
+    }
+
     /// G86: an `ld_tile` at an explicit place of the tile, mark TR. The
     /// coordinate pair and bits 64 (x) and 72 (y) added to it name a pixel
     /// of the invocation's own tile. The load reads the copy of the render

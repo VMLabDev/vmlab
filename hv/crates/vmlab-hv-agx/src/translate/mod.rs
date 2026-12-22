@@ -1537,6 +1537,10 @@ impl<'a> Tx<'a> {
                         Some(sr @ (48 | 49)) if self.stage == Stage::Fragment => {
                             self.pixel_in_tile(sr - 48).map_err(|w| bad(&w))?
                         }
+                        // G100: the place of the tile, in tiles.
+                        Some(sr @ (0 | 1)) if self.stage == Stage::Fragment => {
+                            self.tile_in_grid(sr).map_err(|w| bad(&w))?
+                        }
                         // GZ26b2b: the layer of the tile, which Mesa's
                         // background and end-of-tile programs of a
                         // layered render pass read
@@ -1568,7 +1572,7 @@ impl<'a> Tx<'a> {
                             .constant_u32(self.bindings.samples.max(1).trailing_zeros()),
                         sr => {
                             return Err(bad(&format!(
-                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread, backfacing and the subgroup registers of GD26",
+                                "special register {}: only thread_in_grid_x and _y, threadgroup_in_grid_z, in a fragment program threadgroup_in_grid_x and _y and thread_in_threadgroup_x and _y, samples_log2, internal_coverage_mask, input_sample_mask, is_active_thread, backfacing and the subgroup registers of GD26",
                                 sr.and_then(|v| enum_name(crate::isa::SR, v))
                                     .map_or_else(|| format!("{sr:?}"), str::to_string)
                             )));
