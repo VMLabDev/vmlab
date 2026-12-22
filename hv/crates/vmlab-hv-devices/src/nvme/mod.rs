@@ -31,6 +31,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
+use crate::apple::ans::recorder::Recorder;
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -136,6 +137,8 @@ pub(crate) struct CompletionQueues {
     mask: u32,
     intx_enabled: bool,
     pin_enabled: bool,
+    /// Card #2927, off by default.
+    recorder: Option<Arc<Recorder>>,
 }
 
 impl CompletionQueues {
@@ -147,6 +150,9 @@ impl CompletionQueues {
                     && (cq.vector >= 32 || self.mask & (1 << cq.vector) == 0)
             });
         self.irq.set_level(level && self.pin_enabled);
+        if let Some(recorder) = &self.recorder {
+            recorder.line(level && self.pin_enabled);
+        }
         level
     }
 
@@ -165,7 +171,11 @@ impl CompletionQueues {
         if head >= cq.size {
             return false;
         }
+        let consumed = (head + cq.size - cq.head) % cq.size;
         cq.head = head;
+        if let Some(recorder) = &self.recorder {
+            recorder.consume(qid, consumed);
+        }
         true
     }
 }
@@ -395,6 +405,7 @@ impl Nvme {
                 mask: 0,
                 intx_enabled: true,
                 pin_enabled: true,
+                recorder: None,
             })),
             table: [[0, 0, 0, 1]; VECTORS],
             pending: [false; VECTORS],
@@ -464,6 +475,11 @@ impl Nvme {
         }
         self.lba_format = 4;
         Ok(self)
+    }
+
+    /// Note each command of the linear queues in `recorder` (card #2927).
+    pub(crate) fn set_recorder(&mut self, recorder: Option<Arc<Recorder>>) {
+        self.cqs.lock().recorder = recorder;
     }
 
     /// Make the flush on the linear queues sync the image on a thread of
@@ -647,6 +663,9 @@ impl Nvme {
             return Linear::Done;
         }
         let mut command = Command::parse(&entry);
+        if let Some(recorder) = &self.cqs.lock().recorder {
+            recorder.start(qid, tag, command.opcode, command.cid);
+        }
         if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
             return Linear::Wait;
         }
@@ -690,7 +709,13 @@ impl Nvme {
         // the next flush starts the steps again.
         self.flushing = None;
         self.sqs = [None; IO_QUEUES + 1];
-        self.cqs.lock().queues = [None; IO_QUEUES + 1];
+        {
+            let mut cqs = self.cqs.lock();
+            cqs.queues = [None; IO_QUEUES + 1];
+            if let Some(recorder) = &cqs.recorder {
+                recorder.reset();
+            }
+        }
         self.events = 0;
         self.intms = 0;
         self.cc = 0;
@@ -1089,6 +1114,9 @@ impl Nvme {
             cq.phase = !cq.phase;
         }
         let interrupt = cq.interrupts.then_some(cq.vector);
+        if let Some(recorder) = &cqs.recorder {
+            recorder.complete(usize::from(sqid), cid, status);
+        }
         drop(cqs);
         if let Some(vector) = interrupt {
             self.notify(vector);

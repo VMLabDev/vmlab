@@ -662,6 +662,47 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
     assert_eq!(state["after_flush"], serde_json::json!([]));
 }
 
+/// Card #2927: the recorder tells a command that runs from one whose
+/// completion the guest has not consumed, and keeps the finished ones.
+#[test]
+fn the_recorder_names_where_a_command_waits() {
+    let mut rig = Rig::new();
+    let recorder = recorder::Recorder::new();
+    rig.ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart)
+        .with_recorder(Some(recorder.clone()));
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.stage(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    while recorder.summary().running.0 == 0 {
+        std::thread::yield_now();
+    }
+    let summary = recorder.summary();
+    assert_eq!((summary.queued.0, summary.running.0, summary.posted.0), (0, 1, 0));
+    assert_eq!(summary.line_high, None);
+    drop(disk);
+
+    nvme.quiesce();
+    let summary = recorder.summary();
+    assert_eq!((summary.queued.0, summary.running.0, summary.posted.0), (0, 0, 1));
+    assert!(summary.line_high.is_some());
+    nvme.write(IO_CQ_HEAD, &1u32.to_le_bytes());
+    let summary = recorder.summary();
+    assert_eq!((summary.posted.0, summary.line_high), (0, None));
+    let ring = recorder.ring();
+    let [entry] = ring.as_slice() else {
+        panic!("{ring:?}");
+    };
+    assert_eq!((entry.qid, entry.tag, entry.opcode), (1, 3, Some(0x02)));
+    assert!(Some(entry.submit) <= entry.start && entry.start <= entry.completion);
+    assert!(entry.completion <= entry.interrupt && entry.interrupt <= entry.consumed);
+}
+
 #[test]
 fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     let mut rig = Rig::new();

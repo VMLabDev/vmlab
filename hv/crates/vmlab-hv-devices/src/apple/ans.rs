@@ -72,6 +72,8 @@
 //!   the disk took up to 20 s under the host's other load, and the boot of
 //!   macOS waited for its reads behind it with every vCPU idle while the
 //!   guest's clock ran on, into the 60 s busy timeout of its registry.
+//! - **The recorder** ([`recorder`], card #2927) is a diagnosis aid, off
+//!   unless the environment asks for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
 //!   among them).
 
@@ -91,6 +93,10 @@ use crate::nvme::{CompletionQueues, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
+
+pub mod recorder;
+
+use recorder::Recorder;
 
 /// The size of the NVMe block (`reg` "nvme").
 pub const NVME_SIZE: u64 = 0x4_0000;
@@ -180,6 +186,7 @@ pub struct Ans {
     after_flush: VecDeque<(u8, u32)>,
     /// Posted doorbells from before an out-of-band reset are obsolete.
     generation: Arc<AtomicU64>,
+    recorder: Option<Arc<Recorder>>,
     id: String,
 }
 
@@ -232,8 +239,16 @@ impl Ans {
             held: VecDeque::new(),
             after_flush: VecDeque::new(),
             generation: Arc::new(AtomicU64::new(0)),
+            recorder: None,
             id,
         })
+    }
+
+    /// The same ANS2 with each command noted in `recorder` (card #2927).
+    pub fn with_recorder(mut self, recorder: Option<Arc<Recorder>>) -> Self {
+        self.nvme.set_recorder(recorder.clone());
+        self.recorder = recorder;
+        self
     }
 
     /// The coprocessor's ASC, for the machine's interrupts.
@@ -519,6 +534,7 @@ enum NvmeWork {
 pub struct AnsNvme {
     ans: Arc<Mutex<Ans>>,
     completions: Arc<Mutex<CompletionQueues>>,
+    recorder: Option<Arc<Recorder>>,
     generation: Arc<AtomicU64>,
     pending: mpsc::SyncSender<NvmeWork>,
     worker: Option<JoinHandle<()>>,
@@ -529,7 +545,7 @@ impl AnsNvme {
         // Room for the 64 I/O tags, each with a submission, TCB
         // invalidation and completion acknowledgement, and admin traffic.
         let (pending, work) = mpsc::sync_channel(256);
-        let (generation, completions) = {
+        let (generation, completions, recorder) = {
             let mut ans = ans.lock();
             // The thread of a flush tells the worker that its sync
             // returned. It never waits for room: the worker takes every
@@ -538,7 +554,11 @@ impl AnsNvme {
             ans.nvme.set_flush_wake(Arc::new(move || {
                 let _ = synced.try_send(NvmeWork::Synced);
             }));
-            (ans.generation.clone(), ans.nvme.completion_queues())
+            (
+                ans.generation.clone(),
+                ans.nvme.completion_queues(),
+                ans.recorder.clone(),
+            )
         };
         let inner = ans.clone();
         let worker = std::thread::Builder::new()
@@ -576,6 +596,7 @@ impl AnsNvme {
         Ok(Self {
             ans,
             completions,
+            recorder,
             generation,
             pending,
             worker: Some(worker),
@@ -624,6 +645,14 @@ impl BusDevice for AnsNvme {
         if matches!(offset, LINEAR_ASQ_DB | LINEAR_IOSQ_DB | NVMMU_TCB_INVAL) && data.len() <= 4 {
             let mut bytes = [0; 4];
             bytes[..data.len()].copy_from_slice(data);
+            if let Some(recorder) = &self.recorder
+                && offset != NVMMU_TCB_INVAL
+            {
+                recorder.submit(
+                    usize::from(offset == LINEAR_IOSQ_DB),
+                    u32::from_le_bytes(bytes),
+                );
+            }
             self.pending
                 .send(NvmeWork::Write {
                     generation: self.generation.load(Ordering::Acquire),
