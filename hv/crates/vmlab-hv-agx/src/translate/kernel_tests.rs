@@ -1514,3 +1514,33 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
         }
     }
 }
+
+/// G71 of macos-m1 (card #2944): bit 43 of a sample is Mesa's "Read/write
+/// image (affects caching)" (`AGX2.xml`), so a kernel's sample with it is
+/// the module of the same sample without it, and the interface names its
+/// texture. In a fragment program it stays refused by name. The word is
+/// Mesa's `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
+#[test]
+fn rw_on_a_kernels_sample_changes_nothing_but_the_name_of_its_texture() {
+    const PLAIN: [u8; 10] = [0x31, 0x01, 0x40, 0, 0, 0x62, 0x0f, 0x01, 0x88, 0x00];
+    let run = |rw: bool, stage: Stage| {
+        let mut code = PLAIN;
+        code[5] |= u8::from(rw) << 3;
+        let program = crate::program::from_parts(&code, None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, crate::translate::Class::Float)],
+            samples: 1,
+            local_size: [8, 8, 1],
+            ..Bindings::default()
+        };
+        translate(&program, stage, &b).map_err(|e| e.to_string())
+    };
+    let plain = run(false, Stage::Kernel).unwrap();
+    let marked = run(true, Stage::Kernel).unwrap();
+    assert_eq!(plain.spirv, marked.spirv);
+    assert_eq!(plain.interface.rw_samples, [0u32; 0]);
+    assert_eq!(marked.interface.rw_samples, [0u32; 0]);
+    assert!(run(false, Stage::Fragment).is_ok());
+    let why = run(true, Stage::Fragment).err().unwrap();
+    assert!(why.contains("rw on a sample outside a kernel"), "{why}");
+}
