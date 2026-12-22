@@ -160,8 +160,7 @@ impl DiskImage for GatedFlushDisk {
                 while *hold {
                     hold = held.1.wait(hold).unwrap();
                 }
-                disk.write_at(offset, bytes)
-                    .map_err(std::io::Error::other)
+                disk.write_at(offset, bytes).map_err(std::io::Error::other)
             })
         }))
     }
