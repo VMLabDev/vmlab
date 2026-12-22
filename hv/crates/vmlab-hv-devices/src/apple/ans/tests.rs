@@ -674,7 +674,14 @@ fn writes_complete_while_a_flush_syncs_on_an_image_that_takes_them() {
     rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
     rig.stage(1, 3, 0x08, 1, (0, 0), [1, 0, 0, 0, 0, 0]);
     rig.stage(1, 4, 0x09, 1, (DATA + 0x1000, 0), [0, 4, 0, 0, 0, 0]);
-    rig.stage(0, 0, 0x02, 1, (DATA + 0x2000, 0), [2 | 127 << 16, 0, 0, 0, 0, 0]);
+    rig.stage(
+        0,
+        0,
+        0x02,
+        1,
+        (DATA + 0x2000, 0),
+        [2 | 127 << 16, 0, 0, 0, 0, 0],
+    );
     let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
     for tag in 1u32..=4 {
         nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());

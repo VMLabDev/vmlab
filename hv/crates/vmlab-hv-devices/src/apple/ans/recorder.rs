@@ -287,7 +287,11 @@ impl CommandRecorder for Recorder {
                         "ans recorder: flush: doorbell at {:.3} s, {} ms{}",
                         entry.submit.as_secs_f64(),
                         took.as_millis(),
-                        if entry.beside_flush { ", behind a flush" } else { "" }
+                        if entry.beside_flush {
+                            ", behind a flush"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 Some(opcode) if qid != 0 && entry.beside_flush => {
