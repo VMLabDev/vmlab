@@ -3767,7 +3767,7 @@ fn a_kernels_sample_with_rw_is_a_sample_of_an_image_it_does_not_write() {
     ));
     write(stream, &s.words);
 
-    let mut run = |written: u64| {
+    let run = |written: u64| {
         let image = WrittenImage::from_texture(&texture(written)).unwrap();
         write(set + 0x40, &encode_pbe(&image));
         let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
