@@ -4395,6 +4395,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
+    sep.lock().set_power_hook({
+        let pmgr = pmgr.clone();
+        move |on| pmgr.lock().set_actual(pmgr::PS_SEP, on)
+    });
     place(map::PMGR, pmgr::PMGR_SIZE, pmgr.clone())?;
     let mut files: Vec<Arc<Mutex<dyn ResetSnapshot>>> = Vec::new();
     let mini = Arc::new(Mutex::new(PowerManager::mini()));

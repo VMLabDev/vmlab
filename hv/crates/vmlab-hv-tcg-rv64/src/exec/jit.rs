@@ -142,6 +142,8 @@ pub struct JitCounts {
     pub served: u64,
     /// Jumps linked.
     pub links: u64,
+    /// Links that were cut.
+    pub unlinks: u64,
     /// Exits through a guard that failed or an access that faulted.
     pub leaves: u64,
     /// Loads and stores inline over the fast TLB, those that missed it,
@@ -386,6 +388,10 @@ const _: () = {
     send::<Cpu<vmlab_hv_tcg::FlatMemory>>();
 };
 
+/// The links that one insert into the store cuts after a turn. A block has
+/// two or three, so they are gone long before the next turn.
+const UNLINKS: usize = 64;
+
 impl Forms {
     fn new<M: Memory>(memory: &M) -> std::io::Result<Self> {
         let mut jit = jit::Jit::new()?;
@@ -413,6 +419,7 @@ impl Forms {
             refused: stats.refused,
             compiled: stats.compiled,
             links: stats.links,
+            unlinks: stats.unlinks,
             fills: self.fast.fills,
             bytes: stats.bytes,
             resets: stats.resets,
@@ -425,13 +432,48 @@ impl Forms {
         self.jit.seed_defect(defect);
     }
 
-    /// The store turned (phase 3c H4a): no link and no entry of the jump
-    /// cache may lead to a block that left it, and the link that the last
-    /// run left goes too. The fast TLB keeps its entries: they name no
-    /// block.
-    pub(super) fn forget_blocks(&mut self) {
-        self.jit.unlink_all();
+    /// The store turned (phase 3c H4a): the blocks of its old generation
+    /// leave from now on. No entry of the jump cache may lead to one, and
+    /// the link that the last run left goes too. The links of now are cut a
+    /// few at a time (`unlink_some`), and those to a block before it leaves
+    /// (`drop_left`). The fast TLB keeps its entries: they name no block.
+    pub(super) fn retire_blocks(&mut self) {
+        self.jit.retire_links();
         self.links.forget();
+    }
+
+    /// A block went into the store: cut a few of the links that the last
+    /// turn left.
+    pub(super) fn unlink_some(&mut self) {
+        self.jit.unlink_some(UNLINKS);
+    }
+
+    /// The block of `compiled` leaves the store after a turn, which emptied
+    /// the jump cache: no link may lead to it.
+    pub(super) fn drop_left(&mut self, compiled: &Compiled) {
+        if let Some(entry) = compiled.entry {
+            if self.jit.current(&entry) {
+                self.jit.drop_links(entry.address);
+            }
+            self.links.forget_from(&entry);
+        }
+    }
+
+    /// The links to the code of no block of `blocks`, and the entries of the
+    /// jump cache for code that no lookup in it finds.
+    pub(super) fn dangling(&self, blocks: &super::Blocks) -> usize {
+        fn code<'a>(
+            blocks: impl Iterator<Item = &'a Translated>,
+        ) -> std::collections::HashSet<u64> {
+            blocks
+                .filter_map(|block| block.compiled.as_ref()?.entry)
+                .map(|entry| entry.address)
+                .collect()
+        }
+        let (held, found) = (code(blocks.values()), code(blocks.found()));
+        let links = self.jit.link_targets().filter(|at| !held.contains(at));
+        let jumps = self.jit.jump_targets().filter(|at| !found.contains(at));
+        links.count() + jumps.count()
     }
 
     /// The store drops every block.
@@ -1196,7 +1238,7 @@ impl<M: Memory> Cpu<M> {
         // SAFETY: the entry is current, its frame and its tag are those of
         // `compiled`, which lives in the store, the slots are the hart's,
         // and every block that a link or the jump cache reaches is in the
-        // store too: a block that leaves it is unlinked first.
+        // store too: a block is unlinked before it leaves.
         let entered = unsafe {
             run::enter(
                 &forms.jit,

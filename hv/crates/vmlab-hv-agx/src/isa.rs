@@ -2018,15 +2018,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .imm("offset", "28:34 40:41")
             .enumerated("format", FORMAT, "24:27")
             .enumerated("mask", MASK, "36:39")
-            // G62 (card #2938, TR, Q9 = O1): bit 64, the first of the
-            // 10-byte form's last halfword, in fragment shaders of the
-            // window server's draws. Mesa's table and the applegpu
-            // documentation both give that form and name no bit past 61.
-            .unread("64")
-            // G81 (card #2943): bit 72 of the 10-byte form stays refused.
-            // The 26 programs that a boot of 13.5 listed with it each have
-            // four loads of one tile offset, one for each combination of
-            // the bits 64 and 72. So the two seem to select one of four.
+            // G86 (card #2957, TR): with an explicit place in the tile
+            // (`TILE_PLACE`), bits 64 and 72 of the 10-byte form are added
+            // to the x and the y of the coordinate. They were G62 (card
+            // #2938) and G81 (card #2943).
+            .flag("x1", "64")
+            .flag("y1", "72")
             .done(),
         Spec::new(Op::SampleMask, "sample_mask", (4, 4))
             .exact("0:7", "11000001")
@@ -2780,28 +2777,27 @@ mod tests {
     }
 
     #[test]
-    fn bit_72_of_ld_tile_is_refused() {
-        // G81 (card #2943, GPU YC18): with bit 64 it seems to select one of
-        // four loads, so to ignore it could give wrong pixels. The
-        // word is our own: Mesa's `ld_tile r4l_r4h, 0, 255, 0, u8norm, yz`
-        // in the 10-byte form, with that bit set.
-        assert!(decode_one(&hex("4990000468fc00030000"), 0).is_ok());
-        let e = decode_one(&hex("4990000468fc00030001"), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::UnknownBit { bit: 72, .. }), "{e}");
-    }
-
-    #[test]
-    fn bit_64_of_ld_tile_is_taken_unread() {
-        // G62 (card #2938, the rule of Q9 = O1), mark TR: seen in fragment
-        // shaders of the window server's draws in the probe run c2938p9.
-        // The word is our own: Mesa's `ld_tile r4l_r4h, 0, 255, 0, u8norm,
-        // yz` in the 10-byte form, with that bit set. Bit 65 stays refused.
-        taken_unread(
-            "4990000468fc00030000",
-            "4990000468fc00030100",
-            "4990000468fc00030200",
-            65,
-        );
+    fn bits_64_and_72_of_ld_tile_are_read() {
+        // G86 (card #2957), mark TR. The word is our own: Mesa's
+        // `ld_tile r4l_r4h, 0, 255, 0, u8norm, yz` in the 10-byte form,
+        // with each of the bits set. Bits 65 and 73 stay refused.
+        for (word, x1, y1) in [
+            ("4990000468fc00030000", 0, 0),
+            ("4990000468fc00030100", 1, 0),
+            ("4990000468fc00030001", 0, 1),
+            ("4990000468fc00030101", 1, 1),
+        ] {
+            let i = decode_one(&hex(word), 0).unwrap();
+            assert_eq!(i.modifier("x1").unwrap_or(0), x1, "{word}");
+            assert_eq!(i.modifier("y1").unwrap_or(0), y1, "{word}");
+        }
+        for (word, bit) in [("4990000468fc00030200", 65), ("4990000468fc00030002", 73)] {
+            let e = decode_one(&hex(word), 0).unwrap_err();
+            assert!(
+                matches!(e, DecodeError::UnknownBit { bit: b, .. } if b == bit),
+                "{e}"
+            );
+        }
         // `st_tile`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("0990000460fc00030100"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 64, .. }), "{e}");

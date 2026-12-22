@@ -26,6 +26,9 @@
 //! - A domain wired to a device (card GZ4: `ps_gfx` to the GPU) tells it
 //!   when its target goes to power gated (0) and when it leaves it, so the
 //!   device loses its state as the M1's does.
+//! - The SEP gates its own domain at its sleep (card #2962): the actual
+//!   state of [`PS_SEP`] is then 0 with the target as it was, until the SEP
+//!   wakes ([`PowerManager::set_actual`]).
 //! - The CPU start block: a write of the start word of a cluster with bit
 //!   `core` set starts that core at its reset address
 //!   ([`PowerManager::take_starts`] gives the machine the cores to start).
@@ -56,6 +59,12 @@ pub const PS_RESET: u32 = 1 << 31;
 pub const PS_PWRGATE: u32 = 0;
 /// The ANS2 power state register in the T8103 main PMGR.
 pub const PS_ANS2: u64 = 0x3f0;
+
+/// The SEP's power state register in the T8103 main PMGR (`ps_sep` of
+/// `t8103-pmgr.dtsi`). After its sleep the M1's SEP has the actual state 0
+/// there, and sets no other bit (the Linux fork `aurora-silicon/linux`,
+/// `drivers/soc/apple/pm_shim.c` at `5c54ae5ad`, measured on a J313).
+pub const PS_SEP: u64 = 0xc00;
 
 /// The offsets in the CPU start block.
 pub const START_STOP: u64 = 0x0;
@@ -119,6 +128,14 @@ impl PowerManager {
     /// Wire the domain whose register is at `offset` to its device.
     pub fn set_power_hook(&mut self, offset: u64, hook: impl FnMut(bool) + Send + 'static) {
         self.power_hooks.push((offset, Box::new(hook)));
+    }
+
+    /// A device gates its own domain, or powers it on again: the actual state
+    /// of the register at `offset` is 0 or the target, which stays.
+    pub fn set_actual(&mut self, offset: u64, on: bool) {
+        let value = self.read_register(offset) & !PS_ACTUAL;
+        let actual = if on { value & PS_TARGET } else { PS_PWRGATE };
+        self.words.insert(offset, value | actual << 4);
     }
 
     /// The size of the block on the bus.

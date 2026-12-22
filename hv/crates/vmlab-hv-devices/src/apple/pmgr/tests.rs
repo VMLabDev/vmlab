@@ -29,6 +29,21 @@ fn a_power_state_reaches_its_target_at_once_and_starts_active() {
     assert_eq!(mini.read_register(0x58), 0);
 }
 
+/// The SEP's own gate (card #2962): the kernel waits until the actual state
+/// is 0, and the target stays.
+#[test]
+fn a_device_gates_its_own_domain_and_the_target_stays() {
+    let mut pmgr = PowerManager::pmgr();
+    pmgr.set_actual(PS_SEP, false);
+    assert_eq!(pmgr.read_register(PS_SEP), 0x0f);
+    pmgr.set_actual(PS_SEP, true);
+    assert_eq!(pmgr.read_register(PS_SEP), 0xff);
+    pmgr.write_register(PS_SEP, 0x4);
+    pmgr.set_actual(PS_SEP, false);
+    pmgr.set_actual(PS_SEP, true);
+    assert_eq!(pmgr.read_register(PS_SEP), 0x44);
+}
+
 #[test]
 fn the_cpu_start_block_names_the_cores_to_start_once_each() {
     // m1n1's smp_start_cpu for cluster 1, core 2: the system word, then the

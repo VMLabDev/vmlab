@@ -3,7 +3,7 @@
 //! view that is readable and executable where the CPU runs. No page is
 //! writable and executable in one mapping.
 //!
-//! The region is a bump allocator over `PARTS` parts, one after another.
+//! The region is a bump allocator over its parts, one after another.
 //! When the part that it writes into is full, it goes on to the next one,
 //! the part written longest ago, and drops the code in it: the generation
 //! of that part moves on, and a block whose code is of an older generation
@@ -29,10 +29,25 @@ fn new_generation() -> u64 {
     GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The parts of a region (3e DESIGN.md H13c, card J11). Code is written
-/// into one part after another, and a full region drops only the part that
-/// it writes into next, the one written longest ago.
-pub const PARTS: usize = 4;
+/// The bytes of a part of a region (3e DESIGN.md H13c, card J11). Code is
+/// written into one part after another, and a full region drops only the
+/// part that it writes into next, the one written longest ago. A drop cuts
+/// every link into the part while the vCPU waits: with parts of 64 MiB it
+/// took 8 to 17 ms (card #2967). A power of two: a jump that misses the jump
+/// cache asks for the part of its target.
+const PART_BYTES: usize = 4 << 20;
+/// The fewest parts: those of a small region are smaller.
+const FEWEST_PARTS: usize = 4;
+
+/// One part of a region.
+#[derive(Clone, Copy, Debug, Default)]
+struct Part {
+    /// Its first byte, and the first after the code in it.
+    start: usize,
+    end: usize,
+    /// The generation of its code.
+    generation: u64,
+}
 
 pub struct Region {
     fd: libc::c_int,
@@ -41,12 +56,10 @@ pub struct Region {
     len: usize,
     /// The first byte after the code that lives for the whole region.
     floor: usize,
-    /// The first byte of each part, and the first after the code in it.
-    /// The last part ends at `len`.
-    starts: [usize; PARTS],
-    ends: [usize; PARTS],
-    /// The generation of the code in each part.
-    generations: [u64; PARTS],
+    /// The parts, each of `1 << part_shift` bytes. The first one begins
+    /// after the floor, and the last one ends at `len`.
+    parts: Box<[Part]>,
+    part_shift: u32,
     /// The part that code is written into.
     current: usize,
 }
@@ -108,15 +121,15 @@ impl Region {
                 return close(error);
             }
         };
+        let part_shift = (len / FEWEST_PARTS).min(PART_BYTES).ilog2();
         let mut region = Self {
             fd,
             write,
             exec,
             len,
             floor: 0,
-            starts: [0; PARTS],
-            ends: [0; PARTS],
-            generations: [0; PARTS],
+            parts: vec![Part::default(); len.div_ceil(1 << part_shift)].into(),
+            part_shift,
             current: 0,
         };
         region.split();
@@ -124,71 +137,78 @@ impl Region {
     }
 
     /// Cut the code after the floor into its parts, each empty and of a
-    /// new generation. Before `seal_floor` the first part is the whole
-    /// region.
+    /// new generation.
     fn split(&mut self) {
-        let part = if self.floor == 0 {
-            0
-        } else {
-            ((self.len - self.floor) / PARTS) & !63
-        };
-        for index in 0..PARTS {
-            self.starts[index] = if part == 0 {
-                if index == 0 { 0 } else { self.len }
-            } else {
-                self.floor + index * part
+        for (index, part) in self.parts.iter_mut().enumerate() {
+            let start = (index << self.part_shift).max(self.floor);
+            *part = Part {
+                start,
+                end: start,
+                generation: new_generation(),
             };
-            self.ends[index] = self.starts[index];
-            self.generations[index] = new_generation();
         }
         self.current = 0;
     }
 
+    /// The count of parts.
+    pub fn parts(&self) -> usize {
+        self.parts.len()
+    }
+
     /// The first byte after the part `index`.
     fn part_end(&self, index: usize) -> usize {
-        if index + 1 < PARTS {
-            self.starts[index + 1]
-        } else {
-            self.len
-        }
+        self.parts
+            .get(index + 1)
+            .map_or(self.len, |part| part.start)
     }
 
     /// The part that holds the byte at `offset` of the region, after the
     /// floor.
-    fn part_of(&self, offset: usize) -> Option<usize> {
+    #[inline]
+    fn part_at(&self, offset: usize) -> Option<usize> {
         if offset < self.floor || offset >= self.len {
             return None;
         }
-        (0..PARTS).rev().find(|index| self.starts[*index] <= offset)
+        Some(offset >> self.part_shift)
+    }
+
+    /// The part that holds `address`, a byte of the executable view after
+    /// the floor. `None`: another address.
+    #[inline]
+    pub fn part_of(&self, address: u64) -> Option<usize> {
+        let offset = usize::try_from(address.checked_sub(self.exec as u64)?).ok()?;
+        self.part_at(offset)
     }
 
     /// The generation of the code written now: that of the part it goes
     /// into.
     #[inline]
     pub fn generation(&self) -> u64 {
-        self.generations[self.current]
+        self.parts[self.current].generation
     }
 
     /// The generation of the code at `address`, a byte of the executable
     /// view after the floor. `None`: another address.
     #[inline]
     pub fn generation_of(&self, address: u64) -> Option<u64> {
-        let offset = usize::try_from(address.checked_sub(self.exec as u64)?).ok()?;
-        self.part_of(offset).map(|index| self.generations[index])
+        self.part_of(address)
+            .map(|index| self.parts[index].generation)
     }
 
     /// The bytes in use.
     pub fn used(&self) -> usize {
         self.floor
-            + (0..PARTS)
-                .map(|index| self.ends[index] - self.starts[index].max(self.floor))
+            + self
+                .parts
+                .iter()
+                .map(|part| part.end - part.start)
                 .sum::<usize>()
     }
 
     /// The address at which the next code of `len` bytes runs, when it fits
     /// into the current part.
     pub fn next(&self, len: usize) -> Option<u64> {
-        let start = self.ends[self.current].next_multiple_of(16);
+        let start = self.parts[self.current].end.next_multiple_of(16);
         (start + len <= self.part_end(self.current)).then(|| self.exec as u64 + start as u64)
     }
 
@@ -199,21 +219,15 @@ impl Region {
     }
 
     /// Go on to the next part, and drop the code in it (H13c, card J11):
-    /// the executable addresses that it covers, from the first to the one
-    /// after the last, when it held code. Every other part keeps its code.
-    pub fn advance(&mut self) -> Option<(u64, u64)> {
-        self.current = (self.current + 1) % PARTS;
-        let index = self.current;
-        let held = self.ends[index] > self.starts[index];
-        self.ends[index] = self.starts[index];
-        self.generations[index] = new_generation();
-        let base = self.exec as u64;
-        held.then(|| {
-            (
-                base + self.starts[index] as u64,
-                base + self.part_end(index) as u64,
-            )
-        })
+    /// the index of that part, when it held code. Every other part keeps its
+    /// code.
+    pub fn advance(&mut self) -> Option<usize> {
+        self.current = (self.current + 1) % self.parts.len();
+        let part = &mut self.parts[self.current];
+        let held = part.end > part.start;
+        part.end = part.start;
+        part.generation = new_generation();
+        held.then_some(self.current)
     }
 
     /// Copy `code` to `address`, which `next` gave for its length, and take
@@ -235,7 +249,7 @@ impl Region {
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr(), self.write.add(offset), code.len());
         }
-        self.ends[self.current] = offset + code.len();
+        self.parts[self.current].end = offset + code.len();
     }
 
     /// Write `bytes` over code of the region at `address`: a jump that is
@@ -247,8 +261,9 @@ impl Region {
     pub fn patch(&mut self, address: u64, bytes: &[u8]) {
         let start = self.exec as u64;
         let offset = address.wrapping_sub(start) as usize;
-        let inside = self.part_of(offset).is_some_and(|index| {
-            offset + bytes.len() <= self.ends[index] && offset >= self.starts[index]
+        let inside = self.part_at(offset).is_some_and(|index| {
+            let part = &self.parts[index];
+            (part.start..=part.end).contains(&offset) && offset + bytes.len() <= part.end
         });
         assert!(inside, "a patch outside the code in use");
         // SAFETY: the bytes are inside the writable view (checked above),
@@ -258,10 +273,29 @@ impl Region {
         }
     }
 
+    /// The displacement of a jump whose code is in the region: the four
+    /// bytes at `address`, as `patch` writes them.
+    ///
+    /// # Panics
+    /// When the bytes are not inside the region.
+    #[inline]
+    pub fn displacement(&self, address: u64) -> i32 {
+        let offset = address.wrapping_sub(self.exec as u64) as usize;
+        assert!(offset < self.len && self.len - offset >= 4);
+        let mut bytes = [0; 4];
+        // SAFETY: the bytes are inside the writable view (checked above),
+        // which only the owner writes, and it does not write now.
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.write.add(offset), bytes.as_mut_ptr(), bytes.len());
+        }
+        i32::from_le_bytes(bytes)
+    }
+
     /// Keep the code so far for the whole life of the region: the
     /// trampoline. The rest is cut into its parts.
     pub fn seal_floor(&mut self) {
-        self.floor = self.ends[self.current].next_multiple_of(64);
+        self.floor = self.parts[self.current].end.next_multiple_of(64);
+        assert!(self.floor < 1 << self.part_shift);
         self.split();
     }
 
@@ -319,7 +353,7 @@ mod tests {
         region.seal_floor();
         // One block of 1 KiB in each part, the first one twice.
         let mut blocks = Vec::new();
-        for _ in 0..PARTS {
+        for _ in 0..region.parts() {
             let at = region.next(1024).expect("room in the part");
             region.put(at, &[0x90; 1024]);
             blocks.push((at, region.generation()));
@@ -329,7 +363,7 @@ mod tests {
                 region.put(at, &[0x90; 1024]);
             }
             let dropped = region.advance();
-            assert_eq!(dropped.is_some(), blocks.len() == PARTS);
+            assert_eq!(dropped.is_some(), blocks.len() == region.parts());
         }
         // The region wrote into every part and is back in the first one,
         // whose code it dropped. The others keep theirs.

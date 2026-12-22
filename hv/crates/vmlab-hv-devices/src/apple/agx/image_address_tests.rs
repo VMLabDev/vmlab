@@ -120,12 +120,59 @@ fn layouts(bytes: u32) -> Vec<(String, Shape, u32)> {
 /// Run kernel `name` with its image of format `f` at each layout by
 /// address; the texels the GLSL wrote, in all.
 fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
+    run_edited(name, f, false, false, table)
+}
+
+/// The program of `p`, Mesa's `store_2d_rgba32f`, with the coordinate of
+/// its `imgw` in 16-bit registers (G102): before it, its place read again
+/// into the halves of `r0`, by the two `mfsr` of Mesa's background load,
+/// and its bit 47 set.
+fn half_coordinate(p: &serde_json::Value) -> vmlab_hv_agx::program::Program {
+    let hex = p["code"].as_str().unwrap();
+    let imgw = "f111c080014a";
+    assert_eq!(hex.matches(imgw).count(), 1);
+    let hex = hex.replace(imgw, "7200100472021104f111c08001ca");
+    let code: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    vmlab_hv_agx::program::from_parts(&code, None).unwrap()
+}
+
+/// The program with each `imgw` rounding toward zero (G101).
+fn round_toward_zero(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    let mut n = 0;
+    for ins in &mut program.main {
+        for (name, value) in ins.mods.iter_mut().filter(|(name, _)| *name == "rtz") {
+            assert_eq!((*name, *value), ("rtz", 0));
+            *value = 1;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// [`run`], with the stores rounding toward zero when `toward_zero`, and
+/// the store at a coordinate in 16-bit registers when `half`.
+fn run_edited(
+    name: &str,
+    f: &Format,
+    toward_zero: bool,
+    half: bool,
+    table: &mut Vec<String>,
+) -> usize {
     let p = corpus("img.jsonl")
         .into_iter()
         .find(|p| p["name"] == name)
         .unwrap_or_else(|| panic!("{name} in img.jsonl"));
-    let program = program_of(&p);
+    let mut program = program_of(&p);
     check_disasm(&program.main, p["main_disasm"].as_str().unwrap(), name);
+    if toward_zero {
+        assert_eq!(round_toward_zero(&mut program), 1, "{name}");
+    }
+    if half {
+        program = half_coordinate(&p);
+    }
     let glsl = p["glsl"].as_str().unwrap();
     let local: Vec<u32> = p["local"]
         .as_array()
@@ -172,7 +219,8 @@ fn run(name: &str, f: &Format, table: &mut Vec<String>) -> usize {
             format = Some(a.format);
             bindings.address_images.push(a);
         }
-        let format = format.expect("a format");
+        let mut format = format.expect("a format");
+        format.toward_zero = toward_zero;
         let t =
             translate(&program, Stage::Kernel, &bindings).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(t.interface.images.is_empty(), "{what}: no storage image");
@@ -276,6 +324,70 @@ fn a_store_by_address_puts_each_format_at_its_miptree_offset() {
     run("store_2d_rgba32i", &INT_FORMATS[1], &mut table);
     run("store_2d_rgba32ui", &INT_FORMATS[2], &mut table);
     eprintln!("GZ16c stores by address:\n{}", table.join("\n"));
+}
+
+/// G102 (card #2957): a store whose coordinate is a pair of 16-bit
+/// registers puts each texel where the one of 32-bit registers does.
+#[test]
+fn a_store_by_address_takes_a_coordinate_in_16_bit_registers() {
+    let mut table = Vec::new();
+    for f in &FLOAT_FORMATS {
+        assert!(run_edited("store_2d_rgba32f", f, false, true, &mut table) > 0);
+    }
+}
+
+/// G101 (card #2957): bit 53 of an image write is its rounding, toward
+/// zero when set (applegpu's table). A store of the same values into each
+/// normalised format and into 32-bit floats, against the model's rounding.
+#[test]
+fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
+    let mut table = Vec::new();
+    let takes = |f: &&Format| f.kind != 4 || f.bytes == 16;
+    for f in FLOAT_FORMATS.iter().filter(takes) {
+        assert!(run_edited("store_2d_rgba32f", f, true, false, &mut table) > 0);
+    }
+    // The two roundings differ: half of 255 is 127 or 128.
+    let ident = [0, 1, 2, 3];
+    let mut rgba8 = super::image::texel_format(0x28, 0, false, ident, ident).unwrap();
+    let half = [0.5f32.to_bits(); 4];
+    assert_eq!(rgba8.encode(half)[0], 0x8080_8080);
+    rgba8.toward_zero = true;
+    assert_eq!(rgba8.encode(half)[0], 0x7f7f_7f7f);
+    let mut snorm = super::image::texel_format(0x28, 1, false, ident, ident).unwrap();
+    snorm.toward_zero = true;
+    assert_eq!(snorm.encode([(-0.5f32).to_bits(); 4])[0], 0xc1c1_c1c1);
+}
+
+/// G101: a store that rounds toward zero into a smaller float, a packed
+/// float or an integer is refused by name.
+#[test]
+fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
+    let p = corpus("img.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == "store_2d_rgba32f")
+        .unwrap();
+    let mut program = program_of(&p);
+    round_toward_zero(&mut program);
+    let (_, shape, level) = layouts(4).remove(0);
+    for (channels, kind) in [(0x23, 4), (0x25, 4), (0x23, 2)] {
+        let image = WrittenImage {
+            dimension: Dimension::D2,
+            channels,
+            kind,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            level,
+            address: IMAGE,
+            shape,
+        };
+        let bindings = Bindings {
+            local_size: [1, 1, 1],
+            address_images: vec![image.address_image(1, [0, 1, 2, 3]).unwrap()],
+            ..Bindings::default()
+        };
+        let e = translate(&program, Stage::Kernel, &bindings).unwrap_err();
+        assert!(e.why.contains("rtz into"), "{e}");
+    }
 }
 
 #[test]

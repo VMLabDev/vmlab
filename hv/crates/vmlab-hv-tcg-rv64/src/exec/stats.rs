@@ -7,10 +7,10 @@
 //!
 //! Sources read: none beyond the design.
 
-use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 
 use super::KeyHasher;
+use vmlab_hv_tcg_ir::native::fasthash::SplitMap;
 
 /// The kinds of a stop: an instruction that ends its block and runs in
 /// the loop (DESIGN.md S2c), by the names of the JIT line.
@@ -99,7 +99,7 @@ pub struct Stats {
     pub dropped_runs: [u64; RUN_BUCKETS],
     /// The virtual PC of the first translation of each `(physical PC,
     /// context)`.
-    seen: HashMap<(u64, u32), u64, BuildHasherDefault<KeyHasher>>,
+    seen: SplitMap<(u64, u32), u64, BuildHasherDefault<KeyHasher>>,
 }
 
 /// A count for each CSR number.
@@ -146,7 +146,7 @@ impl Stats {
 
     /// The store was emptied: no translation is an alias of one before.
     pub(super) fn forget(&mut self) {
-        self.seen = HashMap::default();
+        self.seen = SplitMap::default();
     }
 
     /// A stop of `kind` ran, at the head of its block when `head`.
