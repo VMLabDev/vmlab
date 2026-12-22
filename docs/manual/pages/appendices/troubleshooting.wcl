@@ -830,8 +830,9 @@ MSG
     vmlab-hv offers the guest the enlightened VMCS for this, which keeps those
     fields in guest memory. It needs an Intel host, `hyperv` left on, no
     `cpu_model`, and a KVM with Hyper-V support. An online snapshot keeps the
-    CPU it was taken with, so shut the guest down and start it again to
-    get the enlightened VMCS after an upgrade of vmlab. A guest hypervisor
+    CPU it was taken with: one from before the upgrade of vmlab that brought
+    this restores only into a stopped VM, and runs without the enlightened
+    VMCS until the VM is stopped and started again. A guest hypervisor
     under WSL 2 stays slower than on a Linux host without a hypervisor below
     it, and vmlab is not tested there.
   DOC
