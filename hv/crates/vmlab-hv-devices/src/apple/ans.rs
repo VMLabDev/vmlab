@@ -181,6 +181,9 @@ struct State {
     /// in `held`, and the flush runs again.
     #[serde(default)]
     ended_flush: Option<EndedFlush>,
+    /// A state from before card #2996 has none.
+    #[serde(default)]
+    sync_lost: bool,
 }
 
 /// The ANS2 has one interrupt and no MSI.
@@ -778,6 +781,7 @@ impl Snapshot for Ans {
                 held: self.held.clone(),
                 after_flush: self.after_flush.clone(),
                 ended_flush: self.nvme.ended_flush(),
+                sync_lost: self.nvme.sync_lost(),
             },
         )
     }
@@ -799,6 +803,7 @@ impl Snapshot for Ans {
         self.asc.restore_state(&state.asc)?;
         self.nvme.restore_state(&state.nvme)?;
         self.nvme.restore_ended_flush(state.ended_flush);
+        self.nvme.restore_sync_lost(state.sync_lost);
         self.nvme
             .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);
         self.registers = state.registers;

@@ -777,6 +777,43 @@ fn flushes_that_share_a_sync_wait_for_room_and_stay_in_a_snapshot() {
     assert_eq!(disk.syncs.load(Ordering::SeqCst), 2, "one sync for three");
 }
 
+/// Card #2996: the host reports an error of its storage to one sync. When
+/// the sync that a write overlapped fails, the flush after that write, which
+/// covers it, fails too, also over a snapshot, and the one after works.
+/// Without an overlapping write only the flush whose sync failed fails.
+#[test]
+fn a_failed_sync_that_a_write_overlapped_fails_the_flush_that_covers_the_write() {
+    for (overlapped, second) in [(true, 0x06), (false, 0)] {
+        let (rig, disk) = gated_rig();
+        disk.fails_once.store(true, Ordering::SeqCst);
+        rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+        rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
+        rig.stage(1, 3, 0x00, 1, (0, 0), [0; 6]);
+        rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        if overlapped {
+            nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+        }
+        nvme.drain();
+        disk.open();
+        nvme.quiesce();
+        let saved = nvme.save_state().unwrap();
+        drop(nvme);
+        let ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+        nvme.restore_state(&saved).unwrap();
+        for tag in [3u32, 4] {
+            nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+            nvme.quiesce();
+        }
+        let first = u64::from(overlapped);
+        assert_eq!(posted(&rig.memory, first), Some((1, 0x06)));
+        assert_eq!(posted(&rig.memory, first + 1), Some((3, second)));
+        assert_eq!(posted(&rig.memory, first + 2), Some((4, 0)));
+    }
+}
+
 /// Card #2865: a snapshot waits for the flush in flight and for the
 /// commands behind it, so that the saved state holds none of them.
 #[test]

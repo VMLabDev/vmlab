@@ -342,6 +342,8 @@ pub struct Nvme {
     flush_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The flush whose sync runs on a thread of its own.
     flushing: Option<Flushing>,
+    /// A sync failed that a write overlapped ([`Nvme::sync_lost`]).
+    sync_lost: bool,
 }
 
 /// A flush command whose sync of the image runs on a thread of its own
@@ -352,6 +354,8 @@ struct Flushing {
     /// The flushes that waited for the one before and share this one's sync
     /// (card #2996).
     shared: VecDeque<(usize, u16)>,
+    /// A command that changes the image ran beside it.
+    overlapped: bool,
     /// The status of a flush that ended while its completion queue was full
     /// (card #2959). The disk is done with it, and only the completion waits.
     ended: Option<u16>,
@@ -499,6 +503,7 @@ impl Nvme {
             linear: false,
             flush_wake: None,
             flushing: None,
+            sync_lost: false,
         };
         nvme.power_on();
         Ok(nvme)
@@ -603,7 +608,7 @@ impl Nvme {
                 if let Some(thread) = flushing.thread.take() {
                     let _ = thread.join();
                 }
-                let status = match synced
+                let done = match synced
                     .map_err(vmlab_disk::Error::from)
                     .and_then(|()| self.disk.flush_continue())
                 {
@@ -611,9 +616,10 @@ impl Nvme {
                         self.run_sync(job);
                         continue;
                     }
-                    Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
-                    Err(_) => status::INTERNAL,
+                    Ok(vmlab_disk::FlushStep::Done) => true,
+                    Err(_) => false,
                 };
+                let status = self.flush_status(done);
                 if let Some(flushing) = self.flushing.as_mut() {
                     flushing.ended = Some(status);
                 }
@@ -636,6 +642,33 @@ impl Nvme {
             self.flushing = None;
             return Advance::Done;
         }
+    }
+
+    /// The status of a flush whose sync ended. The host reports an error of
+    /// its storage to one sync only. When a sync fails that a write
+    /// overlapped, the lost data can be that write's, and the flush that
+    /// covers it is a later one: that one fails too (card #2996).
+    fn flush_status(&mut self, synced: bool) -> u16 {
+        let lost = std::mem::take(&mut self.sync_lost);
+        if !synced {
+            self.sync_lost = self.flushing.as_ref().is_some_and(|f| f.overlapped);
+        }
+        if synced && !lost {
+            status::SUCCESS
+        } else {
+            status::INTERNAL
+        }
+    }
+
+    /// Whether the next flush fails for a sync before it, for the owner's
+    /// snapshot.
+    pub(crate) fn sync_lost(&self) -> bool {
+        self.sync_lost
+    }
+
+    /// Put back what [`Nvme::sync_lost`] gave.
+    pub(crate) fn restore_sync_lost(&mut self, lost: bool) {
+        self.sync_lost = lost;
     }
 
     /// The flush that ended and whose completion waits for room, for the
@@ -665,6 +698,7 @@ impl Nvme {
                 .iter()
                 .map(|&(sqid, cid)| (usize::from(sqid), cid))
                 .collect(),
+            overlapped: false,
             ended: Some(flush.status),
             result: Arc::default(),
             thread: None,
@@ -680,6 +714,7 @@ impl Nvme {
                     sqid,
                     cid,
                     shared: VecDeque::new(),
+                    overlapped: false,
                     ended: None,
                     result: Arc::default(),
                     thread: None,
@@ -687,8 +722,8 @@ impl Nvme {
                 self.run_sync(job);
                 None
             }
-            Ok(vmlab_disk::FlushStep::Done) => Some(status::SUCCESS),
-            Err(_) => Some(status::INTERNAL),
+            Ok(vmlab_disk::FlushStep::Done) => Some(self.flush_status(true)),
+            Err(_) => Some(self.flush_status(false)),
         }
     }
 
@@ -837,7 +872,7 @@ impl Nvme {
                     return Linear::Done;
                 }
                 0x00 => return Linear::Wait,
-                _ if self.disk.writes_during_flush() => {}
+                _ if self.disk.writes_during_flush() => flushing.overlapped = true,
                 _ => return Linear::Wait,
             }
         }
@@ -871,6 +906,7 @@ impl Nvme {
         self.table = [[0, 0, 0, 1]; VECTORS];
         self.pending = [false; VECTORS];
         self.features = Features::default();
+        self.sync_lost = false;
         self.controller_reset();
     }
 
