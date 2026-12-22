@@ -1900,7 +1900,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.push(
         Spec::new(Op::Imgwblk, "imgwblk", (6, 10))
             .exact("0:7", "10110001")
-            .zero("68:77")
+            // G46 (TR): bit 68, set in a kernel where bit 67 is clear.
+            // Mesa and applegpu have it in a run of zeros with no name.
+            .zero("69:77")
+            .unread("68")
             // G46 (TR): bit 67, which Mesa writes 1 under the comment
             // "Unknown bits" and applegpu lists as `q2`, is clear in a
             // kernel of the window server.
@@ -2660,6 +2663,17 @@ mod tests {
         let mut short = imgwblk(0x0a);
         short[1] &= 0x7f;
         let e = decode_one(&short, 0).unwrap_err();
+        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_68_of_imgwblk_is_taken_unread() {
+        // G46 (card #2932, Q9 = O1), mark TR: set in a kernel of the boot
+        // c2932p2, where bit 67 is clear. The word is Mesa's with bit 68
+        // set, beside bit 67 and without it. Bit 69 stays refused.
+        is_mesas_imgwblk(&imgwblk(0x1a));
+        is_mesas_imgwblk(&imgwblk(0x12));
+        let e = decode_one(&imgwblk(0x2a), 0).unwrap_err();
         assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
     }
 
