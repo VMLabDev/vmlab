@@ -23,18 +23,10 @@ pub const MONITOR_NAME: &str = "vmlab-hv";
 /// The vendor letters, three of `A` to `Z`.
 const VENDOR: [u8; 3] = *b"VML";
 
-/// The polarity of a mode's syncs: positive for CEA-861's modes, negative
-/// for DMT's 1024x768.
-fn positive_syncs(mode: &Mode) -> bool {
-    mode.horizontal.active != 1024
-}
-
 /// The pixel clock of a mode in units of 10 kHz, as a detailed timing
 /// carries it.
 pub fn clock_10khz(mode: &Mode) -> u16 {
-    let hz =
-        u64::from(mode.horizontal.total) * u64::from(mode.vertical.total) * u64::from(mode.refresh);
-    ((hz + 5_000) / 10_000) as u16
+    ((mode.clock_hz() + 5_000) / 10_000) as u16
 }
 
 /// One detailed timing descriptor of `mode`.
@@ -67,7 +59,7 @@ fn detailed(mode: &Mode) -> [u8; 18] {
     d[13] = lo(height_mm);
     d[14] = hi(width_mm, 4) | hi(height_mm, 0);
     // No border, not interlaced, digital separate sync.
-    d[17] = 0x18 | if positive_syncs(mode) { 0x06 } else { 0 };
+    d[17] = 0x18 | if mode.positive_syncs() { 0x06 } else { 0 };
     d
 }
 

@@ -22,6 +22,7 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{BusDevice, Snapshot};
 
+mod element_tests;
 mod lead_tests;
 
 /// The guest memory the DCP's DART shows it: bus addresses from 0.

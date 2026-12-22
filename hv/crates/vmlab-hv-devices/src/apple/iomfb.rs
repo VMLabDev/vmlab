@@ -125,6 +125,7 @@
 //! this one disconnected (`res_is_main_display`).
 
 pub mod dict;
+pub mod elements;
 pub mod lead;
 pub mod scanout;
 pub mod table;
@@ -133,7 +134,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
-use dict::Value;
+pub use elements::{IMAGE_SIZE_CM, display_attributes, timing_elements};
 use lead::Lead;
 use scanout::{Scene, Swap};
 
@@ -481,6 +482,17 @@ pub struct Mode {
     pub refresh: u32,
     pub preferred: bool,
     pub score: i64,
+    /// The standard that the timings are of.
+    pub standard: Standard,
+}
+
+/// The standard of a mode's timings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standard {
+    /// VESA DMT.
+    Vesa,
+    /// CTA-861, once CEA-861.
+    Cea,
 }
 
 /// The ID of the one colour mode of each mode: RGB of 8 bits, SDR, full
@@ -507,6 +519,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: true,
         score: 300,
+        standard: Standard::Vesa,
     },
     Mode {
         id: 2,
@@ -515,6 +528,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: false,
         score: 200,
+        standard: Standard::Cea,
     },
     Mode {
         id: 3,
@@ -523,6 +537,7 @@ pub const MODES: [Mode; 3] = [
         refresh: 60,
         preferred: false,
         score: 100,
+        standard: Standard::Cea,
     },
 ];
 
@@ -530,6 +545,17 @@ impl Mode {
     /// The time of one frame, in nanoseconds.
     pub fn frame_ns(&self) -> u64 {
         1_000_000_000 / u64::from(self.refresh.max(1))
+    }
+
+    /// Whether the sync pulses are positive. DMT's 1024x768 at 60 Hz has
+    /// both negative, CTA-861's 1280x720 and 1920x1080 both positive.
+    pub fn positive_syncs(&self) -> bool {
+        self.standard == Standard::Cea
+    }
+
+    /// The pixel clock in Hz.
+    pub fn clock_hz(&self) -> u64 {
+        u64::from(self.horizontal.total) * u64::from(self.vertical.total) * u64::from(self.refresh)
     }
 }
 
@@ -542,66 +568,6 @@ pub fn mode(id: u32) -> Option<&'static Mode> {
 /// framebuffer's.
 pub fn preferred() -> &'static Mode {
     MODES.iter().find(|mode| mode.preferred).unwrap()
-}
-
-/// The size of the display's image, in centimetres (mark D: 24 inches).
-pub const IMAGE_SIZE_CM: (i64, i64) = (53, 30);
-
-fn axis_value(axis: &Axis, refresh: u32) -> Value {
-    Value::dict([
-        ("Active", Value::Int(axis.active.into())),
-        ("FrontPorch", Value::Int(axis.front_porch.into())),
-        ("SyncWidth", Value::Int(axis.sync_width.into())),
-        ("Total", Value::Int(axis.total.into())),
-        ("PreciseSyncRate", Value::Int(i64::from(refresh) << 16)),
-    ])
-}
-
-/// `TimingElements`: an array of the modes, each with its colour modes.
-pub fn timing_elements(modes: &[Mode]) -> Value {
-    Value::Array(
-        modes
-            .iter()
-            .map(|mode| {
-                Value::dict([
-                    ("ID", Value::Int(mode.id.into())),
-                    ("IsVirtual", Value::Bool(false)),
-                    ("IsPreferred", Value::Bool(mode.preferred)),
-                    ("Score", Value::Int(mode.score)),
-                    (
-                        "HorizontalAttributes",
-                        axis_value(&mode.horizontal, mode.refresh),
-                    ),
-                    (
-                        "VerticalAttributes",
-                        axis_value(&mode.vertical, mode.refresh),
-                    ),
-                    (
-                        "ColorModes",
-                        Value::Array(vec![Value::dict([
-                            ("ID", Value::Int(COLOR_MODE.into())),
-                            ("IsVirtual", Value::Bool(false)),
-                            ("Score", Value::Int(100)),
-                            ("Depth", Value::Int(8)),
-                            // RGB, SDR gamma, "Default RGB", full range.
-                            ("PixelEncoding", Value::Int(0)),
-                            ("EOTF", Value::Int(0)),
-                            ("Colorimetry", Value::Int(16)),
-                            ("DynamicRange", Value::Int(0)),
-                        ])]),
-                    ),
-                ])
-            })
-            .collect(),
-    )
-}
-
-/// `DisplayAttributes`: the size of the image.
-pub fn display_attributes() -> Value {
-    Value::dict([
-        ("MaxHorizontalImageSize", Value::Int(IMAGE_SIZE_CM.0)),
-        ("MaxVerticalImageSize", Value::Int(IMAGE_SIZE_CM.1)),
-    ])
 }
 
 /// A callback the model makes or has to make.
