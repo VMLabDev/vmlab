@@ -148,6 +148,12 @@ gh release create v<version> --repo VMLabDev/vmlab --target <commit> \
   SHA256SUMS provenance.json [SHA256SUMS.key.bundle]
 ```
 
+If generated notes would exceed GitHub's limit, use
+`just release::publish <dir> --notes-file <file>`. This replaces
+`--generate-notes` with `--notes-file <file>`. Both publication and
+`--print` check that the file exists and contains 1 to 125000 UTF-8
+characters before contacting GitHub.
+
 `<commit>` is the commit in `provenance.json`. A version with a suffix gets
 `--prerelease`. GitHub makes the tag at that commit. The command refuses the
 version `0.0.0-dry-run`. Both publication and `--print` require a signature

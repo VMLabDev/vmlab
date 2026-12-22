@@ -8,12 +8,13 @@
 # takes the version and the commit from provenance.json, and runs
 #
 #   gh release create v<version> --repo VMLabDev/vmlab --target <commit> \
-#     --title v<version> --generate-notes [--prerelease] <files>
+#     --title v<version> (--generate-notes | --notes-file <file>) [--prerelease] <files>
 #
 # A version with a suffix (0.49.0-alpha) is a pre-release. The tag is made by
 # GitHub at <commit>, so that commit must be on GitHub already.
 #
-# Usage: release-publish.sh <release-dir> [--print] [--allow-unsigned]
+# Usage: release-publish.sh <release-dir> [--notes-file <file>] [--print] [--allow-unsigned]
+#   --notes-file <file>  use 1 to 125000 UTF-8 characters instead of generated notes
 #   --print  print the command and upload nothing
 #   --allow-unsigned  permit a missing signature bundle
 # Env: VMLAB_RELEASE_REPO (default VMLabDev/vmlab), and the GitHub login of gh.
@@ -30,15 +31,28 @@ die() {
 }
 
 dir="" print=0 allow_unsigned=0
-for arg in "$@"; do
-  case "$arg" in
+notes=(--generate-notes)
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --notes-file)
+      [ -n "${2:-}" ] || die "--notes-file requires a file"
+      shift
+      [ -f "$1" ] || die "missing notes file: $1"
+      count="$(python3 -c 'import sys
+with open(sys.argv[1], encoding="utf-8", newline="") as notes:
+    print(len(notes.read(125001)))' "$1")" || die "cannot read UTF-8 notes file: $1"
+      [ "$count" -gt 0 ] || die "empty notes file: $1"
+      [ "$count" -le 125000 ] || die "notes file exceeds 125000 characters: $1"
+      notes=(--notes-file "$1")
+      ;;
     --print) print=1 ;;
     --allow-unsigned) allow_unsigned=1 ;;
-    -*) die "unknown option: $arg" ;;
-    *) [ -z "$dir" ] || die "give one release directory"; dir="$arg" ;;
+    -*) die "unknown option: $1" ;;
+    *) [ -z "$dir" ] || die "give one release directory"; dir="$1" ;;
   esac
+  shift
 done
-[ -n "$dir" ] && [ -d "$dir" ] || die "usage: release-publish.sh <release-dir> [--print] [--allow-unsigned]"
+[ -n "$dir" ] && [ -d "$dir" ] || die "usage: release-publish.sh <release-dir> [--notes-file <file>] [--print] [--allow-unsigned]"
 dir="$(cd "$dir" && pwd)"
 
 info="$(python3 "$ROOT/scripts/release-assets.py" verify "$dir")" || die "the release directory failed its check"
@@ -76,7 +90,7 @@ else
 fi
 
 command=(gh release create "v$version" --repo "${VMLAB_RELEASE_REPO:-VMLabDev/vmlab}"
-         --target "$commit" --title "v$version" --generate-notes)
+         --target "$commit" --title "v$version" "${notes[@]}")
 [ "$prerelease" != true ] || command+=(--prerelease)
 command+=("${files[@]}")
 
