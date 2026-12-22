@@ -21,6 +21,7 @@ fn format(bytes: u32, encoding: Encoding, srgb: bool) -> TexelFormat {
         encoding,
         srgb,
         store_swizzle: [0, 1, 2, 3],
+        toward_zero: false,
         load_swizzle: [0, 1, 2, 3],
     }
 }

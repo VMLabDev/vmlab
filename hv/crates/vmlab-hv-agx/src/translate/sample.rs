@@ -115,6 +115,14 @@ pub(super) struct Shape {
     pub(super) comps: u16,
 }
 
+impl Shape {
+    /// One 2D image: no array, no cube and no 3D image
+    /// ([`Sampler::plain_2d`]).
+    fn plain_2d(self) -> bool {
+        self.dim == num::DIM_2D && !self.arrayed
+    }
+}
+
 pub(super) fn shape(dim: u32) -> Result<Shape, String> {
     let s = |dim, arrayed, ms, comps| Shape {
         dim,
@@ -253,7 +261,7 @@ impl Tx<'_> {
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`.
     fn sampler(&mut self, slot: u32, shape: Shape) -> Id {
-        let plain_2d = shape.dim == num::DIM_2D && !shape.arrayed;
+        let plain_2d = shape.plain_2d();
         if let Some(id) = self.samplers.get(&slot) {
             for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
                 s.plain_2d &= plain_2d;
@@ -279,11 +287,13 @@ impl Tx<'_> {
     /// declared at its first use, the handle less 28 clamped to the array.
     /// In a job with no heap the register names a bound sampler slot (GZ24)
     /// and indexes the array of those, clamped, with nothing subtracted.
-    fn heap_sampler(&mut self, index: &Operand) -> Result<Id, String> {
+    /// The sample is of a view of `shape`.
+    fn heap_sampler(&mut self, index: &Operand, shape: Shape) -> Result<Id, String> {
         let (n, bound) = super::bindless::heap_size(self.bindings)?;
         if index.kind != Kind::Reg || index.size != 16 {
             return Err("a heap index not in a 16-bit register".into());
         }
+        self.iface.heap_other_views |= !shape.plain_2d();
         let array_t = Type::Array(Box::new(Type::Sampler), n);
         let var = match self.heap {
             Some(v) => v,
@@ -491,7 +501,7 @@ impl Tx<'_> {
         let var = self.texture(slot, image_t.clone(), class, s)?;
         let image = self.m.emit(op::LOAD, &image_t, &[var]);
         let smp = if sampler.kind == Kind::Reg {
-            self.heap_sampler(&sampler)?
+            self.heap_sampler(&sampler, s)?
         } else if sampler.kind == Kind::Ss {
             let v = self.sampler(sampler.value as u32, s);
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
@@ -962,7 +972,7 @@ impl Tx<'_> {
             self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
         } else {
             let smp = if sampler.kind == Kind::Reg {
-                self.heap_sampler(&sampler)?
+                self.heap_sampler(&sampler, s)?
             } else if let Some(ss) = computed_sampler {
                 // GZ28v: the sampler of the table that holds its key.
                 let super::Computed::Table {
@@ -974,6 +984,7 @@ impl Tx<'_> {
                 let key = self.slot_key(true, ss)?;
                 let (index, h) = self.table_lookup(key, images, samplers, true);
                 self.count_miss(h);
+                self.iface.table_sampler_other_views |= !s.plain_2d();
                 hit = Some(match hit {
                     Some(t) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[t, h]),
                     None => h,

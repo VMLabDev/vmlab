@@ -282,7 +282,7 @@ fn the_object_type_names_the_origin_of_the_point_coordinate() {
 fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
     use super::cmdbuf::{RECTANGLE_CULL_2, by_name, set_bits};
     use super::draw::{PolygonMode, Raster, Topology, check_rectangles};
-    use super::vdm::{Draw, Part, PppState, VertexState};
+    use super::vdm::{Draw, Indices, Part, PppState, VertexState};
     let face = |object: u64| by_name("Fragment face 2").pack(&[("Object type", object)]);
     let draw = |primitive: u32, count: u32, objects: [u64; 2], cull: &[u32]| {
         let mut ppp = PppState::default();
@@ -318,7 +318,16 @@ fn a_rectangles_draw_has_its_object_type_its_count_and_its_cull_2() {
         polygon: PolygonMode::Line,
         ..fill
     };
+    // N2 of #2943: with an index buffer.
+    let mut indexed = good.clone();
+    indexed.indices = Some(Indices {
+        va: 0x15_0000_0000,
+        bytes: 12,
+        size: 2,
+        restart: false,
+    });
     for (d, raster, clips, why) in [
+        (indexed, fill, false, "with an index buffer (G61)"),
         (draw(13, 6, [7, 0], &[]), fill, false, "object type"),
         (draw(13, 7, [7, 7], &[]), fill, false, "of 7 vertices"),
         (good.clone(), lines, false, "not filled"),
@@ -789,4 +798,36 @@ fn a_draw_of_triangles_in_polygon_mode_line_keeps_the_default_line_mode() {
         assert_eq!(r.polygon, PolygonMode::Fill, "{topology:?}");
         assert!(r.bresenham, "{topology:?}");
     }
+}
+
+/// G85 (card #2957), mark TR: a vertex shader writes a point size only in a
+/// draw that draws points: a draw of points, or of triangles in the polygon
+/// mode `Point`. In any other draw the word is a varying, but for an index
+/// past the host's locations, which no fragment shader reads.
+#[test]
+fn only_a_draw_of_points_has_a_point_size() {
+    use super::draw::{PolygonMode, Raster, Topology, point_size_index};
+    use vmlab_hv_agx::translate::UVS_LIMIT;
+    let fill = Raster::default();
+    let of = |polygon| Raster {
+        polygon,
+        ..Raster::default()
+    };
+    assert_eq!(point_size_index(Topology::Points, &fill, 8), Some(8));
+    let points = of(PolygonMode::Point);
+    assert_eq!(point_size_index(Topology::Triangles, &points, 8), Some(8));
+    for topology in [
+        Topology::Triangles,
+        Topology::TriangleStrip,
+        Topology::Lines,
+        Topology::Rectangles,
+    ] {
+        assert_eq!(point_size_index(topology, &fill, 8), None);
+        assert_eq!(
+            point_size_index(topology, &fill, UVS_LIMIT),
+            Some(UVS_LIMIT)
+        );
+    }
+    let lines = of(PolygonMode::Line);
+    assert_eq!(point_size_index(Topology::Triangles, &lines, 8), None);
 }

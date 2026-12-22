@@ -4,7 +4,7 @@
 //! with the JIT and its replay check (O2); the store stays under twice its
 //! budget; and a block that runs in every window between two turns is
 //! translated once, while the blocks that did not run go.
-use vmlab_hv_tcg::FlatMemory;
+use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_rv64::decode::Mnemonic::{self, *};
 use vmlab_hv_tcg_rv64::oracle::stream::encode;
 use vmlab_hv_tcg_rv64::{Cpu, DEFAULT_STORE_BUDGET, Exception, Exit, Trap};
@@ -139,6 +139,54 @@ fn a_bounded_store_runs_to_the_same_state_and_stays_under_its_bound() {
             "{mode}"
         );
     }
+}
+
+/// Card #2967: a block leaves the store a while after the turn that dropped
+/// it, and links to it can last until then. For each reason that drops a
+/// block, no link and no entry of the jump cache leads to one that left.
+#[test]
+fn compiled_code_never_leads_to_a_block_that_left_the_store() {
+    let unbounded = {
+        let mut cpu = hart(true, false, None);
+        run(&mut cpu);
+        cpu
+    };
+    let block = unbounded.stored_bytes() / unbounded.stored_blocks();
+    let mut cpu = hart(true, false, Some(block * 40));
+    let (mut steps, mut cut_later, mut most) = (0u64, 0, 0);
+    loop {
+        let before = (cpu.store_turns(), cpu.jit_counts(), cpu.translations);
+        let exit = cpu.run(4);
+        assert_eq!(cpu.dangling_code(), 0, "step {steps}");
+        let counts = cpu.jit_counts();
+        if cpu.store_turns() == before.0 && counts.epochs == before.1.epochs {
+            cut_later += counts.unlinks - before.1.unlinks;
+        }
+        most = most.max(counts.unlinks - before.1.unlinks);
+        if exit != Exit::Budget {
+            break;
+        }
+        steps += 1;
+        // The code of the first calls and of the hot block is written again
+        // with the bytes that it holds, and every block is dropped once.
+        if steps.is_multiple_of(701) {
+            let hot = 4 * (program().len() as u64 - 2);
+            for at in [4, 8, 12, hot] {
+                let word = program()[at as usize / 4].to_le_bytes();
+                cpu.memory.write(BASE + at, &word).expect("in the memory");
+            }
+        }
+        if steps == 1000 {
+            cpu.flush();
+            assert_eq!((cpu.stored_blocks(), cpu.dangling_code()), (0, 0));
+        }
+    }
+    assert_eq!(cpu.state.x[12], CALLS as u64 * PASSES as u64);
+    assert!(cpu.store_turns() >= 20, "{} turns", cpu.store_turns());
+    let counts = cpu.jit_counts();
+    assert!(counts.epochs >= 2, "{counts:?}");
+    assert!(cut_later > 100, "{cut_later} links cut after a turn");
+    assert!(most <= 4 * (64 + 40), "{most} links cut in one step");
 }
 
 #[test]

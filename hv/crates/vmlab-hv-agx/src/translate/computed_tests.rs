@@ -1083,6 +1083,7 @@ fn pbe_image() -> AddressImage {
             encoding: Encoding::Channels([chan(0), chan(8), chan(16), chan(24)]),
             srgb: false,
             store_swizzle: [0, 1, 2, 3],
+            toward_zero: false,
             load_swizzle: [0, 1, 2, 3],
         },
         layout: TexelLayout {
@@ -1448,4 +1449,21 @@ fn a_computed_load_of_an_image_the_program_writes_reads_the_written_texel() {
     b2.computed_loads = vec![(other, COMPUTED_LOAD_SLOT)];
     let t = translate(&p, Stage::Fragment, &b2).unwrap();
     assert_eq!(written_then_loaded(&t, &[load], 0x80) & 0xff, 0x55);
+}
+
+/// N1 of #2944: the same of a sampler at an offset the preamble computes. The
+/// second word is [`SMPF_TS0_SS1`] with its `dim` made `2d_array`.
+#[test]
+fn a_computed_sampler_says_whether_its_views_are_plain_2d() {
+    for (sample, other) in [(SMPF_TS0_SS1, false), ("3101400000630f01", true)] {
+        let pre = bytes(&[PRE_MOV_R4, TS0_R4, IADD_R4_24, SS1_R4, STOP]);
+        let p = from_parts(&bytes(&[sample, STOP]), Some(&pre)).unwrap();
+        let computed = Computed::Table {
+            images: 2,
+            samplers: 2,
+            class: Class::Float,
+        };
+        let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
+        assert_eq!(t.interface.table_sampler_other_views, other);
+    }
 }
