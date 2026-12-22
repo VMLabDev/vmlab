@@ -1137,6 +1137,9 @@ impl Extensions {
     /// that a hypervisor saves and restores (ICH_*_EL2, ICC_SRE_EL1 and
     /// ICC_SRE_EL2), stored, as the Apple M1 has them beside its AIC.
     pub const GICV3_VCPU: Self = Self(1 << 16);
+    /// A5f of phase asahi (card #2974): AMX, the matrix instructions of the
+    /// Apple cores, their state and their control registers (`crate::amx`).
+    pub const AMX: Self = Self(1 << 17);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {

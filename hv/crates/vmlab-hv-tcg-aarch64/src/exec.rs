@@ -193,6 +193,9 @@ pub enum Unknown {
     /// `SYS` or `SYSL` of an operation that the CPU does not have, by
     /// op1:CRn:CRm:op2.
     Operation { encoding: u16, read: bool },
+    /// A word in the range of AMX whose form no public text describes, on a
+    /// CPU with AMX (`crate::amx`): its operation and its operand.
+    Matrix { operation: u8, operand: u8 },
 }
 
 impl std::fmt::Display for Unknown {
@@ -210,6 +213,17 @@ impl std::fmt::Display for Unknown {
                 "{} of the system operation {}, which this CPU does not have",
                 if *read { "SYSL" } else { "SYS" },
                 operation_name(*encoding)
+            ),
+            Self::Matrix {
+                operation: 17,
+                operand,
+            } => write!(
+                f,
+                "undefined matrix instruction (AMX operation 17, immediate {operand})"
+            ),
+            Self::Matrix { operation, .. } => write!(
+                f,
+                "undefined matrix instruction (AMX operation {operation})"
             ),
         }
     }
@@ -6438,6 +6452,30 @@ impl<M: Memory> Cpu<M> {
         Ok(ran)
     }
 
+    /// An instruction of AMX (card #2974, `crate::amx`). The inner `Err`: the
+    /// exception that it takes, and then nothing of it happened.
+    fn amx(&mut self, word: u32) -> Result<Result<(), Exception>, Stop> {
+        use crate::amx::{self, Form};
+        let form = amx::form(word);
+        if form == Form::Undefined {
+            self.note(Unknown::Matrix {
+                operation: (word >> 5 & 31) as u8,
+                operand: (word & 31) as u8,
+            });
+            return Ok(Err(Exception::Undefined));
+        }
+        if let Err(exception) = amx::check(&self.state, form) {
+            return Ok(Err(exception));
+        }
+        match form {
+            Form::Memory(..) | Form::Data(..) | Form::Undefined => {}
+            Form::Set | Form::Clr => {
+                amx::toggle(&mut self.state, form == Form::Set);
+            }
+        }
+        Ok(Ok(()))
+    }
+
     /// `MSR` of a PSTATE field with an immediate.
     fn pstate(&mut self, field: PstateField, immediate: u8) -> Result<(), Exception> {
         let done = pstate(&mut self.state, field, immediate);
@@ -6503,6 +6541,9 @@ impl<M: Memory> Cpu<M> {
             Trap::Exception(exception) => Err(exception),
             Trap::Unknown(word) if crate::gxf::present(&self.state) && self.gxf(word, pc)? => {
                 return Ok(());
+            }
+            Trap::Unknown(word) if crate::amx::is(word) && crate::amx::present(&self.state) => {
+                self.amx(word)?
             }
             Trap::Unknown(word) => {
                 if let Some(hook) = self.hooks.instruction
