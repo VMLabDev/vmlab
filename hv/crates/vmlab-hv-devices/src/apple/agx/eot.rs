@@ -127,6 +127,17 @@ pub fn run(
     Ok(m.out)
 }
 
+/// How a run of a dispatch gives back a `load` whose values it knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loads {
+    /// As `ldimm`s of the values: a background program, whose translation
+    /// reads no guest memory by address.
+    Values,
+    /// As the `load` itself: a draw's fragment shader (G40), whose
+    /// translation reads memory by address.
+    Kept,
+}
+
 /// What a run of a dispatch did ([`dispatch`]), for the log of the renderer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dispatch {
@@ -178,17 +189,20 @@ pub struct Dispatch {
 ///   no instruction of the program reads back;
 /// - the `stop` that ends it.
 ///
-/// A `load` whose values the run knew on that pass is given as `ldimm`s of
-/// those values, and a sample whose texture state slot a register held as
+/// With [`Loads::Values`], a `load` whose values the run knew on that pass
+/// is given as `ldimm`s of those values; and a sample whose texture state slot a register held as
 /// that slot: the translation of a background program reads no guest
 /// memory by address and no texture from a register (the YC9 runs m4 and
 /// m6 of card #2906, where the loads of a loop differ from pass to pass).
+/// A sample that takes its texture from a heap names a descriptor in
+/// memory by that register and not a slot, so it is given as it is.
 ///
 /// The run reads past [`MAX_CODE`](super::background::MAX_CODE) for this
 /// purpose only; the program given back must fit in it.
 pub fn dispatch(
     program: &Program,
     uniforms: &HashMap<u16, u16>,
+    loads: Loads,
     read: &mut Read,
 ) -> Result<(Program, Dispatch), String> {
     let mut m = Machine {
@@ -208,10 +222,10 @@ pub fn dispatch(
         textures_known: 0,
     };
     let preamble = match &program.preamble {
-        Some(code) => Some(m.part_dispatch(code, "preamble")?),
+        Some(code) => Some(m.part_dispatch(code, "preamble", loads)?),
         None => None,
     };
-    let main = m.part_dispatch(&program.main, "main")?;
+    let main = m.part_dispatch(&program.main, "main", loads)?;
     let bytes = |code: &[Instr]| code.last().map_or(0, |i| i.offset + i.len());
     let parts = |p: &Option<Vec<Instr>>, m: &Vec<Instr>| p.as_ref().map_or(0, Vec::len) + m.len();
     let out = Dispatch {
@@ -361,7 +375,12 @@ impl Machine<'_, '_> {
     }
 
     /// A part run as a dispatch ([`dispatch`]): what the run went through.
-    fn part_dispatch(&mut self, code: &[Instr], part: &'static str) -> Result<Vec<Instr>, String> {
+    fn part_dispatch(
+        &mut self,
+        code: &[Instr],
+        part: &'static str,
+        loads: Loads,
+    ) -> Result<Vec<Instr>, String> {
         self.regs = [None; REG_HALVES];
         self.writers = [None; REG_HALVES];
         self.origins = std::array::from_fn(|h| Some(Origin::Unwritten(h as u16)));
@@ -444,6 +463,7 @@ impl Machine<'_, '_> {
                 _ => {
                     let mut given = ins.clone();
                     if matches!(ins.op, Op::Smpf | Op::Smpi)
+                        && ins.srcs[0].kind == Kind::None
                         && ins.srcs[1].kind == Kind::Reg
                         && let Ok(Some(slot)) = self.read(&ins.srcs[1], 0, false)
                     {
@@ -458,7 +478,7 @@ impl Machine<'_, '_> {
                     self.instr_dispatch(ins, part == "preamble", all)
                         .map_err(name)?;
                     match self.last_load.take() {
-                        Some(values) if ins.op == Op::Load => {
+                        Some(values) if ins.op == Op::Load && loads == Loads::Values => {
                             for (h, v) in values {
                                 trace.push(ldimm16(h, v).map_err(name)?);
                             }

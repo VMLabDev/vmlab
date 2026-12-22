@@ -8214,6 +8214,51 @@ fn smpf_with_kill_in_a_draw_draws_as_smpf_without_it() {
     assert!(drawn[0] == drawn[1], "the flag changed a pixel");
 }
 
+/// G40 (card #2928, GPU YC14): a draw whose fragment shader is past
+/// `MAX_CODE` is drawn as the case its uniforms reach. The shader is the
+/// dispatch of our own of `dispatch_tests` (1,400 cases of 56 bytes, each
+/// Mesa's clear from uniform halves 4 to 11 into the tile), which the
+/// low half of the red channel chooses: 1.0 and 1,250 steps of its last
+/// bit, which the 8-bit target takes as 1. The code is past the linear
+/// target in the scene's pages, up to their end.
+#[test]
+fn a_draw_with_a_fragment_shader_past_max_code_draws_the_case_it_reaches() {
+    use super::dispatch_tests::{REACHED, dispatch_code};
+    const LONG_CODE: u64 = LINEAR + STRIDE as u64 * HEIGHT as u64;
+    let code = dispatch_code();
+    assert!(code.len() > super::background::MAX_CODE);
+    assert!(LONG_CODE + code.len() as u64 <= USC_PAGE + MORE * uat::PAGE);
+    let vertices = [[-0.9, -0.8], [0.9, -0.8], [0.0, 0.9]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    write_pages(&scene, LONG_CODE, &code);
+    let red = f32::from_bits(1.0f32.to_bits() + REACHED);
+    let colour = [red, 0.0, 1.0, 1.0];
+    let bytes: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+    write_pages(&scene, FS_UNIFORMS, &bytes);
+    write_pages(
+        &scene,
+        FS_WORDS,
+        &program_words(
+            &[target::encode_uniform_word(4, 8, FS_UNIFORMS)],
+            LONG_CODE,
+            0,
+            None,
+        ),
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (inside, outside) = (
+        pixel_at(&scene, WIDTH / 2, HEIGHT / 3),
+        pixel_at(&scene, 1, HEIGHT - 2),
+    );
+    assert!(near(inside, [1.0, 0.0, 1.0, 1.0]), "{inside:?}");
+    assert!(near(outside, COLOUR), "{outside:?}");
+}
+
 /// Card #2918 (GPU YC12): a sample at an implicit level through a sampler
 /// of unnormalised coordinates, which has the base level alone: each pixel
 /// reads the texel its centre names, at `auto_lod` and at `auto_lod_bias`
