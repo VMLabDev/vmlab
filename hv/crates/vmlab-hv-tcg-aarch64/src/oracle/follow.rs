@@ -449,6 +449,7 @@ fn kind_of(cause: Cause) -> &'static str {
             Exception::SystemTrapEl2(_) => "system instruction trapped to EL2",
             Exception::WaitTrapEl2(_) => "WFI or WFE trapped to EL2",
             Exception::SmcTrap(_) => "SMC trapped to EL2",
+            Exception::AppleAmx { .. } => "refused matrix instruction",
         },
     }
 }

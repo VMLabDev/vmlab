@@ -359,7 +359,7 @@ guest exercises it (D7).
   | A2c | `CYC_OVRD`, `ACC_CFG`, `ACC_OVRD` | The modes of WFI and the FIQ and IRQ disable modes. Stored. A WFI that loses state and comes back at the reset address is N28. | E: m1n1 writes them. The deep sleep: D |
   | A2d | `SIQ_CFG` | Stored. W1 says value 3 stops IRQ delivery to the core. That value is built. | E: m1n1 writes 2. Value 3: D |
   | A2e | HID and EHID 0 to 21 | Chicken bits. Stored. No bit changes the emulator, with two exceptions that W1 documents and that are cheap: the bit that makes `SMC` trap, and the bit that disables `DC` by address. | E: m1n1 writes HID4, HID11, HID13, HID14 and the per-core set. The two behaviours: D |
-  | A2f | `AMX_CTL`, `AMX_CTX` | Stored. | E: m1n1 writes them |
+  | A2f | `AMX_CTL`, `AMX_CTX` | `AMX_CTL` and `AMX_STATE_T` control AMX (A5f). `AMX_CTX` is stored. | E: m1n1 writes them |
   | A2g | `PMCR0` (interrupt mode and active bit), `UPMCR0`, `UPMSR` | m1n1 and Linux clear the interrupt mode at start. Stored, and no PMU interrupt is raised before N13. | E: m1n1, Linux |
   | A2h | `MIDR_EL1`, `MPIDR_EL1`, `AIDR_EL1`, `ACTLR_EL1` | C1. | E: m1n1, Linux |
 
@@ -382,9 +382,9 @@ guest exercises it (D7).
   | A5c | `sdsb` (four forms) | A barrier, as `SB`. W1 says iBoot uses one. | D |
   | A5d | `wkdmc`, `wkdmd` (page compression) | Not built. `AIDR_EL1` says absent. | D, and no guest |
   | A5e | `MUL53` | Not built. `AIDR_EL1` says absent. | D, and no guest |
-  | A5f | AMX (the matrix instructions) | Not built. `AIDR_EL1` says absent. Linux has no AMX support. | D, and no guest |
+  | A5f | AMX (the matrix instructions) | Built as the M1 has it (card #2974, `vmlab-hv-tcg-aarch64/src/amx.rs`). `AIDR_EL1` says present. | E: the same results as an M1 for our own program. macOS uses it, Linux does not |
 
-  A5d to A5f are differences from the real chip that D7 asks for. `AIDR_EL1`
+  A5d and A5e are differences from the real chip that D7 asks for. `AIDR_EL1`
   tells the guest the truth about our model.
 
 ### SPRR and GXF
@@ -595,7 +595,7 @@ further (P4).
   already that strong, so the bit is stored and true (*est.*, to be checked
   against the atomics of `v8x:L1` and the JIT). Mark: E by the Asahi kernel.
 - **C8. Differences from the real CPU that stay**, each visible to a guest
-  and each listed in the model: no AMX, no `MUL53`, no page compression
+  and each listed in the model: no `MUL53`, no page compression
   instructions (A5), pointer authentication with another function or absent
   (C4), no SPRR and GXF before N21 and N22, no stage 2 before N4, the
   counters of the PMU count instructions and not cycles and do not split

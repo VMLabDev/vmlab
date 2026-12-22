@@ -109,6 +109,12 @@ pub(crate) struct SavedCpu {
     /// before it has none, and it is off there.
     #[serde(default)]
     pac_el0_enables: bool,
+    /// The matrix instructions on a model with them (phase macos-m1, card
+    /// #2974), as the words of `amx::Amx::words`. A snapshot from before
+    /// them has none: no SET ran there, and the control registers come from
+    /// the rows of the cores (`apple::cpu::amx_controls`).
+    #[serde(default)]
+    amx: Vec<u64>,
 }
 
 impl SavedCpu {
@@ -156,6 +162,11 @@ impl SavedCpu {
             },
             serror: state.serror,
             pac_el0_enables: state.pac_el0_enables,
+            amx: if vmlab_hv_tcg_aarch64::amx::present(state) {
+                state.amx.words()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -249,6 +260,13 @@ impl SavedCpu {
                 return Err("the CPU state is outside what this CPU can be in".into());
             }
             state.gxf = vmlab_hv_tcg_aarch64::gxf::Gxf::of_words(&self.gxf)
+                .ok_or("the CPU state is outside what this CPU can be in")?;
+        }
+        if !self.amx.is_empty() {
+            if !vmlab_hv_tcg_aarch64::amx::present(&state) {
+                return Err("the CPU state is outside what this CPU can be in".into());
+            }
+            state.amx = vmlab_hv_tcg_aarch64::amx::Amx::of_words(&self.amx)
                 .ok_or("the CPU state is outside what this CPU can be in")?;
         }
         state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
@@ -365,11 +383,18 @@ impl Virt {
         for id in 0..self.vcpus.len() {
             let key = cpu_key(id);
             let saved: SavedCpu = parse(sections, &key)?;
-            states.push(
-                saved
-                    .state(self.models[id])
-                    .map_err(|e| format!("{key}: {e}"))?,
-            );
+            let mut state = saved
+                .state(self.models[id])
+                .map_err(|e| format!("{key}: {e}"))?;
+            if saved.amx.is_empty()
+                && vmlab_hv_tcg_aarch64::amx::present(&state)
+                && let Some(controls) = sections
+                    .get("apple/cores")
+                    .and_then(|cores| crate::apple::cpu::amx_controls(cores, id))
+            {
+                state.amx.ctl = controls;
+            }
+            states.push(state);
         }
         if sections.get(&cpu_key(self.vcpus.len())).is_some() {
             return Err("the snapshot has more CPUs than this machine".into());
@@ -481,6 +506,34 @@ mod tests {
         let mut timers = SavedCpu::of(&State::reset(0));
         timers.hyp_timers[0] = (1, 5);
         assert!(timers.state(&sysreg::V8_0).is_err());
+    }
+
+    /// Card #2974: the registers of AMX between SET and CLR come back, a
+    /// snapshot from before the card restores with AMX as a reset leaves it,
+    /// and a state of AMX that this CPU cannot have is refused.
+    #[test]
+    fn a_cpu_state_comes_back_with_its_live_matrix_registers() {
+        use vmlab_hv_tcg_aarch64::amx;
+        let model = &sysreg::APPLE_M1_FIRESTORM;
+        let mut state = State::reset_at_el2(0x8_0080_0000, model);
+        state.amx.ctl[1] = amx::ctl::EN;
+        amx::toggle(&mut state, true);
+        let file = state.amx.file.as_mut().unwrap();
+        (file.x[1], file.y[511], file.z[4095]) = (1, 2, 3);
+        let bytes = serde_json::to_vec(&SavedCpu::of(&state)).unwrap();
+        let back: SavedCpu = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back.state(model).unwrap(), state);
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old.as_object_mut().unwrap().remove("amx");
+        let old: SavedCpu = serde_json::from_value(old).unwrap();
+        assert_eq!(old.state(model).unwrap().amx, amx::Amx::default());
+        let mut short = SavedCpu::of(&state);
+        short.amx.pop();
+        assert!(short.state(model).is_err());
+        let mut other = SavedCpu::of(&State::reset(0));
+        assert!(other.amx.is_empty());
+        other.amx = vec![0, 0];
+        assert!(other.state(&sysreg::V8_0).is_err());
     }
 
     #[test]

@@ -21,6 +21,10 @@
 //! counter since card MC6 (`super::cpu::CNTVCT_ALIAS`, mark TR); its stored
 //! value is the moment of the dump, which the kernel of macOS 13.5 took as
 //! a time.
+//!
+//! The rows of `AMX_STATE_T` and of the three `AMX_CTL` names stay for the
+//! log and the snapshots, and the core answers them since card #2974
+//! (`vmlab_hv_tcg_aarch64::amx`).
 
 use super::cpu::{Access, AppleRow};
 use Access::{Ro, Rw};

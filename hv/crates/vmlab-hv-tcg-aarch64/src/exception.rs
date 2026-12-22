@@ -88,6 +88,13 @@ pub enum Exception {
     SystemTrapEl2(u32),
     WaitTrapEl2(bool),
     SmcTrap(u16),
+    /// The exception of AMX (class 0x3F, card #2974): an instruction that
+    /// `amx::check` refuses, with the ISS of `amx::iss`. `el2`: the control
+    /// register of EL2 refuses it to a guest, and EL2 takes it.
+    AppleAmx {
+        iss: u8,
+        el2: bool,
+    },
 }
 
 impl Exception {
@@ -209,6 +216,7 @@ impl Exception {
             Self::SystemTrapEl2(iss) => (0x18, iss),
             Self::WaitTrapEl2(wfe) => (0x01, 0x01e0_0000 | u32::from(wfe)),
             Self::SmcTrap(immediate) => (0x17, u32::from(immediate)),
+            Self::AppleAmx { iss, .. } => (0x3f, u32::from(iss)),
         };
         class << 26 | IL | iss
     }
@@ -283,7 +291,8 @@ pub fn target_el(cause: Cause, state: &State) -> u8 {
             | Exception::Stage2Abort { .. }
             | Exception::SystemTrapEl2(_)
             | Exception::WaitTrapEl2(_)
-            | Exception::SmcTrap(_),
+            | Exception::SmcTrap(_)
+            | Exception::AppleAmx { el2: true, .. },
         ) => 2,
         Cause::Exception(Exception::FpAccess) => {
             let fpen = (state.system.regs[reg::CPACR_EL1] >> 20) & 3;
