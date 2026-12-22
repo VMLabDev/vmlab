@@ -808,6 +808,12 @@ impl VulkanRenderer {
             }
             _ => Tilebuffer::default(),
         };
+        log::debug!(
+            "apple/agx: a pass of {}x{}, {} targets",
+            fragment.width,
+            fragment.height,
+            targets.len()
+        );
         let extent = targets
             .iter()
             .fold((fragment.width, fragment.height), |(w, h), target| {
