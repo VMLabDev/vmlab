@@ -100,6 +100,7 @@ fn bindings() -> Bindings {
         uvs_point_size: Some(4),
         uvs_layer: None,
         uvs_clip: None,
+        position: Default::default(),
         ..Bindings::default()
     }
 }

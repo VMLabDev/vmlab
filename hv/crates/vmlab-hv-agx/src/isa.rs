@@ -2018,6 +2018,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .imm("offset", "28:34 40:41")
             .enumerated("format", FORMAT, "24:27")
             .enumerated("mask", MASK, "36:39")
+            // G62 (card #2938, TR, Q9 = O1): bit 64, the first of the
+            // 10-byte form's last halfword, in fragment shaders of the
+            // window server's draws. Mesa's table and the applegpu
+            // documentation both give that form and name no bit past 61.
+            .unread("64")
             .done(),
         Spec::new(Op::SampleMask, "sample_mask", (4, 4))
             .exact("0:7", "11000001")
@@ -2768,6 +2773,23 @@ mod tests {
             "3680c0000108d000",
             52,
         );
+    }
+
+    #[test]
+    fn bit_64_of_ld_tile_is_taken_unread() {
+        // G62 (card #2938, the rule of Q9 = O1), mark TR: seen in fragment
+        // shaders of the window server's draws in the probe run c2938p9.
+        // The word is our own: Mesa's `ld_tile r4l_r4h, 0, 255, 0, u8norm,
+        // yz` in the 10-byte form, with that bit set. Bit 65 stays refused.
+        taken_unread(
+            "4990000468fc00030000",
+            "4990000468fc00030100",
+            "4990000468fc00030200",
+            65,
+        );
+        // `st_tile`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("0990000460fc00030100"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 64, .. }), "{e}");
     }
 
     #[test]
