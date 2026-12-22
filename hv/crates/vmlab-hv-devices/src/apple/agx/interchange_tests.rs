@@ -10,8 +10,9 @@ use ash::vk;
 use vmlab_hv_agx::translate::{Class, Image};
 
 use super::cmdbuf;
+use super::image;
 use super::interchange;
-use super::miptree::{self, Tiling};
+use super::miptree::{self, Miptree, Tiling};
 use super::sampling;
 use super::target::{self, Format, Layout, Target, View};
 use super::texture::{self, Dimension, Texture};
@@ -28,14 +29,15 @@ fn with_layout<const N: usize>(mut bytes: [u8; N], layout: u64) -> [u8; N] {
     bytes
 }
 
-/// A BGRA target of 96 by 70, compressed, at addresses of our own.
+/// A BGRA target of 128 by 120, compressed, at addresses of our own: its
+/// page tiles end where its tiles of 16 by 16 pixels do.
 fn bgra(address: u64, meta: u64) -> Target {
     Target {
         index: 0,
         format: Format::Bgra8Unorm,
         layout: Layout::GpuTiled,
-        width: 96,
-        height: 70,
+        width: 128,
+        height: 120,
         address,
         view: View {
             meta: Some(meta),
@@ -74,11 +76,11 @@ fn a_render_target_of_layout_3_is_stored_gpu_tiled_with_its_swizzle_and_marked_u
         (0, 1),
         (63, 63),
         (64, 0),
-        (95, 69),
+        (127, 119),
         (40, 66),
     ] {
         let at = tree.offset(0, 0, x, y) as usize;
-        let host = ((y * 96 + x) * 4) as usize;
+        let host = ((y * 128 + x) * 4) as usize;
         assert_eq!(guest[at..at + 4], packed[host..host + 4], "({x}, {y})");
     }
     // Its metadata: every tile marked uncompressed, and the load takes
@@ -206,4 +208,82 @@ fn the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels() {
     // in tiles of 16 by 16, 8 bytes a tile, `meta_size` of the same
     // function.
     assert_eq!(t.meta_bytes(), 128 * 128 * 8);
+}
+
+/// Stop G240 (card #2989): a surface of layout 3 ends after its tiles of 16
+/// by 16 pixels, where its metadata or its next plane can follow. At 720
+/// rows the page tiles of the GPU-tiled layout end at row 768. The render
+/// target, the texture and the written image of such a surface, compressed
+/// or not, lie inside its texels at every size, agree on where each pixel
+/// is, and change no byte behind them. Layout 2 stays as it was.
+#[test]
+fn a_surface_of_layout_3_stays_inside_its_texels_at_every_size() {
+    let (address, meta) = (0x35_0000_0000u64, 0x35_4000_0000u64);
+    let sizes = [
+        (1280, 720, true),
+        (2056, 1216, true),
+        (141, 89, true),
+        (36, 21, true),
+        (1024, 768, false),
+        (1920, 1080, false),
+    ];
+    for format in [Format::R8Unorm, Format::Bgra8Unorm, Format::Rgba16Float] {
+        for (width, height, rows) in sizes {
+            for compressed in [true, false] {
+                let name = format!("{format:?} {width}x{height} compressed {compressed}");
+                let ours = Target {
+                    format,
+                    width,
+                    height,
+                    view: View {
+                        meta: compressed.then_some(meta),
+                        ..View::PLAIN
+                    },
+                    ..bgra(address, meta)
+                };
+                let gpu = target::encode_target_pbe(&ours);
+                assert_eq!(target::decode_pbe(0, &gpu).unwrap(), ours, "{name}");
+                let three = with_layout(gpu, miptree::INTERCHANGE);
+                let t = target::decode_pbe(0, &three).unwrap();
+                let bytes = format.bytes();
+                let texels = (width.next_multiple_of(16) * height.next_multiple_of(16)) as usize;
+                assert!(t.span() <= texels * bytes, "{name}: {} bytes", t.span());
+                if format == Format::Bgra8Unorm {
+                    assert_eq!(ours.span() > texels * bytes, rows, "{name}");
+                    assert_eq!(t != ours, rows, "{name}");
+                }
+                // The store, with a guard where the metadata can begin.
+                let packed: Vec<u8> = (0..t.packed_size()).map(byte).collect();
+                let mut guest = vec![0xa5u8; texels * bytes + 0x4000];
+                t.store(&packed, &mut guest);
+                assert!(guest[texels * bytes..].iter().all(|b| *b == 0xa5), "{name}");
+                // The texture and the written image of the same surface.
+                let mut shape = ours.tree().unwrap().shape;
+                shape.compressed = compressed;
+                let texture = texture::encode_texture(&Texture {
+                    dimension: Dimension::D2,
+                    channels: format.channels.into(),
+                    kind: format.kind.into(),
+                    swizzle: [0, 1, 2, 3],
+                    srgb: false,
+                    first_level: 0,
+                    last_level: 0,
+                    address,
+                    acceleration: ours.view.meta,
+                    sparse: false,
+                    shape,
+                });
+                let mut texture = texture;
+                cmdbuf::set_bits(&mut texture, 4, 2, miptree::INTERCHANGE);
+                let texture = texture::decode_texture(&texture).unwrap();
+                assert_eq!(texture.acceleration, t.view.meta, "{name}");
+                let tree = texture.miptree().unwrap();
+                assert!(tree.to_host(&guest) == packed, "{name}: the texture");
+                let (image, its_meta) = image::decode_written(&three).unwrap();
+                assert_eq!(its_meta.map(|c| c.meta), t.view.meta, "{name}");
+                let tree = Miptree::new(image.shape).unwrap();
+                assert!(tree.to_host(&guest) == packed, "{name}: the image");
+            }
+        }
+    }
 }

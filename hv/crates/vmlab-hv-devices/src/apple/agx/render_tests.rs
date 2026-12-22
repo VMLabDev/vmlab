@@ -598,14 +598,14 @@ fn write(scene: &Scene, va: u64, bytes: &[u8]) {
 }
 
 /// The device of the render tests, or `None` with a `SKIP` line.
-fn node() -> Node {
+pub(super) fn node() -> Node {
     match std::env::var_os("VMLAB_HV_TEST_AGX_RENDER_NODE") {
         Some(path) => Node::Render(path.into()),
         None => Node::Software,
     }
 }
 
-fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
+pub(super) fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
     match renderer.open() {
         Ok(gpu) => {
             eprintln!("agx render test on {}", gpu.describe());

@@ -37,7 +37,7 @@
 //! the same header; the twiddled format (2) shows nothing, with one
 //! warning.
 
-use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling};
+use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling, interchange};
 use crate::apple::agx::texture::PLANE_TILE;
 use crate::apple::agx::xr;
 use crate::apple::iomfb::DmaRead;
@@ -423,10 +423,10 @@ fn blend(dst: u8, src: u8, alpha: u8, premultiplied: bool) -> u8 {
     }
 }
 
-/// A surface in the GPU-tiled layout of the GPU model, of 4-byte pixels:
-/// its layout and its bytes, read whole through `read`.
+/// A surface in the tiled layout of the GPU model, of 4-byte pixels: its
+/// layout and its bytes, read whole through `read`.
 fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), String> {
-    let tree = Miptree::new(Shape {
+    let shape = Shape {
         tiling: Tiling::Gpu,
         element: Element::pixel(4),
         width: layer.width,
@@ -441,8 +441,13 @@ fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), St
         page_aligned_layers: false,
         compressed: false,
         samples: 1,
-    })
-    .map_err(|e| {
+    };
+    // G240: the layout that the GPU model writes such a surface in.
+    let shape = match layer.address_format {
+        ADDRESS_INTERCHANGE => interchange(shape),
+        _ => shape,
+    };
+    let tree = Miptree::new(shape).map_err(|e| {
         format!(
             "a tiled surface of {} by {}: {e}",
             layer.width, layer.height

@@ -216,6 +216,53 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
     assert_eq!(checked, 58 * 10);
 }
 
+/// Card #2989: the store and the load, which go row by row, move the bytes
+/// that a walk of one pixel after the other moves, which is what they did
+/// before: of every renderable format in every form, and at sizes under a
+/// tile, over it and no multiple of it. The reference takes the offset of
+/// each pixel from the layout ([`Target::offset`] and `Miptree::offset`).
+#[test]
+fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
+    let mut checked = 0;
+    for (n, format) in Format::all().into_iter().enumerate() {
+        let sizes = [(1, 1), (5, 3), (17, 90), (130, 9), (64, 64), (129, 65)];
+        let tiled = sizes.map(|(w, h)| ("GPU-tiled", gpu(format, w, h, View::PLAIN)));
+        for (what, t) in forms(format).into_iter().chain(tiled) {
+            let element = format.bytes() * t.view.samples as usize;
+            let tree = t.tree().unwrap();
+            let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, n as u64)).collect();
+            let before: Vec<u8> = (0..t.span()).map(|i| byte(i, 99 + n as u64)).collect();
+            let (mut stored, mut loaded) = (before.clone(), vec![0u8; packed.len()]);
+            let mut at = 0;
+            for z in 0..t.view.layers {
+                for y in 0..t.height {
+                    for x in 0..t.width {
+                        let g = match z {
+                            0 => t.offset(x, y),
+                            _ => tree.offset(t.view.level, z, x, y) as usize,
+                        };
+                        let mut texel = packed[at..at + element].to_vec();
+                        format.swap_host(&mut texel);
+                        stored[g..g + element].copy_from_slice(&texel);
+                        let mut texel = before[g..g + element].to_vec();
+                        format.swap_host(&mut texel);
+                        loaded[at..at + element].copy_from_slice(&texel);
+                        at += element;
+                    }
+                }
+            }
+            let name = format!("{format:?} {what} {}x{}", t.width, t.height);
+            let (mut guest, mut back) = (before.clone(), vec![0u8; packed.len()]);
+            t.store(&packed, &mut guest);
+            assert!(guest == stored, "{name}: the store");
+            t.load(&before, &mut back);
+            assert!(back == loaded, "{name}: the load");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 58 * 16);
+}
+
 /// A sample of a multisampled pixel is beside the pixel's others, and the
 /// tile is the page tile of the whole pixel (`ail_get_block_size_B`,
 /// `libagx_image_texel_address`).
