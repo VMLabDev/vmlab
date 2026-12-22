@@ -1438,6 +1438,24 @@ fn decode_msrs(bytes: &[u8]) -> Result<Vec<kvm_msr_entry>, SnapshotError> {
     Ok(entries)
 }
 
+/// The VMX capability MSRs, IA32_VMX_BASIC to IA32_VMX_VMFUNC: KVM's
+/// `KVM_FIRST_EMULATED_VMX_MSR` to `KVM_LAST_EMULATED_VMX_MSR`.
+const VMX_CAPABILITY_MSRS: std::ops::RangeInclusive<u32> = 0x480..=0x491;
+
+/// Take the VMX capability MSRs out of the saved list. KVM's
+/// `vmx_set_vmx_msr` answers EBUSY to a write of one of them, the value it
+/// has already included, while the vCPU is in VMX operation (after VMXON), and
+/// a guest hypervisor that runs is in it. So they go in before the nested
+/// state. The other MSRs stay behind it: entering the nested guest loads some
+/// of them from its VMCS, and the saved values are those of the running guest.
+fn take_vmx_capabilities(entries: &mut Vec<kvm_msr_entry>) -> Vec<kvm_msr_entry> {
+    let (vmx, rest) = entries
+        .drain(..)
+        .partition(|entry| VMX_CAPABILITY_MSRS.contains(&entry.index));
+    *entries = rest;
+    vmx
+}
+
 /// `KVM_SET_MSRS` with every entry taken, or an error that names the one KVM
 /// refused.
 fn restore_msrs(fd: &VcpuFd, vcpu: u8, entries: &[kvm_msr_entry]) -> Result<(), SnapshotError> {
@@ -1566,6 +1584,9 @@ pub(crate) fn restore_kernel_state(
         let mut entries = decode_msrs(get("msrs")?)?;
         let mp_state: kvm_mp_state = from_json(get("mp_state")?, "mp_state")?;
         fd.set_mp_state(mp_state).map_err(io)?;
+        // Before the nested state: KVM refuses them once the vCPU is in VMX
+        // operation. After KVM_SET_CPUID2: it refuses them without VMX there.
+        restore_msrs(&fd, *id, &take_vmx_capabilities(&mut entries))?;
         if nested.is_some()
             && let Some(control) = entries.iter().find(|entry| entry.index == 0x3a)
         {
@@ -1723,6 +1744,27 @@ mod tests {
             error.contains("vcpu 2: KVM refused MSR 0x480 (restored 1 of 3 MSRs)"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_vmx_capability_msrs_are_taken_out_and_no_msr_is_lost() {
+        let entry = |index| kvm_msr_entry {
+            index,
+            data: u64::from(index) + 1,
+            ..Default::default()
+        };
+        let indices = |entries: &[kvm_msr_entry]| -> Vec<u32> {
+            assert!(entries.iter().all(|e| e.data == u64::from(e.index) + 1));
+            entries.iter().map(|e| e.index).collect()
+        };
+        let mut entries = [0x3a, 0x47f, 0x480, 0x48d, 0x491, 0x492, 0xc000_0081]
+            .map(entry)
+            .to_vec();
+        let vmx = take_vmx_capabilities(&mut entries);
+        assert_eq!(indices(&vmx), [0x480, 0x48d, 0x491]);
+        assert_eq!(indices(&entries), [0x3a, 0x47f, 0x492, 0xc000_0081]);
+        assert!(take_vmx_capabilities(&mut entries).is_empty());
+        assert_eq!(entries.len(), 4);
     }
 
     #[test]
