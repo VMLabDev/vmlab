@@ -378,8 +378,9 @@ fn reached_case(
         users.read(slot, va, buf).map_err(|f| f.to_string())
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
+    let count = |ops: &[Op]| case.main.iter().filter(|i| ops.contains(&i.op)).count();
     log::debug!(
-        "apple/agx: {what} run as a dispatch (G26, G40): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads, {} loads and {} texture registers known",
+        "apple/agx: {what} run as a dispatch (G26, G40): {} of {} instructions kept, {:#x} of {:#x} bytes of the main part, {} run, {} loads, {} loads and {} texture registers known; the case holds {} samples, {} tile loads and {} jumps",
         run.kept,
         run.read,
         run.kept_bytes,
@@ -387,7 +388,10 @@ fn reached_case(
         run.steps,
         run.loads,
         run.loads_known,
-        run.textures_known
+        run.textures_known,
+        count(&[Op::Smpf, Op::Smpi]),
+        count(&[Op::LdTile]),
+        count(&[Op::JmpAny, Op::JmpNone]),
     );
     let longest = case
         .preamble

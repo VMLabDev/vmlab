@@ -905,7 +905,7 @@ fn a_tile_load_at_a_pixel_a_register_names_is_refused_with_the_register() {
     let why = translate(&program, Stage::Fragment, &b)
         .unwrap_err()
         .to_string();
-    let words = format!("ld_tile at the pixel that register {} names", coord.value);
+    let words = format!("ld_tile: at the pixel that register {} names", coord.value);
     assert!(why.contains(&words), "{why}");
 }
 

@@ -752,7 +752,7 @@ impl Tx<'_> {
             Kind::Imm if coord.value == 0 => {}
             Kind::Reg => {
                 return Err(format!(
-                    "ld_tile at the pixel that register {} names: only the \
+                    "at the pixel that register {} names: only the \
                      invocation's own pixel",
                     coord.value
                 ));
