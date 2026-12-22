@@ -1508,6 +1508,26 @@ fn decode_lapic(bytes: &[u8]) -> Result<kvm_lapic_state, SnapshotError> {
     Ok(lapic)
 }
 
+/// Give every vCPU the TSC offset of the first one, until the load writes the
+/// saved offsets. KVM reports the host TSC of its clock
+/// (`KVM_CLOCK_HOST_TSC`) only while it uses its master clock, and
+/// `KVM_SET_CLOCK` turns that off when the offsets last written differ between
+/// the vCPUs (`pvclock_update_vm_gtod_copy`). They differ after the load of a
+/// guest that moved the TSC of one vCPU, and a load restores this state twice.
+fn match_tsc_offsets(
+    vcpus: &[(u8, std::sync::Arc<Mutex<VcpuFd>>)],
+) -> Result<(), kvm_ioctls::Error> {
+    let Some((_, first)) = vcpus.first() else {
+        return Ok(());
+    };
+    let mut offset = 0;
+    tsc_offset(&first.lock(), &mut offset, false)?;
+    for (_, fd) in vcpus {
+        tsc_offset(&fd.lock(), &mut offset, true)?;
+    }
+    Ok(())
+}
+
 /// Restore the in-kernel and per-vCPU state from the saved sections, in the
 /// order the kernel expects: irqchip, timers, clock, then each vCPU.
 pub(crate) fn restore_kernel_state(
@@ -1549,6 +1569,14 @@ pub(crate) fn restore_kernel_state(
 
     let pit: kvm_pit_state2 = from_json(sections.get("pit").ok_or_else(|| missing("pit"))?, "pit")?;
     vm.set_pit2(&pit).map_err(io)?;
+    let vcpus = shared.vcpus.lock().clone();
+    let tsc: Option<TscState> = sections
+        .get("tsc-offsets")
+        .map(|bytes| from_json(bytes, "tsc-offsets"))
+        .transpose()?;
+    if tsc.is_some() {
+        match_tsc_offsets(&vcpus).map_err(io)?;
+    }
     let mut clock: kvm_clock_data = from_json(
         sections
             .get("kvmclock")
@@ -1560,10 +1588,6 @@ pub(crate) fn restore_kernel_state(
     clock.flags = 0;
     vm.set_clock(&clock).map_err(io)?;
 
-    let tsc: Option<TscState> = sections
-        .get("tsc-offsets")
-        .map(|bytes| from_json(bytes, "tsc-offsets"))
-        .transpose()?;
     let destination_clock = vm.get_clock().map_err(io)?;
     if tsc.is_some() && destination_clock.flags & kvm_bindings::KVM_CLOCK_HOST_TSC == 0 {
         return Err(SnapshotError::Unsupported(
@@ -1571,7 +1595,6 @@ pub(crate) fn restore_kernel_state(
         ));
     }
 
-    let vcpus = shared.vcpus.lock().clone();
     for (id, fd) in &vcpus {
         let fd = fd.lock();
         let p = |s: &str| format!("vcpu{id}/{s}");

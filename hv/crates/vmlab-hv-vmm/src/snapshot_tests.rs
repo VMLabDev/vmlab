@@ -2259,6 +2259,66 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
     );
 }
 
+/// A guest can move the TSC of one vCPU, and KVM drops its master clock once
+/// such offsets are written back. A load restores the kernel state twice, and
+/// a rollback or another load follows on the same machine, so each of them has
+/// to find the host TSC again and leave the saved difference.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn kernel_state_with_unequal_tsc_offsets_restores_again() {
+    const MOVED: u64 = 25;
+
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
+        return;
+    };
+    pause_quiesced(&m);
+    let shared = m.handle.shared();
+    let second = shared.kvm.create_vcpu(1).unwrap();
+    shared
+        .vcpus
+        .lock()
+        .push((1, Arc::new(PlMutex::new(second))));
+    let cpus = shared.vcpus.lock().clone();
+    let offset = |cpu: usize| {
+        let mut value = 0;
+        snapshot::tsc_offset(&cpus[cpu].1.lock(), &mut value, false).unwrap();
+        value
+    };
+    let mut same = offset(0);
+    for (_, cpu) in &cpus {
+        snapshot::tsc_offset(&cpu.lock(), &mut same, true).unwrap();
+    }
+    // KVM looks at the offsets again when the clock is set.
+    let mut clock = shared.kvm.vm.get_clock().unwrap();
+    clock.flags = 0;
+    shared.kvm.vm.set_clock(&clock).unwrap();
+
+    let mut saved = Vec::new();
+    snapshot::save_kernel_state(shared, &mut saved).unwrap();
+    let mut sections = snapshot::SavedSections::default();
+    let mut moved = false;
+    for (key, bytes) in saved {
+        let bytes = if key == "tsc-offsets" {
+            let mut tsc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let value = tsc["offsets"][1][1].as_u64().unwrap();
+            tsc["offsets"][1][1] = value.wrapping_add(MOVED).into();
+            moved = true;
+            serde_json::to_vec(&tsc).unwrap()
+        } else {
+            bytes
+        };
+        sections.insert(key, bytes);
+    }
+    if !moved {
+        eprintln!("skipping: the host has no stable TSC");
+        return;
+    }
+    for _ in 0..3 {
+        snapshot::restore_kernel_state(shared, &sections).unwrap();
+        assert_eq!(offset(1).wrapping_sub(offset(0)), MOVED);
+    }
+}
+
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn snapshot_restores_tsc_deadline_after_lapic() {
