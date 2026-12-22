@@ -215,6 +215,9 @@ pub struct Script {
     /// `start_emulator` stops here until the test lets it go: the wait of a
     /// real adapter for its hypervisor to answer.
     pub start_hold: Option<StartHold>,
+    /// The program that `emulator_binary` names, for a test that needs its
+    /// answer to `--probe`. By default a name that no host has.
+    pub emulator_binary: Option<PathBuf>,
 }
 
 /// A point `start_emulator` stops at until the test lets it go, so a test
@@ -599,7 +602,10 @@ impl Hypervisor for FakeHypervisor {
     }
 
     fn emulator_binary(&self, arch: &str) -> String {
-        format!("fake-emulator-{arch}")
+        match &self.script.emulator_binary {
+            Some(binary) => binary.display().to_string(),
+            None => format!("fake-emulator-{arch}"),
+        }
     }
 
     fn guest_asset(&self, arch: &str) -> Result<GuestAsset> {

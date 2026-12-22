@@ -26,7 +26,7 @@ fn linux_uses_tsc() -> bool {
 }
 
 // Serialization is confined to calibration and dump-time anchors.
-fn ordered_tsc() -> u64 {
+pub(crate) fn ordered_tsc() -> u64 {
     // SAFETY: RDTSC and SSE2 are available on the supported x86-64 hosts.
     unsafe {
         _mm_lfence();
