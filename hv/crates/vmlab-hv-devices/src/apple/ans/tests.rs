@@ -662,6 +662,71 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
     assert_eq!(state["after_flush"], serde_json::json!([]));
 }
 
+/// Card #2927: reads that complete while a flush syncs can fill the
+/// completion queue. The flush's completion then waits for room. Before the
+/// fix it was written over the entry at the head, the queue looked empty,
+/// the interrupt fell and every completion in it was lost.
+#[test]
+fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
+    let mut rig = Rig::new();
+    let disk = GatedFlushDisk {
+        disk: rig.disk.clone(),
+        gate: Arc::default(),
+        syncs: Arc::default(),
+    };
+    rig.ans = Ans::new(
+        "apple/ans",
+        rig.memory.clone(),
+        rig.line.clone(),
+        Box::new(disk.clone()),
+        "vmlab-ans",
+        rig.sart.clone(),
+    )
+    .unwrap();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    // A completion queue of four entries holds three.
+    rig.io_queues(4);
+    rig.stage(1, 0, 0x00, 1, (0, 0), [0; 6]);
+    for tag in 1..=3 {
+        rig.stage(1, tag, 0x02, 1, (DATA, 0), [0; 6]);
+    }
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    for tag in 0u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    let wait = |index, phase: bool| {
+        let started = std::time::Instant::now();
+        loop {
+            let mut entry = [0; 16];
+            rig.memory
+                .read_slice(&mut entry, GuestAddress(IOCQ + index * 16))
+                .unwrap();
+            if (entry[14] & 1 != 0) == phase {
+                return u16::from_le_bytes([entry[12], entry[13]]);
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(10),
+                "no completion at {index}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    assert_eq!([wait(0, true), wait(1, true), wait(2, true)], [1, 2, 3]);
+    disk.open();
+    nvme.quiesce();
+    assert_eq!(posted(&rig.memory, 3), None, "no room for the flush");
+    assert!(
+        rig.line.0.load(Ordering::SeqCst),
+        "three completions wait for the guest"
+    );
+    nvme.write(IO_CQ_HEAD, &3u32.to_le_bytes());
+    assert_eq!(wait(3, true), 0, "then the flush");
+    nvme.quiesce();
+    assert!(rig.line.0.load(Ordering::SeqCst));
+}
+
 /// Card #2927: the recorder tells a command that runs from one whose
 /// completion the guest has not consumed, and keeps the finished ones.
 #[test]

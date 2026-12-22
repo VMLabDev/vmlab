@@ -89,7 +89,7 @@ use vmlab_disk::DiskImage;
 use crate::apple::asc::Asc;
 use crate::apple::rtkit::{Dma, Phase, Rtkit};
 use crate::apple::sart::Sart;
-use crate::nvme::{CompletionQueues, Linear, Nvme, Tcb};
+use crate::nvme::{Advance, CompletionQueues, Linear, Nvme, Tcb};
 use crate::{
     BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, Resettable, Snapshot,
 };
@@ -413,16 +413,29 @@ impl Ans {
     /// completed, run the slots that waited for it, in order, up to the
     /// next flush among them (card #2865).
     pub fn flush_synced(&mut self) {
-        if self.nvme.advance_flush(false) {
-            self.release_after_flush();
-        }
+        self.advance_flush(false);
     }
 
     /// Wait for the flush in flight and for every flush that the slots
     /// behind it start, as a snapshot and a drain need.
     pub fn finish_flush(&mut self) {
-        while self.nvme.advance_flush(true) {
-            self.release_after_flush();
+        while self.advance_flush(true) {}
+    }
+
+    /// `true` when a flush completed. A flush that ends with its completion
+    /// queue full waits with the slots behind it for room, and runs again.
+    fn advance_flush(&mut self, wait: bool) -> bool {
+        match self.nvme.advance_flush(wait) {
+            Advance::Pending => false,
+            Advance::Done => {
+                self.release_after_flush();
+                true
+            }
+            Advance::Full(qid, tag) => {
+                self.held.push_back((qid as u8, tag));
+                self.held.extend(self.after_flush.drain(..));
+                false
+            }
         }
     }
 

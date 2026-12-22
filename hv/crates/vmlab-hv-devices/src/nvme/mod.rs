@@ -127,6 +127,10 @@ impl Cq {
     fn pending(&self) -> bool {
         self.head != self.tail
     }
+
+    fn full(&self) -> bool {
+        (self.tail + 1) % self.size == self.head
+    }
 }
 
 /// Completion state shared with the ANS2 MMIO front end. Its lock covers
@@ -301,6 +305,8 @@ pub struct Nvme {
 /// (card #2865): the queue and the command id that its completion names.
 struct Flushing {
     sqid: usize,
+    /// The slot, for a completion queue that is full when the flush ends.
+    tag: u32,
     cid: u16,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -320,6 +326,19 @@ pub(crate) enum Linear {
     /// A flush is in flight and the command is not a read: it waits for
     /// the flush to end, and nothing was run. Submit it again then.
     Wait,
+}
+
+/// What [`Nvme::advance_flush`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Advance {
+    /// No flush is in flight, or its sync still runs.
+    Pending,
+    /// The flush completed.
+    Done,
+    /// The sync returned and the completion queue is full (card #2927):
+    /// nothing was posted, and the flush in this slot of this queue is no
+    /// longer in flight. Submit it again when the host consumes an entry.
+    Full(usize, u32),
 }
 
 /// The NVMMU's copy of a command (card Z11): the PRPs that the command may
@@ -497,18 +516,17 @@ impl Nvme {
     }
 
     /// Take the flush in flight on once its sync has returned, or, with
-    /// `wait`, once it returns: its next sync, or its completion. `true`
-    /// when a flush completed.
-    pub(crate) fn advance_flush(&mut self, wait: bool) -> bool {
+    /// `wait`, once it returns: its next sync, or its completion.
+    pub(crate) fn advance_flush(&mut self, wait: bool) -> Advance {
         loop {
             let Some(flushing) = self.flushing.as_mut() else {
-                return false;
+                return Advance::Pending;
             };
             if wait && let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
             }
             let Some(synced) = flushing.result.lock().take() else {
-                return false;
+                return Advance::Pending;
             };
             if let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
@@ -524,13 +542,19 @@ impl Nvme {
                 Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
                 Err(_) => status::INTERNAL,
             };
-            let Some(Flushing { sqid, cid, .. }) = self.flushing.take() else {
-                return false;
+            let Some(Flushing { sqid, tag, cid, .. }) = self.flushing.take() else {
+                return Advance::Pending;
             };
             if let Some(sq) = self.sqs[sqid] {
-                self.complete(usize::from(sq.cqid), sqid as u16, sq.head, cid, 0, status);
+                let cqid = usize::from(sq.cqid);
+                // The reads that ran meanwhile may have filled the queue.
+                // One entry more would make it look empty.
+                if self.cqs.lock().queues[cqid].is_some_and(|cq| cq.full()) {
+                    return Advance::Full(sqid, tag);
+                }
+                self.complete(cqid, sqid as u16, sq.head, cid, 0, status);
             }
-            return true;
+            return Advance::Done;
         }
     }
 
@@ -541,6 +565,7 @@ impl Nvme {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
                     sqid,
+                    tag: 0,
                     cid,
                     result: Arc::default(),
                     thread: None,
@@ -651,7 +676,7 @@ impl Nvme {
         let Some(cq) = self.cqs.lock().queues[cqid] else {
             return Linear::Ignored;
         };
-        if (cq.tail + 1) % cq.size == cq.head {
+        if cq.full() {
             return Linear::Full;
         }
         let mut entry = [0; 64];
@@ -687,6 +712,10 @@ impl Nvme {
         if let Outcome::Done(result, status) = outcome {
             let head = self.sqs[qid].map_or(0, |sq| sq.head);
             self.complete(cqid, qid as u16, head, command.cid, result, status);
+        } else if qid != 0
+            && let Some(flushing) = &mut self.flushing
+        {
+            flushing.tag = tag;
         }
         Linear::Done
     }
