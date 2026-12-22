@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
-use crate::apple::ans::recorder::Recorder;
+use crate::apple::ans::recorder::{Recorder, Shape};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -689,7 +689,17 @@ impl Nvme {
         }
         let mut command = Command::parse(&entry);
         if let Some(recorder) = &self.cqs.lock().recorder {
-            recorder.start(qid, tag, command.opcode, command.cid);
+            let count = if command.opcode == 0x09 {
+                command.cdw[0] & 0xff
+            } else {
+                command.cdw[2] & 0xffff
+            };
+            let shape = Shape {
+                nsid: command.nsid,
+                count: count as u16,
+                zero_prps: tcb.map_or([true; 2], |tcb| [tcb.prp1 == 0, tcb.prp2 == 0]),
+            };
+            recorder.start(qid, tag, command.opcode, command.cid, shape);
         }
         if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
             return Linear::Wait;

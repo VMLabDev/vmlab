@@ -27,6 +27,9 @@ pub struct Entry {
     pub tag: u32,
     pub opcode: Option<u8>,
     pub cid: Option<u16>,
+    /// The namespace, the count of blocks or ranges of an I/O command as it
+    /// gives it (NLB or NR, from zero), and which PRPs of the TCB are zero.
+    pub shape: Option<Shape>,
     /// The doorbell on the vCPU.
     pub submit: Duration,
     /// The first start on the worker.
@@ -38,6 +41,14 @@ pub struct Entry {
     pub interrupt: Option<Duration>,
     /// The head doorbell past the completion.
     pub consumed: Option<Duration>,
+}
+
+/// What a command asks for, without an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub nsid: u32,
+    pub count: u16,
+    pub zero_prps: [bool; 2],
 }
 
 #[derive(Default)]
@@ -128,6 +139,7 @@ impl Recorder {
             tag,
             opcode: None,
             cid: None,
+            shape: None,
             submit,
             start: None,
             completion: None,
@@ -139,7 +151,7 @@ impl Recorder {
 
     /// The worker takes the command at `tag`. A command that waits for a
     /// flush or for room starts more than once, and the first counts.
-    pub fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16) {
+    pub fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape) {
         let mut log = self.log.lock();
         let now = self.now();
         if let Some(entry) = log
@@ -150,6 +162,7 @@ impl Recorder {
             entry.start.get_or_insert(now);
             entry.opcode = Some(opcode);
             entry.cid = Some(cid);
+            entry.shape = Some(shape);
         }
         if qid == 0 {
             log::warn!(
@@ -166,10 +179,6 @@ impl Recorder {
         log.completed += 1;
         if status != 0 {
             log.failed += 1;
-            log::warn!(
-                "ans recorder: {:.3} s: queue {qid}: status {status:#x}",
-                now.as_secs_f64()
-            );
         }
         let high = log.line_high.is_some();
         if let Some(entry) = log.open.iter_mut().find(|e| {
@@ -178,6 +187,9 @@ impl Recorder {
             entry.completion = Some(now);
             entry.status = status;
             entry.interrupt = high.then_some(now);
+            if status != 0 {
+                log::warn!("ans recorder: failed: {}, {:?}", entry.line(), entry.shape);
+            }
         }
     }
 
