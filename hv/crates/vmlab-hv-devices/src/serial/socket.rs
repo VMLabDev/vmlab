@@ -44,12 +44,13 @@ impl SocketBackend {
     pub fn read_input(&mut self, bytes: &mut [u8]) -> usize {
         self.accept();
         self.drain_output();
-        if bytes.is_empty() {
-            return 0;
-        }
         let Some(client) = self.client.as_mut() else {
             return 0;
         };
+        // Look for a hangup with no room for input as well: a guest whose
+        // receive FIFO is full, because nothing has opened the port yet,
+        // would else keep a dead client, and every later one waits behind
+        // it (card #2923).
         match readiness(client) {
             Readiness::Idle => return 0,
             Readiness::HungUp => {
@@ -61,6 +62,9 @@ impl SocketBackend {
                 return 0;
             }
             Readiness::Input => {}
+        }
+        if bytes.is_empty() {
+            return 0;
         }
         match client.read(bytes) {
             Ok(0) => {
