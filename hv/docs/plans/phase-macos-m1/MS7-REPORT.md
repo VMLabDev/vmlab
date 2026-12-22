@@ -2031,6 +2031,9 @@ Three of these bits need a note.
 - **G33.** Mesa and applegpu both name the bit `kill`. It is taken under
   the operator's answer Q10 = O1 and not under the rule.
 
+**The code G42.** Here it is `Fragment face 2` bits 8 to 11. In YC11 it is
+another stop, `stack_store` with `u8norm` in a kernel (card #2922).
+
 **G36 is not taken.** The card lists it under Q9, but applegpu names
 `smpf` bit 86: it is the low bit of the 5-bit field `compare`. By the
 limit of the rule it stays refused, and it is Q11 below.
@@ -2149,7 +2152,8 @@ not be checked.
 
 ### What the window server waits for
 
-This is not known yet. The question of the card holds once nothing is
+This is not known yet. The runs were on a build without YC11's fix of
+G37. The question of the card holds once nothing is
 refused, and G36, G37, G40, G41, G43 and G44 still are. What our model
 shows in kyp2: the window server is alive and on the CPU, submits draws,
 and gets a channel recovery after a refused one. No swap call follows.
