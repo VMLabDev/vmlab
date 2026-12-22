@@ -156,3 +156,59 @@ fn a_store_without_a_turn_translates_each_block_once() {
         assert_eq!(cpu.translations, translations, "jit {jit}");
     }
 }
+
+/// The longest stop of the hart where the store turns, at the default
+/// budget (card #2948). Between two turns a hot set of a third of the
+/// budget runs again, so a turn has blocks to keep and blocks to drop.
+#[test]
+#[ignore = "a measurement, of a release build: it takes 1 GiB of RAM"]
+fn the_longest_stop_of_a_turn() {
+    use std::time::{Duration, Instant};
+    /// The blocks of the program, five instructions each.
+    const BLOCKS: usize = 1_200_000;
+    const TURNS: u64 = 5;
+    let mut data = Vec::with_capacity(BLOCKS * 20);
+    for n in 0..BLOCKS as i64 {
+        for word in [
+            insn(Addi, 11, 11, 0, n % 1000),
+            insn(Add, 12, 12, 11, 0),
+            insn(Xor, 13, 12, 11, 0),
+            insn(Sub, 14, 13, 12, 0),
+            insn(Jal, 0, 0, 0, 4),
+        ] {
+            data.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+    for jit in [false, true] {
+        let mut cpu = Cpu::new(FlatMemory::new(BASE, data.clone()));
+        cpu.set_jit(jit);
+        let mut turns = Vec::new();
+        let mut others = Duration::ZERO;
+        let mut step = |cpu: &mut Cpu<FlatMemory>, block: usize| {
+            cpu.state.pc = BASE + block as u64 * 20;
+            let before = cpu.store_turns();
+            let started = Instant::now();
+            assert_eq!(cpu.run(5), Exit::Budget);
+            let took = started.elapsed();
+            if cpu.store_turns() > before {
+                turns.push((took, cpu.stored_blocks()));
+            } else {
+                others = others.max(took);
+            }
+        };
+        step(&mut cpu, 0);
+        let hot = cpu.store_budget() / cpu.stored_bytes() / 3;
+        let mut cold = hot;
+        while cpu.store_turns() < TURNS {
+            let turn = cpu.store_turns();
+            for block in 0..hot {
+                step(&mut cpu, block);
+            }
+            while cpu.store_turns() == turn {
+                step(&mut cpu, cold);
+                cold += 1;
+            }
+        }
+        println!("jit {jit}: hot {hot} blocks, longest other step {others:?}, turns {turns:?}");
+    }
+}
