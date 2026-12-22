@@ -1,0 +1,174 @@
+"""Checks of the script that makes the base disk of the macos-m1 boots (card #2962). No Apple file and no guest:
+the guest is a small program of the test that speaks the agent's frames and ends as vmlab-hv does."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+
+SPEC = importlib.util.spec_from_file_location("macos_m1_base", Path(__file__).with_name("macos-m1-base.py"))
+BASE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BASE)
+
+# In the place of vmlab-hv: it answers hello, gives samples whose CPU time stops growing after the third, and at
+# the shutdown does what FAKE_END says. It changes the disk, as a boot does.
+FAKE = """#!{python}
+import json, os, socket, struct, sys, time
+desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
+open(desc["disks"][0]["path"], "ab").write(b"booted")
+if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
+s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
+def send(kind, channel, body): c.sendall(b"VMLB" + struct.pack("<IBI", len(body), kind, channel) + body)
+buf = b""; n = 0
+while True:
+    data = c.recv(65536)
+    if not data: sys.exit(1)
+    buf += data
+    while len(buf) >= 13:
+        ln, kind, ch = struct.unpack("<IBI", buf[4:13])
+        if len(buf) < 13 + ln: break
+        m = json.loads(buf[13:13 + ln]); buf = buf[13 + ln:]
+        if m["cmd"] == "hello": send(0, 0, json.dumps({{"features": []}}).encode())
+        if m["cmd"] != "open_exec": continue
+        if "caffeinate" in m["argv"][-1]:
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": 0}}).encode()); continue
+        if m["argv"][0] == "/sbin/shutdown":
+            if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
+            if end == "hang": time.sleep(60)
+            if end == "off": print("the SMC powers the machine off", flush=True)
+            sys.exit(0)
+        n += 1
+        text = "%d\\nPID TIME COMM\\n1 0:%02d.00 one\\n" % (1000 + 20 * n, 20 * min(n, 3) - 1)
+        send(1, m["id"], text.encode()); send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": 0}}).encode())
+"""
+
+
+class Rules(unittest.TestCase):
+    def test_a_time_of_ps_is_its_seconds(self):
+        self.assertEqual(BASE.cpu_seconds("1:02.50"), 62.5)
+        self.assertEqual(BASE.cpu_seconds("2:00:01"), 7201)
+        self.assertEqual(BASE.cpu_seconds("1-00:00:01"), 86401)
+
+    def test_the_load_is_that_of_the_busiest_name_but_for_the_steady_ones(self):
+        before = BASE.parse_sample("100\nPID TIME COMM\n1 0:10.00 /a/one\n2 0:05.00 a name\n4 0:00.00 WindowServer\n")
+        after = BASE.parse_sample(
+            "120\nPID TIME COMM\n1 0:14.00 /a/one\n2 0:09.00 a name\n3 0:02.00 /b/one\n4 0:20.00 /c/WindowServer\n"
+        )
+        self.assertEqual(BASE.busiest(before, after), ("one", 0.3))
+        self.assertEqual(BASE.busiest(before, before)[1], float("inf"))
+        self.assertEqual(BASE.busiest((1, {}), (2, {})), ("", 0.0))
+
+    def test_the_work_is_over_only_after_quiet_samples_in_a_row(self):
+        quiet = [("a", 0.1)] * (BASE.QUIET - 1)
+        self.assertFalse(BASE.settled(quiet))
+        self.assertFalse(BASE.settled([("a", 0.1), ("b", BASE.BUSY)] + quiet))
+        self.assertTrue(BASE.settled([("b", 9.0), ("a", 0.1)] + quiet))
+
+    def test_only_the_power_off_that_was_asked_for_makes_a_base(self):
+        log = "x: " + BASE.POWER_OFF
+        self.assertIsNone(BASE.clean_end(0, log, b"", True))
+        for end in [(0, log, b"", False), (0, log, b"panic(cpu 1", True), (None, log, b"", True), (1, log, b"", True),
+                    (0, "", b"", True)]:
+            self.assertIsNotNone(BASE.clean_end(*end), end)
+
+    def test_the_machine_has_the_gpu_that_is_named_or_none(self):
+        display = lambda render: BASE.machine("/set", "/disk", "/run", render)["display"]
+        self.assertEqual(display("/dev/dri/renderD129")["render_node"], "/dev/dri/renderD129")
+        self.assertEqual(display("software")["render_device"], "software")
+        self.assertNotIn("gpu", display("none"))
+
+    def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
+        self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
+        with tempfile.TemporaryDirectory() as name:
+            tree = Path(name)
+            self.assertIsNone(BASE.folder_refusal(tree / "new"))
+            subprocess.run(["git", "init", "-q", tree], check=True)
+            self.assertIsNotNone(BASE.folder_refusal(tree / "work"))
+            (tree / ".gitignore").write_text("/work\n")
+            self.assertIsNone(BASE.folder_refusal(tree / "work"))
+
+
+class Boots(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        fake = self.root / "hv"
+        fake.write_text(FAKE.format(python=sys.executable))
+        fake.chmod(0o700)
+        (self.root / "disk").write_bytes(b"composed")
+        self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
+                                    render="none", lock=None, limit=30.0, tries=1)
+        # The file system of the test may share no blocks.
+        plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
+        for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
+            patch = mock.patch.object(BASE, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make(self, end):
+        with mock.patch.dict(os.environ, FAKE_END=end), contextlib.redirect_stdout(io.StringIO()):
+            return BASE.make(self.args)
+
+    def test_a_panic_before_the_agent_answers_is_named(self):
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_END="early"), contextlib.redirect_stdout(output):
+            self.assertIn("no boot made a base", BASE.make(self.args))
+        self.assertIn("the guest panicked", output.getvalue())
+        self.assertNotIn("the agent answered", output.getvalue())
+
+    def test_a_guest_that_powers_off_leaves_a_base_that_a_run_copies(self):
+        self.assertIsNone(self.make("off"))
+        base = self.root / "work/base.img"
+        self.assertEqual(base.read_bytes(), b"composedbooted")
+        self.assertEqual(base.stat().st_mode & 0o777, 0o400)
+        self.assertEqual((self.root / "disk").read_bytes(), b"composed")
+        [facts] = json.loads((self.root / "work/base.json").read_text())
+        loads = facts["loads"]
+        self.assertEqual(loads, [["one", 1.0]] * 2 + [["one", 0.0]] * BASE.QUIET)
+        self.assertIsNotNone(self.make("off"), "a base is not written over")
+        self.args.out = self.root / "run.img"
+        self.assertIsNone(BASE.use(self.args))
+        self.assertEqual(self.args.out.read_bytes(), base.read_bytes())
+
+    def test_the_second_pass_boots_the_disk_of_the_first_with_the_gpu_and_its_lock(self):
+        self.args.render, self.args.lock = "/dev/dri/renderD9", self.root / "lock"
+        held = []
+        lock = BASE.lock
+
+        def watched(path):
+            held.append(path)
+            return lock(path)
+
+        with mock.patch.object(BASE, "lock", watched):
+            self.assertIsNone(self.make("off"))
+        self.assertEqual(held, [None, self.args.lock])
+        work = self.root / "work"
+        self.assertEqual((work / "base.img").read_bytes(), b"composedbootedbooted")
+        self.assertEqual([path.name for path in work.glob("*.img")], ["base.img"])
+        displays = [json.loads((work / f"making/{log}/machine.json").read_text())["display"]
+                    for log in ["pass-none-1", "pass-renderD9-1"]]
+        self.assertNotIn("gpu", displays[0])
+        self.assertEqual(displays[1]["render_node"], "/dev/dri/renderD9")
+
+    def test_a_guest_that_was_cut_off_leaves_no_disk(self):
+        self.args.tries = 2
+        for end in ["exit", "panic", "hang"]:
+            self.args.work = self.root / end
+            self.assertIn("no boot made a base", self.make(end))
+            logs = sorted(log.name for log in (self.args.work / "making").iterdir())
+            self.assertEqual(logs, ["pass-none-1", "pass-none-2"])
+            self.assertEqual(list(self.args.work.glob("*.img")), [], end)
+
+
+if __name__ == "__main__":
+    unittest.main()
