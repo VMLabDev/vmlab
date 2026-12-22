@@ -654,7 +654,11 @@ mod tests {
             let offer = nested_offer(&leaf1(true), CpuPolicy::Nested, WINDOWS_FEATURES, || {
                 facts.offers_invariant_tsc()
             });
-            assert_eq!(offer.invariant_tsc, invariant_tsc && stable_tsc, "{facts:?}");
+            assert_eq!(
+                offer.invariant_tsc,
+                invariant_tsc && stable_tsc,
+                "{facts:?}"
+            );
             assert!(offer.enlightened_vmcs);
         }
         // The host is not probed for a guest that would not be offered it.
@@ -725,7 +729,11 @@ mod tests {
                 .as_slice()
                 .iter()
                 .any(|e| e.function == 0x8000_0007 && e.edx & INVARIANT_TSC != 0);
-            assert_eq!(invariant, vmx && crate::host::offers_invariant_tsc(&vm.kvm), "{policy:?}");
+            assert_eq!(
+                invariant,
+                vmx && crate::host::offers_invariant_tsc(&vm.kvm),
+                "{policy:?}"
+            );
             if !vmx
                 || vm
                     .kvm
