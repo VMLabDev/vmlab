@@ -2,7 +2,8 @@
 //! (card #2892, GPU YC6, stop G22, the operator's Q3 = O1, mark TR).
 //!
 //! `miptree::tiling_of` lays out an image of layout 3 as the GPU-tiled
-//! layout, its metadata marked uncompressed. No public source gives the
+//! layout, its metadata marked uncompressed, and `miptree::interchange` as
+//! rows where the page tiles reach past the texels. No public source gives the
 //! memory layout of `Interchange`, so that holds only while nothing but
 //! the GPU model and the display model reads those bytes. The guest CPU's
 //! reads are not seen by the model. What the model sees is another

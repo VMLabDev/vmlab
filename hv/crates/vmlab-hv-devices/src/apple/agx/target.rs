@@ -1094,7 +1094,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         meta,
         alpha_plane,
     };
-    let target = Target {
+    let mut target = Target {
         index,
         format,
         layout,
@@ -1103,6 +1103,19 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         address,
         view,
     };
+    if layout_field == pbe::INTERCHANGE
+        && !planes
+        && let Ok(tree) = target.tree()
+    {
+        // G240: rows where the page tiles reach past the texels.
+        let shape = miptree::interchange(tree.shape);
+        if shape.tiling == Tiling::Linear {
+            target.layout = Layout::Linear {
+                stride: shape.linear_stride,
+            };
+            target.view = View::PLAIN;
+        }
+    }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
         super::interchange::surface(address, target.span() as u64, "a render target");

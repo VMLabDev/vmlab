@@ -179,6 +179,11 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         shape.layers = s.get("Layers") as u32;
         shape.page_aligned_layers = s.flag("Page-aligned layers");
     }
+    if s.get("Layout") == super::miptree::INTERCHANGE {
+        // G240: the layout of the render target of the same surface.
+        shape = super::miptree::interchange(shape);
+    }
+    let meta = meta.filter(|_| shape.tiling == Tiling::Gpu);
     if dimension == Dimension::D3 && shape.mipmapped && level != 0 {
         return Err(name(format!(
             "level {level} of a mipmapped 3D image, whose descriptor names the level's depth"
