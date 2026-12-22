@@ -1163,6 +1163,21 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
     Some(mode * 0x0101_0101_0101_0101)
 }
 
+/// Put the elements of `row`, `N` bytes each, at the offsets `columns` of
+/// `guest`.
+fn scatter<const N: usize>(row: &[u8], columns: &[usize], guest: &mut [u8]) {
+    for (element, at) in row.as_chunks::<N>().0.iter().zip(columns) {
+        guest[*at..*at + N].copy_from_slice(element);
+    }
+}
+
+/// The inverse of [`scatter`].
+fn gather<const N: usize>(guest: &[u8], columns: &[usize], row: &mut [u8]) {
+    for (element, at) in row.as_chunks_mut::<N>().0.iter_mut().zip(columns) {
+        element.copy_from_slice(&guest[*at..*at + N]);
+    }
+}
+
 impl Target {
     /// A target of one level, one layer and one sample.
     pub fn plain(
@@ -1388,37 +1403,51 @@ impl Target {
         }
     }
 
-    /// Walk the elements of the rendered level, every layer: the offset of
-    /// each in the packed form and in guest memory, and the bytes to move.
-    fn each(&self, mut f: impl FnMut(usize, usize, usize)) {
+    /// Walk the rows of the rendered level, every layer: the offset of the
+    /// row in the packed form, the offset in guest memory that its elements
+    /// count from, and the offset of each from there, none where the row is
+    /// one run of bytes. A tile's Morton order takes the bits of x and of y
+    /// from different places, so the offset of an element is a part of its
+    /// row and a part of its column, and the columns' parts are worked out
+    /// once (card #2989).
+    fn each_row(&self, mut f: impl FnMut(usize, usize, &[usize])) {
         let element = self.element();
         let row = self.width as usize * element;
-        if self.is_plain() {
-            for y in 0..self.height {
-                let packed = y as usize * row;
-                match self.layout {
-                    Layout::Linear { .. } => f(packed, self.offset(0, y), row),
-                    Layout::GpuTiled => {
-                        for x in 0..self.width {
-                            f(packed + x as usize * element, self.offset(x, y), element);
-                        }
-                    }
-                }
+        let tree = (!self.is_plain()).then(|| self.tree().expect("checked by decode_pbe"));
+        // The tile, the elements that a row of tiles covers, and where the
+        // level is in its layer.
+        let (tile, stride, level, layer_stride) = match &tree {
+            Some(tree) => {
+                let l = &tree.levels[self.view.level as usize];
+                (
+                    l.tile,
+                    l.stride_el,
+                    l.offset as usize,
+                    tree.layer_stride as usize,
+                )
             }
-            return;
-        }
-        let tree = self.tree().expect("checked by decode_pbe");
+            None => (tile(element, self.width, self.height), self.width, 0, 0),
+        };
+        let area = (tile.0 * tile.1) as usize;
+        let across = stride.div_ceil(tile.0) as usize;
+        let columns: Vec<usize> = match self.layout {
+            Layout::Linear { .. } => Vec::new(),
+            Layout::GpuTiled => (0..self.width)
+                .map(|x| ((x / tile.0) as usize * area + spread(x % tile.0) as usize) * element)
+                .collect(),
+        };
         let mut packed = 0usize;
-        for z in 0..self.view.layers {
+        for z in 0..self.view.layers as usize {
             for y in 0..self.height {
-                for x in 0..self.width {
-                    f(
-                        packed,
-                        tree.offset(self.view.level, z, x, y) as usize,
-                        element,
-                    );
-                    packed += element;
-                }
+                let start = match self.layout {
+                    Layout::Linear { stride } => y as usize * stride as usize,
+                    Layout::GpuTiled => {
+                        let inside = (spread(y % tile.1) << 1) as usize;
+                        ((y / tile.1) as usize * across * area + inside) * element
+                    }
+                };
+                f(packed, z * layer_stride + level + start, &columns);
+                packed += row;
             }
         }
     }
@@ -1427,20 +1456,48 @@ impl Target {
     /// is in guest memory: the bytes of each pixel move, the padding and
     /// every other level stay as they were (GD6).
     pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
-        let f = self.format;
-        self.each(|p, g, n| {
-            guest[g..g + n].copy_from_slice(&packed[p..p + n]);
-            f.swap_host(&mut guest[g..g + n]);
+        let element = self.element();
+        let bytes = self.width as usize * element;
+        let mut row = vec![0u8; bytes];
+        self.each_row(|p, g, columns| {
+            row.copy_from_slice(&packed[p..p + bytes]);
+            self.format.swap_host(&mut row);
+            let guest = &mut guest[g..];
+            match element {
+                _ if columns.is_empty() => guest[..bytes].copy_from_slice(&row),
+                1 => scatter::<1>(&row, columns, guest),
+                2 => scatter::<2>(&row, columns, guest),
+                4 => scatter::<4>(&row, columns, guest),
+                8 => scatter::<8>(&row, columns, guest),
+                16 => scatter::<16>(&row, columns, guest),
+                32 => scatter::<32>(&row, columns, guest),
+                64 => scatter::<64>(&row, columns, guest),
+                n => unreachable!("an element of {n} bytes has no tile"),
+            }
         });
     }
 
     /// The packed form of the image in `guest`, its span: the inverse of
     /// [`Target::store`], for the render pass's load of the target.
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
-        let f = self.format;
-        self.each(|p, g, n| {
-            packed[p..p + n].copy_from_slice(&guest[g..g + n]);
-            f.swap_host(&mut packed[p..p + n]);
+        let element = self.element();
+        let bytes = self.width as usize * element;
+        let mut row = vec![0u8; bytes];
+        self.each_row(|p, g, columns| {
+            let guest = &guest[g..];
+            match element {
+                _ if columns.is_empty() => row.copy_from_slice(&guest[..bytes]),
+                1 => gather::<1>(guest, columns, &mut row),
+                2 => gather::<2>(guest, columns, &mut row),
+                4 => gather::<4>(guest, columns, &mut row),
+                8 => gather::<8>(guest, columns, &mut row),
+                16 => gather::<16>(guest, columns, &mut row),
+                32 => gather::<32>(guest, columns, &mut row),
+                64 => gather::<64>(guest, columns, &mut row),
+                n => unreachable!("an element of {n} bytes has no tile"),
+            }
+            self.format.swap_host(&mut row);
+            packed[p..p + bytes].copy_from_slice(&row);
         });
     }
 
