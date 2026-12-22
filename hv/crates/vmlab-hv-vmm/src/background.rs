@@ -82,7 +82,8 @@ impl Queue {
 }
 
 /// A file that a thread of its own writes. An error of the file is the
-/// error of the next write. Dropping it writes what is left.
+/// error of the next write, which takes no bytes: the caller can offer them
+/// again. Dropping it writes what is left.
 pub(crate) struct Background {
     queue: Arc<Queue>,
     thread: Option<JoinHandle<()>>,
@@ -119,15 +120,21 @@ impl Background {
         self.queue.drain(Instant::now() + wait)
     }
 
-    /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead.
+    /// Take `bytes`. This waits only while [`LIMIT`] bytes are ahead. An
+    /// error is one of the bytes before, and then none of `bytes` is taken
+    /// (card #2959): a UART offers them again after some errors, and the
+    /// file would have them twice.
     pub(crate) fn push(&self, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.queue.state.lock();
-        while state.bytes.len() >= LIMIT {
+        while state.bytes.len() >= LIMIT && state.error.is_none() {
             self.queue.changed.wait(&mut state);
+        }
+        if let Some(error) = state.error.take() {
+            return Err(error);
         }
         state.bytes.extend_from_slice(bytes);
         self.queue.changed.notify_all();
-        state.error.take().map_or(Ok(()), Err)
+        Ok(())
     }
 }
 
@@ -255,6 +262,34 @@ mod tests {
             out.write_all(b"next").unwrap_err().to_string(),
             "the disk is gone"
         );
+    }
+
+    /// Card #2959: the write that gets the error queued its bytes too, and a
+    /// caller that offered them again had them in the file twice.
+    #[test]
+    fn a_write_that_gets_the_error_takes_no_bytes() {
+        struct FailsOnce(bool, Arc<Mutex<Vec<u8>>>);
+        impl Write for FailsOnce {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, false) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.1.lock().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let file = Arc::new(Mutex::new(Vec::new()));
+        let mut out = Background::new("test-output", FailsOnce(true, file.clone())).unwrap();
+        out.write_all(b"lost").unwrap();
+        assert!(out.drain(Duration::from_secs(60)));
+        let error = out.write(b"next").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(out.write(b"next").unwrap(), 4);
+        drop(out);
+        assert_eq!(*file.lock(), b"next");
     }
 
     #[test]
