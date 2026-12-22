@@ -103,6 +103,11 @@ impl Machine {
         regs[reg::TCR_EL1] = 25 | tg0 << 14 | 25 << 16 | tg1 << 30 | 2 << 32 | 1 << 36;
         regs[reg::MAIR_EL1] = 0x04ff;
         regs[reg::SCTLR_EL1] |= sysreg::sctlr::M;
+        if granule == 16 {
+            // The model has the 4K and the 16K granule. The core reads which
+            // from the ID register, and the models of the Cortex-A have 64K.
+            regs[sysreg::index("ID_AA64MMFR0_EL1")] = 0x0010_0022;
+        }
         state.refresh();
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
         cpu.set_jit(jit).expect("a code region");
