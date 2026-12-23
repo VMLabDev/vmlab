@@ -443,11 +443,16 @@ fn the_fill_takes_the_audio_property_off_both_dcp_nodes() {
     );
 }
 
-/// G363 (card #3002): the audio devices below the I2S clusters go, on a
-/// machine with and without `gpu`, and the clusters with their other
+/// G363 (card #3002): the audio converters go whole, the control node on
+/// the I2C bus with the data node below the I2S cluster, on a machine with
+/// and without `gpu`, and the buses and the clusters with their other
 /// children stay. The properties are made up.
 #[test]
-fn the_fill_takes_the_audio_devices_of_the_i2s_clusters_out() {
+fn the_fill_takes_the_audio_converters_out_with_their_control_nodes() {
+    const CONTROLS: [(&str, &str); 2] = [
+        ("i2c1", "audio-tas5770L-speaker"),
+        ("i2c2", "audio-codec-output"),
+    ];
     const LEAVES: [(&str, &str, &str); 4] = [
         ("mca0", "mca0a", "audio-loopback"),
         ("mca1", "mca1a", "audio-tas5770L-speaker"),
@@ -468,12 +473,26 @@ fn the_fill_takes_the_audio_devices_of_the_i2s_clusters_out() {
         }
         *arm_io = arm_io.clone().with(node);
     }
+    for (bus, control) in CONTROLS {
+        *arm_io = arm_io.clone().with(
+            Node::new(bus)
+                .with(Node::new(control).u32("made-up", 5))
+                .with(Node::new("made-up-child").u32("made-up", 6)),
+        );
+    }
     let headless = Inputs {
         gpu: false,
         ..inputs()
     };
     for machine in [inputs(), headless] {
         let filled = fill(&tree, &machine).unwrap();
+        for (bus, control) in CONTROLS {
+            let node = filled.tree.at(&format!("/arm-io/{bus}")).unwrap();
+            assert!(node.child(control).is_none(), "{bus}/{control}");
+            assert!(node.child("made-up-child").is_some());
+            let gone = format!("/arm-io/{bus}/{control}");
+            assert!(filled.removed.iter().any(|(p, _)| *p == gone));
+        }
         for (cluster, port, leaf) in LEAVES {
             let path = format!("/arm-io/{cluster}/{port}");
             let node = filled.tree.at(&path).unwrap();
