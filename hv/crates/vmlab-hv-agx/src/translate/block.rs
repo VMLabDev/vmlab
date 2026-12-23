@@ -310,18 +310,8 @@ impl Tx<'_> {
                 } else {
                     self.m.emit(op::BITCAST, &vec4(class), &[texel])
                 };
-                let xy = match layer {
-                    Some(layer) => {
-                        let v3 = Type::Vector(Box::new(u.clone()), 3);
-                        self.m.emit(op::COMPOSITE_CONSTRUCT, &v3, &[x, y, layer])
-                    }
-                    None => {
-                        let v2 = Type::Vector(Box::new(u.clone()), 2);
-                        self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &[x, y])
-                    }
-                };
                 let image = self.m.emit(op::LOAD, image_type, &[*image_var]);
-                self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
+                self.image_write(slot, image, (x, y, layer), texel);
             }
             Target::Address(img) => {
                 // The bits of each component, a float as its pattern, as

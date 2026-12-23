@@ -25,9 +25,9 @@ use super::vulkan::{KernelParts, MAX_KEPT_IMAGES, VulkanRenderer};
 
 /// The image's VA, and the RAM behind it: its pages in reverse order, so that
 /// no two of them are adjacent.
-const IMAGE_VA: u64 = OUT_VA + 64 * uat::PAGE;
+pub(super) const IMAGE_VA: u64 = OUT_VA + 64 * uat::PAGE;
 const IMAGE_BACKING: u64 = fuzzing::RAM + 0x120_0000;
-const IMAGE_PAGES: u64 = 1100;
+pub(super) const IMAGE_PAGES: u64 = 1100;
 
 fn image_phys(va: u64) -> u64 {
     let page = (va - IMAGE_VA) / uat::PAGE;
@@ -36,35 +36,23 @@ fn image_phys(va: u64) -> u64 {
 
 /// A pattern whose neighbouring bytes differ and that holds no half that is
 /// a NaN, whose bits a host may change.
-fn pattern(len: usize, seed: u32) -> Vec<u8> {
+pub(super) fn pattern(len: usize, seed: u32) -> Vec<u8> {
     (0..len)
         .map(|n| ((n as u32 ^ seed).wrapping_mul(0x9e37_79b1) >> 24) as u8 & 0x3b)
         .collect()
 }
 
 /// A compute job of one launch that loads and stores one image.
-struct Job {
-    scene: Scene,
+pub(super) struct Job {
+    pub(super) scene: Scene,
     users: UserVm,
-    tree: Miptree,
-    image: WrittenImage,
+    pub(super) tree: Miptree,
+    pub(super) image: WrittenImage,
 }
 
 impl Job {
     /// An image of `bytes` a pixel, 4 (rgba8) or 8 (rgba16f).
     fn new(tiling: Tiling, bytes: u32, width: u32, height: u32) -> Self {
-        let (scene, _) = compute_scene(memfd_memory(), &[]);
-        let index = |va: u64| (va >> 14) & 0x7ff;
-        for page in 0..IMAGE_PAGES {
-            let va = IMAGE_VA + page * uat::PAGE;
-            scene
-                .memory
-                .write_obj(
-                    image_phys(va) | 3 | (1 << 10),
-                    GuestAddress(OUT_L0 + index(va) * 8),
-                )
-                .unwrap();
-        }
         let shape = Shape {
             tiling,
             element: Element::pixel(bytes),
@@ -84,8 +72,6 @@ impl Job {
             compressed: false,
             samples: 1,
         };
-        let tree = Miptree::new(shape).unwrap();
-        assert!(tree.size <= IMAGE_PAGES * uat::PAGE);
         let (channels, kind) = match bytes {
             4 => (0x28, 0),
             8 => (0x32, 4),
@@ -101,6 +87,46 @@ impl Job {
             address: IMAGE_VA,
             shape,
         };
+        let job = Self::of(image);
+        job.view(&image);
+        job.program(img_program("read_write"), 2);
+        job.launch([256, 512, 1]);
+        job
+    }
+
+    /// Guest memory with `image` in it, a pattern in all its bytes, and no
+    /// kernel.
+    pub(super) fn of(image: WrittenImage) -> Self {
+        Self::in_memory(memfd_memory(), IMAGE_PAGES, image_phys, image)
+    }
+
+    /// [`Job::of`] in `memory`, the `pages` of the image where `phys` says.
+    fn in_memory(
+        memory: crate::GuestMemory,
+        pages: u64,
+        phys: impl Fn(u64) -> u64,
+        image: WrittenImage,
+    ) -> Self {
+        let (scene, _) = compute_scene(memory, &[]);
+        let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
+        let first = index(OUT_VA, 1);
+        for page in 0..pages {
+            let va = IMAGE_VA + page * uat::PAGE;
+            // The tables after `OUT`'s own are at the end of the first 64 MiB.
+            let table = match index(va, 1) - first {
+                0 => OUT_L0,
+                n => fuzzing::RAM + fuzzing::RAM_BYTES as u64 - n * uat::PAGE,
+            };
+            let entries = [
+                (OUT_L0 - uat::PAGE + index(va, 1) * 8, table | 3),
+                (table + index(va, 0) * 8, phys(va) | 3 | (1 << 10)),
+            ];
+            for (at, entry) in entries {
+                scene.memory.write_obj(entry, GuestAddress(at)).unwrap();
+            }
+        }
+        let tree = image.miptree().unwrap();
+        assert!(tree.size <= pages * uat::PAGE);
         let users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
         let job = Self {
             scene,
@@ -108,65 +134,83 @@ impl Job {
             tree,
             image,
         };
-        job.view(&image);
-        let (code, main) = img_program("read_write");
+        job.write(0, &pattern(job.tree.size as usize, 0));
+        job
+    }
+
+    /// Make `code`, its main part at `main`, the kernel: its `slots` state
+    /// slots are the descriptors in `OUT`'s second page.
+    pub(super) fn program(&self, (code, main): (Vec<u8>, u64), slots: u32) {
         let code_va = CS_USC + 0x40;
         let mut list = vec![target::usc::SHADER, 0];
         list.extend(((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
-        list.extend(target::encode_texture_word(0, 2, OUT_VA + uat::PAGE));
+        list.extend(target::encode_texture_word(0, slots, OUT_VA + uat::PAGE));
         list.extend([target::usc::REGISTERS, 0x01, 0, 0]);
         list.extend([target::usc::NO_PRESHADER, 0]);
-        job.write_user(CS_USC, &list);
-        job.write_user(code_va, &code);
-        job.write(0, &pattern(job.tree.size as usize, 0));
-        job.launch([256, 512, 1]);
-        job
+        self.write_user(CS_USC, &list);
+        self.write_user(code_va, &code);
     }
 
     /// Make `image` the one that the kernel loads and stores: image 0 of the
     /// GL driver, its texture descriptor at slot 0 and its PBE descriptor at
     /// slot 1, in `OUT`'s second page.
-    fn view(&self, image: &WrittenImage) {
+    pub(super) fn view(&self, image: &WrittenImage) {
+        self.write_user(OUT_VA + uat::PAGE, &Self::descriptors(image));
+    }
+
+    /// The texture descriptor of `image` and its PBE descriptor.
+    pub(super) fn descriptors(image: &WrittenImage) -> Vec<u8> {
         let texture = encode_texture(&Texture {
             dimension: image.dimension,
             channels: image.channels,
             kind: image.kind,
             swizzle: image.swizzle,
             srgb: false,
-            first_level: 0,
-            last_level: 0,
+            first_level: image.level,
+            last_level: image.level,
             address: image.address,
             acceleration: None,
             sparse: false,
             shape: image.shape,
         });
-        let descriptors = [texture, encode_pbe(image)].concat();
-        self.write_user(OUT_VA + uat::PAGE, &descriptors);
+        [texture, encode_pbe(image)].concat()
     }
 
     /// Write `bytes` at `va` of the job's context.
-    fn write_user(&self, va: u64, bytes: &[u8]) {
+    pub(super) fn write_user(&self, va: u64, bytes: &[u8]) {
         let mut users = UserVm::new(self.scene.memory.clone(), fuzzing::TTBS);
         users.write(fuzzing::VM_SLOT, va, bytes).unwrap();
     }
 
     /// The threads of the launch, in groups of 8 by 8.
     fn launch(&self, threads: [u32; 3]) {
+        self.launch_in(threads, [8, 8, 1]);
+    }
+
+    /// The threads of the launch, in groups of `local`.
+    pub(super) fn launch_in(&self, threads: [u32; 3], local: [u32; 3]) {
         let mut s = Stream::new();
         s.first_barrier();
         let a = s.words.len();
-        s.direct(threads, [8, 8, 1]).barrier().terminate();
+        s.direct(threads, local).barrier().terminate();
         put_stream(&self.scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
     }
 
     /// Write guest memory from byte `at` of the image, as the guest's CPU
     /// does: not through the GPU, and with no word to the renderer.
-    fn write(&self, at: usize, bytes: &[u8]) {
+    pub(super) fn write(&self, at: usize, bytes: &[u8]) {
         self.write_user(IMAGE_VA + at as u64, bytes);
     }
 
+    /// The page tables of a new job of this guest memory.
+    pub(super) fn begin(&self) -> UserVm {
+        let mut users = UserVm::new(self.scene.memory.clone(), fuzzing::TTBS);
+        users.begin_job(fuzzing::VM_SLOT).unwrap();
+        users
+    }
+
     /// The image's bytes in guest memory.
-    fn read(&mut self) -> Vec<u8> {
+    pub(super) fn read(&mut self) -> Vec<u8> {
         self.users.begin_job(fuzzing::VM_SLOT).unwrap();
         let mut out = vec![0u8; self.tree.size as usize];
         self.users
@@ -176,32 +220,43 @@ impl Job {
     }
 
     /// A renderer of this job's guest memory, or none where the host has no
-    /// device.
-    fn renderer(&self) -> Option<VulkanRenderer> {
+    /// device. It records the rows that a kernel writes of every image, and
+    /// [`Job::check`] compares it with one that copies all of each (card #3010).
+    pub(super) fn renderer(&self) -> Option<VulkanRenderer> {
         let mut renderer = VulkanRenderer::new(self.scene.memory.clone(), node());
         open(&mut renderer)?;
+        renderer.record_from(Some(0));
         Some(renderer)
     }
 
-    fn run(&mut self, renderer: &mut VulkanRenderer) -> (std::time::Duration, KernelParts) {
-        self.users.begin_job(fuzzing::VM_SLOT).unwrap();
+    pub(super) fn run(
+        &mut self,
+        renderer: &mut VulkanRenderer,
+    ) -> (std::time::Duration, KernelParts) {
         let started = std::time::Instant::now();
-        renderer
-            .run(&compute_job(), &mut self.users)
-            .unwrap_or_else(|e| panic!("{e}"));
+        self.try_run(renderer).unwrap_or_else(|e| panic!("{e}"));
         (started.elapsed(), renderer.kernel_parts())
     }
 
+    pub(super) fn try_run(&mut self, renderer: &mut VulkanRenderer) -> Result<(), String> {
+        self.users.begin_job(fuzzing::VM_SLOT).unwrap();
+        let ran = renderer.run(&compute_job(), &mut self.users);
+        ran.map_err(|e| e.to_string())
+    }
+
     /// Run the job on `renderer`, and once more on a new one that has kept
-    /// nothing, from the same guest memory: both leave the same bytes there.
-    fn check(&mut self, renderer: &mut VulkanRenderer, what: &str) -> KernelParts {
+    /// nothing and copies the whole image back, from the same guest memory:
+    /// both leave the same bytes there.
+    pub(super) fn check(&mut self, renderer: &mut VulkanRenderer, what: &str) -> KernelParts {
         let before = self.read();
         let (_, parts) = self.run(renderer);
         let got = self.read();
         self.write(0, &before);
         let mut fresh = self.renderer().unwrap();
+        fresh.record_from(None);
         let (_, all) = self.run(&mut fresh);
         assert_eq!(all.kept, 0);
+        assert!(all.copied >= parts.copied, "{what}: {all}");
         assert!(
             self.read() == got,
             "{what}: not the bytes of a new renderer"
@@ -469,7 +524,9 @@ fn the_bytes_of_the_kept_images_have_a_limit() {
     };
     let views = [at(0), at(1), at(2)];
     job.run(&mut renderer);
-    let one = 3 * job.tree.host_size() as usize + job.tree.size as usize;
+    // The flags of the rows too: one of 4 bytes for 8 rows.
+    let flags = 4 * SIDES.1.div_ceil(8) as usize;
+    let one = 3 * job.tree.host_size() as usize + job.tree.size as usize + flags;
     assert_eq!(renderer.limit_kept_images(2 * one), Some(one));
     let mut kept = |n: usize| {
         job.view(&views[n]);
@@ -512,6 +569,28 @@ fn a_refresh_names_what_changed() {
     assert_eq!(refresh(&mut job), [both]);
 }
 
+/// Run `job` 3 times and then 15, from the same bytes for each call, and print
+/// the median by the time of the job, and the least time, which a loaded host
+/// changes less.
+fn measure(job: &mut Job, what: &str, set: impl Fn(&mut VulkanRenderer)) {
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    set(&mut renderer);
+    job.write(0, &pattern(job.tree.size as usize, 0));
+    for _ in 0..3 {
+        job.run(&mut renderer);
+    }
+    let mut runs: Vec<_> = (0..15).map(|_| job.run(&mut renderer)).collect();
+    runs.sort_by_key(|(took, _)| *took);
+    let (took, parts) = &runs[runs.len() / 2];
+    eprintln!(
+        "{what}: median {} us, least {} us: {parts}",
+        took.as_micros(),
+        runs[0].0.as_micros(),
+    );
+}
+
 /// What a compute job costs by part, at the size of the display and of the
 /// launch of the window server's most frequent kernel. Run by hand, with
 /// `--release -- --ignored --nocapture`.
@@ -520,19 +599,54 @@ fn a_refresh_names_what_changed() {
 fn time_of_a_compute_job_by_part() {
     for bytes in [4, 8] {
         let mut job = Job::new(Tiling::Gpu, bytes, 1920, 1080);
-        let Some(mut renderer) = job.renderer() else {
-            return;
-        };
-        for _ in 0..3 {
-            job.run(&mut renderer);
+        measure(&mut job, &format!("{bytes} bytes a pixel"), |_| ());
+    }
+}
+
+/// The same at the size of the image of that kernel: 1504 by 5264 pixels of 16
+/// bytes in rows, 121 MiB, of which the launch writes 1024 rows here (card
+/// #3010; the sizes are of the renderer's own log). With the record, and with
+/// the whole copy.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_a_compute_job_on_a_large_image() {
+    const PAGES: u64 = 7800;
+    let small = Job::new(Tiling::Linear, 8, 16, 8).image;
+    let image = WrittenImage {
+        channels: 0x38,
+        shape: Shape {
+            element: Element::pixel(16),
+            width: 1504,
+            height: 5264,
+            linear_stride: 1504 * 16,
+            ..small.shape
+        },
+        ..small
+    };
+    let end = fuzzing::RAM + (256 << 20);
+    let phys = |va: u64| end - ((va - IMAGE_VA) / uat::PAGE + 1) * uat::PAGE;
+    let mut job = Job::in_memory(ram(256), PAGES, phys, image);
+    job.view(&image);
+    job.program(img_program("read_write"), 2);
+    job.launch([256, 1024, 1]);
+    for (from, what) in [(Some(0), "recorded"), (None, "whole copy")] {
+        measure(&mut job, what, |r| r.record_from(from));
+    }
+}
+
+/// From which size the record pays (`RECORD_FROM_BYTES`): square images of 8
+/// bytes a pixel whose every row, and whose first 8 rows, the launch writes.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_a_compute_job_on_small_images() {
+    for side in [64, 128, 256, 512, 1024] {
+        let mut job = Job::new(Tiling::Gpu, 8, side, side);
+        for rows in [side, 8] {
+            job.launch([side, rows, 1]);
+            for (from, how) in [(Some(0), "recorded"), (None, "whole copy")] {
+                let what = format!("{side}x{side}, {rows} rows, {how}");
+                measure(&mut job, &what, |r| r.record_from(from));
+            }
         }
-        let mut runs: Vec<_> = (0..15).map(|_| job.run(&mut renderer)).collect();
-        runs.sort_by_key(|(took, _)| *took);
-        let (took, parts) = &runs[runs.len() / 2];
-        eprintln!(
-            "{bytes} bytes a pixel: median {} us, longest {} us: {parts}",
-            took.as_micros(),
-            runs.last().unwrap().0.as_micros()
-        );
     }
 }

@@ -71,6 +71,7 @@ mod stack;
 mod subgroup;
 mod texel;
 mod vertex;
+mod written;
 
 pub use bindless::{Dependence, computed_samples, computed_state_slots, dependent_keys};
 pub use bindless::{
@@ -111,6 +112,9 @@ pub use texel::{
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
     TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+};
+pub use written::{
+    PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -606,6 +610,10 @@ pub struct Interface {
     /// next submission ([`PUSH_SAVE`], `resume.rs`); 0 for every other
     /// program, whose threads are refused past their budget.
     pub resume_bytes: u32,
+    /// Card #3010: the PBE slots of the storage images whose every store the
+    /// kernel records by its row, in the order of their entries in the table
+    /// at [`PUSH_WRITTEN`] (`written.rs`).
+    pub recorded: Vec<u32>,
 }
 
 /// A translated program.
