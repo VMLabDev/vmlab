@@ -145,6 +145,10 @@ pub struct TileAccess {
     /// The program reads what the pass left there before it writes it.
     pub reads: bool,
     pub writes: bool,
+    /// N2 of the review of #3018 (card #3028): the program writes the
+    /// offset in more than one layout, `kind` the first. Which write is the
+    /// last one of a pixel is not followed, so nothing may read it.
+    pub mixed: bool,
 }
 
 /// The accesses of `program` with `st_tile` and `ld_tile` at tile offsets
@@ -153,7 +157,7 @@ pub struct TileAccess {
 /// `GZ25b-REPORT.md`, GZ25d), one for each offset, in the order of the
 /// code. A load at a place of the tile (G86) is not one of them. A read of
 /// an offset in another layout than the program's first access of it is
-/// refused by name.
+/// refused by name, and so is a read after writes in two layouts.
 pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<TileAccess>, String> {
     let mut out: Vec<TileAccess> = Vec::new();
     for ins in program
@@ -186,6 +190,7 @@ pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<Til
                 bytes,
                 reads: load,
                 writes: !load,
+                mixed: false,
             }),
             Some(a) => {
                 if a.kind != kind && (load || a.reads) {
@@ -194,6 +199,12 @@ pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<Til
                         a.kind
                     ));
                 }
+                if load && a.mixed {
+                    return Err(format!(
+                        "it reads tile offset {offset}, which no stored attachment has, as {kind:?} after it wrote it in two layouts (G376)"
+                    ));
+                }
+                a.mixed |= a.kind != kind;
                 a.bytes = a.bytes.max(bytes);
                 a.writes |= !load;
             }
@@ -298,14 +309,20 @@ impl Contents {
                     a.offset
                 ));
             }
-            if let Some(w) = self
-                .0
-                .iter()
-                .find(|w| meet(a, w.offset, w.bytes) && (w.offset, w.kind) != (a.offset, a.kind))
-            {
+            if let Some(w) = self.0.iter().find(|w| {
+                meet(a, w.offset, w.bytes) && (w.mixed || (w.offset, w.kind) != (a.offset, a.kind))
+            }) {
                 return Err(format!(
-                    "a read of tile offset {} as {:?}, whose bytes a program of the pass wrote at tile offset {} as {:?} (G376)",
-                    a.offset, a.kind, w.offset, w.kind
+                    "a read of tile offset {} as {:?}, whose bytes a program of the pass wrote at tile offset {} as {:?}{} (G376)",
+                    a.offset,
+                    a.kind,
+                    w.offset,
+                    w.kind,
+                    if w.mixed {
+                        " and in another layout"
+                    } else {
+                        ""
+                    }
                 ));
             }
         }

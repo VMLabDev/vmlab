@@ -7658,6 +7658,7 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
         bytes,
         reads,
         writes: !reads,
+        mixed: false,
     };
     let mut places = Vec::new();
     let mut map = |accesses: &[TileAccess]| {
@@ -7687,6 +7688,52 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
     follow(small(12, true)).unwrap();
     let e = follow(small(2, true)).unwrap_err();
     assert!(e.contains("inside render target 1"), "{e}");
+}
+
+/// N2 of the review of #3018 (card #3028): one program writes an offset that
+/// is not stored in two layouts and does not read it. It is taken, but
+/// neither it nor a later draw may read the offset, in either layout. The
+/// programs are the words of [`layer_scene`]'s tests: `st_tile` at offset 8
+/// as `u8norm` and as `f16`, then `ld_tile` there.
+#[test]
+fn a_place_that_one_program_wrote_in_two_layouts_is_not_read() {
+    use background::{Contents, TileKind, unstored_accesses};
+    let (small, half) = ("09100084f0fc0003", "09100083f0fc0003");
+    let (read_small, read_half) = ("49100084f8fc0003", "49100083f8fc0003");
+    let tile = target::Tilebuffer::default();
+    let accesses = |words: &[&str]| {
+        let hex = [words.concat().as_str(), "8800"].concat();
+        let code: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        unstored_accesses(&program, &tile)
+    };
+    let both = accesses(&[small, half]).unwrap();
+    assert_eq!(both.len(), 1);
+    assert!(both[0].mixed && both[0].writes && !both[0].reads);
+    assert_eq!((both[0].kind, both[0].bytes), (TileKind::Unorm8, 8));
+    for (read, kind) in [(read_small, "Unorm8"), (read_half, "Half")] {
+        let mut contents = Contents::default();
+        contents.follow(&both, &[], &tile).unwrap();
+        let why = contents
+            .follow(&accesses(&[read]).unwrap(), &[], &tile)
+            .unwrap_err();
+        let want = format!("offset 8 as {kind}, whose bytes");
+        assert!(why.contains(&want), "{why}");
+        assert!(why.contains("and in another layout"), "{why}");
+        // A later write in one layout makes the place whole again.
+        let again = if kind == "Half" { half } else { small };
+        contents
+            .follow(&accesses(&[again]).unwrap(), &[], &tile)
+            .unwrap();
+        contents
+            .follow(&accesses(&[read]).unwrap(), &[], &tile)
+            .unwrap();
+        // Its own read after both writes.
+        assert!(accesses(&[small, half, read]).is_err());
+    }
 }
 
 /// The triangle scene's stream with the PPP record of its state written
