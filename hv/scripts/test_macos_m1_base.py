@@ -46,8 +46,9 @@ while True:
         m = json.loads(buf[13:13 + ln]); buf = buf[13 + ln:]
         if m["cmd"] == "hello": send(0, 0, json.dumps({{"features": []}}).encode())
         if m["cmd"] != "open_exec": continue
-        if "caffeinate" in m["argv"][-1]:
-            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": 0}}).encode()); continue
+        if "pmset" in m["argv"][-1]:
+            code = int(end == "sleeps")
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
@@ -101,6 +102,15 @@ class Rules(unittest.TestCase):
         error = "fatal: detected dubious ownership in repository"
         with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 128, stderr=error)):
             self.assertIn(error, BASE.folder_refusal(Path.cwd()))
+
+    def test_the_step_for_no_sleep_reads_the_settings_back(self):
+        with tempfile.TemporaryDirectory() as name:
+            tool = Path(name) / "pmset"
+            tool.write_text('#!/bin/sh\n[ "$1" = -g ] && printf "System:\\n SleepDisabled\t\t$OFF\\n sleep\t$IDLE (x)\\n"\n:\n')
+            tool.chmod(0o700)
+            for off, idle, code in [("1", "0", 0), ("0", "0", 1), ("1", "10", 1), ("", "", 1)]:
+                path = {**os.environ, "PATH": f"{name}:{os.environ['PATH']}", "OFF": off, "IDLE": idle}
+                self.assertEqual(subprocess.run(BASE.AWAKE, env=path).returncode, code, (off, idle))
 
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
@@ -264,7 +274,7 @@ class Boots(unittest.TestCase):
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2
-        for end in ["exit", "panic", "hang"]:
+        for end in ["exit", "panic", "hang", "sleeps"]:
             self.args.work = self.root / end
             self.assertIn("no boot made a base", self.make(end))
             logs = sorted(log.name for log in (self.args.work / "making").iterdir())

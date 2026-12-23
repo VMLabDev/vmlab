@@ -2,8 +2,8 @@
 """The base disk of the macos-m1 boots: a composed macOS disk that went through one full boot (card #2962).
 
 A fresh composed disk makes the work of a first boot in every run, on emulated CPUs. `make` does that work once:
-it boots a copy of the composed disk, waits until the first-boot work is over, shuts the guest down in order and
-keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
+it boots a copy of the composed disk, turns the guest's sleep off with pmset, waits until the first-boot work is over,
+shuts the guest down in order and keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
 `make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
 The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
@@ -66,8 +66,10 @@ SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
 SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
-# The guest sleeps by itself after about 750 s, and the model cannot wake it (card #2962).
-AWAKE = ["/bin/sh", "-c", "nohup /usr/bin/caffeinate -dims >/dev/null 2>&1 </dev/null &"]
+# The guest sleeps by itself, in the setup within 221 s, and the model cannot wake it (cards #2962 and #3021). The
+# power settings stay on the disk, so a run from it does not sleep either. The code is 0 when the guest shows them.
+AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
+    awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]
 DOWN = ["/sbin/shutdown", "-h", "now"]
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
@@ -430,8 +432,10 @@ def boot(args, render, disk, run, work):
                 facts["agent"] = since()
                 print(f"the agent answered at {since()} s", flush=True)
         if going():
-            agent.run(AWAKE, 60)
-        if going() and work(agent, going, since, facts):
+            agent.run(AWAKE, 120)
+            facts["awake"] = agent.code == 0
+            print(f"{since()} s: the step for no sleep ended with {agent.code}", flush=True)
+        if going() and facts["awake"] and work(agent, going, since, facts):
             asked = True
             agent.send({"cmd": "open_exec", "id": 99, "argv": DOWN, "env": []})
             agent.send({"cmd": "eof", "id": 99})
