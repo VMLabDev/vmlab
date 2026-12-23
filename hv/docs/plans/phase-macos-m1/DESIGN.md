@@ -808,11 +808,21 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   Recommended: AT1 if the node exists, else AT2 for MS5 and AT3 after K4. A
   node of our own added to the user's tree is not planned (MQ10).
 - **A6. The profile `macos-m1`:** eight vCPUs, the memory of a real J274,
-  one disk on `apple_nvme`, no display, the transport of A5, and the boot
-  budget of A8.
-- **A7. Refusals:** `m1n1` with a macOS template, a `gpu {}`, a registry
-  source, a push (A3), an online snapshot until the state of every
-  coprocessor model is in the snapshot.
+  one disk on `apple_nvme`, no display device, the transport of A5, and the
+  boot budget of A8. The VM's own `gpu { mode = "agx" }` adds the GPU, and
+  vmlab then sets by itself what Apple's display driver needs: the 36
+  callbacks and five of the eleven endpoints of the display coprocessor
+  (card #3019; all eleven end each boot with S30, W1 of `MS7-REPORT.md`).
+  Without the block the machine is as it was: the boot framebuffer with the
+  kernel's console. The host then needs a GPU with Vulkan 1.3, and a start
+  without one is refused before the guest runs.
+- **A7. Refusals:** `m1n1` with a macOS template, a registry source, a push
+  (A3), a `display` (the board has no display device to choose), a `gpu {}`
+  of another mode than `agx`, a `gpu {}` on a template (its build boots no
+  VM, and a clone inherits none), and an online snapshot, until what the
+  GPU's renderer holds between jobs is in it and a restore of a VM of vmlab
+  is proven (`reports/card-3019.md`). A `gpu { mode = "agx" }` on a VM was
+  refused until card #3019.
 - **A8. Speed.** Three facts and one unknown.
   - The emulator ran a Debian boot at 279 million instructions per second
     (`3e:` J9), and Linux on this machine reached its shell after 12.6
