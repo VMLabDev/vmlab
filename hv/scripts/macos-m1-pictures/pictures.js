@@ -1,0 +1,360 @@
+// Test pictures of our own, drawn by Metal and by Core Animation into textures of our own, the same on a real M1 Mac and
+// in the emulated one (card #3027). No window server and no login is needed, and nothing is installed.
+//
+//   osascript -l JavaScript pictures.js OUT [SCENE...]     a SCENE may end in * ; with none, all scenes
+//
+// OUT gets one file NAME.raw a scene (rows from the top, no padding) and index.jsonl, a line each: the size, the format,
+// the row length, or the error. macos-m1-pictures.py compares two such folders. The scenes ca_* hold text in a font of the
+// system: their files stay on the machine that is allowed to hold them (C2).
+ObjC.import("Foundation"); ObjC.import("Metal"); ObjC.import("QuartzCore"); ObjC.import("IOSurface"); ObjC.import("CoreGraphics");
+ObjC.bindFunction("MTLCreateSystemDefaultDevice", ["id", []]);
+// The bridge cannot read the signature of beginFrameAtTime:timeStamp:, so that one call goes to the runtime as it is
+ObjC.bindFunction("sel_registerName", ["void *", ["char *"]]); ObjC.bindFunction("objc_msgSend", ["void", ["id", "void *", "double", "void *"]]);
+
+const F = { a8: 1, r8: 10, r16f: 25, rg8: 30, rg16f: 65, rgba8: 70, rgba8s: 71, bgra8: 80, bgra8s: 81, rgb10a2: 90, rg11b10f: 92,
+  bgr10a2: 94, rgba16: 110, rgba16f: 115, rgba32f: 125, bgra10xr: 552, bgr10xr: 554, yuv8: 500, yuv10: 505 };
+const BYTES = { a8: 1, r8: 1, r16f: 2, rg8: 2, rg16f: 4, rgba16: 8, rgba16f: 8, rgba32f: 16, bgra10xr: 8 };
+const bpp = f => BYTES[f] || 4;
+
+const MSL = `
+#include <metal_stdlib>
+using namespace metal;
+struct V { float4 at [[position]]; float2 uv; };
+static V corner(uint i, float s) {
+  float2 c = float2(i & 1, i >> 1); V v; v.at = float4((c * 2 - 1) * s, 0, 1); v.uv = float2(c.x, 1 - c.y); return v;
+}
+vertex V v_full(uint i [[vertex_id]]) { return corner(i, 1); }
+vertex V v_inset(uint i [[vertex_id]]) { return corner(i, 0.75); }
+vertex V v_half(uint i [[vertex_id]]) { V v = corner(i, 0.5); v.at.x += 0.25; return v; }
+constexpr sampler near(filter::nearest, address::clamp_to_edge);
+constexpr sampler lin(filter::linear, address::clamp_to_edge);
+static half4 quads(float2 uv) {
+  if (uv.y < 0.5) return uv.x < 0.5 ? half4(0.83h, 0.21h, 0.09h, 1) : half4(0.12h, 0.71h, 0.27h, 1);
+  return uv.x < 0.5 ? half4(0.07h, 0.18h, 0.88h, 1) : half4(0.61h, 0.42h, 0.13h, 0.66h);
+}
+fragment half4 f_quads(V v [[stage_in]]) { return quads(v.uv); }
+fragment float4 f_wide(V v [[stage_in]]) { half4 q = quads(v.uv); return float4(q.r * 1.4h, q.g - 0.2h, q.b * 1.2h, q.a); }
+fragment half4 f_ramp(V v [[stage_in]]) { return half4(v.uv.x, v.uv.y, 1 - v.uv.x, 1); }
+fragment half4 f_over(V v [[stage_in]]) { half a = v.uv.x < 0.5 ? 0.4h : 0.75h; return half4(0.9h, 0.3h, 0.55h, 1) * a; }
+fragment half4 f_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(near, v.uv); }
+fragment half4 f_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, v.uv); }
+fragment float4 f_read(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)); }
+fragment half4 f_fetch(V v [[stage_in]], half4 d [[color(0)]]) { return half4(d.b, d.r, d.g * 0.5h, d.a); }
+struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
+struct Second { half4 b [[color(1)]]; };
+fragment Second f_layer(V v [[stage_in]]) { Second o; o.b = half4(0.8h, 0.35h, 0.15h, 1) * half(0.25 + 0.5 * v.uv.x); return o; }
+fragment half4 f_compose(V v [[stage_in]], Two t) { return t.b + t.a * (1 - t.b.a); }
+static half4 blur(texture2d<half> t, float2 uv, float2 d) {
+  return t.sample(lin, uv) * 0.227h + (t.sample(lin, uv + d * 1.385) + t.sample(lin, uv - d * 1.385)) * 0.3162h
+    + (t.sample(lin, uv + d * 3.231) + t.sample(lin, uv - d * 3.231)) * 0.0703h;
+}
+fragment half4 f_blurx(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return blur(t, v.uv, float2(1.0 / t.get_width(), 0)); }
+fragment half4 f_blury(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return blur(t, v.uv, float2(0, 1.0 / t.get_height())); }
+fragment half4 f_quad(V v [[stage_in]]) {
+  half2 s = half2(floor(v.at.xy)) / 64.0h;
+  s += quad_shuffle_xor(s, 2); s += quad_shuffle_xor(s, 1); return half4(s * 0.25h, 0, 1);
+}
+fragment float4 f_slope(V v [[stage_in]]) { float2 p = v.uv * v.uv; return float4(dfdx(p.x) * 16, dfdy(p.y) * 16, fwidth(p.x + p.y) * 8, 1); }
+fragment half4 f_yuv(V v [[stage_in]], texture2d<half> y [[texture(0)]], texture2d<half> c [[texture(1)]]) {
+  half l = (y.sample(lin, v.uv).r - 0.0627h) * 1.164h; half2 k = c.sample(lin, v.uv).rg - 0.502h;
+  return half4(saturate(half3(l + 1.793h * k.y, l - 0.213h * k.x - 0.533h * k.y, l + 2.112h * k.x)), 1);
+}
+fragment half4 f_luma(V v [[stage_in]]) { return half4(0.1h + 0.75h * half(v.uv.x), 0, 0, 1); }
+fragment half4 f_chroma(V v [[stage_in]]) { return half4(v.uv.x < 0.5 ? 0.3h : 0.65h, v.uv.y < 0.5 ? 0.7h : 0.4h, 0, 1); }
+fragment half4 f_mask(V v [[stage_in]], texture2d<half> t [[texture(0)]], constant float4 &c [[buffer(0)]]) { return half4(c) * t.sample(near, v.uv).r; }
+fragment half4 f_maska(V v [[stage_in]], texture2d<half> t [[texture(0)]], constant float4 &c [[buffer(0)]]) { return half4(c) * t.sample(near, v.uv).a; }
+fragment half4 f_matrix(V v [[stage_in]], texture2d<half> t [[texture(0)]], constant float4 *m [[buffer(0)]]) {
+  half4 p = t.sample(near, v.uv); half3 c = p.rgb / max(p.a, 0.001h);
+  c = half3(m[0].rgb) * c.r + half3(m[1].rgb) * c.g + half3(m[2].rgb) * c.b + half3(m[3].rgb); return half4(clamp(c, 0.0h, 1.0h) * p.a, p.a);
+}
+fragment float4 f_curve(V v [[stage_in]]) {
+  float3 c = float3(v.uv.x, v.uv.y, 1 - v.uv.x);
+  float3 l = select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+  return float4(v.uv.y < 0.5 ? l : pow(c, float3(1 / 2.2)), 1);
+}
+fragment half4 f_radial(V v [[stage_in]]) { half d = half(length(v.uv - 0.5) * 2); return mix(half4(1, 0.8h, 0.2h, 1), half4(0.1h, 0.1h, 0.5h, 1), saturate(d)); }
+static float box(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
+fragment half4 f_round(V v [[stage_in]]) { half a = half(saturate(0.5 - box(v.uv * 64 - 32, float2(24, 18), 9))); return half4(0.2h, 0.5h, 0.9h, 1) * a; }
+fragment half4 f_shadow(V v [[stage_in]]) { float d = max(box(v.uv * 64 - 32, float2(20, 14), 6), 0.0); half a = half(0.6 * exp(-d * d / 50)); return half4(0, 0, 0, a); }
+fragment float4 f_gamut(V v [[stage_in]]) {
+  float3 p = float3(quads(v.uv).rgb);
+  return float4(1.2249 * p.r - 0.2247 * p.g, -0.0420 * p.r + 1.0419 * p.g, -0.0196 * p.r - 0.0786 * p.g + 1.0979 * p.b, 1);
+}
+static half4 wave(uint2 p) { return half4(half(p.x) / 64.0h, half(p.y) / 64.0h, half((p.x * 3 + p.y * 5) % 64) / 64.0h, 1); }
+kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
+kernel void k_buffer(device half4 *o [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { o[p.y * 64 + p.x] = wave(p) * 1.37h - 0.2h; }
+kernel void k_blur(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(blur(t, (float2(p) + 0.5) / 64, float2(1.0 / 64, 0)), p);
+}
+kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
+    uint l [[thread_index_in_threadgroup]]) {
+  g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
+}`;
+
+// --- the bridge: a struct goes to Metal as the bytes of an NSInvocation argument, since the bridge knows no Metal struct
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function data(view) {
+  const b = new Uint8Array(view.buffer), out = [];
+  for (let i = 0; i < b.length; i += 3) {
+    const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
+    out.push(B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "="));
+  }
+  return $.NSData.alloc.initWithBase64EncodedStringOptions($(out.join("")), 0);
+}
+const u64 = (...a) => { const v = new DataView(new ArrayBuffer(a.length * 8)); a.forEach((x, i) => v.setUint32(i * 8, x, true)); return data(v); };
+const f64 = (...a) => data(new Float64Array(a));
+const f32 = (...a) => data(new Float32Array(a));
+function address(value) { const d = $.NSMutableData.dataWithLength(8); value.getValue(d.mutableBytes); return d; }
+const pointer = p => address($.NSValue.valueWithPointer(p));
+const object = o => address($.NSValue.valueWithNonretainedObject(o));
+function send(target, selector, args, result) {
+  const call = $.NSInvocation.invocationWithMethodSignature(target.methodSignatureForSelector(selector));
+  call.selector = selector; args.forEach((a, i) => call.setArgumentAtIndex(a.bytes, i + 2)); call.invokeWithTarget(target);
+  if (!result) return;
+  const d = $.NSMutableData.dataWithLength(8); call.getReturnValue(d.mutableBytes); return d;
+}
+const region = (w, h) => u64(0, 0, 0, w, h, 1);
+
+let dev, lib, queue, tries;
+const pipes = {};
+function must(value, error, what) { if (!value || value.isNil()) throw Error(what + ": " + (error[0] && !error[0].isNil() ? error[0].localizedDescription.js : "nil")); return value; }
+function library() {
+  if (lib) return;
+  const options = $.MTLCompileOptions.alloc.init, error = Ref(); options.languageVersion = 196608;
+  lib = must(dev.newLibraryWithSourceOptionsError($(MSL), options, error), error, "library"); queue = dev.newCommandQueue;
+}
+function texture(f, w, h, o = {}) {
+  const d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F[f], w, h || w, !!o.mips);
+  d.usage = o.usage || 5; d.storageMode = o.storage === undefined ? 2 : o.storage;
+  if (o.samples) { d.textureType = 4; d.sampleCount = o.samples; }
+  const t = o.surface ? dev.newTextureWithDescriptorIosurfacePlane(d, o.surface, o.plane || 0) : dev.newTextureWithDescriptor(d);
+  if (t.isNil()) throw Error("no texture of " + f);
+  return t;
+}
+const shared = (f, w, h) => texture(f, w, h, { storage: 0, usage: 7 });
+// The blend modes: operation, source and destination factors of the colours, then of the alpha
+const BLEND = { over: [0, 1, 5, 0, 1, 5], add: [0, 1, 1, 0, 1, 1], multiply: [0, 6, 0, 0, 8, 0], screen: [0, 1, 3, 0, 1, 5],
+  destout: [0, 0, 5, 0, 0, 5], max: [4, 1, 1, 4, 1, 1], subtract: [2, 1, 1, 0, 1, 5], mask: null };
+function pipeline(vertex, fragment, formats, o = {}) {
+  const key = [vertex, fragment, formats, o.blend, o.samples].join();
+  if (pipes[key]) return pipes[key];
+  const d = $.MTLRenderPipelineDescriptor.alloc.init, error = Ref();
+  d.vertexFunction = lib.newFunctionWithName(vertex); d.fragmentFunction = lib.newFunctionWithName(fragment);
+  if (o.samples) d.rasterSampleCount = o.samples;
+  formats.forEach((f, i) => {
+    const a = d.colorAttachments.objectAtIndexedSubscript(i), b = BLEND[o.blend]; a.pixelFormat = F[f];
+    if (o.blend === "mask") a.writeMask = 9;
+    if (b) { a.blendingEnabled = true; [a.rgbBlendOperation, a.sourceRGBBlendFactor, a.destinationRGBBlendFactor,
+      a.alphaBlendOperation, a.sourceAlphaBlendFactor, a.destinationAlphaBlendFactor] = b; }
+  });
+  return pipes[key] = must(dev.newRenderPipelineStateWithDescriptorError(d, error), error, "pipeline " + fragment);
+}
+// One command buffer. The emulator's GPU refuses the first passes of a process (G15b), so a failed one is sent again.
+function commands(body) {
+  let error = "";
+  for (let i = 1; i <= 8; i++) {
+    const c = queue.commandBuffer; body(c); c.commit; c.waitUntilCompleted; tries = Math.max(tries, i);
+    if (c.status == 4) return;
+    error = c.error.isNil() ? "status " + c.status : c.error.localizedDescription.js;
+  }
+  throw Error("the GPU: " + error);
+}
+const CLEAR = [0.25, 0.5, 0.75, 1];
+// A pass: `targets` are [texture, format, stored], `draws` are {v, f, textures, constants, blend}
+function pass(c, targets, draws, o = {}) {
+  const d = $.MTLRenderPassDescriptor.renderPassDescriptor;
+  targets.forEach(([t, , stored = true], i) => {
+    const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = 2; a.storeAction = stored ? 1 : 0;
+    if (o.resolve) { a.resolveTexture = o.resolve; a.storeAction = 2; }
+    send(a, "setClearColor:", [f64(...(i ? [0, 0, 0, 0] : o.clear || CLEAR))]);
+  });
+  const e = c.renderCommandEncoderWithDescriptor(d);
+  for (const w of draws) {
+    e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples }));
+    (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
+    if (w.constants) e.setFragmentBytesLengthAtIndex(w.constants.bytes, w.constants.length, 0);
+    e.drawPrimitivesVertexStartVertexCount(4, 0, 4);
+  }
+  e.endEncoding;
+}
+function compute(c, name, textures, o = {}) {
+  const error = Ref();
+  const p = pipes[name] = pipes[name] || must(dev.newComputePipelineStateWithFunctionError(lib.newFunctionWithName(name), error), error, name);
+  const e = c.computeCommandEncoder; e.setComputePipelineState(p); textures.forEach((t, i) => e.setTextureAtIndex(t, i));
+  if (o.buffer) send(e, "setBuffer:offset:atIndex:", [object(o.buffer), u64(0), u64(0)]);
+  if (o.group) e.setThreadgroupMemoryLengthAtIndex(o.group, 0);
+  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(8, 8, 1), u64(8, 8, 1)]); e.endEncoding;
+}
+function read(t, f, w, h) {
+  const out = $.NSMutableData.dataWithLength(w * h * bpp(f));
+  send(t, "getBytes:bytesPerRow:fromRegion:mipmapLevel:", [pointer(out.mutableBytes), u64(w * bpp(f)), region(w, h), u64(0)]);
+  return { bytes: out, format: f, width: w, height: h };
+}
+function upload(f, w, h, value) {
+  const n = bpp(f), b = new Uint8Array(w * h * n), t = shared(f, w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let k = 0; k < n; k++) b[(y * w + x) * n + k] = value(x, y, k);
+  const d = data(b); send(t, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", [region(w, h), u64(0), pointer(d.bytes), u64(w * n)]);
+  return t;
+}
+function draw(f, draws, o = {}) { const w = o.size || 64, t = shared(f, w); commands(c => pass(c, [[t, f]], draws, o)); return read(t, f, w, w); }
+// A picture of `f` that the GPU may keep in a layout of its own (private storage), then read by a program
+function through(f, first, then, o = {}) {
+  const t = texture(f, 64), out = shared("rgba16f", 64);
+  commands(c => { pass(c, [[t, f]], first, o); pass(c, [[out, "rgba16f"]], then(t)); }); return read(out, "rgba16f", 64, 64);
+}
+const glyph = (x, y) => ((x >> 2) + (y >> 3)) % 3 == 0 ? 255 : (x * 4) & 255;
+
+const S = {};
+for (const f of ["rgba8", "rgba8s", "bgra8", "bgra8s", "rgb10a2", "bgr10a2", "rgba16", "rgba16f", "rgba32f", "rg11b10f", "r8", "rg8", "r16f", "rg16f", "bgra10xr", "bgr10xr"])
+  S["solid_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }]);
+for (const f of ["bgra8", "bgra8s", "bgr10a2", "rgba16f", "rg11b10f", "r8", "rg8", "bgra10xr"]) {
+  S["sample_" + f] = () => through(f, [{ v: "v_inset", f: "f_quads" }], t => [{ f: "f_near", textures: [t] }]);
+  S["read_" + f] = () => through(f, [{ v: "v_inset", f: "f_quads" }], t => [{ f: "f_read", textures: [t] }]);
+}
+for (const f of ["bgra8", "bgr10a2", "rgba16f"]) {
+  S["fetch_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_fetch" }]);
+  S["layer_" + f] = () => {
+    const t = shared(f, 64), l = texture("rgba16f", 64, 64, { storage: 3, usage: 4 });
+    commands(c => pass(c, [[t, f], [l, "rgba16f", false]], [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_layer" }, { f: "f_compose" }])); return read(t, f, 64, 64);
+  };
+  S["blur_" + f] = () => {
+    const out = shared(f, 128), t = [128, 64, 32, 32, 64].map(n => texture(f, n));
+    commands(c => {
+      pass(c, [[t[0], f]], [{ v: "v_inset", f: "f_quads" }]);
+      ["f_lin", "f_lin", "f_blurx", "f_blury"].forEach((p, i) => pass(c, [[t[i + 1], f]], [{ f: p, textures: [t[i]] }]));
+      pass(c, [[out, f]], [{ f: "f_lin", textures: [t[4]] }]);
+    });
+    return read(out, f, 128, 128);
+  };
+}
+for (const m of Object.keys(BLEND)) S["blend_" + m] = () => draw("bgra8", [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: m }]);
+for (const f of ["rgba16f", "bgr10a2", "bgra8s"]) S["over_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: "over" }]);
+S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
+S.slope = () => draw("rgba16f", [{ f: "f_slope" }]);
+for (const f of ["rgba16f", "rgba8", "bgra8"]) S["kernel_image_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_image", [t])); return read(t, f, 64, 64); };
+S.kernel_buffer = () => {
+  const b = dev.newBufferWithLengthOptions(64 * 64 * 8, 0); commands(c => compute(c, "k_buffer", [], { buffer: b }));
+  return { bytes: $.NSData.dataWithBytesLength(b.contents, 64 * 64 * 8), format: "rgba16f", width: 64, height: 64 };
+};
+S.kernel_blur = () => {
+  const t = texture("rgba16f", 64), o = shared("rgba16f", 64);
+  commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
+};
+S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+function surface(code, planes) {
+  const s = $.IOSurface.alloc.initWithProperties($({ IOSurfaceWidth: 64, IOSurfaceHeight: 64, IOSurfacePixelFormat: code,
+    ...(planes ? { IOSurfacePlaneInfo: planes.map(([w, n]) => ({ IOSurfacePlaneWidth: w, IOSurfacePlaneHeight: w, IOSurfacePlaneBytesPerElement: n })) } : { IOSurfaceBytesPerElement: 4 }) }));
+  if (s.isNil()) throw Error("no surface"); return s;
+}
+function planes(c, s) {
+  const y = texture("r8", 64, 64, { surface: s, storage: 0 }), k = texture("rg8", 32, 32, { surface: s, plane: 1, storage: 0 });
+  pass(c, [[y, "r8"]], [{ f: "f_luma" }]); pass(c, [[k, "rg8"]], [{ f: "f_chroma" }]); return [y, k];
+}
+S.yuv_planes = () => {
+  const s = surface(0x34323076, [[64, 1], [32, 2]]), out = shared("rgba8", 64);
+  commands(c => { const t = planes(c, s); pass(c, [[out, "rgba8"]], [{ f: "f_yuv", textures: t }]); }); return read(out, "rgba8", 64, 64);
+};
+S.yuv_two_plane = () => {
+  const s = surface(0x34323076, [[64, 1], [32, 2]]), out = shared("rgba16f", 64), t = texture("yuv8", 64, 64, { surface: s, storage: 0, usage: 1 });
+  commands(c => { planes(c, s); }); commands(c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])); return read(out, "rgba16f", 64, 64);
+};
+S.surface_bgra8 = () => {
+  const s = surface(0x42475241), t = texture("bgra8", 64, 64, { surface: s, storage: 0 }), out = shared("bgra8", 64);
+  commands(c => { pass(c, [[t, "bgra8"]], [{ v: "v_inset", f: "f_quads" }]); pass(c, [[out, "bgra8"]], [{ f: "f_near", textures: [t] }]); }); return read(out, "bgra8", 64, 64);
+};
+S.upload_bgra8 = () => draw("bgra8", [{ f: "f_near", textures: [upload("bgra8", 64, 64, (x, y, k) => [x * 4, y * 4, 255 - x * 4, 255][k])] }]);
+S.text_r8 = () => draw("bgra8", [{ f: "f_mask", blend: "over", constants: f32(0.9, 0.9, 0.1, 1), textures: [upload("r8", 64, 64, glyph)] }]);
+S.text_a8 = () => draw("bgra8", [{ f: "f_maska", blend: "over", constants: f32(0.1, 0.1, 0.1, 1), textures: [upload("a8", 64, 64, glyph)] }]);
+S.colour_matrix = () => through("rgba16f", [{ v: "v_inset", f: "f_quads" }], t => [{ f: "f_matrix", textures: [t],
+  constants: f32(1.5, -0.2, -0.1, 0, -0.4, 1.3, -0.4, 0, -0.1, -0.1, 1.5, 0, 0.05, 0.02, 0.1, 0) }]);
+S.curve = () => draw("rgba16f", [{ f: "f_curve" }]);
+S.gradient = () => draw("bgra8", [{ f: "f_ramp" }]);
+S.gradient_radial = () => draw("bgra8", [{ f: "f_radial" }]);
+S.rounded = () => draw("bgra8", [{ f: "f_round", blend: "over" }]);
+S.shadow = () => draw("bgra8", [{ f: "f_shadow", blend: "over" }]);
+S.gamut_rgba16f = () => draw("rgba16f", [{ f: "f_gamut" }]);
+S.gamut_bgra10xr = () => draw("bgra10xr", [{ f: "f_gamut" }]);
+S.wide_rgba16f = () => draw("rgba16f", [{ f: "f_wide" }]);
+S.mips = () => {
+  const t = texture("bgra8", 64, 64, { mips: true }), out = shared("bgra8", 16);
+  commands(c => { pass(c, [[t, "bgra8"]], [{ v: "v_inset", f: "f_quads" }]); const b = c.blitCommandEncoder; b.generateMipmapsForTexture(t); b.endEncoding;
+    pass(c, [[out, "bgra8"]], [{ f: "f_lin", textures: [t] }]); }); return read(out, "bgra8", 16, 16);
+};
+S.samples4 = () => {
+  const m = texture("bgra8", 64, 64, { samples: 4, usage: 4 }), out = shared("bgra8", 64);
+  commands(c => pass(c, [[m, "bgra8"]], [{ v: "v_inset", f: "f_quads" }], { samples: 4, resolve: out })); return read(out, "bgra8", 64, 64);
+};
+// Core Animation draws a layer tree of our own into a texture: the renderer that the window server uses for its layers
+function layers(f, w, h, build) {
+  library();
+  const t = shared(f, w, h), root = $.CALayer.layer;
+  const r = $.CARenderer.rendererWithMTLTextureOptions(t, $.NSDictionary.dictionaryWithObjectForKey(queue, $.kCARendererMetalCommandQueue));
+  if (r.isNil()) throw Error("no CARenderer");
+  commands(c => pass(c, [[t, f]], [], { clear: [0, 0, 0, 0] }));
+  $.CATransaction.begin; $.CATransaction.setDisableActions(true); root.frame = $.CGRectMake(0, 0, w, h); build(root);
+  r.layer = root; r.bounds = $.CGRectMake(0, 0, w, h); $.CATransaction.commit; $.CATransaction.flush;
+  $.objc_msgSend(r, $.sel_registerName("beginFrameAtTime:timeStamp:"), $.CACurrentMediaTime(), null);
+  r.addUpdateRect(r.bounds); r.render; r.endFrame;
+  // The renderer commits to our queue, so a pass of ours that is done says that the picture is
+  commands(c => pass(c, [[shared("r8", 8), "r8"]], []));
+  return read(t, f, w, h);
+}
+const colour = (r, g, b, a = 1) => $.CGColorCreateGenericRGB(r, g, b, a);
+function part(parent, kind, x, y, w, h, set) { const l = $[kind].layer; l.frame = $.CGRectMake(x, y, w, h); set(l); parent.addSublayer(l); return l; }
+function text(parent, words, x, y, size, c) {
+  part(parent, "CATextLayer", x, y, 220, size * 1.5, l => { l.string = $(words); l.fontSize = size; l.foregroundColor = c; l.contentsScale = 1; });
+}
+function panel(dark) {
+  const ink = dark ? colour(0.92, 0.92, 0.92) : colour(0.1, 0.1, 0.1), face = dark ? colour(0.16, 0.17, 0.19) : colour(0.93, 0.92, 0.9);
+  return root => {
+    root.backgroundColor = colour(0.2, 0.45, 0.6);
+    const w = part(root, "CALayer", 28, 24, 200, 144, l => { l.backgroundColor = face; l.cornerRadius = 10; l.shadowOpacity = 0.6; l.shadowRadius = 8; l.shadowColor = colour(0, 0, 0); });
+    text(w, "vmlab picture 3027", 14, 100, 16, ink); text(w, "small words 0123456789", 14, 78, 10, ink);
+    part(w, "CALayer", 110, 14, 74, 24, l => { l.backgroundColor = colour(0.1, 0.45, 0.95); l.cornerRadius = 6; });
+    part(w, "CALayer", 20, 14, 74, 24, l => { l.backgroundColor = dark ? colour(0.35, 0.36, 0.38) : colour(1, 1, 1); l.cornerRadius = 6; l.borderWidth = 1; l.borderColor = colour(0.5, 0.5, 0.5); });
+  };
+}
+for (const f of ["bgra8", "rgba16f"]) for (const dark of [false, true]) S["ca_" + (dark ? "dark_" : "light_") + f] = () => layers(f, 256, 192, panel(dark));
+S.ca_flat = () => layers("bgra8", 64, 64, r => { r.backgroundColor = colour(0.8, 0.3, 0.2); part(r, "CALayer", 16, 16, 32, 32, l => { l.backgroundColor = colour(0.1, 0.6, 0.9); }); });
+S.ca_group = () => layers("bgra8", 64, 64, r => { r.backgroundColor = colour(0.8, 0.8, 0.2);
+  const g = part(r, "CALayer", 8, 8, 48, 48, l => { l.backgroundColor = colour(0.9, 0.2, 0.2); l.opacity = 0.5; l.allowsGroupOpacity = true; });
+  part(g, "CALayer", 12, 12, 24, 24, l => { l.backgroundColor = colour(0.1, 0.2, 0.9); }); });
+S.ca_gradient = () => layers("bgra8", 64, 64, r => part(r, "CAGradientLayer", 0, 0, 64, 64, l => { l.colors = $([colour(1, 0.2, 0.1), colour(0.1, 0.3, 1)].map(c => ObjC.castRefToObject(c))); }));
+S.ca_mask = () => layers("bgra8", 64, 64, r => { r.backgroundColor = colour(0.2, 0.7, 0.4);
+  part(r, "CALayer", 8, 8, 48, 48, l => { l.backgroundColor = colour(0.9, 0.9, 0.9); l.cornerRadius = 16; l.masksToBounds = true; part(l, "CALayer", 0, 0, 48, 20, m => { m.backgroundColor = colour(0.7, 0.1, 0.5); }); }); });
+S.ca_text = () => layers("bgra8", 220, 100, r => { r.backgroundColor = colour(1, 1, 1); [9, 13, 22].forEach((n, i) => text(r, "vmlab 3027 Quartz", 6, 6 + i * 28, n, colour(0, 0, 0))); });
+// The filters and the backdrop layer of the window materials (CAFilter and CABackdropLayer, named in WebKit's QuartzCoreSPI.h)
+function filter(kind, values = {}) { const f = $.CAFilter.filterWithType($(kind)); for (const k in values) f.setValueForKey($(values[k]), $(k)); return f; }
+function stripes(r) {
+  r.backgroundColor = colour(0.95, 0.6, 0.2);
+  part(r, "CALayer", 0, 0, 40, 96, l => { l.backgroundColor = colour(0.1, 0.25, 0.8); }); part(r, "CALayer", 60, 30, 30, 50, l => { l.backgroundColor = colour(0.15, 0.7, 0.3); });
+}
+const list = (...a) => { const m = $.NSMutableArray.array; a.forEach(x => m.addObject(x)); return m; };
+S.ca_blur = () => layers("bgra8", 96, 96, r => part(r, "CALayer", 0, 0, 96, 96, l => { stripes(l); l.filters = list(filter("gaussianBlur", { inputRadius: 6 })); }));
+S.ca_saturate = () => layers("bgra8", 96, 96, r => part(r, "CALayer", 0, 0, 96, 96, l => { stripes(l); l.filters = list(filter("colorSaturate", { inputAmount: 1.8 })); }));
+const backdrop = (...filters) => r => { stripes(r); part(r, "CABackdropLayer", 16, 16, 64, 64, l => { l.filters = list(...filters.map(([k, v]) => filter(k, v))); }); };
+for (const f of ["bgra8", "rgba16f"]) S["ca_backdrop_" + f] = () => layers(f, 96, 96, backdrop(["gaussianBlur", { inputRadius: 8 }], ["colorSaturate", { inputAmount: 1.8 }]));
+S.ca_backdrop_plain = () => layers("bgra8", 96, 96, backdrop());
+for (const m of ["multiplyBlendMode", "screenBlendMode", "overlayBlendMode", "softLightBlendMode", "plusD", "plusL"])
+  S["ca_mode_" + m.replace("BlendMode", "")] = () => layers("bgra8", 96, 96, r => { stripes(r);
+    part(r, "CALayer", 16, 16, 64, 64, l => { l.backgroundColor = colour(0.6, 0.45, 0.7, 0.8); l.compositingFilter = filter(m); }); });
+
+function run(argv) {
+  const out = argv[0], wanted = argv.slice(1), names = Object.keys(S);
+  const match = n => !wanted.length || wanted.some(w => (w.endsWith("*") ? n.startsWith(w.slice(0, -1)) : n === w));
+  $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(out), true, $(), null);
+  const info = $.NSProcessInfo.processInfo.operatingSystemVersion, lines = [];
+  dev = $.MTLCreateSystemDefaultDevice(); if (dev.isNil()) throw Error("no Metal device");
+  const say = o => { lines.push(JSON.stringify(o)); $(lines.join("\n") + "\n").writeToFileAtomicallyEncodingError($(out + "/index.jsonl"), true, 4, null); };
+  say({ macos: [info.majorVersion, info.minorVersion, info.patchVersion].join("."), device: dev.name.js, scenes: names.filter(match).length });
+  const started = Date.now(); let bad = 0;
+  for (const name of names.filter(match)) {
+    const at = Date.now(); tries = 0;
+    try {
+      library(); const p = S[name](), row = p.width * bpp(p.format);
+      if (!p.bytes.writeToFileAtomically($(out + "/" + name + ".raw"), true)) throw Error("the file was not written");
+      say({ scene: name, format: p.format, width: p.width, height: p.height, row_bytes: row, tries, ms: Date.now() - at });
+    } catch (e) { bad++; say({ scene: name, error: String(e.message || e).slice(0, 300), tries, ms: Date.now() - at }); }
+  }
+  return "drawn " + (names.filter(match).length - bad) + ", failed " + bad + ", " + (Date.now() - started) + " ms";
+}
