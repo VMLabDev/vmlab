@@ -13,7 +13,7 @@ use super::super::{Source, u64_at};
 use super::content::{
     AGENT_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_volume, parse_firmlinks, vm_volume,
 };
-use super::inplace::{IN_PLACE, InPlace, compose, find, place_plan};
+use super::inplace::{InPlace, compose, find, place_plan};
 use super::spaceman::Plan;
 use super::{ContainerSpec, VolumeSpec};
 

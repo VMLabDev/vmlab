@@ -21,13 +21,15 @@
 //! map. A virtual object of the snapshot is the object map's mapping of it
 //! as of `x` (page 44).
 
+use std::collections::HashSet;
+
 use super::btree;
 use super::check::{fail, rules};
 use super::container::Container;
 use super::object::{self, Header, OBJECT_TYPE_FS, Storage};
 use super::volume::{
-    APFS_MAGIC, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME, OBJ_ID_MASK, Superblock, Volume,
-    key_id,
+    APFS_MAGIC, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME, OBJ_ID_MASK, PhysExtent, Superblock,
+    Volume, key_id,
 };
 use super::{u16_at, u32_at, u64_at};
 
@@ -244,9 +246,15 @@ impl Volume {
             if !seen.insert(s.extentref_tree_oid) {
                 continue;
             }
-            let mut took = self.clone();
-            took.sb.extentref_tree_oid = s.extentref_tree_oid;
-            took.sb.extentref_tree_type = s.extentref_tree_type;
+            let took = Volume {
+                sb: Superblock {
+                    extentref_tree_oid: s.extentref_tree_oid,
+                    extentref_tree_type: s.extentref_tree_type,
+                    ..self.sb.clone()
+                },
+                omap: self.omap.clone(),
+                ..*self
+            };
             out.extend(took.phys_extents(c).unwrap_or_default());
         }
         out
