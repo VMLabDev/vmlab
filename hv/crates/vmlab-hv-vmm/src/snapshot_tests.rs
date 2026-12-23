@@ -2450,7 +2450,9 @@ fn a_scaled_guest_tsc_continues_after_a_restore() {
     // the frequency of the host in between, which takes milliseconds.
     let mut msrs = old.get("vcpu0/msrs").unwrap().to_vec();
     let entry = msrs[4..]
-        .chunks_exact_mut(12)
+        .as_chunks_mut::<12>()
+        .0
+        .iter_mut()
         .find(|entry| entry[..4] == 0x10_u32.to_le_bytes())
         .unwrap();
     let read = word(&state["offsets"][0][1]).wrapping_add(scaled);

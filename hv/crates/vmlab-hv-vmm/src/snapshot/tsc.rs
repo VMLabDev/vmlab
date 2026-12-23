@@ -70,11 +70,9 @@ impl Scaling {
 fn fraction_bits() -> u32 {
     let vendor = std::arch::x86_64::__cpuid(0);
     let mut name = [0; 12];
-    for (bytes, register) in name
-        .chunks_exact_mut(4)
-        .zip([vendor.ebx, vendor.edx, vendor.ecx])
-    {
-        bytes.copy_from_slice(&register.to_le_bytes());
+    let registers = [vendor.ebx, vendor.edx, vendor.ecx];
+    for (bytes, register) in name.as_chunks_mut::<4>().0.iter_mut().zip(registers) {
+        *bytes = register.to_le_bytes();
     }
     match &name {
         b"AuthenticAMD" | b"HygonGenuine" => 32,
