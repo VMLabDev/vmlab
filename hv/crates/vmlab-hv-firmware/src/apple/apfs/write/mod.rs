@@ -147,9 +147,9 @@ pub fn desc_blocks(blocks: u64) -> u32 {
 ///
 /// The area bounds the ephemeral objects of the container as long as it is
 /// used, and the main device's free queue grows with what a transaction
-/// frees. In an area of eight blocks that queue has room for one node, and
-/// macOS 13.5 answers a write with ENOSPC when it needs a second one
-/// (card #2999, G221).
+/// frees. An area of eight blocks holds two checkpoints with one node of
+/// that queue each: macOS 13.5 mounts such a container, and then syncs and
+/// writes fail with ENOSPC while blocks are free (card #2999, G221).
 pub fn data_blocks(blocks: u64, eph_blocks: u32) -> u32 {
     const HALF_GIB: u64 = 1 << 17;
     let n = match blocks {

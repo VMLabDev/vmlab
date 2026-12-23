@@ -208,8 +208,8 @@ fn a_nearly_empty_container_uses_cib_address_blocks() {
 
 /// G221 (card #2999): the checkpoint data area holds the ephemeral objects
 /// of two checkpoints, and the main device's free queue is one of them. An
-/// area of eight blocks leaves that queue one node, so macOS 13.5 answered
-/// a write with ENOSPC. The writer's area has room for the queue to grow
+/// area of eight blocks leaves that queue one node, and in it macOS 13.5
+/// failed syncs with ENOSPC. The writer's area has room for the queue to grow
 /// at every size; the sizes are S19, the last that of the macOS disk of the
 /// build ([`super::super::spaceman::FACTS`]).
 #[test]
