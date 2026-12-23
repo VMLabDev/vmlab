@@ -32,8 +32,9 @@
 //! **Not a source any more** (the operator's answer to question 34, card
 //! #3021): the SEP driver of the Linux fork `aurora-silicon/linux`. Card #2962
 //! took the messages of the sleep and the shutdown from it. They stay, and
-//! what proves them are our own boots, where there is a proof: each constant
-//! below says which part no boot of ours has shown.
+//! what proves them are our own boots, and for the flush the trace of a real
+//! SEP (card #3037), where there is a proof: each constant below says which
+//! part no boot of ours has shown.
 //!
 //! **What the device does.**
 //!
@@ -335,8 +336,11 @@ pub const XARM_START_TAG: u8 = 2;
 /// unmount, then a flush of the cached state. The answer has the request's
 /// tag and [`XARS_DONE`] as its type, and parameter and data 0. The first is
 /// proven by our boots (mark TR, card #2962, stop G141): with the answer the
-/// 13.5 kernel powers off, and without it it panics about 90 s later. No boot
-/// of ours has shown the second.
+/// 13.5 kernel powers off, and without it it panics about 90 s later. The
+/// second is proven by the trace of a real SEP at two ordered shutdowns of
+/// 13.7.8 (mark TR, card #3037, section 7): it comes with the parameter 1 and
+/// gets this answer. The model does not look at the parameter. No boot of ours
+/// has sent it.
 pub const XARS_ENDPOINT: u8 = 0x10;
 pub const XARS_UNMOUNT: u8 = 0x0d;
 pub const XARS_FLUSH: u8 = 0x0c;
