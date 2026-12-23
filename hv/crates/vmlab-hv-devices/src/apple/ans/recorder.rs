@@ -6,9 +6,10 @@
 //!
 //! It is always on (card #3047): when a command is open for [`STUCK`], one
 //! line names each open command with its age and what it waits for, and one
-//! more gives the times of that command at its end. The driver of macOS
-//! panics when it finds a command open at every look for about a minute,
-//! also when it is not the same one each time.
+//! more gives the times of that command at its end. The boots of that card
+//! fit a driver of macOS that panics when it finds a command open at every
+//! look for about a minute, also when it is not the same one each time. This
+//! is an inference, and no source for it is known.
 //!
 //! With `VMLAB_HV_ANS_RECORD` as `1` it logs counts and ages too: a line
 //! every [`PERIOD`], one for each command that took longer than [`SLOW`],

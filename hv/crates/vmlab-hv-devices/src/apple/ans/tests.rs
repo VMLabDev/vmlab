@@ -1676,6 +1676,24 @@ fn the_recorder_names_a_command_that_is_open_for_20_s_once() {
     assert_eq!(recorder.stuck(120 * second), None);
 }
 
+/// Card #3047: the commands from before a restored snapshot are not open.
+#[test]
+fn the_recorder_forgets_the_open_commands_when_a_snapshot_is_restored() {
+    let (mut rig, disk) = gated_rig(64);
+    disk.open();
+    let recorder = recorder::Recorder::new(false);
+    rig.ans = rig.ans.with_recorder(Some(recorder.clone()));
+    rig.stage(1, 1, 0x02, 1, (DATA, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    let saved = nvme.save_state().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+    nvme.drain();
+    assert_eq!(recorder.summary().posted.0, 1);
+    nvme.restore_state(&saved).unwrap();
+    assert_eq!(recorder.summary().posted.0, 0);
+    assert_eq!(recorder.stuck(recorder::STUCK * 2), None);
+}
+
 #[test]
 fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     let mut rig = Rig::new();
