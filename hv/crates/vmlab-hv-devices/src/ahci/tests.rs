@@ -1491,3 +1491,138 @@ fn a_machine_reset_waits_for_the_command_in_flight() {
     assert_eq!(d.read(0x118), 6);
     assert!(!d.irq.level.load(Ordering::SeqCst));
 }
+
+/// A disk whose syncs fail while `failing` holds, behind the gate.
+struct FailingDisk {
+    disk: GatedDisk,
+    failing: Arc<AtomicBool>,
+}
+impl DiskImage for FailingDisk {
+    fn size(&self) -> u64 {
+        self.disk.size()
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        self.disk.read_at(offset, buf)
+    }
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.disk.write_at(offset, buf)
+    }
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        self.disk.flush()?;
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(std::io::Error::other("the disk is gone").into());
+        }
+        Ok(())
+    }
+    fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
+        self.disk.discard(offset, len)
+    }
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        self.disk.snapshots()
+    }
+    fn snapshot_create(&mut self, name: &str, size: u64, clock: u64) -> vmlab_disk::Result<()> {
+        self.disk.snapshot_create(name, size, clock)
+    }
+    fn snapshot_apply(&mut self, name: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        self.disk.snapshot_apply(name)
+    }
+    fn snapshot_delete(&mut self, name: &str) -> vmlab_disk::Result<()> {
+        self.disk.snapshot_delete(name)
+    }
+    fn write_vmstate(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.disk.write_vmstate(offset, buf)
+    }
+    fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        self.disk.read_vmstate(offset, buf)
+    }
+}
+
+/// A started controller whose disk on port 0 fails its syncs.
+fn failing() -> (Driver, Arc<Gate>, Arc<AtomicBool>) {
+    let gate = Arc::new(Gate::default());
+    let failing = Arc::new(AtomicBool::new(true));
+    let mut d = Driver::new();
+    let disk = FailingDisk {
+        disk: GatedDisk {
+            disk: MemoryDisk {
+                data: vec![0; 64 * 512],
+                readonly: false,
+                flushes: Arc::default(),
+            },
+            gate: gate.clone(),
+        },
+        failing: failing.clone(),
+    };
+    d.hba.attach_disk(0, Box::new(disk)).unwrap();
+    d.start(0);
+    (d, gate, failing)
+}
+
+/// The guest stops the port while a flush is in the disk, and the sync fails:
+/// the next flush reports it, and the one after works. Before the fix nobody
+/// heard of the failure.
+#[test]
+fn the_flush_after_a_cancelled_one_reports_its_failed_sync() {
+    let (mut d, gate, failing) = failing();
+    d.prepare(0xe7, 0, 0, 0, None, &[]);
+    d.write_only(0x138, 1);
+    gate.wait_arrived(1);
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(|| d.write_only(0x118, 0x10));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        gate.set(true);
+        stop.join().unwrap();
+    });
+    failing.store(false, Ordering::SeqCst);
+    d.write(0x118, 0x11);
+    assert_eq!(d.command(0xe7, 0, 0, false) & 1, 1);
+    assert_eq!(d.command(0xe7, 0, 0, false), 0x50);
+}
+
+/// The sync of a write that must be durable fails. It covered the plain write
+/// before it too, so the next flush fails, and the one after works. A plain
+/// write and a flush that the guest sends together are the same case. Before
+/// the fix the flush after the failure succeeded.
+#[test]
+fn a_failed_sync_that_covers_a_plain_write_fails_the_next_flush() {
+    for queued in [true, false] {
+        let (mut d, gate, failing) = failing();
+        gate.set(true);
+        assert_eq!(d.command(0x35, 0, 1, true), 0x50, "a plain write");
+        d.ack(0);
+        if queued {
+            // WRITE FPDMA QUEUED with FUA, tag 0, one sector.
+            d.prepare(0x61, 0x40, 1, 0, None, &[(0x4000, 512, true)]);
+            d.put(0x3003, &[1]);
+            d.put(0x3007, &[0xc0]);
+            d.write(0x134, 1);
+        } else {
+            d.prepare(0xe7, 0, 0, 0, None, &[]);
+        }
+        assert_eq!(d.issue(0) & 1, 1, "the sync fails");
+        failing.store(false, Ordering::SeqCst);
+        assert_eq!(d.command(0xe7, 0, 0, false) & 1, 1, "so does the flush");
+        assert_eq!(d.command(0xe7, 0, 0, false), 0x50);
+    }
+}
+
+/// The unqueued commands with FUA are not announced (IDENTIFY words 84 and 87,
+/// bit 6) and are aborted: no write with FUA completes without its sync.
+#[test]
+fn the_unqueued_fua_commands_are_not_offered_and_abort() {
+    let mut d = Driver::new();
+    d.hba
+        .attach_disk(0, image(vec![0; 64 * 512], false))
+        .unwrap();
+    d.start(0);
+    d.command(0xec, 0, 0, false);
+    for word in [84, 87] {
+        assert_eq!(d.bytes(0x4000 + 2 * word, 1)[0] & 1 << 6, 0);
+    }
+    for command in [0x3d, 0xce] {
+        assert_eq!(d.command(command, 0, 1, true), 0x451);
+    }
+}

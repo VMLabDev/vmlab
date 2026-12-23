@@ -33,6 +33,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory as _, Permissions};
 use vmlab_disk::DiskImage;
 
 use crate::ata::{AtaDisk, Drive, Payload, Transport, atapi::Optical};
+use crate::sync_errors::SyncErrors;
 use crate::{
     BarInfo, BarKind, BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Snapshot,
@@ -68,9 +69,38 @@ const CHUNK: usize = 64 * 1024;
 /// the register path reads them here and never waits on that lock.
 #[derive(Clone)]
 struct SharedImage {
-    image: Arc<Mutex<Box<dyn DiskImage>>>,
+    image: Arc<Mutex<Backing>>,
     size: u64,
     read_only: bool,
+}
+
+/// The image and which flush reports a sync of it that failed. A snapshot
+/// does not hold the latter: only a raw image works on after a failed sync, and
+/// it takes no snapshot.
+struct Backing {
+    image: Box<dyn DiskImage>,
+    errors: SyncErrors,
+}
+
+impl Backing {
+    fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.errors.wrote();
+        self.image.write_at(offset, buf)
+    }
+
+    /// Sync the image: whether a flush succeeds.
+    fn flush(&mut self) -> bool {
+        self.errors.started(false);
+        let synced = self.image.flush().is_ok();
+        self.errors.ended(synced, true)
+    }
+
+    /// Sync the image for a write that must be durable: whether that write is.
+    fn sync_write(&mut self) -> bool {
+        self.errors.started(false);
+        let synced = self.image.flush().is_ok();
+        self.errors.ended(synced, false)
+    }
 }
 
 impl SharedImage {
@@ -78,7 +108,10 @@ impl SharedImage {
         Self {
             size: image.size(),
             read_only: image.read_only(),
-            image: Arc::new(Mutex::new(image)),
+            image: Arc::new(Mutex::new(Backing {
+                image,
+                errors: SyncErrors::default(),
+            })),
         }
     }
 }
@@ -91,7 +124,7 @@ impl DiskImage for SharedImage {
         self.read_only
     }
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
-        self.image.lock().read_at(offset, buf)
+        self.image.lock().image.read_at(offset, buf)
     }
     fn read_into(
         &mut self,
@@ -99,19 +132,22 @@ impl DiskImage for SharedImage {
         len: usize,
         target: &mut dyn vmlab_disk::ReadTarget,
     ) -> vmlab_disk::Result<()> {
-        self.image.lock().read_into(offset, len, target)
+        self.image.lock().image.read_into(offset, len, target)
     }
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
         self.image.lock().write_at(offset, buf)
     }
     fn flush(&mut self) -> vmlab_disk::Result<()> {
-        self.image.lock().flush()
+        if self.image.lock().flush() {
+            return Ok(());
+        }
+        Err(std::io::Error::other("a sync of the image failed").into())
     }
     fn discard(&mut self, offset: u64, len: u64) -> vmlab_disk::Result<()> {
-        self.image.lock().discard(offset, len)
+        self.image.lock().image.discard(offset, len)
     }
     fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
-        self.image.lock().snapshots()
+        self.image.lock().image.snapshots()
     }
     fn snapshot_create(
         &mut self,
@@ -121,22 +157,23 @@ impl DiskImage for SharedImage {
     ) -> vmlab_disk::Result<()> {
         self.image
             .lock()
+            .image
             .snapshot_create(name, vm_state_size, vm_clock_nsec)
     }
     fn snapshot_apply(&mut self, name: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
-        self.image.lock().snapshot_apply(name)
+        self.image.lock().image.snapshot_apply(name)
     }
     fn snapshot_delete(&mut self, name: &str) -> vmlab_disk::Result<()> {
-        self.image.lock().snapshot_delete(name)
+        self.image.lock().image.snapshot_delete(name)
     }
     fn write_vmstate(&mut self, offset: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
-        self.image.lock().write_vmstate(offset, buf)
+        self.image.lock().image.write_vmstate(offset, buf)
     }
     fn discard_vmstate(&mut self, len: u64) -> vmlab_disk::Result<()> {
-        self.image.lock().discard_vmstate(len)
+        self.image.lock().image.discard_vmstate(len)
     }
     fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
-        self.image.lock().read_vmstate(offset, buf)
+        self.image.lock().image.read_vmstate(offset, buf)
     }
     fn read_snapshot_vmstate(
         &mut self,
@@ -144,7 +181,7 @@ impl DiskImage for SharedImage {
         offset: u64,
         buf: &mut [u8],
     ) -> vmlab_disk::Result<()> {
-        self.image.lock().read_snapshot_vmstate(name, offset, buf)
+        self.image.lock().image.read_snapshot_vmstate(name, offset, buf)
     }
 }
 
@@ -264,6 +301,7 @@ impl Job {
                 let mut failed = false;
                 let (transferred, ioc) = walk(&self.request.prds, *len, |address, copied, n| {
                     if image
+                        .image
                         .read_at(offset + copied as u64, &mut buffer[..n])
                         .is_err()
                     {
@@ -287,7 +325,7 @@ impl Job {
                 data,
                 flush,
             } => {
-                if image.write_at(*offset, data).is_err() || (*flush && image.flush().is_err()) {
+                if image.write_at(*offset, data).is_err() || (*flush && !image.sync_write()) {
                     return Ok(Done::error(0x40));
                 }
                 let (transferred, ioc) = walk(&self.request.prds, data.len(), |_, _, _| Ok(true))?;
@@ -298,7 +336,7 @@ impl Job {
                     ioc,
                 })
             }
-            Io::Flush => Ok(if image.flush().is_err() {
+            Io::Flush => Ok(if !image.flush() {
                 Done::error(0x40)
             } else {
                 Done {
@@ -596,6 +634,12 @@ impl Core {
         let port = job.port;
         if job.generation != self.generation[port] {
             self.stale -= 1;
+            // The guest does not hear of a sync that failed.
+            if matches!(job.io, Io::Flush | Io::Write { flush: true, .. })
+                && !matches!(outcome, Ok(Done { error: 0, .. }))
+            {
+                job.image.image.lock().errors.set_lost(true);
+            }
             return;
         }
         self.busy[port] = false;
