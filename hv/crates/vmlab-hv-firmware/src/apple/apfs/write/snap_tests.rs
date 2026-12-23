@@ -219,9 +219,11 @@ fn a_snapshot_in_a_container_of_one_volume_is_accepted() {
 
 /// A volume whose files the writer places, with data and an attribute
 /// stream, and a snapshot (O51; review note N2 of #2177): the physical
-/// extents stay in the volume's extent-reference tree, the snapshot's is
+/// extents are in the snapshot's extent-reference tree and the volume's is
 /// empty, the checker accepts it, and each file reads the same now and
-/// through the snapshot.
+/// through the snapshot. With the two trees exchanged the checker refuses
+/// it: macOS 13.5 reverts the system volume to its snapshot, and that frees
+/// what the volume's own tree names (card #2999, G320).
 #[test]
 fn a_volume_with_file_data_and_a_snapshot_is_accepted_and_reads_back() {
     let big: Vec<u8> = (0..11 * BS + 5).map(|i| (i * 7 + 3) as u8).collect();
@@ -263,17 +265,20 @@ fn a_volume_with_file_data_and_a_snapshot_is_accepted_and_reads_back() {
             let x = vv.xattrs(&c, id).unwrap();
             assert_eq!(x, vec![(b"made.up".to_vec(), attr.clone())]);
         }
-        // O51: the extents are the volume's; the snapshot's tree is empty.
-        assert!(!v.phys_extents(&c).unwrap().is_empty());
-        let snap_tree = Volume {
-            sb: rvolume::Superblock {
-                extentref_tree_oid: s.extentref_tree_oid,
-                ..v.sb.clone()
-            },
-            omap: v.omap.clone(),
-            ..*v
-        };
-        assert!(snap_tree.phys_extents(&c).unwrap().is_empty());
+        // O51: the extents are the snapshot's; the volume's tree is empty.
+        assert!(v.phys_extents(&c).unwrap().is_empty());
+        assert!(!v.snapshot_extents(&c).is_empty());
+
+        let (own, took) = (v.sb.extentref_tree_oid, s.extentref_tree_oid);
+        let (vsb, meta) = (v.addr, v.sb.snap_meta_tree_oid);
+        let mut swapped = img.clone();
+        edit(&mut swapped, vsb, |b| put64(b, 144, took));
+        edit(&mut swapped, meta, |b| {
+            let at = b.windows(8).position(|w| w == took.to_le_bytes()).unwrap();
+            put64(b, at, own);
+        });
+        let report = check::check(&swapped);
+        assert_eq!(report.names(), ["snap-extentref"], "{report}");
     }
 }
 

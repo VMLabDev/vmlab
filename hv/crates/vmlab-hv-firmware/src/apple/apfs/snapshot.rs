@@ -234,6 +234,24 @@ impl Volume {
             })
     }
 
+    /// The physical extents in the extent-reference trees that the volume's
+    /// snapshots took (N2, N3), without those in the volume's own
+    /// ([`Volume::phys_extents`]). A tree that cannot be read has none here.
+    pub fn snapshot_extents(&self, c: &Container<'_>) -> Vec<PhysExtent> {
+        let mut seen = HashSet::from([self.sb.extentref_tree_oid]);
+        let mut out = Vec::new();
+        for s in self.snapshots(c).unwrap_or_default() {
+            if !seen.insert(s.extentref_tree_oid) {
+                continue;
+            }
+            let mut took = self.clone();
+            took.sb.extentref_tree_oid = s.extentref_tree_oid;
+            took.sb.extentref_tree_type = s.extentref_tree_type;
+            out.extend(took.phys_extents(c).unwrap_or_default());
+        }
+        out
+    }
+
     /// The volume as of snapshot `snap`: its superblock is the snapshot's
     /// copy (N1), its virtual objects the object map's as of the
     /// snapshot's transaction (page 44).
