@@ -893,6 +893,25 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   6. Every VM and daemon of the run is stopped. The cache stays under the
      ignored work folder or is removed. The file is never copied off
      helios.
+
+  A boot of a throwaway copy of a base disk gets the copy in the memory of
+  helios (card #3053), because a slow sync in `/home` can end it with S40:
+
+  ```
+  python3 hv/scripts/macos-m1-disk.py --card <card> --boot <run> \
+    --from <base>.img --work <run folder> -- <boot command> <arguments>
+  ```
+
+  - The boot command takes the path of the disk from the environment variable
+    `DISK`, makes no copy itself, and stays until the boot is over. The
+    script removes the copy then, and also when it is stopped. Stop a boot
+    with SIGTERM to the script, not to vmlab-hv.
+  - Logs, frames and base disks stay in the work folder under `/home`.
+  - The script takes `/home` and says so when less than 90 GB of memory are
+    available or two copies are there. Write into the report which place a
+    boot had. Do not go around the limit: builds need the memory.
+  - A script killed with SIGKILL leaves the copy. The next start removes it.
+  - A disk that a later run needs is made in `/home`, never in memory.
 - **F6. What these proofs cannot show.** There is no reference machine
   (MD4), so "the unmodified guest runs" is the only oracle, and a part
   marked TR rests on one trace. It is still the strictest guest the model

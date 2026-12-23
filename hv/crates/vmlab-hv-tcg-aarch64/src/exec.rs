@@ -3539,7 +3539,7 @@ unsafe fn serve_next<M: Memory>(
         }
         // SAFETY: the context of the run, which compiled code does not
         // hold while it calls.
-        unsafe { (*env.context).jump_generation = jit.jump_tag() };
+        unsafe { jit.tag_context(env.context) };
         // The jump cache holds the translation of now: a miss can be
         // served again.
         if let Some(lookup) = &mut env.lookup {
@@ -5026,8 +5026,8 @@ pub struct JitCounts {
     pub shared_spaces: u64,
     pub returns_budget: u64,
     pub returns_kicked: u64,
-    /// Changes of the translation that kept the jump cache, because a new
-    /// ASID came with the new table base (`Mmu::jump_changes`).
+    /// Changes of the translation that kept the jump cache whole
+    /// (`Mmu::jump_changes`).
     pub jump_spaces: u64,
     /// Jumps linked and set back to their stubs, and entries of the jump
     /// cache filled.
@@ -5175,9 +5175,9 @@ unsafe fn execute<M: Memory>(
         };
     };
     // The jump cache holds the translations of the MMU as they were, in
-    // the address space of each entry: a new table base with a new ASID
-    // keeps it (card J10), and an invalidation that names pages or an ASID
-    // drops those entries (card #2990).
+    // the address space of each entry: a new table base or a new ASID
+    // keeps it (cards J10 and #3048), and an invalidation that names pages
+    // or an ASID drops those entries (card #2990).
     let jumps = side.mmu.jump_changes();
     if chaining.seen != jumps {
         jit.clear_jumps();
@@ -5898,6 +5898,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.jit = if on {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
+            jit.spread_jump_spaces();
             jit.host_flags = host_flags_from_environment();
             jit.set_perf_map(self.jit_perf_map)?;
             Some(jit)
@@ -5948,6 +5949,7 @@ impl<M: Memory> Cpu<M> {
         self.chaining.links.forget();
         if self.jit.is_some() {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
+            jit.spread_jump_spaces();
             jit.set_perf_map(self.jit_perf_map)?;
             self.jit = Some(jit);
         }
@@ -8760,21 +8762,22 @@ mod tests {
         }
     }
 
-    /// Card J10: two blocks 16 KiB apart take the same entry of the jump
-    /// cache, so that each exit misses it. The thunk serves the miss with
-    /// the code of the other block, and the run does not come back to the
-    /// loop for it. The registers are those of the interpreter, and of a
-    /// run that comes back for every miss.
+    /// Card J10: two blocks `JUMP_ENTRIES` instructions apart take the same
+    /// entry of the jump cache, so that each exit misses it. The thunk serves
+    /// the miss with the code of the other block, and the run does not come
+    /// back to the loop for it. The registers are those of the interpreter,
+    /// and of a run that comes back for every miss.
     #[test]
     fn a_miss_of_the_jump_cache_is_served_without_a_return_to_the_loop() {
-        const OTHER: u64 = BASE + 0x4000;
-        assert_eq!(jit::jump_index(BASE), jit::jump_index(OTHER));
+        const APART: usize = 4 * jit::JUMP_ENTRIES;
+        const OTHER: u64 = BASE + APART as u64;
+        assert_eq!(jit::jump_index(BASE, 0), jit::jump_index(OTHER, 0));
         let make = |jit: bool, serve: bool| {
-            let mut data = vec![0u8; 0x8000];
+            let mut data = vec![0u8; APART + 0x1000];
             // add x0, x0, #1 ; br x2 / add x1, x1, #1 ; br x3
             for (at, words) in [
                 (0usize, [0x9100_0400u32, 0xd61f_0040]),
-                (0x4000, [0x9100_0421, 0xd61f_0060]),
+                (APART, [0x9100_0421, 0xd61f_0060]),
             ] {
                 for (n, word) in words.iter().enumerate() {
                     data[at + n * 4..at + n * 4 + 4].copy_from_slice(&word.to_le_bytes());
@@ -9382,14 +9385,18 @@ mod tests {
     #[test]
     fn system_calls_and_their_returns_are_served_in_compiled_code() {
         // EL0: add x0, x0, #1 ; svc #7 ; b -8. The handler: add x1, x1, #1 ;
-        // msr ttbr0_el1, x1 ; mrs x3, cntvct_el0 ; eret. The table base moves
-        // at every call, and empties the jump cache each time.
+        // <change> ; mrs x3, cntvct_el0 ; eret. The change is a new table base
+        // from x1, which keeps the jump cache (card #3048), or a tlbi vmalle1,
+        // which empties it each time and ends the run.
+        const TLBI_VMALLE1: u32 = 0xd508_871f;
+        served_system_calls(msr("TTBR0_EL1", 1), false);
+        served_system_calls(TLBI_VMALLE1, true);
+    }
+
+    fn served_system_calls(change: u32, empties: bool) {
         let make = |jit| {
             let mut cpu = terminal_cpu(&[0x9100_0400, SVC_7, 0x17ff_fffe], jit);
-            handler(
-                &mut cpu,
-                &[0x9100_0421, msr("TTBR0_EL1", 1), mrs(3, "CNTVCT_EL0"), ERET],
-            );
+            handler(&mut cpu, &[0x9100_0421, change, mrs(3, "CNTVCT_EL0"), ERET]);
             cpu.clock = Clock::Manual(77);
             assert!(cpu.state.set_cpsr(0));
             cpu.state.slots[slot::SP_EL0] = 0x1000;
@@ -9412,6 +9419,10 @@ mod tests {
         let sum = |counts: &[u64; TERMINAL_KINDS]| counts.iter().sum::<u64>();
         assert_eq!(sum(&returned.terminal_served), 0, "{returned:?}");
         assert!(returned.returns_terminal > 2000, "{returned:?}");
+        if empties {
+            assert!(served.shared_clears > 500, "{served:?}");
+            return;
+        }
         // Four of every seven instructions end a block: each is served but
         // those of the first round, which compiles the blocks.
         assert!(sum(&served.terminal_served) > 2000, "{served:?}");
@@ -9420,7 +9431,8 @@ mod tests {
         for kind in [0, 3, 4, 5] {
             assert!(served.terminal_served[kind] > 500, "{kind}: {served:?}");
         }
-        assert!(served.shared_clears > 500, "{served:?}");
+        assert!(served.jump_spaces > 500, "{served:?}");
+        assert_eq!(served.shared_clears, 0, "{served:?}");
     }
 
     #[test]
