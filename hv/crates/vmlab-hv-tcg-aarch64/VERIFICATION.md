@@ -4994,8 +4994,13 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   | `mmap` and `munmap`, host instructions | 577.8 G | 510.4 G | 6 of 6 |
   | the boot, host instructions | 428.0 G | 423.3 G | 3 of 6 |
 
-  So a load that unmaps pages takes 19 % less time. The boot and the load of
-  many processes are the same within the noise. A first form that looked at
+  With 1 vCPU, the median of 4 pairs: many processes 73.3 s and 72.1 s, with
+  1 % more host instructions after in all 4, `mmap` and `munmap` 43.0 s and
+  38.1 s (lower in all 4), and the boot 350.0 G host instructions in both.
+
+  So a load that unmaps pages takes 19 % less time with 4 vCPUs and 11 %
+  less with one. The boot and the load of many processes take the same time
+  within the noise. A first form that looked at
   all entries for each ASID cost 2 to 4 % more instructions in the load of
   many processes, which is why the ASID has a number.
 - **How not to measure it.** `bench/run.py` chooses its CPUs for each run.
