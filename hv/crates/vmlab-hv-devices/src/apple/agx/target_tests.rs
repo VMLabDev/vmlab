@@ -1186,3 +1186,67 @@ fn the_packed_form_of_two_planes_comes_from_both_and_goes_back() {
     assert!(half(0) & 0x8000 != 0);
     assert_eq!(Target::split(&packed), (colour, alpha));
 }
+
+/// What a pass reads and writes of a target ends with its last pixel at sizes
+/// that are no multiple of a tile, and with the 8 copies of a solid tile's
+/// colour where it is compressed; and it is inside the layout (card #3010, a
+/// leftover of #2973).
+#[test]
+fn a_target_reaches_its_last_pixel_and_no_further() {
+    let sizes = [
+        (1280, 720),
+        (1920, 1080),
+        (1024, 768),
+        (36, 21),
+        (141, 89),
+        (16, 16),
+    ];
+    for (width, height) in sizes {
+        for format in [Format::R8Unorm, Format::Bgra8Unorm, Format::Rgba16Float] {
+            for (layers, levels, level) in [(1, 1, 0), (3, 1, 0), (1, 2, 1), (3, 4, 0)] {
+                let plain = Target {
+                    view: View {
+                        layers,
+                        levels,
+                        level,
+                        base: (level != 0).then_some((width, height)),
+                        ..View::PLAIN
+                    },
+                    ..Target::plain(
+                        0,
+                        format,
+                        Layout::GpuTiled,
+                        (width >> level).max(1),
+                        (height >> level).max(1),
+                        0x1000,
+                    )
+                };
+                let name = format!("{plain:?}");
+                let tree = plain.tree().unwrap();
+                let bytes = format.bytes();
+                let last = (0..plain.height)
+                    .flat_map(|y| (0..plain.width).map(move |x| (x, y)))
+                    .map(|(x, y)| tree.offset(level, layers - 1, x, y) as usize + bytes)
+                    .max()
+                    .unwrap();
+                assert_eq!(plain.reach(false), last, "{name}");
+                assert!(last <= plain.span(), "{name}");
+                let solid = Target {
+                    view: View {
+                        meta: Some(0x8000),
+                        ..plain.view
+                    },
+                    ..plain
+                };
+                // The level's last tile of 16 by 16.
+                let (x, y) = ((plain.width - 1) & !15, (plain.height - 1) & !15);
+                let copies = tree.offset(level, layers - 1, x, y) as usize + 8 * bytes;
+                let compressed = plain.width.min(plain.height) >= 16;
+                let want = if compressed { last.max(copies) } else { last };
+                assert_eq!(solid.reach(false), want, "{name}");
+                assert_eq!(plain.reach(true), want, "{name}");
+                assert!(want <= solid.span(), "{name}");
+            }
+        }
+    }
+}
