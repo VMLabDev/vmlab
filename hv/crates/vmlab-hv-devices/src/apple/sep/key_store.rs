@@ -7,6 +7,13 @@
 //! classes, and no value. What this file makes of a class is a choice of
 //! ours where it says INF.
 //!
+//! **No answer has an output yet (TR, card #3044, boot c3044a1).** The 13.5
+//! kernel checks what an answer holds. It refused 6 of 6 answers to 0x1b that
+//! had the layout and the size of the trace and 16 random bytes at +0x04 of
+//! the head, where a real answer has bytes that look random. So [`write`] has
+//! no caller in the model until a card can make an answer that passes the
+//! check. That these 16 bytes are what is checked is INF.
+//!
 //! The guest is hostile input here. The size of a request is checked
 //! against the length that the guest set up, the DART checks each address,
 //! and a size that a request names for a part of its own is checked against

@@ -1567,3 +1567,28 @@ fn the_fuzz_body_of_the_key_store_holds_on_seeded_requests() {
     }
     assert!(read > 500 && refused > 500, "{read} read, {refused} not");
 }
+
+/// Card #3044, the head check: the kernel refuses an output whose head the
+/// model cannot make. So the six commands that have one on a real SEP
+/// (`card-3037.md`, P2) say "done" without it, and nothing is written.
+#[test]
+fn no_answer_of_the_key_store_has_an_output_that_the_kernel_would_refuse() {
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+    memory.lock().unwrap()[0x2000..].fill(0xee);
+    // Each with the size of its request in the boots of card #3021.
+    for (command, size) in [
+        (0x1b, 96),
+        (0x44, 128),
+        (0x47, 148),
+        (0x4d, 100),
+        (0x2a, 1136),
+        (0x22, 140),
+    ] {
+        assert_eq!(key_store(&mut sep, command, size), (0, 0), "{command:#x}");
+    }
+    assert!(sep.refused().is_empty());
+    assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+}

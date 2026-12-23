@@ -152,7 +152,9 @@
 //!   A request that cannot be read, or that names more than it has, fails
 //!   with [`SKS_FAILED`], and one warning gives the command and the reason. A
 //!   guest that set no buffer up, which is one in a snapshot from before this
-//!   card, gets the answers without output.
+//!   card, gets the answers without output. So does every other guest: the
+//!   13.5 kernel checks what an output holds, and refuses one that the model
+//!   can make today (the head check of card #3044, `key_store.rs`).
 //! - **The sleep and the shutdown (T5, our boots; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
 //!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
