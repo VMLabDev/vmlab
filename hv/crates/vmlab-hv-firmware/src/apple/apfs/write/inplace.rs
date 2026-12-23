@@ -20,12 +20,11 @@
 //!   from the file-system tree and the file extent tree, its snapshots. A
 //!   volume of which the walk does not reach every block, or which breaks a
 //!   rule of the checker, is refused: the copy would be partial or refused.
-//! - **The fixed places.** Block zero and the two checkpoint areas are at
-//!   the start of the new container ([`super`]); a kept block there is
-//!   refused by name, [`IN_PLACE`]. The ring of the internal pool's bitmaps
-//!   and the internal pool go right after the checkpoint areas, or past the
-//!   kept blocks that lie there. A caller's file extent over a kept block is
-//!   refused by the same name.
+//! - **The places.** Block zero is the copy of the superblock ([`super`]);
+//!   a kept block there is refused by name, [`IN_PLACE`]. The two checkpoint
+//!   areas follow it, then the ring of the internal pool's bitmaps with the
+//!   internal pool, each past the kept blocks that lie there ([`place`]). A
+//!   caller's file extent over a kept block is refused by the same name.
 //! - **The space manager** marks every kept block in use, as it marks a
 //!   caller's file extents.
 //! - **The container's object map** names the kept volume by its own
@@ -59,7 +58,7 @@ use super::{ContainerSpec, Image, write_around};
 pub const IN_PLACE: Rule = Rule {
     name: "in-place",
     page: 0,
-    text: "a block of the volume kept in place lies inside the new container and outside block zero, the checkpoint areas, the space manager's ring and internal pool and every caller's file extent",
+    text: "a block of the volume kept in place lies inside the new container and outside block zero, the space manager's ring and internal pool and every caller's file extent",
 };
 
 /// A volume of a source container, as the writer keeps it in place.
@@ -177,27 +176,18 @@ impl InPlace {
         Ok(())
     }
 
-    /// No kept block is block zero or in the checkpoint areas, which end
-    /// at `data_end`.
-    pub(crate) fn outside_fixed(&self, data_end: u64) -> Result<(), String> {
-        let mut blocks = self.blocks.clone();
-        let Some(b) = overlap(&mut blocks, 0, data_end) else {
-            return Ok(());
-        };
-        let place = if b == 0 {
-            "block zero, the copy of the container superblock".to_string()
-        } else if b < 1 + u64::from(super::DESC_BLOCKS) {
-            "the checkpoint descriptor area".to_string()
-        } else {
-            "the checkpoint data area".to_string()
-        };
-        Err(fail(
-            &IN_PLACE,
-            format!(
-                "block {b} of volume {} lies in the new container's {place}",
-                self.name
-            ),
-        ))
+    /// No kept block is block zero, the copy of the container superblock.
+    pub(crate) fn outside_zero(&self) -> Result<(), String> {
+        match overlap(&mut self.blocks.clone(), 0, 1) {
+            None => Ok(()),
+            Some(b) => Err(fail(
+                &IN_PLACE,
+                format!(
+                    "block {b} of volume {} lies in the new container's block zero, the copy of the container superblock",
+                    self.name
+                ),
+            )),
+        }
     }
 
     /// No kept block is in the `count` blocks from `first` that a file
@@ -235,10 +225,24 @@ pub(crate) fn place_plan(
         let Some(b) = overlap(kept, plan.ip_bm_base, plan.end() - plan.ip_bm_base) else {
             return Ok(plan);
         };
-        let ranges = kept.ranges();
-        let at = ranges.partition_point(|(s, n)| s + n <= b);
-        start = ranges[at].0 + ranges[at].1;
+        start = range_end(kept, b);
     }
+}
+
+/// The first block after the range of `kept` that holds block `b`.
+fn range_end(kept: &mut Blocks, b: u64) -> u64 {
+    let ranges = kept.ranges();
+    let at = ranges.partition_point(|(s, n)| s + n <= b);
+    ranges[at].0 + ranges[at].1
+}
+
+/// The first place from `start` on where `count` blocks lie past every
+/// kept block. The caller checks the container's end ([`Plan::new`]).
+pub(crate) fn place(kept: &mut Blocks, mut start: u64, count: u64) -> u64 {
+    while let Some(b) = overlap(kept, start, count) {
+        start = range_end(kept, b);
+    }
+    start
 }
 
 /// A container the writer composed around a kept volume: its own blocks,

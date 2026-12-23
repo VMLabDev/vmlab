@@ -61,15 +61,15 @@
 //! | Block | What |
 //! |---|---|
 //! | 0 | the copy of the superblock |
-//! | 1 to [`DESC_BLOCKS`] | the checkpoint descriptor area: the mapping block, then the superblock |
-//! | then [`DATA_BLOCKS`] blocks, or as many as its objects need | the checkpoint data area: the space manager, the reaper, the internal pool's and the main device's free queues (S18, O36) |
+//! | 1, then [`desc_blocks`] | the checkpoint descriptor area: the mapping block, then the superblock |
+//! | then [`data_blocks`] | the checkpoint data area: the space manager, the reaper, the internal pool's and the main device's free queues (S18, S19, O36) |
 //! | then | the internal pool's bitmap ring and the internal pool ([`spaceman::Plan`]) |
 //! | then, per volume | the data of its files and attribute streams; its file-system tree; with a snapshot, the snapshot's extent-reference tree and the object map's snapshot tree; its object map's tree, its object map, its extent-reference tree; with a snapshot, the snapshot's superblock; its snapshot metadata tree, its superblock |
 //! | then | the container's object map's tree, then the object map |
 //!
 //! A block that a caller's file extent names is skipped by the placement,
-//! and the ring and the internal pool move past the extents that lie where
-//! they would go.
+//! and the two checkpoint areas and the ring with the internal pool move
+//! past the extents that lie where they would go.
 //! Everything else reads as zeros: the writer's [`Image`] holds the
 //! written blocks only.
 
@@ -129,11 +129,48 @@ pub use volume::VolumeSpec;
 /// The transaction of every object the writer makes: the first one, since
 /// zero is not a valid transaction (page 12).
 pub const XID: u64 = 1;
-/// The sizes of the two checkpoint areas. Page 30 gives the fields and no
-/// size (O25). The data area grows past [`DATA_BLOCKS`] when its objects
-/// need more (O36).
-pub const DESC_BLOCKS: u32 = 8;
-pub const DATA_BLOCKS: u32 = 8;
+/// The blocks of the checkpoint descriptor area of a container of
+/// `blocks`. Page 30 gives the field and no size (O25); the sizes are S19.
+pub fn desc_blocks(blocks: u64) -> u32 {
+    const GIB: u64 = 1 << 18;
+    match blocks {
+        n if n < GIB / 2 => 8,
+        n if n < GIB => 12,
+        n if n < 50 * GIB => 20 + (60 * ((n - GIB) / (GIB / 2)) / 23) as u32,
+        _ => 280,
+    }
+}
+
+/// The blocks of the checkpoint data area of a container of `blocks` whose
+/// first checkpoint has `eph_blocks` of ephemeral objects: S19, and never
+/// less than four such checkpoints (O36).
+///
+/// The area bounds the ephemeral objects of the container as long as it is
+/// used, and the main device's free queue grows with what a transaction
+/// frees. In an area of eight blocks that queue has room for one node, and
+/// macOS 13.5 answers a write with ENOSPC when it needs a second one
+/// (card #2999, G221).
+pub fn data_blocks(blocks: u64, eph_blocks: u32) -> u32 {
+    const HALF_GIB: u64 = 1 << 17;
+    let n = match blocks {
+        n if n < 4_545 => 52,
+        n if n < 13_633 => 124,
+        n if n < 36_353 => 160 + 36 * ((n - 13_633) / 4_544),
+        n if n < 131_777 => 308 + 4 * ((n - 36_353) / 4_544),
+        n if n < 2 * HALF_GIB => 648 + 4 * ((n - 131_777) / 4_544),
+        n if n == 2 * HALF_GIB => 992,
+        n if n < 8 * HALF_GIB => {
+            // The last term is below zero at the start of some steps.
+            let halves = (n - 2 * HALF_GIB) / HALF_GIB;
+            let rest = (n as i64 - 261_280 - halves as i64 * 131_776) / 2_272;
+            (1_248 + 488 * halves).saturating_add_signed(4 * rest)
+        }
+        n if n < 31 * HALF_GIB => 4_112 + 256 * ((n - 8 * HALF_GIB) / HALF_GIB),
+        n if n < 100 * HALF_GIB => 10_000 + 256 * ((n - 31 * HALF_GIB) / HALF_GIB),
+        _ => 27_672,
+    };
+    (n as u32).max(4 * eph_blocks)
+}
 /// `NX_EPH_MIN_BLOCK_COUNT`, `NX_MAX_FILE_SYSTEM_EPH_STRUCTS` and
 /// `NX_EPH_INFO_VERSION_1` (page 34).
 pub const NX_EPH_MIN_BLOCK_COUNT: u64 = 8;
@@ -478,32 +515,25 @@ pub(crate) fn write_around(
         .take(spec.volumes.len())
         .collect();
 
-    let desc_base = 1u64;
-    let data_base = desc_base + u64::from(DESC_BLOCKS);
-    // The data area: the space manager, the reaper and the two free queue
-    // roots (S18), in at least DATA_BLOCKS blocks (O36).
-    let probe = spaceman::Plan::new(bs, spec.block_count, 0)?;
-    let eph_blocks = probe.spaceman_blocks() + 3;
-    let data_blocks = DATA_BLOCKS.max(eph_blocks);
-    let data_end = data_base + u64::from(data_blocks);
     let mut kept_blocks = kept.map(|k| k.blocks.clone()).unwrap_or_default();
     if let Some(k) = kept {
-        k.outside_fixed(data_end)?;
+        k.outside_zero()?;
     }
-    // The blocks the callers' file extents name: outside block zero and the
-    // checkpoint areas, inside the container, and not a kept block.
+    // The blocks the callers' file extents name: not block zero, inside the
+    // container, and not a kept block.
     let mut reserved = Blocks::new();
     for v in &spec.volumes {
         for (first, count) in volume::file_extents(v.records.as_deref().unwrap_or(&[]), bs)? {
             if let Some(k) = kept {
                 k.outside_extent(&mut kept_blocks, &v.name, first, count)?;
             }
-            if first < data_end || first.saturating_add(count) > spec.block_count {
+            if first == 0 || first.saturating_add(count) > spec.block_count {
                 return Err(fail(
                     &rules::FILE_EXTENT,
                     format!(
-                        "volume {}: an extent of {count} blocks at block {first}, outside blocks {data_end} to {} the writer leaves to file data",
-                        v.name, spec.block_count
+                        "volume {}: an extent of {count} blocks at block {first}, outside blocks 1 to {} the writer leaves to file data",
+                        v.name,
+                        spec.block_count - 1
                     ),
                 ));
             }
@@ -513,10 +543,23 @@ pub(crate) fn write_around(
     for &(first, count) in kept_blocks.ranges() {
         reserved.add(first, count);
     }
-    // The ring and the internal pool go right after the checkpoint areas, or
-    // past the kept blocks (AW7) and the callers' file extents that lie
-    // there: the data of a volume the composer makes again stays where the
-    // user's image has it (MC12d).
+    // The two checkpoint areas from block 1, then the ring and the internal
+    // pool, each past the kept blocks (AW7) and the callers' file extents
+    // that lie there: the data of a volume the composer makes again stays
+    // where the user's image has it (MC12d). The superblock names both
+    // areas by their first block (page 30). The data area holds the space
+    // manager, the reaper and the two free queue roots (S18).
+    let probe = spaceman::Plan::new(bs, spec.block_count, 0)?;
+    let eph_blocks = probe.spaceman_blocks() + 3;
+    let desc_blocks = desc_blocks(spec.block_count);
+    let data_blocks = data_blocks(spec.block_count, eph_blocks);
+    let desc_base = inplace::place(&mut reserved, 1, u64::from(desc_blocks));
+    let data_base = inplace::place(
+        &mut reserved,
+        desc_base + u64::from(desc_blocks),
+        u64::from(data_blocks),
+    );
+    let data_end = data_base + u64::from(data_blocks);
     let plan = inplace::place_plan(bs, spec.block_count, data_end, &mut reserved.clone())?;
     let mut a = Alloc {
         block_size: bs,
@@ -566,7 +609,8 @@ pub(crate) fn write_around(
     // adds its ring and its internal pool.
     let mut used = a.used.clone();
     used.add(0, 1);
-    used.add(desc_base, u64::from(DESC_BLOCKS) + u64::from(data_blocks));
+    used.add(desc_base, u64::from(desc_blocks));
+    used.add(data_base, u64::from(data_blocks));
     for &(s, n) in reserved.ranges() {
         used.add(s, n);
     }
@@ -653,7 +697,7 @@ pub(crate) fn write_around(
     sb[72..88].copy_from_slice(&spec.uuid);
     put64(&mut sb, 88, a.next_oid);
     put64(&mut sb, 96, cp_xid + 1);
-    put32(&mut sb, 104, DESC_BLOCKS);
+    put32(&mut sb, 104, desc_blocks);
     put32(&mut sb, 108, data_blocks);
     put64(&mut sb, 112, desc_base);
     put64(&mut sb, 120, data_base);

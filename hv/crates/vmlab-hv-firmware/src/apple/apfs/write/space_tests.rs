@@ -17,7 +17,7 @@ use super::super::volume::{
 };
 use super::tests::bare;
 use super::volume::VolumeSpec;
-use super::{ContainerSpec, DESC_BLOCKS, Image, XID, put16, put32, put64, write};
+use super::{ContainerSpec, Image, XID, data_blocks, desc_blocks, put16, put32, put64, write};
 
 const BS: u32 = 4096;
 const TIME: u64 = 1_700_000_000_000_000_000;
@@ -200,6 +200,51 @@ fn a_nearly_empty_container_uses_cib_address_blocks() {
     assert!(blocks - free < s.ip_block_count + 300, "{}", blocks - free);
 }
 
+/// G221 (card #2999): the checkpoint data area holds the ephemeral objects
+/// of two checkpoints, and the main device's free queue is one of them. An
+/// area of eight blocks leaves that queue one node, so macOS 13.5 answered
+/// a write with ENOSPC. The writer's area has room for the queue to grow
+/// at every size; the sizes are S19, the last that of the macOS disk of the
+/// build ([`super::super::spaceman::FACTS`]).
+#[test]
+fn the_checkpoint_data_area_has_room_for_a_growing_free_queue() {
+    for (blocks, desc, data) in [
+        (1u64 << 8, 8u32, 52u32),
+        (4_545, 8, 124),
+        (13_633, 8, 160),
+        (36_353, 8, 308),
+        (1 << 17, 12, 388),
+        (131_777, 12, 648),
+        (1 << 18, 20, 992),
+        ((1 << 18) + 1, 20, 1_248),
+        // A step whose last term is below zero.
+        (7 << 17, 33, 3_684),
+        (1 << 20, 35, 4_112),
+        (31 << 17, 95, 10_000),
+        (10_223_349, 218, 21_776),
+        (50 << 18, 280, 27_672),
+    ] {
+        assert_eq!(
+            (desc_blocks(blocks), data_blocks(blocks, 4)),
+            (desc, data),
+            "{blocks} blocks"
+        );
+        let img = write(&spec(blocks, Vec::new())).unwrap();
+        accepted(&img);
+        let c = Container::open(&img).unwrap();
+        assert_eq!((c.sb.desc_count(), c.sb.data_count()), (desc, data));
+        let (_, s, _) = spaceman(&img);
+        // Two checkpoints of the other objects and a main queue of `nodes`.
+        let nodes = data / 2 - 3;
+        assert!(
+            nodes >= u32::from(s.fq[SFQ_MAIN].node_limit).min(16),
+            "{blocks} blocks: room for {nodes} nodes"
+        );
+    }
+    // A container whose space manager is larger than its share of S19.
+    assert_eq!(data_blocks(1 << 8, 100), 400);
+}
+
 #[test]
 fn the_reaper_is_empty() {
     let img = write(&spec((1u64 << 30) / u64::from(BS), volumes(1))).unwrap();
@@ -270,7 +315,10 @@ fn each_broken_space_manager_is_refused_by_name() {
     let good = write(&spec((1u64 << 30) / u64::from(BS), volumes(2))).unwrap();
     accepted(&good);
     let p = places(&good);
-    assert_eq!(p.spaceman, u64::from(DESC_BLOCKS) + 1);
+    assert_eq!(
+        p.spaceman,
+        1 + u64::from(desc_blocks((1 << 30) / u64::from(BS)))
+    );
     let main = 48 + 48 * SD_MAIN;
     let cases: Vec<(Rule, Breaker)> = vec![
         (

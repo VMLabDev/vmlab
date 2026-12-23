@@ -191,10 +191,16 @@ fn a_kept_volume_keeps_its_index() {
     assert_eq!(vols[1].index, 1);
 }
 
+/// Whether a block of `kept` lies in a checkpoint area of `c`.
+fn in_an_area(c: &Container<'_>, kept: &mut Blocks) -> bool {
+    overlaps(kept, c.sb.xp_desc_base, u64::from(c.sb.desc_count()))
+        || overlaps(kept, c.sb.xp_data_base, u64::from(c.sb.data_count()))
+}
+
 #[test]
-fn a_kept_block_in_the_checkpoint_area_is_refused_by_name() {
+fn the_checkpoint_areas_move_past_a_kept_block_and_block_zero_is_refused() {
     // The source's file data moved to block 5: its own descriptor area has
-    // room there, the new container's does not.
+    // room there, the new container's would cover it.
     let mut src = testing::container();
     let hello = src.block(testing::SYS_DATA).to_vec();
     src.block_mut(5).copy_from_slice(&hello);
@@ -206,12 +212,13 @@ fn a_kept_block_in_the_checkpoint_area_is_refused_by_name() {
         b[at + 8..at + 16].copy_from_slice(&5u64.to_le_bytes());
     });
     let k = kept(&src, 0);
-    let err = compose(&spec(beside(None)), &src, &k).err().unwrap();
-    assert!(err.starts_with(&format!("[{}]", IN_PLACE.name)), "{err}");
-    assert!(
-        err.contains("block 5 ") && err.contains("checkpoint descriptor area"),
-        "{err}"
-    );
+    let composed = compose(&spec(beside(None)), &src, &k).unwrap();
+    let report = check::check(&composed);
+    assert!(report.accepted(), "{report}");
+    let c = Container::open(&composed).unwrap();
+    assert_eq!(c.sb.xp_desc_base, 6, "the area starts past block 5");
+    assert!(!in_an_area(&c, &mut k.blocks.clone()));
+    same_blocks(&src, &composed, &k);
 
     // At block zero.
     let mut k0 = kept(&testing::container(), 0);
@@ -325,11 +332,12 @@ fn a_kept_block_at_the_rings_start_moves_the_ring_past_it() {
 }
 
 /// The same in a composed container: the made-up sealed volume's blocks 30
-/// to 38 lie where the writer would put its ring and internal pool, so the
-/// ring starts past them, the space manager names it there, and the
-/// container is accepted with every block in use reached.
+/// to 38 lie where the writer would put its checkpoint data area, so that
+/// area starts past them, the ring right after it, the superblock and the
+/// space manager name them there, and the container is accepted with every
+/// block in use reached.
 #[test]
-fn the_composed_ring_lies_past_the_kept_blocks_it_would_cover() {
+fn the_composed_areas_and_ring_lie_past_the_kept_blocks() {
     let src = testing::container();
     let k = kept(&src, 0);
     let composed = compose(&spec(beside(None)), &src, &k).unwrap();
@@ -341,22 +349,21 @@ fn the_composed_ring_lies_past_the_kept_blocks_it_would_cover() {
     );
 
     let c = Container::open(&composed).unwrap();
-    let data_end = c.sb.xp_data_base + u64::from(c.sb.data_count());
-    let free = Plan::new(BS as u32, BLOCKS, data_end).unwrap();
-    let (base, len) = ring_and_pool(&free);
+    let desc_end = c.sb.xp_desc_base + u64::from(c.sb.desc_count());
     let mut blocks = k.blocks.clone();
     assert!(
-        overlaps(&mut blocks, base, len),
-        "the kept blocks lie in the ring and pool placed at block {data_end}"
+        overlaps(&mut blocks, desc_end, u64::from(c.sb.data_count())),
+        "the kept blocks lie in a data area placed at block {desc_end}"
     );
+    assert_eq!(c.sb.xp_data_base, testing::SYS_DATA + 1);
+    assert!(!in_an_area(&c, &mut blocks));
 
     let (_, bytes) = c.ephemeral(c.sb.spaceman_oid).unwrap();
     let sm = Spaceman::read(&bytes).unwrap();
-    let last_kept = testing::SYS_DATA;
     assert_eq!(
         sm.ip_bm_base,
-        last_kept + 1,
-        "the ring starts past the kept blocks"
+        c.sb.xp_data_base + u64::from(c.sb.data_count()),
+        "the ring starts right after the data area"
     );
     let pool_end = sm.ip_base + sm.ip_block_count;
     assert!(!overlaps(
