@@ -74,6 +74,7 @@ use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
+use super::shader_cache::{self, ShaderCache};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, TextureCache};
@@ -390,6 +391,9 @@ pub struct VulkanRenderer {
     cache: TextureCache,
     /// The translated kernels of the compute jobs (GZ19b, GD7).
     kernels: compute::KernelCache,
+    /// The programs and the translations of the fragment jobs' shaders
+    /// (card #2998, GD7).
+    shaders: ShaderCache,
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -481,6 +485,7 @@ impl VulkanRenderer {
             timing: None,
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
+            shaders: ShaderCache::default(),
             watch: Arc::new(OnceLock::new()),
             job_started: std::time::Instant::now(),
         }
@@ -501,6 +506,11 @@ impl VulkanRenderer {
     /// What the cache of translated kernels did (GZ19b).
     pub fn kernel_counts(&self) -> compute::KernelCounts {
         self.kernels.counts()
+    }
+
+    /// What the cache of the fragment jobs' shaders did (card #2998).
+    pub fn shader_counts(&self) -> shader_cache::Counts {
+        self.shaders.counts()
     }
 
     /// What the texture cache did, for the tests and the log.
@@ -788,6 +798,7 @@ impl Renderer for VulkanRenderer {
         // GD7: the GPU keeps nothing across a reset.
         self.cache.clear();
         self.kernels.clear();
+        self.shaders.clear();
         self.streams.clear();
     }
 }
@@ -917,13 +928,21 @@ impl VulkanRenderer {
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
             Program::Guest => {
-                background::end_of_tile(users, job.vm_slot, &fragment, &targets, &tile)?;
+                background::end_of_tile(
+                    users,
+                    job.vm_slot,
+                    &fragment,
+                    &targets,
+                    &tile,
+                    &mut self.shaders,
+                )?;
                 Some(background::background(
                     users,
                     job.vm_slot,
                     &fragment,
                     &targets,
                     &tile,
+                    &mut self.shaders,
                 )?)
             }
             _ => None,
@@ -938,6 +957,7 @@ impl VulkanRenderer {
                 &tile,
                 extent,
                 stream,
+                &mut self.shaders,
             )?),
             _ => None,
         };
@@ -1026,7 +1046,16 @@ impl VulkanRenderer {
                 vmlab_hv_agx::translate::Dependence::and,
             );
             let resolved = std::time::Instant::now();
-            let made = draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed);
+            let made = draw::resolve(
+                users,
+                job.vm_slot,
+                &fragment,
+                &targets,
+                &tile,
+                p,
+                &probed,
+                &mut self.shaders,
+            );
             probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
             let converting = std::time::Instant::now();
             let made = made.and_then(|()| {
