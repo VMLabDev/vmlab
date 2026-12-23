@@ -114,6 +114,8 @@ pub mod op {
     pub const BRANCH: u16 = 249;
     pub const BRANCH_CONDITIONAL: u16 = 250;
     pub const RETURN: u16 = 253;
+    /// `OpGroupNonUniformQuadSwap` of SPIR-V 1.3 (G377).
+    pub const QUAD_SWAP: u16 = 366;
     /// `OpFmaKHR` of `SPV_KHR_fma` (GZ31w).
     pub const FMA_KHR: u16 = 4427;
 }
@@ -137,6 +139,9 @@ pub mod num {
     pub const CAP_SAMPLE_RATE_SHADING: u32 = 35;
     pub const CAP_INPUT_ATTACHMENT: u32 = 40;
     pub const CAP_INTERPOLATION_FUNCTION: u32 = 52;
+    /// `GroupNonUniform` and `GroupNonUniformQuad` (G377).
+    pub const CAP_GROUP: u32 = 61;
+    pub const CAP_GROUP_QUAD: u32 = 68;
     pub const CAP_STENCIL_EXPORT: u32 = 5013;
     pub const CAP_STORAGE_IMAGE_READ_WITHOUT_FORMAT: u32 = 55;
     pub const CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT: u32 = 56;
@@ -811,7 +816,13 @@ impl Module {
         inst(&mut function, op::RETURN, &[]);
         inst(&mut function, op::FUNCTION_END, &[]);
 
-        let mut words = vec![0x0723_0203, 0x0001_0000, 0, self.bound, 0];
+        // G377: the group operations are of SPIR-V 1.3.
+        let version = if self.capabilities.contains(&num::CAP_GROUP) {
+            0x0001_0300
+        } else {
+            0x0001_0000
+        };
+        let mut words = vec![0x0723_0203, version, 0, self.bound, 0];
         for cap in &self.capabilities {
             inst(&mut words, op::CAPABILITY, &[*cap]);
         }

@@ -1488,6 +1488,7 @@ fn a_strip_or_a_fan_that_reads_the_depth_for_its_tests_is_drawn_as_a_list() {
         ],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     assert!(plan.split(&plan.draws[0]) && plan.split(&plan.draws[2]));
     assert!(!plan.split(&plan.draws[3]));

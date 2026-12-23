@@ -339,11 +339,12 @@ fn a_store_by_address_takes_a_coordinate_in_16_bit_registers() {
 
 /// G101 (card #2957): bit 53 of an image write is its rounding, toward
 /// zero when set (applegpu's table). A store of the same values into each
-/// normalised format and into 32-bit floats, against the model's rounding.
+/// normalised format and into floats of 32 and 16 bits (G443, card #3018),
+/// against the model's rounding.
 #[test]
 fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
     let mut table = Vec::new();
-    let takes = |f: &&Format| f.kind != 4 || f.bytes == 16;
+    let takes = |f: &&Format| f.kind != 4 || matches!(f.bytes, 8 | 16);
     for f in FLOAT_FORMATS.iter().filter(takes) {
         assert!(run_edited("store_2d_rgba32f", f, true, false, &mut table) > 0);
     }
@@ -357,10 +358,17 @@ fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
     let mut snorm = super::image::texel_format(0x28, 1, false, ident, ident).unwrap();
     snorm.toward_zero = true;
     assert_eq!(snorm.encode([(-0.5f32).to_bits(); 4])[0], 0xc1c1_c1c1);
+    // Of a half float: a value just below 1, its negative, one past the
+    // largest finite half float, and an infinity, which stays one.
+    let mut half = super::image::texel_format(0x32, 4, false, ident, ident).unwrap();
+    let values = [0.99999f32, -0.99999, 65535.0, f32::INFINITY].map(f32::to_bits);
+    assert_eq!(half.encode(values)[..2], [0xbc00_3c00, 0x7c00_7c00]);
+    half.toward_zero = true;
+    assert_eq!(half.encode(values)[..2], [0xbbff_3bff, 0x7c00_7bff]);
 }
 
-/// G101: a store that rounds toward zero into a smaller float, a packed
-/// float or an integer is refused by name.
+/// G101: a store that rounds toward zero into a packed float or an integer
+/// is refused by name.
 #[test]
 fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
     let p = corpus("img.jsonl")
@@ -370,7 +378,7 @@ fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
     let mut program = program_of(&p);
     round_toward_zero(&mut program);
     let (_, shape, level) = layouts(4).remove(0);
-    for (channels, kind) in [(0x23, 4), (0x25, 4), (0x23, 2)] {
+    for (channels, kind) in [(0x25, 4), (0x23, 2)] {
         let image = WrittenImage {
             dimension: Dimension::D2,
             channels,

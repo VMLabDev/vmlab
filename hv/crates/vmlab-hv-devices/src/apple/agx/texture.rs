@@ -243,8 +243,11 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
         return Ok(Some((bits(128, 36) << 4, tree)));
     }
     // G84 (card #2943, TR, Q9 = O1): bit 185 is set in all those launches,
-    // the only bit past the stride, and no public source names it.
-    if let Some(bit) = (180..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
+    // the only bit past the stride, and no public source names it. G378 (card
+    // #3018, TR, Q9 = O1): so is bit 180 in the textures of 6016 by 6016 of
+    // the login window. It is no 17th bit of the stride: the 16 bits before
+    // it are the first plane's stride, and with it a row had over 1 MiB.
+    if let Some(bit) = (180..192).find(|bit| ![180, 185].contains(bit) && bits(*bit, 1) != 0) {
         return Err(format!(
             "a texture of two planes with bit {bit} set, past its second stride (G52)"
         ));

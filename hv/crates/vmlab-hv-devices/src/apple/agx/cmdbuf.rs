@@ -56,8 +56,11 @@ pub use super::cmdbuf_table::*;
 /// - `CDM Launch Word 1` bit 0 (G381): set in launches of a session of
 ///   macOS (card #3002, GPU YC26, run c3002f4), below the `Pipeline` of the
 ///   word. Q9 = O1's rule: ignored.
+/// - `CDM Launch Word 1` bit 1 (G444): the same, in a launch of the desktop
+///   of macOS (card #3018, GPU YC27, run c3018c1).
 pub static UNREAD: &[(&str, u32)] = &[
     ("CDM Launch Word 1", 0),
+    ("CDM Launch Word 1", 1),
     ("Cull 2", 3),
     ("Cull 2", 7),
     ("Cull 2", 8),

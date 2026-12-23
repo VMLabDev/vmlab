@@ -88,7 +88,9 @@ pub use computed::{
     tag_is_vertex, tag_place,
 };
 pub use flow::MEMORY_STEPS;
-pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
+pub use frag::{
+    CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
+};
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
     DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
@@ -525,6 +527,9 @@ pub struct Interface {
     /// `shaderImageGatherExtended`. A fetch adds such an offset to its
     /// coordinate instead, and needs neither.
     pub sample_offsets: bool,
+    /// G377: a fragment module swaps values in its quad: the host needs the
+    /// quad operations of a subgroup in the fragment stage.
+    pub quad_swaps: bool,
     /// #1889: the module counts the steps of its loops: its push constants
     /// are [`STEPS_PUSH_BYTES`], with the budget at [`PUSH_DRAW_BUDGET`]
     /// and the status word's address at [`PUSH_DRAW_STATUS`], and a draw
@@ -973,11 +978,12 @@ enum Hoisted {
 }
 
 /// Whether an instruction needs the values of its quad's other threads:
-/// `dfdx`, `dfdy`, and a sample at an implicit level that is not a gather
-/// (a gather reads level 0).
+/// `dfdx`, `dfdy`, the swap of a quad (G377), and a sample at an implicit
+/// level that is not a gather (a gather reads level 0).
 pub(super) fn needs_derivative(ins: &Instr) -> bool {
     match ins.op {
         Op::Dfdx | Op::Dfdy => true,
+        Op::Shuffle => subgroup::quad_swap_lane(ins).is_some(),
         Op::Smpf => {
             ins.modifier("gather") == Some(0)
                 && matches!(

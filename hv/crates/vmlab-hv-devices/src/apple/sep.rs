@@ -355,11 +355,11 @@ pub const SKS_PASSWORD: u8 = 0x42;
 pub const SKS_SETUP: [u8; 5] = [0x01, 0x18, 0x21, 0x23, 0x24];
 
 /// The key store's commands that the 13.5 kernel sends when a user logs in
-/// at the login window, 0x08 after the password was taken and 0x06 and 0x27
-/// in the session, each in one boot of two (mark TR, card #3002, stop G380:
-/// a trace of boots, in no text that was found). They fail as [`SKS_SETUP`]
-/// does, for the same reason (mark D). Without an answer to 0x08 the kernel
-/// panics about 100 s later.
+/// at the login window: 0x08 after the password was taken, and in the
+/// session 0x27, in both of two boots, and 0x06, in one of them (mark TR,
+/// card #3002, stop G380: a trace of boots, in no text that was found). They
+/// fail as [`SKS_SETUP`] does, for the same reason (mark D). Without an
+/// answer to 0x08 the kernel panics about 100 s later.
 pub const SKS_LOGIN: [u8; 3] = [0x06, 0x08, 0x27];
 
 /// The kext deny list's two requests, which the real SEP returns as they
