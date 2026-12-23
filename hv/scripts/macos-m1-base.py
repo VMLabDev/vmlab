@@ -139,7 +139,9 @@ def folder_refusal(work, names=("base.img",)):
                 return None
             return f"cannot check {work}: {result.stderr.strip()}"
         for name in names:
-            path = work / name
+            # Preserve a trailing slash for directory-only ignore rules
+            # before the run directory exists.
+            path = os.path.join(work, name)
             result = git("check-ignore", "-q", "--", path)
             if result.returncode == 1:
                 return f"{work} is in a git work tree that does not ignore {path}"
@@ -343,7 +345,7 @@ def lock(path):
 def make(args):
     renders = ["none"] if args.render == "none" else ["none", args.render]
     pass_names = [f"pass-{render.rsplit('/', 1)[-1]}.img" for render in renders]
-    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", *pass_names]):
+    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", "making/", *pass_names]):
         return why
     os.umask(0o077)
     work = args.work.resolve()
