@@ -2741,13 +2741,36 @@ fn shader(
 /// streams, each with one such draw). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `kill` stays refused by the translation.
+/// returned. [`iter_kill_unread`] does the same for `iter`.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
     for ins in parts
         .flatten()
         .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+    {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// G469 (card #3027, decided under question 5 = G25 and question 29 = G370),
+/// mark TR: `iter` with its `kill` flag (bit 52) in a draw's fragment shader
+/// is taken as `iter` without it. Seen in our own pictures `vary_half4_screen`
+/// and `vary_same_half4_screen` of `hv/scripts/macos-m1-pictures`, whose
+/// reference is a real M1's. The flag is cleared in both parts, and the
+/// count returned.
+pub fn iter_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts
+        .flatten()
+        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iter)
     {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "kill" && *value != 0 {
@@ -2881,6 +2904,12 @@ fn build(
         if killed > 0 {
             log::debug!(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
+            );
+        }
+        let iterated = iter_kill_unread(&mut program);
+        if iterated > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {iterated} iter with kill taken without it (G469, TR)"
             );
         }
         let derived = derivative_kill_unread(&mut program);
