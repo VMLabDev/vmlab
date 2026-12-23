@@ -17,10 +17,10 @@ use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
 use vmlab_hv_proto::machine::AppleRootRamDisk;
 use vmlab_hv_proto::machine::{
-    Accel, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk, DiskBus, DiskFormat,
-    Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource, GpuMode, HyperV,
-    Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks, SerialPort,
-    SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
+    Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
+    DiskBus, DiskFormat, Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource,
+    GpuMode, HyperV, Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks,
+    SerialPort, SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
 };
 
 use crate::config::model::GpuMode as VmGpuMode;
@@ -1391,22 +1391,38 @@ fn riscv_virt(
     })
 }
 
+/// The callbacks that the display coprocessor leads with on a macOS machine
+/// with a GPU (phase macos-m1, card #3019): the list with which Apple's
+/// display driver of 13.5 reaches the desktop (`MS7-REPORT.md` and the
+/// reports of cards #2828 and #3002), in the order in which the model makes
+/// them. The names are those of m1n1 v1.9.9.
+const MACOS_DCP_CALLBACKS: [&str; 36] = [
+    "D108", "D109", "D110", "D111", "D112", "D113", "D100", "D206", "D207", "D121", "D122", "D574",
+    "D120", "D000", "D001", "D577", "D126", "D127", "D128", "D576", "D552", "D561", "D563", "D565",
+    "D567", "D102", "D104", "D107", "D413", "D414", "D415", "D404", "D406", "D300", "D002", "D589",
+];
+
+/// The endpoints of the display coprocessor beside its own four, on the same
+/// machine. Not all eleven: with `dpdev` or `hdcp` the guest's kernel panics
+/// about 100 s after the start (stop W1 of `MS7-REPORT.md`).
+const MACOS_DCP_ENDPOINTS: [AppleDcpEndpoint; 5] = [
+    AppleDcpEndpoint::Test,
+    AppleDcpEndpoint::Dcpexpert,
+    AppleDcpEndpoint::Dpavctrl,
+    AppleDcpEndpoint::DcpavPower,
+    AppleDcpEndpoint::Dpsac,
+];
+
 /// The boot of macOS on the Apple M1 machine (phase macos-m1, A1, A2):
 /// vmlab-hv's boot stage enters the kernel collection of the boot set that
 /// the VM's template carries, with the user's tree, the static trust cache
-/// and the SEP firmware, as the restore image holds them. A `gpu {}` is
-/// refused (A7), and so is a template whose boot set lacks a file.
+/// and the SEP firmware, as the restore image holds them. A template whose
+/// boot set lacks a file is refused.
 fn macos_boot(
     name: &str,
     resolved: &ResolvedVm,
     set: &crate::template::macos::BootSet,
 ) -> Result<Boot> {
-    if resolved.gpu.is_some() {
-        bail!(
-            "vm \"{name}\": a macOS machine on the Apple M1 has no GPU model under Apple's \
-             driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
-        );
-    }
     let missing = set.missing();
     if !missing.is_empty() {
         let names: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
@@ -1616,9 +1632,19 @@ fn board_machine(
     // The CLPC's PMP device name from the host config (card #2915), for
     // macOS alone: a secret of the user's, which the launch hands over
     // through the private pipe (`MachineDescription::has_secrets`).
-    let apple_pmp_clpc_name = matches!(boot, Boot::AppleKernelCollection { .. })
-        .then(|| paths.apple_pmp_clpc_name.clone())
-        .flatten();
+    let macos = matches!(boot, Boot::AppleKernelCollection { .. });
+    let apple_pmp_clpc_name = macos.then(|| paths.apple_pmp_clpc_name.clone()).flatten();
+    // Card #3019: with the GPU, Apple's display driver runs, and it needs
+    // the two lists of the display coprocessor. Without it the machine is
+    // the one it was: the boot framebuffer with the kernel's console.
+    let (dcp_callbacks, apple_dcp_endpoints) = if macos && gpu.is_some() {
+        (
+            MACOS_DCP_CALLBACKS.map(String::from).to_vec(),
+            MACOS_DCP_ENDPOINTS.to_vec(),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(MachineDescription {
         fw_cfg: Vec::new(),
         exit_on_reset: false,
@@ -1629,7 +1655,7 @@ fn board_machine(
         // The M1's own cores, at EL2, where the chip starts its boot stage.
         cpu_model: apple.then(|| "apple-m1".to_string()),
         gic: None,
-        dcp_callbacks: Vec::new(),
+        dcp_callbacks,
         invtsc: false,
         tsc_khz: None,
         vmware_cpuid_freq: false,
@@ -1687,7 +1713,7 @@ fn board_machine(
         rtc_base: None,
         floppy: None,
         balloon: None,
-        apple_dcp_endpoints: Vec::new(),
+        apple_dcp_endpoints,
         apple_typec_host: None,
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
@@ -2499,8 +2525,8 @@ mod tests {
     /// Phase macos-m1, A1, A5, A6, A7: a j274 VM on the `macos-m1` profile
     /// boots the macOS boot set of its template through vmlab-hv's boot
     /// stage, on eight cores and 8 GiB, the agent on the second serial port.
-    /// An m1n1 beside it, a boot set that lacks a file, and a `gpu {}` are
-    /// refused by name.
+    /// An m1n1 beside it and a boot set that lacks a file are refused by
+    /// name.
     #[test]
     fn a_macos_m1_vm_boots_the_kernel_collection_of_its_template() {
         let dir = tempfile::tempdir().unwrap();
@@ -2582,16 +2608,73 @@ mod tests {
             "{err}"
         );
         std::fs::write(&set.sep_firmware, b"made up").unwrap();
+    }
 
-        let gpu = aarch64(r#"profile = "macos-m1" board = "j274" gpu { mode = "agx" }"#);
-        let paths_gpu = VmPaths {
-            gpu_render_node: Some("/dev/dri/renderD128".into()),
+    /// Card #3019: a `gpu { mode = "agx" }` on a `macos-m1` VM is the M1's
+    /// GPU on the picked render node, with the callbacks and the endpoints
+    /// of the display coprocessor that Apple's display driver needs, and
+    /// never `dpdev` or `hdcp`. Without the block the machine is the one it
+    /// was: no GPU and no list. The keyboard and the tablet are there both
+    /// times. Linux on the same machine gets no list.
+    #[test]
+    fn a_gpu_on_a_macos_m1_vm_brings_the_lists_of_the_display_coprocessor() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = crate::template::macos::BootSet::in_dir(dir.path());
+        for file in set.missing() {
+            std::fs::write(file, b"made up").unwrap();
+        }
+        let paths = VmPaths {
+            macos_boot: Some(set),
+            gpu_render_node: Some("/dev/dri/renderD129".into()),
+            ..vm_paths()
+        };
+        let describe = |body: &str, paths: &VmPaths| {
+            let r = aarch64(&format!(r#"profile = "macos-m1" board = "j274" {body}"#));
+            vm("l", &r, paths, QemuAccel::Tcg, &roms())
+        };
+        let with = describe(r#"gpu { mode = "agx" }"#, &paths).unwrap();
+        let display = with.display.as_ref().unwrap();
+        assert_eq!(
+            (display.device, display.gpu, display.render_node.as_deref()),
+            (
+                DisplayDevice::AppleBootFb,
+                Some(GpuMode::Agx),
+                Some(Path::new("/dev/dri/renderD129"))
+            )
+        );
+        assert_eq!(with.dcp_callbacks, MACOS_DCP_CALLBACKS);
+        assert_eq!(with.apple_dcp_endpoints, MACOS_DCP_ENDPOINTS);
+        for ends_the_boot in [AppleDcpEndpoint::Dpdev, AppleDcpEndpoint::Hdcp] {
+            assert!(!with.apple_dcp_endpoints.contains(&ends_the_boot));
+        }
+        assert!(with.usb_keyboard && with.tablet.is_some());
+
+        // The machine without the block differs in these three alone.
+        let without = describe("", &paths).unwrap();
+        assert_eq!(without.dcp_callbacks, Vec::<String>::new());
+        assert_eq!(without.apple_dcp_endpoints, Vec::new());
+        let mut same = with.clone();
+        same.dcp_callbacks.clear();
+        same.apple_dcp_endpoints.clear();
+        let display = same.display.as_mut().unwrap();
+        (display.gpu, display.render_node) = (None, None);
+        assert_eq!(same, without);
+
+        let unresolved = VmPaths {
+            gpu_render_node: None,
             ..paths.clone()
         };
-        let err = vm("l", &gpu, &paths_gpu, QemuAccel::Tcg, &roms())
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("no GPU model"), "{err}");
+        let err = describe(r#"gpu { mode = "agx" }"#, &unresolved).unwrap_err();
+        assert!(err.to_string().contains("render node"), "{err}");
+
+        let linux = aarch64(r#"profile = "asahi" board = "j274" gpu { mode = "agx" }"#);
+        let paths = VmPaths {
+            m1n1: Some("/lab/boot/m1n1.macho".into()),
+            macos_boot: None,
+            ..paths
+        };
+        let d = vm("l", &linux, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        assert!(d.dcp_callbacks.is_empty() && d.apple_dcp_endpoints.is_empty());
     }
 
     /// Card GZ12 (GS1-GPU.md GF18, GF19): a `gpu { mode = "agx" }` on the

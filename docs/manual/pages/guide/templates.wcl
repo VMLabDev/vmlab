@@ -353,9 +353,9 @@ SRC
   h3 "macOS on the Apple M1 machine"
 
   p <<DOC
-    macOS on the M1 machine is a goal (phase macos-m1) and does not boot
-    yet: vmlab declares it, checks it and builds it as far as the parts that
-    exist go, and refuses the rest by name. A macOS template is a `j274`
+    macOS 13.5 boots on the M1 machine, and with a `gpu {}` on the VM it
+    reaches the login window and the desktop. It is slow, and a part of it
+    does not work yet: see below. A macOS template is a `j274`
     template on the `macos-m1` profile, built from the user's restore image
     by path. vmlab downloads no Apple file, so a `url` source is refused.
   DOC
@@ -395,9 +395,10 @@ SRC
     a marked one carries it too. `vmlab template push` and `vmlab template
     export` refuse a marked template, and a release refuses an asset that
     carries the mark file. A VM on `macos-m1` clones a local template: a
-    registry template, a `scratch` disk, an `m1n1` and a `gpu {}` are
-    refused, and so is an online snapshot, until every coprocessor model
-    keeps its state in one. Offline snapshots work as on any VM.
+    registry template, a `scratch` disk and an `m1n1` are refused, and so is
+    an online snapshot, which would lose what the GPU's renderer holds.
+    Offline snapshots work as on any VM. A `gpu {}` on the template is
+    refused too: the build boots no VM, and a clone does not inherit one.
   DOC
 
   p <<DOC
@@ -405,14 +406,44 @@ SRC
     1024 by 768, on which the kernel writes its console. `vmlab vm
     screenshot`, a recording and a viewer show it. A `display` on the VM or
     the template is refused: the board has no display device to choose.
-    Apple's display driver does start on vmlab-hv's model of the display
-    coprocessor and puts a first picture on the display, 1280 by 720, but
-    only where the restore system of the restore image runs from a RAM
-    disk, with two lists of the machine description that vmlab does not set
-    for this profile and with the model of the GPU's coprocessor. A machine
-    on `macos-m1` does not get there, so its screen stays the boot
-    framebuffer. A reset of the machine brings the boot framebuffer back.
+    A reset of the machine brings the boot framebuffer back.
   DOC
+
+  p <<DOC
+    With `gpu { mode = "agx" }` on the VM the machine has the M1's GPU, and
+    Apple's display driver takes the screen over at 1920 by 1080: the login
+    window comes about three and a half minutes after the start. The block
+    is the one Linux on the M1 machine takes. vmlab sets the rest of the
+    machine by itself.
+  DOC
+
+  code wcl { source = <<'SRC'
+vm "mac" {
+  template = "aarch64/macos"
+  arch     = "aarch64"
+  gpu { mode = "agx" }
+}
+SRC
+  }
+
+  p <<DOC
+    `vmlab vm sendkeys`, `vmlab vm mouse-move`, `vmlab vm screenshot` and a
+    viewer work on it, through the machine's USB keyboard and tablet. The
+    guest's jobs run on a GPU of the host, so the host needs one with Vulkan
+    1.3. `vmlab validate` and `vmlab up` refuse a host with no GPU, and a
+    host GPU without that Vulkan ends the start before the guest runs.
+  DOC
+
+  p <<DOC
+    What does not work yet:
+  DOC
+  list {
+    li "The setup of a fresh system ends at its third screen, where it says that its data protection does not work: the machine's security coprocessor keeps no keys. For the same reason `sysadminctl` cannot set a password. A user is made through the agent, as a directory record with a password hash that `dsimport` reads."
+    li "The login takes about ten minutes, and the guest is slow after it."
+    li "At the login window the wallpaper, the user's picture and name, and the letters typed into the password field are not drawn. The keys arrive all the same."
+    li "There is no sound."
+    li "Some starts end in a panic of the guest's kernel in the first minutes. Start the VM again."
+  }
 
   p <<DOC
     `just apple-assets::fetch` downloads the restore image from Apple to

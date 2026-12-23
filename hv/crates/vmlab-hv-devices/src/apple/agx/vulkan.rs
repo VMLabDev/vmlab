@@ -1028,6 +1028,7 @@ impl VulkanRenderer {
                 &fragment,
                 &targets,
                 &tile,
+                bg.as_ref(),
                 extent,
                 stream,
                 &mut self.shaders,
@@ -2371,6 +2372,9 @@ struct Features {
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
     sample_offsets: bool,
+    /// The quad operations of a subgroup in the fragment stage: the swap of
+    /// a quad (G377, `translate::Interface::quad_swaps`).
+    quad_swaps: bool,
     /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
     /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
     primitive_id: bool,
@@ -2920,14 +2924,17 @@ fn zs_span(
 }
 
 /// The format of the host attachment of a render target that a draw reads
-/// and the job does not store (GZ25d), by the class of its writes: wide
-/// enough for any of the hardware's formats of the class, as it is never
-/// written back.
-fn unstored_format(class: Class) -> vk::Format {
-    match class {
-        Class::Uint => vk::Format::R32G32B32A32_UINT,
-        Class::Sint => vk::Format::R32G32B32A32_SINT,
-        _ => vk::Format::R16G16B16A16_SFLOAT,
+/// and the job does not store (GZ25d), by its layout in the tile (G376):
+/// one that keeps and clamps what the layout does, else one wide enough for
+/// the class, as it is never written back.
+fn unstored_format(kind: background::TileKind) -> vk::Format {
+    use background::TileKind;
+    match kind {
+        TileKind::Integer(_) => vk::Format::R32G32B32A32_UINT,
+        TileKind::Unorm8 => vk::Format::R8G8B8A8_UNORM,
+        TileKind::Srgb8 => vk::Format::R8G8B8A8_SRGB,
+        TileKind::Rgb10A2 => vk::Format::A2B10G10R10_UNORM_PACK32,
+        TileKind::Half | TileKind::Float(_) => vk::Format::R16G16B16A16_SFLOAT,
     }
 }
 
@@ -3548,6 +3555,19 @@ impl Gpu {
         // handles of this instance; every object is destroyed on failure
         // or by Drop.
         unsafe {
+            let (entry, instance) = Self::instance()?;
+            Self::device(entry, instance, node, memory, mode)
+        }
+    }
+
+    /// The Vulkan loader and an instance of it.
+    ///
+    /// # Safety
+    ///
+    /// The caller destroys the instance before it drops the entry.
+    unsafe fn instance() -> VkResult<(ash::Entry, ash::Instance)> {
+        // SAFETY: the loader is called with structures ash builds.
+        unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default()
                 .application_name(c"vmlab-hv apple/agx")
@@ -3558,7 +3578,31 @@ impl Gpu {
                     None,
                 )
                 .map_err(vkerr("vkCreateInstance"))?;
-            Self::device(entry, instance, node, memory, mode)
+            Ok((entry, instance))
+        }
+    }
+
+    /// Whether the renderer can open the device of `node`, before a machine
+    /// runs (card #3019): the device is there and has what GH1 and GH2 ask.
+    /// Nothing of the guest is touched, and the device is closed again.
+    pub fn check(node: &Node) -> VkResult<()> {
+        // SAFETY: handles of this instance; the instance is destroyed on
+        // failure, and otherwise neither it nor its entry is dropped.
+        unsafe {
+            let (entry, instance) = Self::instance()?;
+            match Self::select(&instance, node) {
+                Ok(selected) => {
+                    selected.device.destroy_device(None);
+                    // The drivers stay loaded for the open that follows: to
+                    // unload one under its own threads can crash (#2322).
+                    std::mem::forget((entry, instance));
+                    Ok(())
+                }
+                Err(why) => {
+                    instance.destroy_instance(None);
+                    Err(why)
+                }
+            }
         }
     }
 
@@ -3888,10 +3932,12 @@ impl Gpu {
                     })
                     .ok_or("no software Vulkan device")?,
             };
+            let mut v11 = vk::PhysicalDeviceVulkan11Properties::default();
             let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
             let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut props = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut v11)
                 .push_next(&mut v12)
                 .push_next(&mut v13)
                 .push_next(&mut host);
@@ -3910,6 +3956,12 @@ impl Gpu {
             // infinities and NaNs of 32 bits only where the host has the
             // float control; elsewhere a module whose result depends on it
             // is refused (`host_module`).
+            let quad_swaps = v11
+                .subgroup_supported_operations
+                .contains(vk::SubgroupFeatureFlags::QUAD)
+                && v11
+                    .subgroup_supported_stages
+                    .contains(vk::ShaderStageFlags::FRAGMENT);
             let float_preserve = v12.shader_signed_zero_inf_nan_preserve_float32 != 0;
             if !float_preserve {
                 log::warn!(
@@ -4046,6 +4098,7 @@ impl Gpu {
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
+                quad_swaps,
                 primitive_id: base.geometry_shader != 0,
                 geometry_components: if base.geometry_shader != 0 {
                     props
@@ -5324,6 +5377,15 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.quad_swaps
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].quad_swaps) =>
+                {
+                    Err(format!(
+                        "a fragment shader that swaps values in its quad, which needs the quad operations of a subgroup in the fragment stage, which {} lacks (G377)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.primitive_id
                         && plan.draws.iter().any(|d| plan.shaders[d.fs].primitive_id) =>
                 {
@@ -6240,9 +6302,9 @@ impl Gpu {
             // and never written back; the last of the images.
             let unstored = draws.map_or_else(Vec::new, |(plan, _)| plan.unstored_reads());
             let unstored_at = images.len();
-            for (_, class) in &unstored {
+            for (_, kind) in &unstored {
                 let made = self.image_of(
-                    unstored_format(*class),
+                    unstored_format(*kind),
                     extent.0,
                     extent.1,
                     layers,
@@ -6270,8 +6332,8 @@ impl Gpu {
                 formats[target.index as usize] = vk_format(target.format);
                 views[target.index as usize] = *view;
             }
-            for ((rt, class), (_, view, _)) in unstored.iter().zip(&images[unstored_at..]) {
-                formats[*rt as usize] = unstored_format(*class);
+            for ((rt, kind), (_, view, _)) in unstored.iter().zip(&images[unstored_at..]) {
+                formats[*rt as usize] = unstored_format(*kind);
                 views[*rt as usize] = *view;
             }
             // One pool for the job's sets: the background program's, and two
@@ -7102,8 +7164,7 @@ impl Gpu {
                 // GZ25d: the attachments that are not written back, cleared
                 // to zero: what the hardware's tile holds there is what the
                 // background program writes, which reaches the same
-                // attachment when its write of that offset has the same
-                // render target number.
+                // attachment (G376).
                 let unstored_images = &images[unstored_at..unstored_at + unstored.len()];
                 if !unstored_images.is_empty() {
                     self.barrier(

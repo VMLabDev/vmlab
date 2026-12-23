@@ -312,8 +312,8 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
 
     // Stop S23 of MC12j: the container says that it uses software
     // cryptography (NX_CRYPTO_SW, page 37), every volume is unencrypted
-    // (page 62), and every file extent record names the placeholder
-    // crypto state CRYPTO_SW_ID (pages 37 and 144). The system volume is
+    // (page 62), and so every file extent record has the crypto
+    // identifier zero (card #3020). The system volume is
     // sealed: its extents are in the file extent tree, which has no such
     // field (page 154).
     assert_eq!(c.sb.flags, super::super::container::NX_CRYPTO_SW);
@@ -333,10 +333,7 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
         {
             if r.id().1 == rvolume::APFS_TYPE_FILE_EXTENT {
                 let value = r.value.as_ref().unwrap();
-                assert_eq!(
-                    u64::from_le_bytes(value[16..24].try_into().unwrap()),
-                    rvolume::CRYPTO_SW_ID
-                );
+                assert_eq!(u64::from_le_bytes(value[16..24].try_into().unwrap()), 0);
                 extent_records += 1;
             }
         }

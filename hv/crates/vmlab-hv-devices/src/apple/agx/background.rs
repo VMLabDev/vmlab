@@ -79,70 +79,242 @@ pub struct Background {
     /// discards what the program writes there. A texture of one is bound
     /// to an image of no contents, of the class in the second field.
     pub discarded: Vec<(u32, Class)>,
+    /// G376: the places of the tile that it writes and no stored attachment
+    /// has, which the draws of the pass share, and its accesses of them.
+    pub places: Vec<Unstored>,
+    pub accesses: Vec<TileAccess>,
     /// The program clears spilled render targets (GZ26b3): it writes their
     /// images in guest memory by address, so it takes the address table
     /// in its push constants, as a draw's shader does.
     pub push: bool,
 }
 
-/// The tile offsets the background program writes with `st_tile` that the
-/// job's tile map does not name (F3 of `GZ26b-REPORT.md`): the attachments
-/// of a clear or load op that the render pass does not store, each with
-/// the class of its store's format.
-pub fn unmapped_writes(program: &Program, tile: &Tilebuffer) -> Vec<(u32, Class)> {
-    let mut out: Vec<(u32, Class)> = Vec::new();
+/// The layout of tile bytes that no stored attachment has, as the tile
+/// instructions name it (G376, card #3018).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TileKind {
+    /// Halves: `f16`, and `i16` through 16-bit registers, the raw halves of
+    /// the same tile (G45).
+    Half,
+    /// `u8norm`.
+    Unorm8,
+    /// `srgba8`.
+    Srgb8,
+    /// `rgb10a2`.
+    Rgb10A2,
+    /// Integers: the value is the format of the instruction.
+    Integer(u32),
+    /// Any other float format: the value is the format of the instruction.
+    Float(u32),
+}
+
+impl TileKind {
+    fn of(ins: &isa::Instr) -> TileKind {
+        let format = ins.modifier("format").unwrap_or(0);
+        let halves = match ins.op {
+            Op::StTile => ins.srcs[0].size == 16,
+            _ => ins.dests[0].size == 16,
+        };
+        match isa::enum_name(isa::FORMAT, format) {
+            Some("f16") => TileKind::Half,
+            Some("i16") if halves => TileKind::Half,
+            Some("i8" | "i16" | "i32") => TileKind::Integer(format),
+            Some("u8norm") => TileKind::Unorm8,
+            Some("srgba8") => TileKind::Srgb8,
+            Some("rgb10a2") => TileKind::Rgb10A2,
+            _ => TileKind::Float(format),
+        }
+    }
+
+    /// The class of the host attachment that holds it.
+    pub fn class(self) -> Class {
+        match self {
+            TileKind::Integer(_) => Class::Uint,
+            _ => Class::Float,
+        }
+    }
+}
+
+/// What a program does at a tile offset that no stored attachment has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileAccess {
+    pub offset: u32,
+    pub kind: TileKind,
+    /// The bytes from the offset that it reaches.
+    pub bytes: u32,
+    /// The program reads what the pass left there before it writes it.
+    pub reads: bool,
+    pub writes: bool,
+}
+
+/// The accesses of `program` with `st_tile` and `ld_tile` at tile offsets
+/// that the job's tile map does not name: the attachments of the render
+/// pass that it does not store (F3 of `GZ26b-REPORT.md`, R1 of
+/// `GZ25b-REPORT.md`, GZ25d), one for each offset, in the order of the
+/// code. A load at a place of the tile (G86) is not one of them. A read of
+/// an offset in another layout than the program's first access of it is
+/// refused by name.
+pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<TileAccess>, String> {
+    let mut out: Vec<TileAccess> = Vec::new();
     for ins in program
         .preamble
         .iter()
         .flatten()
         .chain(program.main.iter())
-        .filter(|i| i.op == Op::StTile)
+        .filter(|i| matches!(i.op, Op::StTile | Op::LdTile))
     {
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
-        if tile.offsets.iter().any(|(o, _)| *o == offset) || out.iter().any(|(o, _)| *o == offset) {
+        let load = ins.op == Op::LdTile;
+        if tile.offsets.iter().any(|(o, _)| *o == offset)
+            || load && offset & translate::TILE_PLACE != 0
+        {
             continue;
         }
-        let class = match isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0)) {
-            Some("i8" | "i16" | "i32") => Class::Uint,
-            _ => Class::Float,
+        let kind = TileKind::of(ins);
+        let components = 32 - ins.modifier("mask").unwrap_or(0).leading_zeros();
+        let format = ins.modifier("format").unwrap_or(0);
+        let bytes = match isa::enum_name(isa::FORMAT, format) {
+            Some("i8" | "u8norm" | "s8norm" | "srgba8") => components,
+            Some("i16" | "f16" | "u16norm" | "s16norm") => 2 * components,
+            Some("i32") => 4 * components,
+            _ => 4,
         };
-        out.push((offset, class));
+        match out.iter_mut().find(|a| a.offset == offset) {
+            None => out.push(TileAccess {
+                offset,
+                kind,
+                bytes,
+                reads: load,
+                writes: !load,
+            }),
+            Some(a) => {
+                if a.kind != kind && (load || a.reads) {
+                    return Err(format!(
+                        "it reads tile offset {offset}, which no stored attachment has, in two layouts, {:?} and {kind:?} (G376)",
+                        a.kind
+                    ));
+                }
+                a.bytes = a.bytes.max(bytes);
+                a.writes |= !load;
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
-/// A tile map, the render target behind each tile offset, and the render
-/// target numbers in it whose writes are discarded, with their classes
-/// ([`discard_map`]).
-pub type DiscardMap = (Vec<(u32, u32)>, Vec<(u32, Class)>);
+/// A place of the tile that no stored attachment has, and the render target
+/// number that the programs of the pass know it by (G376).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unstored {
+    pub offset: u32,
+    pub kind: TileKind,
+    pub rt: u32,
+}
 
-/// F3 of `GZ26b-REPORT.md`, and R1 of `GZ25b-REPORT.md` for a draw's
-/// fragment shader: the tile map of a program that writes the tile offsets
-/// of `unmapped` ([`unmapped_writes`]), which no stored attachment has.
-/// Each goes to a render target number that no target of the job has and
-/// the tile map does not name, where the host has no attachment, so the
-/// write is discarded; the second list holds those numbers with the class
-/// of their writes.
-pub fn discard_map(
-    unmapped: &[(u32, Class)],
+/// The render target number of each tile offset, as `Tilebuffer::offsets`
+/// has them.
+type TileMap = Vec<(u32, u32)>;
+
+/// The tile map of a program with the accesses `accesses`
+/// ([`unstored_accesses`]): the stored attachments, and for each access the
+/// render target number of its place. The places are the pass's: one that
+/// `places` does not have takes a number that no target of the job, no
+/// tile offset and no other place has, and every program of the pass finds
+/// it there, so a draw reads what the background program or a draw before
+/// it wrote (G376, card #3018). The host gives such a number an attachment
+/// when a draw reads it ([`super::draw::Plan::unstored_reads`]), and
+/// discards the writes of it when none does. Also given: the places of the
+/// accesses.
+pub fn unstored_map(
+    accesses: &[TileAccess],
     targets: &[Target],
     tile: &Tilebuffer,
-) -> Result<DiscardMap, String> {
-    let mut free = (0..target::MAX_TARGETS).filter(|rt| {
-        targets.iter().all(|t| t.index != *rt) && tile.offsets.iter().all(|(_, r)| r != rt)
-    });
+    places: &mut Vec<Unstored>,
+) -> Result<(TileMap, Vec<Unstored>), String> {
     let mut map = tile.offsets.clone();
-    let mut discarded: Vec<(u32, Class)> = Vec::new();
-    for (offset, class) in unmapped {
-        let rt = free.next().ok_or_else(|| {
-            format!(
-                "it writes tile offset {offset}, which no stored attachment has, and every render target number is a stored attachment"
-            )
-        })?;
-        map.push((*offset, rt));
-        discarded.push((rt, *class));
+    let mut mine = Vec::new();
+    for a in accesses {
+        let known = places
+            .iter()
+            .find(|p| p.offset == a.offset && p.kind == a.kind);
+        let place = match known {
+            Some(p) => *p,
+            None => {
+                let rt = (0..target::MAX_TARGETS)
+                    .find(|rt| {
+                        targets.iter().all(|t| t.index != *rt)
+                            && tile.offsets.iter().all(|(_, r)| r != rt)
+                            && places.iter().all(|p| p.rt != *rt)
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "it uses tile offset {}, which no stored attachment has, and every render target number is a stored attachment or another such offset",
+                            a.offset
+                        )
+                    })?;
+                let p = Unstored {
+                    offset: a.offset,
+                    kind: a.kind,
+                    rt,
+                };
+                places.push(p);
+                p
+            }
+        };
+        map.push((place.offset, place.rt));
+        mine.push(place);
     }
-    Ok((map, discarded))
+    Ok((map, mine))
+}
+
+/// What the bytes of the tile that no stored attachment has hold, as the
+/// programs of a pass wrote them in their order (G376): each layout has a
+/// host attachment of its own, so a read is right only where the last write
+/// of its bytes was in its layout at its offset.
+#[derive(Clone, Debug, Default)]
+pub struct Contents(Vec<TileAccess>);
+
+impl Contents {
+    /// The accesses of the next program of the pass, whose stored targets
+    /// are `targets` at `tile`. A read of bytes that a stored target has, or
+    /// that a program wrote in another layout, is refused by name.
+    pub fn follow(
+        &mut self,
+        accesses: &[TileAccess],
+        targets: &[Target],
+        tile: &Tilebuffer,
+    ) -> Result<(), String> {
+        let meet =
+            |a: &TileAccess, at: u32, bytes: u32| a.offset < at + bytes && at < a.offset + a.bytes;
+        for a in accesses.iter().filter(|a| a.reads) {
+            let stored = tile.offsets.iter().find(|(at, rt)| {
+                targets
+                    .iter()
+                    .any(|t| t.index == *rt && meet(a, *at, t.format.tile_bytes()))
+            });
+            if let Some((at, rt)) = stored {
+                return Err(format!(
+                    "a read of tile offset {} inside render target {rt} at tile offset {at} (G376)",
+                    a.offset
+                ));
+            }
+            if let Some(w) = self
+                .0
+                .iter()
+                .find(|w| meet(a, w.offset, w.bytes) && (w.offset, w.kind) != (a.offset, a.kind))
+            {
+                return Err(format!(
+                    "a read of tile offset {} as {:?}, whose bytes a program of the pass wrote at tile offset {} as {:?} (G376)",
+                    a.offset, a.kind, w.offset, w.kind
+                ));
+            }
+        }
+        for a in accesses.iter().filter(|a| a.writes) {
+            self.0.retain(|w| !meet(a, w.offset, w.bytes));
+            self.0.push(*a);
+        }
+        Ok(())
+    }
 }
 
 impl Background {
@@ -632,9 +804,13 @@ pub fn background(
         log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
     }
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
-    let unmapped = unmapped_writes(&program, tile);
-    let (map, mut discarded) =
-        discard_map(&unmapped, targets, tile).map_err(|why| format!("{what}: {why}"))?;
+    let accesses = unstored_accesses(&program, tile).map_err(|why| format!("{what}: {why}"))?;
+    let mut places = Vec::new();
+    let (map, mine) = unstored_map(&accesses, targets, tile, &mut places)
+        .map_err(|why| format!("{what}: {why}"))?;
+    let mut discarded: Vec<(u32, Class)> = mine.iter().map(|p| (p.rt, p.kind.class())).collect();
+    // G376: the raw halves of a place are its floats (G45).
+    let half_places = mine.iter().filter(|p| p.kind == TileKind::Half);
     let mut textures = Vec::new();
     for word in &list.textures {
         for ts in word.start..word.start + word.count {
@@ -658,7 +834,7 @@ pub fn background(
                     let class = match discarded.iter().find(|(r, _)| *r == rt) {
                         Some((_, c)) => *c,
                         None => {
-                            let c = unmapped.first().map_or(Class::Float, |(_, c)| *c);
+                            let c = accesses.first().map_or(Class::Float, |a| a.kind.class());
                             discarded.push((rt, c));
                             c
                         }
@@ -706,6 +882,7 @@ pub fn background(
             .iter()
             .filter(|t| t.format.is_half_float())
             .map(|t| t.index)
+            .chain(half_places.map(|p| p.rt))
             .collect(),
         local_size: [0; 3],
         heap_samplers: 0,
@@ -809,6 +986,8 @@ pub fn background(
         textures,
         samplers,
         discarded,
+        places,
+        accesses,
         push,
     })
 }
