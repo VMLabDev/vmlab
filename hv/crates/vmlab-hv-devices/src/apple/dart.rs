@@ -427,9 +427,7 @@ impl Dart {
     /// [`Dart::translate`] says.
     pub fn display_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
         let off = !matches!(self.mode(stream), Mode::Bypass) && self.tables(stream).is_none();
-        if off
-            && let Some(held) = self.held.get(stream).copied().flatten()
-        {
+        if off && let Some(held) = self.held.get(stream).copied().flatten() {
             return self.read_pages(iova, bytes, |at| {
                 Ok((walk(&self.ram, &held, at)? & PTE_ADDRESS & !(PAGE - 1)) | (at & (PAGE - 1)))
             });

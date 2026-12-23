@@ -782,7 +782,11 @@ fn the_display_reads_a_stream_in_bypass_without_the_tables_it_had() {
             .then(|| u32::from_le_bytes(bytes))
     };
     assert_eq!(shown(&rig, IOVA), Some(1));
-    assert_eq!(shown(&rig, DATA + PAGE), None, "the tables map no such page");
+    assert_eq!(
+        shown(&rig, DATA + PAGE),
+        None,
+        "the tables map no such page"
+    );
     assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
 
     rig.write(reg::TCR, TCR_BYPASS);
