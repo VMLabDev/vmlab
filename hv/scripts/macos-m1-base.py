@@ -7,10 +7,16 @@ keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
 `make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
 The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
-names a lock file, which is held for the second pass only.
+names a lock file, which is held for the second pass only. --host-config names a private vmlab host configuration:
+its pmp_clpc_name goes to vmlab-hv in the second pass, through a pipe, and into no file, output or log.
 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
-  macos-m1-base.py use --work DIR OUT
+                        [--host-config FILE]
+  macos-m1-base.py user --work DIR --hv BIN --set DIR
+  macos-m1-base.py use --work DIR [--user] OUT
+
+`user` boots a copy of the base without the GPU, makes the administrator `lab` in it and keeps the disk as user.img.
+The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
@@ -24,13 +30,20 @@ every git work tree or that git ignores, never in a cache, a template or a relea
 """
 
 import argparse
+import base64
 import contextlib
+import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
+import re
+import secrets
 import signal
 import socket
+import string
 import struct
 import subprocess
 import sys
@@ -62,6 +75,49 @@ DCP_CALLBACKS = (
     "D561,D563,D565,D567,D102,D104,D107,D413,D414,D415,D404,D406,D300,D002,D589"
 ).split(",")
 DCP_ENDPOINTS = "test,dcpexpert,dpavctrl,dcpav-power,dpsac".split(",")
+
+# The account of `user`, in steps of (name, most seconds, script). The model's SEP keeps no keys, so sysadminctl and
+# passwd cannot set a password (card #3002). The record is made by dscl, and dsimport, the guest's own tool for it,
+# reads the password in as a PBKDF2 hash. Each step gets the record's hash and the password as two lines of stdin. The
+# preferences are those of src/template/bootstrap/macos-firstboot.sh: a first login lands on the desktop.
+ACCOUNT = [
+    ("record", 240, r"""set -eu
+        u=/Users/lab
+        dscl . -create $u
+        dscl . -create $u AuthenticationAuthority ';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'
+        dscl . -create $u UniqueID 501
+        dscl . -create $u PrimaryGroupID 20
+        dscl . -create $u UserShell /bin/zsh
+        dscl . -create $u NFSHomeDirectory $u
+        dscl . -create $u RealName Lab
+        dscl . -append /Groups/admin GroupMembership lab"""),
+    ("password", 240, r"""set -eu
+        umask 077; read -r hash; t=$(mktemp); trap 'rm -f "$t"' EXIT
+        printf '0x0A 0x5C 0x3A 0x2C dsRecTypeStandard:Users 2 dsAttrTypeStandard:RecordName %s\nlab:%s\n' \
+            base64:dsAttrTypeNative:ShadowHashData "$hash" > "$t"
+        dsimport "$t" /Local/Default M"""),
+    ("home", 300, r"""set -eu
+        createhomedir -c -u lab
+        mkdir -p /Users/lab/Library/Preferences; p=/Users/lab/Library/Preferences/com.apple.SetupAssistant
+        for key in DidSeeCloudSetup DidSeePrivacy DidSeeSiriSetup DidSeeTouchIDSetup DidSeeScreenTime \
+            DidSeeAppearanceSetup DidSeeAccessibility DidSeeActivationLock DidSeeTrueTonePrivacy DidSeeApplePaySetup \
+            DidSeeAvatarSetup DidSeeLockdownMode DidSeeIntelligence DidSeeTermsOfAddress DidSeeWallpaper \
+            DidSeeSoftwareUpdate SkipFirstLoginOptimization; do
+            defaults write $p $key -bool true
+        done
+        defaults write $p LastSeenCloudProductVersion "$(sw_vers -productVersion)"
+        defaults write $p LastSeenBuddyBuildVersion "$(sw_vers -buildVersion)"
+        defaults write $p LastPrivacyBundleVersion -string 2
+        chown -R lab:staff /Users/lab
+        touch /var/db/.AppleSetupDone; chown root:wheel /var/db/.AppleSetupDone"""),
+    # The right password opens the account, a wrong one does not.
+    ("check", 240, r"""set -eu
+        read -r hash; read -r password
+        dscl . -authonly lab "$password"
+        if dscl . -authonly lab "x$password"; then exit 1; fi
+        dsmemberutil checkmembership -U lab -G admin | grep -q 'is a member'
+        sync"""),
+]
 
 
 def cpu_seconds(text):
@@ -178,6 +234,41 @@ def machine(boot_set, disk, run, render):
     }
 
 
+def private_name(path):
+    """The pmp_clpc_name of a vmlab host configuration, a secret. The error does not show the value."""
+    found = re.findall(r'^[^#\n]*?\bpmp_clpc_name\s*=\s*"([^"\n]*)"', Path(path).read_text(), re.MULTILINE)
+    if len(found) != 1 or not re.fullmatch("[ -~]{3}", found[0]):
+        sys.exit(f"macos-m1-base: {path} has no pmp_clpc_name of 3 printable ASCII characters")
+    return found[0]
+
+
+def start(command, path, description, name, **options):
+    """Start vmlab-hv with the description at `path`. With a private name, vmlab-hv reads the description from a pipe
+    there, and the file that stays has no name."""
+    text = json.dumps(description, indent=1)
+    if name is None:
+        path.write_text(text)
+        return subprocess.Popen(command, **options)
+    os.mkfifo(path, 0o600)
+    child = subprocess.Popen(command, **options)
+    # The open fails while nothing reads the pipe, so a vmlab-hv that ended does not hang this script.
+    pipe = None
+    while pipe is None and child.poll() is None:
+        try:
+            pipe = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            time.sleep(0.01)
+    if pipe is not None:
+        os.set_blocking(pipe, True)
+        with contextlib.suppress(BrokenPipeError), open(pipe, "w") as file:
+            file.write(json.dumps({**description, "apple_pmp_clpc_name": name}))
+    path.unlink()
+    path.write_text(text)
+    return child
+
+
 class Agent:
     """The agent's exec over its socket, one command at a time (guest/agent-proto)."""
 
@@ -186,6 +277,7 @@ class Agent:
         self.socket.connect(str(path))
         self.buffer = b""
         self.channel = 0
+        self.code = None
 
     def send(self, message, channel=0, kind=0):
         body = json.dumps(message).encode()
@@ -219,16 +311,20 @@ class Agent:
     def answered(self, seconds):
         return any(kind == 0 and "features" in json.loads(payload) for kind, _, payload in self.frames(seconds))
 
-    def run(self, argv, seconds):
-        """The output of `argv`, or None when it did not exit in time."""
+    def run(self, argv, seconds, stdin=b""):
+        """The output of `argv`, or None when it did not exit in time. Its exit code is in `code`."""
         self.channel += 1
+        self.code = None
         number, output, got = self.channel + 100, b"", 0
         self.send({"cmd": "open_exec", "id": number, "argv": argv, "env": []})
+        if stdin:
+            self.socket.sendall(b"VMLB" + struct.pack("<IBI", len(stdin), 1, number) + stdin)
         self.send({"cmd": "eof", "id": number})
         for kind, channel, payload in self.frames(seconds):
             if kind == 0:
                 message = json.loads(payload)
                 if message.get("id") == number and message.get("event") == "exited":
+                    self.code = message.get("code")
                     return output.decode(errors="replace")
             elif channel == number:
                 output += payload if kind == 1 else b""
@@ -240,13 +336,62 @@ class Agent:
         return None
 
 
-def boot(args, render, disk, run):
-    """Boot `disk`, wait for the end of the first-boot work and shut down: the facts of the boot, and why the disk
-    is no base (None: it is one)."""
+def first_boot(agent, going, since, facts):
+    """Wait for the end of the first-boot work. True when it is over."""
+    facts["loads"] = []
+    before = None
+    while going() and not settled(facts["loads"]):
+        started = time.monotonic()
+        text = agent.run(SAMPLE, 60)
+        if text:
+            sample = parse_sample(text)
+            if before:
+                facts["loads"].append(busiest(before, sample))
+                print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
+            before = sample
+        time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
+    if not going() or not settled(facts["loads"]):
+        return False
+    facts["settled"] = since()
+    print(f"the first-boot work is over at {since()} s, the guest shuts down", flush=True)
+    return True
+
+
+def record_hash(password):
+    """The ShadowHashData of a directory record for `password`, in base64."""
+    salt, rounds = os.urandom(32), 60000
+    entropy = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, rounds, 128)
+    record = {"SALTED-SHA512-PBKDF2": {"entropy": entropy, "iterations": rounds, "salt": salt}}
+    return base64.b64encode(plistlib.dumps(record, fmt=plistlib.FMT_BINARY)).decode()
+
+
+def account(password):
+    """The work of a boot that makes the account."""
+    lines = f"{record_hash(password)}\n{password}\n".encode()
+
+    def work(agent, going, since, facts):
+        for name, seconds, script in ACCOUNT:
+            if not going():
+                return False
+            agent.run(["/bin/sh", "-c", script], seconds, lines)
+            # What the tools print stays out of the output: only the step and its code.
+            print(f"{since()} s: the step {name} of the account ended with {agent.code}", flush=True)
+            if agent.code != 0:
+                facts["failed"] = name
+                return False
+        facts["account"] = since()
+        return True
+
+    return work
+
+
+def boot(args, render, disk, run, work):
+    """Boot `disk`, do `work` in the guest and shut down: the facts of the boot, and why the disk is not kept (None:
+    it is)."""
     description = run / "machine.json"
-    description.write_text(json.dumps(machine(args.set.resolve(), disk, run, render), indent=1))
+    name = private_name(args.host_config) if args.host_config and render != "none" else None
     begin = time.monotonic()
-    facts = {"load_at_start": os.getloadavg()[0], "loads": []}
+    facts = {"load_at_start": os.getloadavg()[0]}
     asked = False
     agent = None
 
@@ -262,8 +407,9 @@ def boot(args, render, disk, run):
     log_filter = "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info"
     environment = {"VMLAB_HV_BOOT_INSTRUCTIONS": "1", "VMLAB_HV_LOG": log_filter, **os.environ}
     with open(run / "hv.log", "wb") as log:
-        child = subprocess.Popen(
-            [args.hv, "--machine", description, "--control", run / "control.sock"],
+        child = start(
+            [args.hv, "--machine", description, "--control", run / "control.sock"], description,
+            machine(args.set.resolve(), disk, run, render), name,
             stdout=log, stderr=log, env=environment, start_new_session=True,
         )
 
@@ -285,20 +431,7 @@ def boot(args, render, disk, run):
                 print(f"the agent answered at {since()} s", flush=True)
         if going():
             agent.run(AWAKE, 60)
-        before = None
-        while going() and not settled(facts["loads"]):
-            started = time.monotonic()
-            text = agent.run(SAMPLE, 60)
-            if text:
-                sample = parse_sample(text)
-                if before:
-                    facts["loads"].append(busiest(before, sample))
-                    print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
-                before = sample
-            time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
-        if going() and settled(facts["loads"]):
-            facts["settled"] = since()
-            print(f"the first-boot work is over at {since()} s, the guest shuts down", flush=True)
+        if going() and work(agent, going, since, facts):
             asked = True
             agent.send({"cmd": "open_exec", "id": 99, "argv": DOWN, "env": []})
             agent.send({"cmd": "eof", "id": 99})
@@ -342,6 +475,21 @@ def lock(path):
         yield
 
 
+def keep_trying(args, render, source, disk, run, stem, work):
+    """Boot copies of `source` as `disk` until one ends in order: its facts, or None. The logs go into `run`."""
+    for number in range(1, args.tries + 1):
+        log = run / f"{stem}-{number}"
+        log.mkdir()
+        disk.unlink(missing_ok=True)
+        with lock(args.lock if render != "none" else None):
+            copy(source, disk)
+            fact, why = boot(args, render, disk, log, work)
+        if not why:
+            return {"render": render, **fact}
+        print(f"{log.name}: the disk is not kept: {why} ({json.dumps(fact)}). The logs are in {log}", flush=True)
+    return None
+
+
 def make(args):
     renders = ["none"] if args.render == "none" else ["none", args.render]
     pass_names = [f"pass-{render.rsplit('/', 1)[-1]}.img" for render in renders]
@@ -362,21 +510,12 @@ def make(args):
         for render, name in zip(renders, pass_names):
             made = work / name
             passes.append(made)
-            for number in range(1, args.tries + 1):
-                log = run / f"{made.stem}-{number}"
-                log.mkdir()
-                disk.unlink(missing_ok=True)
-                with lock(args.lock if render != "none" else None):
-                    copy(source, disk)
-                    fact, why = boot(args, render, disk, log)
-                if not why:
-                    break
-                print(f"{log.name}: no base: {why} ({json.dumps(fact)}). The logs are in {log}", flush=True)
-            else:
+            fact = keep_trying(args, render, source, disk, run, made.stem, first_boot)
+            if fact is None:
                 return "no boot made a base"
             disk.rename(made)
             source = made
-            facts.append({"render": render, **fact})
+            facts.append(fact)
         (work / "base.json").write_text(json.dumps(facts) + "\n")
         os.chmod(source, 0o400)
         source.rename(base)
@@ -387,33 +526,74 @@ def make(args):
     return None
 
 
+def user(args):
+    names = ["user.img", "user.pw", "user.json", "making-user.img", "making-user/"]
+    if why := folder_refusal(args.work, names):
+        return why
+    os.umask(0o077)
+    base, made, word, facts, disk, run = (args.work.resolve() / name for name in ["base.img", *names])
+    if not base.exists():
+        return f"there is no {base}: run make first"
+    if made.exists() or word.exists():
+        return f"{made} or {word} is there already: remove both for a new one"
+    try:
+        run.mkdir()
+    except FileExistsError:
+        return f"{run} is there: another run makes the disk, or one was cut off. Look at it and remove it"
+    password = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(20))
+    try:
+        word.write_text(password + "\n")
+        fact = keep_trying(args, "none", base, disk, run, "user", account(password))
+        if fact is None:
+            return "no boot made the user"
+        facts.write_text(json.dumps(fact) + "\n")
+        os.chmod(disk, 0o400)
+        disk.rename(made)
+    finally:
+        disk.unlink(missing_ok=True)
+        if not made.exists():
+            word.unlink(missing_ok=True)
+    print(f"{made}: {json.dumps(fact)}, the password is in {word}")
+    return None
+
+
 def use(args):
     if why := folder_refusal(args.out.parent, [args.out.name]):
         return why
-    base = args.work / "base.img"
+    base = args.work / ("user.img" if args.user else "base.img")
     if not base.exists():
-        return f"there is no {base}: run make first"
+        return f"there is no {base}: run {'user' if args.user else 'make'} first"
     if args.out.exists():
         return f"{args.out} is there already"
     copy(base, args.out)
     return None
 
 
+def boots(verb):
+    """The arguments of a verb that boots."""
+    verb.add_argument("--work", type=Path, required=True)
+    verb.add_argument("--hv", type=Path, required=True)
+    verb.add_argument("--set", type=Path, required=True)
+    verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
+    verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     verbs = parser.add_subparsers(required=True)
     verb = verbs.add_parser("make", help="boot the composed disk once and keep it as the base")
-    verb.add_argument("--work", type=Path, required=True)
-    verb.add_argument("--hv", type=Path, required=True)
-    verb.add_argument("--set", type=Path, required=True)
+    boots(verb)
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
-    verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
-    verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
     verb.set_defaults(action=make)
+    verb = verbs.add_parser("user", help="make a disk with a throwaway administrator from the base")
+    boots(verb)
+    verb.set_defaults(action=user, lock=None, host_config=None)
     verb = verbs.add_parser("use", help="copy the base for one run")
     verb.add_argument("--work", type=Path, required=True)
+    verb.add_argument("--user", action="store_true", help="copy the disk with the user")
     verb.add_argument("out", type=Path)
     verb.set_defaults(action=use)
     args = parser.parse_args()

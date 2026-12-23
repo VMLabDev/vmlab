@@ -136,6 +136,9 @@ fn a_volume_with_one_snapshot_is_accepted_and_reads_back() {
     // A new extent-reference tree for the volume (page 55).
     assert_ne!(s.extentref_tree_oid, v.sb.extentref_tree_oid);
 
+    // Neither superblock is in the count of the volume's blocks (O26).
+    assert_eq!(sb_u64(&c, v, 88) + 2, sb_u64(&c, v, 224));
+
     // The snapshot's superblock: the volume's as of before it (N1, N3).
     let at = v.at_snapshot(&c, s).unwrap();
     assert_eq!(at.addr, s.sblock_oid);

@@ -123,7 +123,7 @@ pub struct Input {
 /// that says that its coordinate pair names a pixel of the tile. The public
 /// sources give it as a bit of the offset; a boot of 13.5 showed it in a
 /// render pass whose one target is at offset 0.
-const TILE_PLACE: u32 = 64;
+pub const TILE_PLACE: u32 = 64;
 
 /// The state of slice 4 in one translation.
 #[derive(Default)]
@@ -213,8 +213,13 @@ fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
 /// the sample is, because an interpolated float is no place either. G379 (card
 /// #3002), mark TR: so is one instruction that wrote the pair as one register
 /// of 32 bits or more, which is no pair of 16-bit coordinates: the login
-/// window's program has the low half of an address there. A pair that anything
-/// else wrote stays refused.
+/// window's program has the low half of an address there. G383 (card #3018,
+/// question 31 = yes), mark TR: so is an `fcsel` of 16 bits, seen in a program
+/// of the desktop whose two halves two of them wrote. G440 (card #3018), mark
+/// TR: so are a load of the tile, whose colour is no place as a sampled one is
+/// not, and an `hmul`, whose half float is none as an interpolated one is not:
+/// two programs of the login window have them there, the second beside an
+/// `fcsel`. A pair that anything else wrote stays refused.
 ///
 /// G462 (card #3027), mark TR: so are two half floats of the arithmetic, or of
 /// a selection by an integer. A Core Animation program has them there in the
@@ -242,10 +247,14 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
         };
         let pair = [0, 1].map(last);
         !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && (pair
-                .iter()
-                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
-                || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
+            && (pair.iter().all(|i| {
+                i.is_some_and(|i| {
+                    matches!(
+                        i.op,
+                        Op::Smpf | Op::Iter | Op::Iterproj | Op::Fcsel | Op::LdTile | Op::Hmul
+                    )
+                })
+            }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
     // G462, after the code of G166 to G379, which it adds to.
     let coloured = |n: usize| {

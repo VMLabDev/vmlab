@@ -288,6 +288,16 @@ mod model {
         (whole(x * snorm_max(bits), toward_zero) as i32 as u32) & mask(bits)
     }
 
+    /// The half float nearest to `f`, or with `toward_zero` (G443) the one
+    /// before it when that is further from zero than `f`: the bits of a half
+    /// float less 1 are the next one toward zero, and those of an infinity
+    /// less 1 the largest finite one.
+    pub fn half(f: f32, toward_zero: bool) -> u32 {
+        let h = f32_to_f16(f);
+        let past = toward_zero && f16_to_f32(h).abs() > f.abs();
+        u32::from(h) - u32::from(past)
+    }
+
     pub fn srgb(f: f32) -> f32 {
         let c = clamp01(f);
         let lo = c * 12.92;
@@ -493,10 +503,11 @@ impl TexelFormat {
     }
 
     /// G101: whether a store that rounds toward zero is of a format whose
-    /// conversion here can: normalised channels, and 32-bit floats, which
-    /// do not round. The others are refused by name: integers, which the
-    /// table gives the other value of the field, and the smaller floats,
-    /// which no run showed.
+    /// conversion here can: normalised channels, 32-bit floats, which do
+    /// not round, and half floats (G443, card #3018, seen in the session of
+    /// a user). The others are refused by name: integers, which the table
+    /// gives the other value of the field, and the packed floats, which no
+    /// run showed.
     pub(super) fn check_toward_zero(&self) -> Result<(), String> {
         let rounds = |c: &Channel| match c.kind {
             // Mark D for the two of the extended range: no run showed them.
@@ -504,13 +515,13 @@ impl TexelFormat {
             | ChannelKind::Snorm
             | ChannelKind::Extended
             | ChannelKind::ExtendedAlpha => true,
-            ChannelKind::Float => c.bits == 32,
+            ChannelKind::Float => matches!(c.bits, 16 | 32),
             ChannelKind::Uint | ChannelKind::Sint => false,
         };
         match self.encoding {
             Encoding::Channels(chans) if chans.iter().flatten().all(rounds) => Ok(()),
             _ => Err(format!(
-                "rtz into {:?}: only normalised channels and 32-bit floats (G101)",
+                "rtz into {:?}: only normalised channels and floats of 16 or 32 bits (G101)",
                 self.encoding
             )),
         }
@@ -646,7 +657,7 @@ impl TexelFormat {
                     let bits = match c.kind {
                         ChannelKind::Uint | ChannelKind::Sint => value(m),
                         ChannelKind::Float if c.bits == 32 => value(m),
-                        ChannelKind::Float => u32::from(f32_to_f16(fl(m))),
+                        ChannelKind::Float => model::half(fl(m), self.toward_zero),
                         ChannelKind::Snorm => model::snorm(fl(m), c.bits, self.toward_zero),
                         ChannelKind::Unorm if self.srgb && m < 3 => {
                             model::unorm(model::srgb(fl(m)), c.bits, self.toward_zero)
@@ -902,6 +913,22 @@ impl Tx<'_> {
             &u32_type(),
             &[glsl, num::GLSL_PACK_HALF_2X16, pair],
         )
+    }
+
+    /// The half float `h` of `f`, by whichever rounding the host has, or
+    /// the one before it when that is further from zero than `f`
+    /// ([`model::half`], G443).
+    fn half_toward_zero(&mut self, f: Id, h: Id) -> Id {
+        let back = self.unhalf(h);
+        let back = self.glsl1(num::GLSL_FABS, back);
+        let size = self.glsl1(num::GLSL_FABS, f);
+        let past = self
+            .m
+            .emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[back, size]);
+        let one = self.u(1);
+        let zero = self.u(0);
+        let past = self.sel(&u32_type(), past, one, zero);
+        self.uop(op::I_SUB, h, past)
     }
 
     /// The float of the half float in the low 16 bits of `h`.
@@ -1178,7 +1205,12 @@ impl Tx<'_> {
                         ChannelKind::Float if c.bits == 32 => value(m),
                         ChannelKind::Float => {
                             let f = fl(self, m);
-                            self.half(f)
+                            let h = self.half(f);
+                            if format.toward_zero {
+                                self.half_toward_zero(f, h)
+                            } else {
+                                h
+                            }
                         }
                         ChannelKind::Snorm => {
                             let f = fl(self, m);

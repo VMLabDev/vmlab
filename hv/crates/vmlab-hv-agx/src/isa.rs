@@ -1641,11 +1641,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // at bit 26. G373 (card #3002, TR, Q9 = O1): bit 39 of `hadd`, the
         // one after the second source, in the fragment shaders of the
         // setup, as G47 has it for `hfma`. G374 (the same): that of `hmul`.
-        let spec = if op == Op::Hmul {
-            spec.unread("27 39")
-        } else {
-            spec.unread("39")
-        };
+        // G442 (card #3018, TR, Q9 = O1): bit 27 of `hadd`, in the fragment
+        // shaders of the desktop, as G48 has it for `hmul`.
+        let spec = spec.unread("27 39");
         t.push(
             // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
             // the destination as in `fadd` (G364), in fragment programs of
@@ -2875,8 +2873,16 @@ mod tests {
         // G373 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
         // in the fragment shaders of the setup in the run c3002e3. The
         // word is Mesa's, of the corpus: `hadd r4l, ^r2l, ^r0l`, with that
-        // bit set. Bit 27, the one after the first source, stays refused.
-        taken_unread("2690c4000c00", "2690c4008c00", "2690c4080c00", 27);
+        // bit set. Bit 47 stays refused.
+        taken_unread("2690c4000c00", "2690c4008c00", "2690c4000c80", 47);
+    }
+
+    #[test]
+    fn bit_27_of_hadd_is_taken_unread() {
+        // G442 (card #3018, GPU YC27, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the desktop in the run c3018b2. The
+        // word is that of G373, with that bit set.
+        taken_unread("2690c4000c00", "2690c4080c00", "2690c4000c80", 47);
     }
 
     #[test]

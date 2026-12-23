@@ -129,6 +129,28 @@ fn digest_of_blocks(data: &[u8]) -> Vec<u8> {
     sha2::Sha256::digest(&whole).to_vec()
 }
 
+/// The file extent tree that the superblock of `v` names: the blocks of
+/// its nodes, and the records of its leaves in order.
+#[allow(clippy::type_complexity)]
+fn fext_tree(c: &Container<'_>, v: &Volume) -> (Vec<u64>, Vec<(Vec<u8>, Vec<u8>)>) {
+    let (addr, root) = c
+        .tree_root(v.sb.fext_tree_oid, Storage::Physical, None)
+        .unwrap();
+    let load = c.loader(Storage::Physical, None, Container::node_size(&root));
+    let (mut nodes, mut records) = (Vec::new(), Vec::new());
+    rbtree::walk(addr, root, &*load, &mut |visit| {
+        nodes.push(visit.addr);
+        if visit.node.level == 0 {
+            for e in visit.entries {
+                records.push((e.key.clone(), e.value.clone().unwrap()));
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    (nodes, records)
+}
+
 /// The file data hashes of stream `id` as the reader finds them: (logical
 /// byte offset, blocks, hash).
 fn hashes(c: &Container<'_>, v: &Volume, id: u64) -> Vec<(u64, u64, Vec<u8>)> {
@@ -250,6 +272,14 @@ fn a_sealed_volume_with_a_snapshot_is_accepted_and_reads_back() {
     let at = v.at_snapshot(&c, &s).unwrap();
     assert!(at.sb.sealed());
     assert_eq!(at.sb.integrity_meta_oid, v.sb.integrity_meta_oid);
+    // Each names a file extent tree of its own, of the same records, and
+    // no block is in both (O54).
+    let (live, kept) = (fext_tree(&c, &v), fext_tree(&c, &at));
+    assert!(live.0.len() > 1, "a tree of several nodes");
+    assert_eq!(live.0.len(), kept.0.len());
+    assert!(live.0.iter().all(|addr| !kept.0.contains(addr)));
+    assert!(!live.1.is_empty());
+    assert_eq!(live.1, kept.1);
     for vv in [&v, &at] {
         for (path, want) in [("d/one.txt", HELLO), ("d/big.bin", &big()[..])] {
             let id = vv.lookup(&c, path).unwrap();

@@ -616,7 +616,14 @@ fn the_bits_of_cull_2_beside_its_fields_are_taken_unread() {
 /// our own.
 #[test]
 fn bit_0_of_cdm_launch_word_1_is_taken_unread() {
-    bits_are_unread("CDM Launch Word 1", &[("Pipeline", 0x1140)], &[0], &[1, 5]);
+    bits_are_unread("CDM Launch Word 1", &[("Pipeline", 0x1140)], &[0], &[2, 5]);
+}
+
+/// G444 (card #3018, GPU YC27, Q9 = O1 of the operator), mark TR: so is
+/// bit 1.
+#[test]
+fn bit_1_of_cdm_launch_word_1_is_taken_unread() {
+    bits_are_unread("CDM Launch Word 1", &[("Pipeline", 0x1140)], &[1], &[2, 5]);
 }
 
 /// G44 and G61 (card #2943, GPU YC18), mark TR: the object type and the
@@ -637,6 +644,7 @@ fn the_unread_bits_are_those_the_operator_took() {
         cmdbuf::UNREAD,
         &[
             ("CDM Launch Word 1", 0),
+            ("CDM Launch Word 1", 1),
             ("Cull 2", 3),
             ("Cull 2", 7),
             ("Cull 2", 8),
