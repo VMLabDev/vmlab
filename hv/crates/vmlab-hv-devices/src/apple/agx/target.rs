@@ -1286,7 +1286,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         };
         super::interchange::surface(surface, "a render target");
     } else {
-        super::interchange::reader(address, layout_field.into(), "a render target");
+        super::interchange::writer(address, layout_field.into(), "a render target");
     }
     Ok(target)
 }

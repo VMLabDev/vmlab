@@ -406,3 +406,34 @@ fn a_view_that_reads_a_surface_in_another_form_is_counted() {
     assert!(after.readers >= before.readers + 3 && after.split > before.split);
     assert!(after.rows >= before.rows + 3 && after.surfaces >= before.surfaces + 5);
 }
+
+/// G447 (card #3028): a render target of another layout in a surface of
+/// layout 3 takes its memory for another use. It is no reader of the
+/// surface, and neither is a texture that reads the target after it. A
+/// target beside the surface leaves it as it was.
+#[test]
+fn a_target_of_another_layout_takes_the_memory_of_a_surface() {
+    let kept = |address| interchange::Surface {
+        address,
+        bytes: 0x1_0000,
+        sides: (40, 40),
+        rows: true,
+    };
+    let what = "a test's texture";
+    let address = 0x38_0000_0000u64;
+    let t = bgra(address + 0x8000, 0x38_4000_0000);
+    let pbe = target::encode_target_pbe(&t);
+    let before = interchange::counts();
+    assert!(!interchange::surface(kept(address + 0x100_0000), what));
+    target::decode_pbe(0, &pbe).unwrap();
+    assert!(interchange::reader(address + 0x100_8000, 2, what));
+    assert!(!interchange::surface(kept(address), what));
+    assert!(interchange::reader(address + 0x8000, 2, what));
+    target::decode_pbe(0, &pbe).unwrap();
+    assert!(!interchange::reader(address + 0x8000, 2, what));
+    let after = interchange::counts();
+    assert!(after.reused > before.reused, "{after:?}");
+    // The next surface there is known again.
+    assert!(!interchange::surface(kept(address), what));
+    assert!(interchange::reader(address + 0x8000, 0, what));
+}

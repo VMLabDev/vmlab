@@ -237,7 +237,7 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         };
         super::interchange::surface(surface, "a written image");
     } else {
-        super::interchange::reader(image.address, s.get("Layout"), "a written image");
+        super::interchange::writer(image.address, s.get("Layout"), "a written image");
     }
     let compressed = match meta {
         Some(meta) => {
