@@ -392,9 +392,44 @@ struct WriteJob {
     sqid: usize,
     cid: u16,
     offset: u64,
-    data: Vec<u8>,
+    data: WriteData,
     /// What the SMART log counts for it.
     blocks: Option<u64>,
+}
+
+enum WriteData {
+    Bytes(Vec<u8>),
+    /// So many zeroes, which no buffer holds: one write of zeroes covers up
+    /// to 256 MiB.
+    Zeroes(u64),
+}
+
+/// What a write of zeroes gives the host at a time.
+static ZEROES: [u8; 1 << 16] = [0; 1 << 16];
+
+impl WriteData {
+    /// The host memory that it holds.
+    fn held(&self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes.len(),
+            Self::Zeroes(_) => 0,
+        }
+    }
+
+    fn write(&self, writer: &mut vmlab_disk::ImageWriter, offset: u64) -> std::io::Result<()> {
+        match self {
+            Self::Bytes(bytes) => writer.write_at(offset, bytes),
+            Self::Zeroes(len) => {
+                let mut done = 0;
+                while done < *len {
+                    let piece = (len - done).min(ZEROES.len() as u64);
+                    writer.write_at(offset + done, &ZEROES[..piece as usize])?;
+                    done += piece;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -419,11 +454,11 @@ impl Writes {
             .name("nvme-write".into())
             .spawn(move || {
                 for job in work {
-                    let written = writer.write_at(job.offset, &job.data).is_ok();
+                    let written = job.data.write(&mut writer, job.offset).is_ok();
                     let (state, returned) = &*shared;
                     let mut state = state.lock();
                     state.count -= 1;
-                    state.bytes -= job.data.len();
+                    state.bytes -= job.data.held();
                     state.done.push((job.sqid, job.cid, written, job.blocks));
                     drop(state);
                     returned.notify_all();
@@ -440,11 +475,11 @@ impl Writes {
     fn start(&self, job: WriteJob) {
         let (state, returned) = &*self.state;
         let mut state = state.lock();
-        while state.count != 0 && state.bytes + job.data.len() > WRITES_IN_FLIGHT {
+        while state.count != 0 && state.bytes + job.data.held() > WRITES_IN_FLIGHT {
             returned.wait(&mut state);
         }
         state.count += 1;
-        state.bytes += job.data.len();
+        state.bytes += job.data.held();
         drop(state);
         self.jobs
             .as_ref()
@@ -1938,10 +1973,14 @@ impl Nvme {
         if self.disk.read_only() {
             return Err(status::WRITE_PROTECTED);
         }
-        let mut data = vec![0; (count * self.block()) as usize];
-        if write {
+        let len = count * self.block();
+        let data = if write {
+            let mut data = vec![0; len as usize];
             self.read_data(command, &mut data)?;
-        }
+            WriteData::Bytes(data)
+        } else {
+            WriteData::Zeroes(len)
+        };
         if let Some(writes) = &self.writes {
             writes.start(WriteJob {
                 sqid,
@@ -2002,8 +2041,8 @@ impl Nvme {
         if self.disk.read_only() {
             return status::WRITE_PROTECTED;
         }
-        let zeroes = vec![0; (count * self.block()) as usize];
-        match self.disk.write_at(slba * self.block(), &zeroes) {
+        let block = self.block();
+        match self.disk.write_zeroes_at(slba * block, count * block) {
             Ok(()) => status::SUCCESS,
             Err(_) => status::INTERNAL,
         }

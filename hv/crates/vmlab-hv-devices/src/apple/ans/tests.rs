@@ -815,6 +815,108 @@ fn a_snapshot_waits_for_the_writes_in_flight_and_keeps_a_completion_without_room
     assert_eq!(wait_posted(&rig.memory, 3), (3, 0));
 }
 
+/// A disk of 256 MiB that keeps no data and notes the writes it gets: the
+/// bytes in all and the largest buffer.
+#[derive(Clone)]
+struct HugeDisk {
+    has_writer: bool,
+    seen: Arc<StdMutex<(u64, usize)>>,
+}
+
+impl HugeDisk {
+    const SIZE: u64 = 256 << 20;
+
+    fn note(&self, bytes: &[u8]) {
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        let mut seen = self.seen.lock().unwrap();
+        *seen = (seen.0 + bytes.len() as u64, seen.1.max(bytes.len()));
+    }
+}
+
+impl DiskImage for HugeDisk {
+    fn size(&self) -> u64 {
+        Self::SIZE
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    fn read_at(&mut self, _: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write_at(&mut self, _: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.note(buf);
+        Ok(())
+    }
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn writer(&self) -> vmlab_disk::Result<Option<vmlab_disk::ImageWriter>> {
+        let disk = self.clone();
+        Ok(self.has_writer.then(|| {
+            vmlab_disk::ImageWriter::new(move |_, bytes| {
+                disk.note(bytes);
+                Ok(())
+            })
+        }))
+    }
+    fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+}
+
+/// The largest write of zeroes, 65536 blocks of 4 KiB, reaches the image in
+/// pieces: no buffer comes near the 64 MiB that the writes in flight may
+/// hold. Before the fix one buffer held the 256 MiB.
+#[test]
+fn the_largest_write_of_zeroes_reaches_the_image_in_pieces() {
+    for has_writer in [true, false] {
+        let mut rig = Rig::new();
+        let disk = HugeDisk {
+            has_writer,
+            seen: Arc::default(),
+        };
+        rig.ans = Ans::new(
+            "apple/ans",
+            rig.memory.clone(),
+            rig.line.clone(),
+            Box::new(disk.clone()),
+            "vmlab-ans",
+            rig.sart.clone(),
+        )
+        .unwrap();
+        rig.boot_as_linux();
+        rig.enable_as_linux();
+        rig.io_queues(64);
+        rig.stage(1, 1, 0x08, 1, (0, 0), [0, 0, 0xffff, 0, 0, 0]);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        nvme.quiesce();
+        assert_eq!(posted(&rig.memory, 0), Some((1, 0)));
+        let (written, largest) = *disk.seen.lock().unwrap();
+        assert_eq!(written, HugeDisk::SIZE);
+        assert!(largest <= 1 << 20, "a buffer of {largest} bytes");
+    }
+}
+
 /// Card #2996: the flushes that waited for a flush in flight share the next
 /// sync, which starts after all of them were sent. A flush that arrives
 /// while that sync runs gets one of its own. Before the fix each flush had
