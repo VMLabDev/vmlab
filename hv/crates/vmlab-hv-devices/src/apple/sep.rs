@@ -346,6 +346,14 @@ pub const SKS_SHUTDOWN: u8 = 0x1b;
 /// waits for ever.
 pub const SKS_PASSWORD: u8 = 0x42;
 
+/// The key store's commands that the 13.5 kernel sends when the setup of a
+/// fresh system authorizes itself after the choice of the language (mark TR,
+/// card #3002, stop G369: a trace of a boot, in no text that was found).
+/// The model has no keys to serve them with, so they fail as
+/// [`SKS_PASSWORD`] does (mark D). Without an answer the kernel's SEP driver
+/// panics on its timeout.
+pub const SKS_SETUP: [u8; 5] = [0x01, 0x18, 0x21, 0x23, 0x24];
+
 /// The kext deny list's two requests, which the real SEP returns as they
 /// are (MC12h T7, item 15; card #2913).
 pub const SKDL_REQUESTS: [u8; 2] = [0x01, 0x06];
@@ -751,8 +759,8 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
 /// [`SKS_SHUTDOWN`] is not in the trace either: it takes 0, the status with
 /// which the key store says that a command is done.
 ///
-/// [`SKS_PASSWORD`] is not in the trace either: it takes 0xff, the status of
-/// a command that failed.
+/// [`SKS_PASSWORD`] and [`SKS_SETUP`] are not in the trace either: they take
+/// 0xff, the status of a command that failed.
 ///
 /// `None`: a command that none of them has.
 pub fn key_store_status(command: u8) -> Option<u8> {
@@ -761,6 +769,7 @@ pub fn key_store_status(command: u8) -> Option<u8> {
         0x04 | 0x19 => 0xfd,
         0x45 => 0xfe,
         0x0a | SKS_PASSWORD => 0xff,
+        _ if SKS_SETUP.contains(&command) => 0xff,
         _ => return None,
     })
 }
