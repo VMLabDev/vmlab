@@ -206,14 +206,12 @@ fn a_nearly_empty_container_uses_cib_address_blocks() {
     );
 }
 
-/// G221 (card #2999): the checkpoint data area holds the ephemeral objects
-/// of two checkpoints, and the main device's free queue is one of them. An
-/// area of eight blocks leaves that queue one node, and in it macOS 13.5
-/// failed syncs with ENOSPC. The writer's area has room for the queue to grow
-/// at every size; the sizes are S19, the last that of the macOS disk of the
-/// build ([`super::super::spaceman::FACTS`]).
+/// G221 (card #2999): in a checkpoint data area of eight blocks macOS 13.5
+/// failed syncs and writes with ENOSPC, and with the sizes of S19 none. The
+/// sizes are those of [`super::super::spaceman::FACTS`]; 10,223,349 blocks
+/// is the container of the build's disk of 40 GiB.
 #[test]
-fn the_checkpoint_data_area_has_room_for_a_growing_free_queue() {
+fn the_checkpoint_areas_have_the_sizes_of_newfs_at_every_size() {
     for (blocks, desc, data) in [
         (1u64 << 8, 8u32, 52u32),
         (4_545, 8, 124),
@@ -239,13 +237,6 @@ fn the_checkpoint_data_area_has_room_for_a_growing_free_queue() {
         accepted(&img);
         let c = Container::open(&img).unwrap();
         assert_eq!((c.sb.desc_count(), c.sb.data_count()), (desc, data));
-        let (_, s, _) = spaceman(&img);
-        // Two checkpoints of the other objects and a main queue of `nodes`.
-        let nodes = data / 2 - 3;
-        assert!(
-            nodes >= u32::from(s.fq[SFQ_MAIN].node_limit).min(16),
-            "{blocks} blocks: room for {nodes} nodes"
-        );
     }
     // A container whose space manager is larger than its share of S19.
     assert_eq!(data_blocks(1 << 8, 100), 400);

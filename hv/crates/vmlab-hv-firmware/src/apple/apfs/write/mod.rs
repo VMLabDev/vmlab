@@ -145,11 +145,10 @@ pub fn desc_blocks(blocks: u64) -> u32 {
 /// first checkpoint has `eph_blocks` of ephemeral objects: S19, and never
 /// less than four such checkpoints (O36).
 ///
-/// The area bounds the ephemeral objects of the container as long as it is
-/// used, and the main device's free queue grows with what a transaction
-/// frees. An area of eight blocks holds two checkpoints with one node of
-/// that queue each: macOS 13.5 mounts such a container, and then syncs and
-/// writes fail with ENOSPC while blocks are free (card #2999, G221).
+/// An area of eight blocks holds two such checkpoints and nothing more:
+/// macOS 13.5 mounts such a container, and then syncs and writes fail with
+/// ENOSPC while blocks are free (card #2999, G221). How much the driver asks
+/// for is in no text.
 pub fn data_blocks(blocks: u64, eph_blocks: u32) -> u32 {
     const HALF_GIB: u64 = 1 << 17;
     let n = match blocks {
