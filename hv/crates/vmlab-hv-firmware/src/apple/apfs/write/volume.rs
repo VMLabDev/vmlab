@@ -53,7 +53,9 @@
 //!   - **The file extents are in the file extent tree** (pages 154, 155),
 //!     a physical tree of fixed sizes, 16 and 16 bytes, and not in the
 //!     file-system tree: the records of type APFS_TYPE_FILE_EXTENT that a
-//!     caller gives or [`place`] makes move there.
+//!     caller gives or [`place`] makes move there. With a snapshot there
+//!     are two such trees of the same records, one the volume's and one
+//!     the snapshot's (O54).
 //!   - **The file data hashes** (pages 156, 157; O9, answered by MC12d):
 //!     one record of type APFS_TYPE_FILE_INFO for each
 //!     [`HASH_CHUNK_BLOCKS`] blocks of a stream's logical range from zero,
@@ -683,6 +685,14 @@ pub(crate) fn write(
         }
         None => None,
     };
+    // The live volume and its snapshot name a file extent tree each: two
+    // trees of the same records. `fsck_apfs` counts the blocks of a tree
+    // that both name two times (O54).
+    let mut snap_fext = None;
+    if let (Some((_, live)), Some(_)) = (&mut sealed, &v.snapshot) {
+        let copy = a.physical_tree(OBJECT_TYPE_FEXT_TREE, Some((16, 16)), &fext)?;
+        snap_fext = Some(std::mem::replace(live, copy.root_oid));
+    }
     let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
     let omap = a.omap_of(&maps, 0, snap_xids)?;
     let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?;
@@ -735,7 +745,6 @@ pub(crate) fn write(
     // object belongs to the container, and that of the snapshot's copy
     // (`fsck_apfs`, card #3020).
     let blocks = a.allocated - first_block + caller_blocks;
-
     let superblocks = 1 + u64::from(snap_sblock.is_some());
 
     let mut b = a.zeroed();
@@ -797,7 +806,8 @@ pub(crate) fn write(
     // The snapshot's copy of the superblock, as of before the snapshot
     // (N1, N3): physical, its identifier its block, no object map,
     // extent-reference tree or snapshot metadata tree, no snapshot
-    // counted, and the next identifier before its inum.
+    // counted, the next identifier before its inum, and of a sealed
+    // volume the snapshot's own file extent tree (O54).
     if let Some(sblock) = snap_sblock {
         let mut copy = b.clone();
         header(&mut copy, sblock, OBJ_PHYSICAL | OBJECT_TYPE_FS, 0);
@@ -805,6 +815,9 @@ pub(crate) fn write(
         put64(&mut copy, 144, 0);
         put64(&mut copy, 152, 0);
         put64(&mut copy, 176, inum);
+        if let Some(root) = snap_fext {
+            put64(&mut copy, FEXT_TREE_OID_AT, root);
+        }
         object::seal_checksum(&mut copy);
         a.put_block(sblock, copy);
         put64(&mut b, NUM_SNAPSHOTS_AT, 1);
