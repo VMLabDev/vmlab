@@ -107,6 +107,9 @@ fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
 fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
 fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
+kernel void k_float(texture2d<float, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(float4(p.x * 0.01571 + 0.0003, p.y * 0.01571 + 0.0003, (p.x + p.y * 64) * 0.000243, 1 - p.x * 0.0123) * 0.913, p);
+}
 kernel void k_buffer(device half4 *o [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { o[p.y * 64 + p.x] = wave(p) * 1.37h - 0.2h; }
 kernel void k_blur(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
   o.write(blur(t, (float2(p) + 0.5) / 64, float2(1.0 / 64, 0)), p);
@@ -301,6 +304,8 @@ S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constan
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
 S.slope = () => draw("rgba16f", [{ f: "f_slope" }]);
 for (const f of ["rgba16f", "rgba8", "bgra8"]) S["kernel_image_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_image", [t])); return read(t, f, 64, 64); };
+// 32-bit numbers, which each of these formats has to round
+for (const f of ["rgba16f", "rgba8", "bgr10xr", "bgra10xr"]) S["kernel_float_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_float", [t])); return read(t, f, 64, 64); };
 S.kernel_buffer = () => {
   const b = dev.newBufferWithLengthOptions(64 * 64 * 8, 0); commands(c => compute(c, "k_buffer", [], { buffer: b }));
   return { bytes: $.NSData.dataWithBytesLength(b.contents, 64 * 64 * 8), format: "rgba16f", width: 64, height: 64 };
