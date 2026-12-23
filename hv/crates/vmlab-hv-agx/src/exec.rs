@@ -1414,6 +1414,27 @@ fn run_parsed(
                 };
                 Val::Float(float(&there)? - here)
             }
+            // G377: the value in the neighbour of the quad, whose pixels
+            // are at even places: x, y or both the other of the pair.
+            op::QUAD_SWAP => {
+                let Val::Int { bits, .. } = get(&values, w[4])? else {
+                    return Err(ExecError("the direction of a quad swap".into()));
+                };
+                let mut next = *env;
+                for (c, on) in [(0, bits != 1), (1, bits != 0)] {
+                    if on {
+                        let odd = next.frag_coord[c].floor() as u32 & 1 == 1;
+                        next.frag_coord[c] += if odd { -1.0 } else { 1.0 };
+                    }
+                }
+                let nth = reached.entry(pc - 1).or_insert(0);
+                *nth += 1;
+                let probe = Some((pc - 1, w[3], *nth));
+                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)? else {
+                    return Err(ExecError("the neighbour's run ended early".into()));
+                };
+                there
+            }
             op::F_MOD => {
                 let a = float(&get(&values, w[2])?)?;
                 let b = float(&get(&values, w[3])?)?;

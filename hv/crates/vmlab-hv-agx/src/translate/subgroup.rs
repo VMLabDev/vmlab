@@ -66,7 +66,9 @@
 //! ([`Tx::alone`], [`Tx::thread_alone`]), with no exchange and no barrier.
 //! The group is chosen before translation ([`group`]); a fragment program
 //! with an instruction of the quad and `simdgroup_index_in_threadgroup`
-//! outside a kernel are refused by name.
+//! outside a kernel are refused by name. The one form a fragment program
+//! takes from its quad is the swap with a constant lane, by the host's own
+//! (G377, [`quad_swap_lane`]).
 
 use super::{Hoisted, Stage, TranslateError, Tx, outside};
 use crate::isa::{FCOND, ICOND, Instr, Kind, Op, Operand, QUAD, SHUFFLE_OP, SUBOP, enum_name};
@@ -77,6 +79,7 @@ const SC_WORKGROUP: u32 = 4;
 const OP_CONTROL_BARRIER: u16 = 224;
 const OP_ATOMIC_OR: u16 = 241;
 const SCOPE_WORKGROUP: u32 = 2;
+const SCOPE_SUBGROUP: u32 = 3;
 /// `AcquireRelease | WorkgroupMemory`.
 const EXCHANGE_SEMANTICS: u32 = 0x8 | 0x100;
 
@@ -117,11 +120,27 @@ fn is_quad(ins: &Instr) -> bool {
     is_exchange(ins) && Tx::quad_window(ins)
 }
 
+/// G377 (card #3018, question 32 of the operator): the constant that a
+/// `shuffle` in the quad with `xor` gives the thread's lane, when it names
+/// another lane: 1 is the neighbour in x, 2 the one in y and 3 the one in
+/// both. A fragment program takes this one form from its quad.
+pub(super) fn quad_swap_lane(ins: &Instr) -> Option<u32> {
+    let xor = ins.op == Op::Shuffle
+        && Tx::quad_window(ins)
+        && enum_name(SHUFFLE_OP, ins.modifier("op").unwrap_or(0)) == Some("xor")
+        && ins.modifier("rotate") == Some(0);
+    let index = ins.srcs.get(1).filter(|_| xor)?;
+    let lane = u32::try_from(index.value).ok()?;
+    (index.kind == Kind::Imm && (1..=3).contains(&lane)).then_some(lane)
+}
+
 /// The group of `program`'s threads for `stage`: GD13's exchange in a
 /// kernel, GD26's thread alone in a vertex or fragment program. A fragment
 /// program with an instruction of the quad is refused at that instruction
 /// by name: GD27 would read the quad through derivatives, which the
-/// operator did not take (MD18: GQ13 O1). An end-of-tile program has no
+/// operator did not take (MD18: GQ13 O1), but for the swap with a constant
+/// lane ([`quad_swap_lane`]) in the main part, outside a loop, whose passes
+/// the threads of a quad need not share. An end-of-tile program has no
 /// group, and its subgroup instructions are refused where they stand.
 pub(super) fn group(program: &Program, stage: Stage) -> Result<Option<Group>, TranslateError> {
     match stage {
@@ -133,7 +152,12 @@ pub(super) fn group(program: &Program, stage: Stage) -> Result<Option<Group>, Tr
                 (program.preamble.as_deref(), "preamble"),
                 (Some(&program.main[..]), "main"),
             ] {
-                if let Some(ins) = code.unwrap_or_default().iter().find(|i| is_quad(i)) {
+                let code = code.unwrap_or_default();
+                let swaps = part == "main" && !code.iter().any(|i| i.op == Op::JmpAny);
+                if let Some(ins) = code
+                    .iter()
+                    .find(|i| is_quad(i) && !(swaps && quad_swap_lane(i).is_some()))
+                {
                     return Err(outside(
                         ins,
                         part,
@@ -502,6 +526,23 @@ impl Tx<'_> {
         })
     }
 
+    /// G377: the operand of `ins`, a [`quad_swap_lane`], in the neighbour
+    /// that it names, by the host's quad swap, which copies its bits. The
+    /// host's quads are at even pixels as the GPU's are, and the helper
+    /// invocations take part.
+    pub(super) fn quad_swap(&mut self, ins: &Instr) -> Result<Id, String> {
+        let lane = quad_swap_lane(ins).ok_or("no swap of the quad")?;
+        self.m.capability(num::CAP_GROUP);
+        self.m.capability(num::CAP_GROUP_QUAD);
+        self.iface.quad_swaps = true;
+        let v = self.exchange_read(&ins.srcs[0], false)?;
+        let scope = self.m.constant_u32(SCOPE_SUBGROUP);
+        let direction = self.m.constant_u32(lane - 1);
+        Ok(self
+            .m
+            .emit(op::QUAD_SWAP, &u32_type(), &[scope, v, direction]))
+    }
+
     /// The exchange of `ins` (GD13): every thread of the group writes its
     /// slot, passes a barrier, computes the result from the slots of its
     /// window and passes a second barrier. Gives the result as 32 bits, for
@@ -782,6 +823,9 @@ impl Tx<'_> {
             Some(other) => {
                 self.hoisted = Some(other);
                 return Err("an exchange with the derivatives of a sample".into());
+            }
+            None if self.stage == Stage::Fragment && quad_swap_lane(ins).is_some() => {
+                self.quad_swap(ins)?
             }
             None if self.group == Some(Group::Alone) => self.alone(ins)?,
             None => self.exchange(ins)?,

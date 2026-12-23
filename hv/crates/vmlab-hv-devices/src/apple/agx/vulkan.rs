@@ -2354,6 +2354,9 @@ struct Features {
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
     sample_offsets: bool,
+    /// The quad operations of a subgroup in the fragment stage: the swap of
+    /// a quad (G377, `translate::Interface::quad_swaps`).
+    quad_swaps: bool,
     /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
     /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
     primitive_id: bool,
@@ -3869,10 +3872,12 @@ impl Gpu {
                     })
                     .ok_or("no software Vulkan device")?,
             };
+            let mut v11 = vk::PhysicalDeviceVulkan11Properties::default();
             let mut v12 = vk::PhysicalDeviceVulkan12Properties::default();
             let mut v13 = vk::PhysicalDeviceVulkan13Properties::default();
             let mut host = vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default();
             let mut props = vk::PhysicalDeviceProperties2::default()
+                .push_next(&mut v11)
                 .push_next(&mut v12)
                 .push_next(&mut v13)
                 .push_next(&mut host);
@@ -3891,6 +3896,12 @@ impl Gpu {
             // infinities and NaNs of 32 bits only where the host has the
             // float control; elsewhere a module whose result depends on it
             // is refused (`host_module`).
+            let quad_swaps = v11
+                .subgroup_supported_operations
+                .contains(vk::SubgroupFeatureFlags::QUAD)
+                && v11
+                    .subgroup_supported_stages
+                    .contains(vk::ShaderStageFlags::FRAGMENT);
             let float_preserve = v12.shader_signed_zero_inf_nan_preserve_float32 != 0;
             if !float_preserve {
                 log::warn!(
@@ -4027,6 +4038,7 @@ impl Gpu {
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
+                quad_swaps,
                 primitive_id: base.geometry_shader != 0,
                 geometry_components: if base.geometry_shader != 0 {
                     props
@@ -5301,6 +5313,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a sample at a texel offset the shader computes, outside a gather, which needs VK_KHR_maintenance8 and shaderImageGatherExtended, which {} lacks (GZ28c)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.quad_swaps
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].quad_swaps) =>
+                {
+                    Err(format!(
+                        "a fragment shader that swaps values in its quad, which needs the quad operations of a subgroup in the fragment stage, which {} lacks (G377)",
                         self.name
                     ))
                 }

@@ -109,6 +109,7 @@ fn an_instruction_of_the_quad_is_the_threads_own_in_a_vertex_program_and_refused
     assert_eq!(line(&quad_shuffle()), " shuffle  $r2, r2, r0h, quad");
     let mut swap = quad_shuffle();
     swap[4] |= 0x40;
+    // The lane of `swap` is in a register, so it is not the swap of G377.
     let quad: [&[u8]; 4] = [&QUAD, &quad_shuffle(), &swap, &quad_ballot()];
     for code in quad {
         let t = translate_code(code, Stage::Vertex).unwrap_or_else(|e| panic!("{code:02x?}: {e}"));
@@ -198,4 +199,39 @@ fn the_subgroup_registers_of_the_thread_alone_translate_and_the_group_index_is_r
         assert_eq!(e.op, "mfsr", "{sr}: {e}");
         assert!(e.why.contains("quad"), "{e}");
     }
+}
+
+/// `shuffle r2, r2, lane, quad, xor`: [`quad_shuffle`] with `xor` (bits 38
+/// and 39) and an immediate in place of `r0h`.
+fn quad_swap(lane: u8) -> [u8; 6] {
+    let mut code = quad_shuffle();
+    code[3] = code[3] & 0x0f | lane << 4;
+    code[4] = 0x40;
+    code
+}
+
+/// G377 (card #3018, question 32): the swap of a quad with a constant lane
+/// is the one instruction of the quad that a fragment program takes, in its
+/// main part and outside a loop. Lane 0, which is no other lane, stays
+/// refused. What it computes is `a_shuffle_swaps_the_pixels_of_its_quad` of
+/// the renderer.
+#[test]
+fn a_fragment_program_takes_the_swap_of_its_quad_with_a_constant_lane() {
+    assert_eq!(line(&quad_swap(2)), " shuffle  $r2, r2, 2, quad, xor");
+    for lane in 1..4 {
+        let t = translate_code(&quad_swap(lane), Stage::Fragment).unwrap_or_else(|e| panic!("{e}"));
+        assert!(t.interface.quad_swaps);
+        assert_eq!((t.interface.exchange_bytes, t.spirv[1]), (0, 0x0001_0300));
+        let t = translate_code(&quad_swap(lane), Stage::Vertex).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!t.interface.quad_swaps);
+    }
+    let refused = |code: &[u8]| {
+        let e = translate_code(code, Stage::Fragment).unwrap_err();
+        assert!(e.why.contains("GX15"), "{e}");
+    };
+    refused(&quad_swap(0));
+    // `jmp_any` back over it, 6 bytes.
+    let mut looped = quad_swap(1).to_vec();
+    looped.extend([0x00, 0xc0, 0xfa, 0xff, 0xff, 0xff]);
+    refused(&looped);
 }

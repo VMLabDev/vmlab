@@ -304,6 +304,10 @@ pub struct Shader {
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
     pub sample_offsets: bool,
+    /// The shader swaps values in its quad (G377,
+    /// `translate::Interface::quad_swaps`): its draw needs the host's quad
+    /// operations in the fragment stage.
+    pub quad_swaps: bool,
     /// A fragment shader that reads `PrimitiveId` (GZ30e,
     /// `translate::Interface::primitive_id`): its draw needs the host's
     /// `geometryShader`.
@@ -360,6 +364,7 @@ impl Shader {
             layer_varying: None,
             clip_distances: 0,
             sample_offsets: false,
+            quad_swaps: false,
             primitive_id: false,
             stencil_ref: false,
             depth_input: false,
@@ -3090,6 +3095,7 @@ fn build(
         layer_varying: i.layer_varying,
         clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
+        quad_swaps: i.quad_swaps,
         primitive_id: i.primitive_id,
         stencil_ref: i.writes_stencil,
         depth_input: i.depth_input,

@@ -3576,6 +3576,47 @@ fn a_fragment_shader_reads_the_places_of_the_tile_that_it_names() {
     }
 }
 
+/// G377 (card #3018, question 32): `shuffle` in the quad with `xor` and a
+/// constant lane gives each pixel the value of its neighbour: in x for 1, in
+/// y for 2, in both for 3, and two swaps after each other give that of the
+/// diagonal. The reference is the pattern of the first target, read by the
+/// shader at its own pixel and swapped as the two 32-bit registers `r4` and
+/// `r5`, at the other place of each pair of even and odd. The words are
+/// `quad_swap` of `subgroup_tests.rs` with those registers.
+#[test]
+fn a_shuffle_swaps_the_pixels_of_its_quad() {
+    for (lanes, x1, y1) in [
+        (&[1u8][..], 1, 0),
+        (&[2], 0, 1),
+        (&[3], 1, 1),
+        (&[2, 1], 1, 1),
+    ] {
+        let scene = tile_place_scene(2 << 12 | 1 << 14, false, false, false, 4);
+        // `pixwait`, and `ld_tile r4l_r4h_r5l_r5h` at the own pixel.
+        let mut code = vec![
+            0x48, 0x0c, 0x00, 0x00, 0x49, 0x10, 0x00, 0x04, 0xf8, 0xfc, 0x00, 0x03,
+        ];
+        for lane in lanes {
+            // `shuffle r4, r4, lane, quad, xor` and the same of r5.
+            code.extend([0xef, 0x11, 0x48, 0x02 | lane << 4, 0x40, 0x00]);
+            code.extend([0xef, 0x15, 0x4a, 0x02 | lane << 4, 0x40, 0x00]);
+        }
+        // `st_tile r4l_r4h_r5l_r5h` at tile offset 4, and `stop`.
+        code.extend([0x09, 0x10, 0x00, 0x44, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00]);
+        write(&scene, FS_CODE, &code);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{lanes:?}: {notes:?}");
+        check_targets_of(&scene, &[1], |x, y, _| {
+            let [r, g, b, a] = place_pattern(x ^ x1, y ^ y1);
+            [b, g, r, a]
+        });
+    }
+}
+
 /// G100 (card #2957), mark TR: `threadgroup_in_grid_x` and `_y` in a
 /// fragment program are the place of the tile, in tiles. The shader reads
 /// the pixel of its tile that the two name, so each tile of the second

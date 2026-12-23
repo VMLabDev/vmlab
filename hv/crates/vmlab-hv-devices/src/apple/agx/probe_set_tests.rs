@@ -228,6 +228,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         layer_varying: None,
         clip_distances: 0,
         sample_offsets: false,
+        quad_swaps: false,
         primitive_id: false,
         stencil_ref: false,
         depth_input: false,
