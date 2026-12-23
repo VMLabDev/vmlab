@@ -8138,6 +8138,8 @@ fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_ad
 const SPILLED: u64 = TILED;
 const SPILLED_STRIDE: u32 = 4 * WIDTH;
 const SPILL_TABLE: u64 = USC_PAGE + 0x2c00;
+/// The words of each draw's fragment program, 0x40 bytes apart.
+const SPILL_WORDS: u64 = USC_PAGE + 0x2e00;
 const SPILL_PBE_AT: u64 = (2 * 7 + 1) * 24;
 
 /// A fragment program that writes only the spilled attachment 7, its
@@ -8296,7 +8298,7 @@ fn spill_scene_of(draws: &[SpillDraw], fs_code: &[u8], pbe: &[u8]) -> Scene {
             u[at..at + 4].copy_from_slice(&c.to_le_bytes());
         }
         write(uniforms, &u);
-        let words = FS_WORDS + 0x40 * n as u64;
+        let words = SPILL_WORDS + 0x40 * n as u64;
         write(
             words,
             &program_words(
@@ -8439,6 +8441,95 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
                 );
             }
         }
+    }
+}
+
+/// G448 (card #3028): a draw samples an image that an earlier draw of its
+/// pass stored by address, and sees that store and no later one, as on the
+/// M1, where the texture is the memory. In one pass a triangle stores red,
+/// two triangles over the framebuffer copy the image to the target, the
+/// whole image is stored blue, and the left half is copied again. The
+/// right half of the target is red in the triangle and what memory held
+/// before the pass outside it, the left half is blue. The same with guest
+/// RAM imported and with GD4's fallback.
+#[test]
+fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
+    use super::miptree::Tiling;
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const SET: u64 = MS_TEXELS;
+    let quad = |right: f32| {
+        vec![
+            [-1.0, -1.0],
+            [right, -1.0],
+            [-1.0, 1.0],
+            [right, -1.0],
+            [right, 1.0],
+            [-1.0, 1.0],
+        ]
+    };
+    let triangle = vec![[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let scene = spill_scene_of(
+            &[
+                (triangle.clone(), RED, None),
+                (quad(1.0), RED, None),
+                (quad(1.0), BLUE, None),
+                (quad(0.0), RED, None),
+            ],
+            &spill_fs_code(),
+            &spill_pbe(),
+        );
+        let write = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(more_phys(va)))
+                .unwrap();
+        };
+        // The stored image as a texture, and the program that copies it.
+        let mut t = ms_texture(1);
+        t.address = SPILLED;
+        t.shape.tiling = Tiling::Linear;
+        t.shape.width = WIDTH;
+        t.shape.height = HEIGHT;
+        t.shape.linear_stride = SPILLED_STRIDE;
+        write(SET, &super::texture::encode_texture(&t));
+        let mut u = [0u8; 64];
+        u[32..40].copy_from_slice(&SET.to_le_bytes());
+        write(PICK_UNIFORMS, &u);
+        let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+        main.extend(FETCH_2D);
+        write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+        for n in [1, 3] {
+            write(
+                SPILL_WORDS + 0x40 * n,
+                &program_words(
+                    &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+                    PICK_CODE,
+                    0x100,
+                    Some(0),
+                ),
+            );
+        }
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+        for (x, y, want) in [(0.3, -0.5, RED), (-0.3, -0.5, BLUE), (-0.9, 0.8, BLUE)] {
+            let (x, y) = at(x, y);
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, want), "{mode:?}, ({x}, {y}): {got:?}");
+        }
+        let (x, y) = at(0.9, 0.8);
+        assert_eq!(pixel_at(&scene, x, y), [0xee; 4], "{mode:?}, ({x}, {y})");
     }
 }
 

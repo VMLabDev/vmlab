@@ -56,6 +56,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_void};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -428,6 +429,11 @@ pub struct Upload {
     pub host: Arc<[u8]>,
     pub image: HostImage,
     pub copies: Vec<sampling::Copy>,
+    /// The texture it was made from and the guest memory it read, for a
+    /// draw after one that stores there (G448, [`Plan::refreshes`]). A
+    /// texture in sparse mode and a blank image have none.
+    pub source: Option<draw::TextureUse>,
+    pub spans: Vec<Range<u64>>,
 }
 
 /// The textures of a job's draws: each distinct one once, and for each
@@ -1289,6 +1295,8 @@ impl VulkanRenderer {
                         copies: sampling::copies(&tree, &t.image),
                         image: t.image,
                         host,
+                        source: None,
+                        spans: Vec::new(),
                     });
                     known.insert(key, out.uploads.len() - 1);
                     uses.push(out.uploads.len() - 1);
@@ -1320,47 +1328,15 @@ impl VulkanRenderer {
                         },
                         &ranges,
                         || {
-                            let mut guest = vec![0u8; tree.size as usize];
-                            users
-                                .read(slot, t.texture.address, &mut guest[..span as usize])
-                                .map_err(|f| f.to_string())?;
-                            let metadata = match meta {
-                                Some((va, size)) => {
-                                    let mut m = vec![0u8; size as usize];
-                                    users
-                                        .read(slot, va, &mut m)
-                                        .map_err(|f| format!("the metadata at {va:#x}: {f}"))?;
-                                    m
-                                }
-                                None => Vec::new(),
+                            let lens = ranges.iter().map(|&(_, len)| len as usize);
+                            let parts = TextureParts {
+                                tree: &tree,
+                                span,
+                                meta,
+                                plane: &plane,
                             };
-                            let second = second_plane_bytes(users, slot, &plane)?;
-                            // The hash of GD14's check, range by range as
-                            // the check reads them.
-                            let mut h = Vec::new();
-                            // Each of the three starts a range of its own.
-                            let mut lens = ranges.iter().map(|&(_, len)| len as usize);
-                            for mut read in [&guest[..span as usize], &metadata, &second] {
-                                while !read.is_empty() {
-                                    let len = lens.next().unwrap_or(read.len());
-                                    let (part, rest) = read.split_at(len.min(read.len()));
-                                    h.extend_from_slice(&texcache::hash(part).to_le_bytes());
-                                    read = rest;
-                                }
-                            }
-                            let undefined = tree.resolve_compression(&mut guest, &metadata)?;
-                            note_undefined_tiles(t.texture.address, undefined);
-                            let mut host = tree.to_host(&guest);
-                            if let Some((_, tree)) = &plane {
-                                host.extend(tree.to_host(&second));
-                            }
-                            Ok((
-                                match t.image.format.decoded {
-                                    Some(d) => d.decode_host(&tree, &host),
-                                    None => host,
-                                },
-                                Some(texcache::hash(&h)),
-                            ))
+                            convert_texture(users, slot, t, &parts, lens)
+                                .map(|(host, hash)| (host, Some(hash)))
                         },
                     )
                     .map_err(what)?;
@@ -1371,10 +1347,18 @@ impl VulkanRenderer {
                         sampling::MAX_JOB_TEXTURE_BYTES
                     ));
                 }
+                let first = (t.texture.address, span);
+                let second = plane.map(|(va, tree)| (va, tree.size));
                 out.uploads.push(Upload {
                     copies: sampling::copies(&tree, &t.image),
                     image: t.image,
                     host,
+                    source: Some(t.clone()),
+                    spans: [Some(first), second]
+                        .into_iter()
+                        .flatten()
+                        .map(|(va, size)| va..va.saturating_add(size))
+                        .collect(),
                 });
                 known.insert(key, out.uploads.len() - 1);
                 uses.push(out.uploads.len() - 1);
@@ -1387,6 +1371,8 @@ impl VulkanRenderer {
                     copies,
                     image: *blank,
                     host: host.into(),
+                    source: None,
+                    spans: Vec::new(),
                 });
                 table.push(out.uploads.len() - 1);
             }
@@ -1468,6 +1454,104 @@ pub fn metadata_span(
         (Some(m), Some(va)) => Ok(Some((va, m.size))),
         (Some(_), None) => Err("a compressed texture with no acceleration buffer".into()),
     }
+}
+
+/// What a conversion of a texture that is not sparse reads: the layout of
+/// its first plane and the bytes from its address, the address and size of
+/// its metadata, and its second plane.
+struct TextureParts<'a> {
+    tree: &'a super::miptree::Miptree,
+    span: u64,
+    meta: Option<(u64, u64)>,
+    plane: &'a Option<(u64, super::miptree::Miptree)>,
+}
+
+/// The host form of the texture `t` from guest memory, and the hash of
+/// what was read for GD14's check, range by range as the check reads them:
+/// `lens` are the lengths of the ranges.
+fn convert_texture(
+    users: &mut UserVm,
+    slot: u32,
+    t: &draw::TextureUse,
+    parts: &TextureParts<'_>,
+    mut lens: impl Iterator<Item = usize>,
+) -> Result<(Vec<u8>, u64), String> {
+    let TextureParts {
+        tree,
+        span,
+        meta,
+        plane,
+    } = parts;
+    let mut guest = vec![0u8; tree.size as usize];
+    users
+        .read(slot, t.texture.address, &mut guest[..*span as usize])
+        .map_err(|f| f.to_string())?;
+    let metadata = match *meta {
+        Some((va, size)) => {
+            let mut m = vec![0u8; size as usize];
+            users
+                .read(slot, va, &mut m)
+                .map_err(|f| format!("the metadata at {va:#x}: {f}"))?;
+            m
+        }
+        None => Vec::new(),
+    };
+    let second = second_plane_bytes(users, slot, plane)?;
+    let mut h = Vec::new();
+    // Each of the three starts a range of its own.
+    for mut read in [&guest[..*span as usize], &metadata, &second] {
+        while !read.is_empty() {
+            let len = lens.next().unwrap_or(read.len());
+            let (part, rest) = read.split_at(len.min(read.len()));
+            h.extend_from_slice(&texcache::hash(part).to_le_bytes());
+            read = rest;
+        }
+    }
+    let undefined = tree.resolve_compression(&mut guest, &metadata)?;
+    note_undefined_tiles(t.texture.address, undefined);
+    let mut host = tree.to_host(&guest);
+    if let Some((_, tree)) = plane {
+        host.extend(tree.to_host(&second));
+    }
+    Ok((
+        match t.image.format.decoded {
+            Some(d) => d.decode_host(tree, &host),
+            None => host,
+        },
+        texcache::hash(&h),
+    ))
+}
+
+/// G448: the host form of an upload's texture as guest memory holds it
+/// now, after a draw of the pass stored there.
+fn convert_again(users: &mut UserVm, slot: u32, upload: &Upload) -> Result<Vec<u8>, String> {
+    let t = upload.source.as_ref().ok_or("an upload of no texture")?;
+    let what = |e: String| {
+        format!(
+            "the texture at {:#x}, which an earlier draw of the pass wrote (G448): {e}",
+            t.texture.address
+        )
+    };
+    if upload.image.samples > 1 {
+        return Err(what("a multisampled one is not converted again".into()));
+    }
+    let tree = t.texture.read_tree().map_err(what)?;
+    let plane = super::texture::second_plane(&t.descriptor, &t.texture).map_err(what)?;
+    let parts = TextureParts {
+        tree: &tree,
+        span: super::texture::read_span(&t.descriptor, &t.texture, &tree),
+        meta: metadata_span(&t.texture, &tree).map_err(what)?,
+        plane: &plane,
+    };
+    let (host, _) = convert_texture(users, slot, t, &parts, std::iter::empty()).map_err(what)?;
+    if host.len() != upload.host.len() {
+        return Err(what(format!(
+            "{} bytes in place of {}",
+            host.len(),
+            upload.host.len()
+        )));
+    }
+    Ok(host)
 }
 
 /// The guest's bytes of the second plane `plane` of a texture (G52), from
@@ -2240,6 +2324,8 @@ struct DrawBuffers {
     /// image, and for each shader of the plan the view of each texture it
     /// samples and each of its samplers, in the order of its bindings.
     texture_staging: vk::Buffer,
+    /// G448: where each texture's bytes are in that buffer, mapped.
+    texture_maps: Vec<*mut u8>,
     textures: Vec<SampledImage>,
     shader_views: Vec<Vec<vk::ImageView>>,
     shader_samplers: Vec<Vec<vk::Sampler>>,
@@ -2272,6 +2358,14 @@ struct DrawBuffers {
     probes: Vec<Option<(*mut u8, usize)>>,
     /// GZ24: the pass is a probe's: colour, depth and stencil writes off.
     probe: bool,
+}
+
+/// G448: for each draw the textures that are converted again before it
+/// ([`Plan::refreshes`]), and what writes their bytes as guest memory holds
+/// them now into the job's texture buffer.
+struct Refresh<'a> {
+    before: &'a [Vec<usize>],
+    convert: &'a mut dyn FnMut(&[usize]) -> VkResult<()>,
 }
 
 /// Which pass a render is (GZ24): the job's, or the probe of its draws
@@ -5574,7 +5668,28 @@ impl Gpu {
             })
             .and_then(|buffers| {
                 // GD30 of GZ32l: how the render runs past its budget.
-                let mode = plan.map(|p| p.render_parts(probe));
+                // G448: a probe's draws store nothing.
+                let refreshes = match plan {
+                    Some(p) if !probe => {
+                        let uses: Vec<Vec<usize>> = textures
+                            .of_shader
+                            .iter()
+                            .zip(&textures.of_table)
+                            .map(|(own, table)| own.iter().chain(table).copied().collect())
+                            .collect();
+                        let spans: Vec<_> =
+                            textures.uploads.iter().map(|u| u.spans.clone()).collect();
+                        p.refreshes(&uses, &spans)
+                    }
+                    _ => Vec::new(),
+                };
+                let refreshed = refreshes.iter().any(|r| !r.is_empty());
+                let mode = plan.map(|p| match refreshed {
+                    true => draw::RenderParts::Never(
+                        "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
+                    ),
+                    false => p.render_parts(probe),
+                });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
                 // The runs of the render's draws so far, and GD33 of GS1 the
@@ -5619,6 +5734,22 @@ impl Gpu {
                         }
                     }
                     let run = std::time::Instant::now();
+                    let mut convert = |uploads: &[usize]| {
+                        // The stores in the copies of pages that are not
+                        // imported, first.
+                        if let Some(t) = &tables {
+                            write_back_copies(users, t, &mut before)?;
+                        }
+                        for &u in uploads {
+                            let host = convert_again(users, slot, &textures.uploads[u])?;
+                            std::ptr::copy_nonoverlapping(
+                                host.as_ptr(),
+                                buffers.texture_maps[u],
+                                host.len(),
+                            );
+                        }
+                        Ok(())
+                    };
                     let rendered = self.record_and_wait(
                     targets,
                     &offsets,
@@ -5662,6 +5793,10 @@ impl Gpu {
                                 super::cdm::thread_most_steps(steps_most(status))
                             })
                         },
+                    }),
+                    refreshed.then_some(Refresh {
+                        before: &refreshes,
+                        convert: &mut convert,
                     }),
                 )?;
                     self.run_ns += run.elapsed().as_nanos() as u64;
@@ -6051,6 +6186,108 @@ impl Gpu {
         steps_refusal(plan, &words, thread_steps, part)
     }
 
+    /// Submit the render's command buffer `cb` and wait for the device,
+    /// with no limit of time: a job is done when the call returns
+    /// (queue.rs). The host time of the submission (#1889) and the
+    /// device's (#1928), which size the budget of the draws' steps.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device that records outside a
+    /// rendering, and its [`RENDER_TIMESTAMPS`] start was written.
+    unsafe fn submit_and_wait(
+        &self,
+        cb: vk::CommandBuffer,
+    ) -> VkResult<super::cdm::SubmissionTime> {
+        let d = &self.device;
+        // SAFETY: the function's contract.
+        unsafe {
+            self.time_to(cb, RENDER_TIMESTAMPS);
+            d.end_command_buffer(cb)
+                .map_err(vkerr("vkEndCommandBuffer"))?;
+            let started = std::time::Instant::now();
+            d.queue_submit(
+                self.queue,
+                &[vk::SubmitInfo::default().command_buffers(&[cb])],
+                self.fence,
+            )
+            .map_err(vkerr("vkQueueSubmit"))?;
+            let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+            let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            d.reset_fences(&[self.fence])
+                .map_err(vkerr("vkResetFences"))?;
+            waited.map_err(vkerr("vkWaitForFences"))?;
+            Ok(super::cdm::SubmissionTime {
+                host_ns,
+                device_ns: self.timed(RENDER_TIMESTAMPS)?,
+            })
+        }
+    }
+
+    /// G448: copy the textures `uploads` of the job from its texture buffer
+    /// into their host images again, which the draws before this one
+    /// sampled.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device that records outside a
+    /// rendering, and the images were filled by an earlier one.
+    unsafe fn upload_again(&self, cb: vk::CommandBuffer, buffers: &DrawBuffers, uploads: &[usize]) {
+        let shaders =
+            vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER;
+        let sampled = (
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::AccessFlags::SHADER_READ,
+            shaders,
+        );
+        let filled = (
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::AccessFlags::TRANSFER_WRITE,
+            vk::PipelineStageFlags::TRANSFER,
+        );
+        for u in uploads {
+            let t = &buffers.textures[*u];
+            // SAFETY: the function's contract.
+            unsafe {
+                let to = |from: (_, _, _), to: (_, _, _)| {
+                    let barrier = vk::ImageMemoryBarrier::default()
+                        .image(t.image)
+                        .subresource_range(vk::ImageSubresourceRange {
+                            aspect_mask: t.aspect,
+                            base_mip_level: 0,
+                            level_count: t.levels,
+                            base_array_layer: 0,
+                            layer_count: t.layers,
+                        })
+                        .old_layout(from.0)
+                        .new_layout(to.0)
+                        .src_access_mask(from.1)
+                        .dst_access_mask(to.1)
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+                    self.device.cmd_pipeline_barrier(
+                        cb,
+                        from.2,
+                        to.2,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[barrier],
+                    );
+                };
+                to(sampled, filled);
+                self.device.cmd_copy_buffer_to_image(
+                    cb,
+                    buffers.texture_staging,
+                    t.image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &t.copies,
+                );
+                to(filled, sampled);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_and_wait(
         &mut self,
@@ -6069,6 +6306,7 @@ impl Gpu {
         pool: &mut vk::DescriptorPool,
         queries: &mut vk::QueryPool,
         parts: Option<PartsRun>,
+        mut refresh: Option<Refresh<'_>>,
     ) -> VkResult<Rendered> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -7344,6 +7582,7 @@ impl Gpu {
                 // submission, the host images kept between them; the
                 // write-back's read runs once, after the last part.
                 let mut budget = self.render_steps;
+                let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
                 let forced = self.forced_parts();
                 let mut region = parts.map(|run| {
@@ -7581,6 +7820,36 @@ impl Gpu {
                             // GL driver may draw again from the captured
                             // buffer in the same job.
                             let copied = &plan.shaders[draw.fs].tile_copies;
+                            // G448: the textures that an earlier draw wrote
+                            // by address, from guest memory again.
+                            if let Some(r) = &mut refresh
+                                && !r.before[n].is_empty()
+                            {
+                                d.cmd_end_rendering(cb);
+                                self.store_barrier(cb);
+                                shader_writes(
+                                    vk::AccessFlags::HOST_READ,
+                                    vk::PipelineStageFlags::HOST,
+                                );
+                                let took = self.submit_and_wait(cb)?;
+                                before_refresh = Some(match before_refresh {
+                                    Some(sum) => took.after(sum),
+                                    None => took,
+                                });
+                                self.deadline_checked(&format!(
+                                    "draw {n}, which samples what an earlier draw stored (G448)"
+                                ))?;
+                                (r.convert)(&r.before[n])?;
+                                d.begin_command_buffer(
+                                    cb,
+                                    &vk::CommandBufferBeginInfo::default()
+                                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                                )
+                                .map_err(vkerr("vkBeginCommandBuffer"))?;
+                                self.time_from(cb, RENDER_TIMESTAMPS);
+                                self.upload_again(cb, buffers, &r.before[n]);
+                                d.cmd_begin_rendering(cb, &again);
+                            }
                             if plan.resumes_before(n) || !copied.is_empty() {
                                 d.cmd_end_rendering(cb);
                                 self.store_barrier(cb);
@@ -7666,25 +7935,7 @@ impl Gpu {
                     let run = parts.expect("a region is a part of a render in parts");
                     let (plan, buffers) = draws.expect("a render in parts has draws");
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
-                    self.time_to(cb, RENDER_TIMESTAMPS);
-                    d.end_command_buffer(cb)
-                        .map_err(vkerr("vkEndCommandBuffer"))?;
-                    let started = std::time::Instant::now();
-                    d.queue_submit(
-                        self.queue,
-                        &[vk::SubmitInfo::default().command_buffers(&[cb])],
-                        self.fence,
-                    )
-                    .map_err(vkerr("vkQueueSubmit"))?;
-                    let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
-                    let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                    d.reset_fences(&[self.fence])
-                        .map_err(vkerr("vkResetFences"))?;
-                    waited.map_err(vkerr("vkWaitForFences"))?;
-                    let took = super::cdm::SubmissionTime {
-                        host_ns,
-                        device_ns: self.timed(RENDER_TIMESTAMPS)?,
-                    };
+                    let took = self.submit_and_wait(cb)?;
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
                         let mut got = vec![0u64; query_count as usize];
@@ -7908,30 +8159,12 @@ impl Gpu {
                     &[],
                     &[],
                 );
-                self.time_to(cb, RENDER_TIMESTAMPS);
-                d.end_command_buffer(cb)
-                    .map_err(vkerr("vkEndCommandBuffer"))?;
-                let buffers = [cb];
-                let started = std::time::Instant::now();
-                d.queue_submit(
-                    self.queue,
-                    &[vk::SubmitInfo::default().command_buffers(&buffers)],
-                    self.fence,
-                )
-                .map_err(vkerr("vkQueueSubmit"))?;
-                // A job is done when the call returns (queue.rs): wait for
-                // the device, with no limit of time.
-                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
-                // #1889: the host time of the submission, and #1928 the
-                // device's, which sizes the budget of the draws' steps.
-                let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                d.reset_fences(&[self.fence])
-                    .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))?;
+                let took = self.submit_and_wait(cb)?;
                 Ok(Rendered {
-                    took: super::cdm::SubmissionTime {
-                        host_ns,
-                        device_ns: self.timed(RENDER_TIMESTAMPS)?,
+                    // G448: with the submissions before a refresh.
+                    took: match before_refresh {
+                        Some(sum) => took.after(sum),
+                        None => took,
                     },
                     queries: sums,
                     part: parts.map(|_| part),
@@ -8612,6 +8845,7 @@ impl Gpu {
                         staging.map.add(*at as usize),
                         u.host.len(),
                     );
+                    out.texture_maps.push(staging.map.add(*at as usize));
                 }
                 out.texture_staging = staging.buffer;
                 extra.push(staging);

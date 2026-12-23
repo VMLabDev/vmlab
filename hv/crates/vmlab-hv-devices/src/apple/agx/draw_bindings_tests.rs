@@ -894,3 +894,34 @@ fn the_last_word_that_the_size_of_an_index_list_names_is_read() {
     assert_eq!(run(12, 16, 12).unwrap(), short);
     assert_eq!(run(16, 16, 12), Err("a fault"));
 }
+
+/// G448 (card #3028): the uploads that are made again before a draw are
+/// those it samples whose memory an earlier draw stored to, each once for
+/// a store, not the storing draw's own and not one beside the memory.
+#[test]
+fn a_texture_that_a_draw_stored_is_made_again_before_a_later_draw_samples_it() {
+    use super::draw::Plan;
+    use super::probe_set_tests::{a_draw, shader};
+    let mut store = shader(false, false);
+    store.written = vec![0x1000..0x1100, 0x8000..0x8100];
+    let plan = Plan {
+        shaders: vec![shader(false, false), store, shader(false, false)],
+        draws: [2, 1, 2, 2, 1, 1, 2].map(|fs| a_draw(0, fs)).to_vec(),
+        zs: None,
+        occlusion_base: 0,
+        places: Vec::new(),
+    };
+    // Upload 0 has its second plane in the memory, 1 ends before it and 2
+    // starts behind it; the storing shader samples 0 itself.
+    let spans = [
+        vec![0x4000..0x5000, 0x10ff..0x1200],
+        vec![0x0f00..0x1000, 0x7f00..0x8000],
+        vec![0x1100..0x1200, 0x8100..0x8200],
+    ];
+    let uses = [vec![], vec![0], vec![0, 1, 2]];
+    let none = Vec::<usize>::new;
+    assert_eq!(
+        plan.refreshes(&uses, &spans),
+        [none(), none(), vec![0], none(), none(), vec![0], vec![0]]
+    );
+}

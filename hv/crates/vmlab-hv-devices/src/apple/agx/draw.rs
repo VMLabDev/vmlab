@@ -274,6 +274,10 @@ pub struct Shader {
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
     pub stores: bool,
+    /// G448: the guest memory of the images a fragment shader writes by
+    /// address ([`written_images`]), which a later draw of the pass may
+    /// sample ([`Plan::refreshes`]).
+    pub written: Vec<Range<u64>>,
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
@@ -355,6 +359,7 @@ impl Shader {
             steps: false,
             point_check: false,
             stores: false,
+            written: Vec::new(),
             probe: None,
             dependence: translate::Dependence::default(),
             table: Vec::new(),
@@ -1142,6 +1147,41 @@ impl Plan {
     /// stores visible to the draws after it.
     pub fn resumes_before(&self, n: usize) -> bool {
         n > 0 && n <= self.draws.len() && self.shaders[self.draws[n - 1].vs].stores
+    }
+
+    /// G448: for each draw the uploads whose memory a fragment shader of an
+    /// earlier draw of the pass wrote by address since they were made.
+    /// `of_shader` gives the uploads each shader samples and `spans` the
+    /// guest memory each upload was made from. On the M1 a texture is
+    /// memory, so a draw reads what an earlier draw stored there: macOS's
+    /// window server saves the background under the corners of a window
+    /// into an image, draws the window over it and puts the corners back
+    /// from the image, in one pass. The host samples a copy, which is made
+    /// again before such a draw.
+    pub fn refreshes(
+        &self,
+        of_shader: &[Vec<usize>],
+        spans: &[Vec<Range<u64>>],
+    ) -> Vec<Vec<usize>> {
+        let mut stale = vec![false; spans.len()];
+        self.draws
+            .iter()
+            .map(|d| {
+                let mut again = Vec::new();
+                for u in of_shader[d.vs].iter().chain(&of_shader[d.fs]) {
+                    if std::mem::take(&mut stale[*u]) {
+                        again.push(*u);
+                    }
+                }
+                let written = &self.shaders[d.fs].written;
+                for (stale, spans) in stale.iter_mut().zip(spans) {
+                    *stale |= spans
+                        .iter()
+                        .any(|s| written.iter().any(|w| w.start < s.end && s.start < w.end));
+                }
+                again
+            })
+            .collect()
     }
 
     /// How the render of the job runs past its budget of steps (GD30 and
@@ -3195,6 +3235,8 @@ fn build(
         fragment.sampler_heap,
         &format!("{what} at {va:#x}"),
     )?;
+    let written =
+        written_images(&bindings, &program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     // GZ24: the table's images, element `i` the texture of key `i`.
     let TableParts {
         textures: table_uses,
@@ -3204,7 +3246,7 @@ fn build(
         Some(table) => table_parts(
             i,
             table,
-            &written_images(&bindings, &program).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
+            &written,
             &bindings.computed_loads,
             &format!("{what} at {va:#x}"),
         )?,
@@ -3249,6 +3291,10 @@ fn build(
         steps: i.counts_steps,
         point_check: i.checks_point_size,
         stores: i.stores,
+        written: match stage {
+            Stage::Vertex => Vec::new(),
+            _ => written,
+        },
         probe: (computed == Computed::Probe).then_some(source),
         dependence,
         table: table_uses,
