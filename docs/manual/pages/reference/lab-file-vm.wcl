@@ -434,6 +434,13 @@ SRC
     `vram`. Online snapshots are refused, as for every accelerated GPU on
     vmlab-hv; offline snapshots are not affected.
   DOC
+  p <<DOC
+    On the `macos-m1` profile the same block brings the login window and the
+    desktop of macOS: the jobs are those of Apple's own GPU driver, and vmlab
+    adds what Apple's display driver needs. A host GPU without Vulkan 1.3
+    ends the start before the guest runs. [Templates](guide_templates) says
+    what works on that machine and what does not.
+  DOC
   code wcl { source = <<'SRC'
 vm "mac" {
   template = "scratch"

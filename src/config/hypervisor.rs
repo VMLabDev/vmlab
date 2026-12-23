@@ -1096,14 +1096,15 @@ pub fn qemu_refusals(machine: MachineCfg<'_>, selection: &HypervisorSelection) -
 /// on either hypervisor, by [`crate::usb::snapshot_refusal`].
 ///
 /// macOS on the Apple M1 machine (phase macos-m1, A7) takes no online
-/// snapshot until the state of every coprocessor model it talks to is in
-/// the snapshot.
+/// snapshot: what the GPU's renderer holds between two jobs is not in one,
+/// and no restore of a VM of vmlab has been proven, with or without a GPU.
 pub fn vmlab_online_snapshot_refusal(hardware: &ResolvedVm) -> Option<String> {
     if crate::config::model::is_macos_m1(hardware.board, hardware.profile.as_deref()) {
         return Some(format!(
-            "\"{}\" is macOS on the Apple M1 machine, whose coprocessor models do not keep \
-             their state in a snapshot yet (phase macos-m1, A7) — stop the machine and take an \
-             offline snapshot instead",
+            "\"{}\" is macOS on the Apple M1 machine: a snapshot does not hold what the \
+             renderer of its GPU model keeps between jobs, and no restore of such a VM is \
+             proven yet (phase macos-m1, A7) — stop the machine and take an offline snapshot \
+             instead",
             hardware.name
         ));
     }

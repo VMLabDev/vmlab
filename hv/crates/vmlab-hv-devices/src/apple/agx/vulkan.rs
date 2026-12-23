@@ -3548,6 +3548,19 @@ impl Gpu {
         // handles of this instance; every object is destroyed on failure
         // or by Drop.
         unsafe {
+            let (entry, instance) = Self::instance()?;
+            Self::device(entry, instance, node, memory, mode)
+        }
+    }
+
+    /// The Vulkan loader and an instance of it.
+    ///
+    /// # Safety
+    ///
+    /// The caller destroys the instance before it drops the entry.
+    unsafe fn instance() -> VkResult<(ash::Entry, ash::Instance)> {
+        // SAFETY: the loader is called with structures ash builds.
+        unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default()
                 .application_name(c"vmlab-hv apple/agx")
@@ -3558,7 +3571,31 @@ impl Gpu {
                     None,
                 )
                 .map_err(vkerr("vkCreateInstance"))?;
-            Self::device(entry, instance, node, memory, mode)
+            Ok((entry, instance))
+        }
+    }
+
+    /// Whether the renderer can open the device of `node`, before a machine
+    /// runs (card #3019): the device is there and has what GH1 and GH2 ask.
+    /// Nothing of the guest is touched, and the device is closed again.
+    pub fn check(node: &Node) -> VkResult<()> {
+        // SAFETY: handles of this instance; the instance is destroyed on
+        // failure, and otherwise neither it nor its entry is dropped.
+        unsafe {
+            let (entry, instance) = Self::instance()?;
+            match Self::select(&instance, node) {
+                Ok(selected) => {
+                    selected.device.destroy_device(None);
+                    // The drivers stay loaded for the open that follows: to
+                    // unload one under its own threads can crash (#2322).
+                    std::mem::forget((entry, instance));
+                    Ok(())
+                }
+                Err(why) => {
+                    instance.destroy_instance(None);
+                    Err(why)
+                }
+            }
         }
     }
 
