@@ -21,7 +21,7 @@ use super::render_tests::{
 use super::target;
 use super::texture::{Dimension, Texture, encode_texture};
 use super::uat::{self, UserVm};
-use super::vulkan::{KernelParts, VulkanRenderer};
+use super::vulkan::{KernelParts, MAX_KEPT_IMAGES, VulkanRenderer};
 
 /// The image's VA, and the RAM behind it: its pages in reverse order, so that
 /// no two of them are adjacent.
@@ -47,6 +47,7 @@ struct Job {
     scene: Scene,
     users: UserVm,
     tree: Miptree,
+    image: WrittenImage,
 }
 
 impl Job {
@@ -100,31 +101,19 @@ impl Job {
             address: IMAGE_VA,
             shape,
         };
-        let texture = encode_texture(&Texture {
-            dimension: Dimension::D2,
-            channels,
-            kind,
-            swizzle: [0, 1, 2, 3],
-            srgb: false,
-            first_level: 0,
-            last_level: 0,
-            address: IMAGE_VA,
-            acceleration: None,
-            sparse: false,
-            shape,
-        });
         let users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-        let job = Self { scene, users, tree };
-        // Image 0 of the GL driver: its texture descriptor at slot 0 and
-        // its PBE descriptor at slot 1, in `OUT`'s second page.
-        let heap = OUT_VA + uat::PAGE;
-        let descriptors = [texture, encode_pbe(&image)].concat();
-        job.write_user(heap, &descriptors);
+        let job = Self {
+            scene,
+            users,
+            tree,
+            image,
+        };
+        job.view(&image);
         let (code, main) = img_program("read_write");
         let code_va = CS_USC + 0x40;
         let mut list = vec![target::usc::SHADER, 0];
         list.extend(((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
-        list.extend(target::encode_texture_word(0, 2, heap));
+        list.extend(target::encode_texture_word(0, 2, OUT_VA + uat::PAGE));
         list.extend([target::usc::REGISTERS, 0x01, 0, 0]);
         list.extend([target::usc::NO_PRESHADER, 0]);
         job.write_user(CS_USC, &list);
@@ -134,7 +123,28 @@ impl Job {
         job
     }
 
-    /// Write `bytes`, inside one page, at `va` of the job's context.
+    /// Make `image` the one that the kernel loads and stores: image 0 of the
+    /// GL driver, its texture descriptor at slot 0 and its PBE descriptor at
+    /// slot 1, in `OUT`'s second page.
+    fn view(&self, image: &WrittenImage) {
+        let texture = encode_texture(&Texture {
+            dimension: image.dimension,
+            channels: image.channels,
+            kind: image.kind,
+            swizzle: image.swizzle,
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address: image.address,
+            acceleration: None,
+            sparse: false,
+            shape: image.shape,
+        });
+        let descriptors = [texture, encode_pbe(image)].concat();
+        self.write_user(OUT_VA + uat::PAGE, &descriptors);
+    }
+
+    /// Write `bytes` at `va` of the job's context.
     fn write_user(&self, va: u64, bytes: &[u8]) {
         let mut users = UserVm::new(self.scene.memory.clone(), fuzzing::TTBS);
         users.write(fuzzing::VM_SLOT, va, bytes).unwrap();
@@ -152,20 +162,12 @@ impl Job {
     /// Write guest memory from byte `at` of the image, as the guest's CPU
     /// does: not through the GPU, and with no word to the renderer.
     fn write(&self, at: usize, bytes: &[u8]) {
-        let mut done = 0;
-        while done < bytes.len() {
-            let va = IMAGE_VA + (at + done) as u64;
-            let take = ((uat::PAGE - va % uat::PAGE) as usize).min(bytes.len() - done);
-            self.scene
-                .memory
-                .write_slice(&bytes[done..done + take], GuestAddress(image_phys(va)))
-                .unwrap();
-            done += take;
-        }
+        self.write_user(IMAGE_VA + at as u64, bytes);
     }
 
     /// The image's bytes in guest memory.
     fn read(&mut self) -> Vec<u8> {
+        self.users.begin_job(fuzzing::VM_SLOT).unwrap();
         let mut out = vec![0u8; self.tree.size as usize];
         self.users
             .read(fuzzing::VM_SLOT, IMAGE_VA, &mut out)
@@ -189,6 +191,247 @@ impl Job {
             .unwrap_or_else(|e| panic!("{e}"));
         (started.elapsed(), renderer.kernel_parts())
     }
+
+    /// Run the job on `renderer`, and once more on a new one that has kept
+    /// nothing, from the same guest memory: both leave the same bytes there.
+    fn check(&mut self, renderer: &mut VulkanRenderer, what: &str) -> KernelParts {
+        let before = self.read();
+        let (_, parts) = self.run(renderer);
+        let got = self.read();
+        self.write(0, &before);
+        let mut fresh = self.renderer().unwrap();
+        let (_, all) = self.run(&mut fresh);
+        assert_eq!(all.kept, 0);
+        assert!(self.read() == got, "{what}: not the bytes of a new renderer");
+        assert!(got != before, "{what}: the job changed nothing");
+        eprintln!("{what}: {parts}");
+        parts
+    }
+}
+
+/// The layouts of the image, and its size: past the tiles of a page and past
+/// the rows of a band, small enough for a build with no optimisation.
+const LAYOUTS: [Tiling; 3] = [Tiling::Gpu, Tiling::Linear, Tiling::Twiddled];
+const SIDES: (u32, u32) = (150, 170);
+
+fn small(tiling: Tiling) -> Job {
+    let job = Job::new(tiling, 8, SIDES.0, SIDES.1);
+    job.launch([64, 48, 1]);
+    job
+}
+
+/// A second job takes the image that the first left, uploads nothing where no
+/// one wrote the image between them, and gives the same bytes.
+#[test]
+fn a_job_takes_the_image_that_the_job_before_it_left() {
+    for tiling in LAYOUTS {
+        let mut job = small(tiling);
+        let Some(mut renderer) = job.renderer() else {
+            return;
+        };
+        let first = job.check(&mut renderer, "the first job");
+        assert_eq!((first.images, first.kept), (1, 0));
+        assert_eq!(first.uploaded, job.tree.host_size() as usize);
+        for _ in 0..2 {
+            let next = job.check(&mut renderer, "a later job");
+            assert_eq!((next.images, next.kept, next.uploaded), (1, 1, 0));
+            // The 48 rows that the launch writes, and no other.
+            assert_eq!(next.stored, 48 * SIDES.0 as usize * 8);
+        }
+        // A launch of fewer rows stores fewer.
+        job.launch([64, 8, 1]);
+        let few = job.check(&mut renderer, "a job of 8 rows");
+        assert_eq!(few.stored, 8 * SIDES.0 as usize * 8);
+        // GD7: nothing is kept across a reset.
+        assert_eq!(renderer.kept_images(), Some(1));
+        renderer.reset();
+        assert_eq!(renderer.kept_images(), Some(0));
+        assert_eq!(job.check(&mut renderer, "after a reset").kept, 0);
+    }
+}
+
+/// A write of the guest's CPU between two jobs is seen, whichever byte of the
+/// image it changes: no one tells the renderer of it.
+#[test]
+fn a_write_of_the_guests_cpu_between_two_jobs_is_seen() {
+    for tiling in LAYOUTS {
+        let mut job = small(tiling);
+        let Some(mut renderer) = job.renderer() else {
+            return;
+        };
+        job.check(&mut renderer, "the first job");
+        // One byte of the first and the last pixel that the launch loads, and
+        // of one in the middle.
+        for (x, y) in [(0, 0), (63, 47), (30, 20)] {
+            let at = job.tree.offset(0, 0, x, y) as usize;
+            let byte = job.read()[at];
+            job.write(at, &[byte ^ 1]);
+            let parts = job.check(&mut renderer, &format!("{tiling:?}: a byte of ({x}, {y})"));
+            assert_eq!(parts.kept, 1);
+            assert!(parts.uploaded > 0);
+        }
+        // The last pixel, which no launch loads: it stays as the CPU wrote it.
+        let last = job.tree.offset(0, 0, SIDES.0 - 1, SIDES.1 - 1) as usize;
+        job.write(last, &[0x11; 8]);
+        job.check(&mut renderer, "the last pixel");
+        assert_eq!(job.read()[last..last + 8], [0x11; 8]);
+        // All of it.
+        let all = pattern(job.tree.size as usize, 77);
+        job.write(0, &all);
+        let parts = job.check(&mut renderer, "every byte");
+        assert_eq!(parts.uploaded, job.tree.host_size() as usize);
+    }
+}
+
+/// A write by another mapping of guest RAM than the renderer's own, as a
+/// device in another process or the display would make it, is seen too.
+#[test]
+fn a_write_by_another_mapping_of_the_ram_between_two_jobs_is_seen() {
+    use std::os::unix::fs::FileExt;
+    use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
+    let mut job = small(Tiling::Gpu);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    job.check(&mut renderer, "the first job");
+    let at = job.tree.offset(0, 0, 9, 33);
+    let phys = image_phys(IMAGE_VA + at);
+    let region = job.scene.memory.find_region(GuestAddress(phys)).unwrap();
+    let file = region.file_offset().unwrap();
+    let place = file.start() + phys - region.start_addr().0;
+    file.file().write_all_at(&[0x21; 8], place).unwrap();
+    assert_eq!(job.read()[at as usize..at as usize + 8], [0x21; 8]);
+    let parts = job.check(&mut renderer, "a write through the file");
+    assert!(parts.kept == 1 && parts.uploaded > 0);
+}
+
+/// What another job of the GPU wrote is seen: a compute job through a view of
+/// another format, whose image is kept beside the first, and a render pass
+/// with the image as its target.
+#[test]
+fn a_write_of_another_job_between_two_jobs_is_seen() {
+    use super::target::{Format, Layout, Target};
+    use super::vulkan::Program;
+    let mut job = small(Tiling::Gpu);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    let first = job.image;
+    // The same texels as two floats of 32 bits.
+    let other = WrittenImage {
+        channels: 0x31,
+        ..first
+    };
+    job.check(&mut renderer, "the first view");
+    for (view, what) in [(other, "the other view"), (first, "the first view again")] {
+        job.view(&view);
+        job.check(&mut renderer, what);
+    }
+    assert_eq!(renderer.kept_images(), Some(2));
+    for (view, what) in [(other, "the other view"), (first, "the first view")] {
+        job.view(&view);
+        let parts = job.check(&mut renderer, what);
+        assert!(parts.kept == 1 && parts.uploaded > 0, "{what}: {parts}");
+    }
+    // The render pass draws over the whole target.
+    let (width, height) = SIDES;
+    let format = Format::Rgba16Float;
+    let target = Target::plain(0, format, Layout::GpuTiled, width, height, IMAGE_VA);
+    let before = job.read();
+    job.users.begin_job(fuzzing::VM_SLOT).unwrap();
+    let program = Program::Test { word: IMAGE_VA };
+    renderer
+        .render_with(&mut job.users, fuzzing::VM_SLOT, &[target], program)
+        .unwrap();
+    assert!(job.read() != before);
+    let parts = job.check(&mut renderer, "after a render pass");
+    assert!(parts.kept == 1 && parts.uploaded > 0);
+}
+
+/// A page of the image that the guest maps to other memory between two jobs
+/// is read from there, and an image with a page that no longer maps fails the
+/// job as before, and is not kept.
+#[test]
+fn a_page_that_moves_between_two_jobs_is_seen() {
+    let mut job = small(Tiling::Gpu);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    job.check(&mut renderer, "the first job");
+    let entry = GuestAddress(OUT_L0 + ((IMAGE_VA >> 14) & 0x7ff) * 8);
+    let old: u64 = job.scene.memory.read_obj(entry).unwrap();
+    // The first page, to one behind the image that holds other bytes.
+    let moved = image_phys(IMAGE_VA + 200 * uat::PAGE);
+    let bytes = pattern(uat::PAGE as usize, 5);
+    let memory = job.scene.memory.clone();
+    memory.write_slice(&bytes, GuestAddress(moved)).unwrap();
+    memory.write_obj(moved | 3 | (1 << 10), entry).unwrap();
+    let parts = job.check(&mut renderer, "a page elsewhere");
+    assert!(parts.kept == 1 && parts.uploaded > 0);
+    memory.write_obj(0u64, entry).unwrap();
+    job.users.begin_job(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut job.users).unwrap_err();
+    assert_eq!(renderer.kept_images(), Some(0));
+    memory.write_obj(old, entry).unwrap();
+    assert_eq!(job.check(&mut renderer, "mapped again").kept, 0);
+}
+
+/// The images kept have a limit (GR8): the ones used last stay.
+#[test]
+fn the_kept_images_have_a_limit() {
+    let mut job = Job::new(Tiling::Linear, 8, 16, 8);
+    job.launch([16, 8, 1]);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    let views = MAX_KEPT_IMAGES as u64 + 3;
+    let at = |n: u64| WrittenImage {
+        address: IMAGE_VA + n * uat::PAGE,
+        ..job.image
+    };
+    let views: Vec<_> = (0..views).map(at).collect();
+    for (n, view) in views.iter().enumerate() {
+        job.view(view);
+        assert_eq!(job.run(&mut renderer).1.kept, 0);
+        let kept = (n + 1).min(MAX_KEPT_IMAGES);
+        assert_eq!(renderer.kept_images(), Some(kept));
+    }
+    job.view(views.last().unwrap());
+    assert_eq!(job.run(&mut renderer).1.kept, 1);
+    job.view(&views[0]);
+    assert_eq!(job.run(&mut renderer).1.kept, 0);
+}
+
+/// `UserVm::refresh` reads every byte again and names the pieces of pages
+/// that changed, those that follow one another as one.
+#[test]
+fn a_refresh_names_what_changed() {
+    let mut job = small(Tiling::Gpu);
+    let page = uat::PAGE as usize;
+    let va = IMAGE_VA + 100;
+    let mut kept = vec![0; 4 * page];
+    job.users
+        .read(fuzzing::VM_SLOT, va, &mut kept)
+        .unwrap();
+    let mut refresh = |job: &mut Job| {
+        let changed = job.users.refresh(fuzzing::VM_SLOT, va, &mut kept).unwrap();
+        let mut now = vec![0; 4 * page];
+        job.users.read(fuzzing::VM_SLOT, va, &mut now).unwrap();
+        assert!(kept == now);
+        changed
+    };
+    assert_eq!(refresh(&mut job), []);
+    // Outside: the byte before, and the one after.
+    job.write(99, &[0xff]);
+    job.write(100 + 4 * page, &[0xff]);
+    assert_eq!(refresh(&mut job), []);
+    job.write(100, &[0xff]);
+    job.write(100 + 4 * page - 1, &[0xff]);
+    let (first, last) = (0..page - 100, 4 * page - 100..4 * page);
+    assert_eq!(refresh(&mut job), [first, last]);
+    // Two pages that follow one another.
+    job.write(2 * page - 1, &[0xfe, 0xfd]);
+    assert_eq!(refresh(&mut job), [page - 100..3 * page - 100]);
 }
 
 /// What a compute job costs by part, at the size of the display and of the

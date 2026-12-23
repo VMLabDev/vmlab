@@ -731,6 +731,18 @@ impl VulkanRenderer {
         slot: u32,
         targets: &[Target],
     ) -> Result<(std::time::Duration, std::time::Duration), String> {
+        self.render_with(users, slot, targets, Program::Preserve)
+    }
+
+    /// [`VulkanRenderer::preserve`] with `program` in place of none.
+    #[cfg(test)]
+    pub(super) fn render_with(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        targets: &[Target],
+        program: Program,
+    ) -> Result<(std::time::Duration, std::time::Duration), String> {
         self.open()?;
         let gpu = self.gpu.as_mut().expect("open");
         let extent = targets.iter().fold((u32::MAX, u32::MAX), |(w, h), t| {
@@ -745,7 +757,7 @@ impl VulkanRenderer {
             extent,
             samples,
             1,
-            Program::Preserve,
+            program,
             None,
             None,
             &Textures::default(),
@@ -10029,7 +10041,7 @@ impl Gpu {
 
 #[path = "vulkan_kernels.rs"]
 mod kernels;
-pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts};
+pub use kernels::{MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts};
 
 impl Drop for Gpu {
     fn drop(&mut self) {

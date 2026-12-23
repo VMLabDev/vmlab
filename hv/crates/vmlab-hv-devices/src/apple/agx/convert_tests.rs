@@ -141,6 +141,35 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         let mut back = other[..size].to_vec();
         tree.to_guest(&host, &mut back);
         assert!(back == want, "{shape:?}: to_guest, or the padding");
+        // The bands of each level hold its rows, each once, their elements in
+        // the bytes that the band names (card #3001).
+        let mut back = other[..size].to_vec();
+        for level in 0..tree.levels.len() as u32 {
+            let bands = tree.bands(level);
+            let mut end = 0;
+            for band in &bands.list {
+                assert_eq!(band.host.start, end, "{shape:?}");
+                end = band.host.end;
+                let from = tree.host_offset(level) as usize;
+                let part = &host[from + band.host.start..from + band.host.end];
+                // Nothing outside the band's bytes is read or written.
+                let mut only = vec![0u8; band.guest.end];
+                only[band.guest.clone()].copy_from_slice(&guest[band.guest.clone()]);
+                let mut rows = vec![0u8; part.len()];
+                tree.band_to_host(&bands, band, &only, &mut rows);
+                assert!(rows == part, "{shape:?}: level {level}, {band:?}");
+                for (y, row) in band.rows.clone().zip(part.chunks_exact(bands.row)) {
+                    tree.row_to_guest(&bands, band, y, row, &mut back[..band.guest.end]);
+                }
+            }
+            let next = tree.host_offset(level) as usize + end;
+            let level_end = match level as usize + 1 < tree.levels.len() {
+                true => tree.host_offset(level + 1) as usize,
+                false => host.len(),
+            };
+            assert_eq!(next, level_end, "{shape:?}: level {level}");
+        }
+        assert!(back == want, "{shape:?}: the rows of the bands");
         converted += 1;
     };
     for element in elements {
