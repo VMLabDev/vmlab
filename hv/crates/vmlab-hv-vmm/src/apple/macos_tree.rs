@@ -1697,6 +1697,12 @@ const DP_AUDIO_REASON: &str = "the machine has no model of the SIO coprocessor, 
      end, holding the registry busy (MS6b, as S29). The audio of a display link is no part \
      of a stage up to the goal line";
 
+/// The reason of the four rows of the analog audio (G363, card #3002).
+const AUDIO_REASON: &str = "the machine has no model of the audio DMA controller, the I2S \
+     clusters and the converters. The audio is no part of a stage up to the goal line, and \
+     the kernel panics in the I2S driver when a program of the guest plays its first sound \
+     (G363). Without the audio device at its end an I2S cluster has nothing to play to";
+
 /// The reason of the row of the CPUs that the machine lacks (MS5f, card
 /// #2886, S36 of `MS5-REPORT.md`).
 const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, and starts \
@@ -1747,6 +1753,12 @@ const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, 
 /// interface ends its start and the registry is not held busy; without
 /// only the audio node's DMA properties the kernel stops with a data
 /// abort (run t2).
+///
+/// The rows of the four audio devices below the I2S clusters are G363
+/// (card #3002): 16 s after the first key press at the first window the
+/// kernel panicked in the I2S driver, in the process `coreaudiod`, right
+/// after accesses to the audio DMA controller, which has no model. Only
+/// the leaves go: the drivers of the clusters start as before.
 ///
 /// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
 /// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
@@ -1822,6 +1834,34 @@ pub const REMOVALS: &[Removal] = &[
                  Asahi driver, and Apple's GPU driver panics when it fails to stop that \
                  firmware for a recovery (S32)",
         when: When::NoGpu,
+    },
+    Removal {
+        parent: "/arm-io/mca0/mca0a",
+        node: "audio-loopback",
+        properties: &[],
+        reason: AUDIO_REASON,
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io/mca1/mca1a",
+        node: "audio-tas5770L-speaker",
+        properties: &[],
+        reason: AUDIO_REASON,
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io/mca3/mca3a",
+        node: "audio-codec-output",
+        properties: &[],
+        reason: AUDIO_REASON,
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io/mca3/mca3b",
+        node: "audio-codec-input",
+        properties: &[],
+        reason: AUDIO_REASON,
+        when: When::Always,
     },
     Removal {
         parent: "/cpus",
