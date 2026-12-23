@@ -624,6 +624,13 @@ pub fn render_plan(
             .with_context(context)?;
         if vmlab && plan.gpu.is_none() {
             let Some(first) = sysfs.render_gpus().into_iter().next() else {
+                // The Apple M1 machine runs on vmlab-hv alone (card #3019).
+                if gpu.mode == GpuMode::Agx {
+                    bail!(
+                        "the Apple M1's GPU (`agx`) renders through Vulkan on a host GPU, and \
+                         this host has no render node: it needs a GPU with a Vulkan driver"
+                    );
+                }
                 bail!(
                     "vmlab-hv renders `{}` on a host GPU's render node, and this host has \
                      none — {DECLARE_ONE}, or use hypervisor = \"qemu\"",
@@ -1205,6 +1212,29 @@ mod tests {
         assert_eq!(set(&plan.env), [("VK_LOADER_DRIVERS_SELECT", "*radeon*")]);
         assert_eq!((plan.vk_layer, plan.uncached_memory_policy), (None, None));
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    /// Card #3019: a host with no render node cannot render the M1's GPU.
+    /// Validation and the start say that it needs a GPU with Vulkan, and
+    /// name no other hypervisor, since no other runs that machine.
+    #[test]
+    fn an_agx_gpu_on_a_host_without_a_gpu_names_what_it_needs() {
+        let empty = tempfile::tempdir().unwrap();
+        let err = super::render_plan(
+            Some(&gpu(GpuMode::Agx, None)),
+            Some("aarch64"),
+            &HostConfig::default(),
+            &Sysfs::new(empty.path()),
+            Path::new(DATA),
+            HypervisorKind::Vmlab,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("no render node") && err.contains("Vulkan driver"),
+            "{err}"
+        );
+        assert!(!err.contains("qemu"), "{err}");
     }
 
     /// No `host_gpu` takes the default: the marked one, else a lone one.

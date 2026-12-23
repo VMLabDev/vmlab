@@ -132,6 +132,10 @@ pub struct Dispatch {
     pub grid: Grid,
     /// The storage images, at most one for each slot (GZ16).
     pub images: Vec<ImageUse>,
+    /// Card #3010: the slots of the written images whose rows the kernel
+    /// records, in the order of the table of its record
+    /// (`translate::Interface::recorded`). All of another one is copied back.
+    pub recorded: Vec<u32>,
     /// The kernel holds a `store` or an `atomic`: it may change the bytes
     /// of a texture that the host keeps a copy of (GD14).
     pub stores: bool,
@@ -869,6 +873,7 @@ fn translate_kernel(
         uniforms,
         grid: kernel.grid,
         images,
+        recorded: i.recorded.clone(),
         stores,
         by_address,
         local_bytes,

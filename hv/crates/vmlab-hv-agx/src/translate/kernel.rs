@@ -79,7 +79,9 @@ pub const PUSH_RESUME: u32 = 64;
 /// most that many, which `vkCmdDispatchBase` cannot do, as its base
 /// counts toward the same limit (VUID-vkCmdDispatchBase-groupCountX-00421).
 pub const PUSH_GROUP_BASE: u32 = 88;
-pub const KERNEL_PUSH_BYTES: u32 = 112;
+/// Card #3010: after the first group, the word of `written.rs`
+/// ([`PUSH_WRITTEN`](super::PUSH_WRITTEN)).
+pub const KERNEL_PUSH_BYTES: u32 = super::PUSH_WRITTEN + 8;
 
 /// #1912: the byte of the status word's buffer that a thread which saved
 /// itself sets to 1, so that the host submits the launch again.
@@ -190,6 +192,9 @@ pub(super) struct KernelState {
     pub(super) resume: Option<Resume>,
     /// The loops of the main part met so far, in order (#1912).
     pub(super) next_loop: u32,
+    /// The flag that the thread set last for each image of
+    /// [`Interface::recorded`](super::Interface) (card #3010).
+    pub(super) last_flag: Vec<Id>,
 }
 
 /// The variables of a kernel whose threads save themselves (#1912).

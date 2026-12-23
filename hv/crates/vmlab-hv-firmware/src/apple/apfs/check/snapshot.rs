@@ -352,6 +352,14 @@ impl Checker<'_, '_> {
                             format!("{sb_what}: its file-system tree: {e}"),
                         ),
                     }
+                    // Its file extent tree, when it is not the volume's,
+                    // which is judged already (O54).
+                    if let Ok(at) = v.at_snapshot(c, m)
+                        && at.sb.fext_tree_oid != 0
+                        && at.sb.fext_tree_oid != v.sb.fext_tree_oid
+                    {
+                        self.fext(&at, &place);
+                    }
                 }
             }
             Err(e) => self.refuse(

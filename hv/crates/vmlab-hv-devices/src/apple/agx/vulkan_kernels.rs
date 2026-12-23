@@ -65,6 +65,14 @@
 //!   ([`KeptImages`], card #3001): that job reads the view's guest memory as
 //!   before, and uploads the rows whose bytes are not those of the image.
 //!
+//! - **The rows that a kernel wrote** (card #3010): for an image of
+//!   [`RECORD_FROM_BYTES`] and more, the kernel sets a flag for each group of
+//!   rows that it stores into (`translate/written.rs`, [`Written`]). A wait
+//!   then ends the launches first, reads the flags, and copies and compares
+//!   only those rows. An image with a launch that records nothing, or with no
+//!   memory for the flags, is copied whole as before, behind the launches in
+//!   their own submission.
+//!
 //! - **The textures of a kernel** (#1843): each texture a dispatch samples
 //!   is read from guest memory when the dispatch is recorded, converted to
 //!   its host layout (`miptree.rs`, `etc.rs`) and uploaded into a sampled
@@ -83,15 +91,16 @@ use std::time::{Duration, Instant};
 use ash::vk;
 use vmlab_hv_agx::translate::{
     HEAP_BINDING, KERNEL_PUSH_BYTES, PROBE_BYTES, PROBE_SLOTS_AT, PUSH_GROUP_BASE,
-    PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, SAMPLER_TABLE_BINDING, TABLE_BINDING, TEXTURE_BINDING,
-    UNIFORM_BINDING,
+    PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, PUSH_WRITTEN, SAMPLER_TABLE_BINDING, TABLE_BINDING,
+    TEXTURE_BINDING, UNIFORM_BINDING, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT,
+    WRITTEN_LAYERS, WRITTEN_SHIFT,
 };
 
 use super::super::cdm;
 use super::super::compute::{self, Dispatch, ImageUse, KernelComputed};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
-use super::super::miptree::{Bands, Miptree};
+use super::super::miptree::{Band, Bands, Miptree};
 use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
@@ -136,6 +145,90 @@ fn color_range(layers: u32) -> vk::ImageSubresourceRange {
     }
 }
 
+/// The bytes of an image from which its kernels record the rows they write
+/// (card #3010). Under it the copy and the compare of the whole image cost
+/// less than the submission more that the record needs: the numbers are in
+/// `hv/docs/plans/phase-macos-m1/reports/card-3010.md`.
+pub const RECORD_FROM_BYTES: usize = 1 << 20;
+
+/// The most flags of an image, and the power of two of the fewest rows of one.
+const MAX_FLAGS: u32 = 1 << 14;
+const FLAG_ROWS_SHIFT: u32 = 3;
+
+/// The record of the rows of an image that its kernels wrote (card #3010):
+/// what an entry of the kernel's table names, and the flags of it.
+struct Written {
+    flags: Allocation,
+    height: u32,
+    layers: u32,
+    /// The power of two of the rows of a flag, and the flags of a layer.
+    shift: u32,
+    row: u32,
+}
+
+impl Written {
+    /// The shift and the flags of a layer for `layers` of `height` rows.
+    fn groups(height: u32, layers: u32) -> (u32, u32) {
+        let mut shift = FLAG_ROWS_SHIFT;
+        while shift < 31
+            && u64::from(height.div_ceil(1 << shift)) * u64::from(layers) > u64::from(MAX_FLAGS)
+        {
+            shift += 1;
+        }
+        (shift, height.div_ceil(1 << shift))
+    }
+
+    fn len(&self) -> usize {
+        self.row as usize * self.layers as usize
+    }
+
+    /// The entry of the kernel's table.
+    fn entry(&self) -> [u8; WRITTEN_ENTRY_BYTES as usize] {
+        let mut out = [0; WRITTEN_ENTRY_BYTES as usize];
+        out[..8].copy_from_slice(&self.flags.address.to_le_bytes());
+        for (at, v) in [
+            (WRITTEN_HEIGHT, self.height),
+            (WRITTEN_LAYERS, self.layers),
+            (WRITTEN_SHIFT, self.shift),
+            (WRITTEN_FLAGS, self.row),
+        ] {
+            out[at as usize..at as usize + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    /// The flags set since the last take, cleared.
+    ///
+    /// # Safety
+    ///
+    /// No command that writes them is pending.
+    unsafe fn take(&self) -> Vec<u32> {
+        // SAFETY: the function's contract: the mapping holds `len` words.
+        let words =
+            unsafe { std::slice::from_raw_parts_mut(self.flags.map.cast::<u32>(), self.len()) };
+        let out = words.to_vec();
+        words.fill(0);
+        out
+    }
+
+    /// The rows of `band` that `flags` name, in runs.
+    fn runs(&self, flags: &[u32], band: &Band) -> Vec<std::ops::Range<u32>> {
+        let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+        for group in band.rows.start >> self.shift..=(band.rows.end - 1) >> self.shift {
+            if flags[(band.layer * self.row + group) as usize] == 0 {
+                continue;
+            }
+            let rows = (group << self.shift).max(band.rows.start)
+                ..((group + 1) << self.shift).min(band.rows.end);
+            match out.last_mut() {
+                Some(last) if last.end == rows.start => last.end = rows.end,
+                _ => out.push(rows),
+            }
+        }
+        out
+    }
+}
+
 /// A storage image of a job (GZ16): the host image of a view, and what it
 /// was made from, so that a later job can take it again (card #3001).
 ///
@@ -175,13 +268,100 @@ pub(super) struct HostImage {
     /// A dispatch was recorded that writes the image, and it is not written
     /// back.
     dirty: bool,
+    /// The record of the rows written (card #3010), of an image that is
+    /// large enough for one; whether a dispatch since the last write-back
+    /// wrote the image without it; and the flags that the wait found, `None`
+    /// where the whole image is copied.
+    written: Option<Written>,
+    whole: bool,
+    found: Option<Vec<u32>>,
 }
 
 impl HostImage {
+    /// The rows of `band` to copy back and compare.
+    fn runs(&self, band: &Band) -> Vec<std::ops::Range<u32>> {
+        match (&self.written, &self.found) {
+            (Some(w), Some(flags)) => w.runs(flags, band),
+            _ => vec![band.rows.clone()],
+        }
+    }
+
+    /// The bytes of `rows` of `band` in the packed form.
+    fn packed(&self, band: &Band, rows: &std::ops::Range<u32>) -> std::ops::Range<usize> {
+        let at = |y: u32| band.host.start + (y - band.rows.start) as usize * self.bands.row;
+        at(rows.start)..at(rows.end)
+    }
+
+    /// The copy of `rows` of layer `layer` between the image and the packed
+    /// form at `offset` of a buffer.
+    fn rows_copy(
+        &self,
+        layer: u32,
+        rows: &std::ops::Range<u32>,
+        offset: usize,
+    ) -> vk::BufferImageCopy {
+        let three = self.info.dimension == Dimension::D3;
+        vk::BufferImageCopy::default()
+            .buffer_offset(offset as u64)
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: if three { 0 } else { layer },
+                layer_count: 1,
+            })
+            .image_offset(vk::Offset3D {
+                x: 0,
+                y: rows.start as i32,
+                z: if three { layer as i32 } else { 0 },
+            })
+            .image_extent(vk::Extent3D {
+                width: self.extent.width,
+                height: rows.len() as u32,
+                depth: 1,
+            })
+    }
+
+    /// The copies out of the image into its buffer: the view's level, every
+    /// layer, packed as `Miptree::to_host` packs it, or the rows that the
+    /// kernels wrote, those that follow one another as one. Their bytes too.
+    fn downloads(&self) -> (Vec<vk::BufferImageCopy>, usize) {
+        if self.found.is_none() {
+            let all = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: self.layers,
+                })
+                .image_extent(self.extent);
+            return (vec![all], self.len);
+        }
+        let mut runs: Vec<(u32, std::ops::Range<u32>, usize)> = Vec::new();
+        for band in &self.bands.list {
+            for rows in self.runs(band) {
+                match runs.last_mut() {
+                    Some((layer, last, _)) if *layer == band.layer && last.end == rows.start => {
+                        last.end = rows.end;
+                    }
+                    _ => {
+                        let at = self.packed(band, &rows).start;
+                        runs.push((band.layer, rows, at));
+                    }
+                }
+            }
+        }
+        let bytes = runs.iter().map(|(_, r, _)| r.len() * self.bands.row).sum();
+        let copies = runs
+            .iter()
+            .map(|(layer, r, at)| self.rows_copy(*layer, r, *at));
+        (copies.collect(), bytes)
+    }
+
     /// The host's bytes behind the image: its own, the mapped buffers and
     /// the copy of guest memory.
     fn bytes(&self) -> usize {
-        self.len * (2 + usize::from(self.back.is_some())) + self.guest.len()
+        let flags = self.written.as_ref().map_or(0, |w| 4 * w.len());
+        self.len * (2 + usize::from(self.back.is_some())) + self.guest.len() + flags
     }
 
     /// Whether the image can be taken again. One that a failed job left half
@@ -211,6 +391,11 @@ pub(super) struct KeptImages {
     list: Vec<HostImage>,
     /// [`MAX_KEPT_IMAGE_BYTES`], less in a test.
     pub(super) limit: usize,
+    /// [`RECORD_FROM_BYTES`], another in a test: `usize::MAX` for no record.
+    pub(super) record_from: usize,
+    /// The new images that a test has refused.
+    #[cfg(test)]
+    pub(super) refuse: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for KeptImages {
@@ -218,6 +403,9 @@ impl Default for KeptImages {
         Self {
             list: Vec::new(),
             limit: MAX_KEPT_IMAGE_BYTES,
+            record_from: RECORD_FROM_BYTES,
+            #[cfg(test)]
+            refuse: Default::default(),
         }
     }
 }
@@ -270,6 +458,9 @@ pub struct Parts {
     /// The bytes of texels uploaded, and those written back, by whole rows.
     pub uploaded: usize,
     pub stored: usize,
+    /// The bytes of texels copied out of the images after the launches (card
+    /// #3010).
+    pub copied: usize,
     /// The host images and their buffers made.
     pub make: Duration,
     /// Guest memory read, and compared with what a kept image was made from.
@@ -292,10 +483,11 @@ impl std::fmt::Display for Parts {
         let us = |d: Duration| d.as_micros();
         write!(
             f,
-            "{} image(s), {} kept, {} KiB uploaded, {} KiB stored: make {} us, read {} us, conversion {} us, textures {} us, submissions {} us ({} us on the device), store {} us",
+            "{} image(s), {} kept, {} KiB uploaded, {} KiB copied back, {} KiB stored: make {} us, read {} us, conversion {} us, textures {} us, submissions {} us ({} us on the device), store {} us",
             self.images,
             self.kept,
             self.uploaded >> 10,
+            self.copied >> 10,
             self.stored >> 10,
             us(self.make),
             us(self.read),
@@ -705,7 +897,7 @@ impl<'a> Dispatches<'a> {
             .miptree()
             .map_err(what)?
             .through_level(u.image.level);
-        let (extent, layers) = u.image.extent(&tree);
+        let (_, layers) = u.image.extent(&tree);
         let (_, len) = u.image.view_range(&tree);
         if self.image_bytes + len > MAX_JOB_IMAGE_BYTES {
             return Err(what(format!(
@@ -789,7 +981,6 @@ impl<'a> Dispatches<'a> {
             // The rows of the parts that changed, and their copies into the
             // image.
             let now = std::slice::from_raw_parts_mut(h.now.map, len);
-            let three = u.image.dimension == Dimension::D3;
             let mut copies = Vec::new();
             for band in &h.bands.list {
                 let meets = |c: &std::ops::Range<usize>| {
@@ -801,26 +992,7 @@ impl<'a> Dispatches<'a> {
                 let host = &mut now[band.host.clone()];
                 h.tree.band_to_host(&h.bands, band, &h.guest, host);
                 self.parts.uploaded += band.host.len();
-                copies.push(
-                    vk::BufferImageCopy::default()
-                        .buffer_offset(band.host.start as u64)
-                        .image_subresource(vk::ImageSubresourceLayers {
-                            aspect_mask: vk::ImageAspectFlags::COLOR,
-                            mip_level: 0,
-                            base_array_layer: if three { 0 } else { band.layer },
-                            layer_count: 1,
-                        })
-                        .image_offset(vk::Offset3D {
-                            x: 0,
-                            y: band.rows.start as i32,
-                            z: if three { band.layer as i32 } else { 0 },
-                        })
-                        .image_extent(vk::Extent3D {
-                            width: extent.width,
-                            height: band.rows.len() as u32,
-                            depth: 1,
-                        }),
-                );
+                copies.push(h.rows_copy(band.layer, &band.rows, band.host.start));
             }
             lap(&mut from, &mut self.parts.convert);
             h.uploading = !copies.is_empty() || !kept;
@@ -875,18 +1047,32 @@ impl<'a> Dispatches<'a> {
         }
     }
 
-    /// The copy of a host image into its buffer: the view's
-    /// level, every layer, packed as `Miptree::to_host` packs it.
-    fn region(h: &HostImage) -> vk::BufferImageCopy {
-        vk::BufferImageCopy::default()
-            .buffer_offset(0)
-            .image_subresource(vk::ImageSubresourceLayers {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                mip_level: 0,
-                base_array_layer: 0,
-                layer_count: h.layers,
-            })
-            .image_extent(h.extent)
+    /// Card #3010: the table of the record of `dispatch`, whose images the job
+    /// holds: an entry for each image that it stores into, one that records
+    /// nothing where the image is copied whole; empty when no image has a
+    /// record. An image that the dispatch writes with no record is marked so.
+    unsafe fn written_table(&mut self, dispatch: &Dispatch) -> Vec<u8> {
+        let mut table = vec![0; dispatch.recorded.len() * WRITTEN_ENTRY_BYTES as usize];
+        let mut any = false;
+        for u in dispatch.images.iter().filter(|u| u.written) {
+            let Some(h) = self.images.get_mut(&(u.image.address, u.image.level)) else {
+                continue;
+            };
+            // SAFETY: the function's contract: this live device.
+            unsafe { self.gpu.record_buffer(h) };
+            let place = dispatch.recorded.iter().position(|slot| *slot == u.slot);
+            let (Some(place), Some(w)) = (place, &h.written) else {
+                h.whole = true;
+                continue;
+            };
+            let entry = w.entry();
+            table[place * entry.len()..][..entry.len()].copy_from_slice(&entry);
+            any = true;
+        }
+        match any {
+            true => table,
+            false => Vec::new(),
+        }
     }
 
     /// Record the copy of every image written since the last wait into its
@@ -899,6 +1085,11 @@ impl<'a> Dispatches<'a> {
             let d = &self.gpu.device;
             for h in self.images.values().filter(|h| h.dirty) {
                 let Some(back) = &h.back else { continue };
+                let (copies, bytes) = h.downloads();
+                if copies.is_empty() {
+                    continue;
+                }
+                self.parts.copied += bytes;
                 d.cmd_pipeline_barrier(
                     cb,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
@@ -915,7 +1106,7 @@ impl<'a> Dispatches<'a> {
                     h.image,
                     vk::ImageLayout::GENERAL,
                     back.buffer,
-                    &[Self::region(h)],
+                    &copies,
                 );
             }
             d.cmd_pipeline_barrier(
@@ -935,7 +1126,9 @@ impl<'a> Dispatches<'a> {
     /// Write every image a dispatch wrote back to guest memory in its
     /// layout: the bytes that the dispatches changed, in runs (GD14). The
     /// result is compared with what the image held before by rows, and a row
-    /// that is the same is neither converted nor written (card #3001).
+    /// that is the same is neither converted nor written (card #3001). Of an
+    /// image whose kernels recorded their rows, only those are compared (card
+    /// #3010).
     fn write_back_images(&mut self, users: &mut UserVm) -> VkResult<()> {
         let mut from = Instant::now();
         for h in self.images.values_mut().filter(|h| h.dirty) {
@@ -954,13 +1147,18 @@ impl<'a> Dispatches<'a> {
             };
             let row = h.bands.row;
             for band in &h.bands.list {
-                let (now, new) = (&mut now[band.host.clone()], &new[band.host.clone()]);
-                if now == new {
+                let runs = h.runs(band);
+                let same = |r: &std::ops::Range<u32>| {
+                    let at = h.packed(band, r);
+                    now[at.clone()] == new[at]
+                };
+                if runs.iter().all(same) {
                     continue;
                 }
                 let old = h.guest[band.guest.clone()].to_vec();
-                let rows = now.chunks_exact_mut(row).zip(new.chunks_exact(row));
-                for (y, (now, new)) in band.rows.clone().zip(rows) {
+                for y in runs.into_iter().flatten() {
+                    let at = h.packed(band, &(y..y + 1));
+                    let (now, new) = (&mut now[at.clone()], &new[at]);
                     if now != new {
                         now.copy_from_slice(new);
                         h.tree.row_to_guest(&h.bands, band, y, new, &mut h.guest);
@@ -982,6 +1180,8 @@ impl<'a> Dispatches<'a> {
                 self.written.extend(ranges);
             }
             h.dirty = false;
+            h.whole = false;
+            h.found = None;
         }
         lap(&mut from, &mut self.parts.store);
         Ok(())
@@ -1332,7 +1532,19 @@ impl<'a> Dispatches<'a> {
                     table_samplers.push(made);
                 }
             }
-            let uniforms = self.gpu.host_buffer(dispatch.uniforms.len() as u64)?;
+            // Card #3010: the table of the record is behind the uniforms.
+            let written = self.written_table(dispatch);
+            let table_at = dispatch.uniforms.len().next_multiple_of(16);
+            let uniforms = self.gpu.host_buffer((table_at + written.len()) as u64)?;
+            std::ptr::copy_nonoverlapping(
+                written.as_ptr(),
+                uniforms.map.add(table_at),
+                written.len(),
+            );
+            let written = match written.is_empty() {
+                true => 0,
+                false => uniforms.address + table_at as u64,
+            };
             std::ptr::copy_nonoverlapping(
                 dispatch.uniforms.as_ptr(),
                 uniforms.map,
@@ -1388,7 +1600,7 @@ impl<'a> Dispatches<'a> {
             let info = [vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
                 .offset(0)
-                .range(vk::WHOLE_SIZE)];
+                .range(dispatch.uniforms.len() as u64)];
             let image_infos: Vec<[vk::DescriptorImageInfo; 1]> = views
                 .iter()
                 .map(|(_, view)| {
@@ -1526,6 +1738,7 @@ impl<'a> Dispatches<'a> {
             }
             push[..8].copy_from_slice(&table.to_le_bytes());
             push[8..16].copy_from_slice(&zero.to_le_bytes());
+            word(&mut push, PUSH_WRITTEN, written);
             push[16..40].copy_from_slice(&dispatch.global_words());
             // #1882: the budget of steps of each thread, and the word that
             // a thread past it sets.
@@ -1692,7 +1905,7 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state, freed once its submission is waited for.
         unsafe {
-            let waited = self.submit_and_wait();
+            let waited = self.submit_and_wait(false);
             self.gpu
                 .device
                 .free_command_buffers(self.gpu.pool, &[self.cb]);
@@ -1703,11 +1916,49 @@ impl<'a> Dispatches<'a> {
         }
     }
 
+    /// Submit what is recorded with the copies out of the images written, and
+    /// wait: whether a thread saved itself. Card #3010: where the kernels
+    /// recorded the rows of an image, what is recorded runs first, and the
+    /// copies follow in a submission of their own, or none where no row was
+    /// written.
+    unsafe fn run_and_copy_out(&mut self) -> VkResult<bool> {
+        // SAFETY: the function's contract: a command buffer of this device in
+        // the recording state, freed once its submission is waited for.
+        unsafe {
+            let named = |h: &HostImage| h.dirty && !h.whole && h.written.is_some();
+            if !self.images.values().any(named) {
+                self.record_downloads();
+                return Ok(self.submit_and_wait(false)?.1);
+            }
+            // After a launch that ran as it was recorded (#1912) the command
+            // buffer can be empty.
+            if self.recorded != 0 && self.submit_part()?.1 {
+                return Ok(true);
+            }
+            for h in self.images.values_mut().filter(|h| h.dirty) {
+                // The flags of an image that is copied whole are cleared too.
+                let flags = h.written.as_ref().map(|w| w.take());
+                h.found = flags.filter(|_| !h.whole);
+            }
+            let nothing =
+                |h: &HostImage| h.found.as_ref().is_some_and(|f| f.iter().all(|w| *w == 0));
+            if self.images.values().filter(|h| h.dirty).all(nothing) {
+                return Ok(false);
+            }
+            self.begin()?;
+            self.record_downloads();
+            Ok(self.submit_and_wait(true)?.1)
+        }
+    }
+
     /// Submit the command buffer and wait for it; the time of the
-    /// submission and whether a thread saved itself (#1912).
-    unsafe fn submit_and_wait(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
+    /// submission and whether a thread saved itself (#1912). `copies`: it holds
+    /// only the copies out of the images of launches that have ended (card
+    /// #3010), so it is part of their job whatever the deadline says, and its
+    /// time says nothing of a thread's steps.
+    unsafe fn submit_and_wait(&mut self, copies: bool) -> VkResult<(cdm::SubmissionTime, bool)> {
         // GD32: no submission after the job's first past its deadline.
-        if self.job_submissions != 0 {
+        if self.job_submissions != 0 && !copies {
             self.gpu.deadline_checked(&format!(
                 "submission {} of the job's launches",
                 self.job_submissions
@@ -1766,6 +2017,9 @@ impl<'a> Dispatches<'a> {
                 took.host_ns / 1000,
                 on_device(took)
             );
+            if copies {
+                return Ok((took, false));
+            }
             self.log_misses();
             let launches = std::mem::take(&mut self.launches);
             let saved = self.steps_checked(&launches, took)?;
@@ -1912,8 +2166,7 @@ impl compute::Dispatcher for Dispatches<'_> {
         // SAFETY: the command buffer is this device's and recording; its
         // objects are freed only after the wait.
         unsafe {
-            self.record_downloads();
-            let waited = self.submit_and_wait();
+            let waited = self.run_and_copy_out();
             // GZ28v: the probe's set, before its buffer is freed (the
             // misses of the real launches are taken at each submission).
             if waited.is_ok()
@@ -1925,7 +2178,7 @@ impl compute::Dispatcher for Dispatches<'_> {
             self.drop_recorded();
             // #1912: a launch whose threads save themselves was submitted
             // when it was recorded, so none is left to save here.
-            if waited?.1 {
+            if waited? {
                 return Err(
                     "a thread saved itself in a submission that does not resume it (#1912)".into(),
                 );
@@ -1995,6 +2248,15 @@ impl Gpu {
         tree: &Miptree,
         span: u64,
     ) -> VkResult<HostImage> {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let refuse = &self.kept_images.refuse;
+            if refuse.load(Relaxed) != 0 {
+                refuse.fetch_sub(1, Relaxed);
+                return Err("no memory for an image (a test)".into());
+            }
+        }
         let (extent, layers) = u.image.extent(tree);
         let (_, len) = u.image.view_range(tree);
         // SAFETY: the function's contract: handles of this live device and
@@ -2094,6 +2356,9 @@ impl Gpu {
                 len,
                 uploading: true,
                 dirty: false,
+                written: None,
+                whole: false,
+                found: None,
             })
         }
     }
@@ -2105,6 +2370,39 @@ impl Gpu {
             h.back = Some(unsafe { self.read_back_buffer(h.len as u64)? });
         }
         Ok(())
+    }
+
+    /// Card #3010: the flags of the rows of `h` that its kernels write, all 0,
+    /// for an image that is large enough. Without memory for them the image
+    /// is copied whole.
+    unsafe fn record_buffer(&self, h: &mut HostImage) {
+        if h.written.is_some() || h.len < self.kept_images.record_from {
+            return;
+        }
+        let height = h.extent.height;
+        // The slices of a 3D image are its layers.
+        let layers = h.layers * h.extent.depth;
+        let (shift, row) = Written::groups(height, layers);
+        let bytes = 4 * row as usize * layers as usize;
+        // SAFETY: the function's contract: this live device, and a mapping of
+        // `bytes` that nothing uses yet.
+        unsafe {
+            let flags = match self.read_back_buffer(bytes as u64) {
+                Ok(flags) => flags,
+                Err(e) => {
+                    log::debug!("apple/agx: {e}: an image without the record of its rows");
+                    return;
+                }
+            };
+            std::ptr::write_bytes(flags.map, 0, bytes);
+            h.written = Some(Written {
+                flags,
+                height,
+                layers,
+                shift,
+                row,
+            });
+        }
     }
 
     unsafe fn destroy_image(&self, h: &HostImage) {
@@ -2120,6 +2418,9 @@ impl Gpu {
             self.free(&h.now);
             if let Some(back) = &h.back {
                 self.free(back);
+            }
+            if let Some(w) = &h.written {
+                self.free(&w.flags);
             }
         }
     }
