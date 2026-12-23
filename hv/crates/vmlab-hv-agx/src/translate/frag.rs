@@ -213,9 +213,10 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
         };
         let pair = [0, 1].map(last);
         !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && (pair.iter().all(|i| {
-                i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj))
-            }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
+            && (pair
+                .iter()
+                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
+                || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {
