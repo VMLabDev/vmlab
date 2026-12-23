@@ -573,6 +573,12 @@ const CHANNELS: [u32; 15] = [
     pbe::R32G32B32A32,
 ];
 
+/// Four half floats with the first and the third in each other's place: blue
+/// and red of the wide extended range format (G281).
+fn swap_ends([b0, b1, g0, g1, r0, r1, a0, a1]: [u8; 8]) -> [u8; 8] {
+    [r0, r1, g0, g1, b0, b1, a0, a1]
+}
+
 /// The format of a render target as its PBE names it: the memory channels
 /// and their type, sRGB, and whether the first three components are
 /// stored in the order B, G, R (the swizzle Mesa writes for a BGRA
@@ -608,6 +614,9 @@ impl Format {
     /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), whose
     /// packed form on the host is four half floats.
     pub const Bgr10A8Planes: Format = Format::of(pbe::PLANES_XR10A8, pbe::XR, false, true);
+    /// The wide extended range format of [`super::xr`] (G281), whose texel
+    /// on the host is four half floats.
+    pub const Bgra10XrWide: Format = Format::of(pbe::R16G16B16A16, pbe::XR, false, true);
     pub const Rgba32Float: Format = Format::of(pbe::R32G32B32A32, pbe::FLOAT, false, false);
 
     pub const fn of(channels: u32, kind: u32, srgb: bool, bgra: bool) -> Format {
@@ -643,9 +652,32 @@ impl Format {
         self.channels == pbe::R5G5B5A1 && !self.bgra
     }
 
-    /// Turn texels of the format between the guest's bytes and the host's,
-    /// in place: the conversion is its own inverse (GZ31d C4).
-    pub fn swap_host(self, texels: &mut [u8]) {
+    /// Turn texels of the format from the guest's bytes to the host's, in
+    /// place.
+    pub fn to_host(self, texels: &mut [u8]) {
+        if self.is_wide() {
+            let tables = super::xr::Tables::get();
+            for t in texels.as_chunks_mut::<8>().0 {
+                *t = swap_ends(tables.wide_halves(*t));
+            }
+        }
+        self.swap_host(texels);
+    }
+
+    /// Turn texels of the format from the host's bytes to the guest's, in
+    /// place: the inverse of [`Format::to_host`].
+    pub fn to_guest(self, texels: &mut [u8]) {
+        if self.is_wide() {
+            let tables = super::xr::Tables::get();
+            for t in texels.as_chunks_mut::<8>().0 {
+                *t = tables.wide(swap_ends(*t));
+            }
+        }
+        self.swap_host(texels);
+    }
+
+    /// The part of the two conversions that is its own inverse (GZ31d C4).
+    fn swap_host(self, texels: &mut [u8]) {
         if !self.host_swaps() {
             return;
         }
@@ -685,7 +717,8 @@ impl Format {
                 | pbe::R4G4B4A4
                 | pbe::PLANES_XR10A8
         );
-        if channels == pbe::PLANES_XR10A8 && !bgra {
+        let ordered = ordered || f.is_wide();
+        if kind == pbe::XR && !bgra {
             return Err(format!(
                 "channels {channels:#x} with the components in the order R, G, B"
             ));
@@ -733,7 +766,7 @@ impl Format {
             (R10G10B10A2, UNORM, _) => (4, true),
             (R10G10B10A2, UINT, _) => (2, false),
             (R11G11B10 | R9G9B9E5, FLOAT, _) => (4, true),
-            (PLANES_XR10A8, XR, _) => (2, false),
+            (PLANES_XR10A8 | R16G16B16A16, XR, _) => (2, false),
             _ => return None,
         })
     }
@@ -741,16 +774,23 @@ impl Format {
     /// Whether the tile holds each component as a 16-bit float: `r16`,
     /// `r16g16` and `r16g16b16a16` of the type float, whose renderable
     /// format is `F16` in Mesa's table, and the two planes of G162, which a
-    /// clear stores as raw halves too (stop G164, card #2973, mark TR).
+    /// clear stores as raw halves too (stop G164, card #2973, mark TR), and
+    /// the wide extended range format as they do (G281, mark D).
     pub fn is_half_float(self) -> bool {
         use pbe::*;
         self.is_planes()
+            || self.is_wide()
             || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
     }
 
     /// The two planes of G162 ([`Self::Bgr10A8Planes`]).
     fn is_planes(self) -> bool {
         (self.channels, self.kind) == (pbe::PLANES_XR10A8, pbe::XR)
+    }
+
+    /// The wide extended range format ([`Self::Bgra10XrWide`]).
+    fn is_wide(self) -> bool {
+        (self.channels, self.kind) == (pbe::R16G16B16A16, pbe::XR)
     }
 
     /// Whether the memory and the tile both hold each component as a
@@ -1475,7 +1515,7 @@ impl Target {
         let mut row = vec![0u8; bytes];
         self.each_row(|p, g, columns| {
             row.copy_from_slice(&packed[p..p + bytes]);
-            self.format.swap_host(&mut row);
+            self.format.to_guest(&mut row);
             let guest = &mut guest[g..];
             match element {
                 _ if columns.is_empty() => guest[..bytes].copy_from_slice(&row),
@@ -1510,7 +1550,7 @@ impl Target {
                 64 => gather::<64>(guest, columns, &mut row),
                 n => unreachable!("an element of {n} bytes has no tile"),
             }
-            self.format.swap_host(&mut row);
+            self.format.to_host(&mut row);
             packed[p..p + bytes].copy_from_slice(&row);
         });
     }
@@ -1600,7 +1640,7 @@ impl Target {
                         found.undefined += 1;
                         continue;
                     }
-                    self.format.swap_host(&mut colour);
+                    self.format.to_host(&mut colour);
                     for y in y0..(y0 + ph).min(self.height) {
                         for x in x0..(x0 + pw).min(self.width) {
                             let at = ((z * self.height + y) * self.width + x) as usize * element;
