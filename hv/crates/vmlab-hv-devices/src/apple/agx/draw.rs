@@ -2892,6 +2892,16 @@ fn build(
     // stored attachment has goes to a render target number with no host
     // attachment, where it is discarded, as the background program's
     // (F3 of GZ26b): the attachment of a pass that stores none, or not
+    // G460: a target that the background program did not show as sRGB would
+    // hold the linear colour.
+    if let (Link::Fragment { .. }, Some(rt)) = (
+        &link,
+        background::srgb_in_tile(&program, targets, tile).first(),
+    ) {
+        return Err(format!(
+            "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
+        ));
+    }
     // that one.
     let (tile_map, discarded) = match link {
         Link::Fragment { .. } => {

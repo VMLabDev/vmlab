@@ -1642,6 +1642,7 @@ fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
         samplers: Vec::new(),
         discarded: Vec::new(),
         push: false,
+        srgb: Vec::new(),
     };
     assert!(clear.overwrites(&t, (WIDTH, HEIGHT)));
     assert!(clear.overwrites(&t, (WIDTH + 8, HEIGHT + 8)));
