@@ -54,6 +54,8 @@ struct MemoryDisk {
     data: Arc<StdMutex<Vec<u8>>>,
     read_only: bool,
     flushes: Arc<StdMutex<usize>>,
+    /// The next sync fails.
+    fails_once: Arc<AtomicBool>,
 }
 
 impl DiskImage for MemoryDisk {
@@ -81,6 +83,9 @@ impl DiskImage for MemoryDisk {
     }
     fn flush(&mut self) -> vmlab_disk::Result<()> {
         *self.flushes.lock().unwrap() += 1;
+        if self.fails_once.swap(false, Ordering::SeqCst) {
+            return Err(std::io::Error::other("test disk sync").into());
+        }
         Ok(())
     }
     fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
@@ -135,6 +140,7 @@ struct Rig {
     msi: Arc<ToMemory>,
     data: Arc<StdMutex<Vec<u8>>>,
     flushes: Arc<StdMutex<usize>>,
+    fails_once: Arc<AtomicBool>,
 }
 
 impl Rig {
@@ -144,10 +150,12 @@ impl Rig {
         let msi = Arc::new(ToMemory(memory.clone(), StdMutex::default()));
         let data = Arc::new(StdMutex::new((0..DISK_BYTES).map(block_byte).collect()));
         let flushes = Arc::new(StdMutex::new(0));
+        let fails_once = Arc::new(AtomicBool::new(false));
         let disk = Box::new(MemoryDisk {
             data: data.clone(),
             read_only,
             flushes: flushes.clone(),
+            fails_once: fails_once.clone(),
         });
         let nvme = Nvme::new(
             "nvme0",
@@ -165,6 +173,7 @@ impl Rig {
             msi,
             data,
             flushes,
+            fails_once,
         }
     }
 
@@ -433,7 +442,13 @@ struct Driver {
 
 impl Driver {
     fn new(read_only: bool, cq_entries: u32) -> Self {
-        let mut rig = Rig::new(read_only);
+        Self::start(Rig::new(read_only), cq_entries)
+    }
+
+    /// Bring up a controller that is as after power-on.
+    fn start(mut rig: Rig, cq_entries: u32) -> Self {
+        rig.put(ACQ, &[0; 16 * 16]);
+        rig.put(CQ1, &vec![0; cq_entries as usize * 16]);
         rig.cfg_write(4, 2, 6);
         rig.write(0x24, 4, 15 << 16 | 15);
         rig.write(0x28, 8, ASQ);
@@ -573,6 +588,7 @@ fn a_snapshot_restores_the_queues_mid_stream_and_reset_forgets_them() {
         data: d.rig.data.clone(),
         read_only: false,
         flushes: d.rig.flushes.clone(),
+        fails_once: d.rig.fails_once.clone(),
     });
     let mut restored = Nvme::new(
         "nvme0",
@@ -615,6 +631,7 @@ fn the_serial_number_must_fit_identify() {
             data: Arc::new(StdMutex::new(vec![0; 4096])),
             read_only: false,
             flushes: Arc::default(),
+            fails_once: Arc::default(),
         })
     };
     for serial in ["", "123456789012345678901", "tab\there"] {
@@ -688,6 +705,64 @@ fn writes_with_fua_and_writes_without_the_cache_sync_the_image() {
     assert_eq!(syncs(), 5);
 }
 
+/// A machine reset keeps a failed sync that no flush reported: the log names
+/// it, and the first flush after the reset fails. The one after it works, and
+/// the next reset logs nothing. Before the fix the reset forgot the failure.
+///
+/// The logger is one for the process, so the test runs itself in a child.
+#[test]
+fn a_machine_reset_keeps_and_logs_a_failed_sync_that_no_flush_reported() {
+    struct Stderr;
+    impl log::Log for Stderr {
+        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            eprintln!("{} {}", record.level(), record.args());
+        }
+        fn flush(&self) {}
+    }
+
+    const CHILD: &str = "VMLAB_HV_NVME_RESET_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(
+            module_path!(),
+            "::a_machine_reset_keeps_and_logs_a_failed_sync_that_no_flush_reported"
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{text}");
+        let lines: Vec<_> = text
+            .lines()
+            .filter(|line| line.contains("the machine resets after a failed sync"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].starts_with("WARN nvme0: "), "{text}");
+        return;
+    }
+    log::set_logger(&Stderr).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+
+    const FUA: u32 = 1 << 30;
+    const FAILED: (u32, u16) = (0, 0x06);
+    let mut d = Driver::new(false, 16);
+    // The sync of the second write covers the first one, whose loss only a
+    // flush can report.
+    assert_eq!(d.command(1, 0x01, 1, [0; 4], DATA, 0), (0, 0));
+    d.rig.fails_once.store(true, Ordering::SeqCst);
+    assert_eq!(d.command(1, 0x01, 1, [1, 0, FUA, 0], DATA, 0), FAILED);
+    crate::Resettable::reset(&mut d.rig.nvme).unwrap();
+
+    let mut d = Driver::start(d.rig, 16);
+    assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), FAILED);
+    assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
+    crate::Resettable::reset(&mut d.rig.nvme).unwrap();
+}
+
 /// Card Z16: a namespace of 4096-byte blocks, as the ANS2's. Identify
 /// namespace counts the image in them and selects LBA format 4 (LBADS 12),
 /// and a read of one block at LBA 3 reads bytes 12288 to 16383. An image
@@ -699,6 +774,7 @@ fn a_namespace_of_4k_blocks_counts_and_reads_in_them() {
         data: Arc::new(StdMutex::new(vec![0; 512])),
         read_only: false,
         flushes: Arc::default(),
+        fails_once: Arc::default(),
     });
     let small = Nvme::new(
         "small",
