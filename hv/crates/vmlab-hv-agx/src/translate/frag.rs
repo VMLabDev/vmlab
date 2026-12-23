@@ -734,7 +734,7 @@ impl Tx<'_> {
                 .iter()
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
-                .unwrap_or_else(|| self.integer_class(ins.modifier("format").unwrap_or(0), rt));
+                .unwrap_or_else(|| self.load_class(ins.modifier("format").unwrap_or(0), rt));
             self.load_tile(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;
         }
@@ -848,7 +848,7 @@ impl Tx<'_> {
         self.raw_halves(ins.modifier("format").unwrap_or(0), rt, dest.size)?;
         let class = match self.outputs.get(&rt) {
             Some((_, c)) => *c,
-            None => self.integer_class(ins.modifier("format").unwrap_or(0), rt),
+            None => self.load_class(ins.modifier("format").unwrap_or(0), rt),
         };
         let out = self.output(rt, class)?;
         let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);
@@ -921,13 +921,7 @@ impl Tx<'_> {
             ));
         }
         self.raw_halves(format, rt, dest.size)?;
-        // G283 (card #2997): a raw `i16` load of a tile of 16-bit floats is
-        // the halves themselves ([`Self::raw_halves`]), as its store is.
-        let class = if self.is_raw_half(format, rt) {
-            Class::Float
-        } else {
-            self.integer_class(format, rt)
-        };
+        let class = self.load_class(format, rt);
         let int = Type::Int {
             width: 32,
             signed: true,

@@ -1187,3 +1187,43 @@ fn an_i16_load_at_a_place_of_a_half_float_tile_reads_its_halves() {
     let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
     assert_eq!(out.map(f32::from_bits), texel);
 }
+
+/// Stop G366 (card #3002): a raw `i16` load at the invocation's own pixel,
+/// of a target whose tile holds 16-bit floats and which the program does
+/// not store, reads the target as floats, as G283 does at a place of the
+/// tile. In another target it stays an integer load. The program loads the
+/// target at tile offset 0 and stores the halves into the one at 8.
+#[test]
+fn an_i16_load_at_the_own_pixel_of_a_half_float_tile_reads_its_halves() {
+    let main = ["480c0000", "49100001f8fc0003", "09100081f0fc0003", "8800"];
+    let program = from_parts(&hex(&main), None).unwrap();
+    let mut b = bindings(Vec::new());
+    b.tile = vec![(0, 0), (8, 1)];
+    let classes = |b: &Bindings| {
+        let i = translate(&program, Stage::Fragment, b).unwrap().interface;
+        let output = i.outputs.iter().find(|o| o.rt == 0).unwrap().class;
+        (i.attachments[0].class, output)
+    };
+    assert_eq!(classes(&b), (Class::Uint, Class::Uint));
+    b.half_targets = vec![0, 1];
+    assert_eq!(classes(&b), (Class::Float, Class::Float));
+
+    let texel = [1.0f32, -2.0, 0.5, 65504.0];
+    let read = |_, _, _, _| texel.map(f32::to_bits);
+    let env = Env {
+        frag_coord: [5.5, 3.5, 0.5, 1.0],
+        sample_id: 0,
+        invocation: [5, 3, 0],
+        uniforms: &[0; 16],
+        fetch: &read,
+        read: &read,
+        inputs: &input,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
+    };
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
+    assert_eq!(out.map(f32::from_bits), texel);
+}

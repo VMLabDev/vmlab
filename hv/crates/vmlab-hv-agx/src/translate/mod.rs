@@ -1977,6 +1977,19 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
+    /// The class in which an `ld_tile` of `format` reads the tile of render
+    /// target `rt` that the program does not store: a raw `i16` load of a
+    /// tile of 16-bit floats is the halves themselves
+    /// ([`Self::raw_halves`]), as its store is (G283, card #2997, at a place
+    /// of the tile, and G366, card #3002, at the invocation's own pixel).
+    pub(super) fn load_class(&self, format: u32, rt: u32) -> Class {
+        if self.is_raw_half(format, rt) {
+            Class::Float
+        } else {
+            self.integer_class(format, rt)
+        }
+    }
+
     /// The class of the tile of `format` of render target `rt`: the
     /// format's, but the signed class for an integer format of a signed
     /// target (GZ28e, [`Bindings::sint_targets`]).
