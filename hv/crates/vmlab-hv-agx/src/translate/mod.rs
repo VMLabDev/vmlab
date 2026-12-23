@@ -2017,7 +2017,11 @@ impl<'a> Tx<'a> {
     fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {
         Ok(match self.outputs.get(&rt) {
             Some((v, c)) if *c == class => *v,
-            Some(_) => return Err(format!("render target {rt} written as two classes")),
+            Some((_, c)) => {
+                return Err(format!(
+                    "render target {rt} written as two classes, {c:?} and {class:?}"
+                ));
+            }
             None => {
                 let v = self.m.variable(num::SC_OUTPUT, &vec4(class));
                 self.m.decorate(v, num::DEC_LOCATION, &[rt]);
