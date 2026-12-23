@@ -481,6 +481,8 @@ fn push(global: [u32; 3]) -> Vec<u32> {
     // GZ28v: no computed texture. GZ28y: the part's first group is 0.
     p.extend([u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     p.extend([0; 6]);
+    // No record of the rows written (card #3010).
+    p.extend([0; 2]);
     assert_eq!(p.len() * 4, KERNEL_PUSH_BYTES as usize);
     p
 }
