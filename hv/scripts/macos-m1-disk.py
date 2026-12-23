@@ -181,7 +181,7 @@ def run(args):
     else:
         target, held = args.work / f"{name}.img", None
         say(f"the disk is in the work folder {args.work}: {why}")
-        copy(args.source, target, "--sparse=always", "--reflink=auto")
+        copy(args.source, target, "--reflink=auto")
     child, code, left = None, 1, False
     try:
         child = subprocess.Popen(args.command, env=dict(os.environ, DISK=str(target)), start_new_session=True,
