@@ -125,7 +125,7 @@ rules! {
     SIBLING_MAP = "sibling-map", 116, "each sibling identifier has a sibling-map record naming its file and each sibling-map record a sibling-link record, with identifiers from MIN_USER_INO_NUM and below apfs_next_obj_id (apfsck)";
     DIR_STATS = "dir-stats", 81, "a directory has INODE_MAINTAIN_DIR_STATS exactly when INO_EXT_TYPE_DIR_STATS_KEY names a stats record, keeps its parent's stats or is their one origin, and a record's num_children and total_size count the entries and file sizes of the directories that keep it (O38)";
     DIR_CHILDREN = "dir-children", 75, "a directory's nchildren counts its entries";
-    LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it";
+    LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it, with or without those of the private directory, where the implementation keeps a file that was deleted while open (page 96)";
     PARENT = "parent", 74, "an inode's parent_id names a directory, or is ROOT_DIR_PARENT for the root and the private directory (O22)";
     SYMLINK = "symlink", 72, "a symbolic link has the extended attribute SYMLINK_EA_NAME";
     XATTR = "xattr", 82, "an extended attribute's name is null-terminated and at most 256 bytes with it (apfsck), exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM is set, an embedded value is xdata_len bytes and not above XATTR_MAX_EMBEDDED_SIZE, a stream's is a j_xattr_dstream_t of xdata_len bytes";
@@ -1776,6 +1776,7 @@ impl Checker<'_, '_> {
         let sentinel = |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + mark;
         let mut children: HashMap<u64, i64> = HashMap::new();
         let mut links: HashMap<u64, i64> = HashMap::new();
+        let mut kept: HashMap<u64, i64> = HashMap::new();
         for (parent, name, file_id, flags, _) in &drecs {
             let place = format!(
                 "{what}: the entry {} in {parent}",
@@ -1797,6 +1798,9 @@ impl Checker<'_, '_> {
             }
             *children.entry(*parent).or_default() += 1;
             *links.entry(*file_id).or_default() += 1;
+            if *parent == private {
+                *kept.entry(*file_id).or_default() += 1;
+            }
             if !inodes.get(parent).is_some_and(Inode::is_dir) {
                 self.refuse(
                     &rules::DIR_ENTRY,
@@ -1870,7 +1874,11 @@ impl Checker<'_, '_> {
             }
             .copied()
             .unwrap_or(0);
-            if i64::from(i.nchildren_or_nlink) != count {
+            // An entry of the private directory is a record of the
+            // implementation, so it need not be a hard link (pages 76, 96).
+            let kept = kept.get(id).copied().unwrap_or(0);
+            let recorded = i64::from(i.nchildren_or_nlink);
+            if recorded != count && (i.is_dir() || recorded != count - kept) {
                 let rule = if i.is_dir() {
                     rules::DIR_CHILDREN
                 } else {
