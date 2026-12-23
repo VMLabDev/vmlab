@@ -213,6 +213,32 @@ fn coefficient_source_2_binds_the_point_coordinate() {
     }
 }
 
+/// G464 (card #3027): the slots after the 32-bit ones are 16-bit varyings. They
+/// go to the indices after the words of the UVS, and a table that disagrees
+/// with the counts of the draw is refused, as is a binding of both kinds.
+#[test]
+fn slots_after_the_32_bit_ones_are_16_bit_varyings() {
+    use super::draw::{cf_bindings_of, place_half_varyings};
+    // The position's w, two 32-bit components at slot 1 and four halves at 3.
+    let mut raw = vec![0u8; 4];
+    raw.extend(cf_entry(0, 0, 0, 1, 0x3));
+    raw.extend(cf_entry(0, 1, 1, 2, 0x7));
+    raw.extend(cf_entry(0, 3, 3, 4, 0x7));
+    let place = |words, first, count| {
+        let (mut bindings, _) = cf_bindings_of(&raw).unwrap();
+        place_half_varyings(&mut bindings, false, words, 8, first, count)
+            .map(|()| bindings.iter().map(|b| b.slot).collect::<Vec<_>>())
+    };
+    // A UVS of 8 words: the position, two floats and two words of halves.
+    assert_eq!(place(3, 6, 4).unwrap(), [0, 4, 8]);
+    let e = place(4, 6, 4).unwrap_err();
+    assert!(e.contains("have 4 32-bit slots"), "{e}");
+    let e = place(3, 6, 3).unwrap_err();
+    assert!(e.contains("16-bit varyings 0 to 3, of 3"), "{e}");
+    let e = place(2, 5, 6).unwrap_err();
+    assert!(e.contains("across the first 16-bit varying at 5"), "{e}");
+}
+
 /// GZ30e (N2 of #1976): a flat point coordinate or primitive ID names no
 /// provoking vertex, so it counts toward neither the first vertex nor the
 /// last, and a shade model of another vertex is no refusal for it. Flat

@@ -3,6 +3,9 @@
 //
 //   osascript -l JavaScript pictures.js OUT [SCENE...]     a SCENE may end in * ; with none, all scenes
 //
+// macOS ignores all GPU work of a process after a few failed commands, so the program ends at a scene that the GPU failed and
+// prints "more": run it again with the same OUT, and it goes on with the scenes that OUT does not have.
+//
 // OUT gets one file NAME.raw a scene (rows from the top, no padding) and index.jsonl, a line each: the size, the format,
 // the row length, or the error. macos-m1-pictures.py compares two such folders. The scenes ca_* hold text in a font of the
 // system: their files stay on the machine that is allowed to hold them (C2).
@@ -81,6 +84,28 @@ fragment float4 f_gamut(V v [[stage_in]]) {
   return float4(1.2249 * p.r - 0.2247 * p.g, -0.0420 * p.r + 1.0419 * p.g, -0.0196 * p.r - 0.0786 * p.g + 1.0979 * p.b, 1);
 }
 static half4 wave(uint2 p) { return half4(half(p.x) / 64.0h, half(p.y) / 64.0h, half((p.x * 3 + p.y * 5) % 64) / 64.0h, 1); }
+// The ways a colour of a vertex reaches a pixel. The colours are in a buffer, one of a corner
+struct HV { float4 at [[position]]; half4 c; };
+struct HF { float4 at [[position]]; half4 c [[flat]]; };
+struct FV { float4 at [[position]]; float4 c; };
+struct FF { float4 at [[position]]; float4 c [[flat]]; };
+struct HN { float4 at [[position]]; half4 c [[center_no_perspective]]; };
+struct HT { float4 at [[position]]; float2 uv; half4 c; float2 more; };
+struct In { float2 at [[attribute(0)]]; half4 c [[attribute(1)]]; };
+vertex HV v_half4(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { return { corner(i, 0.75).at, half4(c[i]) }; }
+vertex HF v_half4_flat(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { return { corner(i, 0.75).at, half4(c[i]) }; }
+vertex FV v_float4(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { return { corner(i, 0.75).at, c[i] }; }
+vertex FF v_float4_flat(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { return { corner(i, 0.75).at, c[i] }; }
+vertex HN v_half4_screen(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { return { corner(i, 0.75).at, half4(c[i]) }; }
+vertex HT v_half4_uv(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { V v = corner(i, 0.75); return { v.at, v.uv, half4(c[i]), v.uv * 2 }; }
+vertex HV v_attribute(In v [[stage_in]]) { return { float4(v.at, 0, 1), v.c }; }
+fragment half4 f_half4(HV v [[stage_in]]) { return v.c; }
+fragment half4 f_half4_flat(HF v [[stage_in]]) { return v.c; }
+fragment half4 f_float4(FV v [[stage_in]]) { return half4(v.c); }
+fragment half4 f_float4_flat(FF v [[stage_in]]) { return half4(v.c); }
+fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
+fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
+fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 kernel void k_buffer(device half4 *o [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { o[p.y * 64 + p.x] = wave(p) * 1.37h - 0.2h; }
 kernel void k_blur(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
@@ -115,8 +140,8 @@ function send(target, selector, args, result) {
 }
 const region = (w, h) => u64(0, 0, 0, w, h, 1);
 
-let dev, lib, queue, tries;
-const pipes = {};
+let dev, lib, queue, tries, failed = false;
+const pipes = {}, VERTEX = {};
 function must(value, error, what) { if (!value || value.isNil()) throw Error(what + ": " + (error[0] && !error[0].isNil() ? error[0].localizedDescription.js : "nil")); return value; }
 function library() {
   if (lib) return;
@@ -136,11 +161,12 @@ const shared = (f, w, h) => texture(f, w, h, { storage: 0, usage: 7 });
 const BLEND = { over: [0, 1, 5, 0, 1, 5], add: [0, 1, 1, 0, 1, 1], multiply: [0, 6, 0, 0, 8, 0], screen: [0, 1, 3, 0, 1, 5],
   destout: [0, 0, 5, 0, 0, 5], max: [4, 1, 1, 4, 1, 1], subtract: [2, 1, 1, 0, 1, 5], mask: null };
 function pipeline(vertex, fragment, formats, o = {}) {
-  const key = [vertex, fragment, formats, o.blend, o.samples].join();
+  const key = [vertex, fragment, formats, o.blend, o.samples, o.vertex].join();
   if (pipes[key]) return pipes[key];
   const d = $.MTLRenderPipelineDescriptor.alloc.init, error = Ref();
   d.vertexFunction = lib.newFunctionWithName(vertex); d.fragmentFunction = lib.newFunctionWithName(fragment);
   if (o.samples) d.rasterSampleCount = o.samples;
+  if (VERTEX[o.vertex]) d.vertexDescriptor = VERTEX[o.vertex]();
   formats.forEach((f, i) => {
     const a = d.colorAttachments.objectAtIndexedSubscript(i), b = BLEND[o.blend]; a.pixelFormat = F[f];
     if (o.blend === "mask") a.writeMask = 9;
@@ -149,15 +175,15 @@ function pipeline(vertex, fragment, formats, o = {}) {
   });
   return pipes[key] = must(dev.newRenderPipelineStateWithDescriptorError(d, error), error, "pipeline " + fragment);
 }
-// One command buffer. The emulator's GPU refuses the first passes of a process (G15b), so a failed one is sent again.
+// One command buffer. The emulator's GPU can refuse the first passes of a process (G15b), so a failed one is sent again.
 function commands(body) {
   let error = "";
-  for (let i = 1; i <= 8; i++) {
+  for (let i = 1; i <= 3; i++) {
     const c = queue.commandBuffer; body(c); c.commit; c.waitUntilCompleted; tries = Math.max(tries, i);
     if (c.status == 4) return;
     error = c.error.isNil() ? "status " + c.status : c.error.localizedDescription.js;
   }
-  throw Error("the GPU: " + error);
+  failed = true; throw Error("the GPU: " + error);
 }
 const CLEAR = [0.25, 0.5, 0.75, 1];
 // A pass: `targets` are [texture, format, stored], `draws` are {v, f, textures, constants, blend}
@@ -170,10 +196,12 @@ function pass(c, targets, draws, o = {}) {
   });
   const e = c.renderCommandEncoderWithDescriptor(d);
   for (const w of draws) {
-    e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples }));
+    e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples, vertex: w.vertex }));
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
     if (w.constants) e.setFragmentBytesLengthAtIndex(w.constants.bytes, w.constants.length, 0);
-    e.drawPrimitivesVertexStartVertexCount(4, 0, 4);
+    if (w.corners) e.setVertexBytesLengthAtIndex(w.corners.bytes, w.corners.length, 0);
+    if (w.indices) send(e, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", [u64(3), u64(6), u64(0), object(w.indices), u64(0)]);
+    else e.drawPrimitivesVertexStartVertexCount(4, 0, 4);
   }
   e.endEncoding;
 }
@@ -229,6 +257,33 @@ for (const f of ["bgra8", "bgr10a2", "rgba16f"]) {
 }
 for (const m of Object.keys(BLEND)) S["blend_" + m] = () => draw("bgra8", [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: m }]);
 for (const f of ["rgba16f", "bgr10a2", "bgra8s"]) S["over_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: "over" }]);
+const CORNERS = [0.8, 0.3, 0.2, 1, 0.1, 0.6, 0.9, 1, 0.3, 0.7, 0.1, 1, 0.5, 0.2, 0.6, 0.5], FLAT = [1, 2, 3, 4].flatMap(() => [0.8, 0.3, 0.2, 1]);
+for (const k of ["half4", "half4_flat", "float4", "float4_flat", "half4_screen", "half4_uv"]) {
+  S["vary_" + k] = () => draw("bgra8", [{ v: "v_" + k, f: "f_" + k, corners: f32(...CORNERS) }]);
+  if (!k.includes("flat")) S["vary_same_" + k] = () => draw("bgra8", [{ v: "v_" + k, f: "f_" + k, corners: f32(...FLAT) }]);
+}
+// The colours as vertex attributes, in the formats float4, half4 and four bytes: format, bytes, and the bytes of 0.8 0.3 0.2 1
+const half = x => { if (!x) return 0; const e = Math.floor(Math.log2(x)); return ((e + 15) << 10) | Math.round((x / 2 ** e - 1) * 1024); };
+const ATTRIBUTES = { float4: [31, 16, c => new Float32Array(c)], half4: [27, 8, c => new Uint16Array(c.map(half))], uchar4: [9, 4, c => new Uint8Array(c.map(x => Math.round(x * 255)))] };
+const AT = [-0.75, -0.75, 0.75, -0.75, -0.75, 0.75, 0.75, 0.75];
+for (const k in ATTRIBUTES) {
+  const [format, bytes, pack] = ATTRIBUTES[k], stride = 8 + bytes;
+  VERTEX[k] = () => {
+    const d = $.MTLVertexDescriptor.vertexDescriptor, a = d.attributes.objectAtIndexedSubscript(0), b = d.attributes.objectAtIndexedSubscript(1);
+    a.format = 29; a.offset = 0; a.bufferIndex = 0; b.format = format; b.offset = 8; b.bufferIndex = 0; d.layouts.objectAtIndexedSubscript(0).stride = stride; return d;
+  };
+  const corners = () => {
+    const out = new Uint8Array(4 * stride);
+    for (let i = 0; i < 4; i++) { out.set(new Uint8Array(new Float32Array(AT.slice(i * 2, i * 2 + 2)).buffer), i * stride); out.set(new Uint8Array(pack(CORNERS.slice(i * 4, i * 4 + 4)).buffer), i * stride + 8); }
+    return data(out);
+  };
+  S["attribute_" + k] = () => draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners() }]);
+  if (k == "half4") S.attribute_indexed = () => {
+    const i = data(new Uint16Array([0, 1, 2, 1, 3, 2])), buffer = dev.newBufferWithBytesLengthOptions(i.bytes, i.length, 0);
+    return draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners(), indices: buffer }]);
+  };
+}
+S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([0.8, 0.3, 0.2, 1].map(half))) }]);
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
 S.slope = () => draw("rgba16f", [{ f: "f_slope" }]);
 for (const f of ["rgba16f", "rgba8", "bgra8"]) S["kernel_image_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_image", [t])); return read(t, f, 64, 64); };
@@ -343,18 +398,21 @@ function run(argv) {
   const out = argv[0], wanted = argv.slice(1), names = Object.keys(S);
   const match = n => !wanted.length || wanted.some(w => (w.endsWith("*") ? n.startsWith(w.slice(0, -1)) : n === w));
   $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(out), true, $(), null);
-  const info = $.NSProcessInfo.processInfo.operatingSystemVersion, lines = [];
+  const index = $(out + "/index.jsonl"), before = $.NSString.stringWithContentsOfFileEncodingError(index, 4, null);
+  const lines = before.isNil() ? [] : before.js.trim().split("\n"), done = lines.map(l => JSON.parse(l).scene);
+  const say = o => { lines.push(JSON.stringify(o)); $(lines.join("\n") + "\n").writeToFileAtomicallyEncodingError(index, true, 4, null); };
+  const info = $.NSProcessInfo.processInfo.operatingSystemVersion, started = Date.now();
   dev = $.MTLCreateSystemDefaultDevice(); if (dev.isNil()) throw Error("no Metal device");
-  const say = o => { lines.push(JSON.stringify(o)); $(lines.join("\n") + "\n").writeToFileAtomicallyEncodingError($(out + "/index.jsonl"), true, 4, null); };
-  say({ macos: [info.majorVersion, info.minorVersion, info.patchVersion].join("."), device: dev.name.js, scenes: names.filter(match).length });
-  const started = Date.now(); let bad = 0;
-  for (const name of names.filter(match)) {
+  if (!lines.length) say({ macos: [info.majorVersion, info.minorVersion, info.patchVersion].join("."), device: dev.name.js, scenes: names.filter(match).length });
+  let good = 0, bad = 0;
+  for (const name of names.filter(n => match(n) && !done.includes(n))) {
     const at = Date.now(); tries = 0;
     try {
       library(); const p = S[name](), row = p.width * bpp(p.format);
       if (!p.bytes.writeToFileAtomically($(out + "/" + name + ".raw"), true)) throw Error("the file was not written");
-      say({ scene: name, format: p.format, width: p.width, height: p.height, row_bytes: row, tries, ms: Date.now() - at });
+      good++; say({ scene: name, format: p.format, width: p.width, height: p.height, row_bytes: row, tries, ms: Date.now() - at });
     } catch (e) { bad++; say({ scene: name, error: String(e.message || e).slice(0, 300), tries, ms: Date.now() - at }); }
+    if (failed) break;
   }
-  return "drawn " + (names.filter(match).length - bad) + ", failed " + bad + ", " + (Date.now() - started) + " ms";
+  return (failed ? "more" : "end") + ": drawn " + good + ", failed " + bad + ", " + (Date.now() - started) + " ms";
 }

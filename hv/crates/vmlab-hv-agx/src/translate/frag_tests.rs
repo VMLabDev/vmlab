@@ -248,6 +248,20 @@ fn registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input() {
     }
 }
 
+/// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,
+/// and not past it, where a register reads 0.
+#[test]
+fn a_16_bit_varying_is_an_input_after_the_words_of_the_uvs() {
+    let b = Bindings {
+        uvs_varyings: true,
+        uvs_outputs: 8,
+        uvs_halves: Some((6, 4)),
+        ..bindings(vec![linear(0, 8, 4)])
+    };
+    let got = run(&b, &[MOV_R4, ITER_R4L, STORE], 0, 0, 0);
+    assert_eq!(got, [0, 1, 2, 3].map(|c| 1.0 + 20.0 + c as f32 + 0.125));
+}
+
 #[test]
 fn an_iterator_named_by_a_register_with_no_register_it_can_read_is_refused() {
     // A perspective binding is not read by `iter`, only by `iterproj`.

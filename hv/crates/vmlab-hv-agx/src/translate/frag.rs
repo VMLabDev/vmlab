@@ -294,7 +294,9 @@ impl Tx<'_> {
     fn unwritten(&self, b: CfBinding, i: u32) -> bool {
         self.bindings.uvs_varyings
             && self.bindings.uvs_outputs != 0
-            && b.slot + b.offset + i >= self.bindings.uvs_outputs
+            // G464: the 16-bit varyings are after the words of the UVS.
+            && b.slot + b.offset + i
+                >= self.bindings.uvs_outputs + self.bindings.uvs_halves.map_or(0, |(_, count)| count)
     }
 
     fn input_var(&mut self, b: CfBinding, i: u32) -> Id {
