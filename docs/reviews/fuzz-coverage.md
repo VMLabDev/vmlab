@@ -51,8 +51,9 @@ has a proptest, quickcheck or other randomised test.
 | T34 | `e1000` | `fuzz/` | #2638 | the 82540EM (`vmlab-hv-devices/src/nic/e1000/`, through the crate): MMIO and I/O-window reads and writes, config writes, guest-memory writes (legacy, context and data transmit descriptors with checksum offload and TCP segmentation, receive descriptors and buffers), frames of up to 16 KiB from the switch into the receive path, the link's timers at any time, the carrier, ring tails, resets and snapshot round trips, with the frames it sends taken off its link; the oracle adds that a saved state restores and saves the same bytes |
 | T35 | `virtio_gpu` | `fuzz/` | #2638 | the virtio-gpu device in its 2D mode (`vmlab-hv-devices/src/virtio/gpu/`, through the crate, no renderer) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, guest-memory writes and whole commands on the control queue (resources, backing lists, scanouts, transfers, flushes, EDID, the cursor queue), the console's reads of the frame and the cursor, size requests, and with or without a display sink and its frame thread; the oracle adds that a saved state restores into the device and into a fresh one, which then save the same bytes when no sink is set |
 | T36 | `worktree_base` | `fuzz/` | #2687 | a worktree base archive's `base.json` and `digests.json` (`src/freeze/base/`): `BaseManifest::parse` with its length bound, the format gate (K1) and the rules of every name that becomes a path and every string that reaches a message, `Digests::parse` with its path rules, and the checks K1 to K7 (`check::check`); the oracle adds that both files write out and read back the same, a manifest is accepted against the facts it describes and refused by K3 by a lab that declares nothing, and an input that does not parse is refused by K1 alone |
+| T37 | `apple_sep` | `fuzz/` | #3044 | a key store request of the Apple M1's SEP (`vmlab-hv-devices/src/apple/sep/key_store.rs`, compiled by its path): `read` with the size of the message against the guest's buffer, and `Request::parse` with the part of the commands that have one; the oracle adds that no access lies outside the buffer |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35 and T36. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36 and T37. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -112,6 +113,9 @@ T36's body is `freeze::base::fuzzing::one` (#2687), reached through
 `the_fuzz_body_holds_on_its_seeds` of the main crate runs it over the
 checked-in seeds of `fuzz/corpus/worktree_base/`, so the merge bar builds it.
 
+T37's body is `sep::fuzzing::one` (#3044), which a test of `vmlab-hv-devices`
+runs over a seeded mutator too. It needs no corpus.
+
 ## 2. The list
 
 ### 2.1 vmlab-hv: input from the guest through a device
@@ -168,6 +172,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P82 | the M1 GPU model: the texture, sampler and border descriptors a USC word list names, the layout of the image (linear, GPU-tiled, twiddled, mipmaps, layers, compression metadata) and its conversion, and the ETC2 and EAC blocks decoded on the host CPU | `vmlab-hv-devices/src/apple/agx/texture.rs` `decode_texture`, `decode_sampler`, `decode_border`; `miptree.rs` `Miptree::new`, `to_host`, `to_guest`; `etc.rs` `decode_block` | guest memory that the guest's Mesa writes, through the UAT | **yes, T14** |
 | P83 | the M1 GPU model: a compute job's CDM control stream, its launches in the three modes, links and returns, and the indirect words of a launch, read with the table of the command stream | `vmlab-hv-devices/src/apple/agx/cdm.rs` `walk`, `grid` | guest memory that the guest's Mesa writes, through the UAT | **yes, T15** |
 | P84 | the M1 GPU model: the probe's set of a draw with a texture at a computed offset, 8,192 64-bit keys and a lost count that the guest's program writes, read back as the sorted keys of the draw's table | `vmlab-hv-devices/src/apple/agx/probe_set.rs` `read_set` | a host buffer the guest's translated program writes | **yes, T16** |
+| P87 | the M1's SEP: the key store's requests in the buffer that the guest set up, their size, and the size word of a part | `vmlab-hv-devices/src/apple/sep/key_store.rs` `read`, `Request::parse` | guest memory, through the SEP's DART | **yes, T37** |
 
 ### 2.3 vmlab: frames a guest sends into the userspace fabric
 

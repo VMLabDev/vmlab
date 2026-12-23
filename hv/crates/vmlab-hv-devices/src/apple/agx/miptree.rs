@@ -399,6 +399,46 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
     Some(mode * 0x0101_0101_0101_0101)
 }
 
+/// Put the subtiles of a packed 16 by 16 tile to their places, where the
+/// tile's metadata `word` is one of a packed tile; `tile` is its memory
+/// and `bytes` those of a pixel. Whether it was one.
+///
+/// G449 (card #3028), mark TR: macOS writes small compressed textures
+/// itself, tile by tile. Each byte of the word is the mode of one subtile
+/// of 8 by 4 pixels, in the order of their memory. A subtile of mode 0 has
+/// no data (in the trace those lie below the image's last row), and the
+/// subtiles that have data follow one another from the tile's start. So
+/// in a word that mixes mode 0 with the uncompressed mode, the texels of a
+/// subtile lie before their place in the image's layout. A subtile with no
+/// data reads as zero, which is a choice of ours: no trace shows one
+/// inside an image. A word of zeros is a fresh buffer's, not a packed
+/// tile's. A pixel of 16 bytes has a mode that does not give its size, and
+/// is not taken.
+pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
+    let Some(plain) = uncompressed_tile_word(bytes).filter(|_| bytes <= 8) else {
+        return false;
+    };
+    let (modes, plain) = (word.to_le_bytes(), plain as u8);
+    if modes.iter().any(|m| *m != 0 && *m != plain) || modes.iter().all(|m| *m == modes[0]) {
+        return false;
+    }
+    let packed = tile.to_vec();
+    let size = tile.len() / 8;
+    let mut data = packed.chunks_exact(size);
+    for (subtile, mode) in tile.chunks_exact_mut(size).zip(modes) {
+        match mode {
+            0 => subtile.fill(0),
+            _ => subtile.copy_from_slice(data.next().expect("8 subtiles")),
+        }
+    }
+    true
+}
+
+/// The bytes of a 16 by 16 tile of one-sample pixels of `bytes`.
+pub(super) fn tile_bytes(bytes: u32) -> usize {
+    16 * 16 * bytes as usize
+}
+
 impl Miptree {
     /// The layout of `shape`, or the reason it is refused.
     pub fn new(shape: Shape) -> Result<Miptree, String> {
@@ -984,9 +1024,11 @@ impl Miptree {
     /// of its pixels, its tile 16 by 16 samples and its copies every
     /// sample of the first 8 pixels.
     ///
-    /// GZ28j (F10): a word that is neither plain nor solid is memory the
-    /// image never wrote, as the model is the only writer of compressed
-    /// tiles and writes only those two. Vulkan leaves such texels
+    /// G449: a tile whose subtiles are uncompressed or have no data is
+    /// packed, as macOS writes it ([`unpack_tile`]).
+    ///
+    /// GZ28j (F10): any other word is memory the image never wrote, as no
+    /// writer of compressed tiles that is known writes it. Vulkan leaves such texels
     /// undefined, so the tile is read as a plain one. Gives the tiles read
     /// so, for the caller to log once for the image.
     pub fn resolve_compression(&self, guest: &mut [u8], meta: &[u8]) -> Result<usize, String> {
@@ -1029,13 +1071,17 @@ impl Miptree {
                         if word == plain || word == 0 {
                             continue;
                         }
+                        let (x0, y0) = (tx * pw, ty * ph);
+                        let first = self.offset(level as u32, z, x0, y0) as usize;
                         if word != solid {
-                            undefined += 1;
+                            let packed = guest
+                                .get_mut(first..first + tile_bytes(bytes))
+                                .filter(|_| samples == 1)
+                                .is_some_and(|t| unpack_tile(t, word, bytes));
+                            undefined += usize::from(!packed);
                             continue;
                         }
                         let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
-                        let (x0, y0) = (tx * pw, ty * ph);
-                        let first = self.offset(level as u32, z, x0, y0) as usize;
                         let colour = guest[first..first + n].to_vec();
                         if (1..copies)
                             .any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..])
