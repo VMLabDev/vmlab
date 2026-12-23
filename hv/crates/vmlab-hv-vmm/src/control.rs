@@ -1096,8 +1096,13 @@ mod usb_tests {
         });
         entered_rx.recv().unwrap();
         let controller = f.shared.xhci.lock().clone().unwrap();
-        // `try_lock`, so that a held lock fails the test and does not hang it.
-        let free = controller.try_lock().is_some();
+        // The machine's own 1 ms poll takes this lock for a moment, so one
+        // `try_lock` can meet it. The open is held back until `release_tx`
+        // sends, so an open that holds the lock holds it for the whole limit:
+        // that fails the test and does not hang it.
+        let free = controller
+            .try_lock_for(std::time::Duration::from_secs(10))
+            .is_some();
         if free {
             // What the 1 ms poll runs: it returns while the open still waits.
             f.shared.detach_lost_usb();
