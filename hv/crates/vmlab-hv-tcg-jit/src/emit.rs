@@ -77,10 +77,10 @@ use crate::asm::{
 use crate::tlb::{ADDEND, ENTRIES, ENTRY_BITS, TAG, WATCH};
 use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
-    CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_READS, CONTEXT_REFUND,
-    CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES, Features, JUMP,
-    JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY,
-    WATCH_BITS, WATCHED,
+    CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_JUMP_SALT, CONTEXT_READS,
+    CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES,
+    Features, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL,
+    VERIFY, WATCH_BITS, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::{Binary, ScalarType, Unary};
@@ -2624,6 +2624,7 @@ impl Emitter<'_> {
         let miss = self.asm.label();
         self.asm.mov(RDX, Rm::Reg(RAX));
         self.asm.shift_imm(Shift::Shr, RDX, 2);
+        self.asm.alu(Alu::Xor, RDX, Rm::Mem(R13, CONTEXT_JUMP_SALT));
         self.asm
             .alu_imm(Alu::And, Rm::Reg(RDX), (JUMP_ENTRIES - 1) as i32);
         self.asm.shift_imm(Shift::Shl, RDX, JUMP_SHIFT);

@@ -5011,3 +5011,43 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   sides `--cpus` with cores of one L3.
 - **Sources.** The TLB of this crate and the rustdoc of the JIT. No QEMU
   source, no Arm ASL, XML or pseudocode, no Unicorn.
+
+## Card #3048 (2026-12-23): fewer misses of the jump cache and of the fast TLB
+
+- **The finding.** In a macOS boot to the login window compiled code left its
+  path mostly for two reasons: a miss of the jump cache (3.8 for each 1,000
+  guest instructions) and a miss of the fast TLB (4.7). Interrupt checks and
+  changes of the address space are less than 0.1. The jump cache was too small,
+  gave one PC one place whatever the address space, and was emptied by changes
+  that left its entries true.
+- **The change.**
+  - The jump cache has 16,384 entries, and the place of a PC depends on the
+    address space (`Jit::spread_jump_spaces`). riscv64 has the size and not
+    the spread, because `drop_jump_page` looks at the places of one page.
+  - A new table base under the ASID of now keeps the jump cache, as it keeps
+    the TLB: a `TLBI` drops what the guest changed. A `TLBI` by range of more
+    than 512 pages drops its own pages from the jump cache. A write of a
+    permission register of SPRR empties it only when a right to execute moves,
+    at the privileged level, its guarded state or EL0.
+  - The filter of card #2990 is a count for each mapping, with the sixteenths
+    of the cache that got entries of it. A `TLBI` of a page of code looks at
+    those and not at every entry.
+  - Each table of the fast TLB has 1,024 entries.
+- **The proof.** `tests/jump_tlbi.rs` has a long range, and a new table base
+  under the same ASID followed by the `TLBI` of that ASID, on the JIT and in
+  the interpreter. `mmu::tests::new_rights_empty_the_jump_cache_when_one_to_execute_moves`
+  covers each half of the SPRR rule in both guarded states. In
+  `vmlab-hv-tcg-jit` the model test of 3,000 rounds runs with the places spread
+  and not, with ranges of up to 2^22 pages, and checks at its end that no count
+  is left. A Linux boot and its load with `VMLAB_HV_JIT_CHAIN=verify` had no
+  mismatch.
+- **What did not work.** One word of 64 bits for each group of 64 places, in
+  place of the filter: the words fill, each `TLBI` looked at 115 of the 256
+  groups, and the load of many processes took 1,334 G host instructions
+  against 613 G. 32,768 entries miss 12 % less than 16,384 and gave the same
+  share of the dispatch.
+- **The numbers** are in
+  `hv/docs/plans/phase-macos-m1/reports/card-3048.md`.
+- **Sources.** The TLB of this crate, the rustdoc of the JIT, and the module
+  text of `gxf.rs` for SPRR. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn.

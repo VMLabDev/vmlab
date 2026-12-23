@@ -196,6 +196,10 @@ pub struct Context {
     /// those.
     pub user_reads: *const tlb::Entry,
     pub user_writes: *const tlb::Entry,
+    /// What the place of a PC in the jump cache is mixed with in the address
+    /// space of now (`Jit::spread_jump_spaces`, card #3048). It changes
+    /// with `jump_generation` (`Jit::tag_context`).
+    pub jump_salt: u64,
 }
 
 pub(crate) const CONTEXT_BUDGET: i32 = 0;
@@ -212,6 +216,7 @@ pub(crate) const CONTEXT_ACCESSES: i32 = 80;
 pub(crate) const CONTEXT_REFUND: i32 = 88;
 pub(crate) const CONTEXT_USER_READS: i32 = 96;
 pub(crate) const CONTEXT_USER_WRITES: i32 = 104;
+pub(crate) const CONTEXT_JUMP_SALT: i32 = 112;
 
 const _: () = {
     assert!(std::mem::offset_of!(Context, jump_generation) == CONTEXT_JUMP_GENERATION as usize);
@@ -221,6 +226,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Context, refund) == CONTEXT_REFUND as usize);
     assert!(std::mem::offset_of!(Context, user_reads) == CONTEXT_USER_READS as usize);
     assert!(std::mem::offset_of!(Context, user_writes) == CONTEXT_USER_WRITES as usize);
+    assert!(std::mem::offset_of!(Context, jump_salt) == CONTEXT_JUMP_SALT as usize);
 };
 
 /// One entry of the jump cache (H6): the key is that of the context plus
@@ -261,8 +267,11 @@ const JUMP_GENERATIONS: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 /// The generation after which the cache is emptied and starts again.
 const JUMP_GENERATION_LAST: u64 = JUMP_GENERATIONS;
 
-/// The entries of the jump cache, a power of two.
-pub const JUMP_ENTRIES: usize = 4096;
+/// The entries of the jump cache, a power of two (512 KiB). With 4,096 a boot
+/// of macOS found the code of another PC in the place in 60 % of its
+/// misses, and that of the same PC in another address space in 21 %
+/// (card #3048).
+pub const JUMP_ENTRIES: usize = 16384;
 /// The places of the jump cache that the PCs of one 4 KiB page take
 /// (`jump_index` drops the low two bits).
 const PAGE_JUMPS: usize = (1 << 12) >> 2;
@@ -270,9 +279,18 @@ const _: () = assert!(PAGE_JUMPS <= JUMP_ENTRIES);
 /// log2 of the size of a `JumpEntry`.
 pub(crate) const JUMP_SHIFT: u8 = 5;
 
-/// The entry of the jump cache for `pc`.
-pub fn jump_index(pc: u64) -> usize {
-    (pc >> 2) as usize & (JUMP_ENTRIES - 1)
+/// The entry of the jump cache for `pc` under the salt `salt`
+/// (`Context::jump_salt`).
+#[inline]
+pub fn jump_index(pc: u64, salt: u64) -> usize {
+    ((pc >> 2) ^ salt) as usize & (JUMP_ENTRIES - 1)
+}
+
+/// The salt of the address space with the number `number`: spread over all
+/// places, so that the spaces that run after each other share few of them.
+#[inline]
+fn jump_salt(number: u32) -> u64 {
+    u64::from(number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros()))
 }
 
 /// The span of an entry whose mapping the owner does not know: every
@@ -292,82 +310,121 @@ fn jump_mapping(pc: u64, span: u64) -> (u64, u32) {
     ((pc >> 12 & JUMP_PAGES) >> within, within)
 }
 
-/// The words of `JumpFilter`, a power of two.
-const FILTER_WORDS: usize = 256;
+/// The parts of the jump cache that `JumpFilter` tells apart, and the places
+/// of one: those of the PCs of one page in one address space.
+const PARTS: usize = 16;
+const PART: usize = JUMP_ENTRIES / PARTS;
+const _: () = assert!(PART >= PAGE_JUMPS);
 
-/// Which mappings the jump cache may hold entries of: most invalidations
-/// name a page of data, and look at no entry. A bit that is clear is exact.
-/// One that is set can be of another mapping with the same place, or of an
-/// entry that another one replaced: the look at the entries that follows
-/// makes the filter again from those that stay.
+/// The counts of `JumpFilter`, a power of two.
+const FILTER_PLACES: usize = 1 << 14;
+
+/// Which mappings the jump cache holds entries of: most invalidations name a
+/// page of data, and look at no entry. One that names a page of code looks at
+/// the parts of the cache that got entries of it (card #3048). The counts
+/// are of the entries of the generation of now, so that an entry that
+/// another one replaced leaves nothing behind. Mappings can share a count,
+/// and then more is looked at than must.
 struct JumpFilter {
-    bits: Box<[Cell<u64>; FILTER_WORDS]>,
+    /// For each place of a mapping, the generation that it counts (the bits
+    /// `JUMP_GENERATIONS`; another one counts nothing), so that an emptying
+    /// writes none of them. Below it how many entries there are in the bits
+    /// 0 to 15, and in 16 to 31 the parts that got one since there was none.
+    counts: Box<[Cell<u64>]>,
+    /// The generation of now.
+    generation: Cell<u64>,
     /// The sizes of the mappings: bit `n` for one of `1 << n` pages.
     sizes: Cell<u64>,
 }
 
+const _: () = assert!(JUMP_ENTRIES < 1 << 16 && PARTS == 16);
+
 impl JumpFilter {
     fn new() -> Self {
         Self {
-            bits: Box::new([const { Cell::new(0) }; FILTER_WORDS]),
+            counts: (0..FILTER_PLACES).map(|_| Cell::new(0)).collect(),
+            generation: Cell::new(JUMP_GENERATION_STEP),
             sizes: Cell::new(0),
         }
     }
 
-    /// The word and the bit of the mapping `number` of `1 << within` pages.
-    /// Code next to each other takes bits next to each other.
+    /// The count of the mapping `number` of `1 << within` pages, and what it
+    /// holds now.
     #[inline]
-    fn place(number: u64, within: u32) -> (usize, u32) {
+    fn count(&self, number: u64, within: u32) -> (&Cell<u64>, u64) {
         let mixed = number ^ number >> 14 ^ number >> 28 ^ u64::from(within) << 5;
-        ((mixed >> 6) as usize % FILTER_WORDS, mixed as u32 % 64)
-    }
-
-    #[inline]
-    fn has(&self, number: u64, within: u32) -> bool {
-        let (word, bit) = Self::place(number, within);
-        self.bits[word].get() >> bit & 1 != 0
-    }
-
-    /// The jump cache gets an entry for `pc` in a mapping of `span`.
-    #[inline]
-    fn note(&self, pc: u64, span: u64) {
-        let (number, within) = jump_mapping(pc, span);
-        self.sizes.set(self.sizes.get() | 1 << within);
-        let (word, bit) = Self::place(number, within);
-        self.bits[word].set(self.bits[word].get() | 1 << bit);
-    }
-
-    /// The jump cache holds nothing.
-    #[inline]
-    fn clear(&self) {
-        if self.sizes.get() != 0 {
-            for word in self.bits.iter() {
-                word.set(0);
-            }
-            self.sizes.set(0);
+        let place = &self.counts[mixed as usize % FILTER_PLACES];
+        let count = place.get();
+        if count & JUMP_GENERATIONS == self.generation.get() {
+            (place, count)
+        } else {
+            (place, self.generation.get())
         }
     }
 
-    /// Whether an entry may be of a mapping that holds one of the `count`
-    /// pages from `page`.
-    fn may_hold(&self, page: u64, count: u64) -> bool {
+    /// The place `index` of the jump cache gets `entry`.
+    #[inline]
+    fn note(&self, index: usize, entry: &JumpEntry) {
+        let (number, within) = jump_mapping(entry.pc, entry.span);
+        self.sizes.set(self.sizes.get() | 1 << within);
+        let (place, count) = self.count(number, within);
+        place.set((count + 1) | 1 << (16 + index / PART));
+    }
+
+    /// `entry`, which `note` counted, leaves the jump cache. One of a
+    /// generation before is not counted.
+    #[inline]
+    fn forget(&self, entry: &JumpEntry) {
+        if entry.key & JUMP_GENERATIONS != self.generation.get() {
+            return;
+        }
+        let (number, within) = jump_mapping(entry.pc, entry.span);
+        let (place, count) = self.count(number, within);
+        let left = count - 1;
+        place.set(if left & 0xffff == 0 { 0 } else { left });
+    }
+
+    /// The jump cache holds nothing, and starts `generation`. `again`: the
+    /// generations started again.
+    #[inline]
+    fn clear(&self, generation: u64, again: bool) {
+        if again {
+            for count in &self.counts {
+                count.set(0);
+            }
+        }
+        self.generation.set(generation);
+        self.sizes.set(0);
+    }
+
+    /// The parts of the jump cache that may hold an entry of a mapping that
+    /// holds one of the `count` pages from `page`, a bit for each.
+    fn parts(&self, page: u64, count: u64) -> u32 {
+        if count == 0 {
+            return 0;
+        }
         let mut sizes = self.sizes.get();
+        let mut parts = 0;
         while sizes != 0 {
             let within = sizes.trailing_zeros();
             sizes &= sizes - 1;
             let last = ((page & ((1 << within) - 1)) + count - 1) >> within;
-            if (0..=last).any(|n| self.has(((page >> within) + n) & (JUMP_PAGES >> within), within))
-            {
-                return true;
+            // A look at all entries costs less than that many counts.
+            if last >= JUMP_ENTRIES as u64 / 8 {
+                return (1 << PARTS) - 1;
+            }
+            for n in 0..=last {
+                let number = ((page >> within) + n) & (JUMP_PAGES >> within);
+                parts |= (self.count(number, within).1 >> 16) as u32 & 0xffff;
             }
         }
-        false
+        parts
     }
 }
 
 /// The invalidations that dropped a part of the jump cache
 /// (`Jit::drop_jump_pages`, `Jit::drop_jump_space`): how many named pages, how
-/// many of those looked at the entries, the entries that went then, and how
+/// many of those looked at entries, the entries that went then, and how
 /// many named an address space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JumpDrops {
@@ -513,6 +570,9 @@ pub struct Jit {
     /// on, in its place in the key.
     jump_space: Cell<u64>,
     jump_spaces: JumpSpaces,
+    /// The salt of the places of `jump_space`, 0 while `spread` is off.
+    jump_salt: Cell<u64>,
+    spread: bool,
     /// What the jump cache may hold, and what was dropped from it a part at
     /// a time.
     jump_filter: JumpFilter,
@@ -601,6 +661,8 @@ impl Jit {
             jump_generation: Cell::new(JUMP_GENERATION_STEP),
             jump_space: Cell::new(u64::from(jump_spaces.numbers[0].get()) << JUMP_SPACE_SHIFT),
             jump_spaces,
+            jump_salt: Cell::new(0),
+            spread: false,
             jump_filter: JumpFilter::new(),
             jump_drops: Cell::new(JumpDrops::default()),
             defect: Defect::None,
@@ -653,6 +715,33 @@ impl Jit {
             refund: 0,
             user_reads: tlb::EMPTY_TABLE.as_ptr(),
             user_writes: tlb::EMPTY_TABLE.as_ptr(),
+            jump_salt: self.jump_salt.get(),
+        }
+    }
+
+    /// Give the same PC another place in the jump cache in each address
+    /// space (card #3048): the processes of a guest that maps its libraries
+    /// at the same address in each of them then keep their entries beside
+    /// each other. Not for an owner that calls `drop_jump_page`, which looks
+    /// at the places of one page and would have to look at those of every
+    /// space.
+    pub fn spread_jump_spaces(&mut self) {
+        self.clear_jumps();
+        self.spread = true;
+        self.enter_jump_space(self.jump_spaces.now.get());
+    }
+
+    /// Put the generation and the address space of now into the context of a
+    /// run that holds the JIT, from its thunk.
+    ///
+    /// # Safety
+    /// `context` is the context of the run, which nothing else reads now.
+    #[inline]
+    pub unsafe fn tag_context(&self, context: *mut Context) {
+        // SAFETY: the caller's promise.
+        unsafe {
+            (*context).jump_generation = self.jump_tag();
+            (*context).jump_salt = self.jump_salt.get();
         }
     }
 
@@ -828,20 +917,21 @@ impl Jit {
     }
 
     /// `clear_jumps` while a run of compiled code holds the JIT, from its
-    /// thunk (card T3-D2). The caller counts it (`count_shared`) and puts
-    /// `jump_tag` into the context of the run.
+    /// thunk (card T3-D2). The caller counts it (`count_shared`) and tags
+    /// the context of the run (`tag_context`).
     #[inline]
     pub fn clear_jumps_shared(&self) {
-        self.jump_filter.clear();
-        let generation = self.jump_generation.get();
-        if generation >= JUMP_GENERATION_LAST {
+        let again = self.jump_generation.get() >= JUMP_GENERATION_LAST;
+        let generation = if again {
             for entry in self.jump.iter() {
                 entry.set(JumpEntry::EMPTY);
             }
-            self.jump_generation.set(JUMP_GENERATION_STEP);
+            JUMP_GENERATION_STEP
         } else {
-            self.jump_generation.set(generation + JUMP_GENERATION_STEP);
-        }
+            self.jump_generation.get() + JUMP_GENERATION_STEP
+        };
+        self.jump_generation.set(generation);
+        self.jump_filter.clear(generation, again);
     }
 
     /// Drop the entries of the jump cache whose virtual PC is in the 4 KiB
@@ -850,14 +940,15 @@ impl Jit {
     /// C3). The entries of a page sit at `JUMP_ENTRIES / 4` places next to
     /// each other, so this looks at those places and at no other.
     pub fn drop_jump_page(&mut self, va: u64) {
+        debug_assert!(!self.spread, "the entries of a page have many places");
         let page = va & !0xfff;
-        let first = jump_index(page);
+        let first = jump_index(page, 0);
         let mut dropped = 0;
         for at in 0..PAGE_JUMPS {
             let entry = &self.jump[(first + at) & (JUMP_ENTRIES - 1)];
             let pc = entry.get().pc;
             if pc != JumpEntry::EMPTY.pc && pc & !0xfff == page {
-                entry.set(JumpEntry::EMPTY);
+                self.jump_filter.forget(&entry.replace(JumpEntry::EMPTY));
                 dropped += 1;
             }
         }
@@ -872,19 +963,36 @@ impl Jit {
     /// run of compiled code may hold the JIT, from its thunk.
     pub fn drop_jump_pages(&self, page: u64, count: u64) {
         let page = page & JUMP_PAGES;
-        let look = count != 0 && self.jump_filter.may_hold(page, count);
-        self.drop_jumps(look, |entry| {
+        let gone = |entry: &JumpEntry| {
             let (number, within) = jump_mapping(entry.pc, entry.span);
             let first = number << within;
             // The mapping starts inside the pages, or they start inside it.
             first.wrapping_sub(page) & JUMP_PAGES < count
                 || page.wrapping_sub(first) & JUMP_PAGES < 1 << within
-        });
+        };
+        let mut drops = self.jump_drops.get();
+        drops.asked += 1;
+        let mut parts = self.jump_filter.parts(page, count);
+        drops.looks += u64::from(parts != 0);
+        let generation = self.jump_generation.get();
+        while parts != 0 {
+            let first = parts.trailing_zeros() as usize * PART;
+            parts &= parts - 1;
+            for place in &self.jump[first..first + PART] {
+                let entry = place.get();
+                if entry.key & JUMP_GENERATIONS == generation && gone(&entry) {
+                    place.set(JumpEntry::EMPTY);
+                    self.jump_filter.forget(&entry);
+                    drops.dropped += 1;
+                }
+            }
+        }
+        self.jump_drops.set(drops);
     }
 
     /// Drop the entries of the jump cache that were filled in the address
     /// space `space` (`set_jump_space`). A run of compiled code may hold the
-    /// JIT, from its thunk, which then puts `jump_tag` into its context.
+    /// JIT, from its thunk, which then tags its context (`tag_context`).
     pub fn drop_jump_space(&self, space: u32) {
         self.jump_spaces.numbers[space as usize].set(0);
         if space == self.jump_spaces.now.get() {
@@ -908,31 +1016,9 @@ impl Jit {
         });
         self.jump_spaces.now.set(space);
         self.jump_space.set(u64::from(number) << JUMP_SPACE_SHIFT);
-    }
-
-    /// Drop the entries that are `gone`, with a look at each when `look`:
-    /// else the filter has none of them.
-    fn drop_jumps(&self, look: bool, gone: impl Fn(&JumpEntry) -> bool) {
-        let mut drops = self.jump_drops.get();
-        drops.asked += 1;
-        if look {
-            drops.looks += 1;
-            self.jump_filter.clear();
-            let generation = self.jump_generation.get();
-            for place in &self.jump {
-                let entry = place.get();
-                if entry.key & JUMP_GENERATIONS != generation {
-                    continue;
-                }
-                if gone(&entry) {
-                    place.set(JumpEntry::EMPTY);
-                    drops.dropped += 1;
-                } else {
-                    self.jump_filter.note(entry.pc, entry.span);
-                }
-            }
+        if self.spread {
+            self.jump_salt.set(jump_salt(number));
         }
-        self.jump_drops.set(drops);
     }
 
     /// The parts of the jump cache dropped since the JIT was made.
@@ -962,7 +1048,7 @@ impl Jit {
 
     /// `set_jump_space` while a run of compiled code holds the JIT, from
     /// its thunk (card T3-D2). `true`: the space changed, and the caller
-    /// counts it (`count_shared`) and puts `jump_tag` into the context.
+    /// counts it (`count_shared`) and tags the context (`tag_context`).
     #[inline]
     pub fn set_jump_space_shared(&self, space: u32) -> bool {
         debug_assert!(space >> JUMP_SPACE_BITS == 0);
@@ -1004,15 +1090,16 @@ impl Jit {
             code: to.address,
             span: u64::from(span),
         };
-        self.jump_filter.note(entry.pc, entry.span);
-        self.jump[jump_index(pc)].set(entry);
+        let index = jump_index(pc, self.jump_salt.get());
+        self.jump_filter.forget(&self.jump[index].replace(entry));
+        self.jump_filter.note(index, &entry);
         true
     }
 
     /// The code that the jump cache gives for `pc` in the context of `key`.
     #[inline]
     pub fn jump_target(&self, pc: u64, key: u64) -> Option<u64> {
-        let entry = self.jump[jump_index(pc)].get();
+        let entry = self.jump[jump_index(pc, self.jump_salt.get())].get();
         (entry.pc == pc && entry.key == key.wrapping_add(self.jump_tag())).then_some(entry.code)
     }
 
