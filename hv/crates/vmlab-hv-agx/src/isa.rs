@@ -1742,16 +1742,22 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::Trunc, "trunc", "100000"),
         (Op::Rint, "rint", "110000"),
     ] {
-        t.push(
-            Spec::new(op, name, (4, 6))
-                .exact("0:5", "001010")
-                .exact("28:33", opcode)
-                .zero("34:41")
-                .dest(Dalu, DEST1)
-                .src(Float, FSRC1)
-                .flag("sat", "6")
-                .done(),
-        );
+        let spec = Spec::new(op, name, (4, 6))
+            .exact("0:5", "001010")
+            .exact("28:33", opcode)
+            .zero("34:41")
+            .dest(Dalu, DEST1)
+            .src(Float, FSRC1)
+            .flag("sat", "6");
+        // G370 (card #3002): the applegpu documentation names bit 46 of the
+        // derivatives `kill`, "Kill helper invocations". Mesa's table does
+        // not have it.
+        let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
+            spec.flag("kill", "46")
+        } else {
+            spec
+        };
+        t.push(spec.done());
     }
     // Slice 2: control flow.
     t.extend([

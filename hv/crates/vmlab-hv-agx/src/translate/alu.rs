@@ -724,7 +724,13 @@ impl Tx<'_> {
     /// `dfdx` and `dfdy`: `OpDPdx` and `OpDPdy` of the source. In a
     /// structured part the derivative was taken ahead of the selection
     /// ([`Tx::hoist`]), and only the write runs under the flag.
+    ///
+    /// The `kill` flag is refused by name: a draw takes it off before the
+    /// translation (G370).
     pub(super) fn dfdx(&mut self, ins: &Instr) -> Result<(), String> {
+        if ins.modifier("kill") != Some(0) {
+            return Err("kill, which Mesa's compiler does not set".into());
+        }
         let v = match self.hoisted.take() {
             Some(Hoisted::Value(v)) => v,
             Some(Hoisted::Grad(..)) => return Err("gradients for a derivative".into()),
