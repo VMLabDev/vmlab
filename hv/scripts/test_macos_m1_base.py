@@ -24,6 +24,7 @@ SPEC.loader.exec_module(BASE)
 FAKE = """#!{python}
 import json, os, socket, struct, sys, time
 desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
+if os.environ.get("FAKE_NAME"): open(os.environ["FAKE_NAME"], "a").write(desc.get("apple_pmp_clpc_name", "none") + "\\n")
 open(desc["disks"][0]["path"], "ab").write(b"booted")
 if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
 s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
@@ -112,7 +113,7 @@ class Boots(unittest.TestCase):
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
         self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="none", lock=None, limit=30.0, tries=1)
+                                    render="none", lock=None, limit=30.0, tries=1, host_config=None)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
@@ -184,6 +185,23 @@ class Boots(unittest.TestCase):
                     for log in ["pass-none-1", "pass-renderD9-1"]]
         self.assertNotIn("gpu", displays[0])
         self.assertEqual(displays[1]["render_node"], "/dev/dri/renderD9")
+
+    def test_the_private_name_reaches_the_gpu_pass_and_no_file_or_output(self):
+        self.args.render, self.args.host_config = "/dev/dri/renderD9", self.root / "host.wcl"
+        self.args.host_config.write_text('host {\n  # pmp_clpc_name = "XXX"\n  apple { pmp_clpc_name = "ZQZ" }\n}\n')
+        seen, output = self.root / "seen", io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_END="off", FAKE_NAME=str(seen)), contextlib.redirect_stdout(output):
+            self.assertIsNone(BASE.make(self.args))
+        self.assertEqual(seen.read_text().split(), ["none", "ZQZ"])
+        self.assertNotIn("ZQZ", output.getvalue())
+        left = [path for path in (self.root / "work").rglob("*") if path.is_file()]
+        self.assertIn("machine.json", [path.name for path in left])
+        for path in left:
+            self.assertNotIn(b"ZQZ", path.read_bytes(), path)
+        self.args.host_config.write_text('host { apple { pmp_clpc_name = "ZQZZ" } }')
+        with self.assertRaises(SystemExit) as error:
+            BASE.private_name(self.args.host_config)
+        self.assertNotIn("ZQZ", str(error.exception))
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2

@@ -7,9 +7,11 @@ keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
 `make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
 The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
-names a lock file, which is held for the second pass only.
+names a lock file, which is held for the second pass only. --host-config names a private vmlab host configuration:
+its pmp_clpc_name goes to vmlab-hv in the second pass, through a pipe, and into no file, output or log.
 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
+                        [--host-config FILE]
   macos-m1-base.py use --work DIR OUT
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
@@ -25,10 +27,12 @@ every git work tree or that git ignores, never in a cache, a template or a relea
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import struct
@@ -178,6 +182,41 @@ def machine(boot_set, disk, run, render):
     }
 
 
+def private_name(path):
+    """The pmp_clpc_name of a vmlab host configuration, a secret. The error does not show the value."""
+    found = re.findall(r'^[^#\n]*?\bpmp_clpc_name\s*=\s*"([^"\n]*)"', Path(path).read_text(), re.MULTILINE)
+    if len(found) != 1 or not re.fullmatch("[ -~]{3}", found[0]):
+        sys.exit(f"macos-m1-base: {path} has no pmp_clpc_name of 3 printable ASCII characters")
+    return found[0]
+
+
+def start(command, path, description, name, **options):
+    """Start vmlab-hv with the description at `path`. With a private name, vmlab-hv reads the description from a pipe
+    there, and the file that stays has no name."""
+    text = json.dumps(description, indent=1)
+    if name is None:
+        path.write_text(text)
+        return subprocess.Popen(command, **options)
+    os.mkfifo(path, 0o600)
+    child = subprocess.Popen(command, **options)
+    # The open fails while nothing reads the pipe, so a vmlab-hv that ended does not hang this script.
+    pipe = None
+    while pipe is None and child.poll() is None:
+        try:
+            pipe = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            time.sleep(0.01)
+    if pipe is not None:
+        os.set_blocking(pipe, True)
+        with contextlib.suppress(BrokenPipeError), open(pipe, "w") as file:
+            file.write(json.dumps({**description, "apple_pmp_clpc_name": name}))
+    path.unlink()
+    path.write_text(text)
+    return child
+
+
 class Agent:
     """The agent's exec over its socket, one command at a time (guest/agent-proto)."""
 
@@ -244,7 +283,7 @@ def boot(args, render, disk, run):
     """Boot `disk`, wait for the end of the first-boot work and shut down: the facts of the boot, and why the disk
     is no base (None: it is one)."""
     description = run / "machine.json"
-    description.write_text(json.dumps(machine(args.set.resolve(), disk, run, render), indent=1))
+    name = private_name(args.host_config) if args.host_config and render != "none" else None
     begin = time.monotonic()
     facts = {"load_at_start": os.getloadavg()[0], "loads": []}
     asked = False
@@ -262,8 +301,9 @@ def boot(args, render, disk, run):
     log_filter = "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info"
     environment = {"VMLAB_HV_BOOT_INSTRUCTIONS": "1", "VMLAB_HV_LOG": log_filter, **os.environ}
     with open(run / "hv.log", "wb") as log:
-        child = subprocess.Popen(
-            [args.hv, "--machine", description, "--control", run / "control.sock"],
+        child = start(
+            [args.hv, "--machine", description, "--control", run / "control.sock"], description,
+            machine(args.set.resolve(), disk, run, render), name,
             stdout=log, stderr=log, env=environment, start_new_session=True,
         )
 
@@ -409,6 +449,7 @@ def main():
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration: its pmp_clpc_name, for the GPU pass")
     verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
     verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
     verb.set_defaults(action=make)
