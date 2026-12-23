@@ -1736,6 +1736,33 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
     compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
     assert!(r.dispatches[0].images.is_empty() && r.dispatches[0].by_address);
 
+    // G441 (card #3018): so is one that the kernel stores into rounding
+    // toward zero, bit 53 of its `imgw` (G101).
+    kernel(
+        "store_2d_rgba8",
+        &[tex(0x28, 0, 4, image_va), pbe(0x28, 0, 4, image_va, false)],
+    );
+    let run = || {
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let mut r = Recorder::default();
+        compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+        (r.dispatches[0].by_address, r.dispatches[0].images.len())
+    };
+    assert_eq!(run(), (false, 1));
+    let (mut bytes, main) = img_program("store_2d_rgba8");
+    let imgw = vmlab_hv_agx::program::decode_part(&bytes[main as usize..], "main")
+        .unwrap()
+        .into_iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgw)
+        .unwrap();
+    // The form of 8 bytes, bit 15, which has a bit 53.
+    let at = main as usize + imgw.offset;
+    bytes[at + 1] |= 0x80;
+    bytes.splice(at + 6..at + 6, [1 << 5, 0]);
+    write(code, &bytes);
+    assert_eq!(run(), (true, 0));
+
     // A format that neither way holds is refused by name and slot: the
     // 16-bit packed channels with a one-bit alpha as unsigned integers.
     kernel(
@@ -3652,6 +3679,7 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
             draws: vec![a_draw(0, 1)],
             zs: None,
             occlusion_base: 0,
+            places: Vec::new(),
         }
     };
     let never = |p: RenderParts| matches!(p, RenderParts::Never(_));

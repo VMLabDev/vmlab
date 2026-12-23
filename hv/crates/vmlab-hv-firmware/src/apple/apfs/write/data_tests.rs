@@ -435,6 +435,35 @@ fn broken_file_extents_are_refused() {
     refuses(&img, &rules::DSTREAM);
 }
 
+/// The `default_crypto_id` of a data stream is zero on an unencrypted
+/// volume, in an inode and in an extended attribute: both hold a
+/// `j_dstream_t` (pages 106 and 107).
+#[test]
+fn a_crypto_state_in_a_stream_of_an_unencrypted_volume_is_refused() {
+    let (many, docs, _) = ids();
+    let img = broken(|r, _| {
+        let v = &mut find(r, many, APFS_TYPE_INODE).1;
+        let at = dstream_at(v);
+        put64(v, at + 16, 4);
+        true
+    });
+    refused_by(&img, &rules::DSTREAM);
+    let img = broken(|r, _| {
+        let v = r
+            .iter_mut()
+            .find(|e| {
+                rvolume::key_id(&e.0) == (docs, APFS_TYPE_XATTR)
+                    && u16_at(&e.1, 0) == rvolume::XATTR_DATA_STREAM
+            })
+            .map(|e| &mut e.1)
+            .unwrap();
+        // The flags, the length and the identifier are before the stream.
+        put64(v, 4 + 8 + 16, 4);
+        true
+    });
+    refused_by(&img, &rules::DSTREAM);
+}
+
 #[test]
 fn broken_physical_extents_are_refused() {
     let (many, _, _) = ids();

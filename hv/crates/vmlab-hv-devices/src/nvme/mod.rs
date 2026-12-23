@@ -1180,7 +1180,9 @@ impl Nvme {
         self.table = [[0, 0, 0, 1]; VECTORS];
         self.pending = [false; VECTORS];
         self.features = Features::default();
-        self.sync_errors = SyncErrors::default();
+        // `sync_errors` stays, as in the other disk models. A flush covers
+        // every write that completed before it, also one from before the
+        // reset, and the image is still the same open file.
         self.controller_reset();
     }
 
@@ -2503,6 +2505,12 @@ impl Snapshot for Nvme {
 
 impl Resettable for Nvme {
     fn reset(&mut self) -> Result<(), DeviceError> {
+        if self.sync_errors.lost() {
+            log::warn!(
+                "{}: the machine resets after a failed sync of the disk image: writes from before the reset may be missing from the disk, and the next flush fails",
+                self.id
+            );
+        }
         self.power_on();
         Ok(())
     }

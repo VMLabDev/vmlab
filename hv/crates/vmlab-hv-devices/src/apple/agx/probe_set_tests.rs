@@ -11,6 +11,7 @@ use vmlab_hv_agx::translate::{
     STEPS_PUSH_BYTES, Stage, TABLE_BINDING, probe_slot,
 };
 
+use super::background::TileKind;
 use super::draw::{self, Cull, Draw, Plan, Shader, Topology, Viewport};
 use super::probe_set::{read_set, table_keys, take_misses};
 use super::probe_set_fuzzing;
@@ -210,6 +211,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         tile_copies: Vec::new(),
         writes: Vec::new(),
         unstored: Vec::new(),
+        accesses: Vec::new(),
         varyings: Vec::new(),
         flat: Vec::new(),
         flat_last: false,
@@ -226,6 +228,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         layer_varying: None,
         clip_distances: 0,
         sample_offsets: false,
+        quad_swaps: false,
         primitive_id: false,
         stencil_ref: false,
         depth_input: false,
@@ -289,6 +292,7 @@ fn a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw() {
         draws: vec![a_draw(0, 1), a_draw(0, 2)],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     let (both, steps) = (&plan.draws[0], &plan.draws[1]);
     assert_eq!(plan.push_bytes(both), STEPS_PUSH_BYTES);
@@ -313,6 +317,7 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
         draws: vec![a_draw(0, 0), a_draw(0, 2), a_draw(1, 1), a_draw(1, 2)],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     assert_eq!(
         plan.draws
@@ -340,7 +345,7 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
 /// GZ25d: a draw with no fragment shader takes [`Shader::none`], which
 /// pushes nothing, reads no tile, counts no steps and probes nothing; and
 /// the render targets the draws read that the job does not store are each
-/// listed once, with the class of the first shader that reads it.
+/// listed once, with the layout of the first shader that reads it.
 #[test]
 fn the_shader_of_no_program_and_the_unstored_reads_of_a_plan() {
     let none = Shader::none();
@@ -348,21 +353,22 @@ fn the_shader_of_no_program_and_the_unstored_reads_of_a_plan() {
     assert!(!none.uniforms.is_empty());
     let mut blends = shader(false, false);
     blends.attachments = vec![0, 2];
-    blends.unstored = vec![(2, Class::Float)];
+    blends.unstored = vec![(2, TileKind::Half)];
     let mut again = blends.clone();
-    again.unstored = vec![(2, Class::Uint), (1, Class::Uint)];
+    again.unstored = vec![(2, TileKind::Integer(0)), (1, TileKind::Integer(0))];
     let plan = Plan {
         shaders: vec![shader(true, false), none, blends, again],
         draws: vec![a_draw(0, 1), a_draw(0, 2), a_draw(0, 3)],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     let d = &plan.draws[0];
     assert_eq!(plan.push_bytes(d), PUSH_BYTES);
     assert!(!plan.reads_tile(d) && !plan.counts_steps(d) && !plan.probes(d));
     assert_eq!(
         plan.unstored_reads(),
-        vec![(1, Class::Uint), (2, Class::Float)]
+        vec![(1, TileKind::Integer(0)), (2, TileKind::Half)]
     );
 }
 
