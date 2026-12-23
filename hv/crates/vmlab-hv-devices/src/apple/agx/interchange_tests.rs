@@ -372,3 +372,37 @@ fn the_views_of_an_array_of_layout_3_agree() {
         }
     }
 }
+
+/// Card #2998, notes N1 and N2 of the review of #2989: a descriptor of
+/// layout 2 in a surface of layout 3 is counted where the model keeps the
+/// surface as rows, and one of layout 3 that has a known surface in the
+/// other form is counted too. A surface of other sides at the same address
+/// is a new one.
+#[test]
+fn a_view_that_reads_a_surface_in_another_form_is_counted() {
+    let kept = |address, sides, rows| interchange::Surface {
+        address,
+        bytes: 0x1_0000,
+        sides,
+        rows,
+    };
+    let what = "a test's texture";
+    let (tiled, rows) = (0x37_0000_0000u64, 0x37_1000_0000u64);
+    let before = interchange::counts();
+    assert!(!interchange::surface(kept(tiled, (64, 64), false), what));
+    assert!(!interchange::surface(kept(rows, (40, 40), true), what));
+    assert!(!interchange::reader(tiled + 0x100, 2, what));
+    assert!(interchange::reader(rows + 0x100, 2, what));
+    assert!(interchange::reader(rows + 0x100, 0, what));
+    assert!(!interchange::reader(rows + 0x1_0000, 2, what));
+    // The same surface again, then in the other form, which it has from now.
+    assert!(!interchange::surface(kept(rows, (40, 40), true), what));
+    assert!(interchange::surface(kept(rows, (40, 40), false), what));
+    assert!(!interchange::reader(rows + 0x100, 2, what));
+    // Other sides: the memory was given to another surface.
+    assert!(!interchange::surface(kept(rows, (50, 40), true), what));
+    assert!(interchange::reader(rows + 0x100, 2, what));
+    let after = interchange::counts();
+    assert!(after.readers >= before.readers + 3 && after.split > before.split);
+    assert!(after.rows >= before.rows + 3 && after.surfaces >= before.surfaces + 5);
+}

@@ -229,7 +229,13 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
     }
     let tree = image.miptree()?;
     if s.get("Layout") == super::miptree::INTERCHANGE {
-        super::interchange::surface(image.address, tree.size, "a written image");
+        let surface = super::interchange::Surface {
+            address: image.address,
+            bytes: tree.size,
+            sides: (image.shape.width, image.shape.height),
+            rows: image.shape.tiling == Tiling::Linear,
+        };
+        super::interchange::surface(surface, "a written image");
     } else {
         super::interchange::reader(image.address, s.get("Layout"), "a written image");
     }

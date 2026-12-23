@@ -1122,7 +1122,13 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
-        super::interchange::surface(address, target.span() as u64, "a render target");
+        let surface = super::interchange::Surface {
+            address,
+            bytes: target.span() as u64,
+            sides: (image_width, image_height),
+            rows: planes || target.layout != Layout::GpuTiled,
+        };
+        super::interchange::surface(surface, "a render target");
     } else {
         super::interchange::reader(address, layout_field.into(), "a render target");
     }
