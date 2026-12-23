@@ -1070,7 +1070,7 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
         message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1),
         message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
-        message(0x12, 1, 0, 0, 0),
+        message(0x12, 2, 0, 0, 0),
         message(0x13, 2, 0, 0, 0x100),
         message(0x00, 1, 0x6, 0x13, 0),
     ];
