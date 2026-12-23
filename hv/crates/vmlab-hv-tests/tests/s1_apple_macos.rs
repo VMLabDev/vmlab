@@ -703,6 +703,50 @@ fn a_user_tree_with_the_gpu_moved_is_refused_with_a_declared_gpu() {
     assert!(text.contains("macos-m1 V4"), "{text}");
 }
 
+/// Seam of card #3019: a macOS machine whose render node has no Vulkan
+/// device is refused before its guest runs, with what the host needs in
+/// the text. The node is `/dev/null`; the tree is made up.
+#[test]
+fn a_macos_machine_whose_host_gpu_has_no_vulkan_is_refused_before_it_runs() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let tree = made_up::with_gpu(made_up::made_up_tree());
+    let boot = boot_with_tree(dir.path(), &tree, false);
+    // A character device that is no render node.
+    let mut display = agx_display();
+    let fields = display.as_object_mut().unwrap();
+    fields.remove("render_device");
+    fields.insert("render_node".into(), serde_json::json!("/dev/null"));
+    let serial = dir.path().join("serial.log");
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 2, "memory_mib": MEMORY >> 20,
+        "boot": boot,
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": serial,
+        "display": display,
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let output = Command::new(hv_binary())
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(dir.path().join("control.sock"))
+        .output()
+        .expect("run vmlab-hv");
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("the Apple M1's GPU needs a host GPU with Vulkan 1.3: "),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(&serial).unwrap_or_default(), b"");
+}
+
 /// Seam of S32 (card #2859, MC12p; MC12o's Q1 = O1): a machine that
 /// declares no `gpu` is headless, and the boot stage takes `sgx` and
 /// `gfx-asc` out of its tree in memory, naming each node and the stop in

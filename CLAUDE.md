@@ -132,7 +132,9 @@ names its `m1n1` and a raw GPT disk (`source "image"`); the build writes the
 agent into the image's btrfs root with guestfish (`template/asahi.rs`) and
 seals the Mach-O beside the disk (`store::M1N1_FILE`), which a clone boots
 unless it names its own.
-**macOS on the M1 is declared, not booted** (phase macos-m1, MC14): a
+**macOS on the M1 boots, to the desktop with `gpu { mode = "agx" }`** (phase
+macos-m1, MC14, card #3019: `describe.rs` adds the display coprocessor's
+callbacks and endpoints with the GPU, and nothing without it): a
 `j274` machine on the `macos-m1` profile boots its template's macOS boot
 set (`template/macos.rs`), its build takes that set out of the user's
 restore image and composes the disk with the disk composer of B6b
