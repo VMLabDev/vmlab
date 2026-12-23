@@ -1785,10 +1785,11 @@ impl Target {
     /// a tile of the rendered level marked uncompressed, or zero as fresh
     /// metadata is, holds its texels plainly; a tile whose every subtile is
     /// solid holds one colour, eight copies of it at its start, which fill
-    /// the tile. GZ28l (F10, the rule of GZ28j): a tile in any other mode
-    /// is memory the image never wrote, as the model writes only those
-    /// two, whose texels Vulkan leaves undefined, so it is loaded as a
-    /// plain one and counted, for the caller to log. GZ33j (C7 of GZ33c):
+    /// the tile. G449: a packed tile's subtiles are put to their places
+    /// ([`miptree::unpack_tile`]). GZ28l (F10, the rule of GZ28j): a tile in
+    /// any other mode is memory the image never wrote, whose texels Vulkan
+    /// leaves undefined, so it is loaded as a plain one and counted, for the
+    /// caller to log. GZ33j (C7 of GZ33c):
     /// so is a solid tile whose copies differ, which neither Mesa's clear
     /// nor the model writes: a buffer the guest's allocator gave again,
     /// whose old metadata calls the tile solid over values written since.
@@ -1829,12 +1830,31 @@ impl Target {
                     if word == 0 || word == plain {
                         continue;
                     }
-                    if word != solid {
-                        found.undefined += 1;
-                        continue;
-                    }
                     let (x0, y0) = (tx * pw, ty * ph);
                     let from = tree.offset(self.view.level, z, x0, y0) as usize;
+                    if word != solid {
+                        // G449: a packed tile, its subtiles to their places.
+                        let mut tile = guest
+                            .get(from..from + miptree::tile_bytes(bytes as u32))
+                            .filter(|_| self.view.samples == 1)
+                            .map(<[u8]>::to_vec)
+                            .unwrap_or_default();
+                        if tile.is_empty() || !miptree::unpack_tile(&mut tile, word, bytes as u32) {
+                            found.undefined += 1;
+                            continue;
+                        }
+                        for y in y0..(y0 + ph).min(self.height) {
+                            for x in x0..(x0 + pw).min(self.width) {
+                                let to = ((z * self.height + y) * self.width + x) as usize * bytes;
+                                let own = tree.offset(self.view.level, z, x, y) as usize - from;
+                                let pixel = &mut packed[to..to + bytes];
+                                pixel.copy_from_slice(&tile[own..own + bytes]);
+                                self.format.to_host(pixel);
+                            }
+                        }
+                        found.solid += 1;
+                        continue;
+                    }
                     let copies = guest.get(from..from + 8 * element).ok_or_else(|| {
                         format!("render target {}: a solid tile past the image", self.index)
                     })?;

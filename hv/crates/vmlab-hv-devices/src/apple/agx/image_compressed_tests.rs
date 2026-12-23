@@ -689,3 +689,101 @@ fn a_loaded_compressed_texture_is_read_after_it_is_decompressed() {
         tree.offset(0, 0, 15, 7)
     );
 }
+
+/// G449 (card #3028), mark TR: macOS writes the mask of its window corners,
+/// a compressed image of 27 by 27 pixels of one byte, tile by tile. The
+/// subtiles below the last row have no data and mode 0, and those with data
+/// follow one another, so the pixels at (8, 24) lie at byte 672 and not at
+/// byte 704, their place in the layout. The three readers of a compressed
+/// image see every pixel at its place, and a second reading after the
+/// decompression in guest memory sees the same.
+#[test]
+fn a_packed_tile_has_its_subtiles_one_behind_another() {
+    use super::target::{Format, Layout, Target, View};
+    for (bytes, format) in [(1, Format::R8Unorm), (4, Format::Rgba8Unorm)] {
+        let n = bytes as usize;
+        let side = 27;
+        let c = Compressed {
+            image: image(Dimension::D2, shape(bytes, side, side, 1), 0),
+            meta: META,
+        };
+        let tree = c.tree().unwrap();
+        let at = |x, y| tree.offset(0, 0, x, y) as usize;
+        let pixels = noise((side * side) as usize * n, 7);
+        let pixel = |x: u32, y: u32| &pixels[(y * side + x) as usize * n..][..n];
+        // The image as the guest writes it.
+        let mut guest = vec![0u8; tree.size as usize];
+        let mut meta = vec![0u8; tree.metadata.as_ref().unwrap().size as usize];
+        let plain = miptree::uncompressed_tile_word(bytes).unwrap() as u8;
+        let subtile = 32 * n;
+        for (tx, ty) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let tile = at(16 * tx, 16 * ty);
+            let mut modes = [0u8; 8];
+            let mut data = Vec::new();
+            for (k, mode) in modes.iter_mut().enumerate() {
+                let mut own = vec![0u8; subtile];
+                for y in 16 * ty..(16 * ty + 16).min(side) {
+                    for x in 16 * tx..(16 * tx + 16).min(side) {
+                        let place = at(x, y) - tile;
+                        if place / subtile == k {
+                            own[place % subtile..][..n].copy_from_slice(pixel(x, y));
+                            *mode = plain;
+                        }
+                    }
+                }
+                if *mode != 0 {
+                    data.extend(own);
+                }
+            }
+            guest[tile..tile + data.len()].copy_from_slice(&data);
+            set_word(&tree, &mut meta, 0, 0, tx, ty, u64::from_le_bytes(modes));
+        }
+        if bytes == 1 {
+            let word = tree.metadata_offset(0, 0, 0, 1).unwrap() as usize;
+            let modes = [0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0, 0x1f, 0];
+            assert_eq!(meta[word..word + 8], modes);
+            assert_eq!(at(8, 24), 704);
+            assert_eq!(guest[672], pixel(8, 24)[0]);
+        }
+        let check = |got: &dyn Fn(u32, u32) -> Vec<u8>, what: &str| {
+            for y in 0..side {
+                for x in 0..side {
+                    assert_eq!(got(x, y), pixel(x, y), "{what}, {n} bytes, ({x}, {y})");
+                }
+            }
+        };
+        // A sampled texture.
+        let mut read = guest.clone();
+        assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(0));
+        check(&|x, y| read[at(x, y)..][..n].to_vec(), "a texture");
+        // A render target that loads the image.
+        let target = Target {
+            index: 0,
+            format,
+            layout: Layout::GpuTiled,
+            width: side,
+            height: side,
+            address: ADDRESS,
+            view: View {
+                meta: Some(META),
+                ..View::PLAIN
+            },
+        };
+        let mut packed = vec![0u8; target.packed_size()];
+        target.load(&guest, &mut packed);
+        let found = target.load_meta(&guest, &meta, &mut packed).unwrap();
+        assert_eq!(found.undefined, 0);
+        let row = (side as usize) * n;
+        check(
+            &|x, y| packed[y as usize * row + x as usize * n..][..n].to_vec(),
+            "a target",
+        );
+        // An image that a shader loads or writes, decompressed in place.
+        let found = c.decompress(&tree, &mut guest, &mut meta).unwrap();
+        assert_eq!(found.undefined, 0);
+        assert!(found.solid > 0);
+        check(&|x, y| guest[at(x, y)..][..n].to_vec(), "a written image");
+        assert_eq!(tree.resolve_compression(&mut guest, &meta), Ok(0));
+        check(&|x, y| guest[at(x, y)..][..n].to_vec(), "a second reading");
+    }
+}

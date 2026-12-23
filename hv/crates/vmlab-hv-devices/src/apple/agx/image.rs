@@ -288,8 +288,9 @@ impl Compressed {
     /// zero as fresh metadata is, holds its texels plainly; a tile whose
     /// every subtile is solid holds one colour, eight copies of it at its
     /// start (`libagx_fast_clear`), which are written to every texel of the
-    /// tile. GZ28j (F10): a word that is neither is memory the image never
-    /// wrote (the model writes no other), undefined texels, kept as they
+    /// tile. G449: a packed tile's subtiles are put to their places
+    /// (`miptree::unpack_tile`). GZ28j (F10): any other word is memory the
+    /// image never wrote, undefined texels, kept as they
     /// are, and so is a solid tile whose copies differ (GZ33j, C7 of
     /// GZ33c), which neither the clear nor the model writes.
     /// Every tile of the level is then marked uncompressed.
@@ -349,12 +350,18 @@ impl Compressed {
                     if word == 0 || word == plain {
                         continue;
                     }
-                    if word != solid {
-                        out.undefined += 1;
-                        continue;
-                    }
                     let (x0, y0) = (tx * pw, ty * ph);
                     let from = tree.offset(level, z, x0, y0) as usize;
+                    if word != solid {
+                        // G449: a packed tile, its subtiles to their places.
+                        let packed = guest
+                            .get_mut(from..from + super::miptree::tile_bytes(bytes))
+                            .filter(|_| samples == 1)
+                            .is_some_and(|t| super::miptree::unpack_tile(t, word, bytes));
+                        out.solid += usize::from(packed);
+                        out.undefined += usize::from(!packed);
+                        continue;
+                    }
                     let copies = guest
                         .get(from..from + 8 * element)
                         .ok_or("a compressed image: a solid tile past the image")?;
@@ -402,9 +409,10 @@ impl Compressed {
 /// `Target::load_meta` found in a render target's (GZ28l).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Decompressed {
-    /// Solid tiles, filled with their colour.
+    /// Solid tiles, filled with their colour, and packed ones (G449),
+    /// whose subtiles were put to their places.
     pub solid: usize,
-    /// Tiles whose metadata is neither plain nor solid (F10): undefined
+    /// Tiles whose metadata is of none of these forms (F10): undefined
     /// texels, kept as they are.
     pub undefined: usize,
 }
