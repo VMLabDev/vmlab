@@ -888,6 +888,36 @@ fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
     }
 }
 
+/// G460 (card #3027): a background program that stores `srgba8` makes its
+/// target sRGB, which nothing else of the pass says: the tile holds the
+/// encoded colour. A target that is sRGB already is not named again, and
+/// `u8norm` names none. Our own clear ([`body`]) in the reached case, the
+/// format of its `st_tile` made `srgba8` (10 of `isa::FORMAT`).
+#[test]
+fn a_background_that_stores_srgba8_makes_its_target_srgb() {
+    let run = |isa_format: u8, format: Format| {
+        let mut code = dispatch_code();
+        let st = REACHED as usize * CASE + 18 + 24;
+        assert_eq!(code[st..st + 8], body()[24..]);
+        code[st + 3] = (code[st + 3] & 0xf0) | isa_format;
+        let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
+        targets[0].format = format;
+        let slot = fuzzing::VM_SLOT;
+        let mut cache = Default::default();
+        background::background(&mut users, slot, &fragment, &targets, &tile, &mut cache)
+            .unwrap()
+            .srgb
+    };
+    let plain = Format::Rgba8Unorm;
+    let srgb = plain.with_srgb().unwrap();
+    assert!(srgb.srgb && !plain.srgb);
+    assert_eq!(run(10, plain), [0]);
+    assert!(run(10, srgb).is_empty());
+    assert!(run(4, plain).is_empty());
+    // A format with no sRGB form has none.
+    assert!(Format::R32Float.with_srgb().is_err());
+}
+
 /// R2 of card #2932: a raw `i32` clear writes the bits of 32-bit floats.
 /// A target that holds none, a normalised one first of all, is refused by
 /// name and not given the bits as floats. Our own clear ([`body`]) in the

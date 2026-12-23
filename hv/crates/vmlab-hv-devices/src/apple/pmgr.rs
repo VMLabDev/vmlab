@@ -61,9 +61,9 @@ pub const PS_PWRGATE: u32 = 0;
 pub const PS_ANS2: u64 = 0x3f0;
 
 /// The SEP's power state register in the T8103 main PMGR (`ps_sep` of
-/// `t8103-pmgr.dtsi`). After its sleep the M1's SEP has the actual state 0
-/// there, and sets no other bit (the Linux fork `aurora-silicon/linux`,
-/// `drivers/soc/apple/pm_shim.c` at `5c54ae5ad`, measured on a J313).
+/// `t8103-pmgr.dtsi`). A SEP that sleeps has the actual state 0 there (mark
+/// TR, card #2962, stop G142: without it the 13.5 kernel panics, with it the
+/// kernel goes on in c2962b1).
 pub const PS_SEP: u64 = 0xc00;
 
 /// The offsets in the CPU start block.

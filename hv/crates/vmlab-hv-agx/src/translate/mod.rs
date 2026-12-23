@@ -279,6 +279,12 @@ pub struct Bindings {
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
     pub uvs_outputs: u32,
+    /// G464 (card #3027): the 16-bit varyings of the draw, as the UVS index
+    /// of the first word that holds them and their count. A word of the UVS
+    /// holds two, the first in its low half. Varying `k` is the host's output
+    /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
+    /// UVS, because the host interpolates each as a float of its own.
+    pub uvs_halves: Option<(u32, u32)>,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of
@@ -2017,7 +2023,11 @@ impl<'a> Tx<'a> {
     fn output(&mut self, rt: u32, class: Class) -> Result<Id, String> {
         Ok(match self.outputs.get(&rt) {
             Some((v, c)) if *c == class => *v,
-            Some(_) => return Err(format!("render target {rt} written as two classes")),
+            Some((_, c)) => {
+                return Err(format!(
+                    "render target {rt} written as two classes, {c:?} and {class:?}"
+                ));
+            }
             None => {
                 let v = self.m.variable(num::SC_OUTPUT, &vec4(class));
                 self.m.decorate(v, num::DEC_LOCATION, &[rt]);

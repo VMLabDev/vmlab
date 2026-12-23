@@ -87,6 +87,34 @@ pub struct Background {
     /// images in guest memory by address, so it takes the address table
     /// in its push constants, as a draw's shader does.
     pub push: bool,
+    /// The render targets that the pass holds as sRGB in the tile and whose
+    /// descriptors and end-of-tile stores do not say so (G460, [`srgb_in_tile`]).
+    pub srgb: Vec<u32>,
+}
+
+/// G460 (card #3027): the targets, not sRGB by their descriptor and their
+/// end-of-tile store, that `program` stores or loads as `srgba8`. The tile
+/// then holds the encoded colour, which the end-of-tile program copies as it
+/// is, so the host's attachment has to be sRGB. Seen with the sRGB formats
+/// of macOS in the pictures of `hv/scripts/macos-m1-pictures`.
+pub fn srgb_in_tile(program: &Program, targets: &[Target], tile: &Tilebuffer) -> Vec<u32> {
+    let mut out: Vec<u32> = program
+        .main
+        .iter()
+        .filter(|i| matches!(i.op, Op::StTile | Op::LdTile))
+        .filter(|i| {
+            isa::enum_name(isa::FORMAT, i.modifier("format").unwrap_or(0)) == Some("srgba8")
+        })
+        .filter_map(|i| {
+            let offset = i.immediate("offset").unwrap_or(0) as u32;
+            let (_, rt) = tile.offsets.iter().find(|(o, _)| *o == offset)?;
+            let t = targets.iter().find(|t| t.index == *rt)?;
+            (!t.format.srgb).then_some(*rt)
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// The layout of tile bytes that no stored attachment has, as the tile
@@ -803,6 +831,7 @@ pub fn background(
     if killed > 0 {
         log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
     }
+    let srgb = srgb_in_tile(&program, targets, tile);
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
     let accesses = unstored_accesses(&program, tile).map_err(|why| format!("{what}: {why}"))?;
     let mut places = Vec::new();
@@ -870,6 +899,7 @@ pub fn background(
         uvs_clip: None,
         position: Default::default(),
         uvs_outputs: 0,
+        uvs_halves: None,
         uvs_varyings: false,
         // GZ26b3: a clear of a 32-bit float target copies the words.
         float_targets: targets
@@ -988,6 +1018,7 @@ pub fn background(
         .map(|i| (i.binding, i.slot / 2))
         .collect();
     Ok(Background {
+        srgb,
         spirv: t.spirv,
         uniforms,
         outputs,
@@ -1043,6 +1074,7 @@ pub fn end_of_tile(
         uvs_clip: None,
         position: Default::default(),
         uvs_outputs: 0,
+        uvs_halves: None,
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),

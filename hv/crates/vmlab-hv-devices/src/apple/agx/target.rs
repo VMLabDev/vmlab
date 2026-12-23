@@ -466,14 +466,9 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
         }
         let srgb = s.format == "srgba8";
         if srgb && !t.format.srgb {
-            t.format = Format::renderable(t.format.channels, t.format.kind, true, t.format.bgra)
-                .and_then(|f| {
-                    if t.format.alpha_first {
-                        f.with_alpha_first()
-                    } else {
-                        Ok(f)
-                    }
-                })
+            t.format = t
+                .format
+                .with_srgb()
                 .map_err(|why| name(format!("stored as srgba8, but {why}")))?;
         } else if !srgb && t.format.srgb {
             return Err(name(format!(
@@ -660,6 +655,16 @@ impl Format {
             alpha_first: true,
             ..self
         })
+    }
+
+    /// This format as sRGB, or why it has no such form.
+    pub fn with_srgb(self) -> Result<Format, String> {
+        let f = Format::renderable(self.channels, self.kind, true, self.bgra)?;
+        if self.alpha_first {
+            f.with_alpha_first()
+        } else {
+            Ok(f)
+        }
     }
 
     /// Whether the host texel differs from the guest's by red and blue

@@ -1484,6 +1484,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Mfsr, "mov", (4, 4))
             .exact("0:6 15", "01110010")
+            // G463 (card #3027, TR, Q9 = O1): bit 30, the one after the
+            // destination as bit 46 of `mov` is, in a fragment program of our
+            // own that reads a texture at its own pixel.
+            .unread("30")
             .dest(Dalu, DEST1)
             .enumerated("sr", SR, "16:21 26:27")
             .done(),
@@ -1641,7 +1645,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // shaders of the desktop, as G48 has it for `hmul`.
         let spec = spec.unread("27 39");
         t.push(
-            spec.exact("0:5", opcode)
+            // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
+            // the destination as in `fadd` (G364), in fragment programs of
+            // our own that read the tile.
+            spec.unread("46")
+                .exact("0:5", opcode)
                 .dest(Dhalf, DEST1)
                 .src(Half, HSRC1)
                 .src(Half, HSRC2)
@@ -2173,6 +2181,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Lload, "lload", (6, 8))
             .exact("0:6", "1101001")
+            // G467: bits 40 and 47, as in `lstore` below, in the same kernel.
+            .unread("40 47")
             .dest(Memory, "9:14 60:61 8 36:39")
             .src(LocalMembase, "16:21 58:59 22:23")
             .src(LocalMemindex, "28:33 48:57 34")
@@ -2181,6 +2191,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Lstore, "lstore", (6, 8))
             .exact("0:6", "0101001")
+            // G467 (card #3027, TR, Q9 = O1): bits 40 and 47, after the mask
+            // and before the index, in a kernel of our own with threadgroup
+            // memory.
+            .unread("40 47")
             .src(Memory, "9:14 60:61 8 36:39")
             .src(LocalMembase, "16:21 58:59 22:23")
             .src(LocalMemindex, "28:33 48:57 34")
@@ -2264,6 +2278,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Shuffle, "shuffle", (6, 6))
             .exact("0:6", "1101111")
             .zero("15 27")
+            // G466 (card #3027, TR, Q9 = O1): bit 46, the one after the
+            // destination, in a fragment program of our own that swaps in
+            // the quad.
+            .unread("46")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -2895,6 +2913,37 @@ mod tests {
             "028184f10384f1333083",
             79,
         );
+    }
+
+    // G463 and G465 to G467 (card #3027, the rule of Q9 = O1), mark TR: seen in
+    // the programs of `hv/scripts/macos-m1-pictures`, which are our own and
+    // whose pictures a real M1 gives as the reference. The words are Mesa's, of
+    // the corpus, or made from the public tables, with that bit set.
+
+    #[test]
+    fn bit_46_of_hadd_and_hmul_is_taken_unread() {
+        taken_unread("2690c4000c00", "2690c4000c40", "2690c4000c80", 47);
+        taken_unread("9680c2400c00", "9680c2400c40", "9680c2400c80", 47);
+    }
+
+    #[test]
+    fn bit_30_of_mfsr_is_taken_unread() {
+        taken_unread("f2050000", "f2050040", "f2050080", 31);
+    }
+
+    #[test]
+    fn bit_46_of_shuffle_is_taken_unread() {
+        assert_eq!(line("ef0944160440"), line("ef0944160400"));
+        // Bit 42 is the source's and 47 the flag `rotate`. Bit 27 stays zero.
+        assert!(decode_one(&hex("ef09441e0400"), 0).is_err());
+    }
+
+    #[test]
+    fn bits_40_and_47_of_lload_and_lstore_are_taken_unread() {
+        taken_unread("690410004000", "690410004001", "690410004002", 41);
+        taken_unread("690410004000", "690410004080", "690410004040", 46);
+        taken_unread("290410004000", "290410004001", "290410004002", 41);
+        taken_unread("290410004000", "290410004080", "290410004040", 46);
     }
 
     #[test]
