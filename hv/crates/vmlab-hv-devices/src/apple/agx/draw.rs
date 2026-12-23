@@ -2614,6 +2614,32 @@ pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usi
     n
 }
 
+/// G370 (card #3002, GPU YC26, question 29 = O1 of the operator), mark TR
+/// (HM4): `dfdx` and `dfdy` with their `kill` flag (bit 46) in a draw's
+/// fragment shader are taken without it, as G25 takes that of `iterproj`.
+/// Seen in the fragment shaders of the setup's language screen (runs
+/// c3002e1 and c3002e3). The applegpu documentation names the flag "Kill
+/// helper invocations", and Mesa's table does not have it. A helper
+/// invocation writes no pixel, and Vulkan ends it by itself. The flag is
+/// cleared in both parts, and the count returned.
+pub fn derivative_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts
+        .flatten()
+        .filter(|i| matches!(i.op, Op::Dfdx | Op::Dfdy))
+    {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// G28 (card #2914, GPU YC10, Q8 = O1 of the operator), mark TR (HM4):
 /// `iterproj` with its `elide` flag (bit 46) in a draw's fragment shader is
 /// taken as `iterproj` without it, as G25 takes `kill`. Seen in the
@@ -2709,6 +2735,12 @@ fn build(
         if killed > 0 {
             log::debug!(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
+            );
+        }
+        let derived = derivative_kill_unread(&mut program);
+        if derived > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {derived} dfdx or dfdy with kill taken without it (G370, TR)"
             );
         }
         let sampled = background::smpf_kill_unread(&mut program);
