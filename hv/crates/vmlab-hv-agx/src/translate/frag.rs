@@ -185,7 +185,9 @@ pub(super) struct FragState {
 /// G166 (card #2973), mark TR: also those where a texture sample wrote the
 /// whole pair last. The window server's program has the colour it sampled
 /// there, which is no place, so the load does not read the pair, as G17
-/// found for a store. A pair that anything else wrote stays refused.
+/// found for a store. G367 (card #3002), mark TR: an iterator is taken as
+/// the sample is, because an interpolated float is no place either. A pair
+/// that anything else wrote stays refused.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -205,7 +207,7 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
             && [0, 1]
                 .map(last)
                 .iter()
-                .all(|i| i.is_some_and(|i| i.op == Op::Smpf))
+                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {

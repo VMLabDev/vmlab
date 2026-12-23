@@ -982,6 +982,28 @@ fn a_tile_load_at_a_pair_that_holds_a_sampled_colour_is_at_its_own_pixel() {
     }
 }
 
+/// G367 (card #3002), mark TR: an iterator's float in the pair at register
+/// 0 is no place either, so the load after it is at the invocation's own
+/// pixel. A half that something else wrote after it stays refused.
+#[test]
+fn a_tile_load_at_a_pair_that_an_iterator_wrote_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(vec![linear(0, VAR0, 4)]);
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[ITER_CF0, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[ITER_CF0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+}
+
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
 /// a sampler has; Vulkan allows no implicit level with it. The first word
