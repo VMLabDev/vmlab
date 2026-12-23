@@ -4,7 +4,8 @@
 //! mapping. Each program calls code through a mapping until its entry in the
 //! jump cache is hit, changes the mapping, runs one `TLBI` and calls again.
 //! Without the drop the last call runs the old code. Each also runs in the
-//! interpreter, which must leave the same registers.
+//! interpreter, which must leave the same registers. Only the test of a loop
+//! that another CPU ends compares none: its count of turns depends on time.
 
 use std::sync::Arc;
 use vmlab_hv_tcg::{FlatMemory, Memory};
@@ -481,11 +482,11 @@ fn a_chained_jump_into_a_page_goes_to_its_new_code() {
 
 /// Two CPUs of a machine, the second with `TLBI op, x4` and a call as its
 /// program.
-fn with_another(program: &[u32], op: u16, argument: u64) -> (Machine, Machine) {
+fn with_another(program: &[u32], op: u16, argument: u64, jit: bool) -> (Machine, Machine) {
     let shootdown = Arc::new(Shootdown::new(2));
-    let mut first = Machine::new(12, program, true);
+    let mut first = Machine::new(12, program, jit);
     first.cpu.shootdown = Some((shootdown.clone(), 0));
-    let mut second = Machine::new(12, &[asm::sys(op, 4), DSB_ISH, HVC], true);
+    let mut second = Machine::new(12, &[asm::sys(op, 4), DSB_ISH, HVC], jit);
     second.cpu.shootdown = Some((shootdown, 1));
     second.cpu.state.set_x(4, argument);
     (first, second)
@@ -501,22 +502,29 @@ const OF_ANOTHER_CPU: [(u16, u64); 4] = [
 #[test]
 fn a_tlbi_of_another_cpu_drops_the_entries_of_this_one() {
     for (op, argument) in OF_ANOTHER_CPU {
+        let mut results = Vec::new();
         // The first CPU stores the descriptor itself, before the TLBI.
         let program = [asm::blr(2), asm::blr(2), STR_X3_X0, HVC, asm::blr(2), HVC];
-        let (mut first, mut second) = with_another(&program, op, argument);
-        let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
-        first.cpu.state.set_x(0, entry);
-        first.cpu.state.set_x(2, RUN + AT);
-        first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
-        first.stop();
-        let before = first.cpu.jit_counts();
-        second.stop();
-        first.cpu.state.set_pc(CODE + 4 * 4);
-        first.stop();
-        assert_eq!(first.cpu.state.x(1), 1 + 1 + 5, "{op:#x}");
-        let after = first.cpu.jit_counts();
-        assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}: {after:?}");
-        Seen { before, after }.dropped_a_part("another CPU");
+        for jit in [false, true] {
+            let (mut first, mut second) = with_another(&program, op, argument, jit);
+            let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
+            first.cpu.state.set_x(0, entry);
+            first.cpu.state.set_x(2, RUN + AT);
+            first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
+            first.stop();
+            let before = first.cpu.jit_counts();
+            second.stop();
+            first.cpu.state.set_pc(CODE + 4 * 4);
+            first.stop();
+            assert_eq!(first.cpu.state.x(1), 1 + 1 + 5, "{op:#x}, jit {jit}");
+            let after = first.cpu.jit_counts();
+            assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}, jit {jit}: {after:?}");
+            if jit {
+                Seen { before, after }.dropped_a_part("another CPU");
+            }
+            results.push(first.cpu.state.slots);
+        }
+        assert_eq!(results[0], results[1], "{op:#x}");
     }
 }
 
@@ -535,27 +543,31 @@ fn a_tlbi_of_another_cpu_ends_a_loop_that_runs_in_compiled_code() {
             0xb4ff_ffe9,
             HVC,
         ];
-        let (mut first, mut second) = with_another(&program, op, argument);
-        let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
-        first
-            .cpu
-            .memory
-            .write(NEW + AT, &asm::bytes(&[MOVZ_X9, asm::RET]))
-            .unwrap();
-        first.cpu.state.set_x(0, entry);
-        first.cpu.state.set_x(2, RUN + AT);
-        first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
-        assert_eq!(first.cpu.run(1000), Stop::Budget);
-        let before = first.cpu.jit_counts();
-        std::thread::scope(|scope| {
-            let running = scope.spawn(|| first.cpu.run(2_000_000_000));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            assert!(matches!(second.cpu.run(100), Stop::Hypercall { .. }));
-            let stop = running.join().unwrap();
-            assert!(matches!(stop, Stop::Hypercall { .. }), "{op:#x}: {stop:?}");
-        });
-        let after = first.cpu.jit_counts();
-        assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}: {after:?}");
-        Seen { before, after }.dropped_a_part("another CPU");
+        for jit in [false, true] {
+            let (mut first, mut second) = with_another(&program, op, argument, jit);
+            let entry = first.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
+            first
+                .cpu
+                .memory
+                .write(NEW + AT, &asm::bytes(&[MOVZ_X9, asm::RET]))
+                .unwrap();
+            first.cpu.state.set_x(0, entry);
+            first.cpu.state.set_x(2, RUN + AT);
+            first.cpu.state.set_x(3, NEW | LEAF | NOT_GLOBAL | 3);
+            assert_eq!(first.cpu.run(1000), Stop::Budget);
+            let before = first.cpu.jit_counts();
+            std::thread::scope(|scope| {
+                let running = scope.spawn(|| first.cpu.run(2_000_000_000));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(matches!(second.cpu.run(100), Stop::Hypercall { .. }));
+                let stop = running.join().unwrap();
+                assert!(matches!(stop, Stop::Hypercall { .. }), "{op:#x}, jit {jit}: {stop:?}");
+            });
+            let after = first.cpu.jit_counts();
+            assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}, jit {jit}: {after:?}");
+            if jit {
+                Seen { before, after }.dropped_a_part("another CPU");
+            }
+        }
     }
 }
