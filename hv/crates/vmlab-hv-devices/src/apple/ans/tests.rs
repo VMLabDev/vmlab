@@ -1054,6 +1054,83 @@ fn a_failed_sync_fails_the_next_flush_for_a_write_that_completed_before_its_star
     }
 }
 
+/// A controller reset gives up a flush whose sync then fails. The next flush
+/// reports it, also over a snapshot, and the one after works. Reads and writes
+/// after the reset do not wait for that sync. Before the fix nobody heard of
+/// the failure.
+#[test]
+fn the_flush_after_a_controller_reset_reports_the_sync_that_the_reset_gave_up() {
+    for (has_writer, snapshot) in [(true, false), (true, true), (false, false)] {
+        let mut rig = Rig::new();
+        let disk = GatedFlushDisk {
+            disk: rig.disk.clone(),
+            gate: Arc::default(),
+            syncs: Arc::default(),
+            fails_once: Arc::new(AtomicBool::new(true)),
+            has_writer,
+            held: Arc::default(),
+        };
+        rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+        rig.boot_as_linux();
+        rig.enable_as_linux();
+        rig.io_queues(64);
+        rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+        let spare = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+        let ans = std::mem::replace(&mut rig.ans, spare);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        nvme.drain();
+        // CC.EN off and on, and the queues again.
+        let mut cc = [0; 4];
+        nvme.read(0x14, &mut cc);
+        nvme.write(0x14, &0u32.to_le_bytes());
+        rig.put(IOCQ, &[0; 64 * 16]);
+        rig.put(ACQ, &[0; 2 * 16]);
+        nvme.write(0x14, &cc);
+        rig.stage(
+            0,
+            0,
+            0x05,
+            0,
+            (IOCQ, 0),
+            [1 | 63 << 16, 3, 0, 0, 0, 0],
+        );
+        nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+        nvme.drain();
+        nvme.write(0x1004, &1u32.to_le_bytes());
+        rig.stage(
+            0,
+            0,
+            0x01,
+            0,
+            (IOSQ, 0),
+            [1 | 63 << 16, 1 | 1 << 16, 0, 0, 0, 0],
+        );
+        nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+        nvme.drain();
+        nvme.write(0x1004, &0u32.to_le_bytes());
+        rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
+        rig.stage(1, 3, 0x00, 1, (0, 0), [0; 6]);
+        rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+        nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 0), (2, 0), "a write goes on");
+        if snapshot {
+            disk.open();
+            nvme.quiesce();
+            let saved = nvme.save_state().unwrap();
+            drop(nvme);
+            let ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+            nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+            nvme.restore_state(&saved).unwrap();
+        }
+        nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+        disk.open();
+        assert_eq!(wait_posted(&rig.memory, 1), (3, 0x06));
+        nvme.write(LINEAR_IOSQ_DB, &4u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 2), (4, 0));
+    }
+}
+
 /// Card #2865: a snapshot waits for the flush in flight and for the
 /// commands behind it, so that the saved state holds none of them.
 #[test]

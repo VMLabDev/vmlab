@@ -353,14 +353,13 @@ pub struct Nvme {
     ended: VecDeque<Ended>,
 }
 
-/// A flush command whose sync of the image runs on a thread of its own
-/// (card #2865): the queue and the command id that its completion names.
+/// A sync of the image that runs on a thread of its own (card #2865).
 struct Flushing {
-    sqid: usize,
-    cid: u16,
-    /// The flushes that waited for the one before and share this one's sync
-    /// (card #2996).
-    shared: Vec<(usize, u16)>,
+    /// The commands that complete when it ends, each with its queue: a flush,
+    /// and those that waited for the one before and share this one's sync
+    /// (card #2996). Without any the guest gave the sync up. Its result still
+    /// counts: the host reports an error of its storage once.
+    waiters: Vec<(usize, u16)>,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -739,12 +738,17 @@ impl Nvme {
             let Some(synced) = flushing.result.lock().take() else {
                 return Advance::Pending;
             };
+            // The image may have changed since, so its steps end here.
+            let abandoned = flushing.waiters.is_empty();
             if let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
             }
             let done = match synced
                 .map_err(vmlab_disk::Error::from)
-                .and_then(|()| self.disk.flush_continue())
+                .and_then(|()| match abandoned {
+                    true => Ok(vmlab_disk::FlushStep::Done),
+                    false => self.disk.flush_continue(),
+                })
             {
                 Ok(vmlab_disk::FlushStep::Sync(job)) => {
                     self.run_sync(job);
@@ -753,10 +757,9 @@ impl Nvme {
                 Ok(vmlab_disk::FlushStep::Done) => true,
                 Err(_) => false,
             };
-            let status = self.flush_status(done);
+            let status = self.flush_status(done, !abandoned);
             if let Some(flushing) = self.flushing.take() {
-                let first = (flushing.sqid, flushing.cid);
-                for (sqid, cid) in std::iter::once(first).chain(flushing.shared) {
+                for (sqid, cid) in flushing.waiters {
                     self.ended.push_back(Ended {
                         sqid: sqid as u8,
                         cid,
@@ -819,9 +822,10 @@ impl Nvme {
     }
 
     /// The status of a flush whose sync ended. A sync that fails can fail
-    /// the next flush too ([`SyncErrors`], card #2996).
-    fn flush_status(&mut self, synced: bool) -> u16 {
-        if self.sync_errors.ended(synced, true) {
+    /// the next flush too ([`SyncErrors`], card #2996). `flush` says that a
+    /// flush gets this status.
+    fn flush_status(&mut self, synced: bool, flush: bool) -> u16 {
+        if self.sync_errors.ended(synced, flush) {
             status::SUCCESS
         } else {
             status::INTERNAL
@@ -874,17 +878,15 @@ impl Nvme {
         match self.disk.flush_start() {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
-                    sqid,
-                    cid,
-                    shared: Vec::new(),
+                    waiters: vec![(sqid, cid)],
                     result: Arc::default(),
                     thread: None,
                 });
                 self.run_sync(job);
                 None
             }
-            Ok(vmlab_disk::FlushStep::Done) => Some(self.flush_status(true)),
-            Err(_) => Some(self.flush_status(false)),
+            Ok(vmlab_disk::FlushStep::Done) => Some(self.flush_status(true, true)),
+            Err(_) => Some(self.flush_status(false, true)),
         }
     }
 
@@ -1035,11 +1037,11 @@ impl Nvme {
                     && !null_check
                     && matches!(command.nsid, 1 | 0xffff_ffff) =>
                 {
-                    flushing.shared.push((qid, command.cid));
+                    flushing.waiters.push((qid, command.cid));
                     return Linear::Done;
                 }
                 0x00 => return Linear::Wait,
-                _ if self.writes.is_some() => {}
+                _ if self.writes.is_some() || flushing.waiters.is_empty() => {}
                 _ => return Linear::Wait,
             }
         }
@@ -1080,9 +1082,11 @@ impl Nvme {
     /// CC.EN cleared: the queues, the held commands, INTMS, CC and CSTS go.
     /// AQA, ASQ and ACQ stay, and so do the features.
     fn controller_reset(&mut self) {
-        // A flush in flight is abandoned: its thread ends on its own, and
-        // the next flush starts the steps again.
-        self.flushing = None;
+        // The guest gives up the flush in flight. The next flush waits for its
+        // sync, which can fail, and starts the steps again.
+        if let Some(flushing) = &mut self.flushing {
+            flushing.waiters.clear();
+        }
         self.abandon_writes();
         self.sqs = [None; IO_QUEUES + 1];
         {
@@ -1944,9 +1948,12 @@ impl Nvme {
         if self.linear && self.flush_wake.is_some() {
             return self.start_flush(sqid, cid);
         }
+        while self.flushing.is_some() {
+            self.advance_flush(true);
+        }
         self.sync_errors.started(false);
         let synced = self.disk.flush().is_ok();
-        Some(self.flush_status(synced))
+        Some(self.flush_status(synced, true))
     }
 
     /// The start and the count of the blocks of a command, checked against
