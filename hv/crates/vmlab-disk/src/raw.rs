@@ -2,6 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use crate::{DiskImage, Error, Result, SnapshotInfo};
@@ -109,6 +110,23 @@ impl DiskImage for RawImage {
         )))
     }
 
+    fn writer(&self) -> Result<Option<crate::ImageWriter>> {
+        if self.read_only {
+            return Ok(None);
+        }
+        let file = self.file.try_clone()?;
+        let size = self.size;
+        Ok(Some(crate::ImageWriter::new(move |offset, bytes| {
+            if offset
+                .checked_add(bytes.len() as u64)
+                .is_none_or(|end| end > size)
+            {
+                return Err(std::io::Error::other("write beyond end of raw image"));
+            }
+            file.write_all_at(bytes, offset)
+        })))
+    }
+
     fn discard(&mut self, _offset: u64, _len: u64) -> Result<()> {
         if self.read_only {
             return Err(Error::ReadOnly);
@@ -191,6 +209,13 @@ mod tests {
         let crate::FlushStep::Sync(job) = img.flush_start().unwrap() else {
             panic!("a writable image hands out its sync");
         };
+        // The file takes a write while the caller has the sync (card #2996).
+        let mut writer = img.writer().unwrap().unwrap();
+        writer.write_at(512, &[9; 512]).unwrap();
+        assert!(writer.write_at(8192 - 256, &[9; 512]).is_err());
+        let mut got = [0; 512];
+        img.read_at(512, &mut got).unwrap();
+        assert_eq!(got, [9; 512]);
         job.run().unwrap();
         assert!(matches!(
             img.flush_continue().unwrap(),
@@ -199,6 +224,7 @@ mod tests {
         let path = img.path.clone();
         let mut ro = RawImage::open(&path, true).unwrap();
         assert!(matches!(ro.flush_start().unwrap(), crate::FlushStep::Done));
+        assert!(ro.writer().unwrap().is_none());
     }
 
     #[test]

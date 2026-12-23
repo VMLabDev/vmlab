@@ -1140,6 +1140,98 @@ fn apple_m1_starts_its_cpus_at_el2_and_the_bring_up_cpu_at_el1() {
     assert_eq!(el(&assembled, 1), (2, sysreg::HCR_E2H));
 }
 
+/// Card #2980: the JIT of an `apple-m1` CPU has a code region that holds the
+/// code of a macOS boot, and the CPU of the bring-up keeps the default.
+#[test]
+fn apple_m1_gives_its_cpus_the_larger_code_region() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    let bytes = |desc: &MachineDescription| {
+        let assembled = assemble(desc).unwrap();
+        let of = |id: usize| assembled.vcpus[id].lock().cpu().jit_code_bytes();
+        [of(0), of(1)]
+    };
+    let bringup = bytes(&desc);
+    desc.cpu_model = Some("apple-m1".into());
+    let m1 = bytes(&desc);
+    // `None` where `VMLAB_HV_JIT` turns the JIT off.
+    for (bringup, m1) in bringup.into_iter().zip(m1) {
+        assert_eq!(bringup.map(|_| M1_CODE_BYTES), m1);
+        assert!(bringup.is_none_or(|bytes| bytes < M1_CODE_BYTES));
+    }
+}
+
+/// Card #2982: a snapshot from before card #2974 has no matrix state of a
+/// CPU. A restore of the machine takes the two control registers of each CPU
+/// from the rows of its core in the section `apple/cores`; a snapshot that
+/// has the state keeps its own.
+#[test]
+fn a_snapshot_from_before_the_matrix_registers_gives_each_cpu_the_controls_of_its_core() {
+    use serde_json::Value;
+    use vmlab_hv_tcg_aarch64::amx;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    desc.cpu_model = Some("apple-m1".into());
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let matrix = |id: usize| {
+        let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[id].lock().state().unwrap()
+        else {
+            panic!("no aarch64 CPU");
+        };
+        state.amx.clone()
+    };
+    let at_reset = [matrix(0), matrix(1)];
+
+    let mut saved = crate::snapshot::SavedSections::default();
+    for node in &shared.snapshot_registry().unwrap().nodes {
+        for (name, bytes) in node.save().unwrap() {
+            saved.insert(name, bytes);
+        }
+    }
+    let mut sections = Vec::new();
+    virt.save_sections(&mut sections).unwrap();
+    for (name, bytes) in sections {
+        saved.insert(name, bytes);
+    }
+
+    // The guest had written both controls of both cores: [EL1, EL2].
+    let on = amx::ctl::EN | amx::ctl::SET_ONCE;
+    let controls = [[5, on], [amx::ctl::EN, 7]];
+    let mut cores: Value = serde_json::from_slice(saved.get("apple/cores").unwrap()).unwrap();
+    for (id, [el1, el2]) in controls.into_iter().enumerate() {
+        for (encoding, value) in [(amx::CTL_EL12, el1), (amx::CTL_EL1, el2)] {
+            let row = cores["rows"][id]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row[0] == encoding)
+                .expect("a row of the control register");
+            row[1] = value.into();
+        }
+    }
+    saved.insert("apple/cores".into(), serde_json::to_vec(&cores).unwrap());
+
+    virt.restore_sections(&saved).unwrap();
+    assert_eq!([matrix(0), matrix(1)], at_reset, "the state of its own");
+
+    for id in 0..2 {
+        let key = format!("virt/cpu{id}");
+        let mut cpu: Value = serde_json::from_slice(saved.get(&key).unwrap()).unwrap();
+        cpu.as_object_mut().unwrap().remove("amx").expect("amx");
+        saved.insert(key, serde_json::to_vec(&cpu).unwrap());
+    }
+    virt.restore_sections(&saved).unwrap();
+    for (id, controls) in controls.into_iter().enumerate() {
+        let matrix = matrix(id);
+        assert_eq!(matrix.ctl, controls, "cpu {id}");
+        assert!(matrix.file.is_none(), "no SET ran on cpu {id}");
+    }
+}
+
 /// Card Z5: the state of the machine comes back from its snapshot
 /// sections after a reset changed it: a CPU at EL2 with its registers, the
 /// AIC, the power manager, the CPU implementation registers, a register

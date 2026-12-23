@@ -2143,25 +2143,32 @@ fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
 
 /// Card #2892 (GPU YC6, stop G22, Q3 = O1, mark TR): a surface whose
 /// first plane names the interchange address format (5) or the GPU's
-/// tiled one (3) is read in the GPU-tiled layout the GPU model stores a
-/// render target of layout 3 in, with the swizzle of a BGRA target, and
+/// tiled one (3) is read in the layout the GPU model stores a render target
+/// of layout 3 or of layout 2 in, with the swizzle of a BGRA target, and
 /// the twiddled format (2) shows nothing with a warning. The request
 /// carries the address format there and back. A surface of our own: 96 by
-/// 70 pixels, each a different colour.
+/// 70 pixels, each a different colour. At that height the page tiles reach
+/// past the surface's texels, so its layout 3 is rows (card #2989, G240).
 #[test]
 fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
-    use crate::apple::agx::target::{Format, Layout, Target};
+    use crate::apple::agx::cmdbuf::set_bits;
+    use crate::apple::agx::target::{self, Format, Layout, Target};
     let t = Target::plain(0, Format::Bgra8Unorm, Layout::GpuTiled, 96, 70, SURFACE);
     let packed: Vec<u8> = (0..96 * 70u32)
         .flat_map(|n| [n as u8, (n >> 8) as u8, (n * 7) as u8, 0xff])
         .collect();
-    let mut tiled = vec![0u8; t.span()];
-    t.store(&packed, &mut tiled);
+    let mut three = target::encode_target_pbe(&t);
+    set_bits(&mut three, 4, 2, 3);
+    let interchange = target::decode_pbe(0, &three).unwrap();
+    assert_ne!(interchange, t);
     let memory: Memory = Arc::new(Mutex::new(vec![0; SURFACE as usize + t.span()]));
-    memory.lock().unwrap()[SURFACE as usize..].copy_from_slice(&tiled);
     let read = surfaces(&memory);
 
-    for format in [scanout::ADDRESS_INTERCHANGE, scanout::ADDRESS_GPU_TILED] {
+    for (format, target) in [
+        (scanout::ADDRESS_INTERCHANGE, interchange),
+        (scanout::ADDRESS_GPU_TILED, t),
+    ] {
+        target.store(&packed, &mut memory.lock().unwrap()[SURFACE as usize..]);
         let mut surface = layer(scanout::FORMAT_BGRA, 96, 70, 0, 0);
         surface.address_format = format;
         let swap = scanout::Swap {
@@ -2192,6 +2199,9 @@ fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
                 "address format {format}: ({x}, {y}) blue, green, red"
             );
         }
+        if format == scanout::ADDRESS_INTERCHANGE {
+            continue;
+        }
         // Read as linear rows, the same bytes are another picture.
         let mut linear = surface;
         linear.address_format = scanout::ADDRESS_LINEAR;
@@ -2211,7 +2221,7 @@ fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
     // A tiled surface past what `disp0_dart` maps warns too.
     let mut gone = layer(scanout::FORMAT_BGRA, 96, 70, 0, 0);
     gone.address_format = scanout::ADDRESS_INTERCHANGE;
-    gone.iova = SURFACE + 0x4000;
+    gone.iova = SURFACE + t.span() as u64;
     scene.layers[0] = Some(gone);
     let mut warned = Vec::new();
     scanout::compose(&scene, &read, &mut |w| warned.push(w));

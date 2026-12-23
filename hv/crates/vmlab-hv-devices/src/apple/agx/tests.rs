@@ -146,7 +146,13 @@ impl IrqLine for Line {
 }
 
 fn gpu(memory: &GuestMemory) -> Asc {
-    let firmware = Firmware::new("apple/agx-test", memory.clone(), REGIONS);
+    gpu_of(
+        memory,
+        Firmware::new("apple/agx-test", memory.clone(), REGIONS),
+    )
+}
+
+fn gpu_of(memory: &GuestMemory, firmware: Firmware) -> Asc {
     let mut asc = Asc::agx(
         "apple/asc-agx-test",
         firmware,
@@ -499,6 +505,35 @@ fn the_handoff_lock_excludes_the_ap_and_the_firmware_from_each_other() {
     }
     ap.join().unwrap();
     assert_eq!(memory.read_obj::<u64>(word).unwrap(), 2 * ROUNDS);
+}
+
+/// A renderer that counts the calls that prepare it.
+struct Prepared(Arc<std::sync::atomic::AtomicUsize>);
+
+impl queue::Renderer for Prepared {
+    fn run(&mut self, _: &queue::Job, _: &mut UserVm) -> Result<(), queue::RenderError> {
+        Ok(())
+    }
+
+    fn prepare(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Card #2980: the renderer hears of the driver's `Initialize`, before any
+/// job, and of nothing before it.
+#[test]
+fn initialize_prepares_the_renderer_before_the_first_job() {
+    let memory = memory();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let firmware = Firmware::new("apple/agx-test", memory.clone(), REGIONS)
+        .with_renderer(Box::new(Prepared(calls.clone())));
+    let mut asc = gpu_of(&memory, firmware);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    probe(&mut asc, &memory);
+    let firmware = asc.agx_function().unwrap();
+    assert!(firmware.state().initialized);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]

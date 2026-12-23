@@ -33,6 +33,48 @@ pub(crate) async fn probe_host(binary: &Path) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+/// Why the host behind `binary` cannot keep a pinned TSC steady, and what to
+/// do about it; `None` for a host that offers a stable invariant TSC. A probe
+/// that fails is a reason too: then nothing vouches for the TSC.
+pub(crate) async fn pinned_problem(binary: &Path) -> Option<String> {
+    let facts = probe_host(binary).await.and_then(|bytes| {
+        serde_json::from_slice::<HostFacts>(&bytes).context("invalid vmlab-hv host facts")
+    });
+    match facts {
+        Ok(facts) => unsteady(&facts),
+        Err(error) => Some(unchecked(&format!("{error:#}"))),
+    }
+}
+
+fn unsteady(facts: &HostFacts) -> Option<String> {
+    if !facts.kvm {
+        return Some(unchecked("KVM is unavailable"));
+    }
+    if facts.offers_invariant_tsc() {
+        return None;
+    }
+    Some(if facts.invariant_tsc {
+        "KVM does not report the TSC of this host as stable, so the guest can see clock errors. \
+         See `dmesg` for the reason; the clock source in \
+         /sys/devices/system/clocksource/clocksource0/current_clocksource must be tsc or \
+         hyperv_clocksource_tsc_page. Linux trusts a TSC that it marked unstable again only \
+         after a reboot of the host"
+            .into()
+    } else {
+        "the CPU of this host has no invariant TSC, so the guest can see clock errors. Run the \
+         VM on a host whose CPU has one"
+            .into()
+    })
+}
+
+fn unchecked(why: &str) -> String {
+    format!(
+        "the TSC of this host could not be checked ({why}), so the guest can see clock errors if \
+         it is not stable. Run `vmlab-hv --probe` on the host: it must print \
+         \"invariant_tsc\":true and \"stable_tsc\":true"
+    )
+}
+
 fn parse_host_hz(bytes: &[u8]) -> Result<u64> {
     let facts: HostFacts = serde_json::from_slice(bytes).context("invalid vmlab-hv host facts")?;
     if !facts.kvm {
@@ -112,6 +154,29 @@ mod tests {
     async fn host_probe_uses_the_selected_binary_and_probe_argument() {
         let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tsc-probe");
         assert_eq!(probe_host_hz(&binary).await.unwrap(), 4_291_956_000);
+    }
+
+    #[tokio::test]
+    async fn a_pinned_host_is_a_problem_unless_its_tsc_is_invariant_and_stable() {
+        let facts = |kvm, invariant_tsc, stable_tsc| HostFacts {
+            kvm,
+            tsc_khz: Some(4_291_956),
+            invariant_tsc,
+            stable_tsc,
+        };
+        assert_eq!(unsteady(&facts(true, true, true)), None);
+        for (facts, says) in [
+            (facts(false, true, false), "KVM is unavailable"),
+            (facts(true, true, false), "a reboot of the host"),
+            (facts(true, false, true), "no invariant TSC"),
+            (facts(true, false, false), "no invariant TSC"),
+        ] {
+            let problem = unsteady(&facts).unwrap();
+            assert!(problem.contains(says), "{facts:?}: {problem}");
+        }
+        let failed = pinned_problem(Path::new("/no/vmlab-hv")).await.unwrap();
+        assert!(failed.contains("could not be checked"), "{failed}");
+        assert!(failed.contains("/no/vmlab-hv"), "{failed}");
     }
 
     #[tokio::test]

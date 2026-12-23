@@ -526,6 +526,8 @@ a `memcpy` loop of glibc) before a card is written.
   T3-D3, T3-D3e), reserved at once and touched
   as it fills. It is inside the memory cap of the VM process, beside the 256
   MiB young generation of the block store.
+  An `apple-m1` CPU has 512 MiB (`M1_CODE_BYTES`, card #2980): a boot of
+  macOS runs about 540 MB of distinct code on each busy vCPU.
 - **H13c. Eviction.** The region is cut into parts of 4 MiB (four parts of
   64 MiB until card #2967, whose drop stopped the vCPU for 8 to 17 ms; a
   region under 16 MiB has four), written one after another. When the part that the JIT writes into is full, it goes on to
