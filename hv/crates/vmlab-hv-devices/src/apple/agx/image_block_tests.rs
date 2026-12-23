@@ -124,7 +124,9 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
             .push(image.address_image(2, [0, 1, 2, 3]).unwrap());
     } else {
         bindings.images.push((2, image.class()));
-        bindings.normalised.extend(image.normalised().map(|c| (2, c)));
+        bindings
+            .normalised
+            .extend(image.normalised().map(|c| (2, c)));
     }
     let t = translate(&program, Stage::Kernel, &bindings).unwrap();
     assert_eq!(
