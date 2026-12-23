@@ -607,6 +607,89 @@ fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log()
     assert_eq!(u32::from_le_bytes(word), 0);
 }
 
+/// Card #3044: the key store reads its requests through stream 0 of
+/// `dart-sep`, by the tables as they are, with no write of STREAMS_ENABLE.
+#[test]
+fn the_sep_reads_a_key_store_request_through_its_dart() {
+    use vmlab_hv_devices::apple::sep::{self, SepMessage};
+    use vmlab_hv_devices::apple::{dart, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let at = map::SEP + sep::MAILBOX;
+    // The last answer to a message.
+    let send = |endpoint, tag, kind, param, data| {
+        let msg0 = SepMessage {
+            endpoint,
+            tag,
+            kind,
+            param,
+            data,
+        }
+        .encode();
+        write32(at + mailbox::A2I_SEND0, msg0 as u32);
+        write32(at + mailbox::A2I_SEND0 + 4, (msg0 >> 32) as u32);
+        write32(at + mailbox::A2I_SEND1, 0);
+        write32(at + mailbox::A2I_SEND1 + 4, 0);
+        let mut last = None;
+        while read32(at + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let low = u64::from(read32(at + mailbox::I2A_RECV0));
+            let high = u64::from(read32(at + mailbox::I2A_RECV0 + 4));
+            read32(at + mailbox::I2A_RECV1);
+            read32(at + mailbox::I2A_RECV1 + 4);
+            last = Some(SepMessage::decode(low | high << 32));
+        }
+        last
+    };
+    send(sep::ROM_ENDPOINT, 0, sep::ROM_BOOT_TZ0, 0, 0);
+    send(sep::ROM_ENDPOINT, 0, sep::ROM_BOOT_IMG4, 0, 0);
+    send(sep::SHMEM_ENDPOINT, 0, sep::SHMEM_SET, 0, 0);
+    // Bus page 0xc of 4 KiB is the first quarter of the DART's page 3.
+    for (kind, data) in sep::CONTROL_SETUP.into_iter().zip([4096, 0xc, 4096, 0xd]) {
+        send(sep::CONTROL_ENDPOINT, 1, kind, sep::SKS_ENDPOINT, data);
+    }
+    let status = || {
+        send(sep::SKS_ENDPOINT, 0x22, 1, 0, 140 << 16)
+            .expect("an answer")
+            .param
+    };
+    // The stream has no tables: the request cannot be read.
+    assert_eq!(status(), sep::SKS_FAILED);
+
+    let ram = &assembled.ram.mem;
+    let (l1, l2, page) = (
+        map::RAM + 0x30_0000,
+        map::RAM + 0x30_4000,
+        map::RAM + 0x30_8000,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    ram.write_slice(&dart::pte(page).to_le_bytes(), GuestAddress(l2 + 3 * 8))
+        .unwrap();
+    let (base, stream) = (
+        map::IDLE_DARTS
+            .iter()
+            .find(|(name, ..)| *name == map::SEP_DART)
+            .expect("the DART of the SEP")
+            .1[0],
+        map::SEP_STREAM as u64,
+    );
+    assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 1 << stream);
+    write32(base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
+    write32(base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+    assert_eq!(status(), 0);
+    // What it reads is this page: a part that is too long fails there.
+    ram.write_slice(&33u32.to_le_bytes(), GuestAddress(page + 0x68))
+        .unwrap();
+    assert_eq!(status(), sep::SKS_FAILED);
+}
+
 /// Card #2723 (phase macos-m1, MC6i, Q14 = O1): the SEP's block is in the
 /// map at the address that V4 checks `/arm-io/sep` against, not in our own
 /// tree, and its boot ROM endpoint answers the one request through the
