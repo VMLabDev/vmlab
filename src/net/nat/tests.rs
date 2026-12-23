@@ -1160,11 +1160,43 @@ async fn udp_port_forward_skips_a_full_peer_queue() {
     .expect("the listener must admit B while A is blocked");
 }
 
+/// Keep hundreds of live sockets out of the descriptor table shared by
+/// libtest workers. Only the child may raise its soft limit.
+fn run_socket_test_in_child(name: &str) -> bool {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    const CHILD: &str = "VMLAB_NAT_SOCKET_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        let mut limit = getrlimit(Resource::Nofile);
+        limit.current = limit.maximum;
+        setrlimit(Resource::Nofile, limit).expect("raise child open file limit");
+        return false;
+    }
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .expect("start isolated NAT test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} exited with {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[tokio::test]
 async fn udp_port_forward_bounds_peers_by_source_and_listener() {
     use super::forward::{MAX_UDP_PER_FORWARD, MAX_UDP_PER_SOURCE};
     use crate::sync::LockRecover;
 
+    if run_socket_test_in_child("udp_port_forward_bounds_peers_by_source_and_listener") {
+        return;
+    }
     let (engine, mut rx) = engine();
     let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = sock.local_addr().unwrap();
@@ -1173,7 +1205,9 @@ async fn udp_port_forward_bounds_peers_by_source_and_listener() {
     for i in 0..MAX_UDP_PER_FORWARD {
         let host = 1 + (i / MAX_UDP_PER_SOURCE) as u8;
         let ip = Ipv4Addr::new(127, 0, 0, host);
-        let peer = UdpSocket::bind((ip, 0)).await.unwrap();
+        let peer = UdpSocket::bind((ip, 0))
+            .await
+            .unwrap_or_else(|e| panic!("bind UDP peer {i} on {ip}: {e}"));
         peer.send_to(b"new", addr).await.unwrap();
         assert_eq!(recv_udp(&mut rx).await.payload, b"new");
         peers.push(peer);
