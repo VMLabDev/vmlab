@@ -2445,11 +2445,22 @@ fn a_scaled_guest_tsc_continues_after_a_restore() {
         .into();
     let mut old = state.clone();
     old.as_object_mut().unwrap().remove("scaled_tsc");
+    let mut old = with_state(old);
+    // That version read IA32_TSC straight after the clock. This one looks for
+    // the frequency of the host in between, which takes milliseconds.
+    let mut msrs = old.get("vcpu0/msrs").unwrap().to_vec();
+    let entry = msrs[4..]
+        .chunks_exact_mut(12)
+        .find(|entry| entry[..4] == 0x10_u32.to_le_bytes())
+        .unwrap();
+    let read = word(&state["offsets"][0][1]).wrapping_add(scaled);
+    entry[4..].copy_from_slice(&read.to_le_bytes());
+    old.insert("vcpu0/msrs".into(), msrs);
 
     for (name, sections) in [
         ("own", own.clone()),
         ("unscaled host", with_state(unscaled)),
-        ("older version", with_state(old)),
+        ("older version", old),
     ] {
         std::thread::sleep(Duration::from_millis(100));
         snapshot::restore_kernel_state(shared, &sections).unwrap();
