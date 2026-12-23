@@ -345,18 +345,23 @@ S.samples4 = () => {
   commands(c => pass(c, [[m, "bgra8"]], [{ v: "v_inset", f: "f_quads" }], { samples: 4, resolve: out })); return read(out, "bgra8", 64, 64);
 };
 // Core Animation draws a layer tree of our own into a texture: the renderer that the window server uses for its layers
-function layers(f, w, h, build) {
+// `changes` are [what changes in the tree, the rectangle that is drawn again]: each is one more frame into the same texture
+function layers(f, w, h, build, ...changes) {
   library();
   const t = shared(f, w, h), root = $.CALayer.layer;
   const r = $.CARenderer.rendererWithMTLTextureOptions(t, $.NSDictionary.dictionaryWithObjectForKey(queue, $.kCARendererMetalCommandQueue));
   if (r.isNil()) throw Error("no CARenderer");
   commands(c => pass(c, [[t, f]], [], { clear: [0, 0, 0, 0] }));
-  $.CATransaction.begin; $.CATransaction.setDisableActions(true); root.frame = $.CGRectMake(0, 0, w, h); build(root);
-  r.layer = root; r.bounds = $.CGRectMake(0, 0, w, h); $.CATransaction.commit; $.CATransaction.flush;
-  $.objc_msgSend(r, $.sel_registerName("beginFrameAtTime:timeStamp:"), $.CACurrentMediaTime(), null);
-  r.addUpdateRect(r.bounds); r.render; r.endFrame;
-  // The renderer commits to our queue, so a pass of ours that is done says that the picture is
-  commands(c => pass(c, [[shared("r8", 8), "r8"]], []));
+  const frame = (change, area) => {
+    $.CATransaction.begin; $.CATransaction.setDisableActions(true); change(root);
+    $.CATransaction.commit; $.CATransaction.flush;
+    $.objc_msgSend(r, $.sel_registerName("beginFrameAtTime:timeStamp:"), $.CACurrentMediaTime(), null);
+    r.addUpdateRect(area ? $.CGRectMake(...area) : r.bounds); r.render; r.endFrame;
+    // The renderer commits to our queue, so a pass of ours that is done says that the picture is
+    commands(c => pass(c, [[shared("r8", 8), "r8"]], []));
+  };
+  frame(() => { root.frame = $.CGRectMake(0, 0, w, h); build(root); r.layer = root; r.bounds = $.CGRectMake(0, 0, w, h); });
+  for (const [change, area] of changes) frame(change, area);
   return read(t, f, w, h);
 }
 const colour = (r, g, b, a = 1) => $.CGColorCreateGenericRGB(r, g, b, a);
@@ -398,6 +403,55 @@ S.ca_backdrop_plain = () => layers("bgra8", 96, 96, backdrop());
 for (const m of ["multiplyBlendMode", "screenBlendMode", "overlayBlendMode", "softLightBlendMode", "plusD", "plusL"])
   S["ca_mode_" + m.replace("BlendMode", "")] = () => layers("bgra8", 96, 96, r => { stripes(r);
     part(r, "CALayer", 16, 16, 64, 64, l => { l.backgroundColor = colour(0.6, 0.45, 0.7, 0.8); l.compositingFilter = filter(m); }); });
+
+// The places of a desktop where a window shows its edges (card #3036): each kind of rounded layer over two colours, opaque and half clear
+const INK = [0.93, 0.92, 0.9], sheet = (r, x, y, w, h, set) => part(r, "CALayer", x, y, w, h, l => { l.backgroundColor = colour(...INK); l.cornerRadius = 10; set(l); });
+const shade = l => { l.shadowOpacity = 0.6; l.shadowRadius = 6; l.shadowOffset = $.CGSizeMake(0, -3); l.shadowColor = colour(0, 0, 0); };
+const line = l => { l.borderWidth = 1; l.borderColor = colour(0.1, 0.1, 0.1, 0.5); };
+const bar = l => part(l, "CALayer", 0, 46, 64, 18, m => { m.backgroundColor = colour(0.7, 0.1, 0.5); });
+function cut(l) { const m = $.CALayer.layer; m.frame = $.CGRectMake(0, 0, 64, 64); m.cornerRadius = 10; m.backgroundColor = colour(0, 0, 0); l.cornerRadius = 0; bar(l); l.mask = m; }
+const CORNER = { plain: () => {}, clip: l => { l.masksToBounds = true; bar(l); }, mask: cut, shadow: shade, border: line, curve: l => { l.cornerCurve = $("continuous"); },
+  two: l => { l.maskedCorners = 3; }, clip_border: l => { l.masksToBounds = true; bar(l); line(l); }, shadow_border: l => { shade(l); line(l); } };
+for (const k in CORNER) for (const half of [false, true]) S["ca_corner_" + k + (half ? "_half" : "")] = () => layers("bgra8", 96, 96, r => {
+  stripes(r); sheet(r, 16, 16, 64, 64, l => { CORNER[k](l); if (half) l.opacity = 0.5; }); });
+// The picture of a window whose own pixels leave the corners clear, as the surface of a program
+S.ca_corner_surface = () => {
+  library(); const s = surface(0x42475241), t = texture("bgra8", 64, 64, { surface: s, storage: 0 });
+  commands(c => pass(c, [[t, "bgra8"]], [{ f: "f_round" }], { clear: [0, 0, 0, 0] }));
+  return layers("bgra8", 96, 96, r => { stripes(r); part(r, "CALayer", 16, 16, 64, 64, l => { l.contents = s; }); });
+};
+// Two windows with a title bar. The one behind comes to the front in a second frame, drawn whole or only where they overlap
+function windows(r) {
+  r.backgroundColor = colour(0.2, 0.45, 0.6); part(r, "CALayer", 0, 0, 90, 160, l => { l.backgroundColor = colour(0.95, 0.6, 0.2); });
+  for (const [x, y, face] of [[20, 50, [0.93, 0.92, 0.9]], [70, 24, [0.16, 0.17, 0.19]]]) {
+    const w = part(r, "CALayer", x, y, 100, 80, l => { l.cornerRadius = 10; l.backgroundColor = colour(...face); shade(l); });
+    part(w, "CALayer", 0, 0, 100, 80, l => { l.cornerRadius = 10; l.masksToBounds = true; l.backgroundColor = colour(...face); line(l);
+      part(l, "CALayer", 0, 60, 100, 20, m => { m.backgroundColor = colour(0.5, 0.5, 0.55); }); });
+  }
+}
+const raise = r => { r.sublayers.objectAtIndex(1).zPosition = 5; };
+S.ca_stack = () => layers("bgra8", 192, 160, windows);
+S.ca_stack_swap = () => layers("bgra8", 192, 160, windows, [raise]);
+S.ca_stack_swap_part = () => layers("bgra8", 192, 160, windows, [raise, [64, 44, 64, 66]]);
+// A list with a selected row, on a plain ground and on the blurred ground of a sidebar
+const rows = ground => r => {
+  r.backgroundColor = colour(0.95, 0.6, 0.2); part(r, "CALayer", 0, 0, 60, 128, l => { l.backgroundColor = colour(0.1, 0.25, 0.8); });
+  const box = part(r, ground, 12, 8, 104, 112, l => { l.cornerRadius = 10; l.masksToBounds = true;
+    if (ground == "CALayer") l.backgroundColor = colour(0.9, 0.88, 0.8); else l.filters = list(filter("gaussianBlur", { inputRadius: 8 }), filter("colorSaturate", { inputAmount: 1.8 })); });
+  for (let i = 0; i < 4; i++) part(box, "CALayer", 6, 6 + i * 26, 92, 22, l => { l.cornerRadius = 5; if (i == 2) l.backgroundColor = colour(0.1, 0.1, 0.1, 0.25);
+    part(l, "CALayer", 6, 6, 10, 10, m => { m.backgroundColor = colour(0.1, 0.45, 0.95); }); });
+};
+S.ca_row = () => layers("bgra8", 128, 128, rows("CALayer"));
+S.ca_row_sidebar = () => layers("bgra8", 128, 128, rows("CABackdropLayer"));
+// A blur with a tint over a ground that goes from light to dark: the shelf of a Dock, with its line, and without the tint
+const shelf = tint => r => {
+  part(r, "CAGradientLayer", 0, 0, 192, 96, l => { l.startPoint = $.CGPointMake(0, 0); l.endPoint = $.CGPointMake(1, 0);
+    l.colors = $([colour(1, 0.85, 0.5), colour(0.8, 0.3, 0.25), colour(0.12, 0.05, 0.25)].map(c => ObjC.castRefToObject(c))); });
+  part(r, "CABackdropLayer", 16, 20, 160, 56, l => { l.cornerRadius = 16; l.masksToBounds = true;
+    l.filters = list(filter("gaussianBlur", { inputRadius: 12 }), filter("colorSaturate", { inputAmount: 1.8 }));
+    if (tint) part(l, "CALayer", 0, 0, 160, 56, m => { m.backgroundColor = colour(0.96, 0.96, 0.96, 0.4); m.cornerRadius = 16; m.borderWidth = 1; m.borderColor = colour(1, 1, 1, 0.35); }); });
+};
+for (const f of ["bgra8", "rgba16f"]) { S["ca_shelf_" + f] = () => layers(f, 192, 96, shelf(true)); S["ca_shelf_plain_" + f] = () => layers(f, 192, 96, shelf(false)); }
 
 function run(argv) {
   const out = argv[0], wanted = argv.slice(1), names = Object.keys(S);
