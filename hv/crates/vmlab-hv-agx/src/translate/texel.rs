@@ -120,6 +120,11 @@ pub struct TexelFormat {
     /// the `round` field of an image write, bit 53, as applegpu's table
     /// gives it (`rte`, `rtz`). It is of the instruction, not of the
     /// image, and [`Self::check_toward_zero`] says which formats take it.
+    /// G490 (card #3036): it rounds the floating point channels alone. A
+    /// normalised one takes the nearest number with either value, as an M1
+    /// stores our kernels' pictures, and the rounding mode of a texture
+    /// write in the Metal specification is that of the floating point
+    /// pixel formats.
     pub toward_zero: bool,
 }
 
@@ -255,37 +260,28 @@ mod model {
         if x < 1.0 { x } else { 1.0 }
     }
 
-    /// `x` as a whole number, toward zero or to the nearest, ties to even.
-    fn whole(x: f32, toward_zero: bool) -> f32 {
-        if toward_zero {
-            x.trunc()
-        } else {
-            x.round_ties_even()
-        }
-    }
-
-    pub fn unorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
-        whole(clamp01(f) * unorm_max(bits), toward_zero) as u32
+    pub fn unorm(f: f32, bits: u32) -> u32 {
+        (clamp01(f) * unorm_max(bits)).round_ties_even() as u32
     }
 
     /// The number of an extended range channel, clamped to its ten bits (a
     /// NaN is 0).
-    pub fn extended(f: f32, toward_zero: bool) -> u32 {
+    pub fn extended(f: f32) -> u32 {
         let x = f * EXTENDED_ONE + EXTENDED_ZERO;
         let x = if x > 0.0 { x } else { 0.0 };
         let x = if x < EXTENDED_MAX { x } else { EXTENDED_MAX };
-        whole(x, toward_zero) as u32
+        x.round_ties_even() as u32
     }
 
     pub fn extended_back(n: u32) -> f32 {
         (n as f32 - EXTENDED_ZERO) / EXTENDED_ONE
     }
 
-    pub fn snorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
+    pub fn snorm(f: f32, bits: u32) -> u32 {
         let x = if f > -1.0 { f } else { -1.0 };
         let x = if x < 1.0 { x } else { 1.0 };
         let x = if f.is_nan() { 0.0 } else { x };
-        (whole(x * snorm_max(bits), toward_zero) as i32 as u32) & mask(bits)
+        ((x * snorm_max(bits)).round_ties_even() as i32 as u32) & mask(bits)
     }
 
     /// The half float nearest to `f`, or with `toward_zero` (G443) the one
@@ -503,14 +499,13 @@ impl TexelFormat {
     }
 
     /// G101: whether a store that rounds toward zero is of a format whose
-    /// conversion here can: normalised channels, 32-bit floats, which do
-    /// not round, and half floats (G443, card #3018, seen in the session of
+    /// conversion here can: normalised channels (G490) and 32-bit floats,
+    /// which it does not change, and half floats (G443, card #3018, seen in the session of
     /// a user). The others are refused by name: integers, which the table
     /// gives the other value of the field, and the packed floats, which no
     /// run showed.
     pub(super) fn check_toward_zero(&self) -> Result<(), String> {
         let rounds = |c: &Channel| match c.kind {
-            // Mark D for the two of the extended range: no run showed them.
             ChannelKind::Unorm
             | ChannelKind::Snorm
             | ChannelKind::Extended
@@ -658,15 +653,13 @@ impl TexelFormat {
                         ChannelKind::Uint | ChannelKind::Sint => value(m),
                         ChannelKind::Float if c.bits == 32 => value(m),
                         ChannelKind::Float => model::half(fl(m), self.toward_zero),
-                        ChannelKind::Snorm => model::snorm(fl(m), c.bits, self.toward_zero),
+                        ChannelKind::Snorm => model::snorm(fl(m), c.bits),
                         ChannelKind::Unorm if self.srgb && m < 3 => {
-                            model::unorm(model::srgb(fl(m)), c.bits, self.toward_zero)
+                            model::unorm(model::srgb(fl(m)), c.bits)
                         }
-                        ChannelKind::Unorm => model::unorm(fl(m), c.bits, self.toward_zero),
-                        ChannelKind::Extended => model::extended(fl(m), self.toward_zero),
-                        ChannelKind::ExtendedAlpha => {
-                            model::extended(model::clamp01(fl(m)), self.toward_zero)
-                        }
+                        ChannelKind::Unorm => model::unorm(fl(m), c.bits),
+                        ChannelKind::Extended => model::extended(fl(m)),
+                        ChannelKind::ExtendedAlpha => model::extended(model::clamp01(fl(m))),
                     } & mask(c.bits);
                     words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
                 }
@@ -803,26 +796,16 @@ impl Tx<'_> {
         self.fmin_to(x, one)
     }
 
-    /// `x` as a whole number, toward zero or to the nearest, ties to even.
-    fn whole(&mut self, x: Id, toward_zero: bool) -> Id {
-        let how = if toward_zero {
-            num::GLSL_TRUNC
-        } else {
-            num::GLSL_ROUND_EVEN
-        };
-        self.glsl1(how, x)
-    }
-
-    fn unorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
+    fn unorm(&mut self, f: Id, bits: u32) -> Id {
         let c = self.clamp01(f);
         let max = self.f(unorm_max(bits));
         let x = self.fop(op::F_MUL, c, max);
-        let x = self.whole(x, toward_zero);
+        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
         self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
     }
 
     /// [`model::extended`], step for step.
-    fn extended(&mut self, f: Id, toward_zero: bool) -> Id {
+    fn extended(&mut self, f: Id) -> Id {
         let one = self.f(EXTENDED_ONE);
         let zero = self.f(EXTENDED_ZERO);
         let x = self.fop(op::F_MUL, f, one);
@@ -831,7 +814,7 @@ impl Tx<'_> {
         let most = self.f(EXTENDED_MAX);
         let x = self.fmax_to(x, least);
         let x = self.fmin_to(x, most);
-        let x = self.whole(x, toward_zero);
+        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
         self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
     }
 
@@ -844,7 +827,7 @@ impl Tx<'_> {
         self.fop(op::F_DIV, x, one)
     }
 
-    fn snorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
+    fn snorm(&mut self, f: Id, bits: u32) -> Id {
         let neg = self.f(-1.0);
         let one = self.f(1.0);
         let zero = self.f(0.0);
@@ -854,7 +837,7 @@ impl Tx<'_> {
         let x = self.sel(&Type::Float, nan, zero, x);
         let max = self.f(snorm_max(bits));
         let x = self.fop(op::F_MUL, x, max);
-        let x = self.whole(x, toward_zero);
+        let x = self.glsl1(num::GLSL_ROUND_EVEN, x);
         let int = Type::Int {
             width: 32,
             signed: true,
@@ -1214,7 +1197,7 @@ impl Tx<'_> {
                         }
                         ChannelKind::Snorm => {
                             let f = fl(self, m);
-                            self.snorm(f, c.bits, format.toward_zero)
+                            self.snorm(f, c.bits)
                         }
                         ChannelKind::Unorm => {
                             let f = fl(self, m);
@@ -1223,16 +1206,16 @@ impl Tx<'_> {
                             } else {
                                 f
                             };
-                            self.unorm(f, c.bits, format.toward_zero)
+                            self.unorm(f, c.bits)
                         }
                         ChannelKind::Extended => {
                             let f = fl(self, m);
-                            self.extended(f, format.toward_zero)
+                            self.extended(f)
                         }
                         ChannelKind::ExtendedAlpha => {
                             let f = fl(self, m);
                             let f = self.clamp01(f);
-                            self.extended(f, format.toward_zero)
+                            self.extended(f)
                         }
                     };
                     let k = self.u(mask(c.bits));

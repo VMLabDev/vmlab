@@ -1383,6 +1383,33 @@ fn a_clear_of_a_target_of_the_wide_extended_range_format_arrives_as_its_numbers(
     }
 }
 
+/// G461 (card #3036), mark D for the raw halves of the clear: the same clear
+/// into a target of the 32-bit extended range format. The alpha has no place
+/// in it, and the padding is ones.
+#[test]
+fn a_clear_of_a_target_of_the_32_bit_extended_range_format_arrives_as_its_numbers() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 4 };
+    let (channels, bgra) = (values::R10G10B10A2, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // The numbers of the wide format's test, blue in the low bits.
+    let expected = (554 | 894 << 20 | 3u32 << 30).to_le_bytes();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = LINEAR + u64::from((y * WIDTH + x) * 4);
+            assert_eq!(read(&scene, at, 4), expected, "({x}, {y})");
+        }
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:
