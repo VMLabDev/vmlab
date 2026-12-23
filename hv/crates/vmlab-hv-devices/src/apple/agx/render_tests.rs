@@ -7720,6 +7720,20 @@ fn a_read_of_a_place_written_in_another_layout_is_refused_by_name() {
     assert_eq!(read(&scene, LINEAR, 4), before);
 }
 
+/// N1 of the review of card #3028: a draw's fragment shader whose tile store
+/// a register places (bit 23 of `st_tile`, G473) is refused by name, with
+/// nothing written.
+#[test]
+fn a_draw_whose_tile_store_a_register_places_is_refused_by_name() {
+    let scene = layer_scene(&["480c0000", "49100084f8fc0003", "09108004f0fc0003", "8800"]);
+    let before = read(&scene, LINEAR, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    let why = "a tile store placed by a register in a draw's fragment shader (G473)";
+    assert!(notes.iter().any(|n| n.contains(why)), "{notes:?}");
+    assert_eq!(read(&scene, LINEAR, 4), before);
+}
+
 /// G376: the places of a pass keep one render target number each, whatever
 /// program names them first, and a read is right only of bytes last written
 /// in its layout and at its offset, outside every stored target.

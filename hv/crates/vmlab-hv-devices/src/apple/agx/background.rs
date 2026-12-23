@@ -678,6 +678,19 @@ fn placed_stores(program: &Program) -> bool {
         .any(|i| eot::tile_store_register(i).is_some())
 }
 
+/// Refuse a draw's fragment shader `program`, which `what` names, when it
+/// still has a tile store placed by a register (N1 of the review of card
+/// #3028): the value is known only where the program was run ([`eot::dispatch`]),
+/// and the store would go to the place that the instruction itself names.
+pub fn no_placed_store(program: &Program, what: &str) -> Result<(), String> {
+    if placed_stores(program) {
+        return Err(format!(
+            "{what}: a tile store placed by a register in a draw's fragment shader (G473)"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
 /// page at a time as [`read_parsed`] reads them; false where a page does
 /// not read (GZ19b).

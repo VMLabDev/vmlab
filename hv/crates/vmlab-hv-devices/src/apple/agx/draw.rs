@@ -2892,6 +2892,7 @@ fn build(
             super::eot::Loads::Kept,
             cache,
         )?;
+        background::no_placed_store(&program, &format!("{what} at {va:#x}"))?;
         program
     } else {
         let base = fragment.usc_base;
