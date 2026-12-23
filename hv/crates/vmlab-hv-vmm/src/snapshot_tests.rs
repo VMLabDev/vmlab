@@ -2140,7 +2140,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
         return;
     }
     let _permit = vmlab_hv_tests::process::VmPermit::acquire().unwrap();
-    let m = machine_with_setup(&[0xeb, 0xfe], 8, true, |_, cpu| {
+    let m = machine_with_setup(&[0xeb, 0xfe], 8, true, |kvm, cpu| {
         cpu.set_cpuid2(&crate::macos::skylake_cpuid(0, 1).unwrap())
             .unwrap();
         let desc = serde_json::from_value(serde_json::json!({
@@ -2151,7 +2151,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
             "tsc_khz":cpu.get_tsc_khz().unwrap()
         }))
         .unwrap();
-        crate::macos::configure_tsc(cpu, &desc, false).unwrap();
+        crate::macos::configure_tsc(&kvm.kvm, cpu, &desc, false).unwrap();
     })
     .expect("create snapshot test VM");
     // CPUID changes must precede the first KVM_RUN. Let the vCPU thread
@@ -2381,6 +2381,98 @@ fn a_second_snapshot_keeps_unequal_tsc_offsets() {
     let drift = (restored.wrapping_sub(saved) as i64).unsigned_abs();
     eprintln!("the guest TSC moved {drift} cycles against the clock at {khz} kHz");
     assert!(drift < khz / 10, "over 100 us: {drift} cycles at {khz} kHz");
+}
+
+/// The guest TSC of vCPU 0 less the cycles of the clock of the VM, which stays
+/// the same while both run at `khz`.
+fn tsc_at_clock_zero(m: &Machine, khz: u32) -> u64 {
+    let shared = m.handle.shared();
+    let msrs = [kvm_bindings::kvm_msr_entry {
+        index: 0x10,
+        ..Default::default()
+    }];
+    let mut tsc = kvm_bindings::Msrs::from_entries(&msrs).unwrap();
+    let clock = shared.kvm.vm.get_clock().unwrap().clock;
+    let cpu = shared.vcpus.lock()[0].1.clone();
+    assert_eq!(cpu.lock().get_msrs(&mut tsc).unwrap(), 1);
+    let cycles = u128::from(clock) * u128::from(khz) / 1_000_000;
+    tsc.as_slice()[0].data.wrapping_sub(cycles as u64)
+}
+
+/// A guest at half the TSC frequency of the host, which KVM scales. The load
+/// of its own snapshot, of one from a host that did not scale, and of one from
+/// a version that did not store the scaled TSC each continue the guest TSC.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn a_scaled_guest_tsc_continues_after_a_restore() {
+    let mut khz = 0;
+    let Some(m) = machine_with_setup(&[0xeb, 0xfe], 8, true, |kvm, cpu| {
+        if kvm.kvm.check_extension(kvm_ioctls::Cap::TscControl) {
+            khz = cpu.get_tsc_khz().unwrap() / 2;
+            cpu.set_tsc_khz(khz).unwrap();
+        }
+    }) else {
+        return;
+    };
+    if khz == 0 {
+        eprintln!("skipping: the host has no TSC scaling");
+        return;
+    }
+    let shared = m.handle.shared();
+    shared.wait_quiesced(Duration::from_secs(5)).unwrap();
+    set_same_clock(&shared.kvm.vm);
+    let own = kernel_sections(shared);
+    let expected = tsc_at_clock_zero(&m, khz);
+    let Some(bytes) = own.get("tsc-offsets") else {
+        eprintln!("skipping: the host has no stable TSC");
+        return;
+    };
+    let state: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    let word = |value: &serde_json::Value| value.as_u64().unwrap();
+    let with_state = |state: serde_json::Value| {
+        let mut sections = own.clone();
+        sections.insert("tsc-offsets".into(), serde_json::to_vec(&state).unwrap());
+        sections
+    };
+
+    // The same guest TSC, of a host that ran at the frequency of the guest.
+    let (host, scaled) = (word(&state["host_tsc"]), word(&state["scaled_tsc"]));
+    let mut unscaled = state.clone();
+    unscaled["scaled_tsc"] = host.into();
+    unscaled["offsets"][0][1] = word(&state["offsets"][0][1])
+        .wrapping_add(scaled)
+        .wrapping_sub(host)
+        .into();
+    let mut old = state.clone();
+    old.as_object_mut().unwrap().remove("scaled_tsc");
+    let mut old = with_state(old);
+    // That version read IA32_TSC straight after the clock. This one looks for
+    // the frequency of the host in between, which takes milliseconds.
+    let mut msrs = old.get("vcpu0/msrs").unwrap().to_vec();
+    let entry = msrs[4..]
+        .as_chunks_mut::<12>()
+        .0
+        .iter_mut()
+        .find(|entry| entry[..4] == 0x10_u32.to_le_bytes())
+        .unwrap();
+    let read = word(&state["offsets"][0][1]).wrapping_add(scaled);
+    entry[4..].copy_from_slice(&read.to_le_bytes());
+    old.insert("vcpu0/msrs".into(), msrs);
+
+    for (name, sections) in [
+        ("own", own.clone()),
+        ("unscaled host", with_state(unscaled)),
+        ("older version", old),
+    ] {
+        std::thread::sleep(Duration::from_millis(100));
+        snapshot::restore_kernel_state(shared, &sections).unwrap();
+        let drift = tsc_at_clock_zero(&m, khz).wrapping_sub(expected) as i64;
+        eprintln!("{name}: the guest TSC moved {drift} cycles against the clock at {khz} kHz");
+        assert!(
+            drift.unsigned_abs() < u64::from(khz) * 10,
+            "{name}: over 10 ms: {drift} cycles at {khz} kHz"
+        );
+    }
 }
 
 #[test]
