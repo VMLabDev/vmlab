@@ -22,6 +22,8 @@
 //! #3028). The surface is forgotten, so what reads the memory after that is
 //! no reader of it either. A pass that first loads such a surface into the
 //! tile is taken for reuse too, and the count of these says so in the log.
+//! A reader can be such reuse too, when the write was not seen: in c3028g1
+//! the icons of the Dock lay in the memory of an older image of 1024 by 768.
 //!
 //! The spans are VAs of GPU contexts, kept without their context (the
 //! decoders do not know it): a reader of another context at the same VA
@@ -170,7 +172,7 @@ pub fn reader(address: u64, layout: u64, what: &str) -> bool {
     drop(s);
     if logged(n) {
         log::warn!(
-            "agx: {what} of layout {layout} at {address:#x} reads a surface of layout 3 that the model keeps as {}: its picture is wrong (TR, G22): {n} so far",
+            "agx: {what} of layout {layout} at {address:#x} lies in a surface of layout 3 that the model keeps as {}: its picture is wrong if the memory still holds that surface, and right if the guest gave it to another image since (TR, G22, G447): {n} so far",
             form(rows)
         );
     }
