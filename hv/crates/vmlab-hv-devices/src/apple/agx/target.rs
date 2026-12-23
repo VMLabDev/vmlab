@@ -1421,6 +1421,20 @@ impl Target {
         out
     }
 
+    /// Copy the pixels of the first `layers` layers inside `extent` from one
+    /// packed form of the target into another.
+    pub fn copy_area(&self, from: &[u8], extent: (u32, u32), layers: u32, to: &mut [u8]) {
+        let element = self.element();
+        let row = self.width as usize * element;
+        let run = extent.0.min(self.width) as usize * element;
+        for z in 0..layers.min(self.view.layers) as usize {
+            for y in 0..extent.1.min(self.height) as usize {
+                let at = (z * self.height as usize + y) * row;
+                to[at..at + run].copy_from_slice(&from[at..at + run]);
+            }
+        }
+    }
+
     /// Whether the target is the one level, layer and sample of GZ5, in
     /// the layout GZ5 computes ([`tile`]).
     fn is_plain(&self) -> bool {

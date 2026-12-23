@@ -2686,6 +2686,39 @@ fn a_pass_of_several_samples_is_resolved_into_a_target_of_one() {
     assert!(edges > 4, "{edges} pixels on the edge");
 }
 
+/// G445 on the host: a render pass smaller than its resolve target changes
+/// only the pixels it covers. The others keep the bytes that guest memory
+/// held, and the covered ones are those of the full pass.
+#[test]
+fn a_resolve_keeps_the_pixels_outside_the_render_pass() {
+    let (full, part) = (resolve_scene(1), resolve_scene(1));
+    let (width, height) = (20u32, 12u32);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    part.kwrite32(params + layout::fragment::WIDTH, width);
+    part.kwrite32(params + layout::fragment::HEIGHT, height);
+    let image = ms_target(1);
+    let mut span = read(&part, image.address, image.span());
+    let held: Vec<u8> = (0..image.height)
+        .flat_map(|y| (0..image.width).flat_map(move |x| sample_pattern(x, y, 0)))
+        .collect();
+    image.store(&held, &mut span);
+    write_pages(&part, image.address, &span);
+    let (Some(a), Some(b)) = (run_ms(&full, 4), run_ms(&part, 4)) else {
+        return;
+    };
+    assert!(a.is_empty() && b.is_empty(), "{a:?} {b:?}");
+    let (whole, _) = layered_pixels(&full, &image);
+    let (pixels, _) = layered_pixels(&part, &image);
+    for (n, got) in pixels.iter().enumerate() {
+        let (x, y) = (n as u32 % image.width, n as u32 / image.width);
+        if x < width && y < height {
+            assert_eq!(got, &whole[n], "pixel {x},{y} inside the pass");
+        } else {
+            assert_eq!(got, &held[n * 4..n * 4 + 4], "pixel {x},{y} outside it");
+        }
+    }
+}
+
 /// The layered multisampled render target of GZ26b2d: [`layered_target`]
 /// of 3 layers, of `samples` samples.
 fn layered_ms_target(samples: u32) -> Target {

@@ -1889,28 +1889,63 @@ unsafe fn stage_targets(
             packed.fill(0);
             continue;
         }
-        let planes = target.planes();
-        if let [colour, alpha] = &planes[..] {
-            // G162: the two planes, one behind the other in the span.
-            let (first, second) = span.split_at(colour.reach(false));
-            let [mut c, mut a] = [colour, alpha].map(|p| vec![0u8; p.packed_size()]);
-            colour.load(first, &mut c);
-            alpha.load(second, &mut a);
-            Target::join(&c, &a, packed);
-            continue;
-        }
-        target.load(span, packed);
         // GZ11e L10: a target the background program overwrites takes
         // nothing from its metadata, whose modes may be stale
         // (`Background::overwrites`).
-        if let Some((va, meta)) = meta
-            && !bg.is_some_and(|b| b.overwrites(target, extent))
-        {
-            let found = target.load_meta(span, meta, packed)?;
-            note_undefined_target_tiles(target.index, *va, found.undefined);
-        }
+        let meta = meta
+            .as_ref()
+            .filter(|_| !bg.is_some_and(|b| b.overwrites(target, extent)));
+        packed_target(target, span, meta, packed)?;
     }
     Ok(())
+}
+
+/// The packed form of `target` in `packed`, from its bytes in guest RAM and
+/// its metadata at its address, if any (GD6).
+fn packed_target(
+    target: &Target,
+    span: &[u8],
+    meta: Option<&(u64, Vec<u8>)>,
+    packed: &mut [u8],
+) -> Result<(), String> {
+    let planes = target.planes();
+    if let [colour, alpha] = &planes[..] {
+        // G162: the two planes, one behind the other in the span.
+        let (first, second) = span.split_at(colour.reach(false));
+        let [mut c, mut a] = [colour, alpha].map(|p| vec![0u8; p.packed_size()]);
+        colour.load(first, &mut c);
+        alpha.load(second, &mut a);
+        Target::join(&c, &a, packed);
+        return Ok(());
+    }
+    target.load(span, packed);
+    if let Some((va, meta)) = meta {
+        let found = target.load_meta(span, meta, packed)?;
+        note_undefined_target_tiles(target.index, *va, found.undefined);
+    }
+    Ok(())
+}
+
+/// The packed form that the write-back of a resolve stores (G445): the mean
+/// of the samples of `drawn`, the packed form of the target's attachment,
+/// inside the `extent` and the `layers` that the pass rendered. The pass
+/// touches no pixel outside them, and those keep what guest memory holds.
+fn resolved_target(
+    target: &Target,
+    span: &[u8],
+    meta: Option<&(u64, Vec<u8>)>,
+    drawn: &[u8],
+    extent: (u32, u32),
+    layers: u32,
+) -> Result<Vec<u8>, String> {
+    let mean = target.resolved(drawn);
+    if (target.width, target.height) == extent && target.view.layers <= layers {
+        return Ok(mean);
+    }
+    let mut packed = vec![0u8; mean.len()];
+    packed_target(target, span, meta, &mut packed)?;
+    target.copy_area(&mean, extent, layers, &mut packed);
+    Ok(packed)
 }
 
 /// A render's background program with its uniform buffer and its samplers,
@@ -5791,9 +5826,17 @@ impl Gpu {
             {
                 let drawn = target.attachment().packed_size();
                 let mut packed = std::slice::from_raw_parts(staging.map.add(*at), drawn);
-                let mean = target.view.resolve.map(|_| target.resolved(packed));
-                if let Some(mean) = &mean {
-                    packed = mean;
+                let mean;
+                if target.view.resolve.is_some() {
+                    let meta = metas[target_n].as_ref();
+                    match resolved_target(target, span, meta, packed, extent, layers) {
+                        Ok(pixels) => mean = pixels,
+                        Err(why) => {
+                            out = Err(why);
+                            break;
+                        }
+                    }
+                    packed = &mean;
                 }
                 let planes = target.planes();
                 let parts: Vec<&mut [u8]> = if let [colour, alpha] = &planes[..] {
