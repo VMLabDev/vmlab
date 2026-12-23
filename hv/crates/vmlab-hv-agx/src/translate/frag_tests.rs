@@ -982,6 +982,77 @@ fn a_tile_load_at_a_pair_that_holds_a_sampled_colour_is_at_its_own_pixel() {
     }
 }
 
+/// G367 (card #3002), mark TR: an iterator's float in the pair at register
+/// 0 is no place either, so the load after it is at the invocation's own
+/// pixel. A half that something else wrote after it stays refused.
+#[test]
+fn a_tile_load_at_a_pair_that_an_iterator_wrote_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(vec![linear(0, VAR0, 4)]);
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[ITER_CF0, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[ITER_CF0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+}
+
+/// G379 (card #3002), mark TR: so is the load after one instruction that
+/// wrote register 0 whole, which is a 32-bit value and no pair of
+/// coordinates. A half that something wrote after it stays refused. The
+/// words are Mesa's `mov r4, u10` with the destination r0, and `ldimm`.
+#[test]
+fn a_tile_load_at_a_register_written_whole_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const MOV_R0: &str = "7e0194098000";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(Vec::new());
+    let mov = from_parts(&hex(&[MOV_R0, "8800"]), None).unwrap().main[0].dests[0];
+    assert_eq!((mov.value, mov.size), (0, 32));
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[MOV_R0, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[MOV_R0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+}
+
+/// G371 (card #3002): with one sample a pixel, the centroid is the centre,
+/// so the z and w of the position there are those at the centre. With four
+/// samples they stay refused. The word is [`ITER_CF0`] with the centroid in
+/// bits 48 and 49.
+#[test]
+fn the_position_at_the_centroid_of_a_pixel_of_one_sample_is_at_the_centre() {
+    const ITER_CENTROID: &str = "2181000000000200";
+    let mut b = bindings(vec![
+        CfBinding {
+            offset: 2,
+            ..linear(0, crate::translate::SLOT_POS, 2)
+        },
+        linear(2, VAR0, 2),
+    ]);
+    let got = run(&b, &[ITER_CENTROID, STORE], 0, 5, 3);
+    assert_eq!(got, run(&b, &[ITER_CF0, STORE], 0, 5, 3));
+    assert_eq!(&got[..2], &[0.5, 1.0]);
+    b.samples = 4;
+    let program = from_parts(&hex(&[ITER_CENTROID, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.to_string().contains("away from the centre"), "{e}");
+}
+
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
 /// a sampler has; Vulkan allows no implicit level with it. The first word
@@ -1177,6 +1248,46 @@ fn an_i16_load_at_a_place_of_a_half_float_tile_reads_its_halves() {
         uniforms: &[0; 16],
         fetch: &fetch,
         read: &|_, _, _, _| [0; 4],
+        inputs: &input,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
+    };
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
+    assert_eq!(out.map(f32::from_bits), texel);
+}
+
+/// Stop G366 (card #3002): a raw `i16` load at the invocation's own pixel,
+/// of a target whose tile holds 16-bit floats and which the program does
+/// not store, reads the target as floats, as G283 does at a place of the
+/// tile. In another target it stays an integer load. The program loads the
+/// target at tile offset 0 and stores the halves into the one at 8.
+#[test]
+fn an_i16_load_at_the_own_pixel_of_a_half_float_tile_reads_its_halves() {
+    let main = ["480c0000", "49100001f8fc0003", "09100081f0fc0003", "8800"];
+    let program = from_parts(&hex(&main), None).unwrap();
+    let mut b = bindings(Vec::new());
+    b.tile = vec![(0, 0), (8, 1)];
+    let classes = |b: &Bindings| {
+        let i = translate(&program, Stage::Fragment, b).unwrap().interface;
+        let output = i.outputs.iter().find(|o| o.rt == 0).unwrap().class;
+        (i.attachments[0].class, output)
+    };
+    assert_eq!(classes(&b), (Class::Uint, Class::Uint));
+    b.half_targets = vec![0, 1];
+    assert_eq!(classes(&b), (Class::Float, Class::Float));
+
+    let texel = [1.0f32, -2.0, 0.5, 65504.0];
+    let read = |_, _, _, _| texel.map(f32::to_bits);
+    let env = Env {
+        frag_coord: [5.5, 3.5, 0.5, 1.0],
+        sample_id: 0,
+        invocation: [5, 3, 0],
+        uniforms: &[0; 16],
+        fetch: &read,
+        read: &read,
         inputs: &input,
         sample: &exec::no_samples,
         vertex: [0; 2],

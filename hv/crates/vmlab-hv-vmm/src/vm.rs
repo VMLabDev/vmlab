@@ -1623,7 +1623,7 @@ impl VmShared {
                     .vga
                     .lock()
                     .as_ref()
-                    .is_none_or(|vga| vga.poll_scanout());
+                    .is_none_or(|vga| vga.poll_scanout(display.watched()));
             if poll {
                 // A source that fails keeps the last valid frame. The warning
                 // has a limit on its rate: this runs every 16 ms.
@@ -3194,6 +3194,75 @@ mod tests {
         *shared.last_frame.lock() = std::time::Instant::now() + Duration::from_secs(1);
         shared.poll_display();
         assert_eq!(probe.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_apple_framebuffer_is_captured_only_for_a_client_that_wants_frames() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use vmlab_hv_devices::apple::bootfb::{BootFramebuffer, Geometry};
+        use vmlab_hv_display::{
+            Capabilities, Client, DisplayServer, Frame, FrameSource, InputSink, Pixels,
+        };
+
+        struct Probe(AtomicUsize);
+        impl FrameSource for Probe {
+            fn frame(&self) -> std::io::Result<Frame> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Frame {
+                    flags: Default::default(),
+                    generation: 0,
+                    width: 1,
+                    height: 1,
+                    stride: 4,
+                    drm_fourcc: vmlab_hv_display::protocol::XRGB8888,
+                    modifier: 0,
+                    timestamp_ns: 0,
+                    damage: vec![],
+                    pixels: Pixels::Shm(Arc::new(vec![0; 4])),
+                })
+            }
+            fn readback(&self, _: &Frame) -> std::io::Result<Vec<u8>> {
+                Ok(vec![0; 4])
+            }
+        }
+        impl InputSink for Probe {
+            fn input(&self, _: vmlab_hv_display::Message) {}
+        }
+
+        let ram = GuestRam::anonymous(crate::layout::MemLayout::new(16).unwrap()).unwrap();
+        let shared = VmShared::emulated(
+            IoBus::new(),
+            MmioBus::new(),
+            Arc::new(Mutex::new(PciRoot::new(1 << 32))),
+            ((0, 0), (0, 0)),
+        );
+        let geometry = Geometry {
+            base: 0,
+            width: 1,
+            height: 1,
+            stride: 4,
+        };
+        *shared.vga.lock() = Some(crate::display::Video::Apple(Arc::new(Mutex::new(
+            BootFramebuffer::new(ram.device_mem.clone(), geometry),
+        ))));
+        let probe = Arc::new(Probe(AtomicUsize::new(0)));
+        let server = Arc::new(DisplayServer::new(probe.clone(), probe.clone()).unwrap());
+        *shared.display.lock() = Some(server.clone());
+        let captures_of_a_poll = || {
+            let before = probe.0.load(Ordering::SeqCst);
+            *shared.last_frame.lock() = std::time::Instant::now() - Duration::from_millis(16);
+            shared.poll_display();
+            probe.0.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(captures_of_a_poll(), 0);
+
+        let (peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let worker = std::thread::spawn(move || server.serve_native(peer));
+        let client = Client::from_stream(stream, Capabilities(Capabilities::FRAMES)).unwrap();
+        assert_eq!(captures_of_a_poll(), 1);
+        drop(client);
+        worker.join().unwrap().unwrap();
+        assert_eq!(captures_of_a_poll(), 0);
     }
 
     #[test]

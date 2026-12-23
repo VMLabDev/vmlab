@@ -1616,11 +1616,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         let spec = Spec::new(op, name, (4, 6));
         // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
         // fragment shaders of the window server's draws.
-        let spec = if op == Op::Fmul {
-            spec.unread("47")
-        } else {
-            spec
-        };
+        // G364 (card #3002, TR, Q9 = O1): bit 46 of `fadd`, the one after
+        // the destination, in the fragment shaders of the setup. Mesa's
+        // table and the applegpu documentation both end it at bit 45.
+        let spec = spec.unread(if op == Op::Fmul { "47" } else { "46" });
         t.push(
             spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
@@ -1635,11 +1634,13 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G48 of YC14 (card #2928, TR, Q9 = O1): bit 27 of `hmul`, the one
         // after the first source, in the long fragment shader of G40.
         // Mesa's table and the applegpu documentation both end the source
-        // at bit 26.
+        // at bit 26. G373 (card #3002, TR, Q9 = O1): bit 39 of `hadd`, the
+        // one after the second source, in the fragment shaders of the
+        // setup, as G47 has it for `hfma`. G374 (the same): that of `hmul`.
         let spec = if op == Op::Hmul {
-            spec.unread("27")
+            spec.unread("27 39")
         } else {
-            spec
+            spec.unread("39")
         };
         t.push(
             spec.exact("0:5", opcode)
@@ -1741,16 +1742,22 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::Trunc, "trunc", "100000"),
         (Op::Rint, "rint", "110000"),
     ] {
-        t.push(
-            Spec::new(op, name, (4, 6))
-                .exact("0:5", "001010")
-                .exact("28:33", opcode)
-                .zero("34:41")
-                .dest(Dalu, DEST1)
-                .src(Float, FSRC1)
-                .flag("sat", "6")
-                .done(),
-        );
+        let spec = Spec::new(op, name, (4, 6))
+            .exact("0:5", "001010")
+            .exact("28:33", opcode)
+            .zero("34:41")
+            .dest(Dalu, DEST1)
+            .src(Float, FSRC1)
+            .flag("sat", "6");
+        // G370 (card #3002): the applegpu documentation names bit 46 of the
+        // derivatives `kill`, "Kill helper invocations". Mesa's table does
+        // not have it.
+        let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
+            spec.flag("kill", "46")
+        } else {
+            spec
+        };
+        t.push(spec.done());
     }
     // Slice 2: control flow.
     t.extend([
@@ -1858,6 +1865,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Fcsel, "csel", (8, 10))
             .exact("0:6", "0000010")
+            // G360 (card #3002, TR, Q9 = O1): bit 78 of the 10-byte form,
+            // as G50 has it for `icsel`, in the fragment shaders of the
+            // first window. Mesa's table and the applegpu documentation
+            // both end the destination at bit 77.
+            .unread("78")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -1909,16 +1921,19 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // the rule for unnamed bits (Q9 = O1) does not cover it. The
         // operator's own answer of 2026-12-22 (question 15 of card #2928)
         // is to ignore it. A wrong pixel is the accepted risk.
+        // G375 (card #3002, TR, Q9 = O1): bit 46 of `smpf`, which Mesa's
+        // table holds at 1 with no name and the applegpu documentation
+        // lists in a field `q3`, is clear in fragment shaders of the setup.
         let spec = if op == Op::Smpf {
-            spec.unread("30").unread_without("23", "86")
+            spec.unread("30 46").unread_without("23", "86")
         } else {
-            spec
+            spec.exact("46", "1")
         };
         t.push(
             spec.exact("0:5 7", "0110001")
                 .exact("6", intcoord)
                 .dest(Memory, "9:14 72:73 8 48:51")
-                .exact("45:46", "11")
+                .exact("45", "1")
                 .src(Heap, "64:68 39")
                 .src(Texture, "32:37 78:79 38:39")
                 .src(Sampler, "56:61 92:93 62")
@@ -2049,6 +2064,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Iterproj, "iter", (4, 8))
             .exact("0:7", "01100001")
+            // G362 (card #3002, TR, Q9 = O1): bit 50 of the 8-byte form,
+            // in the fragment shaders of the first window. Mesa's table
+            // has no name for it, and the applegpu documentation lists it
+            // in a field `unk3` of value 0.
+            .unread("50")
             .dest(Diter, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Cfperspective, "24:29 60:61")
@@ -2060,6 +2080,14 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Ldcf, "ldcf", (4, 8))
             .exact("0:7", "10100001")
+            // G361 (card #3002, TR, Q9 = O1): bit 46 of the 8-byte form,
+            // in the fragment shaders of the first window. Mesa's table
+            // and the applegpu documentation name it for `iter`
+            // (`elide`, no change of the result) and not for `ldcf`.
+            // G365 (card #3002, TR, Q9 = O1): bit 52, in those of the
+            // setup. The tables name it for `iter` too (`kill`, of the
+            // helper invocations alone), and not for `ldcf`.
+            .unread("46 52")
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -2068,7 +2096,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // Mesa's GL driver fetches a vertex attribute (GF13, GF14).
         Spec::new(Op::Load, "load", (6, 8))
             .exact("0:6", "0000101")
-            .exact("26 46", "11")
+            // G368 (card #3002, TR, Q9 = O1): bit 26, which Mesa's table
+            // holds at 1 with no name and the applegpu documentation lists
+            // as `u1`, is clear in fragment shaders of the setup.
+            .exact("46", "1")
+            .unread("26")
             .dest(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
             .src(Memindex, "20:23 32:35 56:63 24 25")
@@ -2808,8 +2840,25 @@ mod tests {
         // G48 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
         // the same shader as G47, in the YC14 run c2928p5. The word is
         // Mesa's, of the corpus: `hmul $r0l, ^r1l, ^r2l`, with that bit
-        // set. Bit 39, the one after the second source, stays refused.
-        taken_unread("9680c2400c00", "9680c2480c00", "9680c2408c00", 39);
+        // set. Bit 47 stays refused.
+        taken_unread("9680c2400c00", "9680c2480c00", "9680c2400c80", 47);
+    }
+
+    #[test]
+    fn bit_39_of_hmul_is_taken_unread() {
+        // G374 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002e3. The word is that of G48, with that bit set.
+        taken_unread("9680c2400c00", "9680c2408c00", "9680c2400c80", 47);
+    }
+
+    #[test]
+    fn bit_39_of_hadd_is_taken_unread() {
+        // G373 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the run c3002e3. The
+        // word is Mesa's, of the corpus: `hadd r4l, ^r2l, ^r0l`, with that
+        // bit set. Bit 27, the one after the first source, stays refused.
+        taken_unread("2690c4000c00", "2690c4008c00", "2690c4080c00", 27);
     }
 
     #[test]
@@ -2824,6 +2873,106 @@ mod tests {
             "128184f10384f1333083",
             79,
         );
+    }
+
+    #[test]
+    fn bit_78_of_fcsel_is_taken_unread() {
+        // G360 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the first window in the run c3002a1.
+        // The word is that of G50 with the opcode of `fcsel`, with that
+        // bit set. Bit 79 stays refused.
+        taken_unread(
+            "028184f10384f1333003",
+            "028184f10384f1333043",
+            "028184f10384f1333083",
+            79,
+        );
+    }
+
+    #[test]
+    fn bit_46_of_ldcf_is_taken_unread() {
+        // G361 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the first window in the run c3002a1.
+        // The word is Mesa's: `ldcf r0_r1_r2, cf0`, with that bit set. Bit
+        // 47 stays refused.
+        taken_unread(
+            "a181004000000000",
+            "a181004000400000",
+            "a181004000800000",
+            47,
+        );
+    }
+
+    #[test]
+    fn bit_50_of_iterproj_is_taken_unread() {
+        // G362 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the first window in the run c3002a1.
+        // The word is Mesa's: `iter r0l_r0h_r1l_r1h, r0l, cf0`, with that
+        // bit set. Bit 51 stays refused.
+        taken_unread(
+            "6180800000000000",
+            "6180800000000400",
+            "6180800000000800",
+            51,
+        );
+        // `iter`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("2181000000000400"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 50, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_fadd_is_taken_unread() {
+        // G364 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the run c3002d1. The
+        // word is Mesa's, of the corpus, with that bit set. Bit 47 stays
+        // refused.
+        taken_unread("aa854802a900", "aa854802a940", "aa854802a980", 47);
+    }
+
+    #[test]
+    fn bit_52_of_ldcf_is_taken_unread() {
+        // G365 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the run c3002d1. The
+        // word is that of G361. Bit 53 stays refused.
+        taken_unread(
+            "a181004000000000",
+            "a181004000001000",
+            "a181004000002000",
+            53,
+        );
+    }
+
+    #[test]
+    fn a_load_with_bit_26_clear_is_that_load() {
+        // G368 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002f1. The word is Mesa's, of the corpus, with that bit
+        // cleared. Bit 28 stays refused.
+        taken_unread(
+            "0516080480c10000",
+            "0516080080c10000",
+            "0516081480c10000",
+            28,
+        );
+        // `store`, in which no run showed the bit clear, does not take it.
+        assert!(decode_one(&hex("4516080480c10000"), 0).is_ok());
+        assert!(decode_one(&hex("4516080080c10000"), 0).is_err());
+    }
+
+    #[test]
+    fn an_smpf_with_bit_46_clear_is_that_smpf() {
+        // G375 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002f1. The word is that of G29, with that bit cleared.
+        taken_unread(
+            "3111041400621f01",
+            "3111041400221f01",
+            "3181c0000062010000004000",
+            86,
+        );
+        // `smpi`, in which no run showed the bit clear, does not take it.
+        assert!(decode_one(&hex("7101400000e20100"), 0).is_ok());
+        assert!(decode_one(&hex("7101400000a20100"), 0).is_err());
     }
 
     #[test]

@@ -9,8 +9,12 @@
 //! of that part moves on, and a block whose code is of an older generation
 //! has none (H13c). The code of the other parts stays (card J11).
 //!
-//! Sources read: the Linux man pages of `memfd_create(2)`, `mmap(2)` and
-//! `ftruncate(2)`.
+//! Both views ask for huge pages (card #3008). A guest that boots macOS runs
+//! code all over hundreds of MiB of the region, and the host CPU keeps the
+//! addresses of a few MiB of small pages.
+//!
+//! Sources read: the Linux man pages of `memfd_create(2)`, `mmap(2)`,
+//! `madvise(2)` and `ftruncate(2)`.
 
 use std::io;
 
@@ -38,6 +42,59 @@ fn new_generation() -> u64 {
 const PART_BYTES: usize = 4 << 20;
 /// The fewest parts: those of a small region are smaller.
 const FEWEST_PARTS: usize = 4;
+
+/// The size of a huge page of the host, and what a view that can hold one is
+/// aligned to: the kernel uses a huge page only where the address and the
+/// place in the file agree modulo its size.
+const HUGE_PAGE: usize = 2 << 20;
+
+/// Map the first `len` bytes of `fd` at an address that the kernel picks. A
+/// view of a huge page or more is aligned to one and asks for huge pages.
+fn map_view(fd: libc::c_int, len: usize, protection: libc::c_int) -> io::Result<*mut u8> {
+    let map = |address: *mut libc::c_void, len, protection, flags, fd| {
+        // SAFETY: a new mapping, at an address that the kernel picks or, with
+        // `MAP_FIXED`, inside the reservation made below. It aliases no Rust
+        // object.
+        let address = unsafe { libc::mmap(address, len, protection, flags, fd, 0) };
+        if address == libc::MAP_FAILED {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(address)
+        }
+    };
+    if len < HUGE_PAGE {
+        return map(std::ptr::null_mut(), len, protection, libc::MAP_SHARED, fd)
+            .map(<*mut _>::cast);
+    }
+    let span = len + HUGE_PAGE;
+    let reserve = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let start = map(std::ptr::null_mut(), span, libc::PROT_NONE, reserve, -1)?;
+    let lead = start.align_offset(HUGE_PAGE);
+    let view = start.wrapping_byte_add(lead);
+    let mapped = map(
+        view,
+        len,
+        protection,
+        libc::MAP_SHARED | libc::MAP_FIXED,
+        fd,
+    );
+    // SAFETY: the ranges are inside the reservation, which only this function
+    // knows: all of it when the view was not mapped, else what is before and
+    // after the view. The advice changes no content, and a host that refuses
+    // it keeps small pages.
+    unsafe {
+        if mapped.is_err() {
+            libc::munmap(start, span);
+        } else {
+            if lead > 0 {
+                libc::munmap(start, lead);
+            }
+            libc::munmap(view.wrapping_byte_add(len), span - lead - len);
+            libc::madvise(view, len, libc::MADV_HUGEPAGE);
+        }
+    }
+    mapped.map(<*mut _>::cast)
+}
 
 /// One part of a region.
 #[derive(Clone, Copy, Debug, Default)]
@@ -90,30 +147,11 @@ impl Region {
         if unsafe { libc::ftruncate(fd, len as libc::off_t) } != 0 {
             return close(io::Error::last_os_error());
         }
-        let map = |protection| {
-            // SAFETY: a new shared mapping of the whole file, at an address
-            // that the kernel picks. It aliases no Rust object.
-            let address = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    len,
-                    protection,
-                    libc::MAP_SHARED,
-                    fd,
-                    0,
-                )
-            };
-            if address == libc::MAP_FAILED {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(address.cast::<u8>())
-            }
-        };
-        let write = match map(libc::PROT_READ | libc::PROT_WRITE) {
+        let write = match map_view(fd, len, libc::PROT_READ | libc::PROT_WRITE) {
             Ok(address) => address,
             Err(error) => return close(error),
         };
-        let exec = match map(libc::PROT_READ | libc::PROT_EXEC) {
+        let exec = match map_view(fd, len, libc::PROT_READ | libc::PROT_EXEC) {
             Ok(address) => address,
             Err(error) => {
                 // SAFETY: the mapping made just above, used by nothing.
@@ -348,6 +386,28 @@ mod tests {
         region.reset();
         assert_ne!(region.generation(), generation);
         assert_eq!(region.next(16), Some(next));
+    }
+
+    #[test]
+    fn both_views_of_a_large_region_ask_for_huge_pages() {
+        // Not a whole count of huge pages, as a caller may ask for.
+        let region = Region::new(2 * HUGE_PAGE + 4096).expect("a memfd region");
+        let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
+        for view in [region.write, region.exec] {
+            assert_eq!(view as usize % HUGE_PAGE, 0);
+            let head = format!("{:x}-{:x} ", view as usize, view as usize + region.len);
+            let entry = maps
+                .split_once(&head)
+                .expect("the view has its own entry")
+                .1;
+            let flags = entry.lines().find(|line| line.starts_with("VmFlags:"));
+            assert!(
+                flags
+                    .expect("the flags")
+                    .split(' ')
+                    .any(|flag| flag == "hg")
+            );
+        }
     }
 
     #[test]
