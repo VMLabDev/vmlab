@@ -586,7 +586,13 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Launch>, String> {
                     .ok_or_else(|| format!("a CDM stream return at {at:#x} with no call"))?;
             }
             block::STREAM_TERMINATE => {
-                word(read, at, "CDM Stream Terminate")?;
+                // G382 (card #3002, GPU YC26), mark TR: the word after the
+                // block's type is not read. No field of Mesa's table is in
+                // it, Mesa writes 0, and Apple's driver has more than one
+                // value there. Q9 of the operator.
+                let first = [&head[..], &[0; 4]].concat();
+                let s = by_name("CDM Stream Terminate");
+                s.unpack(&first).map_err(|e| format!("{e}, at {at:#x}"))?;
                 return Ok(launches);
             }
             _ => return Err(format!("a CDM block of type {kind} at {at:#x}")),

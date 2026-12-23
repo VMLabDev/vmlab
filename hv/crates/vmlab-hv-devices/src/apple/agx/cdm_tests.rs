@@ -886,6 +886,18 @@ fn a_stream_of_no_launch_walks_to_nothing() {
     assert_eq!(m.walk(BASE).unwrap(), vec![]);
 }
 
+/// G382 (card #3002, GPU YC26), mark TR: the second word of a terminate is
+/// not read. The value is our own.
+#[test]
+fn the_second_word_of_a_terminate_is_not_read() {
+    let mut m = Memory::new();
+    let mut s = Stream::new();
+    s.terminate();
+    s.words[4..8].copy_from_slice(&0xa5a5_a5a5u32.to_le_bytes());
+    m.at(BASE, &s.words);
+    assert_eq!(m.walk(BASE).unwrap(), vec![]);
+}
+
 /// Links that jump, call and return (mark D: the GL driver writes none).
 #[test]
 fn links_jump_call_and_return() {
@@ -941,10 +953,10 @@ fn what_mesa_does_not_write_is_refused_by_name() {
     s.words01(mode::DIRECT);
     s.words[3] |= 0x18;
     refused(&s, "CDM Launch Word 0");
-    // A terminate with another bit set.
+    // A terminate with another bit set in the word of its type.
     let mut s = Stream::new();
     s.terminate();
-    s.words[5] = 1;
+    s.words[0] = 1;
     refused(&s, "CDM Stream Terminate");
     // A stream that runs off its memory.
     let mut s = Stream::new();
