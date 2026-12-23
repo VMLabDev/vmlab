@@ -1033,6 +1033,9 @@ async fn tcp_port_forward_end_to_end() {
 async fn forwarded_connections_are_bounded() {
     use super::forward::MAX_TCP_PER_FORWARD;
 
+    if run_socket_test_in_child("forwarded_connections_are_bounded") {
+        return;
+    }
     assert_forwarded_connection_limit(&[80], MAX_TCP_PER_FORWARD).await;
 }
 
@@ -1044,6 +1047,9 @@ async fn forwarded_connections_are_bounded_across_forwards() {
     use super::MAX_FORWARDED_TCP;
     use super::forward::MAX_TCP_PER_FORWARD;
     const { assert!(3 * MAX_TCP_PER_FORWARD > MAX_FORWARDED_TCP) };
+    if run_socket_test_in_child("forwarded_connections_are_bounded_across_forwards") {
+        return;
+    }
     assert_forwarded_connection_limit(&[80, 81, 82], MAX_FORWARDED_TCP).await;
 }
 
@@ -1056,9 +1062,11 @@ async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
     // so every admitted flow holds its slot throughout the test.
     let (keep_clock_paused, guard) = std::sync::mpsc::channel::<()>();
     let (clock_ready, clock_paused) = tokio::sync::oneshot::channel();
-    let clock_guard = tokio::task::spawn_blocking(move || {
+    // A Tokio timeout would also be frozen if accept ran out of descriptors
+    // and waited for its retry timer. Bound the guard in wall time instead.
+    let mut clock_guard = tokio::task::spawn_blocking(move || {
         let _ = clock_ready.send(());
-        let _ = guard.recv();
+        let _ = guard.recv_timeout(WAIT);
     });
     clock_paused.await.unwrap();
     let (engine, mut rx) = engine();
@@ -1076,9 +1084,14 @@ async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
         ));
     }
     for (attempt, &(addr, port)) in addrs.iter().cycle().take(limit + ports.len()).enumerate() {
-        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut client = TcpStream::connect(addr)
+            .await
+            .unwrap_or_else(|e| panic!("open TCP client {attempt} for port {port}: {e}"));
         let mut byte = [0];
         tokio::select! {
+            _ = &mut clock_guard => {
+                panic!("timed out waiting for TCP accept on port {port} at attempt {attempt} of {limit}, check the open file limit");
+            }
             frame = rx.recv() => {
                 let frame = frame.expect("engine output channel closed");
                 let ethernet = EthView::parse(&frame).unwrap();
