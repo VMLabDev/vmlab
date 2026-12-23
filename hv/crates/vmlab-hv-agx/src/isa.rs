@@ -1915,16 +1915,19 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // the rule for unnamed bits (Q9 = O1) does not cover it. The
         // operator's own answer of 2026-12-22 (question 15 of card #2928)
         // is to ignore it. A wrong pixel is the accepted risk.
+        // G375 (card #3002, TR, Q9 = O1): bit 46 of `smpf`, which Mesa's
+        // table holds at 1 with no name and the applegpu documentation
+        // lists in a field `q3`, is clear in fragment shaders of the setup.
         let spec = if op == Op::Smpf {
-            spec.unread("30").unread_without("23", "86")
+            spec.unread("30 46").unread_without("23", "86")
         } else {
-            spec
+            spec.exact("46", "1")
         };
         t.push(
             spec.exact("0:5 7", "0110001")
                 .exact("6", intcoord)
                 .dest(Memory, "9:14 72:73 8 48:51")
-                .exact("45:46", "11")
+                .exact("45", "1")
                 .src(Heap, "64:68 39")
                 .src(Texture, "32:37 78:79 38:39")
                 .src(Sampler, "56:61 92:93 62")
@@ -2948,6 +2951,22 @@ mod tests {
         // `store`, in which no run showed the bit clear, does not take it.
         assert!(decode_one(&hex("4516080480c10000"), 0).is_ok());
         assert!(decode_one(&hex("4516080080c10000"), 0).is_err());
+    }
+
+    #[test]
+    fn an_smpf_with_bit_46_clear_is_that_smpf() {
+        // G375 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002f1. The word is that of G29, with that bit cleared.
+        taken_unread(
+            "3111041400621f01",
+            "3111041400221f01",
+            "3181c0000062010000004000",
+            86,
+        );
+        // `smpi`, in which no run showed the bit clear, does not take it.
+        assert!(decode_one(&hex("7101400000e20100"), 0).is_ok());
+        assert!(decode_one(&hex("7101400000a20100"), 0).is_err());
     }
 
     #[test]
