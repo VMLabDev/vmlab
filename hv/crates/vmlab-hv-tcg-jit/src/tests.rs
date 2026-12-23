@@ -1818,7 +1818,7 @@ fn a_miss_of_the_jump_cache_asks_the_thunk_and_goes_on_to_the_code_it_gives() {
     );
     assert_eq!(slots[0], 21);
     // A filled entry hits inline and asks nothing.
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     let (code, context, jumps) = block.run_served(&jit, &entry, &mut slots, 20, 0);
     assert_eq!((code, context.hits, jumps), (BUDGET, 20, 0));
     // A block that does not ask leaves at a miss without a call.
@@ -1837,7 +1837,7 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     let pc = 0x4000_0100u64;
     let mut slots = [0u128, u128::from(pc), u128::from(pc)];
     jit.set_jump_space(1);
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     let (code, context) = block.run(&jit, &entry, &mut slots, 10);
     assert_eq!((code, context.hits), (BUDGET, 10));
     // Another space: a miss, inline and in `jump_target`.
@@ -1856,9 +1856,135 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     assert_eq!(jit.jump_target(pc, 9), None);
     // The largest space keeps the bits of the key and of the generation.
     jit.set_jump_space((1 << 17) - 1);
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
     assert_eq!(jit.jump_target(pc, 8), None);
+}
+
+#[test]
+fn the_numbers_of_the_address_spaces_start_again_on_an_empty_jump_cache() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let pc = 0x4000_0100u64;
+    jit.set_jump_space(3);
+    jit.fill(pc, 9, 12, &entry);
+    jit.set_jump_space(7);
+    jit.fill(pc + 4, 9, 12, &entry);
+    // Each drop of the space of now takes a number, more than there are.
+    for n in 0..(1u32 << 17) + 10 {
+        jit.fill(pc + 8, 9, 12, &entry);
+        assert_eq!(jit.jump_target(pc + 8, 9), Some(entry.address), "{n}");
+        jit.drop_jump_space(7);
+        assert_eq!(jit.jump_target(pc + 8, 9), None, "{n}");
+        assert_eq!(jit.jump_target(pc + 4, 9), None, "{n}");
+    }
+    // The other space went with the turn of the numbers, and works again.
+    jit.set_jump_space(3);
+    assert_eq!(jit.jump_target(pc, 9), None);
+    jit.fill(pc, 9, 12, &entry);
+    assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
+}
+
+/// Card #2990: a drop of pages takes the entries of every mapping that holds
+/// one of them, whatever its size, a drop of a space those of the space, and
+/// the others stay. Against a list of what was filled, entry by entry.
+#[test]
+fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
+    #[derive(Clone, Copy)]
+    struct Filled {
+        pc: u64,
+        space: u32,
+        span: u8,
+    }
+    /// Whether the mapping of `span` that holds `pc` meets the `count` pages
+    /// from `page`, as addresses of 56 bits that wrap.
+    fn meets(filled: &Filled, page: u64, count: u64) -> bool {
+        if filled.span == SPAN_UNKNOWN {
+            return true;
+        }
+        let bits = (1u128 << 56) - 1;
+        let size = 1u128 << filled.span;
+        let start = u128::from(filled.pc) & bits & !(size - 1);
+        let from = u128::from(page) << 12 & bits;
+        let length = u128::from(count) << 12;
+        // Again one turn on, for a range that wraps.
+        [0, 1 << 56].iter().any(|turn| {
+            start < from + turn + length && from + turn < start + size
+                || start + turn < from + length && from < start + turn + size
+        })
+    }
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let mut seed = 0x2990u64;
+    let mut below = |limit: u64| {
+        seed = seed
+            .wrapping_mul(0x5851_f42d_4c95_7f2d)
+            .wrapping_add(0x1405_7b7e_f767_814f);
+        (seed >> 33) % limit
+    };
+    // The low half, the high half and the end of the addresses.
+    let bases = [
+        0x40_0000_0000u64,
+        0xffff_ff80_0000_0000,
+        0xffff_ffff_ffc0_0000,
+    ];
+    let spans = [12, 12, 12, 14, 14, 16, 21, 25, 30, SPAN_UNKNOWN];
+    let mut model: Vec<Option<Filled>> = vec![None; JUMP_ENTRIES];
+    let (mut gone, mut stayed) = (0u64, 0u64);
+    for round in 0..3000 {
+        for _ in 0..below(20) {
+            let pc = bases[below(3) as usize] + (below(1 << 22) & !3);
+            // A span that is not known, or wide, is dropped by nearly all.
+            let span = spans[below(if round % 8 == 0 { 10 } else { 7 }) as usize];
+            let space = below(4) as u32 | (below(2) as u32) << 16;
+            jit.set_jump_space(space);
+            jit.fill(pc, 9, span, &entry);
+            model[jump_index(pc)] = Some(Filled { pc, space, span });
+        }
+        let base = bases[below(3) as usize];
+        // Two drops of three name pages, with bits above the number set.
+        let (page, count) = (
+            (base + below(1 << 22)) >> 12 | below(16) << 48,
+            [1, 1, 2, 16, 512][below(5) as usize],
+        );
+        let space = below(4) as u32 | (below(2) as u32) << 16;
+        let pages = below(3) != 0;
+        match (round % 97, pages) {
+            (96, _) => jit.clear_jumps(),
+            (_, true) => jit.drop_jump_pages(page, count),
+            (_, false) => jit.drop_jump_space(space),
+        }
+        for place in &mut model {
+            let Some(filled) = *place else { continue };
+            let drops = match (round % 97, pages) {
+                (96, _) => true,
+                (_, true) => meets(&filled, page, count),
+                (_, false) => filled.space == space,
+            };
+            jit.set_jump_space(filled.space);
+            let hit = jit.jump_target(filled.pc, 9);
+            assert_eq!(
+                hit.is_none(),
+                drops,
+                "round {round}: pc {:#x} span {} space {:#x}; pages {pages} {page:#x} {count}, space {space:#x}",
+                filled.pc,
+                filled.span,
+                filled.space
+            );
+            if drops {
+                gone += 1;
+                *place = None;
+            } else {
+                stayed += 1;
+            }
+        }
+    }
+    let drops = jit.jump_drops();
+    assert!(gone > 1000 && stayed > 1000, "{gone} {stayed}");
+    // Some drops named nothing that the cache holds, and looked at nothing.
+    assert!(drops.looks < drops.asked, "{drops:?}");
 }
 
 #[test]
@@ -1871,11 +1997,11 @@ fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
     let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
     let (next, alias) = (0x4000_1000u64, 0x4000_4000u64);
     jit.set_jump_space(1);
-    jit.fill(first, 9, &entry);
-    jit.fill(next, 9, &entry);
+    jit.fill(first, 9, 12, &entry);
+    jit.fill(next, 9, 12, &entry);
     jit.set_jump_space(2);
-    jit.fill(last, 9, &entry);
-    jit.fill(alias + 8, 9, &entry);
+    jit.fill(last, 9, 12, &entry);
+    jit.fill(alias + 8, 9, 12, &entry);
     jit.drop_jump_page(0x4000_0abc);
     assert_eq!(jit.jump_target(last, 9), None);
     assert_eq!(jit.jump_target(alias + 8, 9), Some(entry.address));
@@ -1969,7 +2095,7 @@ fn retired_links_are_cut_a_few_at_a_time_and_at_once_before_a_block_goes() {
         assert!(jit.link(&entries[n], 0, &entries[(n + 1) % BLOCKS]));
     }
     let pc = 0x4000_0100u64;
-    jit.fill(pc, 9, &entries[7]);
+    jit.fill(pc, 9, 12, &entries[7]);
     jit.retire_links();
     // Nothing is cut yet, and the jump cache names no block.
     assert_eq!((jit.linked(), jit.stats.unlinks), (BLOCKS, 0));
@@ -2051,23 +2177,23 @@ fn the_jump_cache_serves_its_pc_and_its_key_and_is_dropped_with_the_region() {
     let mut slots = [0u128, u128::from(pc), u128::from(pc)];
     let (code, _) = block.run(&jit, &entry, &mut slots, 100);
     assert_eq!(code, LOOKUP);
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
     let (code, context) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!((code, context.hits), (BUDGET, 20));
     assert_eq!(slots[0], 21);
     // An entry of another context is a miss.
-    jit.fill(pc, 8, &entry);
+    jit.fill(pc, 8, 12, &entry);
     let (code, context) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!((code, context.hits), (LOOKUP, 0));
     // An entry from before the cache was emptied is a miss.
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     jit.clear_jumps();
     assert_eq!(jit.jump_target(pc, 9), None);
     let (code, _) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!(code, LOOKUP);
     // Another PC is a miss.
-    jit.fill(pc, 9, &entry);
+    jit.fill(pc, 9, 12, &entry);
     slots[2] = u128::from(pc + 4);
     let (code, _) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!(code, LOOKUP);
