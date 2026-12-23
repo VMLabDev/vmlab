@@ -34,6 +34,7 @@ use parking_lot::{Condvar, Mutex};
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
+use crate::sync_errors::SyncErrors;
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -344,8 +345,8 @@ pub struct Nvme {
     flush_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The flush whose sync runs on a thread of its own.
     flushing: Option<Flushing>,
-    /// A sync failed that a write overlapped ([`Nvme::sync_lost`]).
-    sync_lost: bool,
+    /// Which flush reports a sync that failed ([`Nvme::sync_lost`]).
+    sync_errors: SyncErrors,
     /// The thread that writes, on an image that has a writer.
     writes: Option<Writes>,
     /// What ended and waits for its completion, in order.
@@ -360,8 +361,6 @@ struct Flushing {
     /// The flushes that waited for the one before and share this one's sync
     /// (card #2996).
     shared: Vec<(usize, u16)>,
-    /// A command that changes the image ran beside it.
-    overlapped: bool,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -636,7 +635,7 @@ impl Nvme {
             linear: false,
             flush_wake: None,
             flushing: None,
-            sync_lost: false,
+            sync_errors: SyncErrors::default(),
             writes: None,
             ended: VecDeque::new(),
         };
@@ -819,16 +818,10 @@ impl Nvme {
         }
     }
 
-    /// The status of a flush whose sync ended. The host reports an error of
-    /// its storage to one sync only. When a sync fails that a write
-    /// overlapped, the lost data can be that write's, and the flush that
-    /// covers it is a later one: that one fails too (card #2996).
+    /// The status of a flush whose sync ended. A sync that fails can fail
+    /// the next flush too ([`SyncErrors`], card #2996).
     fn flush_status(&mut self, synced: bool) -> u16 {
-        let lost = std::mem::take(&mut self.sync_lost);
-        if !synced {
-            self.sync_lost = self.flushing.as_ref().is_some_and(|f| f.overlapped);
-        }
-        if synced && !lost {
+        if self.sync_errors.ended(synced, true) {
             status::SUCCESS
         } else {
             status::INTERNAL
@@ -838,12 +831,15 @@ impl Nvme {
     /// Whether the next flush fails for a sync before it, for the owner's
     /// snapshot.
     pub(crate) fn sync_lost(&self) -> bool {
-        self.sync_lost
+        self.sync_errors.lost()
     }
 
-    /// Put back what [`Nvme::sync_lost`] gave.
+    /// Put back what [`Nvme::sync_lost`] gave. The state does not say whether
+    /// the guest wrote since the last sync, so this takes it that it did.
     pub(crate) fn restore_sync_lost(&mut self, lost: bool) {
-        self.sync_lost = lost;
+        self.sync_errors = SyncErrors::default();
+        self.sync_errors.set_lost(lost);
+        self.sync_errors.wrote();
     }
 
     /// What ended and waits for its completion, for the owner's snapshot:
@@ -873,13 +869,14 @@ impl Nvme {
     /// Start the flush of command `cid` of queue `sqid` in steps: `None`
     /// when its sync went to a thread of its own, else its status now.
     fn start_flush(&mut self, sqid: usize, cid: u16) -> Option<u16> {
+        let in_flight = self.writes.as_ref().is_some_and(Writes::in_flight);
+        self.sync_errors.started(in_flight);
         match self.disk.flush_start() {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
                     sqid,
                     cid,
                     shared: Vec::new(),
-                    overlapped: self.writes.as_ref().is_some_and(Writes::in_flight),
                     result: Arc::default(),
                     thread: None,
                 });
@@ -1042,7 +1039,7 @@ impl Nvme {
                     return Linear::Done;
                 }
                 0x00 => return Linear::Wait,
-                _ if self.writes.is_some() => flushing.overlapped = true,
+                _ if self.writes.is_some() => {}
                 _ => return Linear::Wait,
             }
         }
@@ -1076,7 +1073,7 @@ impl Nvme {
         self.table = [[0, 0, 0, 1]; VECTORS];
         self.pending = [false; VECTORS];
         self.features = Features::default();
-        self.sync_lost = false;
+        self.sync_errors = SyncErrors::default();
         self.controller_reset();
     }
 
@@ -1925,6 +1922,9 @@ impl Nvme {
                 None => Outcome::Held,
             };
         }
+        if command.opcode != 0x02 {
+            self.sync_errors.wrote();
+        }
         if self.linear && self.writes.is_some() && matches!(command.opcode, 0x01 | 0x08) {
             return match self.start_write(sqid, command) {
                 Ok(()) => Outcome::Held,
@@ -1944,10 +1944,9 @@ impl Nvme {
         if self.linear && self.flush_wake.is_some() {
             return self.start_flush(sqid, cid);
         }
-        Some(match self.disk.flush() {
-            Ok(()) => status::SUCCESS,
-            Err(_) => status::INTERNAL,
-        })
+        self.sync_errors.started(false);
+        let synced = self.disk.flush().is_ok();
+        Some(self.flush_status(synced))
     }
 
     /// The start and the count of the blocks of a command, checked against

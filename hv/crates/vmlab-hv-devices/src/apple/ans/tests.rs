@@ -1024,6 +1024,36 @@ fn a_failed_sync_that_a_write_overlapped_fails_the_flush_that_covers_the_write()
     }
 }
 
+/// A write that completes after the guest sent a flush and before the sync of
+/// that flush starts: the flush does not cover it, so when the sync fails,
+/// the next flush fails too, and the one after works. Before the fix only a
+/// write that had not returned at the start of the sync counted.
+#[test]
+fn a_failed_sync_fails_the_next_flush_for_a_write_that_completed_before_its_start() {
+    let (rig, disk) = gated_rig(64);
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 3, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 5, 0x00, 1, (0, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    // The second flush waits for the first, and the write completes.
+    for tag in 1u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    assert_eq!(wait_posted(&rig.memory, 0), (3, 0));
+    disk.pass(1);
+    assert_eq!(wait_posted(&rig.memory, 1), (1, 0));
+    // The sync of the second flush fails.
+    disk.fails_once.store(true, Ordering::SeqCst);
+    disk.open();
+    assert_eq!(wait_posted(&rig.memory, 2), (2, 0x06));
+    for (tag, index, status) in [(4u32, 3, 0x06), (5, 4, 0)] {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, index), (tag as u16, status));
+    }
+}
+
 /// Card #2865: a snapshot waits for the flush in flight and for the
 /// commands behind it, so that the saved state holds none of them.
 #[test]
