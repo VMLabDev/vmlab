@@ -263,7 +263,7 @@ fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 59 * 16);
+    assert_eq!(checked, 60 * 16);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
