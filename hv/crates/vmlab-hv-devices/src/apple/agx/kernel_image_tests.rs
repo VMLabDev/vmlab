@@ -202,7 +202,10 @@ impl Job {
         let mut fresh = self.renderer().unwrap();
         let (_, all) = self.run(&mut fresh);
         assert_eq!(all.kept, 0);
-        assert!(self.read() == got, "{what}: not the bytes of a new renderer");
+        assert!(
+            self.read() == got,
+            "{what}: not the bytes of a new renderer"
+        );
         assert!(got != before, "{what}: the job changed nothing");
         eprintln!("{what}: {parts}");
         parts
@@ -410,9 +413,7 @@ fn a_refresh_names_what_changed() {
     let page = uat::PAGE as usize;
     let va = IMAGE_VA + 100;
     let mut kept = vec![0; 4 * page];
-    job.users
-        .read(fuzzing::VM_SLOT, va, &mut kept)
-        .unwrap();
+    job.users.read(fuzzing::VM_SLOT, va, &mut kept).unwrap();
     let mut refresh = |job: &mut Job| {
         let changed = job.users.refresh(fuzzing::VM_SLOT, va, &mut kept).unwrap();
         let mut now = vec![0; 4 * page];
