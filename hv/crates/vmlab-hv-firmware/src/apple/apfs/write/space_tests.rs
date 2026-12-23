@@ -131,7 +131,8 @@ fn a_container_of_several_volumes_counts_its_blocks() {
     assert_eq!(s.ip_bm_block_count, 16 * s.ip_bm_size_in_blocks);
     assert_eq!(s.fq[SFQ_MAIN].node_limit, 512);
     assert_eq!(s.fq[SFQ_IP].node_limit, sm::ip_fq_node_limit(800));
-    assert!(free > blocks - 3000, "{free}");
+    let areas = u64::from(desc_blocks(blocks) + data_blocks(blocks, 4));
+    assert!(free > blocks - areas - 3000, "{free}");
     let c = Container::open(&img).unwrap();
     assert_eq!(super::super::volume::volumes(&c).unwrap().len(), 8);
 }
@@ -197,7 +198,12 @@ fn a_nearly_empty_container_uses_cib_address_blocks() {
     assert_eq!(s.ip_bm_block_count, 128);
     // The internal pool spans chunks, and nothing else is in use.
     assert!(s.ip_block_count > blocks_per_chunk(BS));
-    assert!(blocks - free < s.ip_block_count + 300, "{}", blocks - free);
+    let areas = u64::from(desc_blocks(blocks) + data_blocks(blocks, 4));
+    assert!(
+        blocks - free < areas + s.ip_block_count + 300,
+        "{}",
+        blocks - free
+    );
 }
 
 /// G221 (card #2999): the checkpoint data area holds the ephemeral objects

@@ -427,9 +427,9 @@ fn a_sealed_volume_of_the_callers_records_and_blocks_is_accepted() {
     // names it.
     let img = caller_image(BLOCKS - 16, &[7; 32]);
     refused_by(&img, &rules::FILE_DATA_HASH);
-    // An extent at block zero is refused by the writer.
+    // An extent past the container is refused by the writer.
     let vol = VolumeSpec {
-        records: Some(caller_records(0, &[0; 32])),
+        records: Some(caller_records(BLOCKS, &[0; 32])),
         seal: Some(Seal::sha256()),
         ..VolumeSpec::new("Macintosh HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
     };

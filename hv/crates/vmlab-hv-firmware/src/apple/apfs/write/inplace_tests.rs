@@ -200,7 +200,8 @@ fn in_an_area(c: &Container<'_>, kept: &mut Blocks) -> bool {
 #[test]
 fn the_checkpoint_areas_move_past_a_kept_block_and_block_zero_is_refused() {
     // The source's file data moved to block 5: its own descriptor area has
-    // room there, the new container's would cover it.
+    // room there, the new container's would cover it. That area does not fit
+    // before the volume's other blocks either.
     let mut src = testing::container();
     let hello = src.block(testing::SYS_DATA).to_vec();
     src.block_mut(5).copy_from_slice(&hello);
@@ -216,7 +217,7 @@ fn the_checkpoint_areas_move_past_a_kept_block_and_block_zero_is_refused() {
     let report = check::check(&composed);
     assert!(report.accepted(), "{report}");
     let c = Container::open(&composed).unwrap();
-    assert_eq!(c.sb.xp_desc_base, 6, "the area starts past block 5");
+    assert_eq!(c.sb.xp_desc_base, testing::SYS_FEXT + 1);
     assert!(!in_an_area(&c, &mut k.blocks.clone()));
     same_blocks(&src, &composed, &k);
 

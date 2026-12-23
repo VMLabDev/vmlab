@@ -519,21 +519,20 @@ pub(crate) fn write_around(
     if let Some(k) = kept {
         k.outside_zero()?;
     }
-    // The blocks the callers' file extents name: not block zero, inside the
-    // container, and not a kept block.
+    // The blocks the callers' file extents name: inside the container and
+    // not a kept block. An extent at block zero is a hole.
     let mut reserved = Blocks::new();
     for v in &spec.volumes {
         for (first, count) in volume::file_extents(v.records.as_deref().unwrap_or(&[]), bs)? {
             if let Some(k) = kept {
                 k.outside_extent(&mut kept_blocks, &v.name, first, count)?;
             }
-            if first == 0 || first.saturating_add(count) > spec.block_count {
+            if first.saturating_add(count) > spec.block_count {
                 return Err(fail(
                     &rules::FILE_EXTENT,
                     format!(
-                        "volume {}: an extent of {count} blocks at block {first}, outside blocks 1 to {} the writer leaves to file data",
-                        v.name,
-                        spec.block_count - 1
+                        "volume {}: an extent of {count} blocks at block {first}, past the container's {} blocks",
+                        v.name, spec.block_count
                     ),
                 ));
             }
