@@ -505,6 +505,30 @@ fn wrong_extent_references_are_refused() {
 }
 
 #[test]
+fn an_extent_whose_blocks_two_streams_share_out_has_one_reference() {
+    // The physical extents of two streams that follow each other as one, as
+    // a file and its clone leave it when each keeps other blocks.
+    let joined = |refcnt: u32| {
+        broken(|_, refs| {
+            let read = |e: &(Vec<u8>, Vec<u8>)| PhysExtent::read(&e.0, &e.1).unwrap();
+            refs.sort_by_key(|e| read(e).addr);
+            let at = (1..refs.len())
+                .find(|&i| {
+                    let (a, b) = (read(&refs[i - 1]), read(&refs[i]));
+                    a.addr + a.blocks == b.addr && a.owner != b.owner
+                })
+                .unwrap();
+            let blocks = read(&refs[at - 1]).blocks + read(&refs.remove(at)).blocks;
+            put64(&mut refs[at - 1].1, 0, blocks | (1 << 60));
+            put32(&mut refs[at - 1].1, 16, refcnt);
+            true
+        })
+    };
+    accepted(&joined(1));
+    refused_by(&joined(3), &rules::EXTENT_REFS);
+}
+
+#[test]
 fn a_broken_attribute_stream_is_refused() {
     let (_, docs, _) = ids();
     let img = broken(|r, _| {
