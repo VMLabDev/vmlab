@@ -26,12 +26,23 @@ SPEC.loader.exec_module(BASE)
 # In the place of vmlab-hv: it answers hello, gives samples whose CPU time stops growing after the third, and at
 # the shutdown does what FAKE_END says. It changes the disk, as a boot does.
 FAKE = """#!{python}
-import json, os, socket, struct, sys, time
+import json, os, socket, struct, sys, threading, time
 desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
 if os.environ.get("FAKE_NAME"): open(os.environ["FAKE_NAME"], "a").write(desc.get("apple_pmp_clpc_name", "none") + "\\n")
 open(desc["disks"][0]["path"], "ab").write(b"booted")
 if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
 s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
+typed = []
+def keys():
+    k = socket.socket(socket.AF_UNIX); k.bind(os.path.join(os.path.dirname(desc["ports"][0]["socket"]), "display.sock"))
+    k.listen(1); d = k.accept()[0].makefile("rb"); down = []
+    while len(head := d.read(8)) == 8:
+        size, kind, _ = struct.unpack("<IHH", head); body = d.read(size - 8)
+        if kind != 8: continue
+        name = body[8:].decode()
+        if struct.unpack("<I", body[:4])[0]: down.append(name); typed.append("+".join(down))
+        else: down.remove(name)
+if desc.get("usb_keyboard"): threading.Thread(target=keys, daemon=True).start()
 def send(kind, channel, body): c.sendall(b"VMLB" + struct.pack("<IBI", len(body), kind, channel) + body)
 buf = b""; n = 0
 while True:
@@ -54,6 +65,11 @@ while True:
             if end == "hang": time.sleep(60)
             if end == "off": print("the SMC powers the machine off", flush=True)
             sys.exit(0)
+        if "/dev/console" in m["argv"][-1] or "pgrep" in m["argv"][-1]:
+            # The login window takes the second password: the first comes before it is there.
+            done = end != "locked" and typed.count("ret") >= 2
+            if done: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": int(not done)}}).encode()); continue
         if "lab" in m["argv"][-1]:
             send(1, m["id"], b"a secret line")
             code = int(end == "refused" and "authonly" in m["argv"][-1])
@@ -133,10 +149,12 @@ class Boots(unittest.TestCase):
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
         self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="none", lock=None, limit=30.0, tries=1, host_config=None, user=False)
+                                    render="none", lock=None, limit=30.0, tries=1, host_config=None, user=False,
+                                    warm=False)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
-        for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
+        for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain),
+                            ("LOGIN_FROM", 0.0), ("LOGIN_AGAIN", 0.3), ("LOGIN_POLL", 0.02), ("KEY", 0.0)]:
             patch = mock.patch.object(BASE, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -267,6 +285,51 @@ class Boots(unittest.TestCase):
             self.assertEqual(left, ["base.img", "base.json", "making", "making-user"], end)
             shutil.rmtree(self.root / "work/making-user")
         self.assertIn("the step check of the account ended with 0", output)
+
+    def make_warm(self, end):
+        output, keys = io.StringIO(), self.root / "keys"
+        self.args.render = "/dev/dri/renderD9"
+        with mock.patch.dict(os.environ, FAKE_END=end, FAKE_KEYS=str(keys)), contextlib.redirect_stdout(output):
+            why = BASE.warm(self.args)
+        return why, output.getvalue(), keys
+
+    def test_the_warm_disk_is_that_of_the_user_after_a_login_by_the_keyboard(self):
+        self.assertIn("run user first", self.make_warm("off")[0])
+        self.args.render = "none"
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        work = self.root / "work"
+        password = (work / "user.pw").read_text().strip()
+        self.args.render = "none"
+        self.assertIn("needs the GPU", BASE.warm(self.args))
+        self.args.lock, self.args.limit = self.root / "lock", 90.0
+        why, output, keys = self.make_warm("off")
+        self.assertIsNone(why)
+        made = work / "user-warm.img"
+        self.assertEqual(made.read_bytes(), (work / "user.img").read_bytes() + b"booted")
+        self.assertEqual(made.stat().st_mode & 0o777, 0o400)
+        login = ["meta_l", "meta_l+a", "backspace", *password, "ret"]
+        self.assertEqual(json.loads(keys.read_text()), login * 2)
+        facts = json.loads((work / "user-warm.json").read_text())
+        self.assertLessEqual(facts["return"], facts["login"])
+        self.assertLessEqual(facts["login"], facts["desktop"])
+        self.assertLessEqual(facts["desktop"], facts["settled"])
+        self.assertNotIn(password, output)
+        for path in work.rglob("*"):
+            if path.is_file() and path.name != "user.pw":
+                self.assertNotIn(password.encode(), path.read_bytes(), path)
+        self.args.out, self.args.warm = self.root / "run.img", True
+        self.assertIsNone(BASE.use(self.args))
+        self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
+        self.assertIn("there already", self.make_warm("off")[0])
+
+    def test_a_login_that_never_comes_leaves_no_warm_disk(self):
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        why, output, _ = self.make_warm("locked")
+        self.assertIn("no boot logged the user in", why)
+        self.assertEqual(output.count("Return are sent"), BASE.LOGINS)
+        self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
 
     def test_the_scripts_of_the_account_are_shell(self):
         for name, _, script in BASE.ACCOUNT:
