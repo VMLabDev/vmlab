@@ -1858,6 +1858,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Fcsel, "csel", (8, 10))
             .exact("0:6", "0000010")
+            // G360 (card #3002, TR, Q9 = O1): bit 78 of the 10-byte form,
+            // as G50 has it for `icsel`, in the fragment shaders of the
+            // first window. Mesa's table and the applegpu documentation
+            // both end the destination at bit 77.
+            .unread("78")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -2822,6 +2827,20 @@ mod tests {
             "128184f10384f1333003",
             "128184f10384f1333043",
             "128184f10384f1333083",
+            79,
+        );
+    }
+
+    #[test]
+    fn bit_78_of_fcsel_is_taken_unread() {
+        // G360 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the first window in the run c3002a1.
+        // The word is that of G50 with the opcode of `fcsel`, with that
+        // bit set. Bit 79 stays refused.
+        taken_unread(
+            "028184f10384f1333003",
+            "028184f10384f1333043",
+            "028184f10384f1333083",
             79,
         );
     }
