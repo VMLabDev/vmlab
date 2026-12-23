@@ -2107,10 +2107,7 @@ fn one(
             // and lowers every draw that robustness asks to keep inside its
             // buffer in a kernel, so no defined draw sees another value
             // (*inferred*: what the GPU fetches past the size is not known).
-            let mut raw = vec![0u8; need as usize];
-            let have = need.min(i.bytes) as usize;
-            users
-                .read(slot, i.va, &mut raw[..have])
+            let raw = read_indices(i, need as usize, |va, out| users.read(slot, va, out))
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
             let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
             // GZ18b: the indices a geometry kernel wrote, for whoever asks
@@ -2158,6 +2155,32 @@ fn one(
         keys: Vec::new(),
         occlusion,
     }))
+}
+
+/// G471 (card #3027), mark TR: the size word of an index list names the last
+/// word that the GPU fetches, not the first one past it. macOS writes 8 for
+/// the 12 bytes of two triangles of 16-bit indices: the pictures
+/// `attribute_indexed*` of `hv/scripts/macos-m1-pictures` lost their last
+/// indices against those of a real M1. Mesa writes the whole range, so the
+/// word after it is read too, which no defined draw of it uses (GZ28).
+const LAST_INDEX_WORD: usize = 4;
+
+/// The `need` bytes of the indices `i`: the size, then the word after it
+/// (G471) when `read` has one, and zeros.
+pub fn read_indices<E>(
+    i: vdm::Indices,
+    need: usize,
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<(), E>,
+) -> Result<Vec<u8>, E> {
+    let mut raw = vec![0u8; need];
+    let size = need.min(usize::try_from(i.bytes).unwrap_or(need));
+    read(i.va, &mut raw[..size])?;
+    let last = need.min(size + LAST_INDEX_WORD);
+    if size < last && read(i.va + size as u64, &mut raw[size..last]).is_err() {
+        // Mesa's range may end with the last page that is mapped.
+        raw[size..last].fill(0);
+    }
+    Ok(raw)
 }
 
 /// The indices of a draw as the host takes them, and how many.
@@ -2869,6 +2892,16 @@ fn build(
         )?,
         _ => (Vec::new(), false),
     };
+    // G460: a target that the background program did not show as sRGB would
+    // hold the linear colour.
+    if let (Link::Fragment { .. }, Some(rt)) = (
+        &link,
+        background::srgb_in_tile(&program, targets, tile).first(),
+    ) {
+        return Err(format!(
+            "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
+        ));
+    }
     // GZ24: a texture at a computed offset is the probe form until the
     // draw's probe has run, then the table of the descriptors it found.
     // GD38 (GZ33w): the name a refusal of its table takes.
@@ -2892,16 +2925,6 @@ fn build(
     // stored attachment has goes to a render target number with no host
     // attachment, where it is discarded, as the background program's
     // (F3 of GZ26b): the attachment of a pass that stores none, or not
-    // G460: a target that the background program did not show as sRGB would
-    // hold the linear colour.
-    if let (Link::Fragment { .. }, Some(rt)) = (
-        &link,
-        background::srgb_in_tile(&program, targets, tile).first(),
-    ) {
-        return Err(format!(
-            "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
-        ));
-    }
     // that one.
     let (tile_map, discarded) = match link {
         Link::Fragment { .. } => {

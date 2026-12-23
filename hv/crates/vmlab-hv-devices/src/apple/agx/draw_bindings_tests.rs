@@ -857,3 +857,40 @@ fn only_a_draw_of_points_has_a_point_size() {
     let lines = of(PolygonMode::Line);
     assert_eq!(point_size_index(Topology::Triangles, &lines, 8), None);
 }
+
+/// G471 (card #3027), mark TR: the word that the size of an index list names
+/// is read, and nothing past it. Without a page behind the size, which is
+/// how Mesa's whole range may end, the rest is 0 as before. The indices are
+/// our own: two triangles of 16 bits, 12 bytes, whose size word is 8.
+#[test]
+fn the_last_word_that_the_size_of_an_index_list_names_is_read() {
+    use super::draw;
+    use super::vdm::Indices;
+    let memory: Vec<u8> = [0u16, 1, 2, 1, 3, 2, 7, 7]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let run = |bytes: u64, need: usize, mapped: usize| {
+        let i = Indices {
+            va: 0x1000,
+            bytes,
+            size: 2,
+            restart: false,
+        };
+        draw::read_indices(i, need, |va, out| {
+            let at = (va - 0x1000) as usize;
+            let from = memory[..mapped].get(at..at + out.len()).ok_or("a fault")?;
+            out.copy_from_slice(from);
+            Ok::<_, &str>(())
+        })
+    };
+    assert_eq!(run(8, 12, 16).unwrap(), memory[..12]);
+    let mut short = memory[..12].to_vec();
+    short.extend([0; 4]);
+    assert_eq!(run(8, 16, 16).unwrap(), short);
+    // The size alone, a list that ends before it, and a page that ends there.
+    assert_eq!(run(12, 12, 12).unwrap(), memory[..12]);
+    assert_eq!(run(12, 4, 12).unwrap(), memory[..4]);
+    assert_eq!(run(12, 16, 12).unwrap(), short);
+    assert_eq!(run(16, 16, 12), Err("a fault"));
+}
