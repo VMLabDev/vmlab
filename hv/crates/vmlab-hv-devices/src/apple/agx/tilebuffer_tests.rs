@@ -1041,7 +1041,10 @@ fn a_resolve_of_the_32_bit_extended_range_format_works_on_its_half_floats() {
     let halves = |v: u16| [v; 4].map(u16::to_le_bytes).concat();
     // The samples 1 and 3, then 0 and 1.
     let drawn = [0x3c00, 0x4200, 0, 0x3c00].map(halves).concat();
-    assert_eq!(t.resolved(&drawn), [halves(0x4000), halves(0x3800)].concat());
+    assert_eq!(
+        t.resolved(&drawn),
+        [halves(0x4000), halves(0x3800)].concat()
+    );
 
     let (width, height) = (t.width as usize, t.height as usize);
     let from = vec![1u8; t.packed_size()];
