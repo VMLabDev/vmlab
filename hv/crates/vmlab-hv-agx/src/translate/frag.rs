@@ -186,8 +186,11 @@ pub(super) struct FragState {
 /// whole pair last. The window server's program has the colour it sampled
 /// there, which is no place, so the load does not read the pair, as G17
 /// found for a store. G367 (card #3002), mark TR: an iterator is taken as
-/// the sample is, because an interpolated float is no place either. A pair
-/// that anything else wrote stays refused.
+/// the sample is, because an interpolated float is no place either. G379 (card
+/// #3002), mark TR: so is one instruction that wrote the pair as one register
+/// of 32 bits or more, which is no pair of 16-bit coordinates: the login
+/// window's program has the low half of an address there. A pair that anything
+/// else wrote stays refused.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -203,11 +206,16 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
                     .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
             })
         };
-        !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && [0, 1]
-                .map(last)
+        let wide = |i: &Instr| {
+            i.dests
                 .iter()
-                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
+                .any(|d| d.kind == Kind::Reg && d.size > 16 && d.halves().any(|h| h == 0))
+        };
+        let pair = [0, 1].map(last);
+        !code[..n].iter().any(|i| flow::is_flow(i.op))
+            && (pair.iter().all(|i| {
+                i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj))
+            }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {

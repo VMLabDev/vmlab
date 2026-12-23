@@ -1004,6 +1004,32 @@ fn a_tile_load_at_a_pair_that_an_iterator_wrote_is_at_its_own_pixel() {
     );
 }
 
+/// G379 (card #3002), mark TR: so is the load after one instruction that
+/// wrote register 0 whole, which is a 32-bit value and no pair of
+/// coordinates. A half that something wrote after it stays refused. The
+/// words are Mesa's `mov r4, u10` with the destination r0, and `ldimm`.
+#[test]
+fn a_tile_load_at_a_register_written_whole_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const MOV_R0: &str = "7e0194098000";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(Vec::new());
+    let mov = from_parts(&hex(&[MOV_R0, "8800"]), None).unwrap().main[0].dests[0];
+    assert_eq!((mov.value, mov.size), (0, 32));
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[MOV_R0, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[MOV_R0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+}
+
 /// G371 (card #3002): with one sample a pixel, the centroid is the centre,
 /// so the z and w of the position there are those at the centre. With four
 /// samples they stay refused. The word is [`ITER_CF0`] with the centroid in
