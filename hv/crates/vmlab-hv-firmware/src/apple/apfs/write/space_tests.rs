@@ -570,5 +570,9 @@ fn the_count_of_a_volume_leaves_out_its_superblock() {
         .unwrap();
     let sb = c.block(v.addr).unwrap();
     assert_eq!(super::super::u64_at(&sb, 88), 5, "apfs_fs_alloc_count");
-    assert_eq!(super::super::u64_at(&sb, 224), 6, "apfs_total_blocks_alloced");
+    assert_eq!(
+        super::super::u64_at(&sb, 224),
+        6,
+        "apfs_total_blocks_alloced"
+    );
 }

@@ -333,10 +333,7 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
         {
             if r.id().1 == rvolume::APFS_TYPE_FILE_EXTENT {
                 let value = r.value.as_ref().unwrap();
-                assert_eq!(
-                    u64::from_le_bytes(value[16..24].try_into().unwrap()),
-                    0
-                );
+                assert_eq!(u64::from_le_bytes(value[16..24].try_into().unwrap()), 0);
                 extent_records += 1;
             }
         }
