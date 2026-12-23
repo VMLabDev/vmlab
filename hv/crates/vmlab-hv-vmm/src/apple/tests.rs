@@ -611,6 +611,7 @@ fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log()
 /// `dart-sep`, by the tables as they are, with no write of STREAMS_ENABLE.
 #[test]
 fn the_sep_reads_a_key_store_request_through_its_dart() {
+    use vm_memory::{Bytes, GuestAddress};
     use vmlab_hv_devices::apple::sep::{self, SepMessage};
     use vmlab_hv_devices::apple::{dart, mailbox};
     let dir = tempfile::tempdir().unwrap();
