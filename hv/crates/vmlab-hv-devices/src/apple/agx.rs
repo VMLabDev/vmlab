@@ -117,6 +117,7 @@ pub mod probe_set_fuzzing;
 mod probe_set_tests;
 pub mod queue;
 pub mod sampling;
+pub mod shader_cache;
 pub mod sparse;
 #[cfg(test)]
 mod sparse_tests;
@@ -391,6 +392,10 @@ impl Renderer for Counted<'_> {
     fn run(&mut self, job: &queue::Job, users: &mut UserVm) -> Result<(), queue::RenderError> {
         *self.ran += 1;
         self.renderer.run(job, users)
+    }
+
+    fn prepare(&mut self) {
+        self.renderer.prepare();
     }
 
     fn reset(&mut self) {
@@ -761,6 +766,7 @@ impl Firmware {
                 Ok(device_control::INITIALIZE) => {
                     log::info!("{}: Initialize", self.id);
                     self.state.initialized = true;
+                    self.renderer.prepare();
                 }
                 Ok(device_control::DESTROY_CONTEXT) => {
                     // A cache flush for the driver when either context
@@ -866,6 +872,8 @@ mod cdm_tests;
 #[cfg(test)]
 mod cmdbuf_tests;
 #[cfg(test)]
+mod convert_tests;
+#[cfg(test)]
 mod dispatch_tests;
 #[cfg(test)]
 mod draw_bindings_tests;
@@ -875,6 +883,8 @@ mod draw_elide_tests;
 mod draw_kill_tests;
 #[cfg(test)]
 mod etc_tests;
+#[cfg(test)]
+mod first_use_tests;
 #[cfg(test)]
 mod page_overlap_tests;
 #[cfg(test)]

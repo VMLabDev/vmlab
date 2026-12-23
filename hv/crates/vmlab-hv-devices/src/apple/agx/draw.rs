@@ -168,6 +168,7 @@ use super::image::{self, WrittenImage};
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
+use super::shader_cache::ShaderCache;
 use super::target::{self, Target, TextureWord, Tilebuffer, UscList};
 use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
@@ -1331,6 +1332,7 @@ fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
 
 /// The draws of the stream at `stream`, for a fragment job that stores
 /// `targets` over `extent`.
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     users: &mut UserVm,
     slot: u32,
@@ -1339,6 +1341,7 @@ pub fn plan(
     tile: &Tilebuffer,
     extent: (u32, u32),
     stream: u64,
+    cache: &mut ShaderCache,
 ) -> Result<Plan, String> {
     let walked = {
         let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
@@ -1370,6 +1373,7 @@ pub fn plan(
             &mut known,
             &mut index_bytes,
             host_unorm16,
+            cache,
         )
         .map_err(what)?
         {
@@ -1737,6 +1741,7 @@ fn one(
     known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
     host_unorm16: bool,
+    cache: &mut ShaderCache,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
     let cull = d
@@ -1920,6 +1925,7 @@ fn one(
         vs_extended,
         shaders,
         known,
+        cache,
     )?;
     if discard && !shaders[vs].stores {
         log::debug!(
@@ -1957,6 +1963,7 @@ fn one(
             extended(fs.counts.samplers),
             shaders,
             known,
+            cache,
         )?,
         None => *known.entry(NO_FRAGMENT_SHADER).or_insert_with(|| {
             shaders.push(Shader::none());
@@ -2527,6 +2534,7 @@ fn shader(
     extended: bool,
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<ShaderKey, usize>,
+    cache: &mut ShaderCache,
 ) -> Result<usize, String> {
     let key = (
         stage == Stage::Vertex,
@@ -2575,7 +2583,7 @@ fn shader(
         link,
         extended,
     };
-    let made = build(users, slot, fragment, targets, tile, source, None)?;
+    let made = build(users, slot, fragment, targets, tile, source, None, cache)?;
     shaders.push(made);
     known.insert(key, shaders.len() - 1);
     Ok(shaders.len() - 1)
@@ -2652,6 +2660,7 @@ fn writes_of(i: &translate::Interface, targets: &[Target]) -> Vec<(u32, u32)> {
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
 /// (GZ24); without, such a program is in the probe form.
+#[allow(clippy::too_many_arguments)]
 fn build(
     users: &mut UserVm,
     slot: u32,
@@ -2660,6 +2669,7 @@ fn build(
     tile: &Tilebuffer,
     source: Source,
     table: Option<&Table>,
+    cache: &mut ShaderCache,
 ) -> Result<Shader, String> {
     let Source {
         stage,
@@ -2685,10 +2695,14 @@ fn build(
             &words,
             what,
             super::eot::Loads::Kept,
+            cache,
         )?;
         program
     } else {
-        background::program(users, slot, fragment.usc_base, &words, what)?
+        let base = fragment.usc_base;
+        vmlab_hv_agx::program::Program::clone(&*background::cached_program(
+            users, slot, base, &words, what, cache,
+        )?)
     };
     if stage == Stage::Fragment {
         let killed = iterproj_kill_unread(&mut program);
@@ -2868,7 +2882,7 @@ fn build(
             }
         }
     }
-    let t = translate::translate(&program, stage, &bindings).map_err(|e| {
+    let t = cache.translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
         log_program(&format!("{what} at {va:#x}"), "refused", &program);
@@ -3964,6 +3978,7 @@ pub fn dependent_note(dependence: translate::Dependence) -> String {
 /// probe form translated again with the table of those, as new shaders of
 /// the plan (a table is one draw's). A key that was lost is logged by name
 /// (GX16): its samples count as misses of the real draw.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     users: &mut UserVm,
     slot: u32,
@@ -3972,6 +3987,7 @@ pub fn resolve(
     tile: &Tilebuffer,
     plan: &mut Plan,
     probed: &[Probed],
+    cache: &mut ShaderCache,
 ) -> Result<(), String> {
     for p in probed {
         let n = p.draw;
@@ -4005,6 +4021,7 @@ pub fn resolve(
                 tile,
                 source,
                 Some(&descriptors),
+                cache,
             )
             .map_err(what)?;
             plan.shaders.push(made);

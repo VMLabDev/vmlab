@@ -18,18 +18,19 @@
 //! write runs the commands it makes visible before it returns, so a saved
 //! state never holds a command in flight. The only commands that stay
 //! outstanding are asynchronous event requests, and the controller has no
-//! event to complete them with, and a flush whose sync runs on a thread of
-//! its own ([`Nvme::set_flush_wake`], the ANS2's linear queues). Its owner
-//! waits for the sync before a snapshot. A flush whose completion then still
-//! waits for room in its queue goes into the owner's state
-//! ([`Nvme::ended_flush`]).
+//! event to complete them with, and the flushes and the writes whose host I/O
+//! runs on a thread of its own ([`Nvme::set_flush_wake`], the ANS2's linear
+//! queues). Its owner waits for them before a snapshot. One whose completion
+//! then still waits for room in its queue goes into the owner's state
+//! ([`Nvme::ended`]).
 
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, mpsc};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
@@ -153,6 +154,8 @@ pub(crate) trait CommandRecorder: Send + Sync {
     fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape);
     /// The completion entry of command `cid` is in guest memory.
     fn complete(&self, qid: usize, cid: u16, status: u16);
+    /// A sync of the image returned after `took` (card #2996).
+    fn synced(&self, took: std::time::Duration);
     /// The level of the interrupt line.
     fn line(&self, high: bool);
     /// The head doorbell of queue `qid` consumed `count` entries.
@@ -341,6 +344,12 @@ pub struct Nvme {
     flush_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The flush whose sync runs on a thread of its own.
     flushing: Option<Flushing>,
+    /// A sync failed that a write overlapped ([`Nvme::sync_lost`]).
+    sync_lost: bool,
+    /// The thread that writes, on an image that has a writer.
+    writes: Option<Writes>,
+    /// What ended and waits for its completion, in order.
+    ended: VecDeque<Ended>,
 }
 
 /// A flush command whose sync of the image runs on a thread of its own
@@ -348,20 +357,122 @@ pub struct Nvme {
 struct Flushing {
     sqid: usize,
     cid: u16,
-    /// The status of a flush that ended while its completion queue was full
-    /// (card #2959). The disk is done with it, and only the completion waits.
-    ended: Option<u16>,
+    /// The flushes that waited for the one before and share this one's sync
+    /// (card #2996).
+    shared: Vec<(usize, u16)>,
+    /// A command that changes the image ran beside it.
+    overlapped: bool,
     result: Arc<Mutex<Option<std::io::Result<()>>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-/// A flush that ended and whose completion waits for room in its queue
-/// ([`Nvme::ended_flush`]), as a snapshot keeps it.
+/// A flush or a write that ended on a thread of its own and whose completion
+/// waits for room in its queue, as a snapshot keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct EndedFlush {
+pub(crate) struct Ended {
     pub sqid: u8,
     pub cid: u16,
     pub status: u16,
+}
+
+/// The bytes that the writes in flight may hold. A write beyond waits, so
+/// that a guest that reuses its tags early cannot fill the host's memory.
+const WRITES_IN_FLIGHT: usize = 64 << 20;
+
+/// The thread that writes to the image for the linear queues (card #2996),
+/// one write at a time and in order. The host can hold a write for seconds,
+/// and the commands behind it go on.
+struct Writes {
+    jobs: Option<mpsc::Sender<WriteJob>>,
+    state: Arc<(Mutex<Written>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct WriteJob {
+    sqid: usize,
+    cid: u16,
+    offset: u64,
+    data: Vec<u8>,
+    /// What the SMART log counts for it.
+    blocks: Option<u64>,
+}
+
+#[derive(Default)]
+struct Written {
+    /// The writes that did not return, and their bytes.
+    count: usize,
+    bytes: usize,
+    /// The queue, the command, whether it worked and `WriteJob::blocks` of
+    /// those that did.
+    done: Vec<(usize, u16, bool, Option<u64>)>,
+}
+
+impl Writes {
+    fn new(
+        mut writer: vmlab_disk::ImageWriter,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        let (jobs, work) = mpsc::channel::<WriteJob>();
+        let state = Arc::new((Mutex::new(Written::default()), Condvar::new()));
+        let shared = state.clone();
+        let thread = std::thread::Builder::new()
+            .name("nvme-write".into())
+            .spawn(move || {
+                for job in work {
+                    let written = writer.write_at(job.offset, &job.data).is_ok();
+                    let (state, returned) = &*shared;
+                    let mut state = state.lock();
+                    state.count -= 1;
+                    state.bytes -= job.data.len();
+                    state.done.push((job.sqid, job.cid, written, job.blocks));
+                    drop(state);
+                    returned.notify_all();
+                    wake();
+                }
+            })?;
+        Ok(Self {
+            jobs: Some(jobs),
+            state,
+            thread: Some(thread),
+        })
+    }
+
+    fn start(&self, job: WriteJob) {
+        let (state, returned) = &*self.state;
+        let mut state = state.lock();
+        while state.count != 0 && state.bytes + job.data.len() > WRITES_IN_FLIGHT {
+            returned.wait(&mut state);
+        }
+        state.count += 1;
+        state.bytes += job.data.len();
+        drop(state);
+        self.jobs
+            .as_ref()
+            .expect("the jobs end with the thread")
+            .send(job)
+            .expect("the NVMe write thread is alive");
+    }
+
+    fn in_flight(&self) -> bool {
+        self.state.0.lock().count != 0
+    }
+
+    fn wait(&self) {
+        let (state, returned) = &*self.state;
+        let mut state = state.lock();
+        while state.count != 0 {
+            returned.wait(&mut state);
+        }
+    }
+}
+
+impl Drop for Writes {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// What [`Nvme::linear_submit`] did with a slot.
@@ -375,20 +486,20 @@ pub(crate) enum Linear {
     Full,
     /// No enabled controller, no such queue or no such slot.
     Ignored,
-    /// A flush is in flight and the command is not a read: it waits for
-    /// the flush to end, and nothing was run. Submit it again then.
+    /// A flush is in flight and the command is another flush, or a write
+    /// that the image does not take meanwhile: it waits for the flush to
+    /// end, and nothing was run. Submit it again then.
     Wait,
 }
 
 /// What [`Nvme::advance_flush`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advance {
-    /// No flush is in flight, or its sync still runs, or it ended and its
-    /// completion queue is full (card #2927). The controller keeps the
-    /// status of such a flush, and a call after the host consumed an entry
-    /// posts it.
+    /// No flush is in flight, or its sync still runs.
     Pending,
-    /// The flush completed.
+    /// The flush ended. Its completion is posted, or waits for room in its
+    /// completion queue (card #2927): a call after the host consumed an
+    /// entry posts it.
     Done,
 }
 
@@ -490,6 +601,9 @@ impl Nvme {
             linear: false,
             flush_wake: None,
             flushing: None,
+            sync_lost: false,
+            writes: None,
+            ended: VecDeque::new(),
         };
         nvme.power_on();
         Ok(nvme)
@@ -559,91 +673,166 @@ impl Nvme {
         self.cqs.lock().recorder = recorder;
     }
 
-    /// Make the flush on the linear queues sync the image on a thread of
-    /// its own, which calls `wake` when the sync returned (card #2865).
-    /// The owner then calls [`Nvme::advance_flush`], which posts the
-    /// completion. Until then the reads of the I/O queues run, and every
-    /// other I/O command waits ([`Linear::Wait`]): the image sees nothing
-    /// but reads between the steps of its flush
-    /// ([`vmlab_disk::DiskImage::flush_start`]). A sync of the host's
+    /// Make the linear queues sync the image on a thread of its own, and
+    /// write to it on another where it has a writer. Each calls `wake` when
+    /// the host returned (cards #2865 and #2996). The owner then calls
+    /// [`Nvme::advance_flush`], which posts the completions. While a sync
+    /// runs, the reads of the I/O queues run, and so do the writes of an
+    /// image with a writer ([`vmlab_disk::DiskImage::writer`]). Every other
+    /// I/O command waits ([`Linear::Wait`]). A sync or a write of the host's
     /// storage can take seconds, and a guest whose processes all wait for
     /// a read behind it sleeps meanwhile with every CPU idle, as
     /// virtio-blk's did before card #1625.
     pub(crate) fn set_flush_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.writes = match self.disk.writer() {
+            Ok(writer) => writer.and_then(|writer| Writes::new(writer, wake.clone()).ok()),
+            Err(_) => None,
+        };
         self.flush_wake = Some(wake);
     }
 
-    /// Take the flush in flight on once its sync has returned, or, with
-    /// `wait`, once it returns: its next sync, or its completion.
+    /// Post what ended, and take the flush in flight on once its sync has
+    /// returned, or, with `wait`, once it returns: its next sync, or its end.
     pub(crate) fn advance_flush(&mut self, wait: bool) -> Advance {
+        self.collect_writes();
         loop {
             let Some(flushing) = self.flushing.as_mut() else {
                 return Advance::Pending;
             };
-            let (sqid, cid) = (flushing.sqid, flushing.cid);
-            let status = if let Some(status) = flushing.ended {
-                status
-            } else {
-                if wait && let Some(thread) = flushing.thread.take() {
-                    let _ = thread.join();
-                }
-                let Some(synced) = flushing.result.lock().take() else {
-                    return Advance::Pending;
-                };
-                if let Some(thread) = flushing.thread.take() {
-                    let _ = thread.join();
-                }
-                let status = match synced
-                    .map_err(vmlab_disk::Error::from)
-                    .and_then(|()| self.disk.flush_continue())
-                {
-                    Ok(vmlab_disk::FlushStep::Sync(job)) => {
-                        self.run_sync(job);
-                        continue;
-                    }
-                    Ok(vmlab_disk::FlushStep::Done) => status::SUCCESS,
-                    Err(_) => status::INTERNAL,
-                };
-                if let Some(flushing) = self.flushing.as_mut() {
-                    flushing.ended = Some(status);
-                }
-                status
-            };
-            if let Some(sq) = self.sqs[sqid] {
-                let cqid = usize::from(sq.cqid);
-                // The reads that ran meanwhile may have filled the queue.
-                // One entry more would make it look empty.
-                if self.cqs.lock().queues[cqid].is_some_and(|cq| cq.full()) {
-                    return Advance::Pending;
-                }
-                self.complete(cqid, sqid as u16, sq.head, cid, 0, status);
+            if wait && let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
             }
-            self.flushing = None;
+            let Some(synced) = flushing.result.lock().take() else {
+                return Advance::Pending;
+            };
+            if let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
+            }
+            let done = match synced
+                .map_err(vmlab_disk::Error::from)
+                .and_then(|()| self.disk.flush_continue())
+            {
+                Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                    self.run_sync(job);
+                    continue;
+                }
+                Ok(vmlab_disk::FlushStep::Done) => true,
+                Err(_) => false,
+            };
+            let status = self.flush_status(done);
+            if let Some(flushing) = self.flushing.take() {
+                let first = (flushing.sqid, flushing.cid);
+                for (sqid, cid) in std::iter::once(first).chain(flushing.shared) {
+                    self.ended.push_back(Ended {
+                        sqid: sqid as u8,
+                        cid,
+                        status,
+                    });
+                }
+            }
+            self.post_ended();
             return Advance::Done;
         }
     }
 
-    /// The flush that ended and whose completion waits for room, for the
-    /// owner's snapshot: the state of the controller does not hold it.
-    pub(crate) fn ended_flush(&self) -> Option<EndedFlush> {
-        let flushing = self.flushing.as_ref()?;
-        Some(EndedFlush {
-            sqid: flushing.sqid as u8,
-            cid: flushing.cid,
-            status: flushing.ended?,
-        })
+    /// Take the writes that returned, and post what ended.
+    fn collect_writes(&mut self) {
+        if let Some(writes) = &self.writes {
+            let done = std::mem::take(&mut writes.state.0.lock().done);
+            for (sqid, cid, written, blocks) in done {
+                if let Some(blocks) = blocks
+                    && written
+                {
+                    self.counters.writes += 1;
+                    self.counters.blocks_written += blocks;
+                }
+                self.ended.push_back(Ended {
+                    sqid: sqid as u8,
+                    cid,
+                    status: if written {
+                        status::SUCCESS
+                    } else {
+                        status::INTERNAL
+                    },
+                });
+            }
+        }
+        self.post_ended();
     }
 
-    /// Put back what [`Nvme::ended_flush`] gave, after the restore of the
-    /// controller. The caller has checked the queue identifier.
-    pub(crate) fn restore_ended_flush(&mut self, flush: Option<EndedFlush>) {
-        self.flushing = flush.map(|flush| Flushing {
-            sqid: usize::from(flush.sqid),
-            cid: flush.cid,
-            ended: Some(flush.status),
-            result: Arc::default(),
-            thread: None,
-        });
+    /// Wait for the writes in flight, and post what ended.
+    pub(crate) fn finish_writes(&mut self) {
+        if let Some(writes) = &self.writes {
+            writes.wait();
+        }
+        self.collect_writes();
+    }
+
+    /// Post the completions of what ended, in order, up to the first whose
+    /// completion queue is full. One entry more would make it look empty.
+    fn post_ended(&mut self) {
+        while let Some(&ended) = self.ended.front() {
+            let sqid = usize::from(ended.sqid);
+            if let Some(sq) = self.sqs[sqid] {
+                let cqid = usize::from(sq.cqid);
+                if self.cqs.lock().queues[cqid].is_some_and(|cq| cq.full()) {
+                    return;
+                }
+                self.complete(cqid, sqid as u16, sq.head, ended.cid, 0, ended.status);
+            }
+            self.ended.pop_front();
+        }
+    }
+
+    /// The status of a flush whose sync ended. The host reports an error of
+    /// its storage to one sync only. When a sync fails that a write
+    /// overlapped, the lost data can be that write's, and the flush that
+    /// covers it is a later one: that one fails too (card #2996).
+    fn flush_status(&mut self, synced: bool) -> u16 {
+        let lost = std::mem::take(&mut self.sync_lost);
+        if !synced {
+            self.sync_lost = self.flushing.as_ref().is_some_and(|f| f.overlapped);
+        }
+        if synced && !lost {
+            status::SUCCESS
+        } else {
+            status::INTERNAL
+        }
+    }
+
+    /// Whether the next flush fails for a sync before it, for the owner's
+    /// snapshot.
+    pub(crate) fn sync_lost(&self) -> bool {
+        self.sync_lost
+    }
+
+    /// Put back what [`Nvme::sync_lost`] gave.
+    pub(crate) fn restore_sync_lost(&mut self, lost: bool) {
+        self.sync_lost = lost;
+    }
+
+    /// What ended and waits for its completion, for the owner's snapshot:
+    /// the state of the controller does not hold it.
+    pub(crate) fn ended(&self) -> &VecDeque<Ended> {
+        &self.ended
+    }
+
+    /// Put back what [`Nvme::ended`] gave, after the restore of the
+    /// controller. The caller has checked the queue identifiers.
+    pub(crate) fn restore_ended(&mut self, ended: VecDeque<Ended>) {
+        self.flushing = None;
+        self.abandon_writes();
+        self.ended = ended;
+    }
+
+    /// Let the writes in flight end, before the guest can write again, and
+    /// forget every completion that was not posted.
+    fn abandon_writes(&mut self) {
+        if let Some(writes) = &self.writes {
+            writes.wait();
+            writes.state.0.lock().done.clear();
+        }
+        self.ended.clear();
     }
 
     /// Start the flush of command `cid` of queue `sqid` in steps: `None`
@@ -654,15 +843,16 @@ impl Nvme {
                 self.flushing = Some(Flushing {
                     sqid,
                     cid,
-                    ended: None,
+                    shared: Vec::new(),
+                    overlapped: self.writes.as_ref().is_some_and(Writes::in_flight),
                     result: Arc::default(),
                     thread: None,
                 });
                 self.run_sync(job);
                 None
             }
-            Ok(vmlab_disk::FlushStep::Done) => Some(status::SUCCESS),
-            Err(_) => Some(status::INTERNAL),
+            Ok(vmlab_disk::FlushStep::Done) => Some(self.flush_status(true)),
+            Err(_) => Some(self.flush_status(false)),
         }
     }
 
@@ -675,12 +865,18 @@ impl Nvme {
         };
         let result = flushing.result.clone();
         let wake = self.flush_wake.clone();
+        let recorder = self.cqs.lock().recorder.clone();
         let job = Arc::new(Mutex::new(Some(job)));
         let run = {
             let job = job.clone();
             move || {
                 if let Some(job) = job.lock().take() {
-                    *result.lock() = Some(job.run());
+                    let began = std::time::Instant::now();
+                    let synced = job.run();
+                    if let Some(recorder) = recorder {
+                        recorder.synced(began.elapsed());
+                    }
+                    *result.lock() = Some(synced);
                 }
                 if let Some(wake) = wake {
                     wake();
@@ -744,12 +940,19 @@ impl Nvme {
     /// With `null_check`, a TCB with a PRP of zero completes with Invalid
     /// Field (the chicken bit of Linux's `apple.c`). Both statuses are
     /// vmlab-hv's own (mark D).
+    ///
+    /// `waited` says that the command waited for a flush that has ended, and
+    /// that every flush in flight now started after that. A flush among such
+    /// commands then shares the sync in flight: the guest sent it before the
+    /// sync began, so the sync covers every write that completed before the
+    /// guest sent it (card #2996).
     pub(crate) fn linear_submit(
         &mut self,
         qid: usize,
         tag: u32,
         tcb: Option<Tcb>,
         null_check: bool,
+        waited: bool,
     ) -> Linear {
         if !self.ready() || qid > IO_QUEUES {
             return Linear::Ignored;
@@ -760,6 +963,7 @@ impl Nvme {
         if tag >= sq.size {
             return Linear::Ignored;
         }
+        self.post_ended();
         let cqid = usize::from(sq.cqid);
         let Some(cq) = self.cqs.lock().queues[cqid] else {
             return Linear::Ignored;
@@ -789,8 +993,23 @@ impl Nvme {
             };
             recorder.start(qid, tag, command.opcode, command.cid, shape);
         }
-        if qid != 0 && self.flushing.is_some() && command.opcode != 0x02 {
-            return Linear::Wait;
+        if qid != 0
+            && let Some(flushing) = self.flushing.as_mut()
+        {
+            match command.opcode {
+                0x02 => {}
+                0x00 if waited
+                    && tcb.is_some()
+                    && !null_check
+                    && matches!(command.nsid, 1 | 0xffff_ffff) =>
+                {
+                    flushing.shared.push((qid, command.cid));
+                    return Linear::Done;
+                }
+                0x00 => return Linear::Wait,
+                _ if self.writes.is_some() => flushing.overlapped = true,
+                _ => return Linear::Wait,
+            }
         }
         let outcome = match tcb {
             None => done(status::INTERNAL),
@@ -822,6 +1041,7 @@ impl Nvme {
         self.table = [[0, 0, 0, 1]; VECTORS];
         self.pending = [false; VECTORS];
         self.features = Features::default();
+        self.sync_lost = false;
         self.controller_reset();
     }
 
@@ -831,6 +1051,7 @@ impl Nvme {
         // A flush in flight is abandoned: its thread ends on its own, and
         // the next flush starts the steps again.
         self.flushing = None;
+        self.abandon_writes();
         self.sqs = [None; IO_QUEUES + 1];
         {
             let mut cqs = self.cqs.lock();
@@ -1342,6 +1563,7 @@ impl Nvme {
         if qid == 0 || qid > IO_QUEUES || self.sqs[qid].is_none() {
             return done(status::INVALID_QID);
         }
+        self.finish_writes();
         self.sqs[qid] = None;
         done(status::SUCCESS)
     }
@@ -1668,6 +1890,12 @@ impl Nvme {
                 None => Outcome::Held,
             };
         }
+        if self.linear && self.writes.is_some() && matches!(command.opcode, 0x01 | 0x08) {
+            return match self.start_write(sqid, command) {
+                Ok(()) => Outcome::Held,
+                Err(status) => done(status),
+            };
+        }
         done(match command.opcode {
             0x01 | 0x02 => self.read_write(command),
             0x08 => self.write_zeroes(command),
@@ -1696,6 +1924,34 @@ impl Nvme {
             Some(end) if end <= self.blocks() => Ok((slba, count)),
             _ => Err(status::LBA_RANGE),
         }
+    }
+
+    /// Give a write or a write of zeroes to the write thread. It completes
+    /// later.
+    fn start_write(&mut self, sqid: usize, command: &Command) -> Result<(), u16> {
+        let write = command.opcode == 0x01;
+        let count = u64::from(command.cdw[2] & 0xffff) + 1;
+        if write && count * self.block() > 4096 << self.mdts {
+            return Err(status::INVALID_FIELD);
+        }
+        let (slba, count) = self.range(command)?;
+        if self.disk.read_only() {
+            return Err(status::WRITE_PROTECTED);
+        }
+        let mut data = vec![0; (count * self.block()) as usize];
+        if write {
+            self.read_data(command, &mut data)?;
+        }
+        if let Some(writes) = &self.writes {
+            writes.start(WriteJob {
+                sqid,
+                cid: command.cid,
+                offset: slba * self.block(),
+                data,
+                blocks: write.then_some(count),
+            });
+        }
+        Ok(())
     }
 
     fn read_write(&mut self, command: &Command) -> u16 {

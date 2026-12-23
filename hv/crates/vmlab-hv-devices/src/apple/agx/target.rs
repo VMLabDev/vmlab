@@ -1113,12 +1113,22 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             target.layout = Layout::Linear {
                 stride: shape.linear_stride,
             };
-            target.view = View::PLAIN;
+            target.view = View {
+                layers: shape.layers,
+                linear_layer_stride: shape.linear_layer_stride,
+                ..View::PLAIN
+            };
         }
     }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
-        super::interchange::surface(address, target.span() as u64, "a render target");
+        let surface = super::interchange::Surface {
+            address,
+            bytes: target.span() as u64,
+            sides: (image_width, image_height),
+            rows: planes || target.layout != Layout::GpuTiled,
+        };
+        super::interchange::surface(surface, "a render target");
     } else {
         super::interchange::reader(address, layout_field.into(), "a render target");
     }
@@ -1174,21 +1184,6 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
         _ => return None,
     };
     Some(mode * 0x0101_0101_0101_0101)
-}
-
-/// Put the elements of `row`, `N` bytes each, at the offsets `columns` of
-/// `guest`.
-fn scatter<const N: usize>(row: &[u8], columns: &[usize], guest: &mut [u8]) {
-    for (element, at) in row.as_chunks::<N>().0.iter().zip(columns) {
-        guest[*at..*at + N].copy_from_slice(element);
-    }
-}
-
-/// The inverse of [`scatter`].
-fn gather<const N: usize>(guest: &[u8], columns: &[usize], row: &mut [u8]) {
-    for (element, at) in row.as_chunks_mut::<N>().0.iter_mut().zip(columns) {
-        element.copy_from_slice(&guest[*at..*at + N]);
-    }
 }
 
 impl Target {
@@ -1476,18 +1471,7 @@ impl Target {
         self.each_row(|p, g, columns| {
             row.copy_from_slice(&packed[p..p + bytes]);
             self.format.swap_host(&mut row);
-            let guest = &mut guest[g..];
-            match element {
-                _ if columns.is_empty() => guest[..bytes].copy_from_slice(&row),
-                1 => scatter::<1>(&row, columns, guest),
-                2 => scatter::<2>(&row, columns, guest),
-                4 => scatter::<4>(&row, columns, guest),
-                8 => scatter::<8>(&row, columns, guest),
-                16 => scatter::<16>(&row, columns, guest),
-                32 => scatter::<32>(&row, columns, guest),
-                64 => scatter::<64>(&row, columns, guest),
-                n => unreachable!("an element of {n} bytes has no tile"),
-            }
+            miptree::scatter_row(element as u32, &row, columns, &mut guest[g..]);
         });
     }
 
@@ -1498,18 +1482,7 @@ impl Target {
         let bytes = self.width as usize * element;
         let mut row = vec![0u8; bytes];
         self.each_row(|p, g, columns| {
-            let guest = &guest[g..];
-            match element {
-                _ if columns.is_empty() => row.copy_from_slice(&guest[..bytes]),
-                1 => gather::<1>(guest, columns, &mut row),
-                2 => gather::<2>(guest, columns, &mut row),
-                4 => gather::<4>(guest, columns, &mut row),
-                8 => gather::<8>(guest, columns, &mut row),
-                16 => gather::<16>(guest, columns, &mut row),
-                32 => gather::<32>(guest, columns, &mut row),
-                64 => gather::<64>(guest, columns, &mut row),
-                n => unreachable!("an element of {n} bytes has no tile"),
-            }
+            miptree::gather_row(element as u32, &guest[g..], columns, &mut row);
             self.format.swap_host(&mut row);
             packed[p..p + bytes].copy_from_slice(&row);
         });

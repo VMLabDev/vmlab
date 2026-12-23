@@ -3347,8 +3347,8 @@ Scope: N1, N3, N6, N7, N8, N10, N11, N12, N14 and N15 of
   softmmu TLB holds the rights for both values of PAN (the need decides). The
   fast TLB of compiled code holds EL1 rights as filled: while PAN is set no
   entry of a page of EL0 goes into its EL1 tables, and a change of PAN to set
-  drops it only when such an entry went in while PAN was clear
-  (`Mmu::set_pan`, `Mmu::note_fill`). The jump cache keeps its entries.
+  drops those that went in while PAN was clear, and no other (`Mmu::set_pan`,
+  `Mmu::note_fill`, card #2980). The jump cache keeps its entries.
 - **N3 HPDS.** The walk acted on HPD0 and HPD1 already (as QEMU's
   `cortex-a53` does, card C8). The field, and the streams that set the bits.
 - **N6 UAO.** `State::uao`, bit 23, `MSR UAO, #imm`, the register `UAO`,

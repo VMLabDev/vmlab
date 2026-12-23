@@ -68,16 +68,21 @@ fn body() -> Vec<u8> {
 
 /// The dispatch of [`CASES`] cases and its `stop`.
 pub(super) fn dispatch_code() -> Vec<u8> {
+    dispatch_of(CASES, 1)
+}
+
+/// The same dispatch of `count` cases, each with its body `times` times.
+pub(super) fn dispatch_of(count: u32, times: usize) -> Vec<u8> {
     let mut code = Vec::new();
-    cases(&mut code, 4 | 1 << 8);
+    cases(&mut code, 4 | 1 << 8, count, times);
     code.extend([0x88, 0x00]);
     code
 }
 
 /// The cases, each comparing `r1` with the second source `with`, in the
 /// encoding `alu`.
-fn cases(code: &mut Vec<u8>, with: u64) {
-    for k in 0..CASES {
+fn cases(code: &mut Vec<u8>, with: u64, count: u32, times: usize) {
+    for k in 0..count {
         // ldimm32 r1, k: half 2, 32 bits.
         code.extend(encode(
             6,
@@ -102,7 +107,7 @@ fn cases(code: &mut Vec<u8>, with: u64) {
             ],
         ));
         // jmp_none over the body, to the pop_exec.
-        let body = body();
+        let body = body().repeat(times);
         code.extend(encode(
             6,
             6,
@@ -326,8 +331,15 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
         short.contains("the code ends inside an instruction") || short.contains("no stop"),
         "{short}"
     );
-    let bg =
-        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile).unwrap();
+    let bg = background::background(
+        &mut users,
+        fuzzing::VM_SLOT,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty(), "{:?}", bg.textures);
 
@@ -335,8 +347,15 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
     let mut clear = body();
     clear.extend([0x88, 0x00]);
     let (mut users, fragment, targets, tile) = job(&clear, Some(REACHED));
-    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
-        .unwrap_err();
+    let e = background::background(
+        &mut users,
+        fuzzing::VM_SLOT,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         e.contains("texture slot 5 is not the load of a stored render target"),
         "{e}"
@@ -345,8 +364,15 @@ fn the_background_program_past_max_code_is_the_case_its_dispatch_reaches() {
     // A job with no uniform word: the case is one the run cannot know,
     // every body is kept, past `MAX_CODE`, and refused by name.
     let (mut users, fragment, targets, tile) = job(&dispatch_code(), None);
-    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
-        .unwrap_err();
+    let e = background::background(
+        &mut users,
+        fuzzing::VM_SLOT,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         e.contains("run as a dispatch, the case it reaches is"),
         "{e}"
@@ -527,7 +553,7 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
         0x00,
         0x00,
     ]);
-    cases(&mut code, reg32(16));
+    cases(&mut code, reg32(16), CASES, 1);
     code.extend([0x88, 0x00]);
     let p = Program {
         preamble: None,
@@ -790,8 +816,15 @@ fn a_tile_store_with_bit_23_stores_every_sample() {
     assert_eq!((store(&p).kind, store(&p).value), (Kind::Imm, 2));
     // The job of the reached case goes past the store.
     let (mut users, fragment, targets, tile) = job(&with(true, 2), Some(REACHED));
-    let e = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
-        .unwrap_err();
+    let e = background::background(
+        &mut users,
+        fuzzing::VM_SLOT,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         e.contains("texture slot 5 is not the load of a stored render target"),
         "{e}"
@@ -815,7 +848,14 @@ fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
         code[st + 3] = (code[st + 3] & 0xf0) | isa_format;
         let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
         targets[0].format = format;
-        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+        background::background(
+            &mut users,
+            fuzzing::VM_SLOT,
+            &fragment,
+            &targets,
+            &tile,
+            &mut Default::default(),
+        )
     };
     let (i8_, i16_) = (0, 1);
     use target::values::{FLOAT, R16, R16G16, R16G16B16A16, UNORM};
@@ -848,7 +888,14 @@ fn a_raw_i32_clear_is_taken_for_a_target_of_32_bit_floats_alone() {
         code[st + 3] = (code[st + 3] & 0xf0) | 2;
         let (mut users, fragment, mut targets, tile) = job(&code, Some(REACHED));
         targets[0].format = format;
-        background::background(&mut users, fuzzing::VM_SLOT, &fragment, &targets, &tile)
+        background::background(
+            &mut users,
+            fuzzing::VM_SLOT,
+            &fragment,
+            &targets,
+            &tile,
+            &mut Default::default(),
+        )
     };
     use target::values::{FLOAT, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, UNORM};
     for channels in [R32, R32G32, R32G32B32A32] {
@@ -884,6 +931,7 @@ fn a_draws_fragment_shader_past_max_code_is_the_case_its_uniforms_reach() {
             &list,
             what,
             Loads::Kept,
+            &mut Default::default(),
         )
     };
     let (case, reached) = read(&dispatch_code(), Some(REACHED)).unwrap();
@@ -952,7 +1000,7 @@ fn a_draws_reached_case_keeps_the_loads_that_chose_it() {
             ("47", 1),
         ],
     ));
-    cases(&mut code, reg32(16));
+    cases(&mut code, reg32(16), CASES, 1);
     code.extend([0x88, 0x00]);
     let p = Program {
         preamble: None,

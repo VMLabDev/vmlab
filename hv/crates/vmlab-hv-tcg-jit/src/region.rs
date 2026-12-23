@@ -150,6 +150,11 @@ impl Region {
         self.current = 0;
     }
 
+    /// The bytes of the region.
+    pub fn size(&self) -> usize {
+        self.len
+    }
+
     /// The count of parts.
     pub fn parts(&self) -> usize {
         self.parts.len()

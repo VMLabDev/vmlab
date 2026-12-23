@@ -369,12 +369,11 @@ mod tests {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(pw.as_bytes())
-            .unwrap();
+        // A script that refuses exits without reading the password, possibly
+        // before this write.
+        if let Err(e) = child.stdin.take().unwrap().write_all(pw.as_bytes()) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
         child.wait_with_output().unwrap()
     }
 
@@ -417,6 +416,10 @@ mod tests {
         let out = run_linux_script(dir.path(), "secret");
         assert_eq!(out.status.code(), Some(NO_CIFS_HELPER_EXIT), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("install cifs-utils"));
+        // Larger than the pipe's buffer (64 KiB), so the write always ends
+        // after the script, which exits without reading it.
+        let out = run_linux_script(dir.path(), &"x".repeat(1 << 20));
+        assert_eq!(out.status.code(), Some(NO_CIFS_HELPER_EXIT), "{out:?}");
     }
 
     #[test]
