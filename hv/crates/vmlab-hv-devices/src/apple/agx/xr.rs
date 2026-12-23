@@ -11,6 +11,11 @@
 //! bits of 16, the six bits below it zeros. Source: Apple's public
 //! documentation of `MTLPixelFormat.bgra10_xr`, which also says that the
 //! alpha is always clamped to 0 to 1.
+//!
+//! The 32-bit form (stop G461, card #3036) is the colour word alone, with
+//! two bits of padding on top. Source: Apple's public documentation of
+//! `MTLPixelFormat.bgr10_xr`. A real M1 writes ones into the padding (our
+//! scene `solid_bgr10xr`, mark TR), and a read has the alpha 1.
 
 use super::cmdbuf::half;
 
@@ -105,6 +110,14 @@ impl Tables {
         let of = |n: u32| self.numbers[usize::from((texel >> (16 * n)) as u16)];
         let word = u32::from(of(0).0) << 20 | u32::from(of(1).0) << 10 | u32::from(of(2).0);
         (word.to_le_bytes(), of(3).1)
+    }
+
+    /// The pixel of the 32-bit form nearest to four half floats, red first,
+    /// whose alpha has no place in it. [`Tables::halves`] with an alpha of
+    /// 1 is the way back.
+    pub fn narrow(&self, halves: [u8; 8]) -> [u8; 4] {
+        let word = u32::from_le_bytes(self.planes(halves).0);
+        (word | 3 << 30).to_le_bytes()
     }
 
     /// The half floats of a pixel of the wide form, in the order of its
