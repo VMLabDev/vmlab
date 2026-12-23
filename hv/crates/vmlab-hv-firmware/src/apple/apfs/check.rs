@@ -113,7 +113,7 @@ rules! {
     DSTREAM_ID = "dstream-id", 105, "on an unsealed volume a file's data stream has a dstream-id record whose refcnt counts the inodes that name it, an extended attribute's stream has none and one user, no stream is both, every dstream-id record names a stream in use, and a stream's identifier is at least MIN_USER_INO_NUM (apfsck)";
     FILE_EXTENTS = "file-extents", 104, "on an unsealed volume every file extent belongs to a data stream in use, and a stream's extents have blocks, start at logical address zero, follow each other with no gap or overlap and add up to its alloced_size; an extended attribute's stream has no hole (apfsck)";
     PHYS_EXTENT = "phys-extent", 103, "a record of the extent-reference tree is a j_phys_ext_key_t and j_phys_ext_val_t of APFS_TYPE_EXTENT, of kind APFS_KIND_NEW with an owner from MIN_USER_INO_NUM below apfs_next_obj_id or of kind APFS_KIND_UPDATE with OWNING_OBJ_ID_INVALID, with blocks inside the container and a nonzero refcnt, and no two new extents overlap (apfsck)";
-    EXTENT_REFS = "extent-refs", 103, "on an unsealed volume every block of a file extent lies in a physical extent of the volume's extent-reference tree, and each new physical extent's refcnt counts the data streams whose extents lie in it (apfsck)";
+    EXTENT_REFS = "extent-refs", 103, "on an unsealed volume every block of a file extent lies in a physical extent of the volume's extent-reference tree, and each new physical extent's refcnt counts the data streams whose extents lie in it (apfsck) or the file extents that use each of its blocks (page 103 does not say which)";
     DIR_ENTRY = "dir-entry", 79, "a directory entry is in a directory, or in ROOT_DIR_PARENT naming the root or the private directory (O22), names an existing inode of its type, its name is null-terminated UTF-8, RESERVED_10 is clear";
     NAME_HASH = "name-hash", 79, "a hashed directory entry key holds the hash of its name: decomposed, and folded on a case-insensitive volume (U1 to U4, O6)";
     DIR_ENTRY_FORM = "dir-entry-form", 78, "a directory entry key is hashed on a case-insensitive or normalization-insensitive volume and plain on any other, its length field agreeing with its length (O4)";
@@ -125,7 +125,7 @@ rules! {
     SIBLING_MAP = "sibling-map", 116, "each sibling identifier has a sibling-map record naming its file and each sibling-map record a sibling-link record, with identifiers from MIN_USER_INO_NUM and below apfs_next_obj_id (apfsck)";
     DIR_STATS = "dir-stats", 81, "a directory has INODE_MAINTAIN_DIR_STATS exactly when INO_EXT_TYPE_DIR_STATS_KEY names a stats record, keeps its parent's stats or is their one origin, and a record's num_children and total_size count the entries and file sizes of the directories that keep it (O38)";
     DIR_CHILDREN = "dir-children", 75, "a directory's nchildren counts its entries";
-    LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it";
+    LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it, with or without those of the private directory, where the implementation keeps a file that was deleted while open (page 96)";
     PARENT = "parent", 74, "an inode's parent_id names a directory, or is ROOT_DIR_PARENT for the root and the private directory (O22)";
     SYMLINK = "symlink", 72, "a symbolic link has the extended attribute SYMLINK_EA_NAME";
     XATTR = "xattr", 82, "an extended attribute's name is null-terminated and at most 256 bytes with it (apfsck), exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM is set, an embedded value is xdata_len bytes and not above XATTR_MAX_EMBEDDED_SIZE, a stream's is a j_xattr_dstream_t of xdata_len bytes";
@@ -147,6 +147,31 @@ rules! {
 /// A reader's refusal that names the rule it breaks: `[name] detail`.
 pub fn fail(rule: &Rule, detail: impl Into<String>) -> String {
     format!("[{}] {}", rule.name, detail.into())
+}
+
+/// Whether each block of `p` lies in as many file extents of the data streams
+/// `ids` as its refcnt says.
+fn each_block_used(
+    streams: &Streams,
+    ids: &HashSet<u64>,
+    p: &volume::PhysExtent,
+    block_size: u32,
+) -> bool {
+    // The file extents that start in the block, less those that ended.
+    let mut change: BTreeMap<u64, i64> = BTreeMap::from([(p.addr, 0), (p.addr + p.blocks, 0)]);
+    for &(_, len, phys) in ids.iter().flat_map(|id| &streams.extents[id]) {
+        let start = phys.max(p.addr);
+        let end = (phys + len / u64::from(block_size)).min(p.addr + p.blocks);
+        if phys != 0 && start < end {
+            *change.entry(start).or_default() += 1;
+            *change.entry(end).or_default() -= 1;
+        }
+    }
+    let mut used = 0;
+    change.range(..p.addr + p.blocks).all(|(_, by)| {
+        used += by;
+        used == i64::from(p.refcnt)
+    })
 }
 
 /// One broken rule.
@@ -1789,6 +1814,7 @@ impl Checker<'_, '_> {
         let sentinel = |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + mark;
         let mut children: HashMap<u64, i64> = HashMap::new();
         let mut links: HashMap<u64, i64> = HashMap::new();
+        let mut kept: HashMap<u64, i64> = HashMap::new();
         for (parent, name, file_id, flags, _) in &drecs {
             let place = format!(
                 "{what}: the entry {} in {parent}",
@@ -1810,6 +1836,9 @@ impl Checker<'_, '_> {
             }
             *children.entry(*parent).or_default() += 1;
             *links.entry(*file_id).or_default() += 1;
+            if *parent == private {
+                *kept.entry(*file_id).or_default() += 1;
+            }
             if !inodes.get(parent).is_some_and(Inode::is_dir) {
                 self.refuse(
                     &rules::DIR_ENTRY,
@@ -1883,7 +1912,11 @@ impl Checker<'_, '_> {
             }
             .copied()
             .unwrap_or(0);
-            if i64::from(i.nchildren_or_nlink) != count {
+            // An entry of the private directory is a record of the
+            // implementation, so it need not be a hard link (pages 76, 96).
+            let kept = kept.get(id).copied().unwrap_or(0);
+            let recorded = i64::from(i.nchildren_or_nlink);
+            if recorded != count && (i.is_dir() || recorded != count - kept) {
                 let rule = if i.is_dir() {
                     rules::DIR_CHILDREN
                 } else {
@@ -2152,7 +2185,9 @@ impl Checker<'_, '_> {
             }
         }
         for (p, r) in new.iter().zip(&refs) {
-            if p.refcnt as usize != r.len() {
+            // A file and its clone may each keep other blocks of one extent:
+            // two streams, and one reference to each block.
+            if p.refcnt as usize != r.len() && !each_block_used(streams, r, p, c.block_size) {
                 self.refuse(
                     &rules::EXTENT_REFS,
                     format!(

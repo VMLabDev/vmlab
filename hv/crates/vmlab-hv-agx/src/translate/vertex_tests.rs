@@ -901,6 +901,37 @@ fn st_var_of_a_user_varying_is_an_output_at_its_uvs_place() {
     assert_eq!(fx.varyings.get(&(1, 0)), Some(&one));
 }
 
+/// G464 (card #3027): a word of the UVS that holds 16-bit varyings is one
+/// output for each of its halves, after the words, the low half first. A
+/// colour of halves drawn on a real M1 (`vary_same_half4` of
+/// `hv/scripts/macos-m1-pictures`) was wrong with the word read as one float.
+#[test]
+fn st_var_of_a_word_of_two_16_bit_varyings_writes_an_output_for_each() {
+    let mut code = Vec::new();
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x89, 0x80]); // st_var r0, 9
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let memory = Memory::new(VA, |_| 0);
+    // The bits of 1.0 are the halves 0 and 0x3f80, which is 1.875.
+    for (count, want) in [(2, vec![0.0f32, 1.875]), (1, vec![0.0])] {
+        let b = Bindings {
+            uvs_outputs: 10,
+            uvs_halves: Some((9, count)),
+            ..bindings()
+        };
+        let t = translate(&program, Stage::Vertex, &b).unwrap();
+        assert_eq!(t.interface.varyings, (10..10 + count).collect::<Vec<_>>());
+        let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+        for (k, value) in want.iter().enumerate() {
+            let place = uvs_place(10 + k as u32);
+            assert_eq!(fx.varyings.get(&place), Some(&value.to_bits()), "{k}");
+        }
+        assert_eq!(fx.varyings.len(), want.len());
+    }
+}
+
 #[test]
 fn st_var_outside_a_vertex_program_is_refused() {
     let mut code = Vec::new();

@@ -327,6 +327,7 @@ fn vertex_bindings(p: &Value) -> Bindings {
         uvs_clip: None,
         position: Default::default(),
         uvs_outputs: num(p, "uvs_size") as u32,
+        uvs_halves: None,
         ..Bindings::default()
     }
 }

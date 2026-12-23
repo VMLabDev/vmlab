@@ -203,6 +203,8 @@ impl Tx<'_> {
                 layer = true;
             } else if self.clip_plane(at).is_some() {
                 clip = true;
+            } else if let Some((first, count)) = self.half_varyings(at) {
+                user.extend((first..first + count).filter(|at| *at < UVS_LIMIT));
             } else if (4..UVS_LIMIT).contains(&at) {
                 user.insert(at);
             }
@@ -346,6 +348,15 @@ impl Tx<'_> {
         self.m.emit_void(op::STORE, &[var, new]);
     }
 
+    /// The host's indices, as the first and their count, of the 16-bit
+    /// varyings that the word at UVS index `at` holds (G464,
+    /// [`super::Bindings::uvs_halves`]).
+    fn half_varyings(&self, at: u32) -> Option<(u32, u32)> {
+        let (first, count) = self.bindings.uvs_halves?;
+        let k = 2 * at.checked_sub(first)?;
+        (k < count).then(|| (self.bindings.uvs_outputs + k, (count - k).min(2)))
+    }
+
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
         if self.stage != Stage::Vertex {
             return Err("st_var outside a vertex program".into());
@@ -395,6 +406,28 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[ptr, f]);
             return Ok(());
         }
+        // G464: the word holds one or two 16-bit varyings, the first in its
+        // low half.
+        if let Some((first, count)) = self.half_varyings(index) {
+            for k in 0..count {
+                let half = if k == 0 {
+                    bits
+                } else {
+                    let sixteen = self.m.constant_u32(16);
+                    self.m
+                        .emit(op::SHIFT_RIGHT_LOGICAL, &u32_type(), &[bits, sixteen])
+                };
+                let value = self.half_to_float(half);
+                let var = *self.vs.varyings.get(&(first + k)).ok_or_else(|| {
+                    format!(
+                        "16-bit varying {}, past the {UVS_LIMIT} the host's locations hold",
+                        first + k
+                    )
+                })?;
+                self.m.emit_void(op::STORE, &[var, value]);
+            }
+            return Ok(());
+        }
         match self.vs.varyings.get(&index) {
             Some(var) => {
                 self.m.emit_void(op::STORE, &[*var, f]);
@@ -416,6 +449,9 @@ impl Tx<'_> {
     fn st_var_dynamic(&mut self, value: &Operand, index: &Operand) -> Result<(), String> {
         if self.bindings.uvs_outputs == 0 {
             return Err("an index of the UVS in a register, and no UVS size for the draw".into());
+        }
+        if self.bindings.uvs_halves.is_some() {
+            return Err("an index of the UVS in a register, in a draw with 16-bit varyings".into());
         }
         if !matches!(index.kind, Kind::Reg | Kind::Uniform) {
             return Err("an index of the UVS that is neither an immediate nor a register".into());

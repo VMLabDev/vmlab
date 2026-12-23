@@ -1009,14 +1009,29 @@ impl VulkanRenderer {
                     &tile,
                     &mut self.shaders,
                 )?;
-                Some(background::background(
+                let bg = background::background(
                     users,
                     job.vm_slot,
                     &fragment,
                     &targets,
                     &tile,
                     &mut self.shaders,
-                )?)
+                )?;
+                // G460: the tile of these holds the encoded colour.
+                for t in targets.iter_mut().filter(|t| bg.srgb.contains(&t.index)) {
+                    t.format = t
+                        .format
+                        .with_srgb()
+                        .ok()
+                        .filter(|f| host_format(*f).is_some())
+                        .ok_or_else(|| {
+                            format!(
+                                "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
+                                t.index, t.format
+                            )
+                        })?;
+                }
+                Some(bg)
             }
             _ => None,
         };

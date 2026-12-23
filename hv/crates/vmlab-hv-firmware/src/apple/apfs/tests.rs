@@ -517,6 +517,21 @@ fn inode_rules() {
     refused_by(&img, &rules::DIR_CHILDREN);
     let img = testing::container_with(|r| put32(&mut find(r, 17, 3).1, 56, 2));
     refused_by(&img, &rules::LINK_COUNT);
+    // A deleted file that is still open: nlink zero, its entry in the
+    // private directory. The same count in another directory is refused.
+    let unlinked = |private: bool| {
+        testing::container_with(|r| {
+            put32(&mut find(r, 17, 3).1, 56, 0);
+            if private {
+                r.retain(|e| volume::key_id(&e.0) != (16, 9));
+                r.push(testing::drec(3, "0x11-dead", 17, volume::S_IFREG, false));
+                put32(&mut find(r, 16, 3).1, 56, 0);
+                put32(&mut find(r, 3, 3).1, 56, 1);
+            }
+        })
+    };
+    assert_eq!(report(&unlinked(true)).violations, []);
+    refused_by(&unlinked(false), &rules::LINK_COUNT);
     let img = testing::container_with(|r| put64(&mut find(r, 17, 3).1, 0, 99));
     refused_by(&img, &rules::PARENT);
     let img = testing::container_with(|r| put64(&mut find(r, 2, 3).1, 0, 5));

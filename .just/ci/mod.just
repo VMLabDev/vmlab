@@ -70,6 +70,7 @@ asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_base.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_agx_render.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_sep_layout.py'
+	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_pictures.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]

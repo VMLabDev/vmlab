@@ -897,7 +897,8 @@ fn an_8_bit_unorm_texture_of_one_or_two_channels_widens_to_16_bits_of_the_same_v
 fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
     let first = [1, 2, 3, 4, 5, 6, 7, 8];
     let second = [10, 20, 30, 40];
-    let got = super::sampling::join_planes(&[&first[..], &second].concat(), 4);
+    let planes = super::texture::YCbCr::Planes;
+    let got = super::sampling::join_planes(&[&first[..], &second].concat(), 4, planes);
     let want: Vec<u8> = [
         [1, 10, 20, 255],
         [2, 10, 20, 255],
@@ -910,4 +911,40 @@ fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
     ]
     .concat();
     assert_eq!(got, want);
+}
+
+/// G468 (card #3027), mark TR: the same join with a conversion gives RGB.
+/// Black, white and red by the public definition of BT.601 in both ranges,
+/// and a pixel of our own picture `yuv_two_plane`, for which a real M1 has
+/// 0.41, 0.01 and 0.
+#[test]
+fn two_planes_join_to_rgb_by_the_conversion_of_their_descriptor() {
+    use super::texture::YCbCr::{Full, Video};
+    let rgb = |ycbcr, [y, cb, cr]: [u8; 3]| {
+        let got = super::sampling::join_planes(&[y, y, y, y, cb, cr], 2, ycbcr);
+        assert_eq!(got[..4], got[12..], "each pixel of the square");
+        [got[0], got[1], got[2], got[3]]
+    };
+    for (ycbcr, planes, want) in [
+        (Full, [0, 128, 128], [0, 0, 0]),
+        (Full, [255, 128, 128], [255, 255, 255]),
+        (Full, [76, 85, 255], [254, 0, 0]),
+        (Video, [16, 128, 128], [0, 0, 0]),
+        (Video, [235, 128, 128], [255, 255, 255]),
+        (Video, [81, 90, 240], [254, 0, 0]),
+        (Video, [36, 77, 179], [105, 2, 0]),
+    ] {
+        let got = rgb(ycbcr, planes);
+        assert_eq!(got[..3], want, "{ycbcr:?} {planes:?}");
+        assert_eq!(got[3], 255);
+    }
+    // The chroma between two pixels of the second plane: grey to a Cr of 228
+    // along a row, and Cb of 28 along a column, at 0, 1/4, 3/4 and 1.
+    let y = [100; 16];
+    let across = [128, 128, 128, 228, 128, 128, 128, 228];
+    let down = [128, 128, 128, 128, 28, 128, 28, 128];
+    let join = |uv: [u8; 8]| super::sampling::join_planes(&[&y[..], &uv].concat(), 4, Full);
+    let (row, column) = (join(across), join(down));
+    assert_eq!([0, 1, 2, 3].map(|x| row[x * 4]), [100, 135, 205, 240]);
+    assert_eq!([0, 1, 2, 3].map(|y| column[y * 16 + 2]), [100, 56, 0, 0]);
 }

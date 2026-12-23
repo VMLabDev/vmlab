@@ -13,8 +13,10 @@
 //! as the shepherd is.
 //!
 //! The shepherd tells the agent two things on a status pipe at fd 3: its
-//! own pid as soon as it starts, and the exit code of `argv` when that
-//! process ends. The exec session ends on the second, while the shepherd may
+//! own pid once `argv` has started, and the exit code of `argv` when that
+//! process ends. The agent answers the open only after the first, so a tree
+//! whose exec is open never counts as empty before its command exists. The
+//! exec session ends on the second, while the shepherd may
 //! go on reaping orphans. A record under [`trees_dir`] names the shepherd by
 //! pid and start time, so a tree can be counted by a later agent process and
 //! a recycled pid is never mistaken for it.
@@ -108,8 +110,6 @@ pub fn main(args: &[String]) -> ! {
     );
     // SAFETY: the handler only touches atomics and calls kill(2).
     let _ = unsafe { sigaction(Signal::SIGTERM, &action) };
-    let _ = writeln!(status, "{}", std::process::id());
-
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     // SAFETY: restores the default disposition in the child before exec;
@@ -120,7 +120,13 @@ pub fn main(args: &[String]) -> ! {
             Ok(())
         })
     };
-    let child = match command.spawn() {
+    #[cfg(test)]
+    tests::pause_before_the_command();
+    let started = command.spawn();
+    // Only now: the agent takes this line as the tree having its first
+    // process, and a status request may follow at once.
+    let _ = writeln!(status, "{}", std::process::id());
+    let child = match started {
         Ok(child) => child.id() as i32,
         Err(e) => {
             eprintln!("vmlab-agent: exec {}: {e}", argv[0]);
@@ -464,6 +470,7 @@ fn members(root: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spawn::ProcessSpec;
 
     /// The shepherd, when the test binary is re-entered as one (see
     /// [`shepherd_argv`]). Run as an ordinary test it does nothing.
@@ -487,6 +494,44 @@ mod tests {
         let mut args = vec!["--".to_string()];
         args.extend(command);
         main(&args);
+    }
+
+    /// Set in a test shepherd's environment: how many milliseconds it waits
+    /// before it starts its command.
+    const TEST_PAUSE_VAR: &str = "VMLAB_AGENT_TEST_SHEPHERD_PAUSE_MS";
+
+    pub(super) fn pause_before_the_command() {
+        if let Some(ms) = std::env::var(TEST_PAUSE_VAR)
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+        {
+            thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+
+    /// A started exec's tree holds its command, however long the shepherd
+    /// took to start it: zero would read as a drained tree.
+    #[test]
+    fn a_tree_counts_its_command_as_soon_as_the_spawn_returns() {
+        let tree = format!("started-{}", std::process::id());
+        let plan = ExecPlan {
+            spec: ProcessSpec {
+                argv: vec!["/bin/cat".into()],
+                env: vec![(TEST_PAUSE_VAR.into(), "500".into())],
+                cwd: None,
+                tree: None,
+            },
+            credentials: None,
+            fresh_env: false,
+            script: None,
+        };
+        let child = spawn(plan, &tree).unwrap();
+        let alive = status(&tree);
+        // `cat` ends with its input.
+        drop(child.input);
+        assert_eq!((child.wait)(), 0);
+        assert_eq!(alive, Ok(1));
+        assert_eq!(status(&tree), Ok(0));
     }
 
     #[test]

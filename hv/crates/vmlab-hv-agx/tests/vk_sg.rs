@@ -129,6 +129,7 @@ fn bindings(p: &Value) -> Bindings {
     if is_vertex(p) {
         Bindings {
             uvs_outputs: 4,
+            uvs_halves: None,
             ..Bindings::default()
         }
     } else {
