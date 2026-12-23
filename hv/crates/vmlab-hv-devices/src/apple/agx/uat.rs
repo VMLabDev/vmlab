@@ -349,6 +349,39 @@ impl UserVm {
         Ok(())
     }
 
+    /// Bring `kept`, bytes at `va` of context `slot` as they were read
+    /// before, to what guest memory holds now: every byte is read again and
+    /// compared, page by page. Gives the parts of `kept` that changed, in
+    /// order, each the piece of a page or several that follow one another
+    /// (card #3001). At a fault `kept` is part old and part new.
+    pub fn refresh(
+        &mut self,
+        slot: u32,
+        va: u64,
+        kept: &mut [u8],
+    ) -> Result<Vec<std::ops::Range<usize>>, Fault> {
+        let mut changed: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut now = vec![0u8; PAGE as usize];
+        let mut done = 0usize;
+        while done < kept.len() {
+            let at = va.checked_add(done as u64).ok_or(Fault::NotUser)?;
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let end = kept.len().min(done + room);
+            let now = &mut now[..end - done];
+            self.read(slot, at, now)?;
+            let kept = &mut kept[done..end];
+            if kept != now {
+                kept.copy_from_slice(now);
+                match changed.last_mut() {
+                    Some(last) if last.end == done => last.end = end,
+                    _ => changed.push(done..end),
+                }
+            }
+            done = end;
+        }
+        Ok(changed)
+    }
+
     /// Write the bytes of `new` that differ from `old`, the bytes at `va` of
     /// context `slot` as they were read, and no other: a byte that did not
     /// change may have a new value from the guest since. Each page is

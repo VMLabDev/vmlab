@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::miptree::{Element, Miptree, Shape, Tiling};
+use super::miptree::{Element, Miptree, Shape, Tiling, page_tile};
 use super::uat::{self, UserVm};
 use super::write_back_tests::{SLOT, VA, guest};
 use super::xr;
@@ -76,17 +76,15 @@ fn time_of_the_conversion() {
     }
 }
 
-/// `Miptree::to_host` as it was before card #2998: every element at the
-/// offset that `Miptree::offset` gives it.
-fn by_element(tree: &Miptree, guest: &[u8]) -> Vec<u8> {
-    let bytes = tree.shape.pixel_bytes() as usize;
-    let mut out = Vec::with_capacity(tree.host_size() as usize);
+/// Where `Miptree::offset` puts every element, in the order of the host
+/// form: the conversions before card #2998 went by these.
+fn offsets(tree: &Miptree) -> Vec<usize> {
+    let mut out = Vec::new();
     for (l, level) in tree.levels.iter().enumerate() {
         for z in 0..level.layers {
             for y in 0..level.height_el {
                 for x in 0..level.width_el {
-                    let at = tree.offset(l as u32, z, x, y) as usize;
-                    out.extend_from_slice(&guest[at..at + bytes]);
+                    out.push(tree.offset(l as u32, z, x, y) as usize);
                 }
             }
         }
@@ -105,36 +103,82 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         .into_iter()
         .chain([Element::block(8, 4, 4), Element::block(16, 4, 4)])
         .chain([Element::block(16, 8, 5), Element::block(8, 8, 4)]);
-    let sizes = [
-        (1, 1),
-        (3, 70),
-        (16, 16),
-        (33, 17),
-        (64, 64),
-        (100, 37),
-        (130, 257),
-        (256, 128),
-    ];
+    let sizes = [(1, 1), (3, 70), (16, 16), (33, 17), (64, 64), (100, 37)];
     let mut converted = 0;
+    // The bytes of every image, and what is in guest memory before it is
+    // written back: each byte differs. Made once and no byte is looked at
+    // alone (card #3001): a build with no optimisation takes most of its time
+    // for that, and not for the shapes.
+    let mut image = Vec::new();
+    let mut other = Vec::new();
     let mut check = |shape: Shape| {
         // A shape that no descriptor can name is refused as before.
         let Ok(tree) = Miptree::new(shape) else {
             return;
         };
-        let guest = pattern(tree.size as usize);
-        let host = by_element(&tree, &guest);
-        assert!(tree.to_host(&guest) == host, "{shape:?}: to_host");
-        // Only the padding of the span is taken from what was there.
-        let mut back: Vec<u8> = guest.iter().map(|b| !b).collect();
-        let padding = back.clone();
+        let size = tree.size as usize;
+        if image.len() < size {
+            image = pattern(size);
+            other = image.iter().map(|b| !b).collect();
+        }
+        let guest = &image[..size];
+        let bytes = shape.pixel_bytes() as usize;
+        let offsets = offsets(&tree);
+        let mut host = Vec::with_capacity(offsets.len() * bytes);
+        // What is there after the write-back: only the padding of the span
+        // is taken from what was there.
+        let mut want = other[..size].to_vec();
+        for at in offsets {
+            let element = &guest[at..at + bytes];
+            assert!(
+                want[at..at + bytes] != *element,
+                "{shape:?}: two elements at {at:#x}"
+            );
+            host.extend_from_slice(element);
+            want[at..at + bytes].copy_from_slice(element);
+        }
+        assert!(tree.to_host(guest) == host, "{shape:?}: to_host");
+        let mut back = other[..size].to_vec();
         tree.to_guest(&host, &mut back);
-        assert!(by_element(&tree, &back) == host, "{shape:?}: to_guest");
-        let kept = back.iter().zip(&padding).filter(|(a, b)| a == b).count();
-        assert_eq!(kept, back.len() - host.len(), "{shape:?}: the padding");
+        assert!(back == want, "{shape:?}: to_guest, or the padding");
+        // The bands of each level hold its rows, each once, their elements in
+        // the bytes that the band names (card #3001).
+        let mut back = other[..size].to_vec();
+        for level in 0..tree.levels.len() as u32 {
+            let bands = tree.bands(level);
+            let mut end = 0;
+            for band in &bands.list {
+                assert_eq!(band.host.start, end, "{shape:?}");
+                end = band.host.end;
+                let from = tree.host_offset(level) as usize;
+                let part = &host[from + band.host.start..from + band.host.end];
+                // Nothing outside the band's bytes is read or written.
+                let mut only = vec![0u8; band.guest.end];
+                only[band.guest.clone()].copy_from_slice(&guest[band.guest.clone()]);
+                let mut rows = vec![0u8; part.len()];
+                tree.band_to_host(&bands, band, &only, &mut rows);
+                assert!(rows == part, "{shape:?}: level {level}, {band:?}");
+                for (y, row) in band.rows.clone().zip(part.chunks_exact(bands.row)) {
+                    tree.row_to_guest(&bands, band, y, row, &mut back[..band.guest.end]);
+                }
+            }
+            let next = tree.host_offset(level) as usize + end;
+            let level_end = match level as usize + 1 < tree.levels.len() {
+                true => tree.host_offset(level + 1) as usize,
+                false => host.len(),
+            };
+            assert_eq!(next, level_end, "{shape:?}: level {level}");
+        }
+        assert!(back == want, "{shape:?}: the rows of the bands");
         converted += 1;
     };
     for element in elements {
-        for (width, height) in sizes {
+        // Past the tiles of a page in both directions, and two whole ones: as
+        // large as the tile of the element asks for (card #3001).
+        let (tw, th) = page_tile(element.bytes).unwrap();
+        let tiles = [(tw + 2, 2 * th + 1), (2 * tw, th)]
+            .map(|(w, h)| (w * element.width, h * element.height));
+        for (width, height) in sizes.into_iter().chain(tiles) {
             for tiling in [Tiling::Gpu, Tiling::Twiddled, Tiling::Linear] {
                 let one = Shape {
                     element,
@@ -169,6 +213,7 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
             }
         }
     }
+    eprintln!("{converted} shapes");
     assert!(converted > 1000, "{converted} shapes");
 }
 
