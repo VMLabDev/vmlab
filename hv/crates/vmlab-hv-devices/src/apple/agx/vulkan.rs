@@ -251,6 +251,10 @@ pub fn look_up(table: &[u64], base: u64, va: u64) -> Option<u64> {
 /// does not store into is no render target, and is not read. Where the
 /// program's stores cannot be read, every descriptor the words bind is a
 /// target, as before; the tilebuffer then says why.
+///
+/// G445 (card #3028, mark TR): in a pass of several samples an image of one
+/// sample takes their mean, and slots 8 to 15 name such images
+/// ([`target::target_of_slot`]).
 pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
     let Some(fragment) = job.fragment else {
         return Ok(Vec::new());
@@ -288,22 +292,24 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
         }
         for n in 0..word.count {
             let index = word.start + n;
-            match &stored {
-                Ok(stored) if !stored.contains(&index) => continue,
-                _ if index >= target::MAX_TARGETS => {
-                    return Err(format!(
-                        "the end-of-tile program stores into texture slot {index}, past the {} render targets",
-                        target::MAX_TARGETS
-                    ));
-                }
-                _ => {}
+            if stored.as_ref().is_ok_and(|s| !s.contains(&index)) {
+                continue;
             }
+            let rt = target::target_of_slot(index, fragment.samples).ok_or_else(|| {
+                format!(
+                    "the end-of-tile program stores into texture slot {index}, past the {} render targets",
+                    target::MAX_TARGETS
+                )
+            })?;
             let at = word.buffer + u64::from(n) * target::PBE_SIZE;
             let mut pbe = [0u8; target::PBE_SIZE as usize];
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
-            let t = target::decode_pbe(index, &pbe)?;
+            let mut t = target::decode_pbe(rt, &pbe)?;
+            if rt != index || fragment.samples > 1 && t.view.samples == 1 {
+                t = t.resolving(fragment.samples)?;
+            }
             host_format(t.format).ok_or_else(|| {
                 format!(
                     "render target {}: {:?}, which the renderer gives no host colour attachment",
@@ -1862,6 +1868,12 @@ unsafe fn stage_targets(
     for (((target, span), at), meta) in targets.iter().zip(spans).zip(offsets).zip(metas) {
         // SAFETY: the function's contract.
         let packed = unsafe { std::slice::from_raw_parts_mut(map.add(*at), target.packed_size()) };
+        // G445: guest memory holds no samples of a target that takes a
+        // resolve.
+        if target.view.resolve.is_some() {
+            packed.fill(0);
+            continue;
+        }
         let planes = target.planes();
         if let [colour, alpha] = &planes[..] {
             // G162: the two planes, one behind the other in the span.
@@ -5028,10 +5040,14 @@ impl Gpu {
         self.run_ns = 0;
         self.read_back_ns = 0;
         let probe = matches!(pass, Pass::Probe(_));
+        // G445: the pass draws into the attachments, and the write-back
+        // stores into the targets, which are the same but for a resolve.
+        let stored = targets;
+        let targets: &[Target] = &targets.iter().map(Target::attachment).collect::<Vec<_>>();
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
         let mut spans = Vec::with_capacity(targets.len());
-        for target in targets {
+        for target in stored {
             // One image, or the planes of G162 one behind the other.
             let mut span = Vec::new();
             for plane in target.planes() {
@@ -5050,7 +5066,7 @@ impl Gpu {
         }
         // The metadata of each compressed target (GD6), at its address.
         let mut metas = Vec::with_capacity(targets.len());
-        for target in targets {
+        for target in stored {
             let meta = match target.view.meta {
                 Some(address) => {
                     let mut bytes = vec![0u8; target.meta_bytes()];
@@ -5752,13 +5768,18 @@ impl Gpu {
             // GD6: each attachment back in its guest layout.
             let written = std::time::Instant::now();
             let mut out = Ok(());
-            for (target_n, ((target, span), at)) in targets
+            for (target_n, ((target, span), at)) in stored
                 .iter()
                 .zip(spans.iter_mut())
                 .zip(&offsets)
                 .enumerate()
             {
-                let packed = std::slice::from_raw_parts(staging.map.add(*at), target.packed_size());
+                let drawn = target.attachment().packed_size();
+                let mut packed = std::slice::from_raw_parts(staging.map.add(*at), drawn);
+                let mean = target.view.resolve.map(|_| target.resolved(packed));
+                if let Some(mean) = &mean {
+                    packed = mean;
+                }
                 let planes = target.planes();
                 let parts: Vec<&mut [u8]> = if let [colour, alpha] = &planes[..] {
                     // G162: the two planes, one behind the other.

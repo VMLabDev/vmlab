@@ -836,6 +836,14 @@ pub fn background(
             }
             let rt = ts / 2;
             match target_of(rt) {
+                // G445: guest memory holds no samples of a target that takes
+                // a resolve, so there is nothing of it to load.
+                Some(t) if ts % 2 == 0 && t.view.resolve.is_some() && sampled.contains(&ts) => {
+                    return Err(format!(
+                        "{what}: it loads render target {rt}, whose samples the pass only resolves (G445)"
+                    ));
+                }
+                Some(t) if ts % 2 == 0 && t.view.resolve.is_some() => {}
                 Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),
                 // F3 of GZ26b, and S3 of GZ31h: the load of an attachment
                 // that the job does not store (Mesa's `hk_build_bg_eot`
@@ -1094,7 +1102,12 @@ pub fn end_of_tile(
     }
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
-    let mut images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();
+    let mut images: Vec<u32> = t
+        .interface
+        .images
+        .iter()
+        .map(|i| target::target_of_slot(i.slot, tile.samples).unwrap_or(i.slot))
+        .collect();
     images.sort_unstable();
     let mut tiles: Vec<u32> = t.interface.tiles.iter().map(|i| i.slot).collect();
     tiles.sort_unstable();
@@ -1116,7 +1129,8 @@ fn generic_stores(
 ) -> Result<(), String> {
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
-    let mut slots: Vec<u32> = stores.iter().map(|s| s.slot).collect();
+    let slot = |s: &TileStore| target::target_of_slot(s.slot, tile.samples).unwrap_or(s.slot);
+    let mut slots: Vec<u32> = stores.iter().map(slot).collect();
     slots.sort_unstable();
     if slots != stored {
         return Err(format!(
@@ -1129,7 +1143,7 @@ fn generic_stores(
             .iter()
             .find(|(o, _)| *o == s.offset)
             .map(|(_, rt)| *rt);
-        if rt != Some(s.slot) {
+        if rt != Some(slot(s)) {
             return Err(format!(
                 "run as a program, it stores tile offset {} into texture slot {}, and that offset is {}",
                 s.offset,

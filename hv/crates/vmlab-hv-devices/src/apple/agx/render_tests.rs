@@ -1875,6 +1875,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let linear = Target {
         index: 0,
@@ -2028,6 +2029,7 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let linear = Target {
         index: 0,
@@ -2115,6 +2117,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             multisamplectl: 0,
             oclqry_base: 0,
             tile_size: None,
+            samples: 1,
         };
         // Render target 1 is stored at offset 8; render target 0, which
         // the program clears or loads at offset 0, is not stored.
@@ -2230,6 +2233,7 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     // Render target 2 is the one stored, at offset 8.
     let stored = Target {
@@ -2632,6 +2636,55 @@ fn a_multisampled_render_pass_clears_and_loads_every_sample() {
     }
 }
 
+/// The scene of one triangle in a render pass of 4 samples (G445): render
+/// target 0 is [`ms_target`] of `samples` samples, and the end-of-tile
+/// program is Mesa's store of as many. With 1 the target takes the resolve.
+fn resolve_scene(samples: u32) -> Scene {
+    let triangle = [[-1.0, -1.0], [-0.3, -1.0], [-1.0, 0.2]];
+    let scene = triangle_scene(&triangle, false, [0, 0, 32, 32]);
+    ms_programs(&scene, "clear", samples, 4);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::WIDTH, 32);
+    scene.kwrite32(params + layout::fragment::HEIGHT, 32);
+    // The log2 of the samples, as the kernel driver writes them.
+    scene.kwrite32(params + layout::fragment::UTILE_CONFIG, 2);
+    scene.kwrite64(
+        params + layout::fragment::PPP_MULTISAMPLECTL,
+        target::default_sample_locations(4).unwrap(),
+    );
+    scene
+}
+
+/// G445 (card #3028) on the host: a render pass of 4 samples stored into an
+/// image of one sample leaves there the mean of each pixel's samples. The
+/// same draw into a target of 4 samples gives the samples, and pixels on the
+/// triangle's edge have samples of both colours.
+#[test]
+fn a_pass_of_several_samples_is_resolved_into_a_target_of_one() {
+    let (all, one) = (resolve_scene(4), resolve_scene(1));
+    let (Some(notes), Some(resolved)) = (run_ms(&all, 4), run_ms(&one, 4)) else {
+        return;
+    };
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(resolved.is_empty(), "{resolved:?}");
+    let (samples, _) = layered_pixels(&all, &ms_target(4));
+    let (pixels, _) = layered_pixels(&one, &ms_target(1));
+    assert_eq!(samples.len(), 4 * pixels.len());
+    let mut edges = 0;
+    for (n, (four, got)) in samples.as_chunks::<4>().0.iter().zip(&pixels).enumerate() {
+        edges += u32::from(four.iter().any(|s| s != &four[0]));
+        for c in 0..4 {
+            let sum: u32 = four.iter().map(|s| u32::from(s[c])).sum();
+            assert_eq!(
+                u32::from(got[c]),
+                (sum + 2) / 4,
+                "pixel {n}: {four:?} {got:?}"
+            );
+        }
+    }
+    assert!(edges > 4, "{edges} pixels on the edge");
+}
+
 /// The layered multisampled render target of GZ26b2d: [`layered_target`]
 /// of 3 layers, of `samples` samples.
 fn layered_ms_target(samples: u32) -> Target {
@@ -2778,6 +2831,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             multisamplectl: 0,
             oclqry_base: 0,
             tile_size: None,
+            samples: 1,
         }),
         sampler_heap: 0,
         sampler_count: 0,

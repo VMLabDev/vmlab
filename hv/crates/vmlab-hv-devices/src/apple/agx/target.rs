@@ -276,17 +276,32 @@ pub fn job_samples(targets: &[Target]) -> Result<u32, String> {
     let mut samples = None;
     for t in targets {
         match samples {
-            None => samples = Some(t.view.samples),
-            Some(s) if s == t.view.samples => {}
+            None => samples = Some(t.tile_samples()),
+            Some(s) if s == t.tile_samples() => {}
             Some(s) => {
                 return Err(format!(
                     "render target {} has {} samples and another {s}: one render pass of two sample counts",
-                    t.index, t.view.samples
+                    t.index,
+                    t.tile_samples()
                 ));
             }
         }
     }
     Ok(samples.unwrap_or(1))
+}
+
+/// The render target that texture slot `slot` of an end-of-tile program is
+/// stored for, in a render pass of `samples` samples (G445, card #3028,
+/// mark TR): slot `n` is render target `n`, and in a pass of several samples
+/// slot [`MAX_TARGETS`]` + n` is what render target `n` is resolved into.
+/// The first end-of-tile program of a process names them so, its slot `n`
+/// then being the target of all the samples, bound and not stored.
+pub fn target_of_slot(slot: u32, samples: u32) -> Option<u32> {
+    match slot {
+        _ if slot < MAX_TARGETS => Some(slot),
+        _ if samples > 1 && slot < 2 * MAX_TARGETS => Some(slot - MAX_TARGETS),
+        _ => None,
+    }
 }
 
 /// The sample locations both of Mesa's drivers write when the program sets
@@ -407,8 +422,9 @@ fn tile_layout_checked(targets: &[Target], samples: u32) -> Result<Vec<(u32, u32
 /// pass the bytes of a sample or of a tile.
 pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebuffer, String> {
     let samples = job_samples(targets)?;
+    let slot = |s: &TileStore| target_of_slot(s.slot, samples);
     for s in stores {
-        if !targets.iter().any(|t| t.index == s.slot) {
+        if !targets.iter().any(|t| Some(t.index) == slot(s)) {
             return Err(format!(
                 "the end-of-tile program stores tile offset {} into texture slot {}, which names no stored render target",
                 s.offset, s.slot
@@ -419,14 +435,15 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
     let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
     for t in targets.iter_mut() {
         let name = |what: String| format!("render target {}: {what}", t.index);
-        let mut mine = stores.iter().filter(|s| s.slot == t.index);
+        let mut mine = stores.iter().filter(|s| slot(s) == Some(t.index));
         let Some(s) = mine.next() else {
             return Err(name("the end-of-tile program does not store it".into()));
         };
         if mine.next().is_some() {
             return Err(name("the end-of-tile program stores it twice".into()));
         }
-        if s.ms != (samples > 1) {
+        // G445: a store of one sample in a pass of several is a resolve.
+        if s.ms != (t.view.samples > 1) {
             return Err(name(format!(
                 "stored with the dimension {} in a job of {samples} sample(s)",
                 if s.ms { "2d_ms" } else { "2d" }
@@ -877,6 +894,9 @@ pub struct View {
     pub meta: Option<u64>,
     /// The second plane of [`Format::Bgr10A8Planes`] (G162).
     pub alpha_plane: Option<u64>,
+    /// G445 (card #3028): the samples of the render pass, where the image of
+    /// one sample takes their mean ([`Target::resolved`]).
+    pub resolve: Option<u32>,
 }
 
 impl View {
@@ -892,6 +912,7 @@ impl View {
         linear_layer_stride: 0,
         meta: None,
         alpha_plane: None,
+        resolve: None,
     };
 }
 
@@ -899,6 +920,95 @@ impl Default for View {
     fn default() -> Self {
         View::PLAIN
     }
+}
+
+/// How the mean of some texels of a format is made, in the host's packed form
+/// (G445).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mean {
+    /// 8-bit unorm channels. With `true` the first three are sRGB.
+    Bytes(bool),
+    /// `R10G10B10A2`.
+    Ten,
+    /// Half floats.
+    Halves,
+    /// Floats.
+    Words,
+}
+
+impl Mean {
+    fn of(format: Format) -> Option<Mean> {
+        use pbe::*;
+        match (format.channels, format.kind) {
+            _ if format.is_planes() => None,
+            _ if format.is_half_float() => Some(Mean::Halves),
+            (R8 | R8G8 | R8G8B8A8, UNORM) => Some(Mean::Bytes(format.srgb)),
+            (R10G10B10A2, UNORM) => Some(Mean::Ten),
+            (R32 | R32G32 | R32G32B32A32, FLOAT) => Some(Mean::Words),
+            _ => None,
+        }
+    }
+
+    /// The mean of the texels of `bytes` bytes in `pixel`, behind `out`.
+    fn push(self, pixel: &[u8], bytes: usize, out: &mut Vec<u8>) {
+        use vmlab_hv_agx::exec::{f16_to_f32, f32_to_f16};
+        let n = (pixel.len() / bytes) as u32;
+        let texels = || pixel.chunks_exact(bytes);
+        let whole = |sum: u32| (sum + n / 2) / n;
+        match self {
+            Mean::Bytes(srgb) => out.extend((0..bytes).map(|c| {
+                if srgb && c < 3 {
+                    let light: f32 = texels().map(|t| srgb_to_light(t[c])).sum();
+                    light_to_srgb(light / n as f32)
+                } else {
+                    whole(texels().map(|t| u32::from(t[c])).sum()) as u8
+                }
+            })),
+            Mean::Ten => {
+                let word = |t: &[u8]| u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
+                let field =
+                    |at: u32, mask: u32| whole(texels().map(|t| word(t) >> at & mask).sum()) << at;
+                let v = field(0, 0x3ff) | field(10, 0x3ff) | field(20, 0x3ff) | field(30, 3);
+                out.extend(v.to_le_bytes());
+            }
+            Mean::Halves => {
+                for c in (0..bytes).step_by(2) {
+                    let sum: f32 = texels()
+                        .map(|t| f16_to_f32(u16::from_le_bytes([t[c], t[c + 1]])))
+                        .sum();
+                    out.extend(f32_to_f16(sum / n as f32).to_le_bytes());
+                }
+            }
+            Mean::Words => {
+                for c in (0..bytes).step_by(4) {
+                    let sum: f32 = texels()
+                        .map(|t| f32::from_le_bytes([t[c], t[c + 1], t[c + 2], t[c + 3]]))
+                        .sum();
+                    out.extend((sum / n as f32).to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// The light of an 8-bit sRGB value (IEC 61966-2-1).
+fn srgb_to_light(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The 8-bit sRGB value of a light, the inverse of [`srgb_to_light`].
+fn light_to_srgb(v: f32) -> u8 {
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round() as u8
 }
 
 /// A render target as its PBE describes it.
@@ -1133,6 +1243,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         linear_layer_stride,
         meta,
         alpha_plane,
+        resolve: None,
     };
     let mut target = Target {
         index,
@@ -1245,6 +1356,64 @@ impl Target {
             address,
             view: View::PLAIN,
         }
+    }
+
+    /// The samples of a pixel of the target in the tile.
+    pub fn tile_samples(&self) -> u32 {
+        self.view.resolve.unwrap_or(self.view.samples)
+    }
+
+    /// The target, an image of one sample, as what the `samples` samples of
+    /// the render pass are resolved into (G445), or why it is none.
+    pub fn resolving(mut self, samples: u32) -> Result<Target, String> {
+        let name = |what: &str| format!("render target {}: {what} (G445)", self.index);
+        if self.view.samples != 1 {
+            return Err(name("a resolve into an image of several samples"));
+        }
+        if Mean::of(self.format).is_none() {
+            return Err(name(&format!(
+                "a resolve of {:?}, whose mean no run showed",
+                self.format
+            )));
+        }
+        self.view.resolve = Some(samples);
+        if self.attachment().packed_size() > MAX_TARGET_BYTES {
+            return Err(name("its samples pass the bytes of one target (GR8)"));
+        }
+        Ok(self)
+    }
+
+    /// What the render pass draws into: the target, or for one that takes a
+    /// resolve an image of all the samples, which guest memory does not hold.
+    pub fn attachment(&self) -> Target {
+        let Some(samples) = self.view.resolve else {
+            return *self;
+        };
+        Target {
+            view: View {
+                samples,
+                layers: self.view.layers,
+                resolve: self.view.resolve,
+                ..View::PLAIN
+            },
+            ..*self
+        }
+    }
+
+    /// The packed form of the target from that of its [`Target::attachment`]:
+    /// the mean of each pixel's samples (G445, mark TR). An sRGB colour is
+    /// averaged as light, not as its encoding, which is how Vulkan resolves
+    /// one. The rounding of the chip is not known.
+    pub fn resolved(&self, packed: &[u8]) -> Vec<u8> {
+        let (Some(samples), Some(mean)) = (self.view.resolve, Mean::of(self.format)) else {
+            return packed.to_vec();
+        };
+        let bytes = self.format.bytes();
+        let mut out = Vec::with_capacity(packed.len() / samples as usize);
+        for pixel in packed.chunks_exact(bytes * samples as usize) {
+            mean.push(pixel, bytes, &mut out);
+        }
+        out
     }
 
     /// Whether the target is the one level, layer and sample of GZ5, in

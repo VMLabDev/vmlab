@@ -676,6 +676,7 @@ pub fn shaders(data: &[u8]) -> bool {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let mut users = UserVm::new(scene.memory.clone(), TTBS);
     let mut targets = targets;

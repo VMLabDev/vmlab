@@ -1069,7 +1069,10 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 stream: 0,
                 usc_base: 0,
                 attachments: vec![(fuzzing::ATTACHMENT, fuzzing::ATTACHMENT_SIZE)],
-                fragment: Some(Fragment::default()),
+                fragment: Some(Fragment {
+                    samples: 1,
+                    ..Fragment::default()
+                }),
                 sampler_heap: 0,
                 sampler_count: 0,
                 layers: 1,
