@@ -724,6 +724,7 @@ pub fn texel_format(
         2 => ChannelKind::Uint,
         3 => ChannelKind::Sint,
         4 => ChannelKind::Float,
+        5 if channels == 0x32 && !srgb => ChannelKind::Extended,
         k => return Err(format!("an image by address of type {k}")),
     };
     let ch = |bits: &[u32]| {
@@ -739,7 +740,22 @@ pub fn texel_format(
         }
         Encoding::Channels(out)
     };
+    // G282 (card #2997): the wide extended range format (`xr.rs`), ten bits
+    // in the high ones of each 16, alpha last.
+    let extended = || {
+        Encoding::Channels(std::array::from_fn(|m| {
+            Some(Channel {
+                kind: match m {
+                    3 => ChannelKind::ExtendedAlpha,
+                    _ => ck,
+                },
+                bits: 10,
+                shift: 16 * m as u32 + 6,
+            })
+        }))
+    };
     let (bytes, encoding) = match (channels, kind) {
+        (0x32, 5) => (8, extended()),
         (0x00, _) => (1, ch(&[8])),
         (0x0a, _) => (2, ch(&[8, 8])),
         (0x28, _) => (4, ch(&[8, 8, 8, 8])),
