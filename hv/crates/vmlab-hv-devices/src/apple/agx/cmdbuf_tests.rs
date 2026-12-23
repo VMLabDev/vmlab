@@ -611,6 +611,14 @@ fn the_bits_of_cull_2_beside_its_fields_are_taken_unread() {
     bits_are_unread("Cull 2", &values, &bits, &[2, 11, 16, 22, 24, 29]);
 }
 
+/// G381 (card #3002, GPU YC26, Q9 = O1 of the operator), mark TR: bit 0 of
+/// `CDM Launch Word 1`, below its `Pipeline`, is taken unread. The word is
+/// our own.
+#[test]
+fn bit_0_of_cdm_launch_word_1_is_taken_unread() {
+    bits_are_unread("CDM Launch Word 1", &[("Pipeline", 0x1140)], &[0], &[1, 5]);
+}
+
 /// G44 and G61 (card #2943, GPU YC18), mark TR: the object type and the
 /// primitive of the window server's rectangles have a name. The values
 /// beside them stay without one.
@@ -628,6 +636,7 @@ fn the_unread_bits_are_those_the_operator_took() {
     assert_eq!(
         cmdbuf::UNREAD,
         &[
+            ("CDM Launch Word 1", 0),
             ("Cull 2", 3),
             ("Cull 2", 7),
             ("Cull 2", 8),
