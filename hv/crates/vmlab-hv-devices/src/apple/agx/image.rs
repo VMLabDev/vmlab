@@ -603,6 +603,26 @@ impl WrittenImage {
         sampling::class(self.kind)
     }
 
+    /// The normalised channels of the image by the component that a store
+    /// gives them (G490), or `None` for an image that has none or is sRGB,
+    /// which no storage image is ([`Self::storage_format`]).
+    pub fn normalised(&self) -> Option<[Option<Channel>; 4]> {
+        if self.srgb {
+            return None;
+        }
+        let same = [0, 1, 2, 3];
+        let f = texel_format(self.channels, self.kind, self.srgb, self.swizzle, same).ok()?;
+        let Encoding::Channels(channels) = f.encoding else {
+            return None;
+        };
+        let norm = |c: &Channel| matches!(c.kind, ChannelKind::Unorm | ChannelKind::Snorm);
+        let of = f.store_swizzle.map(|m| {
+            let channel = channels.get(usize::from(m)).copied().flatten();
+            channel.filter(norm)
+        });
+        of.iter().any(Option::is_some).then_some(of)
+    }
+
     /// The view's level and layers as the host's storage image holds them:
     /// its width, height and depth, and its layers.
     pub fn extent(&self, tree: &Miptree) -> (vk::Extent3D, u32) {

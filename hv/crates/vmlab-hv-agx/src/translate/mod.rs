@@ -306,6 +306,12 @@ pub struct Bindings {
     /// the texture state slot of its PBE descriptor (GZ16): the type of
     /// the descriptor's format.
     pub images: Vec<(u32, Class)>,
+    /// The channels of each of [`Bindings::images`] that holds normalised
+    /// numbers, by the component a store gives them (G490, card #3036). The
+    /// GPU stores the number nearest to a value. Vulkan leaves that to the
+    /// host's image write, and an AMD GPU cuts off, so the program hands the
+    /// host a value that is the number itself.
+    pub normalised: Vec<(u32, [Option<Channel>; 4])>,
     /// The texture state slots whose `smpi` loads read a written image:
     /// the texture slot and the PBE slot of that image (GD14). A load of
     /// such a slot reads the image's storage binding, so it sees what the
