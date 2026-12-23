@@ -2073,7 +2073,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // in the fragment shaders of the first window. Mesa's table
             // and the applegpu documentation name it for `iter`
             // (`elide`, no change of the result) and not for `ldcf`.
-            .unread("46")
+            // G365 (card #3002, TR, Q9 = O1): bit 52, in those of the
+            // setup. The tables name it for `iter` too (`kill`, of the
+            // helper invocations alone), and not for `ldcf`.
+            .unread("46 52")
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -2892,6 +2895,19 @@ mod tests {
         // word is Mesa's, of the corpus, with that bit set. Bit 47 stays
         // refused.
         taken_unread("aa8548020100", "aa8548020140", "aa8548020180", 47);
+    }
+
+    #[test]
+    fn bit_52_of_ldcf_is_taken_unread() {
+        // G365 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the run c3002d1. The
+        // word is that of G361. Bit 53 stays refused.
+        taken_unread(
+            "a181004000000000",
+            "a181004000001000",
+            "a181004000002000",
+            53,
+        );
     }
 
     #[test]
