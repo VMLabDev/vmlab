@@ -1051,9 +1051,9 @@ fn a_resolve_of_the_32_bit_extended_range_format_works_on_its_half_floats() {
     let mut to = vec![0u8; t.packed_size()];
     assert_eq!(to.len(), width * height * 8);
     t.copy_area(&from, (3, 2), 1, &mut to);
-    for (n, pixel) in to.chunks_exact(8).enumerate() {
+    for (n, pixel) in to.as_chunks::<8>().0.iter().enumerate() {
         let inside = n % width < 3 && n / width < 2;
-        assert_eq!(pixel, [u8::from(inside); 8], "pixel {n}");
+        assert_eq!(*pixel, [u8::from(inside); 8], "pixel {n}");
     }
 }
 
