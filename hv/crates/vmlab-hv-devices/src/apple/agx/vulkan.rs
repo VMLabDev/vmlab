@@ -1010,6 +1010,7 @@ impl VulkanRenderer {
                 &fragment,
                 &targets,
                 &tile,
+                bg.as_ref(),
                 extent,
                 stream,
                 &mut self.shaders,
@@ -2897,14 +2898,17 @@ fn zs_span(
 }
 
 /// The format of the host attachment of a render target that a draw reads
-/// and the job does not store (GZ25d), by the class of its writes: wide
-/// enough for any of the hardware's formats of the class, as it is never
-/// written back.
-fn unstored_format(class: Class) -> vk::Format {
-    match class {
-        Class::Uint => vk::Format::R32G32B32A32_UINT,
-        Class::Sint => vk::Format::R32G32B32A32_SINT,
-        _ => vk::Format::R16G16B16A16_SFLOAT,
+/// and the job does not store (GZ25d), by its layout in the tile (G376):
+/// one that keeps and clamps what the layout does, else one wide enough for
+/// the class, as it is never written back.
+fn unstored_format(kind: background::TileKind) -> vk::Format {
+    use background::TileKind;
+    match kind {
+        TileKind::Integer(_) => vk::Format::R32G32B32A32_UINT,
+        TileKind::Unorm8 => vk::Format::R8G8B8A8_UNORM,
+        TileKind::Srgb8 => vk::Format::R8G8B8A8_SRGB,
+        TileKind::Rgb10A2 => vk::Format::A2B10G10R10_UNORM_PACK32,
+        TileKind::Half | TileKind::Float(_) => vk::Format::R16G16B16A16_SFLOAT,
     }
 }
 
@@ -6217,9 +6221,9 @@ impl Gpu {
             // and never written back; the last of the images.
             let unstored = draws.map_or_else(Vec::new, |(plan, _)| plan.unstored_reads());
             let unstored_at = images.len();
-            for (_, class) in &unstored {
+            for (_, kind) in &unstored {
                 let made = self.image_of(
-                    unstored_format(*class),
+                    unstored_format(*kind),
                     extent.0,
                     extent.1,
                     layers,
@@ -6247,8 +6251,8 @@ impl Gpu {
                 formats[target.index as usize] = vk_format(target.format);
                 views[target.index as usize] = *view;
             }
-            for ((rt, class), (_, view, _)) in unstored.iter().zip(&images[unstored_at..]) {
-                formats[*rt as usize] = unstored_format(*class);
+            for ((rt, kind), (_, view, _)) in unstored.iter().zip(&images[unstored_at..]) {
+                formats[*rt as usize] = unstored_format(*kind);
                 views[*rt as usize] = *view;
             }
             // One pool for the job's sets: the background program's, and two
@@ -7079,8 +7083,7 @@ impl Gpu {
                 // GZ25d: the attachments that are not written back, cleared
                 // to zero: what the hardware's tile holds there is what the
                 // background program writes, which reaches the same
-                // attachment when its write of that offset has the same
-                // render target number.
+                // attachment (G376).
                 let unstored_images = &images[unstored_at..unstored_at + unstored.len()];
                 if !unstored_images.is_empty() {
                     self.barrier(

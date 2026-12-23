@@ -239,11 +239,14 @@ pub struct Shader {
     /// component.
     pub writes: Vec<(u32, u32)>,
     /// Those of [`Shader::attachments`] that the job does not store, with
-    /// the class of the shader's writes of them (GZ25d): the tile offset
-    /// of an attachment whose `storeOp` is DONT_CARE, which the shader
-    /// blends into. The host gives each an attachment that is not written
-    /// back ([`unstored_reads`]).
-    pub unstored: Vec<(u32, Class)>,
+    /// their layout in the tile (GZ25d): the tile offset of an attachment
+    /// whose `storeOp` is DONT_CARE, which the shader blends into, or which
+    /// a draw before it wrote (G376). The host gives each an attachment
+    /// that is not written back ([`Plan::unstored_reads`]).
+    pub unstored: Vec<(u32, background::TileKind)>,
+    /// G376: what a fragment shader does at tile offsets that no stored
+    /// attachment has.
+    pub accesses: Vec<background::TileAccess>,
     /// The places (location, component) of a vertex shader's user varyings,
     /// or of a fragment shader's inputs.
     pub varyings: Vec<(u32, u32)>,
@@ -340,6 +343,7 @@ impl Shader {
             tile_copies: Vec::new(),
             writes: Vec::new(),
             unstored: Vec::new(),
+            accesses: Vec::new(),
             varyings: Vec::new(),
             flat: Vec::new(),
             flat_last: false,
@@ -896,6 +900,9 @@ pub struct Plan {
     /// `isp_oclqry_base`, the job's buffer of occlusion results (GD21):
     /// a VA of the context, 0 when the job names none.
     pub occlusion_base: u64,
+    /// G376: the places of the tile that no stored attachment has, as the
+    /// programs of the pass know them.
+    pub places: Vec<background::Unstored>,
 }
 
 impl Plan {
@@ -973,6 +980,7 @@ impl Plan {
                 draws: at.iter().map(|n| self.draws[*n].clone()).collect(),
                 zs: self.zs,
                 occlusion_base: self.occlusion_base,
+                places: self.places.clone(),
             },
             at,
         ))
@@ -1093,14 +1101,14 @@ impl Plan {
     }
 
     /// The render targets the job's draws read that it does not store,
-    /// each once with its class (GZ25d): the host attachments that are not
+    /// each once with its layout (GZ25d): the host attachments that are not
     /// written back.
-    pub fn unstored_reads(&self) -> Vec<(u32, Class)> {
-        let mut out: Vec<(u32, Class)> = Vec::new();
+    pub fn unstored_reads(&self) -> Vec<(u32, background::TileKind)> {
+        let mut out: Vec<(u32, background::TileKind)> = Vec::new();
         for d in &self.draws {
-            for (rt, class) in &self.shaders[d.fs].unstored {
+            for (rt, kind) in &self.shaders[d.fs].unstored {
                 if out.iter().all(|(r, _)| r != rt) {
-                    out.push((*rt, *class));
+                    out.push((*rt, *kind));
                 }
             }
         }
@@ -1331,7 +1339,7 @@ fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
 }
 
 /// The draws of the stream at `stream`, for a fragment job that stores
-/// `targets` over `extent`.
+/// `targets` over `extent`, after the background program `bg`.
 #[allow(clippy::too_many_arguments)]
 pub fn plan(
     users: &mut UserVm,
@@ -1339,6 +1347,7 @@ pub fn plan(
     fragment: &Fragment,
     targets: &[Target],
     tile: &Tilebuffer,
+    bg: Option<&background::Background>,
     extent: (u32, u32),
     stream: u64,
     cache: &mut ShaderCache,
@@ -1349,7 +1358,15 @@ pub fn plan(
         };
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
-    let mut plan = Plan::default();
+    let mut plan = Plan {
+        places: bg.map_or_else(Vec::new, |b| b.places.clone()),
+        ..Plan::default()
+    };
+    // G376: what the tile holds where no stored attachment is.
+    let mut contents = background::Contents::default();
+    if let Some(b) = bg {
+        contents.follow(&b.accesses, targets, tile)?;
+    }
     let mut known: HashMap<ShaderKey, usize> = HashMap::new();
     let mut index_bytes = 0u64;
     // GZ33j (N2 of #2216): the format of the host's depth attachment, which
@@ -1370,6 +1387,7 @@ pub fn plan(
             tile,
             d,
             &mut plan.shaders,
+            &mut plan.places,
             &mut known,
             &mut index_bytes,
             host_unorm16,
@@ -1377,6 +1395,9 @@ pub fn plan(
         )
         .map_err(what)?
         {
+            contents
+                .follow(&plan.shaders[draw.fs].accesses, targets, tile)
+                .map_err(what)?;
             plan.draws.push(draw);
         }
     }
@@ -1738,6 +1759,7 @@ fn one(
     tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
+    places: &mut Vec<background::Unstored>,
     known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
     host_unorm16: bool,
@@ -1924,6 +1946,7 @@ fn one(
         },
         vs_extended,
         shaders,
+        places,
         known,
         cache,
     )?;
@@ -1962,6 +1985,7 @@ fn one(
             },
             extended(fs.counts.samplers),
             shaders,
+            places,
             known,
             cache,
         )?,
@@ -2533,6 +2557,7 @@ fn shader(
     link: Link,
     extended: bool,
     shaders: &mut Vec<Shader>,
+    places: &mut Vec<background::Unstored>,
     known: &mut HashMap<ShaderKey, usize>,
     cache: &mut ShaderCache,
 ) -> Result<usize, String> {
@@ -2583,7 +2608,9 @@ fn shader(
         link,
         extended,
     };
-    let made = build(users, slot, fragment, targets, tile, source, None, cache)?;
+    let made = build(
+        users, slot, fragment, targets, tile, places, source, None, cache,
+    )?;
     shaders.push(made);
     known.insert(key, shaders.len() - 1);
     Ok(shaders.len() - 1)
@@ -2693,6 +2720,7 @@ fn build(
     fragment: &Fragment,
     targets: &[Target],
     tile: &Tilebuffer,
+    places: &mut Vec<background::Unstored>,
     source: Source,
     table: Option<&Table>,
     cache: &mut ShaderCache,
@@ -2796,14 +2824,15 @@ fn build(
     // stored attachment has goes to a render target number with no host
     // attachment, where it is discarded, as the background program's
     // (F3 of GZ26b): the attachment of a pass that stores none, or not
-    // that one.
-    let (tile_map, discarded) = match link {
-        Link::Fragment { .. } => {
-            background::discard_map(&background::unmapped_writes(&program, tile), targets, tile)
-                .map_err(|why| format!("{what} at {va:#x}: {why}"))?
-        }
-        Link::Vertex { .. } => (tile.offsets.clone(), Vec::new()),
+    // that one. G376: the number is the pass's for that place, and it has
+    // an attachment when a draw reads it.
+    let accesses = match link {
+        Link::Fragment { .. } => background::unstored_accesses(&program, tile)
+            .map_err(|why| format!("{what} at {va:#x}: {why}"))?,
+        Link::Vertex { .. } => Vec::new(),
     };
+    let (tile_map, mine) = background::unstored_map(&accesses, targets, tile, places)
+        .map_err(|why| format!("{what} at {va:#x}: {why}"))?;
     let mut bindings = match link {
         Link::Vertex {
             point_size,
@@ -2850,10 +2879,16 @@ fn build(
                 .collect(),
             // G45: a raw `i16` store of a target of 16-bit floats is its
             // halves, in a draw as in the background program.
+            // G376: a place of halves that no attachment has is one too.
             half_targets: targets
                 .iter()
                 .filter(|t| t.format.is_half_float())
                 .map(|t| t.index)
+                .chain(
+                    mine.iter()
+                        .filter(|p| p.kind == background::TileKind::Half)
+                        .map(|p| p.rt),
+                )
                 .collect(),
             // GZ28e: an integer store into a signed target writes signed.
             sint_targets: targets
@@ -2939,20 +2974,18 @@ fn build(
                     "{what} at {va:#x} writes an image, which a draw does not"
                 ));
             }
-            // GZ25d: a read of a tile offset that no stored attachment
-            // has is of the render target number its writes were given,
+            // GZ25d, G376: a read of a tile offset that no stored
+            // attachment has is of the render target number of its place,
             // which the host makes an attachment that is not written back.
-            // A read of an offset the program does not write has no class
-            // to give that attachment, and is refused by name.
             for a in &i.attachments {
                 if !targets.iter().any(|t| t.index == a.slot) {
-                    let Some(class) = discarded.iter().find(|(rt, _)| *rt == a.slot) else {
+                    let Some(place) = mine.iter().find(|p| p.rt == a.slot) else {
                         return Err(format!(
-                            "{what} at {va:#x} reads render target {}, which the job does not store and the program does not write",
+                            "{what} at {va:#x} reads render target {}, which the job does not store",
                             a.slot
                         ));
                     };
-                    unstored.push(*class);
+                    unstored.push((place.rt, place.kind));
                 }
             }
             // G86: the copy is of a stored attachment, in its class.
@@ -2968,7 +3001,7 @@ fn build(
             for o in i
                 .outputs
                 .iter()
-                .filter(|o| discarded.iter().all(|(rt, _)| *rt != o.rt))
+                .filter(|o| mine.iter().all(|p| p.rt != o.rt))
             {
                 let format = targets.iter().find(|t| t.index == o.rt).map(|t| t.format);
                 if format.map(background::class) != Some(o.class) {
@@ -3036,6 +3069,7 @@ fn build(
         tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
         writes: writes_of(i, targets),
         unstored,
+        accesses,
         varyings,
         flat_last: cf.1,
         spirv: t.spirv,
@@ -4051,6 +4085,7 @@ pub fn resolve(
                 fragment,
                 targets,
                 tile,
+                &mut plan.places,
                 source,
                 Some(&descriptors),
                 cache,

@@ -3652,6 +3652,7 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
             draws: vec![a_draw(0, 1)],
             zs: None,
             occlusion_base: 0,
+            places: Vec::new(),
         }
     };
     let never = |p: RenderParts| matches!(p, RenderParts::Never(_));

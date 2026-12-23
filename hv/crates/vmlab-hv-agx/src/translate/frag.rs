@@ -123,7 +123,7 @@ pub struct Input {
 /// that says that its coordinate pair names a pixel of the tile. The public
 /// sources give it as a bit of the offset; a boot of 13.5 showed it in a
 /// render pass whose one target is at offset 0.
-const TILE_PLACE: u32 = 64;
+pub const TILE_PLACE: u32 = 64;
 
 /// The state of slice 4 in one translation.
 #[derive(Default)]

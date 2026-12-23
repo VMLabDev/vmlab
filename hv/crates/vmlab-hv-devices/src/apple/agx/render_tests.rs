@@ -1641,6 +1641,8 @@ fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
         textures: Vec::new(),
         samplers: Vec::new(),
         discarded: Vec::new(),
+        places: Vec::new(),
+        accesses: Vec::new(),
         push: false,
     };
     assert!(clear.overwrites(&t, (WIDTH, HEIGHT)));
@@ -7500,6 +7502,152 @@ fn a_draw_that_blends_into_an_unstored_attachment_runs_and_stores_its_depth() {
     );
 }
 
+/// Where the second fragment shader of [`layer_scene`] and its words are.
+const FS2_CODE: u64 = USC_PAGE + 0x2700;
+const FS2_WORDS: u64 = USC_PAGE + 0x2780;
+
+/// G376 (card #3018): a pass of one RGBA8 target at tile offset 0 whose
+/// first draw writes its colour at tile offset 8 as `u8norm`, which the job
+/// does not store, over a part of the target, and whose second draw, over
+/// all of it, runs the words `second`.
+fn layer_scene(second: &[&str]) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let vertices = [
+        [-1.0, -1.0],
+        [0.9, -1.0],
+        [-1.0, 0.9],
+        [-1.0, -1.0],
+        [3.0, -1.0],
+        [-1.0, 3.0],
+    ];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    // The one `st_tile` of the first shader, at tile offset 8 (bits 28:34).
+    let mut code = tri_program("uniform").0;
+    let at: Vec<usize> = (0..code.len() - 7)
+        .step_by(2)
+        .filter(|i| code[*i] == 0x09 && code[i + 3] == 0x04 && code[i + 5..i + 7] == [0xfc, 0])
+        .collect();
+    assert_eq!(at.len(), 1, "{at:?}");
+    code[at[0] + 3] |= 0x80;
+    write(&scene, FS_CODE, &code);
+    let hex = second.concat();
+    let second: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    write(&scene, FS2_CODE, &second);
+    write(&scene, FS2_WORDS, &program_words(&[], FS2_CODE, 0, None));
+    let record = [
+        header(&[("Fragment shader", 1)]),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack(
+            "Fragment Shader Word 1",
+            &[("Pipeline", FS2_WORDS - fuzzing::UVA)],
+        ),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]
+    .concat();
+    let records = RECORDS + 0x200;
+    write(&scene, records, &record);
+    let mut s = Stream::new();
+    s.push(&read(&scene, STREAM, 36));
+    s.draw(6, 3, 0)
+        .ppp((records, record.len() as u64 / 4))
+        .draw(6, 3, 3);
+    s.terminate();
+    write(&scene, STREAM, &s.words);
+    scene
+}
+
+/// G376 (card #3018): a draw reads the tile at an offset that the job does
+/// not store and that its own program does not write: it gets what a draw
+/// before it wrote there, and zero where none did. The second program loads
+/// tile offset 8 as `u8norm` and stores it at offset 0.
+#[test]
+fn a_draw_reads_what_a_draw_before_it_wrote_at_an_offset_that_is_not_stored() {
+    let scene = layer_scene(&["480c0000", "49100084f8fc0003", "09100004f0fc0003", "8800"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(near(pixel_at(&scene, 10, 10), TRI_COLOUR));
+    assert_eq!(pixel_at(&scene, 90, 60), [0; 4]);
+}
+
+/// G376: a draw that reads that place in another layout than the one it was
+/// written in is refused by name, with nothing written. The second program
+/// loads tile offset 8 as `f16`.
+#[test]
+fn a_read_of_a_place_written_in_another_layout_is_refused_by_name() {
+    let scene = layer_scene(&["480c0000", "49100083f8fc0003", "09100004f0fc0003", "8800"]);
+    let before = read(&scene, LINEAR, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    let why = "a read of tile offset 8 as Half, whose bytes a program of the pass wrote at tile offset 8 as Unorm8 (G376)";
+    assert!(notes.iter().any(|n| n.contains(why)), "{notes:?}");
+    assert_eq!(read(&scene, LINEAR, 4), before);
+}
+
+/// G376: the places of a pass keep one render target number each, whatever
+/// program names them first, and a read is right only of bytes last written
+/// in its layout and at its offset, outside every stored target.
+#[test]
+fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
+    use background::{Contents, TileAccess, TileKind};
+    let targets = [Target {
+        index: 1,
+        format: Format::Rgba8Unorm,
+        layout: Layout::Linear { stride: STRIDE },
+        width: WIDTH,
+        height: HEIGHT,
+        address: LINEAR,
+        view: target::View::PLAIN,
+    }];
+    let tile = target::Tilebuffer {
+        offsets: vec![(0, 1)],
+        samples: 1,
+        layered: false,
+    };
+    let access = |offset, kind, bytes, reads| TileAccess {
+        offset,
+        kind,
+        bytes,
+        reads,
+        writes: !reads,
+    };
+    let mut places = Vec::new();
+    let mut map = |accesses: &[TileAccess]| {
+        background::unstored_map(accesses, &targets, &tile, &mut places)
+            .unwrap()
+            .0
+    };
+    let half = |offset, reads| access(offset, TileKind::Half, 8, reads);
+    let small = |offset, reads| access(offset, TileKind::Unorm8, 4, reads);
+    assert_eq!(map(&[half(8, false)]), [(0, 1), (8, 0)]);
+    assert_eq!(map(&[small(4, false)]), [(0, 1), (4, 2)]);
+    assert_eq!(map(&[small(8, false)]), [(0, 1), (8, 3)]);
+    assert_eq!(
+        map(&[small(4, true), half(8, true)]),
+        [(0, 1), (4, 2), (8, 0)]
+    );
+
+    let mut contents = Contents::default();
+    let mut follow = |a: TileAccess| contents.follow(&[a], &targets, &tile);
+    follow(half(8, false)).unwrap();
+    follow(small(4, false)).unwrap();
+    follow(half(8, true)).unwrap();
+    follow(small(4, true)).unwrap();
+    // The bytes 12 to 15 are another layer now, so the halves are gone.
+    follow(small(12, false)).unwrap();
+    assert!(follow(half(8, true)).unwrap_err().contains("offset 12"));
+    follow(small(12, true)).unwrap();
+    let e = follow(small(2, true)).unwrap_err();
+    assert!(e.contains("inside render target 1"), "{e}");
+}
+
 /// The triangle scene's stream with the PPP record of its state written
 /// again with no fragment shader (GZ25d): its header without the
 /// `Fragment shader` bit and the record without the four words of it,
@@ -8170,6 +8318,7 @@ fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
         draws: Vec::new(),
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     let query = Some(Occlusion {
         counting: true,
@@ -8227,6 +8376,7 @@ fn a_job_whose_host_queries_wrap_32_bits_is_refused_by_name() {
         draws,
         zs: None,
         occlusion_base: 0x1000,
+        places: Vec::new(),
     };
     // Each draw's own count saturates at u32::MAX; with the 2 of the
     // second, their 32-bit sum wraps to 1.
@@ -10939,6 +11089,7 @@ fn a_rendering_ends_after_each_draw_whose_vertex_shader_stores() {
         ],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     let resumes: Vec<usize> = (0..=plan.draws.len())
         .filter(|&n| plan.resumes_before(n))
@@ -10950,6 +11101,7 @@ fn a_rendering_ends_after_each_draw_whose_vertex_shader_stores() {
         draws: vec![a_draw(0, 1), a_draw(0, 1)],
         zs: None,
         occlusion_base: 0,
+        places: Vec::new(),
     };
     assert!(!(0..=2).any(|n| plain.resumes_before(n)));
     assert!(!plain.stores());

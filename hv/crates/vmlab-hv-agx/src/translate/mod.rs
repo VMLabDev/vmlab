@@ -87,7 +87,9 @@ pub use computed::{
     tag_is_vertex, tag_place,
 };
 pub use flow::MEMORY_STEPS;
-pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
+pub use frag::{
+    CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
+};
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
     DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
