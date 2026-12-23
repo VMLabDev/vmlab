@@ -1621,9 +1621,11 @@ fn the_recorder_counts_the_flushes_and_what_runs_beside_them() {
     for tag in [1u32, 4, 5, 2, 3] {
         nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
     }
-    nvme.drain();
     // The write and the read completed.
     wait_posted(&rig.memory, 1);
+    // The worker posts an entry and then tells the recorder, which no guest
+    // sees. The drain waits for the end of both, and for the last doorbells.
+    nvme.drain();
     let flushes = recorder.summary().flushes;
     assert_eq!((flushes.count, flushes.behind, flushes.syncs), (3, 2, 0));
     assert_eq!((flushes.reads.0, flushes.writes.0), (1, 1));

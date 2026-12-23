@@ -1635,7 +1635,20 @@ impl Checker<'_, '_> {
                             id: s,
                             size,
                             alloced,
+                            default_crypto_id,
                         }) => {
+                            // The field is of the `j_dstream_t` that an
+                            // inode's stream has too (pages 106 and 107).
+                            if default_crypto_id != 0
+                                && sb.fs_flags & volume::APFS_FS_UNENCRYPTED != 0
+                            {
+                                self.refuse(
+                                    &rules::DSTREAM,
+                                    format!(
+                                        "{place}: default_crypto_id {default_crypto_id} on an unencrypted volume"
+                                    ),
+                                );
+                            }
                             streams.xattr.push((id, s, size, alloced));
                             if name == RESOURCE_FORK {
                                 streams.forks.insert(s, (id, size));
