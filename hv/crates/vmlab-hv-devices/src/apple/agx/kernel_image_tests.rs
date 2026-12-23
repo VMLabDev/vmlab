@@ -212,6 +212,55 @@ impl Job {
     }
 }
 
+/// Guest RAM of `mib` MiB from a memfd, none of it written.
+fn ram(mib: usize) -> crate::GuestMemory {
+    use std::os::fd::FromRawFd;
+    // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by the
+    // File from here.
+    let file = unsafe {
+        let fd = libc::memfd_create(
+            c"agx-first".as_ptr(),
+            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+        );
+        assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
+        std::fs::File::from_raw_fd(fd)
+    };
+    file.set_len((mib as u64) << 20).unwrap();
+    let at = GuestAddress(fuzzing::RAM);
+    let file = vm_memory::FileOffset::new(file, 0);
+    crate::GuestMemory::from_ranges_with_files([(at, mib << 20, Some(file))]).unwrap()
+}
+
+/// The open makes the first submission, so that the first job does not: its
+/// time, and that of the next. The time grows with the RAM: run
+/// `time_of_the_first_submission` by hand for that.
+#[test]
+fn the_open_makes_the_first_submission() {
+    let mut renderer = VulkanRenderer::new(ram(64), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let (first, again) = renderer.empty_submissions().unwrap();
+    assert!(first > 0 && again > 0);
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_first_submission() {
+    for mib in [512, 1024, 2048] {
+        let mut renderer = VulkanRenderer::new(ram(mib), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let (first, again) = renderer.empty_submissions().unwrap();
+        eprintln!(
+            "{mib} MiB of RAM: the first submission {} us, the next {} us",
+            first / 1000,
+            again / 1000
+        );
+    }
+}
+
 /// The layouts of the image, and its size: past the tiles of a page and past
 /// the rows of a band, small enough for a build with no optimisation.
 const LAYOUTS: [Tiling; 3] = [Tiling::Gpu, Tiling::Linear, Tiling::Twiddled];

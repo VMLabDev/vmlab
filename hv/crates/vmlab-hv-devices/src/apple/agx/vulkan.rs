@@ -556,6 +556,16 @@ impl VulkanRenderer {
         self.kernel_parts
     }
 
+    /// The host's nanoseconds of the submission that the open made, and of
+    /// one more that has nothing in it either (card #3001).
+    #[cfg(test)]
+    pub(super) fn empty_submissions(&self) -> Option<(u64, u64)> {
+        let gpu = self.gpu.as_ref()?;
+        // SAFETY: no command is pending: each job waits for its own.
+        let again = unsafe { gpu.empty_submission() }.unwrap();
+        Some((gpu.first_submission_ns, again))
+    }
+
     /// How many storage images of compute jobs are kept, once the device is
     /// open (card #3001).
     pub fn kept_images(&self) -> Option<usize> {
@@ -707,6 +717,10 @@ impl VulkanRenderer {
                 Ok(mut gpu) => {
                     gpu.job_started = self.job_started;
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
+                    log::debug!(
+                        "apple/agx: the first submission took {} us, at the open",
+                        gpu.first_submission_ns / 1000
+                    );
                     self.gpu = Some(gpu);
                 }
                 Err(why) => {
@@ -2722,6 +2736,9 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    /// The host's time of the submission that the open made (card #3001,
+    /// [`Gpu::empty_submission`]).
+    first_submission_ns: u64,
     /// The storage images of the compute jobs so far (card #3001, GD7: a
     /// cache).
     kept_images: kernels::KeptImages,
@@ -3620,6 +3637,7 @@ impl Gpu {
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
+                first_submission_ns: 0,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
                 timestamp_bits: 0,
@@ -3643,10 +3661,52 @@ impl Gpu {
                 gpu.timestamps(family)?;
                 gpu.shaders()?;
                 gpu.import(memory, mode, dmabuf, host_pointer, host_align, window);
+                gpu.first_submission_ns = gpu.empty_submission()?;
                 Ok(())
             })();
             made.map(|()| gpu)
         }
+    }
+
+    /// Submit a command buffer with no command, and wait for it: the host's
+    /// nanoseconds. The kernel maps the guest RAM that was imported for the
+    /// device at the first submission, whatever it holds, which takes longer
+    /// the more RAM there is. The open makes that submission, on a thread of
+    /// its own, so that the first job of the guest does not hold a vCPU for
+    /// it (card #3001).
+    unsafe fn empty_submission(&self) -> VkResult<u64> {
+        let started = std::time::Instant::now();
+        // SAFETY: the function's contract: handles of this live device, and
+        // the command buffer is waited for before it is freed.
+        unsafe {
+            let d = &self.device;
+            let buffers = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(vkerr("vkAllocateCommandBuffers"))?;
+            let ran = (|| -> VkResult<()> {
+                let begin = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                d.begin_command_buffer(buffers[0], &begin)
+                    .map_err(vkerr("vkBeginCommandBuffer"))?;
+                d.end_command_buffer(buffers[0])
+                    .map_err(vkerr("vkEndCommandBuffer"))?;
+                let submit = vk::SubmitInfo::default().command_buffers(&buffers);
+                d.queue_submit(self.queue, &[submit], self.fence)
+                    .map_err(vkerr("vkQueueSubmit"))?;
+                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                d.reset_fences(&[self.fence])
+                    .map_err(vkerr("vkResetFences"))?;
+                waited.map_err(vkerr("vkWaitForFences"))
+            })();
+            d.free_command_buffers(self.pool, &buffers);
+            ran?;
+        }
+        Ok(started.elapsed().as_nanos() as u64)
     }
 
     /// #1916: the pool of the two timestamps of a submission of kernels
