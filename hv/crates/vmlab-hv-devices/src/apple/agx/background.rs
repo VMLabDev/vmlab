@@ -211,6 +211,10 @@ pub struct Unstored {
     pub rt: u32,
 }
 
+/// The render target number of each tile offset, as `Tilebuffer::offsets`
+/// has them.
+type TileMap = Vec<(u32, u32)>;
+
 /// The tile map of a program with the accesses `accesses`
 /// ([`unstored_accesses`]): the stored attachments, and for each access the
 /// render target number of its place. The places are the pass's: one that
@@ -226,7 +230,7 @@ pub fn unstored_map(
     targets: &[Target],
     tile: &Tilebuffer,
     places: &mut Vec<Unstored>,
-) -> Result<(Vec<(u32, u32)>, Vec<Unstored>), String> {
+) -> Result<(TileMap, Vec<Unstored>), String> {
     let mut map = tile.offsets.clone();
     let mut mine = Vec::new();
     for a in accesses {
