@@ -128,11 +128,13 @@ class Boots(unittest.TestCase):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.args.render = "/dev/dri/renderD9"
         ignore = self.root / ".gitignore"
-        for name in ["base.img", "making.img", "base.json", "pass-none.img", "pass-renderD9.img"]:
+        for name in ["base.img", "making.img", "base.json", "making/", "pass-none.img", "pass-renderD9.img"]:
             with self.subTest(name=name):
                 ignore.write_text(f"/work/*\n!/work/{name}\n")
                 self.assertIn(name, BASE.make(self.args))
                 self.assertFalse(self.args.work.exists())
+        ignore.write_text("/work/making/\n")
+        self.assertIsNone(BASE.folder_refusal(self.args.work, ["making/"]))
         self.args.work.mkdir()
         (self.args.work / "base.img").write_bytes(b"fake")
         self.args.out = self.args.work / "custom.img"
