@@ -170,6 +170,30 @@ pub(super) struct FragState {
     /// G43 and G166: the offsets of the `ld_tile`s whose coordinate is
     /// register 0's pair, and is no place ([`own_pixel_loads`]).
     own_loads: HashSet<usize>,
+    /// Of each other `ld_tile` that names its pixel by a register, the last
+    /// writers of the two halves, for the message of its refusal (G462).
+    place_writers: HashMap<usize, [Option<Op>; 2]>,
+}
+
+/// The operations that wrote the two halves of the coordinate of each
+/// `ld_tile` last, in the order of the code (G462, card #3027).
+fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
+    let loads = code.iter().enumerate();
+    loads
+        .filter(|(_, i)| i.op == Op::LdTile && i.srcs[0].kind == Kind::Reg)
+        .map(|(n, i)| {
+            let first = i.srcs[0].halves().next().unwrap_or(0);
+            let last = |half: u16| {
+                let mut dests = code[..n].iter().rev().filter(|j| {
+                    j.dests
+                        .iter()
+                        .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
+                });
+                dests.next().map(|j| j.op)
+            };
+            (i.offset, [last(first), last(first + 1)])
+        })
+        .collect()
 }
 
 /// G43 (card #2943, GPU YC18, question 17 of the operator), mark TR: the
@@ -196,6 +220,11 @@ pub(super) struct FragState {
 /// not, and an `hmul`, whose half float is none as an interpolated one is not:
 /// two programs of the login window have them there, the second beside an
 /// `fcsel`. A pair that anything else wrote stays refused.
+///
+/// G462 (card #3027), mark TR: so are two half floats of the arithmetic, or of
+/// a selection by an integer. A Core Animation program has them there in the
+/// picture `ca_light` of `hv/scripts/macos-m1-pictures`, whose reference is a
+/// real M1's.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -227,6 +256,20 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
                 })
             }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
+    // G462, after the code of G166 to G379, which it adds to.
+    let coloured = |n: usize| {
+        let last = |half: u16| {
+            code[..n].iter().rfind(|i| {
+                i.dests
+                    .iter()
+                    .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
+            })
+        };
+        !code[..n].iter().any(|i| flow::is_flow(i.op))
+            && [0, 1].map(last).iter().all(|i| {
+                i.is_some_and(|i| matches!(i.op, Op::Hmul | Op::Hadd | Op::Hfma | Op::Icsel))
+            })
+    };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {
         code.iter().any(|j| {
@@ -240,7 +283,7 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
         .filter(|(n, i)| {
             // The load reads its coordinate before it writes its own result.
             i.op == Op::LdTile
-                && (*n <= first || sampled(*n))
+                && (*n <= first || sampled(*n) || coloured(*n))
                 && !looped(*n)
                 && i.srcs[0].kind == Kind::Reg
                 && i.srcs[0].size == 16
@@ -303,7 +346,9 @@ impl Tx<'_> {
     fn unwritten(&self, b: CfBinding, i: u32) -> bool {
         self.bindings.uvs_varyings
             && self.bindings.uvs_outputs != 0
-            && b.slot + b.offset + i >= self.bindings.uvs_outputs
+            // G464: the 16-bit varyings are after the words of the UVS.
+            && b.slot + b.offset + i
+                >= self.bindings.uvs_outputs + self.bindings.uvs_halves.map_or(0, |(_, count)| count)
     }
 
     fn input_var(&mut self, b: CfBinding, i: u32) -> Id {
@@ -734,6 +779,7 @@ impl Tx<'_> {
     /// with `ld_tile` from its input attachment, at the start.
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
         self.fs.own_loads = own_pixel_loads(code);
+        self.fs.place_writers = place_writers(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             if self.placed(ins) {
                 continue;
@@ -855,9 +901,15 @@ impl Tx<'_> {
             Kind::Imm if coord.value == 0 => {}
             Kind::Reg if self.fs.own_loads.contains(&ins.offset) => {}
             Kind::Reg => {
+                let writers = self.fs.place_writers.get(&ins.offset);
+                let [x, y] = writers.copied().unwrap_or_default().map(|op| match op {
+                    Some(op) => format!("{op:?}"),
+                    None => "nothing".into(),
+                });
                 return Err(format!(
                     "at the pixel that register {} names: only the \
-                     invocation's own pixel",
+                     invocation's own pixel (its halves last written by {x} \
+                     and {y})",
                     coord.value
                 ));
             }
