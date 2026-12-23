@@ -200,6 +200,25 @@ fn first_frame_captures_guest_changes_without_connected_clients() {
 }
 
 #[test]
+fn a_server_is_watched_while_a_client_wants_frames() {
+    let (server, ..) = server();
+    assert!(!server.watched());
+    let (input, input_worker) = client(&server, C::INPUT);
+    assert!(!server.watched(), "a client that only sends input");
+    let (first, first_worker) = client(&server, C::FRAMES);
+    let (second, second_worker) = client(&server, C::FRAMES | C::DMABUF_OK);
+    assert!(server.watched());
+    drop(first);
+    first_worker.join().unwrap().unwrap();
+    assert!(server.watched(), "the second client is left");
+    drop(second);
+    second_worker.join().unwrap().unwrap();
+    assert!(!server.watched());
+    drop(input);
+    input_worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn shutdown_interrupts_unfinished_handshakes_and_idle_sessions() {
     for rfb in [false, true] {
         let (server, _, _) = server();
