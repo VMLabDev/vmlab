@@ -76,17 +76,15 @@ fn time_of_the_conversion() {
     }
 }
 
-/// `Miptree::to_host` as it was before card #2998: every element at the
-/// offset that `Miptree::offset` gives it.
-fn by_element(tree: &Miptree, guest: &[u8]) -> Vec<u8> {
-    let bytes = tree.shape.pixel_bytes() as usize;
-    let mut out = Vec::with_capacity(tree.host_size() as usize);
+/// Where `Miptree::offset` puts every element, in the order of the host
+/// form: the conversions before card #2998 went by these.
+fn offsets(tree: &Miptree) -> Vec<usize> {
+    let mut out = Vec::new();
     for (l, level) in tree.levels.iter().enumerate() {
         for z in 0..level.layers {
             for y in 0..level.height_el {
                 for x in 0..level.width_el {
-                    let at = tree.offset(l as u32, z, x, y) as usize;
-                    out.extend_from_slice(&guest[at..at + bytes]);
+                    out.push(tree.offset(l as u32, z, x, y) as usize);
                 }
             }
         }
@@ -116,21 +114,39 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         (256, 128),
     ];
     let mut converted = 0;
+    // The bytes of every image, and what is in guest memory before it is
+    // written back: each byte differs. Made once and no byte is looked at
+    // alone (card #3001): a build with no optimisation takes most of its time
+    // for that, and not for the shapes.
+    let mut image = Vec::new();
+    let mut other = Vec::new();
     let mut check = |shape: Shape| {
         // A shape that no descriptor can name is refused as before.
         let Ok(tree) = Miptree::new(shape) else {
             return;
         };
-        let guest = pattern(tree.size as usize);
-        let host = by_element(&tree, &guest);
-        assert!(tree.to_host(&guest) == host, "{shape:?}: to_host");
-        // Only the padding of the span is taken from what was there.
-        let mut back: Vec<u8> = guest.iter().map(|b| !b).collect();
-        let padding = back.clone();
+        let size = tree.size as usize;
+        if image.len() < size {
+            image = pattern(size);
+            other = image.iter().map(|b| !b).collect();
+        }
+        let guest = &image[..size];
+        let bytes = shape.pixel_bytes() as usize;
+        let offsets = offsets(&tree);
+        let mut host = Vec::with_capacity(offsets.len() * bytes);
+        // What is there after the write-back: only the padding of the span
+        // is taken from what was there.
+        let mut want = other[..size].to_vec();
+        for at in offsets {
+            let element = &guest[at..at + bytes];
+            assert!(want[at..at + bytes] != *element, "{shape:?}: two elements at {at:#x}");
+            host.extend_from_slice(element);
+            want[at..at + bytes].copy_from_slice(element);
+        }
+        assert!(tree.to_host(guest) == host, "{shape:?}: to_host");
+        let mut back = other[..size].to_vec();
         tree.to_guest(&host, &mut back);
-        assert!(by_element(&tree, &back) == host, "{shape:?}: to_guest");
-        let kept = back.iter().zip(&padding).filter(|(a, b)| a == b).count();
-        assert_eq!(kept, back.len() - host.len(), "{shape:?}: the padding");
+        assert!(back == want, "{shape:?}: to_guest, or the padding");
         converted += 1;
     };
     for element in elements {
@@ -169,6 +185,7 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
             }
         }
     }
+    eprintln!("{converted} shapes");
     assert!(converted > 1000, "{converted} shapes");
 }
 
