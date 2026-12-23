@@ -474,11 +474,11 @@ fn the_fill_takes_the_audio_converters_out_with_their_control_nodes() {
         *arm_io = arm_io.clone().with(node);
     }
     for (bus, control) in CONTROLS {
-        *arm_io = arm_io.clone().with(
-            Node::new(bus)
-                .with(Node::new(control).u32("made-up", 5))
-                .with(Node::new("made-up-child").u32("made-up", 6)),
-        );
+        let bus = tree.root.at_mut(&format!("/arm-io/{bus}")).unwrap();
+        *bus = bus
+            .clone()
+            .with(Node::new(control).u32("made-up", 5))
+            .with(Node::new("made-up-child").u32("made-up", 6));
     }
     let headless = Inputs {
         gpu: false,
