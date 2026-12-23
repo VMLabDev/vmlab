@@ -12,9 +12,9 @@ main:
 	@just --list release
 
 # Print the version a release of HEAD gets (--pre-release | --release, --bump major|minor|patch)
-[group('release')]
+[group('release'), positional-arguments]
 version *args:
-	./scripts/release-version.sh {{args}}
+	./scripts/release-version.sh "$@"
 
 # Build a version into a release directory: assets, SHA256SUMS, provenance, signature, check (see --help)
 [group('release')]
