@@ -138,8 +138,7 @@ pub(crate) fn configure_tsc(
         let scales = kvm.check_extension(kvm_ioctls::Cap::TscControl);
         cpu.set_tsc_khz(khz)
             .map_err(|e| refused_pin(khz, host_khz, scales, e))?;
-        if report && let Some(line) = catch_up_warning(khz, host_khz, scales, tsc_tolerance_ppm())
-        {
+        if report && let Some(line) = catch_up_warning(khz, host_khz, scales, tsc_tolerance_ppm()) {
             log::warn!("{line}");
         }
     }
