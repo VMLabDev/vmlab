@@ -145,6 +145,8 @@ pub struct Shape {
     pub count: u16,
     /// Which PRPs of the TCB are zero.
     pub zero_prps: [bool; 2],
+    /// FUA of a write.
+    pub fua: bool,
 }
 
 /// Who notes the commands of the linear queues for a diagnosis
@@ -155,6 +157,8 @@ pub(crate) trait CommandRecorder: Send + Sync {
     fn start(&self, qid: usize, tag: u32, opcode: u8, cid: u16, shape: Shape);
     /// The completion entry of command `cid` is in guest memory.
     fn complete(&self, qid: usize, cid: u16, status: u16);
+    /// A sync of the image begins (card #3047).
+    fn syncing(&self);
     /// A sync of the image returned after `took` (card #2996).
     fn synced(&self, took: std::time::Duration);
     /// The level of the interrupt line.
@@ -163,6 +167,8 @@ pub(crate) trait CommandRecorder: Send + Sync {
     fn consume(&self, qid: usize, count: u32);
     /// The controller was disabled: its commands are gone.
     fn reset(&self);
+    /// A snapshot was restored: the commands before it are gone.
+    fn forget(&self);
 }
 
 /// Completion state shared with the ANS2 MMIO front end. Its lock covers
@@ -175,7 +181,7 @@ pub(crate) struct CompletionQueues {
     mask: u32,
     intx_enabled: bool,
     pin_enabled: bool,
-    /// Card #2927, off by default.
+    /// Cards #2927 and #3047, on the ANS2.
     recorder: Option<Arc<dyn CommandRecorder>>,
 }
 
@@ -1006,6 +1012,9 @@ impl Nvme {
             move || {
                 if let Some(job) = job.lock().take() {
                     let began = std::time::Instant::now();
+                    if let Some(recorder) = &recorder {
+                        recorder.syncing();
+                    }
                     let synced = job.run();
                     if let Some(recorder) = recorder {
                         recorder.synced(began.elapsed());
@@ -1124,6 +1133,7 @@ impl Nvme {
                 nsid: command.nsid,
                 count: count as u16,
                 zero_prps: tcb.map_or([true; 2], |tcb| [tcb.prp1 == 0, tcb.prp2 == 0]),
+                fua: matches!(command.opcode, 0x01 | 0x08) && command.fua(),
             };
             recorder.start(qid, tag, command.opcode, command.cid, shape);
         }
@@ -2413,6 +2423,9 @@ impl Nvme {
             let mut shared = self.cqs.lock();
             shared.queues = cqs;
             shared.mask = words[0];
+            if let Some(recorder) = &shared.recorder {
+                recorder.forget();
+            }
         }
         self.table = table;
         self.pending = pending;
