@@ -189,8 +189,10 @@ pub(super) struct FragState {
 /// the sample is, because an interpolated float is no place either. G379 (card
 /// #3002), mark TR: so is one instruction that wrote the pair as one register
 /// of 32 bits or more, which is no pair of 16-bit coordinates: the login
-/// window's program has the low half of an address there. A pair that anything
-/// else wrote stays refused.
+/// window's program has the low half of an address there. G383 (card #3018,
+/// question 31 = yes), mark TR: so is an `fcsel` of 16 bits, seen in a program
+/// of the desktop whose two halves two of them wrote. A pair that anything else
+/// wrote stays refused.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -213,10 +215,9 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
         };
         let pair = [0, 1].map(last);
         !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && (pair
-                .iter()
-                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
-                || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
+            && (pair.iter().all(|i| {
+                i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj | Op::Fcsel))
+            }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {

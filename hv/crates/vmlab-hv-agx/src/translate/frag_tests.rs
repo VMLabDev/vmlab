@@ -1030,6 +1030,37 @@ fn a_tile_load_at_a_register_written_whole_is_at_its_own_pixel() {
     );
 }
 
+/// G383 (card #3018, question 31 = yes), mark TR: so is the load at the pair
+/// whose two halves two `fcsel` wrote. A half that something else wrote after
+/// them stays refused. The words are that of G360 with the destinations r0l
+/// and r0h.
+#[test]
+fn a_tile_load_at_a_pair_that_two_fcsel_wrote_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const FCSEL_R0L: &str = "028084f10384f1333003";
+    const FCSEL_R0H: &str = "028284f10384f1333003";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(Vec::new());
+    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
+    let main = program(&[FCSEL_R0L, FCSEL_R0H, "8800"]).main;
+    for (i, half) in main.iter().zip([0, 1]) {
+        assert_eq!(i.op, crate::isa::Op::Fcsel);
+        assert!(i.dests[0].halves().eq([half]));
+    }
+    let run = |main: &[&str]| {
+        translate(&program(main), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[FCSEL_R0H, FCSEL_R0L, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[FCSEL_R0L, FCSEL_R0H, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+}
+
 /// G371 (card #3002): with one sample a pixel, the centroid is the centre,
 /// so the z and w of the position there are those at the centre. With four
 /// samples they stay refused. The word is [`ITER_CF0`] with the centroid in
