@@ -32,8 +32,9 @@
 //! **Not a source any more** (the operator's answer to question 34, card
 //! #3021): the SEP driver of the Linux fork `aurora-silicon/linux`. Card #2962
 //! took the messages of the sleep and the shutdown from it. They stay, and
-//! what proves them are our own boots, where there is a proof: each constant
-//! below says which part no boot of ours has shown.
+//! what proves them are our own boots, and for the flush the trace of a real
+//! SEP (card #3037), where there is a proof: each constant below says which
+//! part no boot of ours has shown.
 //!
 //! **What the device does.**
 //!
@@ -146,6 +147,15 @@
 //!   the first time it comes. The real SEP answered each of the 104 requests
 //!   of MC12h, and without an answer the kernel panics about 100 s later. The
 //!   model keeps no keys, so "failed" is true of it.
+//! - **The buffers of the key store (TR, card #3037; card #3044).** The four
+//!   set-up requests of the endpoint give its input and its output buffer, and
+//!   the model reads each request there ([`Sep::set_memory`], `key_store.rs`).
+//!   A request that cannot be read, or that names more than it has, fails
+//!   with [`SKS_FAILED`], and one warning gives the command and the reason. A
+//!   guest that set no buffer up, which is one in a snapshot from before this
+//!   card, gets the answers without output. So does every other guest: the
+//!   13.5 kernel checks what an output holds, and refuses one that the model
+//!   can make today (the head check of card #3044, `key_store.rs`).
 //! - **The sleep and the shutdown (T5, our boots; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
 //!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
@@ -180,6 +190,10 @@
 //! - Snapshot and reset: the mailbox, the stage and the two pages, and the
 //!   replies that wait, in one section. A reset puts the model back into
 //!   its boot ROM.
+
+#[cfg(test)]
+mod fuzzing;
+pub mod key_store;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -256,6 +270,8 @@ pub const CONTROL_ACK: u8 = 0x1;
 /// kernel sends them for the three endpoints whose service has OOL
 /// buffers and waits for each answer: without them the key store's
 /// clients wait for the SEP.
+/// In this order they carry the byte length of the input, its first page of
+/// 4 KiB, the byte length of the output and its first page (TR, card #3037).
 pub const CONTROL_SETUP: [u8; 4] = [0x4, 0x2, 0x5, 0x3];
 /// The type of a discovery message that names an endpoint (T2, T4).
 pub const DISCOVERY_ADVERTISE: u8 = 0;
@@ -320,8 +336,11 @@ pub const XARM_START_TAG: u8 = 2;
 /// unmount, then a flush of the cached state. The answer has the request's
 /// tag and [`XARS_DONE`] as its type, and parameter and data 0. The first is
 /// proven by our boots (mark TR, card #2962, stop G141): with the answer the
-/// 13.5 kernel powers off, and without it it panics about 90 s later. No boot
-/// of ours has shown the second.
+/// 13.5 kernel powers off, and without it it panics about 90 s later. The
+/// second is proven by the trace of a real SEP at two ordered shutdowns of
+/// 13.7.8 (mark TR, card #3037, section 7): it comes with the parameter 1 and
+/// gets this answer. The model does not look at the parameter. No boot of ours
+/// has sent it.
 pub const XARS_ENDPOINT: u8 = 0x10;
 pub const XARS_UNMOUNT: u8 = 0x0d;
 pub const XARS_FLUSH: u8 = 0x0c;
@@ -680,6 +699,10 @@ pub struct Boot {
     /// that card: none.
     #[serde(default)]
     pub scrd_counts: [u8; 7],
+    /// The buffers of the key store's endpoint (card #3044). Absent in a
+    /// snapshot from before that card: not set up.
+    #[serde(default)]
+    pub key_store: key_store::Buffers,
 }
 
 /// The messages with which the discovery names `number` and says that it
@@ -877,6 +900,16 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
     let kind = message.kind;
     match message.endpoint {
         CONTROL_ENDPOINT if CONTROL_SETUP.contains(&kind) => {
+            if message.param == SKS_ENDPOINT {
+                let key_store::Buffers { input, output } = &mut boot.key_store;
+                let [input_len, input_page, output_len, _] = CONTROL_SETUP;
+                *match kind {
+                    _ if kind == input_len => &mut input.len,
+                    _ if kind == input_page => &mut input.page,
+                    _ if kind == output_len => &mut output.len,
+                    _ => &mut output.page,
+                } = Some(message.data);
+            }
             let ack = SepMessage {
                 kind: CONTROL_ACK,
                 param: 0,
@@ -1015,6 +1048,11 @@ pub struct Sep {
     /// The key store commands that failed because no text and no trace has
     /// them: each is logged once.
     unknown_commands: BTreeSet<u8>,
+    /// The key store's requests that were not read: each command and reason
+    /// is logged once.
+    refused: BTreeSet<(u8, key_store::Bad)>,
+    /// The guest's memory as the SEP's DART maps it.
+    memory: Option<(key_store::Read, key_store::Write)>,
     /// Told `false` when the SEP goes to sleep and gates its own power
     /// domain, `true` when it wakes.
     power: Option<PowerHook>,
@@ -1033,6 +1071,8 @@ impl Sep {
             unanswered: 0,
             last_unanswered: None,
             unknown_commands: BTreeSet::new(),
+            refused: BTreeSet::new(),
+            memory: None,
             power: None,
             id: id.into(),
         }
@@ -1047,6 +1087,48 @@ impl Sep {
     /// Wire the power domain of the SEP.
     pub fn set_power_hook(&mut self, hook: impl FnMut(bool) + Send + 'static) {
         self.power = Some(Box::new(hook));
+    }
+
+    /// Wire the memory behind the SEP's DART, where the key store's buffers
+    /// are. Without it the key store answers without output.
+    pub fn set_memory(&mut self, read: key_store::Read, write: key_store::Write) {
+        self.memory = Some((read, write));
+    }
+
+    /// The key store's requests that were not read, with the reason.
+    pub fn refused(&self) -> &BTreeSet<(u8, key_store::Bad)> {
+        &self.refused
+    }
+
+    /// The key store's answer to `message`, once its request is read from
+    /// the input buffer: `reply`, or [`SKS_FAILED`].
+    fn key_store(&mut self, message: SepMessage, reply: SepMessage) -> SepMessage {
+        let buffers = self.boot.key_store;
+        let Some((read, _)) = &self.memory else {
+            return reply;
+        };
+        if buffers == key_store::Buffers::default() {
+            return reply;
+        }
+        let command = message.tag;
+        // The size of the request is the high half of the data (card #3021).
+        let size = (message.data >> 16) as u16;
+        match key_store::read(buffers.input, command, size, read) {
+            Ok(_) => reply,
+            Err(bad) => {
+                if self.refused.insert((command, bad)) {
+                    log::warn!(
+                        "{}: the key store command {command:#x} with {size} bytes fails: {bad:?}",
+                        self.id
+                    );
+                }
+                SepMessage {
+                    param: SKS_FAILED,
+                    data: 0,
+                    ..reply
+                }
+            }
+        }
     }
 
     /// How many messages of the AP got an answer, and how many got none.
@@ -1097,7 +1179,7 @@ impl Sep {
             let what = describe(message);
             let before = self.boot.stage;
             let asleep = self.boot.asleep;
-            let Some(replies) = answer(&mut self.boot, message) else {
+            let Some(mut replies) = answer(&mut self.boot, message) else {
                 self.unanswered += 1;
                 self.last_unanswered = Some(message);
                 log::info!(
@@ -1109,6 +1191,12 @@ impl Sep {
                 continue;
             };
             self.answered += 1;
+            if endpoint == SKS_ENDPOINT && !asleep {
+                replies = replies
+                    .into_iter()
+                    .map(|reply| self.key_store(message, reply))
+                    .collect();
+            }
             // The message that wakes a sleeping SEP only rings: it is no command.
             if endpoint == SKS_ENDPOINT
                 && !asleep
