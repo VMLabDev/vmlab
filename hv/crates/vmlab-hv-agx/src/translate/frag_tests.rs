@@ -248,6 +248,20 @@ fn registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input() {
     }
 }
 
+/// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,
+/// and not past it, where a register reads 0.
+#[test]
+fn a_16_bit_varying_is_an_input_after_the_words_of_the_uvs() {
+    let b = Bindings {
+        uvs_varyings: true,
+        uvs_outputs: 8,
+        uvs_halves: Some((6, 4)),
+        ..bindings(vec![linear(0, 8, 4)])
+    };
+    let got = run(&b, &[MOV_R4, ITER_R4L, STORE], 0, 0, 0);
+    assert_eq!(got, [0, 1, 2, 3].map(|c| 1.0 + 20.0 + c as f32 + 0.125));
+}
+
 #[test]
 fn an_iterator_named_by_a_register_with_no_register_it_can_read_is_refused() {
     // A perspective binding is not read by `iter`, only by `iterproj`.
@@ -1023,6 +1037,49 @@ fn a_tile_load_at_a_register_written_whole_is_at_its_own_pixel() {
     let at = |load| run(&[MOV_R0, "480c0000", load, "8800"]).unwrap();
     assert_eq!(at(OWN), at(LOAD_YZ));
     let why = run(&[MOV_R0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
+    assert!(
+        why.contains("ld_tile: at the pixel that register 0 names"),
+        "{why}"
+    );
+    // G462 (card #3027): the message names what wrote the two halves.
+    let op = |word| from_parts(&hex(&[word, "8800"]), None).unwrap().main[0].op;
+    let writers = format!(
+        "(its halves last written by {:?} and {:?})",
+        op(MOV_R0),
+        op(LDIMM_R0H)
+    );
+    assert!(why.contains(&writers), "{why}");
+}
+
+/// G462 (card #3027), mark TR: two half floats of the arithmetic at register
+/// 0 are no place, as the colour of a sample is none (G166). The words are
+/// Mesa's `hadd` with the destinations r0l and r0h, and `ldimm`.
+#[test]
+fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
+    use crate::isa::Op;
+    const OWN: &str = "4910000468fc8003";
+    const HADD_R0L: &str = "2680c4000c00";
+    const HADD_R0H: &str = "2682c4000c00";
+    const LDIMM_R0H: &str = "62020000";
+    let b = bindings(Vec::new());
+    let dest = |word| {
+        let i = from_parts(&hex(&[word, "8800"]), None).unwrap().main[0].clone();
+        (
+            i.op,
+            i.dests[0].size,
+            i.dests[0].halves().collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(dest(HADD_R0L), (Op::Hadd, 16, vec![0]));
+    assert_eq!(dest(HADD_R0H), (Op::Hadd, 16, vec![1]));
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    let at = |load| run(&[HADD_R0L, HADD_R0H, "480c0000", load, "8800"]).unwrap();
+    assert_eq!(at(OWN), at(LOAD_YZ));
+    let why = run(&[HADD_R0L, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
     assert!(
         why.contains("ld_tile: at the pixel that register 0 names"),
         "{why}"

@@ -223,6 +223,7 @@ fn run(p: &Value, uniform_counts: bool) -> Vec<(usize, u32, [u32; 4], Vec<u32>)>
     let b = Bindings {
         textures: vec![(0, Class::Float)],
         uvs_outputs: 8,
+        uvs_halves: None,
         ..Bindings::default()
     };
     let t = translate(&program(p), Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -325,6 +326,7 @@ fn a_vertex_module_samples_from_its_own_descriptor_set() {
         let b = Bindings {
             textures: vec![(0, Class::Float)],
             uvs_outputs: 8,
+            uvs_halves: None,
             ..Bindings::default()
         };
         let t = translate(&program(p), Stage::Vertex, &b).unwrap_or_else(|e| panic!("{name}: {e}"));
