@@ -26,7 +26,7 @@
 use std::collections::{HashMap, HashSet};
 
 use vmlab_hv_agx::isa::{self, DecodeError, Kind, Op};
-use vmlab_hv_agx::program::{Program, ProgramError, decode_run};
+use vmlab_hv_agx::program::{Program, ProgramError, RunDecoder};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
 use super::eot;
@@ -168,7 +168,7 @@ fn read_parsed<T>(
     va: u64,
     max: usize,
     what: &str,
-    parse: impl Fn(&[u8]) -> Result<T, String>,
+    parse: impl FnMut(&[u8]) -> Result<T, String>,
 ) -> Result<T, String> {
     read_parsed_bytes(users, slot, va, max, what, parse).map(|(t, _)| t)
 }
@@ -181,7 +181,7 @@ fn read_parsed_bytes<T>(
     va: u64,
     max: usize,
     what: &str,
-    parse: impl Fn(&[u8]) -> Result<T, String>,
+    mut parse: impl FnMut(&[u8]) -> Result<T, String>,
 ) -> Result<(T, Vec<u8>), String> {
     let in_page = (uat::PAGE - (va & (uat::PAGE - 1))) as usize;
     let mut bytes = vec![0u8; in_page.min(max)];
@@ -280,7 +280,7 @@ pub fn program(
 }
 
 /// The code of a program as it was read (GZ19b): the bytes of its main
-/// part and of its preamble, each those its decoder found its end in.
+/// part and of its preamble, each those that its decoding depends on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Code {
     pub main: Vec<u8>,
@@ -315,20 +315,23 @@ fn program_code_max(
         .ok_or_else(|| (format!("{what}: the USC words name no Shader"), false))?;
     let code = |users: &mut UserVm, at: u32, part: &'static str| {
         let bound = std::cell::Cell::new(false);
-        read_parsed_bytes(
+        let mut decoder = RunDecoder::default();
+        let read = read_parsed_bytes(
             users,
             slot,
             base.wrapping_add(u64::from(at)),
             max,
             &format!("{what}: the {part}"),
             |bytes| {
-                decode_run(bytes, part).map_err(|e| {
+                decoder.decode(bytes, part).map_err(|e| {
                     bound.set(bytes.len() >= max && ends_short(&e));
                     e.to_string()
                 })
             },
-        )
-        .map_err(|why| (why, bound.get()))
+        );
+        let (code, mut bytes) = read.map_err(|why| (why, bound.get()))?;
+        bytes.truncate(decoder.read());
+        Ok((code, bytes))
     };
     let (main, main_bytes) = code(users, shader, "main")?;
     let (preamble, preamble_bytes) = match list.preshader {
