@@ -1295,11 +1295,14 @@ fn a_snapshot_keeps_the_scene_the_mode_and_the_swap_owed() {
     assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
 
-/// `dcp_set_power_state_req` with `unklong`.
+/// `dcp_set_power_state_req` with `unklong`. The answer is the power in
+/// its first word, without which the 13.5 driver idles the DCP while the
+/// display is on (stop G168, card #2988), and a return of 0.
 fn set_power_state(ap: &mut Ap, on: bool) {
     let mut req = u64::from(on).to_le_bytes().to_vec();
     req.extend([0; 4]);
-    assert_eq!(ap.call("A472", &req, 8), vec![0; 8], "a return of 0");
+    let answer = [u8::from(on), 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(ap.call("A472", &req, 8), answer, "the power, a return of 0");
 }
 
 /// `iomfb_poweroff` (card Z27): the swap that clears every surface to a

@@ -1888,8 +1888,24 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
     assert_eq!(tile.offsets, [(0, 0)]);
     assert_eq!(tile.samples, 1);
-    background::end_of_tile(&mut users, slot, &fragment, &[linear], &tile).unwrap();
-    let bg = background::background(&mut users, slot, &fragment, &[linear], &tile).unwrap();
+    background::end_of_tile(
+        &mut users,
+        slot,
+        &fragment,
+        &[linear],
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap();
+    let bg = background::background(
+        &mut users,
+        slot,
+        &fragment,
+        &[linear],
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap();
     assert_eq!(bg.outputs, [0]);
     assert!(bg.textures.is_empty());
     // Halves 4 to 11 hold the colour.
@@ -1897,7 +1913,15 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
     assert_eq!(bg.uniforms[8..24], colour[..]);
     // The store of render target 0 checked against render target 1.
     let other = Target { index: 1, ..linear };
-    let why = background::end_of_tile(&mut users, slot, &fragment, &[other], &tile).unwrap_err();
+    let why = background::end_of_tile(
+        &mut users,
+        slot,
+        &fragment,
+        &[other],
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(why.starts_with("the end-of-tile program: "), "{why}");
     // And the tilebuffer of render target 1 alone: the program stores slot
     // 0, which names no target.
@@ -2023,14 +2047,30 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
     let mut targets = [linear, tiled];
     let tile = background::tilebuffer(&mut users, slot, &fragment, &mut targets).unwrap();
     assert_eq!(tile.offsets, [(0, 0), (4, 1)]);
-    background::end_of_tile(&mut users, slot, &fragment, &targets, &tile).unwrap();
+    background::end_of_tile(
+        &mut users,
+        slot,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap();
     // Checked against the targets swapped, the stores are not theirs.
     let swapped = [Target { index: 1, ..linear }, Target { index: 0, ..tiled }];
     let wrong = target::Tilebuffer {
         offsets: vec![(0, 1), (4, 0)],
         ..tile.clone()
     };
-    let why = background::end_of_tile(&mut users, slot, &fragment, &swapped, &wrong).unwrap_err();
+    let why = background::end_of_tile(
+        &mut users,
+        slot,
+        &fragment,
+        &swapped,
+        &wrong,
+        &mut Default::default(),
+    )
+    .unwrap_err();
     assert!(
         why.contains("run as a program, it stores tile offset 0"),
         "{why}"
@@ -2091,8 +2131,15 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             layered: false,
         };
         let slot = fuzzing::VM_SLOT;
-        let bg = background::background(&mut users, slot, &fragment, &[stored], &tile)
-            .unwrap_or_else(|why| panic!("{op}: {why}"));
+        let bg = background::background(
+            &mut users,
+            slot,
+            &fragment,
+            &[stored],
+            &tile,
+            &mut Default::default(),
+        )
+        .unwrap_or_else(|why| panic!("{op}: {why}"));
         assert_eq!(bg.outputs, [0], "{op}");
         assert_eq!(
             bg.discarded,
@@ -2111,7 +2158,15 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             samples: 1,
             layered: false,
         };
-        let why = background::background(&mut users, slot, &fragment, &all, &tile).unwrap_err();
+        let why = background::background(
+            &mut users,
+            slot,
+            &fragment,
+            &all,
+            &tile,
+            &mut Default::default(),
+        )
+        .unwrap_err();
         assert!(why.contains("every render target number"), "{op}: {why}");
     }
 }
@@ -2190,8 +2245,15 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         layered: false,
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let bg = background::background(&mut users, fuzzing::VM_SLOT, &fragment, &[stored], &tile)
-        .unwrap_or_else(|why| panic!("{why}"));
+    let bg = background::background(
+        &mut users,
+        fuzzing::VM_SLOT,
+        &fragment,
+        &[stored],
+        &tile,
+        &mut Default::default(),
+    )
+    .unwrap_or_else(|why| panic!("{why}"));
     // Offset 0 goes to number 0 and offset 4 to number 1, the free ones;
     // each texture is bound to the number its slot names, of the class
     // its write has.

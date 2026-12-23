@@ -229,7 +229,13 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
     }
     let tree = image.miptree()?;
     if s.get("Layout") == super::miptree::INTERCHANGE {
-        super::interchange::surface(image.address, tree.size, "a written image");
+        let surface = super::interchange::Surface {
+            address: image.address,
+            bytes: tree.size,
+            sides: (image.shape.width, image.shape.height),
+            rows: image.shape.tiling == Tiling::Linear,
+        };
+        super::interchange::surface(surface, "a written image");
     } else {
         super::interchange::reader(image.address, s.get("Layout"), "a written image");
     }
@@ -635,16 +641,22 @@ impl WrittenImage {
 
     /// The host copy of the view from `guest`, the image's span.
     pub fn view_from(&self, tree: &Miptree, guest: &[u8]) -> Vec<u8> {
-        let host = tree.to_host(guest);
+        let mut host = tree.to_host(guest);
         let (at, len) = self.view_range(tree);
-        host[at..at + len].to_vec()
+        host.truncate(at + len);
+        host.drain(..at);
+        host
     }
 
     /// Write the host copy `view` back into `guest`, the image's span, in
     /// its layout: the other levels and the padding keep their bytes.
     pub fn write_back(&self, tree: &Miptree, guest: &mut [u8], view: &[u8]) {
-        let mut host = tree.to_host(guest);
         let (at, len) = self.view_range(tree);
+        if (at, len) == (0, tree.host_size() as usize) {
+            tree.to_guest(&view[..len], guest);
+            return;
+        }
+        let mut host = tree.to_host(guest);
         host[at..at + len].copy_from_slice(&view[..len]);
         tree.to_guest(&host, guest);
     }

@@ -195,9 +195,11 @@ pub fn join_planes(host: &[u8], width: usize) -> Vec<u8> {
 pub fn join_xr_planes(host: &[u8]) -> Vec<u8> {
     let (colour, alpha) = host.split_at(host.len() / 5 * 4);
     let mut out = Vec::with_capacity(alpha.len() * 8);
+    let tables = super::xr::Tables::get();
     for (word, a) in colour.as_chunks::<4>().0.iter().zip(alpha) {
-        let [r, g, b, a] = super::xr::rgba(*word, *a);
-        out.extend_from_slice(&super::xr::halves([b, g, r, a]));
+        // Red and blue change places, half floats 0 and 2.
+        let [r0, r1, g0, g1, b0, b1, a0, a1] = tables.halves(*word, *a);
+        out.extend_from_slice(&[b0, b1, g0, g1, r0, r1, a0, a1]);
     }
     out
 }
