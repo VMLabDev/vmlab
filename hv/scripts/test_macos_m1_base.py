@@ -1,12 +1,16 @@
 """Checks of the script that makes the base disk of the macos-m1 boots (card #2962). No Apple file and no guest:
 the guest is a small program of the test that speaks the agent's frames and ends as vmlab-hv does."""
 
+import base64
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +28,7 @@ SPEC.loader.exec_module(BASE)
 FAKE = """#!{python}
 import json, os, socket, struct, sys, time
 desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
+if os.environ.get("FAKE_NAME"): open(os.environ["FAKE_NAME"], "a").write(desc.get("apple_pmp_clpc_name", "none") + "\\n")
 open(desc["disks"][0]["path"], "ab").write(b"booted")
 if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
 s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
@@ -36,6 +41,8 @@ while True:
     while len(buf) >= 13:
         ln, kind, ch = struct.unpack("<IBI", buf[4:13])
         if len(buf) < 13 + ln: break
+        if kind == 1:
+            open(os.environ["FAKE_STDIN"], "ab").write(buf[13:13 + ln]); buf = buf[13 + ln:]; continue
         m = json.loads(buf[13:13 + ln]); buf = buf[13 + ln:]
         if m["cmd"] == "hello": send(0, 0, json.dumps({{"features": []}}).encode())
         if m["cmd"] != "open_exec": continue
@@ -46,6 +53,10 @@ while True:
             if end == "hang": time.sleep(60)
             if end == "off": print("the SMC powers the machine off", flush=True)
             sys.exit(0)
+        if "lab" in m["argv"][-1]:
+            send(1, m["id"], b"a secret line")
+            code = int(end == "refused" and "authonly" in m["argv"][-1])
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         n += 1
         text = "%d\\nPID TIME COMM\\n1 0:%02d.00 one\\n" % (1000 + 20 * n, 20 * min(n, 3) - 1)
         send(1, m["id"], text.encode()); send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": 0}}).encode())
@@ -112,7 +123,7 @@ class Boots(unittest.TestCase):
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
         self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="none", lock=None, limit=30.0, tries=1)
+                                    render="none", lock=None, limit=30.0, tries=1, host_config=None, user=False)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain)]:
@@ -184,6 +195,72 @@ class Boots(unittest.TestCase):
                     for log in ["pass-none-1", "pass-renderD9-1"]]
         self.assertNotIn("gpu", displays[0])
         self.assertEqual(displays[1]["render_node"], "/dev/dri/renderD9")
+
+    def test_the_private_name_reaches_the_gpu_pass_and_no_file_or_output(self):
+        self.args.render, self.args.host_config = "/dev/dri/renderD9", self.root / "host.wcl"
+        self.args.host_config.write_text('host {\n  # pmp_clpc_name = "XXX"\n  apple { pmp_clpc_name = "ZQZ" }\n}\n')
+        seen, output = self.root / "seen", io.StringIO()
+        with mock.patch.dict(os.environ, FAKE_END="off", FAKE_NAME=str(seen)), contextlib.redirect_stdout(output):
+            self.assertIsNone(BASE.make(self.args))
+        self.assertEqual(seen.read_text().split(), ["none", "ZQZ"])
+        self.assertNotIn("ZQZ", output.getvalue())
+        left = [path for path in (self.root / "work").rglob("*") if path.is_file()]
+        self.assertIn("machine.json", [path.name for path in left])
+        for path in left:
+            self.assertNotIn(b"ZQZ", path.read_bytes(), path)
+        self.args.host_config.write_text('host { apple { pmp_clpc_name = "ZQZZ" } }')
+        with self.assertRaises(SystemExit) as error:
+            BASE.private_name(self.args.host_config)
+        self.assertNotIn("ZQZ", str(error.exception))
+
+    def make_user(self, end):
+        output, stdin = io.StringIO(), self.root / "stdin"
+        with mock.patch.dict(os.environ, FAKE_END=end, FAKE_STDIN=str(stdin)), contextlib.redirect_stdout(output):
+            why = BASE.user(self.args)
+        return why, output.getvalue(), stdin
+
+    def test_the_disk_with_the_user_comes_from_the_base_and_hides_its_password(self):
+        self.assertIn("run make first", self.make_user("off")[0])
+        self.assertIsNone(self.make("off"))
+        why, output, stdin = self.make_user("off")
+        self.assertIsNone(why)
+        work = self.root / "work"
+        made, word = work / "user.img", work / "user.pw"
+        self.assertEqual(made.read_bytes(), b"composedbootedbooted")
+        self.assertEqual((work / "base.img").read_bytes(), b"composedbooted")
+        self.assertEqual([path.stat().st_mode & 0o777 for path in [made, word]], [0o400, 0o600])
+        password = word.read_text().strip()
+        self.assertRegex(password, "^[a-z0-9]{20}$")
+        # Each step gets the hash of the record and the password.
+        lines = stdin.read_text().split()
+        self.assertEqual(lines[1::2], [password] * len(BASE.ACCOUNT))
+        record = plistlib.loads(base64.b64decode(lines[0]))["SALTED-SHA512-PBKDF2"]
+        self.assertEqual(record["entropy"], hashlib.pbkdf2_hmac(
+            "sha512", password.encode(), record["salt"], record["iterations"], 128))
+        self.assertNotIn("a secret line", output)
+        self.assertNotIn(password, output)
+        for path in work.rglob("*"):
+            if path.is_file() and path != word:
+                self.assertNotIn(password.encode(), path.read_bytes(), path)
+        self.args.out, self.args.user = self.root / "run.img", True
+        self.assertIsNone(BASE.use(self.args))
+        self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
+        self.assertIn("there already", self.make_user("off")[0])
+        self.assertEqual(word.read_text().strip(), password)
+
+    def test_a_user_that_failed_leaves_no_disk_and_no_password(self):
+        self.assertIsNone(self.make("off"))
+        for end in ["refused", "exit"]:
+            why, output, _ = self.make_user(end)
+            self.assertIn("no boot made the user", why)
+            left = sorted(path.name for path in (self.root / "work").iterdir())
+            self.assertEqual(left, ["base.img", "base.json", "making", "making-user"], end)
+            shutil.rmtree(self.root / "work/making-user")
+        self.assertIn("the step check of the account ended with 0", output)
+
+    def test_the_scripts_of_the_account_are_shell(self):
+        for name, _, script in BASE.ACCOUNT:
+            self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0, name)
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2

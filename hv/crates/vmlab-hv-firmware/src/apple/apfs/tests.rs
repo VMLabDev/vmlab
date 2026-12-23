@@ -281,6 +281,10 @@ fn the_ephemeral_info_records_its_inputs() {
 fn software_crypto_names_every_extent() {
     let mut img = testing::container();
     edit_superblock(&mut img, |b| put64(b, 1264, container::NX_CRYPTO_SW));
+    // On an unencrypted volume the identifier is zero (card #3020).
+    let r = check::check(&img);
+    assert!(r.accepted(), "{r}");
+    img.edit(testing::PRE_SB, |b| put64(b, 264, 0));
     refused_by(&img, &rules::NX_CRYPTO_SW);
 }
 

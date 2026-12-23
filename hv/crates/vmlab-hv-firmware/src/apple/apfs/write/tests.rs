@@ -289,8 +289,14 @@ fn a_node_keeps_the_room_a_driver_inserts_into() {
                     }
                 }
                 Some((k, v)) => {
+                    // A nonleaf node's value is an identifier, and
+                    // `fsck_apfs` asks for the table of its own entries
+                    // (card #3020): 576 bytes in an object map, whose leaf
+                    // has 448.
+                    let v = if node.level == 0 { v } else { 8 };
                     let slots = (BS as usize - DATA_START) / (k + v + 4);
                     assert_eq!(table, slots * 4);
+                    assert_eq!(table, if node.level == 0 { 448 } else { 576 });
                     let fit = (BS as usize - DATA_START - INFO_LEN - table) / (k + v);
                     assert!(nkeys <= fit * 3 / 4, "{nkeys} of {fit}");
                     assert!(nkeys >= 1);
