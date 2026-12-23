@@ -979,7 +979,7 @@ const TLB_BITS: u32 = 11;
 const TLBI_PAGE_BITS: u64 = (1 << 44) - 1;
 
 /// The pages of 4K up to which a `TLBI` by range drops page by page
-/// (`Mmu::flush_range`), and past which it drops every entry. 512 is one
+/// (`Mmu::flush_range`), and past which it drops every entry of the TLB. 512 is one
 /// block of 2 MiB of the 4K granule.
 const RANGE_PAGES: u64 = 512;
 
@@ -1061,9 +1061,9 @@ pub struct Mmu {
     /// every new control. What keeps a translation beside the TLB (the jump
     /// cache of the JIT, 3e DESIGN.md H6) is dropped when this moves.
     changes: u64,
-    /// The changes of `changes` that were a new table base with a new
-    /// ASID and nothing else (card J10): an entry of the jump cache is
-    /// tagged with its ASID, as an entry of the TLB is, and stays.
+    /// The changes of `changes` that leave every entry of the jump cache
+    /// true (`Mmu::take`, `Mmu::flip`): it stays, as an entry of the TLB
+    /// does.
     spaces: u64,
     /// What the jump cache still has to drop (card #2990), and the changes
     /// of `changes` that were put there.
@@ -1237,12 +1237,14 @@ impl Mmu {
 
     /// The count of changes of the translation that the jump cache of the
     /// JIT must be emptied for (3e DESIGN.md H6, card J10): every change but
-    /// a new table base that comes with a new ASID, a change of the
+    /// a new table base or a new ASID, a write of the permission registers
+    /// of SPRR that moves no right to execute (card #3048), a change of the
     /// guarded state (`flip`), and an invalidation that `jump_drops` holds.
     /// The jump cache tags its entries with the ASID and the guarded state
-    /// (`jump_space`), so that a change of either
-    /// keeps the entries of the others, as the TLB keeps its own. A new base
-    /// under the same ASID cannot be told apart and empties it.
+    /// (`jump_space`), so that a change of either keeps the entries of the
+    /// others, as the TLB keeps its own. A new base under the same ASID keeps
+    /// them too, as it does in the TLB: the guest invalidates what it
+    /// changes.
     #[inline]
     pub fn jump_changes(&self) -> u64 {
         self.changes - self.spaces - self.parts
@@ -1377,21 +1379,31 @@ impl Mmu {
     }
 
     /// Take the controls `new` of the regime of now, under the guarded state
-    /// of now (`sync`).
+    /// of now (`sync`). An entry of the jump cache says where the code of a
+    /// PC is, and that it may be executed. New tables leave it as they leave
+    /// an entry of the TLB, and so do new rights of SPRR to read and to write
+    /// (card #3048), which the entries of the TLB hold and go for.
     fn take(&mut self, new: Controls) {
         self.changes += 1;
         let tables_only = Controls {
             ttbr: new.ttbr,
             ..self.controls
         } == new;
-        if tables_only && new.asid() != self.asid {
+        let keeps_jumps = Controls {
+            ttbr: new.ttbr,
+            sprr: new.sprr,
+            ..self.controls
+        } == new
+            && self.controls.sprr.map(|sprr| sprr.executable())
+                == new.sprr.map(|sprr| sprr.executable());
+        if keeps_jumps {
             self.spaces += 1;
         }
         let old = self.asid;
         self.controls = new;
         self.asid = new.asid();
         if !tables_only {
-            self.flush();
+            self.drop_entries();
         }
         if let Some(fast) = &mut self.fast {
             // The fast TLB keeps a set of tables for each of the ASIDs used
@@ -1764,6 +1776,12 @@ impl Mmu {
     /// Drop every entry of every regime.
     pub fn flush(&mut self) {
         self.changes += 1;
+        self.drop_entries();
+    }
+
+    /// `flush` for the TLBs, without the change that the jump cache hears
+    /// of.
+    fn drop_entries(&mut self) {
         self.flushes += 1;
         for tlb in &mut self.tlbs {
             tlb.flush();
@@ -1835,20 +1853,21 @@ impl Mmu {
     /// pages of that granule (36 to 0), sign-extended from its top bit for
     /// the upper half. The range is (NUM + 1) * 2^(5 * SCALE + 1) pages.
     /// A range of more than `RANGE_PAGES` pages of 4K, and a TG of 0, drop
-    /// every entry: more goes than must, which is always allowed. `asid`:
-    /// only the global entries and those of this ASID.
+    /// every entry: more goes than must, which is always allowed. The jump
+    /// cache drops no more than the range, however long it is (card #3048).
+    /// `asid`: only the global entries and those of this ASID.
     pub fn flush_range(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
         let Some((first, pages)) = range_of(argument) else {
             self.flush();
             return;
         };
         if pages > RANGE_PAGES {
-            self.flush();
-            return;
-        }
-        for page in 0..pages {
-            let va = first.wrapping_add(page << PAGE_BITS);
-            self.drop_page(regime, (va >> PAGE_BITS) & TLBI_PAGE_BITS, asid);
+            self.drop_entries();
+        } else {
+            for page in 0..pages {
+                let va = first.wrapping_add(page << PAGE_BITS);
+                self.drop_page(regime, (va >> PAGE_BITS) & TLBI_PAGE_BITS, asid);
+            }
         }
         self.change_part(JumpDrop::Pages {
             page: (first >> PAGE_BITS) & TLBI_PAGE_BITS,
@@ -2563,10 +2582,10 @@ mod tests {
         );
     }
 
-    /// Card J10: the jump cache of the JIT is kept across a new table base
-    /// that comes with a new ASID, and emptied by every other change.
+    /// Card J10 and card #3048: the jump cache of the JIT is kept across a new
+    /// table base and a new ASID, and emptied by every other change.
     #[test]
-    fn a_new_table_base_with_a_new_asid_keeps_the_jump_cache() {
+    fn a_new_table_base_keeps_the_jump_cache() {
         let va = 0x7f_0000_3000u64;
         let (_, mut state, _) = mapped(va, 0x4008_0000 | TABLE | AF | NOT_GLOBAL);
         let mut mmu = Mmu::new(&state);
@@ -2583,32 +2602,23 @@ mod tests {
         assert_eq!(mmu.asid(), 8);
         // Back to the first space.
         assert_eq!(switch(&mut mmu, ttbr0, 7), (changes + 2, jumps));
-        // The same ASID with another base cannot be told apart.
-        assert_eq!(
-            switch(&mut mmu, ttbr0 + 0x2000, 7),
-            (changes + 3, jumps + 1)
-        );
+        // The same ASID with another base: the TLB keeps its entries.
+        assert_eq!(switch(&mut mmu, ttbr0 + 0x2000, 7), (changes + 3, jumps));
         // The same ASID with the same base is no change.
-        assert_eq!(
-            switch(&mut mmu, ttbr0 + 0x2000, 7),
-            (changes + 3, jumps + 1)
-        );
+        assert_eq!(switch(&mut mmu, ttbr0 + 0x2000, 7), (changes + 3, jumps));
         // A new ASID under the same base keeps it too.
-        assert_eq!(
-            switch(&mut mmu, ttbr0 + 0x2000, 9),
-            (changes + 4, jumps + 1)
-        );
-        assert_eq!(mmu.spaces(), 3);
+        assert_eq!(switch(&mut mmu, ttbr0 + 0x2000, 9), (changes + 4, jumps));
+        assert_eq!(mmu.spaces(), 4);
         // A TLBI that names all of the regime empties it, and so does a
         // change of a control.
         mmu.flush_regime(Regime::El10);
-        assert_eq!(mmu.jump_changes(), jumps + 2);
+        assert_eq!(mmu.jump_changes(), jumps + 1);
         mmu.flush();
-        assert_eq!(mmu.jump_changes(), jumps + 3);
+        assert_eq!(mmu.jump_changes(), jumps + 2);
         state.system.regs[reg::MAIR_EL1] = 0x44;
         state.system.regs[reg::TTBR0_EL1] = ttbr0 | 3 << 48;
         mmu.sync(&state);
-        assert_eq!(mmu.jump_changes(), jumps + 5);
+        assert_eq!(mmu.jump_changes(), jumps + 3);
     }
 
     /// Card #2990: an invalidation that names pages or an ASID says what the
@@ -2642,12 +2652,19 @@ mod tests {
         // Each is a change, so that no miss is served across it.
         assert_eq!((mmu.changes(), mmu.jump_changes()), (changes + 4, jumps));
         mmu.forget_jump_drops();
-        // A range without a granule, one past the limit, a regime, and the
-        // ASID of the regime that does not run.
+        // A range past the limit takes every entry of the TLB, and of the
+        // jump cache its own pages (card #3048).
+        let (flushes, changes) = (mmu.flushes(), mmu.changes());
+        mmu.flush_range(Regime::El10, 1 << 46 | 3 << 44 | page, None);
+        assert_eq!(mmu.jump_drops(), [pages(page, 1 << 16)]);
+        assert_eq!((mmu.flushes(), mmu.changes()), (flushes + 1, changes + 1));
+        assert_eq!(mmu.jump_changes(), jumps);
+        mmu.forget_jump_drops();
+        // A range without a granule, a regime, and the ASID of the regime
+        // that does not run.
         type Drop = fn(&mut Mmu);
-        let whole: [Drop; 4] = [
+        let whole: [Drop; 3] = [
             |mmu| mmu.flush_range(Regime::El10, 0, None),
-            |mmu| mmu.flush_range(Regime::El10, 1 << 46 | 3 << 44, None),
             |mmu| mmu.flush_regime(Regime::El10),
             |mmu| mmu.flush_asid(Regime::El20, 7),
         ];
@@ -2720,8 +2737,9 @@ mod tests {
         // the jump cache, which has the tag, does not empty.
         assert_eq!(mmu.changes(), changes + 7);
         assert_eq!((mmu.flushes(), mmu.jump_changes()), (flushes, jumps));
-        // Another value of the permission register drops both.
-        state.gxf.perm[crate::gxf::perm::EL1] = 0x1;
+        // Another value of the permission register, without the right to
+        // execute, drops both.
+        state.gxf.perm[crate::gxf::perm::EL1] = 0x2;
         mmu.sync(&state);
         assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
         assert!(mmu.jump_changes() > jumps);
@@ -2733,6 +2751,52 @@ mod tests {
         assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
         mmu.page(&mut memory, va, Kind::Read).unwrap();
         assert_eq!(rights(&mmu), Some(normal));
+    }
+
+    /// Card #3048: a write of a permission register of SPRR drops the TLB,
+    /// and the jump cache only when a right to execute moves: at EL0, at the
+    /// privileged level, or at the guarded one, which may not be the state of
+    /// now but whose entries the jump cache holds too.
+    #[test]
+    fn new_rights_empty_the_jump_cache_when_one_to_execute_moves() {
+        use crate::gxf::{config, perm};
+        let va = 0x7f_0000_3000u64;
+        for guarded in [false, true] {
+            // The field of the leaf's index: `EL_RIGHTS` and `GL_RIGHTS`.
+            for (register, before, after, empties) in [
+                // EL1 r-x to --x, GL1 rw- to r--.
+                (perm::EL1, 0xdu64, 0x9u64, false),
+                // EL1 r-- to rw-, GL1 none.
+                (perm::EL1, 0x2, 0x3, false),
+                // EL1 r-x to r--.
+                (perm::EL1, 0x1, 0x2, true),
+                // EL1 r-- in both, GL1 none to r-x.
+                (perm::EL1, 0x2, 0x6, true),
+                // EL0 rw- to r--, then r-x to rw-.
+                (perm::EL0, 0x3, 0x2, false),
+                (perm::EL0, 0x5, 0x3, true),
+            ] {
+                let (mut memory, mut state) = mapped_sprr(va);
+                state.gxf.guarded = guarded;
+                state.gxf.perm[register] = before;
+                let mut mmu = Mmu::new(&state);
+                let _ = mmu.page(&mut memory, va, Kind::Read);
+                let (changes, jumps) = (mmu.changes(), mmu.jump_changes());
+                state.gxf.perm[register] = after;
+                mmu.sync(&state);
+                let case = format!("{register} {before:#x} {after:#x} guarded {guarded}");
+                assert_eq!(mmu.entries(), 0, "{case}");
+                assert_eq!(mmu.changes(), changes + 1, "{case}");
+                assert_eq!(mmu.jump_changes(), jumps + u64::from(empties), "{case}");
+            }
+        }
+        // SPRR off: the rights come from the fixed function.
+        let (_, mut state) = mapped_sprr(va);
+        let mut mmu = Mmu::new(&state);
+        let jumps = mmu.jump_changes();
+        state.gxf.sprr_config &= !config::EN;
+        mmu.sync(&state);
+        assert_eq!(mmu.jump_changes(), jumps + 1);
     }
 
     /// MR5 (card #2916): every invalidation reaches the entries of the
