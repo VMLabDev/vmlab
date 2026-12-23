@@ -17,10 +17,10 @@ use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
 use vmlab_hv_proto::machine::AppleRootRamDisk;
 use vmlab_hv_proto::machine::{
-    Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk, DiskBus, DiskFormat,
-    Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource, GpuMode, HyperV,
-    Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks, SerialPort,
-    SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
+    Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
+    DiskBus, DiskFormat, Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource,
+    GpuMode, HyperV, Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks,
+    SerialPort, SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
 };
 
 use crate::config::model::GpuMode as VmGpuMode;
