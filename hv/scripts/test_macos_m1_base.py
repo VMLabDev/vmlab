@@ -60,6 +60,10 @@ while True:
         if "pmset" in m["argv"][-1]:
             code = int(end == "sleeps")
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
+        if "DiagnosticReports" in m["argv"][-1]:
+            send(1, m["id"], b"  11 309\\n   1 409\\n")
+            code = int(end == "reports stay")
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
@@ -167,7 +171,7 @@ class Boots(unittest.TestCase):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.args.render = "/dev/dri/renderD9"
         ignore = self.root / ".gitignore"
-        for name in ["base.img", "making.img", "base.json", "making/", "pass-none.img", "pass-renderD9.img"]:
+        for name in ["base.img", "making.img", "base.json", "making/"]:
             with self.subTest(name=name):
                 ignore.write_text(f"/work/*\n!/work/{name}\n")
                 self.assertIn(name, BASE.make(self.args))
@@ -196,7 +200,7 @@ class Boots(unittest.TestCase):
         self.assertEqual(base.read_bytes(), b"composedbooted")
         self.assertEqual(base.stat().st_mode & 0o777, 0o400)
         self.assertEqual((self.root / "disk").read_bytes(), b"composed")
-        [facts] = json.loads((self.root / "work/base.json").read_text())
+        facts = json.loads((self.root / "work/base.json").read_text())
         loads = facts["loads"]
         self.assertEqual(loads, [["one", 1.0]] * 2 + [["one", 0.0]] * BASE.QUIET)
         self.assertIsNotNone(self.make("off"), "a base is not written over")
@@ -204,7 +208,8 @@ class Boots(unittest.TestCase):
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), base.read_bytes())
 
-    def test_the_second_pass_boots_the_disk_of_the_first_with_the_gpu_and_its_lock(self):
+    def test_each_boot_has_the_gpu_so_that_the_window_server_leaves_no_problem_report(self):
+        # Card #3050: without a GPU the window server aborts again and again, and the disk keeps the reports.
         self.args.render, self.args.lock = "/dev/dri/renderD9", self.root / "lock"
         held = []
         lock = BASE.lock
@@ -215,22 +220,51 @@ class Boots(unittest.TestCase):
 
         with mock.patch.object(BASE, "lock", watched):
             self.assertIsNone(self.make("off"))
-        self.assertEqual(held, [None, self.args.lock])
+            self.assertIsNone(self.make_user("off")[0])
+        self.assertEqual(held, [self.args.lock] * 2)
         work = self.root / "work"
-        self.assertEqual((work / "base.img").read_bytes(), b"composedbootedbooted")
-        self.assertEqual([path.name for path in work.glob("*.img")], ["base.img"])
-        displays = [json.loads((work / f"making/{log}/machine.json").read_text())["display"]
-                    for log in ["pass-none-1", "pass-renderD9-1"]]
-        self.assertNotIn("gpu", displays[0])
-        self.assertEqual(displays[1]["render_node"], "/dev/dri/renderD9")
+        self.assertEqual((work / "base.img").read_bytes(), b"composedbooted")
+        logs = sorted(work.glob("making*/*/machine.json"))
+        self.assertEqual([log.parent.name for log in logs], ["make-1", "user-1"])
+        for log in logs:
+            self.assertEqual(json.loads(log.read_text())["display"]["render_node"], "/dev/dri/renderD9", log)
 
-    def test_the_private_name_reaches_the_gpu_pass_and_no_file_or_output(self):
+    def test_the_problem_reports_of_the_making_are_counted_and_do_not_stay_on_the_disk(self):
+        self.assertIsNone(self.make("off"))
+        facts = json.loads((self.root / "work/base.json").read_text())
+        self.assertEqual(facts["window_server_reports"], {"309": 11, "409": 1})
+        self.args.work = self.root / "stay"
+        self.assertIn("no boot made a base", self.make("reports stay"))
+        # The script itself, on a folder of the test.
+        reports = self.root / "reports"
+        script = BASE.REPORTS[-1].replace("/Library/Logs/DiagnosticReports", str(reports))
+        run = lambda: subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual((run().returncode, run().stdout), (0, ""))
+        (reports / "Retired").mkdir(parents=True)
+        for name, kind in [("WindowServer-1.ips", 309), ("Retired/WindowServer-2.ips", 309),
+                           ("WindowServer_3.ips", 409), ("configd-4.ips", 309)]:
+            (reports / name).write_text(f'{{"app_name":"x","bug_type":"{kind}","os_version":"y"}}\n{{}}\n')
+        (reports / "WindowServer_5.spin").write_text("text\n")
+        done = run()
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["2", "309", "1", "409"]))
+        self.assertEqual([path.name for path in reports.rglob("*") if path.is_file()], ["configd-4.ips"])
+
+    def test_the_verbs_that_boot_take_a_gpu(self):
+        common = ["--work", "w", "--hv", "h", "--set", "s"]
+        seen = {}
+        for verb, more in [("make", ["--disk", "d"]), ("user", []), ("warm", ["--render", "software"])]:
+            keep = lambda args, verb=verb: seen.update({verb: args.render})
+            with mock.patch.object(BASE, verb, keep), mock.patch.object(sys, "argv", ["base", verb, *common, *more]):
+                BASE.main()
+        self.assertEqual(seen, {"make": "software", "user": "software", "warm": "software"})
+
+    def test_the_private_name_reaches_the_boot_with_a_gpu_and_no_file_or_output(self):
         self.args.render, self.args.host_config = "/dev/dri/renderD9", self.root / "host.wcl"
         self.args.host_config.write_text('host {\n  # pmp_clpc_name = "XXX"\n  apple { pmp_clpc_name = "ZQZ" }\n}\n')
         seen, output = self.root / "seen", io.StringIO()
         with mock.patch.dict(os.environ, FAKE_END="off", FAKE_NAME=str(seen)), contextlib.redirect_stdout(output):
             self.assertIsNone(BASE.make(self.args))
-        self.assertEqual(seen.read_text().split(), ["none", "ZQZ"])
+        self.assertEqual(seen.read_text().split(), ["ZQZ"])
         self.assertNotIn("ZQZ", output.getvalue())
         left = [path for path in (self.root / "work").rglob("*") if path.is_file()]
         self.assertIn("machine.json", [path.name for path in left])
@@ -337,11 +371,11 @@ class Boots(unittest.TestCase):
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2
-        for end in ["exit", "panic", "hang", "sleeps"]:
+        for end in ["exit", "panic", "hang", "sleeps", "reports stay"]:
             self.args.work = self.root / end
             self.assertIn("no boot made a base", self.make(end))
             logs = sorted(log.name for log in (self.args.work / "making").iterdir())
-            self.assertEqual(logs, ["pass-none-1", "pass-none-2"])
+            self.assertEqual(logs, ["make-1", "make-2"])
             self.assertEqual(list(self.args.work.glob("*.img")), [], end)
 
 

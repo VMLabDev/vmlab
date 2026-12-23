@@ -259,6 +259,18 @@ impl SubmissionTime {
     pub fn budget_ns(self) -> u64 {
         self.device_ns.unwrap_or(self.host_ns)
     }
+
+    /// The time of a render whose submission of this time came after those
+    /// of `before` (G448).
+    pub fn after(self, before: Self) -> Self {
+        Self {
+            host_ns: self.host_ns.saturating_add(before.host_ns),
+            device_ns: self
+                .device_ns
+                .zip(before.device_ns)
+                .map(|(a, b)| a.saturating_add(b)),
+        }
+    }
 }
 
 /// The nanoseconds between two timestamps of the device (#1928, F2 of
