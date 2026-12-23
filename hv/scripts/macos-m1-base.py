@@ -586,7 +586,7 @@ def main():
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
-    verb.add_argument("--host-config", type=Path, help="a private host configuration: its pmp_clpc_name, for the GPU pass")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
     verb.set_defaults(action=make)
     verb = verbs.add_parser("user", help="make a disk with a throwaway administrator from the base")
     boots(verb)
