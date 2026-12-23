@@ -375,7 +375,9 @@ impl Tx<'_> {
             if !(2..=3).contains(&c) || projected {
                 return Err(format!("component {c} of the position"));
             }
-            if !matches!(at, Where::Center) {
+            // G371 (card #3002): with one sample a pixel, the centroid and
+            // the sample are at the centre.
+            if !matches!(at, Where::Center) && self.bindings.samples > 1 {
                 return Err("the position away from the centre".into());
             }
             return Ok(self.frag_coord_component(c));

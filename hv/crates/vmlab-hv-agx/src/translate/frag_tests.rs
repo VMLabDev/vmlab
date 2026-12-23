@@ -1004,6 +1004,29 @@ fn a_tile_load_at_a_pair_that_an_iterator_wrote_is_at_its_own_pixel() {
     );
 }
 
+/// G371 (card #3002): with one sample a pixel, the centroid is the centre,
+/// so the z and w of the position there are those at the centre. With four
+/// samples they stay refused. The word is [`ITER_CF0`] with the centroid in
+/// bits 48 and 49.
+#[test]
+fn the_position_at_the_centroid_of_a_pixel_of_one_sample_is_at_the_centre() {
+    const ITER_CENTROID: &str = "2181000000000200";
+    let mut b = bindings(vec![
+        CfBinding {
+            offset: 2,
+            ..linear(0, crate::translate::SLOT_POS, 2)
+        },
+        linear(2, VAR0, 2),
+    ]);
+    let got = run(&b, &[ITER_CENTROID, STORE], 0, 5, 3);
+    assert_eq!(got, run(&b, &[ITER_CF0, STORE], 0, 5, 3));
+    assert_eq!(&got[..2], &[0.5, 1.0]);
+    b.samples = 4;
+    let program = from_parts(&hex(&[ITER_CENTROID, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.to_string().contains("away from the centre"), "{e}");
+}
+
 /// Card #2918 (GPU YC12): a sample at `auto_lod` through a sampler of
 /// unnormalised coordinates is at the explicit level 0, the one level such
 /// a sampler has; Vulkan allows no implicit level with it. The first word
