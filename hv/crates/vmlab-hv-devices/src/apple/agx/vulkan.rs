@@ -556,6 +556,12 @@ impl VulkanRenderer {
         self.kernel_parts
     }
 
+    /// How many storage images of compute jobs are kept, once the device is
+    /// open (card #3001).
+    pub fn kept_images(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.kept_images.len())
+    }
+
     /// How many kernel pipelines are cached, once the device is open.
     pub fn cached_kernels(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.kernels.len())
@@ -808,6 +814,10 @@ impl Renderer for VulkanRenderer {
         self.kernels.clear();
         self.shaders.clear();
         self.streams.clear();
+        if let Some(gpu) = self.gpu.as_mut() {
+            // SAFETY: no command is pending: each job waits for its own.
+            unsafe { gpu.drop_kept_images() };
+        }
     }
 }
 
@@ -2700,6 +2710,9 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    /// The storage images of the compute jobs so far (card #3001, GD7: a
+    /// cache).
+    kept_images: kernels::KeptImages,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
     /// tile (GZ9b).
@@ -3569,6 +3582,7 @@ impl Gpu {
                 depth_bias2,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
+                kept_images: kernels::KeptImages::default(),
                 limits,
                 local_read,
                 features,
@@ -10023,6 +10037,7 @@ impl Drop for Gpu {
         // every handle is of this device and instance.
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.drop_kept_images();
             for pipeline in self
                 .pipelines
                 .values()

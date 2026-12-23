@@ -270,6 +270,30 @@ pub struct Miptree {
     pub metadata: Option<Metadata>,
 }
 
+/// The rows of a band of a linear image ([`Miptree::bands`]).
+const LINEAR_BAND: u32 = 16;
+
+/// Rows of one layer of a level: where the bytes of their elements are in
+/// guest memory, from the image's address, and in the level's host form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Band {
+    pub layer: u32,
+    pub rows: std::ops::Range<u32>,
+    pub guest: std::ops::Range<usize>,
+    pub host: std::ops::Range<usize>,
+}
+
+/// The rows of a level in bands ([`Miptree::bands`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bands {
+    level: u32,
+    /// The bytes of a row in the host form.
+    pub row: usize,
+    /// The offset of each element of a row ([`Miptree::columns`]).
+    columns: Vec<usize>,
+    pub list: Vec<Band>,
+}
+
 /// `u_minify`.
 fn minify(x: u32, level: u32) -> u32 {
     (x >> level).max(1)
@@ -824,14 +848,7 @@ impl Miptree {
         let mut host = 0usize;
         for (l, lv) in self.levels.iter().enumerate() {
             let row = lv.width_el as usize * bytes;
-            let (tw, th) = lv.tile;
-            let area = tw as usize * th as usize;
-            let columns: Vec<usize> = match self.shape.tiling {
-                Tiling::Linear => Vec::new(),
-                Tiling::Gpu | Tiling::Twiddled => (0..lv.width_el)
-                    .map(|x| ((x / tw) as usize * area + spread(x % tw) as usize) * bytes)
-                    .collect(),
-            };
+            let columns = self.columns(lv);
             for z in 0..lv.layers {
                 for y in 0..lv.height_el {
                     // Column 0 of the row: its part is 0.
@@ -840,6 +857,83 @@ impl Miptree {
                     host += row;
                 }
             }
+        }
+    }
+
+    /// The rows of level `level` in bands, each of them the rows whose
+    /// elements lie in one run of guest memory that no other band's elements
+    /// lie in: a row of tiles, or [`LINEAR_BAND`] rows of a linear image
+    /// (card #3001).
+    pub fn bands(&self, level: u32) -> Bands {
+        let lv = &self.levels[level as usize];
+        let bytes = self.shape.pixel_bytes() as usize;
+        let row = lv.width_el as usize * bytes;
+        let (tw, th) = lv.tile;
+        let area = tw as usize * th as usize;
+        let columns = self.columns(lv);
+        let (high, run) = match self.shape.tiling {
+            Tiling::Linear => (LINEAR_BAND, 0),
+            Tiling::Gpu | Tiling::Twiddled => {
+                (th, lv.stride_el.div_ceil(tw) as usize * area * bytes)
+            }
+        };
+        let mut list = Vec::new();
+        let mut host = 0;
+        for layer in 0..lv.layers {
+            for y in (0..lv.height_el).step_by(high as usize) {
+                let rows = y..(y + high).min(lv.height_el);
+                let start = self.offset(level, layer, 0, y) as usize;
+                let end = match self.shape.tiling {
+                    Tiling::Linear => self.offset(level, layer, 0, rows.end - 1) as usize + row,
+                    Tiling::Gpu | Tiling::Twiddled => start + run,
+                };
+                let len = rows.len() * row;
+                list.push(Band {
+                    layer,
+                    rows,
+                    guest: start..end.min(self.size as usize),
+                    host: host..host + len,
+                });
+                host += len;
+            }
+        }
+        Bands {
+            level,
+            row,
+            columns,
+            list,
+        }
+    }
+
+    /// The host form of `band` from `guest`, the image's span: `host` is the
+    /// band's own bytes of the level's host form.
+    pub fn band_to_host(&self, bands: &Bands, band: &Band, guest: &[u8], host: &mut [u8]) {
+        let element = self.shape.pixel_bytes();
+        for (y, row) in band.rows.clone().zip(host.chunks_exact_mut(bands.row)) {
+            let start = self.offset(bands.level, band.layer, 0, y) as usize;
+            gather_row(element, &guest[start..], &bands.columns, row);
+        }
+    }
+
+    /// Put `row`, the host form of row `y` of `band`, into `guest`, the
+    /// image's span; the padding stays as it was.
+    pub fn row_to_guest(&self, bands: &Bands, band: &Band, y: u32, row: &[u8], guest: &mut [u8]) {
+        let start = self.offset(bands.level, band.layer, 0, y) as usize;
+        let element = self.shape.pixel_bytes();
+        scatter_row(element, row, &bands.columns, &mut guest[start..]);
+    }
+
+    /// The offset of each element of a row of `lv` from the row's start,
+    /// none where the row is one run of bytes.
+    fn columns(&self, lv: &Level) -> Vec<usize> {
+        let bytes = self.shape.pixel_bytes() as usize;
+        let (tw, th) = lv.tile;
+        let area = tw as usize * th as usize;
+        match self.shape.tiling {
+            Tiling::Linear => Vec::new(),
+            Tiling::Gpu | Tiling::Twiddled => (0..lv.width_el)
+                .map(|x| ((x / tw) as usize * area + spread(x % tw) as usize) * bytes)
+                .collect(),
         }
     }
 

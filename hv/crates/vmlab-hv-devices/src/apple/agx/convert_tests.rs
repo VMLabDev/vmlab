@@ -103,14 +103,7 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         .into_iter()
         .chain([Element::block(8, 4, 4), Element::block(16, 4, 4)])
         .chain([Element::block(16, 8, 5), Element::block(8, 8, 4)]);
-    let sizes = [
-        (1, 1),
-        (3, 70),
-        (16, 16),
-        (33, 17),
-        (64, 64),
-        (100, 37),
-    ];
+    let sizes = [(1, 1), (3, 70), (16, 16), (33, 17), (64, 64), (100, 37)];
     let mut converted = 0;
     // The bytes of every image, and what is in guest memory before it is
     // written back: each byte differs. Made once and no byte is looked at
