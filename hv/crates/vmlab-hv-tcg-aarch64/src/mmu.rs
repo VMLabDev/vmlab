@@ -983,6 +983,22 @@ const TLBI_PAGE_BITS: u64 = (1 << 44) - 1;
 /// block of 2 MiB of the 4K granule.
 const RANGE_PAGES: u64 = 512;
 
+/// What an invalidation takes from the jump cache of the JIT, which holds
+/// translations of instruction fetches beside the TLB (card #2990). It names
+/// at least what the TLB drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpDrop {
+    /// The entries fetched through a mapping that holds one of the `count`
+    /// pages of 4K from the page number `page`, of every ASID.
+    Pages { page: u64, count: u64 },
+    /// The entries of one ASID, of both guarded states. The global ones of
+    /// that ASID go too, more than must.
+    Asid(u16),
+}
+
+/// The most `JumpDrop`s that wait for the jump cache. One more empties it.
+const JUMP_DROPS: usize = 64;
+
 /// The first address and the count of 4K pages of the argument of a `TLBI`
 /// by range (`Mmu::flush_range`). `None`: TG is 0, which names no granule.
 pub fn range_of(argument: u64) -> Option<(u64, u64)> {
@@ -1049,6 +1065,10 @@ pub struct Mmu {
     /// ASID and nothing else (card J10): an entry of the jump cache is
     /// tagged with its ASID, as an entry of the TLB is, and stays.
     spaces: u64,
+    /// What the jump cache still has to drop (card #2990), and the changes
+    /// of `changes` that were put there.
+    jump_drops: Vec<JumpDrop>,
+    parts: u64,
     /// The flushes of every entry of the TLB (`flush`), for the measurement
     /// of MR5 (phase macos-m1, card MC6).
     flushes: u64,
@@ -1087,6 +1107,8 @@ impl Mmu {
             asid: controls.asid(),
             changes: 0,
             spaces: 0,
+            jump_drops: Vec::with_capacity(JUMP_DROPS),
+            parts: 0,
             flushes: 0,
             mapping: None,
             fast: None,
@@ -1215,14 +1237,39 @@ impl Mmu {
 
     /// The count of changes of the translation that the jump cache of the
     /// JIT must be emptied for (3e DESIGN.md H6, card J10): every change but
-    /// a new table base that comes with a new ASID, and a change of the
-    /// guarded state (`flip`). The jump cache tags its entries with the ASID
-    /// and the guarded state (`jump_space`), so that a change of either
+    /// a new table base that comes with a new ASID, a change of the
+    /// guarded state (`flip`), and an invalidation that `jump_drops` holds.
+    /// The jump cache tags its entries with the ASID and the guarded state
+    /// (`jump_space`), so that a change of either
     /// keeps the entries of the others, as the TLB keeps its own. A new base
     /// under the same ASID cannot be told apart and empties it.
     #[inline]
     pub fn jump_changes(&self) -> u64 {
-        self.changes - self.spaces
+        self.changes - self.spaces - self.parts
+    }
+
+    /// The parts of the jump cache that invalidations named since the last
+    /// `forget_jump_drops`. The jump cache drops them, or is emptied, before
+    /// compiled code or a lookup reads it again.
+    #[inline(always)]
+    pub fn jump_drops(&self) -> &[JumpDrop] {
+        &self.jump_drops
+    }
+
+    /// The jump cache dropped what `jump_drops` holds.
+    #[inline]
+    pub fn forget_jump_drops(&mut self) {
+        self.jump_drops.clear();
+    }
+
+    /// The translation changed, and the jump cache has to drop `drop` and no
+    /// more. With no room for it `jump_changes` moves, which empties it.
+    fn change_part(&mut self, drop: JumpDrop) {
+        self.changes += 1;
+        if self.jump_drops.len() < JUMP_DROPS {
+            self.jump_drops.push(drop);
+            self.parts += 1;
+        }
     }
 
     /// The changes that kept the jump cache (`jump_changes`).
@@ -1433,6 +1480,15 @@ impl Mmu {
         let offset = va & 0xfff;
         (allows(entry.flags as u8, need) && offset + bytes <= 0x1000)
             .then_some((entry.phys | offset, entry.flags as u8))
+    }
+
+    /// The physical address of the instruction at `pc`, which is a multiple
+    /// of 4, when the TLB holds its page with one of the bits `need`, and
+    /// log2 of the size of the mapping of the page.
+    #[inline(always)]
+    pub fn hit_fetch(&self, pc: u64, need: u8) -> Option<(u64, u8)> {
+        let entry = self.tlbs[0].lookup(pc >> PAGE_BITS, self.asid)?;
+        allows(entry.flags as u8, need).then_some((entry.phys | (pc & 0xfff), entry.span))
     }
 
     /// The entry of the TLB of the regime of now for the page of `va` under
@@ -1741,8 +1797,18 @@ impl Mmu {
     /// argument: the address bits 55 to 12 in its bits 43 to 0. `asid`: only
     /// the global entries and those of this ASID.
     pub fn flush_page(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
+        self.drop_page(regime, argument, asid);
+        // Without the ASID and the regime: more goes than must.
+        self.change_part(JumpDrop::Pages {
+            page: argument & TLBI_PAGE_BITS,
+            count: 1,
+        });
+    }
+
+    /// `flush_page` for the TLBs, without the change that the jump cache
+    /// hears of.
+    fn drop_page(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
         let slot = self.slot(regime);
-        self.changes += 1;
         if slot == 0 {
             let asid = asid.map(|asid| self.asid_of(asid));
             self.tlbs[0].flush_page(argument, TLBI_PAGE_BITS, asid);
@@ -1782,8 +1848,12 @@ impl Mmu {
         }
         for page in 0..pages {
             let va = first.wrapping_add(page << PAGE_BITS);
-            self.flush_page(regime, (va >> PAGE_BITS) & TLBI_PAGE_BITS, asid);
+            self.drop_page(regime, (va >> PAGE_BITS) & TLBI_PAGE_BITS, asid);
         }
+        self.change_part(JumpDrop::Pages {
+            page: (first >> PAGE_BITS) & TLBI_PAGE_BITS,
+            count: pages,
+        });
     }
 
     /// Drop the entries of an ASID that are not global.
@@ -1795,7 +1865,7 @@ impl Mmu {
             return;
         }
         let asid = self.asid_of(asid);
-        self.changes += 1;
+        self.change_part(JumpDrop::Asid(asid));
         self.tlbs[0].flush_asid(asid);
         // Only the set of that ASID holds its entries (`sync`).
         if let Some(fast) = &mut self.fast {
@@ -2529,15 +2599,70 @@ mod tests {
             (changes + 4, jumps + 1)
         );
         assert_eq!(mmu.spaces(), 3);
-        // Every TLBI empties it, and so does a change of a control.
-        mmu.flush_page(Regime::El10, va >> 12 | 9 << 48, Some(9));
+        // A TLBI that names all of the regime empties it, and so does a
+        // change of a control.
+        mmu.flush_regime(Regime::El10);
         assert_eq!(mmu.jump_changes(), jumps + 2);
-        mmu.flush_asid(Regime::El10, 9);
+        mmu.flush();
         assert_eq!(mmu.jump_changes(), jumps + 3);
         state.system.regs[reg::MAIR_EL1] = 0x44;
         state.system.regs[reg::TTBR0_EL1] = ttbr0 | 3 << 48;
         mmu.sync(&state);
         assert_eq!(mmu.jump_changes(), jumps + 5);
+    }
+
+    /// Card #2990: an invalidation that names pages or an ASID says what the
+    /// jump cache drops, and one whose reach is not clear, or that finds no
+    /// room, empties it.
+    #[test]
+    fn an_invalidation_names_the_part_of_the_jump_cache_that_goes() {
+        let va = 0x7f_0000_3000u64;
+        let page = va >> 12;
+        let (_, state, _) = mapped(va, 0x4008_0000 | TABLE | AF | NOT_GLOBAL);
+        let mut mmu = Mmu::new(&state);
+        let (changes, jumps) = (mmu.changes(), mmu.jump_changes());
+        mmu.flush_page(Regime::El10, page | 9 << 48, Some(9));
+        // A range of 2 * 2^1 pages of 4K, and of 2^1 pages of 16K.
+        let base = |granule: u64, num: u64, shift: u32| granule << 46 | num << 39 | va >> shift;
+        mmu.flush_range(Regime::El10, base(1, 1, 12), None);
+        mmu.flush_range(Regime::El10, base(2, 0, 14), Some(7));
+        // TCR.AS is clear in this state: eight bits of the ASID.
+        let asid = mmu.asid_of(0x107);
+        mmu.flush_asid(Regime::El10, 0x107);
+        let pages = |page, count| JumpDrop::Pages { page, count };
+        assert_eq!(
+            mmu.jump_drops(),
+            [
+                pages(page, 1),
+                pages(page, 4),
+                pages(page & !3, 8),
+                JumpDrop::Asid(asid)
+            ]
+        );
+        // Each is a change, so that no miss is served across it.
+        assert_eq!((mmu.changes(), mmu.jump_changes()), (changes + 4, jumps));
+        mmu.forget_jump_drops();
+        // A range without a granule, one past the limit, a regime, and the
+        // ASID of the regime that does not run.
+        type Drop = fn(&mut Mmu);
+        let whole: [Drop; 4] = [
+            |mmu| mmu.flush_range(Regime::El10, 0, None),
+            |mmu| mmu.flush_range(Regime::El10, 1 << 46 | 3 << 44, None),
+            |mmu| mmu.flush_regime(Regime::El10),
+            |mmu| mmu.flush_asid(Regime::El20, 7),
+        ];
+        for (n, drop) in whole.into_iter().enumerate() {
+            drop(&mut mmu);
+            assert_eq!(mmu.jump_changes(), jumps + n as u64 + 1);
+            assert!(mmu.jump_drops().is_empty());
+        }
+        let jumps = mmu.jump_changes();
+        for _ in 0..JUMP_DROPS {
+            mmu.flush_page(Regime::El10, page, None);
+        }
+        assert_eq!(mmu.jump_changes(), jumps);
+        mmu.flush_page(Regime::El10, page + 1, None);
+        assert_eq!(mmu.jump_changes(), jumps + 1);
     }
 
     /// `mapped` at EL1 of `apple-m1` with SPRR on: the page of `va` can be

@@ -49,10 +49,18 @@ pub trait Store {
 /// Serve a miss of the jump cache at `pc` in the context `context` from
 /// `store` (3e card J10): the address of the code of its block of `key`,
 /// filled into the jump cache, or 0, and the run leaves with `LOOKUP`.
+/// `span`: the mapping that `pc` is fetched through (`jit::Jit::fill`).
 #[inline]
-pub fn serve<S: Store>(store: &S, jit: &jit::Jit, key: &S::Key, pc: u64, context: u64) -> u64 {
+pub fn serve<S: Store>(
+    store: &S,
+    jit: &jit::Jit,
+    key: &S::Key,
+    pc: u64,
+    context: u64,
+    span: u8,
+) -> u64 {
     match store.current(key).and_then(Block::code) {
-        Some(code) if jit.fill_shared(pc, context, &code) => code.address,
+        Some(code) if jit.fill_shared(pc, context, span, &code) => code.address,
         _ => 0,
     }
 }
@@ -281,10 +289,12 @@ impl Links {
 
     /// Make the link `pending` for the block whose code `to` is current, at
     /// `pc` in the context `key`, under the marks `marks`: when the block is
-    /// the one that the exit reached, in the same context and marks.
+    /// the one that the exit reached, in the same context and marks. `span`:
+    /// the mapping that `pc` is fetched through (`jit::Jit::fill`).
     /// `Some(code)`: the jump cache named the code `code`, which is not
     /// `to`, and the core reports it.
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn link(
         &mut self,
         jit: &mut jit::Jit,
@@ -293,6 +303,7 @@ impl Links {
         pc: u64,
         key: u64,
         marks: (u64, u64),
+        span: u8,
     ) -> Option<u64> {
         if self.marks != marks {
             return None;
@@ -309,7 +320,7 @@ impl Links {
             Pending::Lookup {
                 pc: target,
                 key: from_key,
-            } if target == pc && from_key == key => jit.fill(pc, key, to),
+            } if target == pc && from_key == key => jit.fill(pc, key, span, to),
             Pending::Verify {
                 pc: target,
                 key: from_key,
