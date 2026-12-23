@@ -1949,8 +1949,7 @@ impl<'a> Tx<'a> {
     pub(super) fn store_class(&self, format: u32, rt: u32) -> Class {
         let raw = match enum_name(crate::isa::FORMAT, format) {
             Some("i32") => self.bindings.float_targets.contains(&rt),
-            Some("i16") => self.bindings.half_targets.contains(&rt),
-            _ => false,
+            _ => self.is_raw_half(format, rt),
         };
         if raw {
             return Class::Float;
@@ -1958,15 +1957,19 @@ impl<'a> Tx<'a> {
         self.integer_class(format, rt)
     }
 
+    /// Whether an access of `format` is a raw `i16` one of a tile of 16-bit
+    /// floats ([`Bindings::half_targets`]).
+    pub(super) fn is_raw_half(&self, format: u32, rt: u32) -> bool {
+        enum_name(crate::isa::FORMAT, format) == Some("i16")
+            && self.bindings.half_targets.contains(&rt)
+    }
+
     /// G45: a raw `i16` access of a tile of 16-bit floats
     /// ([`Bindings::half_targets`]) is the half itself in a 16-bit
     /// register. In a 32-bit register it is the half's integer, which the
     /// output's float class does not hold: refused by name.
     pub(super) fn raw_halves(&self, format: u32, rt: u32, size: u8) -> Result<(), String> {
-        if size != 16
-            && enum_name(crate::isa::FORMAT, format) == Some("i16")
-            && self.bindings.half_targets.contains(&rt)
-        {
+        if size != 16 && self.is_raw_half(format, rt) {
             return Err(format!(
                 "an i16 access of render target {rt}, of 16-bit floats, with {size}-bit registers"
             ));

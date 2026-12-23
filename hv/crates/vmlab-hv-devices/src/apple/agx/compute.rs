@@ -921,34 +921,13 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
             c.image.level
         );
     }
-    write_changed(users, slot, at, &old_guest, &guest).map_err(what)?;
-    write_changed(users, slot, c.meta, &old_meta, &meta).map_err(what)?;
+    users
+        .write_changed(slot, at, &old_guest, &guest)
+        .map_err(|f| what(f.to_string()))?;
+    users
+        .write_changed(slot, c.meta, &old_meta, &meta)
+        .map_err(|f| what(f.to_string()))?;
     Ok(found.solid)
-}
-
-/// Write the runs of `new` that differ from `old`, the bytes at `at`.
-fn write_changed(
-    users: &mut UserVm,
-    slot: u32,
-    at: u64,
-    old: &[u8],
-    new: &[u8],
-) -> Result<(), String> {
-    let mut i = 0;
-    while i < new.len() {
-        if new[i] == old[i] {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < new.len() && new[i] != old[i] {
-            i += 1;
-        }
-        users
-            .write(slot, at + start as u64, &new[start..i])
-            .map_err(|f| f.to_string())?;
-    }
-    Ok(())
 }
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,

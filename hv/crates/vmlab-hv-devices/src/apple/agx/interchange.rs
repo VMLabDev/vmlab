@@ -10,7 +10,11 @@
 //! descriptor, linear or twiddled, whose first layer lies in a surface of
 //! layout 3 it has seen: a reader that expects Apple's bytes there. Each
 //! such reader is counted and logged at the first and at every power of
-//! ten after, so a broken assumption shows in the log with its count.
+//! ten after, so a broken assumption shows in the log with its count. So are
+//! two views of the model's own that do not agree (card #2998, notes N1 and
+//! N2 of the review of #2989): a GPU-tiled descriptor in a surface that is
+//! kept as rows, and two of layout 3 of the same address and sides of which
+//! one is rows and the other GPU-tiled. Their pictures are wrong.
 //!
 //! The spans are VAs of GPU contexts, kept without their context (the
 //! decoders do not know it): a reader of another context at the same VA
@@ -23,23 +27,49 @@ use std::sync::Mutex;
 pub const KEPT: usize = 64;
 
 struct State {
-    surfaces: u64,
-    readers: u64,
-    spans: VecDeque<(u64, u64)>,
+    counts: Counts,
+    surfaces: VecDeque<Surface>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    surfaces: 0,
-    readers: 0,
-    spans: VecDeque::new(),
+    counts: Counts {
+        surfaces: 0,
+        rows: 0,
+        readers: 0,
+        split: 0,
+    },
+    surfaces: VecDeque::new(),
 });
 
-/// The counts so far: the descriptors of layout 3 decoded, and the readers
-/// of another layout in one of their spans.
+/// A surface of layout 3 as one descriptor has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    pub address: u64,
+    /// Its image's span, 0 when not known.
+    pub bytes: u64,
+    /// The width and the height of its level 0.
+    pub sides: (u32, u32),
+    /// Kept as rows (`miptree::interchange`, the planes of G162), not in the
+    /// GPU-tiled layout.
+    pub rows: bool,
+}
+
+impl Surface {
+    fn holds(&self, address: u64) -> bool {
+        let end = self.address.saturating_add(self.bytes.max(1));
+        (self.address..end).contains(&address)
+    }
+}
+
+/// The counts so far: the descriptors of layout 3 decoded, those of them
+/// kept as rows, the readers of another layout in one of their spans, and
+/// the descriptors of layout 3 that do not agree with an earlier one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub surfaces: u64,
+    pub rows: u64,
     pub readers: u64,
+    pub split: u64,
 }
 
 fn logged(n: u64) -> bool {
@@ -50,45 +80,88 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A descriptor of layout 3 at `address`, `bytes` long (its image's span,
-/// 0 when not known), as `what` names it.
-pub fn surface(address: u64, bytes: u64, what: &str) {
-    let mut s = state();
-    s.surfaces += 1;
-    let n = s.surfaces;
-    let end = address.saturating_add(bytes.max(1));
-    if !s.spans.iter().any(|&(a, e)| a == address && e == end) {
-        if s.spans.len() == KEPT {
-            s.spans.pop_front();
-        }
-        s.spans.push_back((address, end));
-    }
-    drop(s);
-    if logged(n) {
-        log::info!(
-            "agx: {what} of layout 3 (Interchange) taken as the GPU-tiled layout (TR, G22): {n} so far"
-        );
+/// The name of the layout that a surface is kept in.
+fn form(rows: bool) -> &'static str {
+    if rows {
+        "rows (G240)"
+    } else {
+        "the GPU-tiled layout"
     }
 }
 
-/// A descriptor of `layout` whose first layer is at `address`, as `what`
-/// names it: whether it is linear or twiddled and lies in a surface of
-/// layout 3, counted and logged when it does. A GPU-tiled descriptor reads
-/// the model's own layout and is not counted.
-pub fn reader(address: u64, layout: u64, what: &str) -> bool {
-    if layout > 1 {
-        return false;
-    }
+/// A descriptor of layout 3 that has `new`, as `what` names it: whether an
+/// earlier one of the same address and sides has it in the other form,
+/// counted and logged when it does.
+pub fn surface(new: Surface, what: &str) -> bool {
     let mut s = state();
-    if !s.spans.iter().any(|&(a, e)| (a..e).contains(&address)) {
+    s.counts.surfaces += 1;
+    s.counts.rows += u64::from(new.rows);
+    let n = if new.rows {
+        s.counts.rows
+    } else {
+        s.counts.surfaces - s.counts.rows
+    };
+    let mut split = false;
+    if !s.surfaces.contains(&new) {
+        // The newest form of a surface is the one its next reader meets.
+        s.surfaces.retain(|old| {
+            let other = old.address == new.address && old.sides == new.sides;
+            let differs = other && old.rows != new.rows;
+            split |= differs;
+            !differs
+        });
+        if s.surfaces.len() == KEPT {
+            s.surfaces.pop_front();
+        }
+        s.surfaces.push_back(new);
+    }
+    s.counts.split += u64::from(split);
+    let splits = s.counts.split;
+    drop(s);
+    if logged(n) {
+        log::info!(
+            "agx: {what} of layout 3 (Interchange) kept as {} (TR, G22): {n} so far",
+            form(new.rows)
+        );
+    }
+    if split && logged(splits) {
+        log::warn!(
+            "agx: {what} of layout 3 at {:#x} takes the surface as {}, an earlier descriptor of the same sides as {}: one of the two pictures is wrong (N1 of #2989): {splits} so far",
+            new.address,
+            form(new.rows),
+            form(!new.rows)
+        );
+    }
+    split
+}
+
+/// A descriptor of `layout`, not 3, whose first layer is at `address`, as
+/// `what` names it: whether it lies in a surface of layout 3 whose bytes it
+/// does not read as the model keeps them, counted and logged when it does. A
+/// GPU-tiled descriptor reads the model's own layout, but for a surface that
+/// is kept as rows.
+pub fn reader(address: u64, layout: u64, what: &str) -> bool {
+    let mut s = state();
+    // The newest surface at the address: an older one can be gone.
+    let Some(rows) = s
+        .surfaces
+        .iter()
+        .rev()
+        .find(|k| k.holds(address))
+        .map(|k| k.rows)
+    else {
+        return false;
+    };
+    if layout > 1 && !rows {
         return false;
     }
-    s.readers += 1;
-    let n = s.readers;
+    s.counts.readers += 1;
+    let n = s.counts.readers;
     drop(s);
     if logged(n) {
         log::warn!(
-            "agx: {what} of layout {layout} at {address:#x} reads a surface the model laid out as layout 3 in its own layout (TR, G22): {n} so far"
+            "agx: {what} of layout {layout} at {address:#x} reads a surface of layout 3 that the model keeps as {}: its picture is wrong (TR, G22): {n} so far",
+            form(rows)
         );
     }
     true
@@ -96,9 +169,5 @@ pub fn reader(address: u64, layout: u64, what: &str) -> bool {
 
 /// The counts so far.
 pub fn counts() -> Counts {
-    let s = state();
-    Counts {
-        surfaces: s.surfaces,
-        readers: s.readers,
-    }
+    state().counts
 }

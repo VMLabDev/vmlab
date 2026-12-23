@@ -229,7 +229,13 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
     }
     let tree = image.miptree()?;
     if s.get("Layout") == super::miptree::INTERCHANGE {
-        super::interchange::surface(image.address, tree.size, "a written image");
+        let surface = super::interchange::Surface {
+            address: image.address,
+            bytes: tree.size,
+            sides: (image.shape.width, image.shape.height),
+            rows: image.shape.tiling == Tiling::Linear,
+        };
+        super::interchange::surface(surface, "a written image");
     } else {
         super::interchange::reader(image.address, s.get("Layout"), "a written image");
     }
@@ -635,16 +641,22 @@ impl WrittenImage {
 
     /// The host copy of the view from `guest`, the image's span.
     pub fn view_from(&self, tree: &Miptree, guest: &[u8]) -> Vec<u8> {
-        let host = tree.to_host(guest);
+        let mut host = tree.to_host(guest);
         let (at, len) = self.view_range(tree);
-        host[at..at + len].to_vec()
+        host.truncate(at + len);
+        host.drain(..at);
+        host
     }
 
     /// Write the host copy `view` back into `guest`, the image's span, in
     /// its layout: the other levels and the padding keep their bytes.
     pub fn write_back(&self, tree: &Miptree, guest: &mut [u8], view: &[u8]) {
-        let mut host = tree.to_host(guest);
         let (at, len) = self.view_range(tree);
+        if (at, len) == (0, tree.host_size() as usize) {
+            tree.to_guest(&view[..len], guest);
+            return;
+        }
+        let mut host = tree.to_host(guest);
         host[at..at + len].copy_from_slice(&view[..len]);
         tree.to_guest(&host, guest);
     }
@@ -724,6 +736,7 @@ pub fn texel_format(
         2 => ChannelKind::Uint,
         3 => ChannelKind::Sint,
         4 => ChannelKind::Float,
+        5 if channels == 0x32 && !srgb => ChannelKind::Extended,
         k => return Err(format!("an image by address of type {k}")),
     };
     let ch = |bits: &[u32]| {
@@ -739,7 +752,22 @@ pub fn texel_format(
         }
         Encoding::Channels(out)
     };
+    // G282 (card #2997): the wide extended range format (`xr.rs`), ten bits
+    // in the high ones of each 16, alpha last.
+    let extended = || {
+        Encoding::Channels(std::array::from_fn(|m| {
+            Some(Channel {
+                kind: match m {
+                    3 => ChannelKind::ExtendedAlpha,
+                    _ => ck,
+                },
+                bits: 10,
+                shift: 16 * m as u32 + 6,
+            })
+        }))
+    };
     let (bytes, encoding) = match (channels, kind) {
+        (0x32, 5) => (8, extended()),
         (0x00, _) => (1, ch(&[8])),
         (0x0a, _) => (2, ch(&[8, 8])),
         (0x28, _) => (4, ch(&[8, 8, 8, 8])),

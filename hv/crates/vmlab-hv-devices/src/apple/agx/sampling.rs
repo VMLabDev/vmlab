@@ -45,8 +45,8 @@
 //! What the renderer does not sample is refused by name (GD8): a depth
 //! comparison of a multisampled texture or of a format that is not a depth
 //! format, unnormalised coordinates off the edge or the border wrap or
-//! with a comparison, the `XR` type but for the two planes of G162, the
-//! 16-bit packed
+//! with a comparison, the `XR` type but for the two planes of G162 and the
+//! wide form of G281, the 16-bit packed
 //! channels with one-bit alpha of a type other than unorm, the emulated R32G32B32, a custom border on
 //! a shader that samples more than one texture (which texture a sampler
 //! pairs with is not in the interface) or under a swizzle, and a texture
@@ -132,6 +132,9 @@ pub enum Decoded {
     /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), joined to
     /// four half floats by [`join_xr_planes`].
     PlanesXr10A8,
+    /// The wide extended range format of [`super::xr`] (G281), each channel
+    /// as a half float.
+    Xr10Wide,
 }
 
 impl Decoded {
@@ -143,7 +146,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420 => 4,
-            Decoded::PlanesXr10A8 => 8,
+            Decoded::PlanesXr10A8 | Decoded::Xr10Wide => 8,
         }
     }
 
@@ -159,6 +162,7 @@ impl Decoded {
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420 => join_planes(host, tree.shape.width as usize),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
+            Decoded::Xr10Wide => widen_xr10(host),
         }
     }
 }
@@ -191,11 +195,25 @@ pub fn join_planes(host: &[u8], width: usize) -> Vec<u8> {
 pub fn join_xr_planes(host: &[u8]) -> Vec<u8> {
     let (colour, alpha) = host.split_at(host.len() / 5 * 4);
     let mut out = Vec::with_capacity(alpha.len() * 8);
+    let tables = super::xr::Tables::get();
     for (word, a) in colour.as_chunks::<4>().0.iter().zip(alpha) {
-        let [r, g, b, a] = super::xr::rgba(*word, *a);
-        out.extend_from_slice(&super::xr::halves([b, g, r, a]));
+        // Red and blue change places, half floats 0 and 2.
+        let [r0, r1, g0, g1, b0, b1, a0, a1] = tables.halves(*word, *a);
+        out.extend_from_slice(&[b0, b1, g0, g1, r0, r1, a0, a1]);
     }
     out
+}
+
+/// G281 (card #2997): the host form of an image of the wide extended range
+/// format, each pixel as the half floats of its channels, in their order in
+/// memory.
+pub fn widen_xr10(host: &[u8]) -> Vec<u8> {
+    let tables = super::xr::Tables::get();
+    host.as_chunks::<8>()
+        .0
+        .iter()
+        .flat_map(|texel| tables.wide_halves(*texel))
+        .collect()
 }
 
 /// The host form of an image of 8-bit unorm channels as 16-bit unorm
@@ -299,11 +317,18 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     use vk::Format as F;
     let srgb = t.srgb;
     let k = t.kind;
-    if k == 5 && t.channels == super::texture::PLANES_XR10A8 && !srgb {
-        // G162: the two planes joined on the host CPU.
+    // Converted on the host CPU: the two planes of G162 joined, and the wide
+    // form of G281.
+    let extended = match t.channels {
+        _ if k != 5 || srgb => Option::None,
+        super::texture::PLANES_XR10A8 => Some(Decoded::PlanesXr10A8),
+        0x32 => Some(Decoded::Xr10Wide),
+        _ => Option::None,
+    };
+    if extended.is_some() {
         return Ok(HostFormat {
             format: F::R16G16B16A16_SFLOAT,
-            decoded: Some(Decoded::PlanesXr10A8),
+            decoded: extended,
             chans: [Float(16); 4],
             host_channel: HOST_CHANNEL_IDENTITY,
         });

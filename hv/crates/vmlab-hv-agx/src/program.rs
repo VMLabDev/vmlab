@@ -153,21 +153,60 @@ pub fn decode_program(
 /// read (in a binary of Mesa's the preamble follows the main program), and
 /// code that ends with no stop in `code` is refused.
 pub fn decode_run(code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
-    let mut out = Vec::new();
-    let mut offset = 0;
-    let mut open = 0;
-    while offset < code.len() {
-        let ins =
-            decode_one(code, offset).map_err(|source| ProgramError::Decode { part, source })?;
-        offset += ins.len();
-        open = selections(open, &ins);
-        let stop = ins.op == Op::Stop && !conditional_stop(code, offset, open);
-        out.push(ins);
-        if stop {
-            return Ok(out);
-        }
+    RunDecoder::default().decode(code, part)
+}
+
+/// The most bytes [`decode_one`] looks at.
+const WINDOW: usize = 16;
+
+/// [`decode_run`] of code that is read a piece at a time (card #2998): a
+/// refusal keeps the instructions decoded so far, and the next call, with
+/// the same bytes and more after them, goes on behind them. The result is
+/// that of [`decode_run`] on all the bytes: what is kept is what no byte
+/// past the end of `code` could have changed.
+#[derive(Debug, Default)]
+pub struct RunDecoder {
+    out: Vec<Instr>,
+    offset: usize,
+    open: u32,
+}
+
+impl RunDecoder {
+    /// Decode `code`, which starts with the bytes of the calls before.
+    pub fn decode(&mut self, code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
+        // The last place whose instructions before it, and the look past a
+        // `stop` among them, had a whole window of bytes.
+        let mut sure = (self.out.len(), self.offset, self.open);
+        let refusal = loop {
+            if self.offset + WINDOW <= code.len() {
+                sure = (self.out.len(), self.offset, self.open);
+            }
+            if self.offset >= code.len() {
+                break ProgramError::NoStop { part };
+            }
+            let ins = match decode_one(code, self.offset) {
+                Ok(ins) => ins,
+                Err(source) => break ProgramError::Decode { part, source },
+            };
+            self.offset += ins.len();
+            self.open = selections(self.open, &ins);
+            let stop = ins.op == Op::Stop && !conditional_stop(code, self.offset, self.open);
+            self.out.push(ins);
+            if stop {
+                return Ok(std::mem::take(&mut self.out));
+            }
+        };
+        self.out.truncate(sure.0);
+        (self.offset, self.open) = (sure.1, sure.2);
+        Err(refusal)
     }
-    Err(ProgramError::NoStop { part })
+
+    /// After a decode that found the end: how many bytes of the code the
+    /// result depends on. The look past the last `stop` reads bytes only
+    /// where a selection is open.
+    pub fn read(&self) -> usize {
+        self.offset + if self.open > 0 { WINDOW } else { 0 }
+    }
 }
 
 #[cfg(test)]
@@ -223,6 +262,43 @@ mod tests {
             ops(&format!("{open}8800{pop}8800{pop}ffff")),
             [Op::IfIcmp, Op::Stop, Op::PopExec, Op::Stop]
         );
+    }
+
+    /// Card #2998: code read a piece at a time decodes as the whole does,
+    /// wherever the pieces end, also between a `stop` under an open `if` and
+    /// the `pop_exec` that says it goes on, and in code that is refused.
+    #[test]
+    fn a_run_read_in_pieces_is_the_run_of_the_whole() {
+        let (mov, open, pop) = ("7e0184098000", "520800000000", "520e00000000");
+        let long = format!("{mov}{open}{mov}8800{pop}{mov}0901000210fc0003");
+        let good = hex(&format!("{}8800{mov}", long.repeat(3)));
+        let mut bad = good.clone();
+        bad[40] = 0xff;
+        bad[41] = 0xff;
+        for code in [&good, &bad] {
+            for first in 0..=code.len() {
+                for second in first..=code.len() {
+                    let mut decoder = RunDecoder::default();
+                    for end in [first, second, code.len()] {
+                        let whole = decode_run(&code[..end], "main");
+                        assert_eq!(
+                            decoder.decode(&code[..end], "main"),
+                            whole,
+                            "{first} {second} {end}"
+                        );
+                        if whole.is_ok() {
+                            // The bytes past those it names change nothing.
+                            let read = decoder.read().min(end);
+                            let mut other = code[..end].to_vec();
+                            other[read..].fill(0xff);
+                            assert_eq!(decode_run(&other, "main"), whole);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(decode_run(&good, "main").is_ok() && decode_run(&bad, "main").is_err());
     }
 
     #[test]

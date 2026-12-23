@@ -224,7 +224,8 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
 #[test]
 fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
     let mut checked = 0;
-    for (n, format) in Format::all().into_iter().enumerate() {
+    let every = Format::all().into_iter().chain([Format::Bgra10XrWide]);
+    for (n, format) in every.enumerate() {
         let sizes = [(1, 1), (5, 3), (17, 90), (130, 9), (64, 64), (129, 65)];
         let tiled = sizes.map(|(w, h)| ("GPU-tiled", gpu(format, w, h, View::PLAIN)));
         for (what, t) in forms(format).into_iter().chain(tiled) {
@@ -242,10 +243,10 @@ fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
                             _ => tree.offset(t.view.level, z, x, y) as usize,
                         };
                         let mut texel = packed[at..at + element].to_vec();
-                        format.swap_host(&mut texel);
+                        format.to_guest(&mut texel);
                         stored[g..g + element].copy_from_slice(&texel);
                         let mut texel = before[g..g + element].to_vec();
-                        format.swap_host(&mut texel);
+                        format.to_host(&mut texel);
                         loaded[at..at + element].copy_from_slice(&texel);
                         at += element;
                     }
@@ -260,7 +261,7 @@ fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 58 * 16);
+    assert_eq!(checked, 59 * 16);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
@@ -1133,6 +1134,40 @@ fn a_target_of_two_planes_names_its_second_in_the_extended_word() {
         let got = target::decode_pbe(0, &odd).unwrap_err();
         assert!(got.contains(why), "{why}: {got}");
     }
+}
+
+/// Stop G281 (card #2997): a target of the wide extended range format is
+/// one image of 64-bit texels, blue in the low bits. On the host it has
+/// red, green, blue and alpha as half floats. With red in the low bits, or
+/// as sRGB, it is refused by name.
+#[test]
+fn a_target_of_the_wide_extended_range_format_has_half_floats_on_the_host() {
+    let pbe = |swizzle| {
+        let layout = Layout::GpuTiled;
+        let (channels, address) = (values::R16G16B16A16, 0x15_0000_0000);
+        target::encode_pbe(channels, values::XR, swizzle, 64, 32, address, layout)
+    };
+    let t = target::decode_pbe(0, &pbe([2, 1, 0, 3])).unwrap();
+    assert_eq!(t.format, Format::Bgra10XrWide);
+    assert_eq!((t.packed_size(), t.format.tile_bytes()), (64 * 32 * 8, 8));
+    assert_eq!(t.planes(), [t]);
+    let got = target::decode_pbe(0, &pbe([0, 1, 2, 3])).unwrap_err();
+    assert!(got.contains("in the order R, G, B"), "{got}");
+    assert!(Format::renderable(values::R16G16B16A16, values::XR, true, true).is_err());
+
+    // Blue 0, green a half, red 1 and alpha 1, by the documented numbers.
+    let guest: Vec<u8> = [384u16, 639, 894, 894]
+        .iter()
+        .flat_map(|n| (n << 6).to_le_bytes())
+        .collect();
+    let mut texel = guest.clone();
+    t.format.to_host(&mut texel);
+    assert_eq!(
+        super::xr::floats(texel[..].try_into().unwrap()),
+        [1.0, 0.5, 0.0, 1.0]
+    );
+    t.format.to_guest(&mut texel);
+    assert_eq!(texel, guest);
 }
 
 /// G162: the packed form of a target of two planes, four half floats a
