@@ -5,18 +5,19 @@ A fresh composed disk makes the work of a first boot in every run, on emulated C
 it boots a copy of the composed disk, turns the guest's sleep off with pmset, waits until the first-boot work is over,
 shuts the guest down in order and keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
-`make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
-The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
-names a lock file, which is held for the second pass only. --host-config names a private vmlab host configuration:
-its pmp_clpc_name goes to vmlab-hv in the second pass, through a pipe, and into no file, output or log.
+Each boot has the GPU that --render names. Without one the window server aborts every 36 s, and its problem reports
+stay on the disk: macOS shows the last one on the desktop of each later login (card #3050). --render none is for a
+look at such a guest. --lock names a lock file, which is held for each boot with a GPU. --host-config names a private
+vmlab host configuration: its pmp_clpc_name goes to vmlab-hv in such a boot, through a pipe, and into no file, output
+or log.
 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
                         [--host-config FILE]
-  macos-m1-base.py user --work DIR --hv BIN --set DIR
+  macos-m1-base.py user --work DIR --hv BIN --set DIR [--render NODE|software|none] [--lock FILE] [--host-config FILE]
   macos-m1-base.py warm --work DIR --hv BIN --set DIR --render NODE [--lock FILE] [--host-config FILE]
   macos-m1-base.py use --work DIR [--user | --warm] OUT
 
-`user` boots a copy of the base without the GPU, makes the administrator `lab` in it and keeps the disk as user.img.
+`user` boots a copy of the base, makes the administrator `lab` in it and keeps the disk as user.img.
 The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
 
 `warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
@@ -595,13 +596,11 @@ def keep_trying(args, render, source, disk, run, stem, work, keyboard=False):
 
 
 def make(args):
-    renders = ["none"] if args.render == "none" else ["none", args.render]
-    pass_names = [f"pass-{render.rsplit('/', 1)[-1]}.img" for render in renders]
-    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", "making/", *pass_names]):
+    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", "making/"]):
         return why
     os.umask(0o077)
     work = args.work.resolve()
-    base, disk, run, passes = work / "base.img", work / "making.img", work / "making", []
+    base, disk, run = work / "base.img", work / "making.img", work / "making"
     if base.exists():
         return f"{base} is there already: remove it for a new one"
     try:
@@ -610,23 +609,15 @@ def make(args):
     except FileExistsError:
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
-        source, facts = args.disk, []
-        for render, name in zip(renders, pass_names):
-            made = work / name
-            passes.append(made)
-            fact = keep_trying(args, render, source, disk, run, made.stem, lambda _: first_boot)
-            if fact is None:
-                return "no boot made a base"
-            disk.rename(made)
-            source = made
-            facts.append(fact)
-        (work / "base.json").write_text(json.dumps(facts) + "\n")
-        os.chmod(source, 0o400)
-        source.rename(base)
+        fact = keep_trying(args, args.render, args.disk, disk, run, "make", lambda _: first_boot)
+        if fact is None:
+            return "no boot made a base"
+        (work / "base.json").write_text(json.dumps(fact) + "\n")
+        os.chmod(disk, 0o400)
+        disk.rename(base)
     finally:
-        for left in [disk, *passes]:
-            left.unlink(missing_ok=True)
-    print(f"{base}: {json.dumps(facts)}")
+        disk.unlink(missing_ok=True)
+    print(f"{base}: {json.dumps(fact)}")
     return None
 
 
@@ -647,7 +638,7 @@ def user(args):
     password = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(20))
     try:
         word.write_text(password + "\n")
-        fact = keep_trying(args, "none", base, disk, run, "user", lambda _: account(password))
+        fact = keep_trying(args, args.render, base, disk, run, "user", lambda _: account(password))
         if fact is None:
             return "no boot made the user"
         facts.write_text(json.dumps(fact) + "\n")
@@ -712,11 +703,12 @@ def boots(verb):
     verb.add_argument("--hv", type=Path, required=True)
     verb.add_argument("--set", type=Path, required=True)
     verb.add_argument("--limit", type=float, default=3000.0, help="the most seconds of the whole boot")
-    verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
+    verb.add_argument("--tries", type=int, default=3, help="the most boots of a verb: S30 can end one")
 
 
-def gpu(verb):
-    """The arguments of a verb that boots with the GPU."""
+def gpu(verb, **render):
+    """The arguments of a verb that boots with the GPU. `render` is what --render has more than its help."""
+    verb.add_argument("--render", help="the GPU: a render node, software, or none", **render)
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
     verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
 
@@ -727,16 +719,15 @@ def main():
     verb = verbs.add_parser("make", help="boot the composed disk once and keep it as the base")
     boots(verb)
     verb.add_argument("--disk", type=Path, required=True)
-    verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
-    gpu(verb)
+    gpu(verb, default="software")
     verb.set_defaults(action=make)
     verb = verbs.add_parser("user", help="make a disk with a throwaway administrator from the base")
     boots(verb)
-    verb.set_defaults(action=user, lock=None, host_config=None)
+    gpu(verb, default="software")
+    verb.set_defaults(action=user)
     verb = verbs.add_parser("warm", help="make a disk whose user has logged in once, from the disk with the user")
     boots(verb)
-    verb.add_argument("--render", required=True, help="the GPU")
-    gpu(verb)
+    gpu(verb, required=True)
     verb.set_defaults(action=warm)
     verb = verbs.add_parser("use", help="copy the base for one run")
     verb.add_argument("--work", type=Path, required=True)
