@@ -1616,11 +1616,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         let spec = Spec::new(op, name, (4, 6));
         // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
         // fragment shaders of the window server's draws.
-        let spec = if op == Op::Fmul {
-            spec.unread("47")
-        } else {
-            spec
-        };
+        // G364 (card #3002, TR, Q9 = O1): bit 46 of `fadd`, the one after
+        // the destination, in the fragment shaders of the setup. Mesa's
+        // table and the applegpu documentation both end it at bit 45.
+        let spec = spec.unread(if op == Op::Fmul { "47" } else { "46" });
         t.push(
             spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
@@ -2884,6 +2883,15 @@ mod tests {
         // `iter`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("2181000000000400"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 50, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_fadd_is_taken_unread() {
+        // G364 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the run c3002d1. The
+        // word is Mesa's, of the corpus, with that bit set. Bit 47 stays
+        // refused.
+        taken_unread("aa8548020100", "aa8548020140", "aa8548020180", 47);
     }
 
     #[test]
