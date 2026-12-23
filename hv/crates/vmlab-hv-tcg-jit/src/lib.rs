@@ -381,7 +381,8 @@ pub struct JumpDrops {
 /// that is dropped gets a new number, and its entries of before never hit
 /// again: no look at the entries (card #2990).
 struct JumpSpaces {
-    /// The number of each space of the owner, 0 for none.
+    /// The number of each space of the owner, 0 for none: 2^17 of 4 bytes,
+    /// 512 KiB for each JIT, whatever its guest architecture.
     numbers: Box<[Cell<u32>]>,
     /// The next number that no entry has.
     next: Cell<u32>,

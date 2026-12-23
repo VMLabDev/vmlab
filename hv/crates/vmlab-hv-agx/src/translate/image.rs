@@ -150,7 +150,7 @@ impl Tx<'_> {
 
     /// The integer coordinate of shape `s` in `coord`: its components, and
     /// the layer from the low 16 bits of the element after them.
-    fn image_coord(&mut self, coord: &Operand, s: Shape) -> Result<Id, String> {
+    fn image_place(&mut self, coord: &Operand, s: Shape) -> Result<Vec<Id>, String> {
         if coord.kind != Kind::Reg || coord.size != 32 {
             return Err("coordinates not in 32-bit registers".into());
         }
@@ -163,6 +163,12 @@ impl Tx<'_> {
             let mask16 = self.m.constant_u32(0xffff);
             parts.push(self.m.emit(op::BITWISE_AND, &u32_type(), &[w, mask16]));
         }
+        Ok(parts)
+    }
+
+    /// [`Self::image_place`] as one vector.
+    fn image_coord(&mut self, coord: &Operand, s: Shape) -> Result<Id, String> {
+        let parts = self.image_place(coord, s)?;
         let t = Type::Vector(Box::new(u32_type()), parts.len() as u32);
         Ok(self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &parts))
     }
@@ -285,7 +291,11 @@ impl Tx<'_> {
         self.copy_in_by_address()?;
         let class = self.image_class(slot)?;
         let (var, t) = self.storage_image(slot, class, s)?;
-        let xy = self.image_coord(&coord, s)?;
+        let place = self.image_place(&coord, s)?;
+        let &[x, y, ..] = &place[..] else {
+            return Err("an image of one coordinate".into());
+        };
+        let layer = place.get(2).copied();
         let mut comps = Vec::new();
         for i in 0..4 {
             let bits = self.read(&value, i, class == Class::Sint).ok_or("value")?;
@@ -305,7 +315,7 @@ impl Tx<'_> {
         }
         let texel = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &comps);
         let image = self.m.emit(op::LOAD, &t, &[var]);
-        self.m.emit_void(op::IMAGE_WRITE, &[image, xy, texel]);
+        self.image_write(slot, image, (x, y, layer), texel);
         Ok(())
     }
 

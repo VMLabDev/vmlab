@@ -713,12 +713,14 @@ impl Block {
     /// Sync the image here, for a flush or for a write that must be durable:
     /// whether the request succeeds.
     fn sync(&mut self, flush: bool) -> bool {
-        // The sync that a reset gave up can take the error of this one.
-        if let Some(mut flushing) = self.flushing.take_if(|f| f.chains.is_empty()) {
+        // The sync that a reset gave up can take the error of this one. Its
+        // result is counted here, and an `Ok` stays in its place: a flush
+        // can wait behind it, which `advance_flush` starts on its kick.
+        if let Some(flushing) = self.flushing.as_mut().filter(|f| f.chains.is_empty()) {
             if let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
             }
-            let synced = matches!(flushing.result.lock().take(), Some(Ok(())));
+            let synced = matches!(flushing.result.lock().replace(Ok(())), Some(Ok(())));
             self.sync_errors.ended(synced, false);
         }
         self.sync_errors.started(false);
@@ -2761,6 +2763,56 @@ mod tests {
         h.release.send(Ok(())).unwrap();
         h.f.block.queue_notify(h.wakes.recv().unwrap());
         assert_eq!(h.status(5), S_OK);
+    }
+
+    /// A driver without VIRTIO_BLK_F_FLUSH sends a flush, which waits for the
+    /// sync that a reset gave up, and then a write, whose own sync waits for
+    /// it too. The flush still gets its answer, on the kick of that sync or
+    /// from a quiesce. Before the fix it waited until a later flush.
+    #[test]
+    fn a_flush_behind_a_sync_that_a_reset_gave_up_is_answered_after_a_synced_write() {
+        for (fails, quiesce, status) in [
+            (false, false, S_OK),
+            (true, false, S_IOERR),
+            (false, true, S_OK),
+        ] {
+            let mut h = HeldFlush::new(true);
+            h.submit(&[0]);
+            h.f.block.reset();
+            h.f.reactivate();
+            let features = h.f.block.features() & !F_FLUSH;
+            h.f.block.ack_features(features);
+            // The sync returns once the write is at the disk, so that the
+            // write finds it in flight.
+            let (log, release) = (h.log.clone(), h.release.clone());
+            let releaser = std::thread::spawn(move || {
+                while !log.lock().contains(&"write") {
+                    std::thread::yield_now();
+                }
+                let result = match fails {
+                    true => Err(std::io::Error::other("the host's storage failed")),
+                    false => Ok(()),
+                };
+                release.send(result).unwrap();
+            });
+            h.submit(&[11, HeldFlush::WRITE_HEAD]);
+            releaser.join().unwrap();
+            assert_eq!(h.used(), [HeldFlush::WRITE_HEAD]);
+            assert_eq!(h.status(4), 0xff);
+            assert_eq!(*h.log.lock(), ["flush start", "write", "flush"]);
+
+            if quiesce {
+                h.release.send(Ok(())).unwrap();
+                h.f.block.quiesce();
+            } else {
+                h.f.block.queue_notify(h.wakes.recv().unwrap());
+                assert_eq!(h.log.lock().last(), Some(&"flush start"));
+                h.release.send(Ok(())).unwrap();
+                h.f.block.queue_notify(h.wakes.recv().unwrap());
+            }
+            assert_eq!(h.used(), [HeldFlush::WRITE_HEAD, 11]);
+            assert_eq!(h.status(4), status);
+        }
     }
 
     /// A driver that does not take VIRTIO_BLK_F_FLUSH sends no flush: a write

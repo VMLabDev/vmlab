@@ -1431,6 +1431,39 @@ impl Target {
         }
     }
 
+    /// The bytes from the address that a render pass reads and writes back
+    /// (card #3010): through the last pixel of the last layer of the rendered
+    /// level, and of a compressed level with metadata, as `compressed` says,
+    /// through the 8 copies of the colour at the start of its last tile. The
+    /// rest of [`Target::span`] is the padding of its last tiles, layers and
+    /// levels, which at a side that is no multiple of a tile, such as a height
+    /// of 720, holds no pixel, and which need not map behind a view of one
+    /// level (F9 of GZ28l, `Miptree::through_level`, for a texture).
+    pub fn reach(&self, compressed: bool) -> usize {
+        let (last, element) = (self.view.layers as usize - 1, self.element());
+        let stride = match self.is_plain() {
+            true => 0,
+            false => self.tree().map_or(0, |t| t.layer_stride as usize),
+        };
+        // An element's offset grows with each coordinate.
+        let mut end = self.offset(self.width - 1, self.height - 1) + element;
+        let with_meta = Target {
+            view: View {
+                meta: self.view.meta.or(compressed.then_some(0)),
+                ..self.view
+            },
+            ..*self
+        };
+        if let Ok(Some(tree)) = with_meta.meta_tree()
+            && let Some((_, tw, th)) = with_meta.meta_level(&tree)
+        {
+            let (sx, sy) = self.sample_stretch();
+            let (x, y) = ((tw - 1) * (16 / sx), (th - 1) * (16 / sy));
+            end = end.max(self.offset(x, y) + 8 * element);
+        }
+        (last * stride + end).min(self.span())
+    }
+
     /// The offset in guest memory of pixel (`x`, `y`) of the view's first
     /// layer from the address: its first sample.
     pub fn offset(&self, x: u32, y: u32) -> usize {
