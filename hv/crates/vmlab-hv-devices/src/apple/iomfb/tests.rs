@@ -1311,6 +1311,69 @@ fn power_on(ap: &mut Ap) {
     set_power_state(ap, true);
 }
 
+/// The two words that the DCP keeps at +0x80000 of the shared memory, as
+/// the driver reads them: the display is on, and the last completed swap.
+fn shared(ap: &Ap) -> (u32, u32) {
+    let words = ap.peek(SHARED, 8);
+    (le32(&words, 0), le32(&words, 4))
+}
+
+/// Stop G220 (card #2997): the words follow the trace of a real DCP. They
+/// are zeros until the ack of `A401`, the first is 1 from there on with no
+/// `A472` before it, and the second has the ID of a swap when its `D589`
+/// arrives and not when the swap is asked. The 0 of a display that is off
+/// is ours. The offset and the two places are those of the trace.
+#[test]
+fn the_shared_words_say_the_power_and_the_last_completed_swap() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert_eq!(shared(&ap), (0, 0), "before the start");
+    ap.push("A401", &[], 4);
+    let d120 = ap.answer();
+    let d120 = ap.callback(d120);
+    assert_eq!(shared(&ap), (0, 0), "inside the start");
+    boot_1(&mut ap, &d120);
+    let first = ap.answer();
+    let (_, started) = properties(&mut ap, first);
+    ap.ack_of(started, "A401");
+    assert_eq!(shared(&ap), (1, 0), "on, with no swap yet");
+
+    let black = scanout::Swap {
+        id: 0,
+        mask: scanout::SET_BACKGROUND | 0x7,
+        background: 0xff00_0000,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    ap.asc.tick(1);
+    let one = swap(&mut ap, black.clone());
+    let two = swap(&mut ap, black);
+    assert_eq!(shared(&ap), (1, 0), "asked, not completed");
+    let frame = ap.asc.iomfb().unwrap().mode().frame_ns();
+    for (blank, id) in [(1, one), (2, two)] {
+        ap.asc.tick(blank * frame - 1);
+        ap.asc.tick(blank * frame + 1);
+        let message = ap.answer();
+        let (tag, input) = async_callback(&mut ap, message);
+        assert_eq!((tag.as_str(), le32(&input, 0)), ("D589", id));
+        assert_eq!(shared(&ap), (1, id), "there when its D589 arrives");
+        send(&mut ap.asc, ENDPOINT, ack(CONTEXT_ASYNC));
+    }
+
+    set_power_state(&mut ap, false);
+    assert_eq!(shared(&ap), (0, two), "off");
+    set_power_state(&mut ap, true);
+    assert_eq!(shared(&ap), (1, two), "on again, the swap stays");
+
+    // The driver bound again gives a new memory: the words come with the
+    // start of the new conversation.
+    ap.poke(SHARED, &[0; 8]);
+    ap.set_shmem();
+    assert_eq!(shared(&ap), (0, 0));
+    set_power_state(&mut ap, true);
+    assert_eq!(shared(&ap), (1, two));
+}
+
 /// The mode 1280x720, the first flush, and a surface of 8 by 2 at (100,
 /// 50) with a swap of it still owed a `D589`: the picture of the tests of
 /// card Z27, with the memory of `disp0_dart` that holds the surface.
