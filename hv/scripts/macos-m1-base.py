@@ -148,11 +148,11 @@ DESKTOP = ["/bin/sh", "-c", "pgrep -u lab -x Dock && pgrep -u lab -x Finder"]
 # (card #3032). The answers are keys: Return for its first page, the key right of the left Shift, the key left of the
 # right Shift, and Return for the type that macOS found. The window comes to the front before them. It is through when
 # its process ended and macOS has the type of a keyboard.
-# The window came 174 s after the desktop on a busy host. Without -ww, ps cuts the path of the program off.
+# The window came 174 s after the desktop on a busy host, and its program can run long before it: both the wait for
+# the program and the rounds of keys have SETUP_FROM seconds. Without -ww, ps cuts the path of the program off.
 SETUP_FROM = 480.0
 SETUP_DRAWS = 20.0
 SETUP_PAGE = 5.0
-SETUPS = 5
 SETUP_KEYS = ("ret", "z", "slash", "ret")
 SETUP_RUNS = ["/bin/sh", "-c", "ps -axwwo comm | grep -q '/KeyboardSetupAssistant$'"]
 SETUP_FRONT = ["/bin/sh", "-c", "launchctl asuser 501 sudo -u lab open "
@@ -491,7 +491,8 @@ def first_login(password, run, limit):
             if not wait(SETUP_RUNS, since() + SETUP_FROM):
                 return None
             time.sleep(SETUP_DRAWS)
-            for _ in range(SETUPS):
+            end = since() + SETUP_FROM
+            while going() and since() < end:
                 agent.run(SETUP_FRONT, 60)
                 for key in SETUP_KEYS:
                     time.sleep(SETUP_PAGE)

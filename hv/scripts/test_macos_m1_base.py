@@ -167,7 +167,7 @@ class Boots(unittest.TestCase):
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain),
                             ("LOGIN_FROM", 0.0), ("LOGIN_AGAIN", 0.3), ("LOGIN_POLL", 0.02), ("KEY", 0.0),
-                            ("SETUP_FROM", 0.3), ("SETUP_DRAWS", 0.3), ("SETUP_PAGE", 0.0)]:
+                            ("SETUP_FROM", 5.0), ("SETUP_DRAWS", 0.3), ("SETUP_PAGE", 0.0)]:
             patch = mock.patch.object(BASE, name, value)
             patch.start()
             self.addCleanup(patch.stop)
