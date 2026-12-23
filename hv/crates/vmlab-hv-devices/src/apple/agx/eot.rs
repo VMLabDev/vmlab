@@ -255,6 +255,24 @@ fn ldimm16(half: u16, value: u16) -> Result<Instr, String> {
     Ok(ins)
 }
 
+/// The register half that holds the samples and the tile offset of an
+/// `st_tile` with bit 23 set, or none for a store without the bit (G473, card
+/// #3028, mark TR). Apple's background programs of several targets store so:
+/// the samples field, which then names a register although its own register
+/// bit is clear, is a half whose low byte is the mask of the samples and
+/// whose high byte is the tile offset. Seen in the guest: the offset byte is
+/// that of the pass's second target in two passes of different formats, and
+/// a clear of 4 samples stores in a loop, one bit of the mask at a time.
+pub fn tile_store_register(ins: &Instr) -> Option<Operand> {
+    let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
+    let samples = ins.srcs.get(2)?;
+    (ins.op == Op::StTile && bit23 && samples.kind == Kind::Imm).then_some(Operand {
+        kind: Kind::Reg,
+        size: 16,
+        ..*samples
+    })
+}
+
 struct Machine<'r, 'a> {
     uniforms: HashMap<u16, Option<u16>>,
     regs: [Option<u16>; REG_HALVES],
@@ -474,6 +492,9 @@ impl Machine<'_, '_> {
                         };
                         self.textures_known += 1;
                     }
+                    if ins.op == Op::StTile && tile_store_register(ins).is_some() {
+                        self.placed_store(&mut given).map_err(name)?;
+                    }
                     self.last_load = None;
                     self.instr_dispatch(ins, part == "preamble", all)
                         .map_err(name)?;
@@ -500,6 +521,28 @@ impl Machine<'_, '_> {
             at += ins.len();
         }
         Ok(trace)
+    }
+
+    /// G473: an `st_tile` whose samples and tile offset a register holds, as
+    /// one that names both itself.
+    fn placed_store(&mut self, ins: &mut Instr) -> Step<()> {
+        let Some(register) = tile_store_register(ins) else {
+            return Ok(());
+        };
+        let word = self
+            .read(&register, 0, false)?
+            .ok_or("its samples and tile offset are in a register the run does not know (G473)")?;
+        let [samples, offset] = (word as u16).to_le_bytes();
+        ins.srcs[2].value = i64::from(samples);
+        let at = ins.immediate("offset").unwrap_or(0) + u64::from(offset);
+        for (name, value) in &mut ins.imms {
+            if *name == "offset" {
+                *value = at;
+            }
+        }
+        // The bit is read: what follows takes the store as it names itself.
+        ins.bytes[2] &= !0x80;
+        Ok(())
     }
 
     /// `r0l` after a control flow instruction, for each value it may hold.

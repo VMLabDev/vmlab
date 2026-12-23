@@ -295,3 +295,10 @@ path = "fuzz_targets/worktree_base.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_sep"
+path = "fuzz_targets/apple_sep.rs"
+test = false
+doc = false
+bench = false

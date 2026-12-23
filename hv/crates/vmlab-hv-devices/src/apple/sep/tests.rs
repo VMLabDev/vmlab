@@ -1393,3 +1393,202 @@ fn a_reply_raises_the_line_of_i2a_not_empty_until_the_guest_reads_it() {
     sep.reset().unwrap();
     assert_eq!(levels(), [true, false, true, false]);
 }
+
+/// The guest's memory behind the SEP's DART, for the tests: 4 pages from
+/// the page 3 on. An access outside does not translate.
+type Memory = Arc<Mutex<Vec<u8>>>;
+
+const INPUT: u32 = 3;
+const OUTPUT: u32 = 5;
+
+fn with_memory(sep: &mut Sep) -> Memory {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 4 * 4096]));
+    let (from, to) = (memory.clone(), memory.clone());
+    let range = |at: u64, len: usize| {
+        let start = at.checked_sub(3 * 4096)? as usize;
+        Some(start..start + len)
+    };
+    sep.set_memory(
+        Arc::new(move |at, bytes: &mut [u8]| {
+            let memory = from.lock().unwrap();
+            range(at, bytes.len())
+                .and_then(|range| memory.get(range))
+                .map(|source| bytes.copy_from_slice(source))
+                .is_some()
+        }),
+        Arc::new(move |at, bytes: &[u8]| {
+            let mut memory = to.lock().unwrap();
+            range(at, bytes.len())
+                .and_then(|range| memory.get_mut(range))
+                .map(|target| target.copy_from_slice(bytes))
+                .is_some()
+        }),
+    );
+    memory
+}
+
+/// The four set-up requests of the key store's buffers, in the kernel's
+/// order.
+fn set_up_key_store(sep: &mut Sep, input: (u32, u32), output: (u32, u32)) {
+    for (kind, data) in CONTROL_SETUP
+        .into_iter()
+        .zip([input.1, input.0, output.1, output.0])
+    {
+        let request = message(CONTROL_ENDPOINT, 9, kind, SKS_ENDPOINT, data);
+        assert_eq!(
+            exchange(sep, request).last(),
+            Some(&message(CONTROL_ENDPOINT, 9, CONTROL_ACK, 0, data))
+        );
+    }
+}
+
+/// The status and the output size of the key store's answer to `command`
+/// with a request of `size` bytes.
+fn key_store(sep: &mut Sep, command: u8, size: u32) -> (u8, u32) {
+    let replies = exchange(sep, message(SKS_ENDPOINT, command, 7, 0, size << 16));
+    let [reply] = replies[..] else {
+        panic!("one answer")
+    };
+    assert_eq!(
+        (reply.endpoint, reply.tag, reply.kind, reply.data & 0xffff),
+        (SKS_ENDPOINT, command | 0x80, 7, 0)
+    );
+    (reply.param, reply.data >> 16)
+}
+
+/// Card #3044, F2: a request is read from the buffer that the control
+/// endpoint set up. What does not fit in it, is not mapped, is smaller than
+/// a head or names more than it has fails, and is noted once. The sizes are
+/// those of `card-3037.md`, section 4.
+#[test]
+fn a_key_store_request_is_read_from_the_guests_buffer_and_checked() {
+    use key_store::{Bad, Buffer, Buffers};
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    // No buffer is set up, as after a snapshot from before the card: the
+    // answer has no output and nothing is refused.
+    assert_eq!(key_store(&mut sep, 0x48, 476), (0, 0));
+    // The buffers of another endpoint are not those of the key store.
+    let other = message(CONTROL_ENDPOINT, 1, CONTROL_SETUP[0], SBIO_ENDPOINT, 64);
+    exchange(&mut sep, other);
+    assert_eq!(sep.boot().key_store, Buffers::default());
+
+    set_up_key_store(&mut sep, (INPUT, 2048), (OUTPUT, 4096));
+    let buffer = |page, len| Buffer {
+        page: Some(page),
+        len: Some(len),
+    };
+    let buffers = Buffers {
+        input: buffer(INPUT, 2048),
+        output: buffer(OUTPUT, 4096),
+    };
+    assert_eq!(sep.boot().key_store, buffers);
+    assert_eq!(key_store(&mut sep, 0x48, 476), (0, 0));
+    assert_eq!(key_store(&mut sep, 0x48, 2048), (0, 0));
+    assert!(sep.refused().is_empty());
+
+    for size in [0, 0x5c, 0x61] {
+        assert_eq!(key_store(&mut sep, 0x48, size), (SKS_FAILED, 0));
+    }
+    assert_eq!(key_store(&mut sep, 0x48, 2052), (SKS_FAILED, 0));
+    // A part that ends with the request, then one that ends 1 byte past it.
+    let size = 0x6c + 32;
+    memory.lock().unwrap()[0x68] = 32;
+    assert_eq!(key_store(&mut sep, 0x22, size).0, 0);
+    memory.lock().unwrap()[0x68] = 33;
+    assert_eq!(key_store(&mut sep, 0x22, size), (SKS_FAILED, 0));
+    memory.lock().unwrap()[0x68..0x6c].fill(0xff);
+    assert_eq!(key_store(&mut sep, 0x22, size), (SKS_FAILED, 0));
+    // A page that the DART does not map, the highest one among them.
+    for page in [0, 7, u32::MAX] {
+        set_up_key_store(&mut sep, (page, 0x1_0000), (OUTPUT, 4096));
+        assert_eq!(key_store(&mut sep, 0x19, 104), (SKS_FAILED, 0));
+    }
+    let refused: Vec<_> = sep.refused().iter().copied().collect();
+    assert_eq!(
+        refused,
+        [
+            (0x19, Bad::NotMapped),
+            (0x22, Bad::Part),
+            (0x48, Bad::PastBuffer),
+            (0x48, Bad::Size),
+        ]
+    );
+
+    // The set-up is state: a snapshot keeps it, and a reset forgets it.
+    let state = sep.save_state().unwrap();
+    let set_up = sep.boot().key_store;
+    sep.reset().unwrap();
+    assert_eq!(sep.boot().key_store, Buffers::default());
+    sep.restore_state(&state).unwrap();
+    assert_eq!(sep.boot().key_store, set_up);
+
+    // An answer is written as far as the output buffer goes, and no more.
+    let (_, write) = sep.memory.as_ref().unwrap();
+    let answer = [0xa5; 96];
+    assert_eq!(key_store::write(buffers.output, &answer, write), Ok(96));
+    assert_eq!(memory.lock().unwrap()[0x2000..][..96], answer);
+    assert_eq!(
+        key_store::write(buffer(OUTPUT, 95), &answer, write),
+        Err(Bad::PastBuffer)
+    );
+    assert_eq!(
+        key_store::write(buffer(7, 4096), &answer, write),
+        Err(Bad::NotMapped)
+    );
+}
+
+/// The body of the fuzz target `apple_sep` over a seeded mutator: whole
+/// requests, then every kind of a wrong size.
+#[test]
+fn the_fuzz_body_of_the_key_store_holds_on_seeded_requests() {
+    let mut mutator = crate::apple::agx::fuzzing::Mutator::new(0x3044);
+    let (mut read, mut refused) = (0, 0);
+    for _ in 0..20_000 {
+        let step = mutator.step();
+        let (command, offset) = key_store::PARTS[step as usize % key_store::PARTS.len()];
+        let size = 0x60 + 4 * ((step >> 8) % 0x100) as usize;
+        let mut input = vec![command];
+        // The size of the message and the length of the buffer.
+        input.extend((size as u16).to_le_bytes());
+        input.extend(((step >> 32) as u16 % 0x800).to_le_bytes());
+        input.resize(fuzzing::HEAD + size, (step >> 40) as u8);
+        let word = fuzzing::HEAD + offset;
+        if let Some(word) = input.get_mut(word..word + 4) {
+            word.copy_from_slice(&((step >> 48) as u32 % 0x400).to_le_bytes());
+        }
+        if fuzzing::one(&input) {
+            read += 1;
+        } else {
+            refused += 1;
+        }
+        fuzzing::one(&input[..(mutator.step() as usize) % input.len()]);
+    }
+    assert!(read > 500 && refused > 500, "{read} read, {refused} not");
+}
+
+/// Card #3044, the head check: the kernel refuses an output whose head the
+/// model cannot make. So the six commands that have one on a real SEP
+/// (`card-3037.md`, P2) say "done" without it, and nothing is written.
+#[test]
+fn no_answer_of_the_key_store_has_an_output_that_the_kernel_would_refuse() {
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+    memory.lock().unwrap()[0x2000..].fill(0xee);
+    // Each with the size of its request in the boots of card #3021.
+    for (command, size) in [
+        (0x1b, 96),
+        (0x44, 128),
+        (0x47, 148),
+        (0x4d, 100),
+        (0x2a, 1136),
+        (0x22, 140),
+    ] {
+        assert_eq!(key_store(&mut sep, command, size), (0, 0), "{command:#x}");
+    }
+    assert!(sep.refused().is_empty());
+    assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+}

@@ -286,6 +286,7 @@ fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebu
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let targets = vec![Target {
         index: 0,
@@ -767,68 +768,80 @@ fn a_loop_of_the_dispatch_is_given_back_a_pass_at_a_time() {
     assert_eq!(slots, [2, 5]);
 }
 
-/// G27 of card #2906 (runs m14 to m16), Q7 = O1 of the operator, mark
-/// TR: the case the generic background program reaches stores its clear
-/// with bit 23 of `st_tile` set and a samples immediate of one bit that is
-/// not bit 0, in a pass of one sample. As a mask that writes nothing, and
-/// the pass kept the tile; bit 23 is now taken as a store of every sample.
-/// Our own clear ([`body`]) in that form: bit 23 set (byte 2, bit 7) and
-/// the samples immediate (bits 42 to 47 and 56 to 57; 0xFF in Mesa's
-/// clear) made 2. Its samples source becomes 0xFF, and the job goes past
-/// the store to fail at its texture slot 5 as before. Without bit 23 the
-/// source is kept as it is.
-#[test]
-fn a_tile_store_with_bit_23_stores_every_sample() {
-    let with = |bit23: bool, samples: u8| {
-        let mut code = body();
-        let st = 24;
-        if bit23 {
-            code[st + 2] |= 0x80;
+/// G473 (card #3028): the clear of [`body`] stored where a register says.
+/// Bit 23 of its `st_tile` is set (byte 2, bit 7), and the samples field
+/// (bits 42 to 47 and 56 to 57) names half 12 of `words` in turn: the mask of
+/// the samples in the low byte, the tile offset in the high one.
+fn placed(words: &[Option<u16>]) -> Vec<u8> {
+    let mut code = Vec::new();
+    for word in words {
+        if let Some(word) = word {
+            // ldimm r6l, word.
+            let [lo, hi] = word.to_le_bytes();
+            let mut set = encode(4, 6, &[("0:6 8", 0b0110_0010), ("7:14 -4:-3", 12 << 2)]);
+            set[2..4].copy_from_slice(&[lo, hi]);
+            code.extend(set);
         }
-        code[st + 5] = (code[st + 5] & 0x03) | (samples & 0x3f) << 2;
-        code[st + 7] = (code[st + 7] & !0x03) | samples >> 6;
-        code.extend([0x88, 0x00]);
-        let p = decode_run(&code, "main").unwrap();
-        let ins = p.iter().find(|i| i.op == Op::StTile).unwrap();
-        assert_eq!(ins.offset, st, "{ins:?}");
-        assert_eq!(
-            (ins.srcs[2].kind, ins.srcs[2].value),
-            (Kind::Imm, i64::from(samples))
-        );
-        code
-    };
-    let program = |code: &[u8]| Program {
+        let st = code.len() + 24;
+        code.extend(body());
+        code[st + 2] |= 0x80;
+        code[st + 5] = (code[st + 5] & 0x03) | (12 & 0x3f) << 2;
+        code[st + 7] &= !0x03;
+    }
+    code.extend([0x88, 0x00]);
+    code
+}
+
+/// The samples and the tile offset of each `st_tile` of `code` as the run
+/// of the background program gives it.
+fn placed_stores(code: &[u8]) -> Result<Vec<(i64, u64)>, String> {
+    let program = Program {
         preamble: None,
         main: decode_run(code, "main").unwrap(),
     };
-    let store = |p: &Program| p.main.iter().find(|i| i.op == Op::StTile).unwrap().srcs[2];
-    let mut p = program(&with(true, 2));
-    assert_eq!(background::st_tile_every_sample(&mut p), 1);
-    let s = store(&p);
-    assert_eq!((s.kind, s.value), (Kind::Imm, 0xff));
-    assert_eq!(s, store(&program(&with(true, 0xff))));
-    // Already every sample: nothing changed.
-    let mut p = program(&with(true, 0xff));
-    assert_eq!(background::st_tile_every_sample(&mut p), 0);
-    // Without bit 23 the mask is the mask.
-    let mut p = program(&with(false, 2));
-    assert_eq!(background::st_tile_every_sample(&mut p), 0);
-    assert_eq!((store(&p).kind, store(&p).value), (Kind::Imm, 2));
-    // The job of the reached case goes past the store.
-    let (mut users, fragment, targets, tile) = job(&with(true, 2), Some(REACHED));
-    let e = background::background(
-        &mut users,
-        fuzzing::VM_SLOT,
-        &fragment,
-        &targets,
-        &tile,
-        &mut Default::default(),
-    )
-    .unwrap_err();
-    assert!(
-        e.contains("texture slot 5 is not the load of a stored render target"),
-        "{e}"
-    );
+    let (case, _) = eot::dispatch(&program, &HashMap::new(), Loads::Values, &mut nothing)?;
+    let stores = case.main.iter().filter(|i| i.op == Op::StTile);
+    Ok(stores
+        .map(|i| (i.srcs[2].value, i.immediate("offset").unwrap()))
+        .collect())
+}
+
+/// G473: a store with bit 23 goes to the samples and the tile offset that
+/// its register holds: the second target of a pass, and the samples of a
+/// pixel one after the other. With a register the run does not know it is
+/// refused by name.
+#[test]
+fn a_tile_store_with_bit_23_goes_where_its_register_says() {
+    let code = placed(&[Some(0x00ff), Some(0x04ff), Some(0x0802)]);
+    assert_eq!(placed_stores(&code), Ok(vec![(0xff, 0), (0xff, 4), (2, 8)]));
+    let why = placed_stores(&placed(&[None])).unwrap_err();
+    assert!(why.contains("(G473)"), "{why}");
+}
+
+/// G473: a background program of two targets with such stores clears both,
+/// though each of its `st_tile`s names tile offset 0, and one whose store
+/// goes to an offset past them is not taken for the first.
+#[test]
+fn a_background_program_places_the_stores_of_two_targets_by_a_register() {
+    let run = |words: &[Option<u16>]| {
+        let (mut users, fragment, mut targets, mut tile) = job(&placed(words), Some(0));
+        targets.push(Target {
+            index: 1,
+            ..targets[0]
+        });
+        tile.offsets = vec![(0, 0), (4, 1)];
+        background::background(
+            &mut users,
+            fuzzing::VM_SLOT,
+            &fragment,
+            &targets,
+            &tile,
+            &mut Default::default(),
+        )
+        .map(|b| b.outputs)
+    };
+    assert_eq!(run(&[Some(0x00ff), Some(0x04ff)]), Ok(vec![0, 1]));
+    assert_eq!(run(&[Some(0x04ff)]), Ok(vec![1]));
 }
 
 /// G45 of card #2932: the case the generic background program reaches
