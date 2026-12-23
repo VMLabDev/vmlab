@@ -5026,8 +5026,8 @@ pub struct JitCounts {
     pub shared_spaces: u64,
     pub returns_budget: u64,
     pub returns_kicked: u64,
-    /// Changes of the translation that kept the jump cache, because a new
-    /// ASID came with the new table base (`Mmu::jump_changes`).
+    /// Changes of the translation that kept the jump cache whole
+    /// (`Mmu::jump_changes`).
     pub jump_spaces: u64,
     /// Jumps linked and set back to their stubs, and entries of the jump
     /// cache filled.
@@ -5175,9 +5175,9 @@ unsafe fn execute<M: Memory>(
         };
     };
     // The jump cache holds the translations of the MMU as they were, in
-    // the address space of each entry: a new table base with a new ASID
-    // keeps it (card J10), and an invalidation that names pages or an ASID
-    // drops those entries (card #2990).
+    // the address space of each entry: a new table base or a new ASID
+    // keeps it (cards J10 and #3048), and an invalidation that names pages
+    // or an ASID drops those entries (card #2990).
     let jumps = side.mmu.jump_changes();
     if chaining.seen != jumps {
         jit.clear_jumps();
@@ -9385,14 +9385,18 @@ mod tests {
     #[test]
     fn system_calls_and_their_returns_are_served_in_compiled_code() {
         // EL0: add x0, x0, #1 ; svc #7 ; b -8. The handler: add x1, x1, #1 ;
-        // msr ttbr0_el1, x1 ; mrs x3, cntvct_el0 ; eret. The table base moves
-        // at every call, and empties the jump cache each time.
+        // <change> ; mrs x3, cntvct_el0 ; eret. The change is a new table base
+        // from x1, which keeps the jump cache (card #3048), or a tlbi vmalle1,
+        // which empties it each time and ends the run.
+        const TLBI_VMALLE1: u32 = 0xd508_871f;
+        served_system_calls(msr("TTBR0_EL1", 1), false);
+        served_system_calls(TLBI_VMALLE1, true);
+    }
+
+    fn served_system_calls(change: u32, empties: bool) {
         let make = |jit| {
             let mut cpu = terminal_cpu(&[0x9100_0400, SVC_7, 0x17ff_fffe], jit);
-            handler(
-                &mut cpu,
-                &[0x9100_0421, msr("TTBR0_EL1", 1), mrs(3, "CNTVCT_EL0"), ERET],
-            );
+            handler(&mut cpu, &[0x9100_0421, change, mrs(3, "CNTVCT_EL0"), ERET]);
             cpu.clock = Clock::Manual(77);
             assert!(cpu.state.set_cpsr(0));
             cpu.state.slots[slot::SP_EL0] = 0x1000;
@@ -9415,6 +9419,10 @@ mod tests {
         let sum = |counts: &[u64; TERMINAL_KINDS]| counts.iter().sum::<u64>();
         assert_eq!(sum(&returned.terminal_served), 0, "{returned:?}");
         assert!(returned.returns_terminal > 2000, "{returned:?}");
+        if empties {
+            assert!(served.shared_clears > 500, "{served:?}");
+            return;
+        }
         // Four of every seven instructions end a block: each is served but
         // those of the first round, which compiles the blocks.
         assert!(sum(&served.terminal_served) > 2000, "{served:?}");
@@ -9423,7 +9431,8 @@ mod tests {
         for kind in [0, 3, 4, 5] {
             assert!(served.terminal_served[kind] > 500, "{kind}: {served:?}");
         }
-        assert!(served.shared_clears > 500, "{served:?}");
+        assert!(served.jump_spaces > 500, "{served:?}");
+        assert_eq!(served.shared_clears, 0, "{served:?}");
     }
 
     #[test]

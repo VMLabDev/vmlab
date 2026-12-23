@@ -287,6 +287,8 @@ fn a_page_mapped_to_other_code_is_not_reached_through_the_jump_cache() {
             ("RVAE1", RVAE1, range(granule, 0, RUN)),
             ("RVAAE1", RVAAE1, range(granule, 1, before)),
             ("RVAAE1IS", RVAAE1IS, range(granule, 1, before)),
+            // More than 512 pages of 4K (card #3048).
+            ("a long range", RVAAE1, range(granule, 0, RUN) | 2 << 44),
             ("ASIDE1", ASIDE1, ASID_1),
             ("ASIDE1IS", ASIDE1IS, ASID_1),
         ] {
@@ -375,8 +377,9 @@ fn a_page_that_loses_the_right_to_execute_is_not_executed() {
 #[test]
 fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
     // ASID 1 with the tables at ROOT, then ASID 2, `TLBI ASIDE1` of ASID 1,
-    // and ASID 1 again with other tables. Neither new base empties the jump
-    // cache, as each comes with a new ASID (card J10).
+    // and ASID 1 again with other tables. Or the other tables at once, under
+    // ASID 1 (card #3048). No new base empties the jump cache: the `TLBI`
+    // drops the entries of the ASID, whatever the tables were.
     let program = [
         asm::blr(2),
         asm::blr(2),
@@ -391,7 +394,7 @@ fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
         HVC,
     ];
     let mut results = Vec::new();
-    for jit in [false, true] {
+    for (at_once, jit) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut machine = Machine::new(14, &program, jit);
         machine.map(ROOT, RUN, OLD | LEAF | NOT_GLOBAL);
         let other = machine.table();
@@ -401,7 +404,14 @@ fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
         let state = &mut machine.cpu.state;
         state.set_x(2, RUN + AT);
         state.set_x(4, ASID_1);
-        state.set_x(7, ROOT | 2 << 48);
+        state.set_x(
+            7,
+            if at_once {
+                other | ASID_1
+            } else {
+                ROOT | 2 << 48
+            },
+        );
         state.set_x(8, other | ASID_1);
         machine.stop();
         let before = machine.cpu.jit_counts();
@@ -410,12 +420,14 @@ fn an_asid_used_again_does_not_reach_the_code_of_the_space_before() {
         assert_eq!(machine.cpu.state.x(1), 1 + 1 + 5, "jit {jit}");
         if jit {
             let after = machine.cpu.jit_counts();
-            assert_eq!(after.jump_spaces - before.jump_spaces, 2, "{after:?}");
+            let changes = if at_once { 1 } else { 2 };
+            assert_eq!(after.jump_spaces - before.jump_spaces, changes, "{after:?}");
             Seen { before, after }.dropped_a_part("an ASID used again");
         }
         results.push(machine.cpu.state.slots);
     }
     assert_eq!(results[0], results[1]);
+    assert_eq!(results[2], results[3]);
 }
 
 #[test]
