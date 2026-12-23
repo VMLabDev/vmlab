@@ -170,7 +170,9 @@ impl Written {
     /// The shift and the flags of a layer for `layers` of `height` rows.
     fn groups(height: u32, layers: u32) -> (u32, u32) {
         let mut shift = FLAG_ROWS_SHIFT;
-        while shift < 31 && u64::from(height.div_ceil(1 << shift)) * u64::from(layers) > u64::from(MAX_FLAGS) {
+        while shift < 31
+            && u64::from(height.div_ceil(1 << shift)) * u64::from(layers) > u64::from(MAX_FLAGS)
+        {
             shift += 1;
         }
         (shift, height.div_ceil(1 << shift))
@@ -202,7 +204,8 @@ impl Written {
     /// No command that writes them is pending.
     unsafe fn take(&self) -> Vec<u32> {
         // SAFETY: the function's contract: the mapping holds `len` words.
-        let words = unsafe { std::slice::from_raw_parts_mut(self.flags.map.cast::<u32>(), self.len()) };
+        let words =
+            unsafe { std::slice::from_raw_parts_mut(self.flags.map.cast::<u32>(), self.len()) };
         let out = words.to_vec();
         words.fill(0);
         out
@@ -291,7 +294,12 @@ impl HostImage {
 
     /// The copy of `rows` of layer `layer` between the image and the packed
     /// form at `offset` of a buffer.
-    fn rows_copy(&self, layer: u32, rows: &std::ops::Range<u32>, offset: usize) -> vk::BufferImageCopy {
+    fn rows_copy(
+        &self,
+        layer: u32,
+        rows: &std::ops::Range<u32>,
+        offset: usize,
+    ) -> vk::BufferImageCopy {
         let three = self.info.dimension == Dimension::D3;
         vk::BufferImageCopy::default()
             .buffer_offset(offset as u64)
@@ -343,7 +351,9 @@ impl HostImage {
             }
         }
         let bytes = runs.iter().map(|(_, r, _)| r.len() * self.bands.row).sum();
-        let copies = runs.iter().map(|(layer, r, at)| self.rows_copy(*layer, r, *at));
+        let copies = runs
+            .iter()
+            .map(|(layer, r, at)| self.rows_copy(*layer, r, *at));
         (copies.collect(), bytes)
     }
 
@@ -1930,7 +1940,8 @@ impl<'a> Dispatches<'a> {
                 let flags = h.written.as_ref().map(|w| w.take());
                 h.found = flags.filter(|_| !h.whole);
             }
-            let nothing = |h: &HostImage| h.found.as_ref().is_some_and(|f| f.iter().all(|w| *w == 0));
+            let nothing =
+                |h: &HostImage| h.found.as_ref().is_some_and(|f| f.iter().all(|w| *w == 0));
             if self.images.values().filter(|h| h.dirty).all(nothing) {
                 return Ok(false);
             }
@@ -1945,10 +1956,7 @@ impl<'a> Dispatches<'a> {
     /// only the copies out of the images of launches that have ended (card
     /// #3010), so it is part of their job whatever the deadline says, and its
     /// time says nothing of a thread's steps.
-    unsafe fn submit_and_wait(
-        &mut self,
-        copies: bool,
-    ) -> VkResult<(cdm::SubmissionTime, bool)> {
+    unsafe fn submit_and_wait(&mut self, copies: bool) -> VkResult<(cdm::SubmissionTime, bool)> {
         // GD32: no submission after the job's first past its deadline.
         if self.job_submissions != 0 && !copies {
             self.gpu.deadline_checked(&format!(

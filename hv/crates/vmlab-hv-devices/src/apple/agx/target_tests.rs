@@ -1193,7 +1193,14 @@ fn the_packed_form_of_two_planes_comes_from_both_and_goes_back() {
 /// leftover of #2973).
 #[test]
 fn a_target_reaches_its_last_pixel_and_no_further() {
-    let sizes = [(1280, 720), (1920, 1080), (1024, 768), (36, 21), (141, 89), (16, 16)];
+    let sizes = [
+        (1280, 720),
+        (1920, 1080),
+        (1024, 768),
+        (36, 21),
+        (141, 89),
+        (16, 16),
+    ];
     for (width, height) in sizes {
         for format in [Format::R8Unorm, Format::Bgra8Unorm, Format::Rgba16Float] {
             for (layers, levels, level) in [(1, 1, 0), (3, 1, 0), (1, 2, 1), (3, 4, 0)] {

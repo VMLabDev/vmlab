@@ -109,12 +109,12 @@ pub use texel::{
     AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
     TexelLayout, TexelTiling,
 };
-pub use written::{
-    PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
-};
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
     TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+};
+pub use written::{
+    PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
 };
 
 use std::collections::{HashMap, HashSet};

@@ -229,7 +229,10 @@ impl Job {
         Some(renderer)
     }
 
-    pub(super) fn run(&mut self, renderer: &mut VulkanRenderer) -> (std::time::Duration, KernelParts) {
+    pub(super) fn run(
+        &mut self,
+        renderer: &mut VulkanRenderer,
+    ) -> (std::time::Duration, KernelParts) {
         let started = std::time::Instant::now();
         self.try_run(renderer).unwrap_or_else(|e| panic!("{e}"));
         (started.elapsed(), renderer.kernel_parts())
@@ -237,7 +240,8 @@ impl Job {
 
     pub(super) fn try_run(&mut self, renderer: &mut VulkanRenderer) -> Result<(), String> {
         self.users.begin_job(fuzzing::VM_SLOT).unwrap();
-        renderer.run(&compute_job(), &mut self.users)
+        let ran = renderer.run(&compute_job(), &mut self.users);
+        ran.map_err(|e| e.to_string())
     }
 
     /// Run the job on `renderer`, and once more on a new one that has kept
@@ -565,13 +569,15 @@ fn a_refresh_names_what_changed() {
     assert_eq!(refresh(&mut job), [both]);
 }
 
-/// Run `job` 3 times and then 15, and print the median by the time of the job,
-/// and the least time, which a loaded host changes less.
+/// Run `job` 3 times and then 15, from the same bytes for each call, and print
+/// the median by the time of the job, and the least time, which a loaded host
+/// changes less.
 fn measure(job: &mut Job, what: &str, set: impl Fn(&mut VulkanRenderer)) {
     let Some(mut renderer) = job.renderer() else {
         return;
     };
     set(&mut renderer);
+    job.write(0, &pattern(job.tree.size as usize, 0));
     for _ in 0..3 {
         job.run(&mut renderer);
     }

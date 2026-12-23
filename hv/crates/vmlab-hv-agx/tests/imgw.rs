@@ -31,7 +31,8 @@ use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{
-    Bindings, Class, KERNEL_PUSH_BYTES, Stage, TEXTURE_BINDING, translate,
+    Bindings, Class, KERNEL_PUSH_BYTES, PUSH_WRITTEN, Stage, TEXTURE_BINDING, WRITTEN_ENTRY_BYTES,
+    WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT, translate,
 };
 
 /// The kernels of the corpus of mesa-26.3.1 (fec8830e).
@@ -208,14 +209,44 @@ struct Images {
     names: HashMap<u32, u32>,
     classes: HashMap<u32, Class>,
     written: RefCell<Texels>,
+    /// The table of the record of the rows written, and the flags set (card
+    /// #3010).
+    record: BTreeMap<u64, u32>,
+    flags: BTreeSet<u64>,
+}
+
+/// The record of the rows (`translate/written.rs`): its table, the flags of
+/// the image at each entry, the rows of a flag as a power of two, and the
+/// flags of a layer.
+const RECORD: u64 = 0x5000_0000;
+const FLAGS: u64 = 0x6000_0000;
+const FLAGS_OF_AN_IMAGE: u64 = 0x10_0000;
+const ROWS_SHIFT: u32 = 1;
+const FLAGS_OF_A_LAYER: u32 = 100;
+
+/// The table for `images` images of `height` rows and `layers` layers.
+fn record(images: u64, height: u32, layers: u32) -> BTreeMap<u64, u32> {
+    let mut out = BTreeMap::new();
+    for n in 0..images {
+        let entry = RECORD + n * WRITTEN_ENTRY_BYTES;
+        out.insert(entry, (FLAGS + n * FLAGS_OF_AN_IMAGE) as u32);
+        out.insert(entry + 4, 0);
+        out.insert(entry + WRITTEN_HEIGHT, height);
+        out.insert(entry + WRITTEN_LAYERS, layers);
+        out.insert(entry + WRITTEN_SHIFT, ROWS_SHIFT);
+        out.insert(entry + WRITTEN_FLAGS, FLAGS_OF_A_LAYER);
+    }
+    out
 }
 
 impl DeviceMemory for Images {
-    fn read(&self, _: u64) -> Option<u32> {
-        None
+    fn read(&self, at: u64) -> Option<u32> {
+        self.record.get(&at).copied()
     }
-    fn write(&mut self, _: u64, _: u32) -> bool {
-        false
+    fn write(&mut self, at: u64, value: u32) -> bool {
+        assert_eq!(value, 1, "a flag of the rows written");
+        self.flags.insert(at);
+        at >= FLAGS
     }
     fn texel(&self, binding: u32, coord: [u32; 3]) -> Option<[u32; 4]> {
         let image = *self.names.get(&binding)?;
@@ -316,6 +347,8 @@ fn image_kernels_write_what_their_glsl_writes() {
             names: decls.iter().map(|d| (d.binding, d.binding)).collect(),
             classes: classes.clone(),
             written: RefCell::default(),
+            record: BTreeMap::new(),
+            flags: BTreeSet::new(),
         };
         let reference = words(p["spirv"].as_str().unwrap());
         let ran = exec::dispatch(
@@ -367,19 +400,48 @@ fn image_kernels_write_what_their_glsl_writes() {
             names,
             classes,
             written: RefCell::default(),
+            record: BTreeMap::new(),
+            flags: BTreeSet::new(),
         };
-        exec::dispatch(
-            &t.spirv,
-            &Grid {
-                groups,
-                local,
-                limit: None,
-            },
-            &[],
-            &push(global),
-            &mut ours,
-        )
-        .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
+        // With no record, with one of images of all the rows and layers, and
+        // with one of smaller images, whose other rows are not theirs.
+        let grid = Grid {
+            groups,
+            local,
+            limit: None,
+        };
+        let stored: Vec<u32> = decls
+            .iter()
+            .filter(|d| d.stores)
+            .map(|d| d.binding)
+            .collect();
+        let slots: Vec<u32> = stored.iter().map(|b| 2 * b + 1).collect();
+        assert_eq!(t.interface.recorded, slots, "{name}: the images recorded");
+        for sides in [None, Some((1000, 1000)), Some((3, 2))] {
+            ours.written.borrow_mut().clear();
+            ours.flags.clear();
+            let mut p = push(global);
+            if let Some((height, layers)) = sides {
+                p[PUSH_WRITTEN as usize / 4] = RECORD as u32;
+                ours.record = record(slots.len() as u64, height, layers);
+            }
+            exec::dispatch(&t.spirv, &grid, &[], &p, &mut ours)
+                .unwrap_or_else(|e| panic!("{name}: the translation: {e}"));
+            let (height, layers) = sides.unwrap_or((0, 0));
+            let want: BTreeSet<u64> = ours
+                .written
+                .borrow()
+                .keys()
+                .filter(|(_, [_, y, z])| *y < height && *z < layers)
+                .map(|(image, [_, y, z])| {
+                    let n = stored.iter().position(|b| b == image).unwrap() as u64;
+                    let flag = z * FLAGS_OF_A_LAYER + (y >> ROWS_SHIFT);
+                    FLAGS + n * FLAGS_OF_AN_IMAGE + 4 * u64::from(flag)
+                })
+                .collect();
+            assert_eq!(ours.flags, want, "{name}: the rows recorded of {sides:?}");
+            assert_eq!(want.is_empty(), sides.is_none(), "{name}");
+        }
 
         let theirs: Texels = theirs
             .written

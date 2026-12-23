@@ -24,9 +24,13 @@ use super::uat;
 fn image(
     dimension: Dimension,
     tiling: Tiling,
-    (channels, kind, bytes): (u64, u64, u32),
+    (channels, kind, bytes): Pixel,
     [width, height, layers]: [u32; 3],
 ) -> WrittenImage {
+    let row = match tiling {
+        Tiling::Linear => (width * bytes).next_multiple_of(16) + 64,
+        _ => 0,
+    };
     WrittenImage {
         dimension,
         channels,
@@ -45,11 +49,11 @@ fn image(
             mipmapped_z: dimension == Dimension::D3,
             min_levels: 0,
             stride_levels: 0,
-            linear_stride: match tiling {
-                Tiling::Linear => (width * bytes).next_multiple_of(16) + 64,
-                _ => 0,
+            linear_stride: row,
+            linear_layer_stride: match layers {
+                1 => 0,
+                _ => u64::from(row * height).next_multiple_of(128),
             },
-            linear_layer_stride: 0,
             page_aligned_layers: false,
             compressed: false,
             samples: 1,
@@ -64,9 +68,11 @@ fn packed(i: &WrittenImage, rows: u32, layers: u32) -> usize {
     (i.shape.width * i.shape.element.bytes * rows * layers) as usize
 }
 
-/// Each `imgw` of the corpus: its name, the channels, the type and the bytes
-/// of a pixel of its format, and the threads of a group.
-const STORES: [(&str, (u64, u64, u32), [u32; 3]); 21] = [
+/// The channels, the type and the bytes of a pixel of a format.
+type Pixel = (u64, u64, u32);
+
+/// Each `imgw` of the corpus: its name, its format and the threads of a group.
+const STORES: [(&str, Pixel, [u32; 3]); 21] = [
     ("store_1d_rgba8", (0x28, 0, 4), [16, 1, 1]),
     ("store_1d_array_rgba8", (0x28, 0, 4), [8, 2, 1]),
     ("store_2d_array_rgba8", (0x28, 0, 4), [8, 8, 1]),
@@ -127,7 +133,10 @@ fn each_form_of_imgw_records_the_rows_it_writes() {
                     "store_1d_array_rgba8" => ([40, rows.min(14), 1], (1, rows.min(12))),
                     _ => ([40, rows, z], (rows.min(90), z)),
                 };
-                job.write(0, &super::kernel_image_tests::pattern(job.tree.size as usize, rows));
+                job.write(
+                    0,
+                    &super::kernel_image_tests::pattern(job.tree.size as usize, rows),
+                );
                 job.launch_in(threads, local);
                 let what = format!("{name}, {tiling:?}, {threads:?}");
                 let parts = job.check(&mut renderer, &what);
@@ -211,7 +220,10 @@ fn each_form_of_imgwblk_records_the_rows_it_writes() {
                 address: IMAGE_VA + 600 * uat::PAGE,
                 ..image(Dimension::D2, Tiling::Gpu, (0x28, 0, 4), [64, 64, 1])
             };
-            job.write(600 * uat::PAGE as usize, &super::kernel_image_tests::pattern(4 * 64 * 64, 9));
+            job.write(
+                600 * uat::PAGE as usize,
+                &super::kernel_image_tests::pattern(4 * 64 * 64, 9),
+            );
             job.write_user(set, &Job::descriptors(&from)[..24]);
             job.write_user(set + 0x40, &Job::descriptors(&i)[24..]);
             let sampler = super::cmdbuf::by_name("Sampler");
@@ -352,6 +364,10 @@ fn an_image_that_the_host_refuses_is_tried_again_without_the_kept_ones() {
     renderer.refuse_images(1);
     job.try_run(&mut renderer).unwrap_err();
     assert_eq!(renderer.refuse_images(0), 0);
+    // The image holds what this kernel stored before: give it other bytes.
+    job.view(&at(0));
+    let other = super::kernel_image_tests::pattern(job.tree.size as usize, 1);
+    job.write(0, &other);
     assert_eq!(job.check(&mut renderer, "the job after them").kept, 0);
 }
 
@@ -363,7 +379,7 @@ fn a_render_target_reaches_no_byte_past_its_last_pixel() {
     use super::target::{Format, Layout, Target};
     use super::vulkan::Program;
     let i = image(Dimension::D2, Tiling::Gpu, (0x28, 0, 4), [40, 20, 1]);
-    let mut job = Job::of(i);
+    let job = Job::of(i);
     let Some(mut renderer) = job.renderer() else {
         return;
     };
@@ -381,7 +397,9 @@ fn a_render_target_reaches_no_byte_past_its_last_pixel() {
         .render_with(&mut users, fuzzing::VM_SLOT, &[target], program)
         .unwrap();
     let mut after = [0; 6400];
-    users.read(fuzzing::VM_SLOT, target.address, &mut after).unwrap();
+    users
+        .read(fuzzing::VM_SLOT, target.address, &mut after)
+        .unwrap();
     assert!(after[..4] != [0x5a; 4] && after[6268..6272] != [0x5a; 4]);
     assert_eq!(after[6272..], [0x5a; 128]);
 }
