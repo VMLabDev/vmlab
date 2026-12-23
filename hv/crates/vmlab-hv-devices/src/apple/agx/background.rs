@@ -919,7 +919,6 @@ pub fn background(
         pixel_samplers,
         bound_samplers: 0,
         images: Vec::new(),
-        normalised: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
         // GZ26b3: the images of the spilled render targets it clears, by
@@ -1078,7 +1077,6 @@ pub fn end_of_tile(
         bound_samplers: 0,
         local_size: [0; 3],
         images: Vec::new(),
-        normalised: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
         address_images: Vec::new(),

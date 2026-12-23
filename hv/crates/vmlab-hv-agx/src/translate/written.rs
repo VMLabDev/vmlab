@@ -58,7 +58,6 @@ impl Tx<'_> {
         parts.extend(layer);
         let t = Type::Vector(Box::new(u), parts.len() as u32);
         let at = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &parts);
-        let texel = self.nearest(slot, texel);
         self.m.emit_void(op::IMAGE_WRITE, &[image, at, texel]);
         self.record_row(slot, y, layer);
     }

@@ -604,7 +604,6 @@ pub fn shaders(data: &[u8]) -> bool {
                 pixel_samplers: Vec::new(),
                 bound_samplers: 0,
                 images: Vec::new(),
-                normalised: Vec::new(),
                 image_loads: Vec::new(),
                 local_bytes: 256,
                 address_images: Vec::new(),

@@ -158,7 +158,6 @@ fn bindings(p: &Value) -> Bindings {
         pixel_samplers: Vec::new(),
         bound_samplers: 0,
         images: Vec::new(),
-        normalised: Vec::new(),
         image_loads: Vec::new(),
         local_bytes: 0,
         address_images: Vec::new(),

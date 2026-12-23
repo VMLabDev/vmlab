@@ -21,9 +21,7 @@ use std::collections::BTreeMap;
 
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid, Sample};
 use vmlab_hv_agx::program::from_parts;
-use vmlab_hv_agx::translate::{
-    Bindings, Class, Imageblock, Stage, TEXTURE_BINDING, TexelFormat, translate,
-};
+use vmlab_hv_agx::translate::{Bindings, Class, Imageblock, Stage, TEXTURE_BINDING, translate};
 
 use super::image::{WrittenImage, decode_written, store_swizzle};
 use super::image_atomic_tests::{Guest, GuestImage, Pack, noise, push};
@@ -124,9 +122,6 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
             .push(image.address_image(2, [0, 1, 2, 3]).unwrap());
     } else {
         bindings.images.push((2, image.class()));
-        bindings
-            .normalised
-            .extend(image.normalised().map(|c| (2, c)));
     }
     let t = translate(&program, Stage::Kernel, &bindings).unwrap();
     assert_eq!(
@@ -263,53 +258,5 @@ fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it(
                 }
             }
         }
-    }
-}
-
-/// Stop G490 (card #3036): the M1 stores the number nearest to a value into a
-/// normalised image, as our scenes `kernel_image_*` show on a real one. A
-/// host whose image write cuts off, as an AMD GPU's does, has the same words
-/// in guest memory as the write by address, which rounds.
-#[test]
-fn a_host_that_cuts_off_stores_the_nearest_number_of_a_normalised_image() {
-    for (what, channels, kind, swizzle) in [
-        ("rgba8", 0x28, 0, [0, 1, 2, 3]),
-        ("bgra8", 0x28, 0, [2, 1, 0, 3]),
-        ("rgba8 snorm", 0x28, 1, [0, 1, 2, 3]),
-        ("rgb10a2", 0x26, 0, [0, 1, 2, 3]),
-    ] {
-        let image = WrittenImage {
-            dimension: Dimension::D2,
-            channels,
-            kind,
-            swizzle,
-            srgb: false,
-            level: 0,
-            address: IMAGE,
-            shape: shape(Tiling::Linear),
-        };
-        let tree = Miptree::new(image.shape).unwrap();
-        let nearest = image.address_image(2, [0, 1, 2, 3]).unwrap().format;
-        let words = (0..tree.size.div_ceil(4) + 16).map(|i| (IMAGE + 4 * i, 0));
-        let host = Blit(Guest {
-            words: words.collect(),
-            images: vec![GuestImage {
-                binding: TEXTURE_BINDING + 2,
-                tree,
-                level: 0,
-                address: IMAGE,
-                pack: Pack::Format(TexelFormat {
-                    toward_zero: true,
-                    ..nearest
-                }),
-            }],
-            texels: RefCell::default(),
-        });
-        let (mut theirs, mut ours) = (host.clone(), host);
-        run(&image, false, &mut theirs);
-        ours.0.images.clear();
-        run(&image, true, &mut ours);
-        assert!(ours.0.words.values().any(|w| *w != 0), "{what}");
-        assert!(ours.0.words == theirs.0.words, "{what}");
     }
 }

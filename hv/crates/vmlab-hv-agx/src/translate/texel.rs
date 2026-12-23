@@ -844,19 +844,14 @@ impl Tx<'_> {
         self.fop(op::F_DIV, x, one)
     }
 
-    /// `f` from -1 to 1, a NaN as 0.
-    fn clamp_signed(&mut self, f: Id) -> Id {
+    fn snorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
         let neg = self.f(-1.0);
         let one = self.f(1.0);
         let zero = self.f(0.0);
         let x = self.fmax_to(f, neg);
         let x = self.fmin_to(x, one);
         let nan = self.m.emit(op::IS_NAN, &Type::Bool, &[f]);
-        self.sel(&Type::Float, nan, zero, x)
-    }
-
-    fn snorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
-        let x = self.clamp_signed(f);
+        let x = self.sel(&Type::Float, nan, zero, x);
         let max = self.f(snorm_max(bits));
         let x = self.fop(op::F_MUL, x, max);
         let x = self.whole(x, toward_zero);
@@ -868,42 +863,6 @@ impl Tx<'_> {
         let s = self.m.emit(op::BITCAST, &u32_type(), &[s]);
         let m = self.u(mask(bits));
         self.uop(op::BITWISE_AND, s, m)
-    }
-
-    /// G490: `texel` for the storage image of `slot`, each normalised channel
-    /// ([`Bindings::normalised`](super::Bindings)) at the number nearest to
-    /// it, and a quarter of a step past it, away from zero: a host that
-    /// rounds and one that cuts off both store that number.
-    pub(super) fn nearest(&mut self, slot: u32, texel: Id) -> Id {
-        let of = self.bindings.normalised.iter().find(|(s, _)| *s == slot);
-        let Some(&(_, channels)) = of else {
-            return texel;
-        };
-        let comps: Vec<Id> = (0u32..)
-            .zip(channels)
-            .map(|(i, c)| {
-                let f = self
-                    .m
-                    .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[texel, i]);
-                let Some(c) = c else { return f };
-                let quarter = self.f(0.25);
-                let (x, max) = match c.kind {
-                    ChannelKind::Unorm => (self.clamp01(f), unorm_max(c.bits)),
-                    ChannelKind::Snorm => (self.clamp_signed(f), snorm_max(c.bits)),
-                    _ => return f,
-                };
-                let max = self.f(max);
-                let x = self.fop(op::F_MUL, x, max);
-                let x = self.whole(x, false);
-                let (zero, back) = (self.f(0.0), self.f(-0.25));
-                let less = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[x, zero]);
-                let past = self.sel(&Type::Float, less, back, quarter);
-                let x = self.fop(op::F_ADD, x, past);
-                self.fop(op::F_DIV, x, max)
-            })
-            .collect();
-        let v4 = Type::Vector(Box::new(Type::Float), 4);
-        self.m.emit(op::COMPOSITE_CONSTRUCT, &v4, &comps)
     }
 
     fn srgb(&mut self, f: Id) -> Id {

@@ -765,9 +765,6 @@ fn translate_kernel(
         for (ts, image, written, _) in found {
             if written {
                 bindings.images.push((ts, image.class()));
-                bindings
-                    .normalised
-                    .extend(image.normalised().map(|c| (ts, c)));
                 images.push(ImageUse {
                     slot: ts,
                     image,
