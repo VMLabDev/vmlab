@@ -764,6 +764,37 @@ fn the_display_reads_through_the_tables_that_its_stream_had_last() {
     assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
 }
 
+/// Note N1 of the review of card #2973: a stream that translated and is
+/// then in bypass has no tables either, and the display reads the bus
+/// address itself, not the page of the tables it had.
+#[test]
+fn the_display_reads_a_stream_in_bypass_without_the_tables_it_had() {
+    let mut rig = Rig::new(true);
+    rig.linux_reset();
+    rig.map(IOVA, DATA, 0);
+    rig.ram.write_obj(1u32, GuestAddress(DATA)).unwrap();
+    rig.ram.write_obj(2u32, GuestAddress(DATA + PAGE)).unwrap();
+    rig.translate(0);
+    let shown = |rig: &Rig, iova| {
+        let mut bytes = [0u8; 4];
+        rig.dart
+            .display_read(0, iova, &mut bytes)
+            .then(|| u32::from_le_bytes(bytes))
+    };
+    assert_eq!(shown(&rig, IOVA), Some(1));
+    assert_eq!(
+        shown(&rig, DATA + PAGE),
+        None,
+        "the tables map no such page"
+    );
+    assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
+
+    rig.write(reg::TCR, TCR_BYPASS);
+    assert_eq!(shown(&rig, DATA + PAGE), Some(2), "in bypass");
+    rig.write(reg::TCR, 0);
+    assert_eq!(shown(&rig, IOVA), Some(1), "off again: the tables it had");
+}
+
 /// Card #2757 (MC6v): the four REMAP registers map each stream to itself
 /// at reset, keep a write until the lock, and a reset and a snapshot
 /// carry them.

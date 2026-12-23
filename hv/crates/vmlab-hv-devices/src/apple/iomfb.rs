@@ -1409,7 +1409,12 @@ impl Iomfb {
             }
             Call::SetPowerState => {
                 // `dcp_set_power_state_req`: `unklong` 1 is on, 0 off. The
-                // answer is zeros: a return of 0.
+                // answer is `unk`, the out value of the call, and a return
+                // of 0. No open text says what `unk` is. With 0 the 13.5
+                // driver idles the DCP after each call while the display is
+                // on (`A500`), and with 1 it keeps the DCP's power (stop
+                // G168, card #2988, mark TR), so the model answers the
+                // power (mark D for 0 at an off).
                 let on = input
                     .get(..8)
                     .is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) != 0);
@@ -1421,6 +1426,7 @@ impl Iomfb {
                     );
                 }
                 self.state.off = !on;
+                put(&mut output, 0, &u32::from(on).to_le_bytes());
                 self.publish();
                 // The power's callbacks (card YC2), after the call's ack.
                 self.event(if on {
