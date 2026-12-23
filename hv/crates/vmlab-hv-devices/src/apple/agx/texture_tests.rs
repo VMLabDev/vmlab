@@ -814,11 +814,14 @@ fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
     assert_eq!((tree.shape.width, tree.shape.height), (8, 3));
     assert_eq!(tree.shape.element, Element::pixel(2));
     assert_eq!((tree.shape.linear_stride, tree.size), (48, 48 * 2 + 16));
-    // G84, mark TR (Q9 = O1): bit 185 is taken unread.
-    let mut set = raw.clone();
-    super::cmdbuf::set_bits(&mut set, 185, 1, 1);
-    assert_eq!(decode_texture(&set).as_ref(), Ok(&t));
-    assert_eq!(second_plane(&set, &t), second_plane(&raw, &t));
+    // G84 and G378 (card #3018), mark TR (Q9 = O1): bits 185 and 180 are
+    // taken unread.
+    for bit in [185, 180] {
+        let mut set = raw.clone();
+        super::cmdbuf::set_bits(&mut set, bit, 1, 1);
+        assert_eq!(decode_texture(&set).as_ref(), Ok(&t), "bit {bit}");
+        assert_eq!(second_plane(&set, &t), second_plane(&raw, &t), "bit {bit}");
+    }
     // One plane has no second.
     let one = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
     assert_eq!(second_plane(&encode_texture(&one), &one), Ok(None));
@@ -831,7 +834,7 @@ fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
         (108, 1, 1, "of a type other than unorm"),
         (28, 14, 14, "of an odd width or height"),
         (42, 14, 4, "of an odd width or height"),
-        (180, 1, 1, "with bit 180 set, past its second stride"),
+        (181, 1, 1, "with bit 181 set, past its second stride"),
         (184, 1, 1, "with bit 184 set, past its second stride"),
         (186, 1, 1, "with bit 186 set, past its second stride"),
         (191, 1, 1, "with bit 191 set, past its second stride"),
