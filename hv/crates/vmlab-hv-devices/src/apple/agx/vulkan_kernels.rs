@@ -60,7 +60,10 @@
 //!   one texel size (a mutable-format image) share one host image, made
 //!   with a mutable format, each through a view of its own format. At most
 //!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
-//!   not bind as a storage image is refused by name (GH10).
+//!   not bind as a storage image is refused by name (GH10). The host image
+//!   stays after the job for the next one that names the same view
+//!   ([`KeptImages`], card #3001): that job reads the view's guest memory as
+//!   before, and uploads the rows whose bytes are not those of the image.
 //!
 //! - **The textures of a kernel** (#1843): each texture a dispatch samples
 //!   is read from guest memory when the dispatch is recorded, converted to
@@ -75,6 +78,7 @@
 //! between buffers and images).
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use vmlab_hv_agx::translate::{
@@ -87,7 +91,7 @@ use super::super::cdm;
 use super::super::compute::{self, Dispatch, ImageUse, KernelComputed};
 use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
-use super::super::miptree::Miptree;
+use super::super::miptree::{Bands, Miptree};
 use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
@@ -132,9 +136,12 @@ fn color_range(layers: u32) -> vk::ImageSubresourceRange {
     }
 }
 
-/// A storage image of a job (GZ16): the host image of a view, its staging
-/// buffer, and whether a dispatch since the last wait wrote it.
-struct HostImage {
+/// A storage image of a job (GZ16): the host image of a view, and what it
+/// was made from, so that a later job can take it again (card #3001).
+///
+/// The image, `now` and `guest` hold the same texels while the image is
+/// neither [`HostImage::uploading`] nor [`HostImage::dirty`].
+pub(super) struct HostImage {
     image: vk::Image,
     view: vk::ImageView,
     /// The format of `view`, the image's own.
@@ -145,15 +152,167 @@ struct HostImage {
     mutable: bool,
     views: Vec<(vk::Format, vk::ImageView)>,
     memory: vk::DeviceMemory,
-    staging: Allocation,
+    /// The image's texels in the host's packed form, mapped: what the device
+    /// uploads from.
+    now: Allocation,
+    /// Where the device puts the texels that a dispatch wrote, made for the
+    /// first of them.
+    back: Option<Allocation>,
+    /// The bytes of `tree` in guest memory that `now` is the packed form of.
+    guest: Vec<u8>,
     info: WrittenImage,
     tree: Miptree,
+    bands: Bands,
     /// GZ31p (M3): the bytes of `tree` from the image's address that are
     /// read and written back; the rest reads zero.
     span: u64,
     extent: vk::Extent3D,
     layers: u32,
+    /// The bytes of the level in the packed form.
+    len: usize,
+    /// An upload is recorded and no submission that holds it has ended.
+    uploading: bool,
+    /// A dispatch was recorded that writes the image, and it is not written
+    /// back.
     dirty: bool,
+}
+
+impl HostImage {
+    /// The host's bytes behind the image: its own, the mapped buffers and
+    /// the copy of guest memory.
+    fn bytes(&self) -> usize {
+        self.len * (2 + usize::from(self.back.is_some())) + self.guest.len()
+    }
+
+    /// Whether the image can be taken again. One that a failed job left half
+    /// done cannot, nor one with texels past the bytes that are read
+    /// ([`image_span`]), which read zero in each job.
+    fn settled(&self) -> bool {
+        !self.uploading && !self.dirty && self.span == self.tree.size
+    }
+}
+
+/// The most bytes of the host that the images kept between jobs take, and the
+/// most of them (GR8). The window server's kernels work on images of up to
+/// 121 MiB, two in turn, and one with its copies ([`HostImage::bytes`]) takes
+/// four times that.
+pub const MAX_KEPT_IMAGE_BYTES: usize = 1 << 30;
+pub const MAX_KEPT_IMAGES: usize = 64;
+
+/// The storage images of the compute jobs so far, the one used last at the
+/// end (card #3001). A job that takes one reads all its bytes in guest memory
+/// and compares them with those the image was made from
+/// ([`UserVm::refresh`]), and uploads the rows of those that differ. So it
+/// does not matter who wrote them, the guest's CPU, another job, a device or
+/// the display: nothing has to say that it did, and an image is never older
+/// than the read that each job made before. For the same reason the context
+/// is not part of what names an image.
+pub(super) struct KeptImages {
+    list: Vec<HostImage>,
+    /// [`MAX_KEPT_IMAGE_BYTES`], less in a test.
+    pub(super) limit: usize,
+}
+
+impl Default for KeptImages {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            limit: MAX_KEPT_IMAGE_BYTES,
+        }
+    }
+}
+
+impl KeptImages {
+    pub(super) fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// The host's bytes that they take.
+    pub(super) fn bytes(&self) -> usize {
+        self.list.iter().map(HostImage::bytes).sum()
+    }
+
+    /// Take the image of `info`, its first `span` bytes read, that can have
+    /// views of other formats where `mutable` asks for it.
+    fn take(&mut self, info: &WrittenImage, span: u64, mutable: bool) -> Option<HostImage> {
+        let at = self
+            .list
+            .iter()
+            .position(|h| h.info == *info && h.span == span && (h.mutable || !mutable))?;
+        Some(self.list.remove(at))
+    }
+
+    /// Keep `h`, and give those that go for it: one of the same view, and
+    /// those not used for longest past the bounds.
+    fn keep(&mut self, h: HostImage) -> Vec<HostImage> {
+        let same = |k: &HostImage| k.info == h.info && k.span == h.span;
+        let mut out: Vec<HostImage> = Vec::new();
+        while let Some(at) = self.list.iter().position(same) {
+            out.push(self.list.remove(at));
+        }
+        self.list.push(h);
+        while self.list.len() > MAX_KEPT_IMAGES || self.bytes() > self.limit {
+            out.push(self.list.remove(0));
+        }
+        out
+    }
+}
+
+/// The host's time of one compute job by part (card #3001), for the log and
+/// the measurement: the storage images and the textures at the start, the
+/// submissions, and the write-back of the images.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Parts {
+    /// The storage images the job took, and those of them that a job before
+    /// it left.
+    pub images: usize,
+    pub kept: usize,
+    /// The bytes of texels uploaded, and those written back, by whole rows.
+    pub uploaded: usize,
+    pub stored: usize,
+    /// The host images and their buffers made.
+    pub make: Duration,
+    /// Guest memory read, and compared with what a kept image was made from.
+    pub read: Duration,
+    /// The conversion to the host's packed form.
+    pub convert: Duration,
+    /// The textures the kernels sample: all of these.
+    pub textures: Duration,
+    /// The submissions, which hold the device's copies: the host's time,
+    /// and the device's.
+    pub run: Duration,
+    pub device: Duration,
+    /// The result compared with what the image held, the rows that changed
+    /// converted back, and their bytes written to guest memory.
+    pub store: Duration,
+}
+
+impl std::fmt::Display for Parts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let us = |d: Duration| d.as_micros();
+        write!(
+            f,
+            "{} image(s), {} kept, {} KiB uploaded, {} KiB stored: make {} us, read {} us, conversion {} us, textures {} us, submissions {} us ({} us on the device), store {} us",
+            self.images,
+            self.kept,
+            self.uploaded >> 10,
+            self.stored >> 10,
+            us(self.make),
+            us(self.read),
+            us(self.convert),
+            us(self.textures),
+            us(self.run),
+            us(self.device),
+            us(self.store)
+        )
+    }
+}
+
+/// Add the time since `from` to `part`, and start the next part.
+fn lap(from: &mut Instant, part: &mut Duration) {
+    let now = Instant::now();
+    *part += now - *from;
+    *from = now;
 }
 
 /// The most kernel pipelines the renderer keeps (GR8, GD7).
@@ -224,6 +383,7 @@ pub(super) struct Dispatches<'a> {
     probe_map: Option<*mut u8>,
     probe_bytes: Option<Vec<u8>>,
     misses: Vec<(u64, *mut u8, vmlab_hv_agx::translate::Dependence)>,
+    parts: Parts,
 }
 
 impl<'a> Dispatches<'a> {
@@ -252,12 +412,13 @@ impl<'a> Dispatches<'a> {
             probe_map: None,
             probe_bytes: None,
             misses: Vec::new(),
+            parts: Parts::default(),
         }
     }
 
-    /// Free what the job made. No command is pending: every submit is
-    /// waited for.
-    pub(super) fn release(mut self) {
+    /// Free what the job made, and give its time by part. No command is
+    /// pending: every submit is waited for.
+    pub(super) fn release(mut self) -> Parts {
         // SAFETY: handles of this device that no pending command uses.
         unsafe {
             self.drop_recorded();
@@ -270,14 +431,23 @@ impl<'a> Dispatches<'a> {
             if let Some(status) = self.status.take() {
                 self.gpu.free(&status);
             }
-            for (_, h) in self.images.drain() {
-                for (_, v) in &h.views {
-                    self.gpu.device.destroy_image_view(*v, None);
-                }
-                self.gpu.device.destroy_image_view(h.view, None);
-                self.gpu.device.destroy_image(h.image, None);
-                self.gpu.device.free_memory(h.memory, None);
-                self.gpu.free(&h.staging);
+            self.leave_images();
+        }
+        self.parts
+    }
+
+    /// Give up the images of the job: a later dispatch or job takes one again
+    /// once it has compared it with guest memory. No command is pending.
+    unsafe fn leave_images(&mut self) {
+        for (_, h) in self.images.drain() {
+            let gone = if h.settled() {
+                self.gpu.kept_images.keep(h)
+            } else {
+                vec![h]
+            };
+            for h in gone {
+                // SAFETY: the function's contract.
+                unsafe { self.gpu.destroy_image(&h) };
             }
         }
     }
@@ -514,7 +684,11 @@ impl<'a> Dispatches<'a> {
                 h.views.push((format, v));
                 v
             };
-            h.dirty |= u.written;
+            if u.written {
+                // SAFETY: the function's contract.
+                unsafe { self.gpu.back_buffer(h).map_err(what)? };
+                h.dirty = true;
+            }
             return Ok(view);
         }
         if !self.gpu.features.storage_without_format {
@@ -556,121 +730,124 @@ impl<'a> Dispatches<'a> {
                 )));
             }
             let span = image_span(u, &tree);
-            let mut guest = vec![0u8; tree.size as usize];
-            users
-                .read(self.slot, u.image.address, &mut guest[..span as usize])
-                .map_err(|f| what(f.to_string()))?;
-            let view_bytes = u.image.view_from(&tree, &guest);
-            let staging = self.gpu.read_back_buffer(len as u64)?;
-            std::ptr::copy_nonoverlapping(view_bytes.as_ptr(), staging.map, len);
-            let three = u.image.dimension == Dimension::D3;
-            let d = &self.gpu.device;
-            let image = match d.create_image(
-                &vk::ImageCreateInfo::default()
-                    .flags(if mutable {
-                        vk::ImageCreateFlags::MUTABLE_FORMAT
-                    } else {
-                        vk::ImageCreateFlags::empty()
-                    })
-                    .image_type(if three {
-                        vk::ImageType::TYPE_3D
-                    } else {
-                        vk::ImageType::TYPE_2D
-                    })
-                    .format(format)
-                    .extent(extent)
-                    .mip_levels(1)
-                    .array_layers(layers)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(
-                        vk::ImageUsageFlags::STORAGE
-                            | vk::ImageUsageFlags::TRANSFER_SRC
-                            | vk::ImageUsageFlags::TRANSFER_DST,
-                    ),
-                None,
-            ) {
-                Ok(image) => image,
-                Err(e) => {
-                    self.gpu.free(&staging);
-                    return Err(what(format!("vkCreateImage: {e}")));
-                }
-            };
-            let req = d.get_image_memory_requirements(image);
-            let memory = self
-                .gpu
-                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-                .ok_or_else(|| "no device-local memory type for an image".to_string())
-                .and_then(|index| {
-                    d.allocate_memory(
-                        &vk::MemoryAllocateInfo::default()
-                            .allocation_size(req.size)
-                            .memory_type_index(index),
-                        None,
-                    )
-                    .map_err(|e| format!("vkAllocateMemory of an image: {e}"))
-                });
-            let memory = match memory {
-                Ok(m) => m,
-                Err(e) => {
-                    d.destroy_image(image, None);
-                    self.gpu.free(&staging);
-                    return Err(what(e));
-                }
-            };
-            let range = color_range(layers);
-            let view = d.bind_image_memory(image, memory, 0).and_then(|()| {
-                d.create_image_view(
-                    &vk::ImageViewCreateInfo::default()
-                        .image(image)
-                        .view_type(view_type(u.image.dimension))
-                        .format(format)
-                        .subresource_range(range),
-                    None,
-                )
-            });
-            let view = match view {
-                Ok(v) => v,
-                Err(e) => {
-                    d.destroy_image(image, None);
-                    d.free_memory(memory, None);
-                    self.gpu.free(&staging);
-                    return Err(what(format!("the image's view: {e}")));
-                }
-            };
-            self.image_bytes += len;
-            self.images.insert(
-                key,
-                HostImage {
-                    image,
-                    view,
-                    format,
-                    mutable,
-                    views: Vec::new(),
-                    memory,
-                    staging,
-                    info: u.image,
-                    tree,
-                    span,
-                    extent,
-                    layers,
-                    dirty: u.written,
+            let mut from = Instant::now();
+            let made = self.gpu.kept_images.take(&u.image, span, mutable);
+            let kept = made.is_some();
+            // The parts of guest memory that the image does not hold yet.
+            let (mut h, changed) = match made {
+                Some(mut h) => match users.refresh(self.slot, u.image.address, &mut h.guest) {
+                    Ok(changed) => (h, changed),
+                    Err(f) => {
+                        self.gpu.destroy_image(&h);
+                        return Err(what(f.to_string()));
+                    }
                 },
-            );
+                None => {
+                    let mut guest = vec![0u8; tree.size as usize];
+                    users
+                        .read(self.slot, u.image.address, &mut guest[..span as usize])
+                        .map_err(|f| what(f.to_string()))?;
+                    lap(&mut from, &mut self.parts.read);
+                    let all = 0..guest.len();
+                    // The images kept for later jobs give way to this one.
+                    let h = match self.gpu.make_image(u, format, mutable, &tree, span) {
+                        Err(e) if self.gpu.kept_images.len() != 0 => {
+                            log::debug!("apple/agx: {e}: the kept images are dropped");
+                            self.gpu.drop_kept_images();
+                            self.gpu.make_image(u, format, mutable, &tree, span)
+                        }
+                        made => made,
+                    };
+                    let h = HostImage {
+                        guest,
+                        ..h.map_err(what)?
+                    };
+                    lap(&mut from, &mut self.parts.make);
+                    log::debug!(
+                        "apple/agx: a storage image of {}x{}x{}, {} layers, {} bytes a pixel, {:?}, {} bytes",
+                        h.extent.width,
+                        h.extent.height,
+                        h.extent.depth,
+                        h.layers,
+                        h.info.shape.element.bytes,
+                        h.info.shape.tiling,
+                        h.len
+                    );
+                    (h, vec![all])
+                }
+            };
+            lap(&mut from, &mut self.parts.read);
+            if u.written
+                && let Err(e) = self.gpu.back_buffer(&mut h)
+            {
+                self.gpu.destroy_image(&h);
+                return Err(what(e));
+            }
+            self.parts.images += 1;
+            self.parts.kept += usize::from(kept);
+            h.dirty = u.written;
+            // The rows of the parts that changed, and their copies into the
+            // image.
+            let now = std::slice::from_raw_parts_mut(h.now.map, len);
+            let three = u.image.dimension == Dimension::D3;
+            let mut copies = Vec::new();
+            for band in &h.bands.list {
+                let meets = |c: &std::ops::Range<usize>| {
+                    c.start < band.guest.end && band.guest.start < c.end
+                };
+                if !changed.iter().any(meets) {
+                    continue;
+                }
+                let host = &mut now[band.host.clone()];
+                h.tree.band_to_host(&h.bands, band, &h.guest, host);
+                self.parts.uploaded += band.host.len();
+                copies.push(
+                    vk::BufferImageCopy::default()
+                        .buffer_offset(band.host.start as u64)
+                        .image_subresource(vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: 0,
+                            base_array_layer: if three { 0 } else { band.layer },
+                            layer_count: 1,
+                        })
+                        .image_offset(vk::Offset3D {
+                            x: 0,
+                            y: band.rows.start as i32,
+                            z: if three { band.layer as i32 } else { 0 },
+                        })
+                        .image_extent(vk::Extent3D {
+                            width: extent.width,
+                            height: band.rows.len() as u32,
+                            depth: 1,
+                        }),
+                );
+            }
+            lap(&mut from, &mut self.parts.convert);
+            h.uploading = !copies.is_empty() || !kept;
+            let (image, view, buffer) = (h.image, h.view, h.now.buffer);
+            self.image_bytes += len;
+            self.images.insert(key, h);
+            if kept && copies.is_empty() {
+                return Ok(view);
+            }
             // The upload, ahead of the dispatch: to the image in the
-            // general layout, which the kernel and the copies use.
+            // general layout, which the kernel and the copies use. A kept
+            // image is in it, and its other rows stay.
             let cb = self.begin()?;
-            let h = &self.images[&key];
             let d = &self.gpu.device;
             let to_dst = vk::ImageMemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::empty())
                 .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .old_layout(if kept {
+                    vk::ImageLayout::GENERAL
+                } else {
+                    vk::ImageLayout::UNDEFINED
+                })
+                .new_layout(vk::ImageLayout::GENERAL)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(h.image)
-                .subresource_range(range);
+                .image(image)
+                .subresource_range(color_range(layers));
             d.cmd_pipeline_barrier(
                 cb,
                 vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -680,18 +857,11 @@ impl<'a> Dispatches<'a> {
                 &[],
                 &[to_dst],
             );
-            d.cmd_copy_buffer_to_image(
-                cb,
-                h.staging.buffer,
-                h.image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[Self::region(h)],
-            );
-            let to_general = to_dst
+            d.cmd_copy_buffer_to_image(cb, buffer, image, vk::ImageLayout::GENERAL, &copies);
+            let to_kernel = to_dst
                 .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                 .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE)
-                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .new_layout(vk::ImageLayout::GENERAL);
+                .old_layout(vk::ImageLayout::GENERAL);
             d.cmd_pipeline_barrier(
                 cb,
                 vk::PipelineStageFlags::TRANSFER,
@@ -699,13 +869,13 @@ impl<'a> Dispatches<'a> {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[to_general],
+                &[to_kernel],
             );
             Ok(view)
         }
     }
 
-    /// The copy between a host image and its staging buffer: the view's
+    /// The copy of a host image into its buffer: the view's
     /// level, every layer, packed as `Miptree::to_host` packs it.
     fn region(h: &HostImage) -> vk::BufferImageCopy {
         vk::BufferImageCopy::default()
@@ -720,7 +890,7 @@ impl<'a> Dispatches<'a> {
     }
 
     /// Record the copy of every image written since the last wait into its
-    /// staging buffer, for the write-back after the wait.
+    /// buffer, for the write-back after the wait.
     unsafe fn record_downloads(&mut self) {
         let cb = self.cb;
         // SAFETY: the function's contract: a command buffer of this device
@@ -728,6 +898,7 @@ impl<'a> Dispatches<'a> {
         unsafe {
             let d = &self.gpu.device;
             for h in self.images.values().filter(|h| h.dirty) {
+                let Some(back) = &h.back else { continue };
                 d.cmd_pipeline_barrier(
                     cb,
                     vk::PipelineStageFlags::COMPUTE_SHADER,
@@ -743,7 +914,7 @@ impl<'a> Dispatches<'a> {
                     cb,
                     h.image,
                     vk::ImageLayout::GENERAL,
-                    h.staging.buffer,
+                    back.buffer,
                     &[Self::region(h)],
                 );
             }
@@ -762,32 +933,57 @@ impl<'a> Dispatches<'a> {
     }
 
     /// Write every image a dispatch wrote back to guest memory in its
-    /// layout: the bytes that differ from guest memory, in runs (GD14).
+    /// layout: the bytes that the dispatches changed, in runs (GD14). The
+    /// result is compared with what the image held before by rows, and a row
+    /// that is the same is neither converted nor written (card #3001).
     fn write_back_images(&mut self, users: &mut UserVm) -> VkResult<()> {
+        let mut from = Instant::now();
         for h in self.images.values_mut().filter(|h| h.dirty) {
-            h.dirty = false;
             let at = h.info.address;
             let what = |e: String| format!("the write-back of the image at {at:#x}: {e}");
-            let (_, len) = h.info.view_range(&h.tree);
-            // SAFETY: the staging buffer maps `len` bytes, and the copy into
-            // it has completed (the wait).
-            let view = unsafe { std::slice::from_raw_parts(h.staging.map, len) };
-            let span = h.span as usize;
-            let mut guest = vec![0u8; h.tree.size as usize];
-            users
-                .read(self.slot, at, &mut guest[..span])
-                .map_err(|f| what(f.to_string()))?;
-            let mut new = guest.clone();
-            h.info.write_back(&h.tree, &mut new, view);
-            // GZ31p (M3): nothing past the span is written back.
-            new.truncate(span);
-            guest.truncate(span);
-            users
-                .write_changed(self.slot, at, &guest, &new)
-                .map_err(|f| what(f.to_string()))?;
-            let ranges = super::ranges(users, self.slot, at, h.span).map_err(what)?;
-            self.written.extend(ranges);
+            let Some(back) = &h.back else {
+                return Err(what("no buffer holds it".into()));
+            };
+            // SAFETY: both buffers map `len` bytes, the copy into `back` has
+            // completed (the wait), and no other command is pending.
+            let (now, new) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(h.now.map, h.len),
+                    std::slice::from_raw_parts(back.map, h.len),
+                )
+            };
+            let row = h.bands.row;
+            for band in &h.bands.list {
+                let (now, new) = (&mut now[band.host.clone()], &new[band.host.clone()]);
+                if now == new {
+                    continue;
+                }
+                let old = h.guest[band.guest.clone()].to_vec();
+                let rows = now.chunks_exact_mut(row).zip(new.chunks_exact(row));
+                for (y, (now, new)) in band.rows.clone().zip(rows) {
+                    if now != new {
+                        now.copy_from_slice(new);
+                        h.tree.row_to_guest(&h.bands, band, y, new, &mut h.guest);
+                        self.parts.stored += row;
+                    }
+                }
+                // GZ31p (M3): nothing past the span is written back.
+                let bytes = band.guest.start..band.guest.end.min(h.span as usize);
+                if bytes.is_empty() {
+                    continue;
+                }
+                let va = at + bytes.start as u64;
+                let old = &old[..bytes.len()];
+                users
+                    .write_changed(self.slot, va, old, &h.guest[bytes.clone()])
+                    .map_err(|f| what(f.to_string()))?;
+                let ranges =
+                    super::ranges(users, self.slot, va, bytes.len() as u64).map_err(what)?;
+                self.written.extend(ranges);
+            }
+            h.dirty = false;
         }
+        lap(&mut from, &mut self.parts.store);
         Ok(())
     }
 
@@ -1091,10 +1287,12 @@ impl<'a> Dispatches<'a> {
             }
             // #1843: the textures, samplers and heap the kernel samples.
             let sampled = &dispatch.sampled;
+            let mut from = Instant::now();
             let mut texture_views = Vec::with_capacity(sampled.textures.len());
             for t in &sampled.textures {
                 texture_views.push((t.binding, self.texture(users, t)?));
             }
+            lap(&mut from, &mut self.parts.textures);
             let mut samplers = Vec::with_capacity(sampled.samplers.len());
             for s in &sampled.samplers {
                 let made = self.gpu.sampler(&s.sampler)?;
@@ -1550,6 +1748,9 @@ impl<'a> Dispatches<'a> {
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
             waited.map_err(vkerr("vkWaitForFences"))?;
+            for h in self.images.values_mut() {
+                h.uploading = false;
+            }
             // #1916: the device's time of the job beside the host's, so
             // that the trace tells the job from what the driver does
             // around it; #1928: the device's sizes the next budget.
@@ -1557,6 +1758,8 @@ impl<'a> Dispatches<'a> {
                 host_ns: u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
                 device_ns: self.gpu.timed(KERNEL_TIMESTAMPS)?,
             };
+            self.parts.run += Duration::from_nanos(took.host_ns);
+            self.parts.device += Duration::from_nanos(took.device_ns.unwrap_or(0));
             log::debug!(
                 "apple/agx: a submission of {} dispatches took {} us on the host{}",
                 self.recorded,
@@ -1745,15 +1948,7 @@ impl compute::Dispatcher for Dispatches<'_> {
                 self.gpu.free_table(&table);
             }
             self.before.clear();
-            for (_, h) in self.images.drain() {
-                for (_, v) in &h.views {
-                    self.gpu.device.destroy_image_view(*v, None);
-                }
-                self.gpu.device.destroy_image_view(h.view, None);
-                self.gpu.device.destroy_image(h.image, None);
-                self.gpu.device.free_memory(h.memory, None);
-                self.gpu.free(&h.staging);
-            }
+            self.leave_images();
         }
         self.image_bytes = 0;
     }
@@ -1790,6 +1985,153 @@ pub(super) struct KernelLayout<'a> {
 }
 
 impl Gpu {
+    /// The host image of `u`, the view of `tree`, with nothing in it yet and
+    /// no copy of guest memory: in `format`, `span` bytes of it to be read.
+    unsafe fn make_image(
+        &self,
+        u: &ImageUse,
+        format: vk::Format,
+        mutable: bool,
+        tree: &Miptree,
+        span: u64,
+    ) -> VkResult<HostImage> {
+        let (extent, layers) = u.image.extent(tree);
+        let (_, len) = u.image.view_range(tree);
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let now = self.read_back_buffer(len as u64)?;
+            let three = u.image.dimension == Dimension::D3;
+            let d = &self.device;
+            let image = match d.create_image(
+                &vk::ImageCreateInfo::default()
+                    .flags(if mutable {
+                        vk::ImageCreateFlags::MUTABLE_FORMAT
+                    } else {
+                        vk::ImageCreateFlags::empty()
+                    })
+                    .image_type(if three {
+                        vk::ImageType::TYPE_3D
+                    } else {
+                        vk::ImageType::TYPE_2D
+                    })
+                    .format(format)
+                    .extent(extent)
+                    .mip_levels(1)
+                    .array_layers(layers)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(
+                        vk::ImageUsageFlags::STORAGE
+                            | vk::ImageUsageFlags::TRANSFER_SRC
+                            | vk::ImageUsageFlags::TRANSFER_DST,
+                    ),
+                None,
+            ) {
+                Ok(image) => image,
+                Err(e) => {
+                    self.free(&now);
+                    return Err(format!("vkCreateImage: {e}"));
+                }
+            };
+            let req = d.get_image_memory_requirements(image);
+            let memory = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .ok_or_else(|| "no device-local memory type for an image".to_string())
+                .and_then(|index| {
+                    d.allocate_memory(
+                        &vk::MemoryAllocateInfo::default()
+                            .allocation_size(req.size)
+                            .memory_type_index(index),
+                        None,
+                    )
+                    .map_err(|e| format!("vkAllocateMemory of an image: {e}"))
+                });
+            let memory = match memory {
+                Ok(m) => m,
+                Err(e) => {
+                    d.destroy_image(image, None);
+                    self.free(&now);
+                    return Err(e);
+                }
+            };
+            let range = color_range(layers);
+            let view = d.bind_image_memory(image, memory, 0).and_then(|()| {
+                d.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(view_type(u.image.dimension))
+                        .format(format)
+                        .subresource_range(range),
+                    None,
+                )
+            });
+            let view = match view {
+                Ok(v) => v,
+                Err(e) => {
+                    d.destroy_image(image, None);
+                    d.free_memory(memory, None);
+                    self.free(&now);
+                    return Err(format!("the image's view: {e}"));
+                }
+            };
+            Ok(HostImage {
+                image,
+                view,
+                format,
+                mutable,
+                views: Vec::new(),
+                memory,
+                now,
+                back: None,
+                guest: Vec::new(),
+                info: u.image,
+                bands: tree.bands(u.image.level),
+                tree: tree.clone(),
+                span,
+                extent,
+                layers,
+                len,
+                uploading: true,
+                dirty: false,
+            })
+        }
+    }
+
+    /// The buffer that `h` is copied into once a dispatch wrote it.
+    unsafe fn back_buffer(&self, h: &mut HostImage) -> VkResult<()> {
+        if h.back.is_none() {
+            // SAFETY: the function's contract.
+            h.back = Some(unsafe { self.read_back_buffer(h.len as u64)? });
+        }
+        Ok(())
+    }
+
+    unsafe fn destroy_image(&self, h: &HostImage) {
+        // SAFETY: the function's contract: handles of this device that no
+        // pending command uses.
+        unsafe {
+            for (_, v) in &h.views {
+                self.device.destroy_image_view(*v, None);
+            }
+            self.device.destroy_image_view(h.view, None);
+            self.device.destroy_image(h.image, None);
+            self.device.free_memory(h.memory, None);
+            self.free(&h.now);
+            if let Some(back) = &h.back {
+                self.free(back);
+            }
+        }
+    }
+
+    /// Drop the images kept between jobs. No command is pending.
+    pub(super) unsafe fn drop_kept_images(&mut self) {
+        for h in std::mem::take(&mut self.kept_images.list) {
+            // SAFETY: the function's contract.
+            unsafe { self.destroy_image(&h) };
+        }
+    }
+
     /// A compute pipeline of the translated kernel `spirv`, with the layout
     /// of a kernel.
     pub(super) unsafe fn kernel_pipeline(
