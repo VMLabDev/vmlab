@@ -1563,7 +1563,7 @@ fn a_transfer_of_up_to_one_mebibyte_runs_and_a_larger_one_is_refused() {
 #[test]
 fn the_recorder_names_where_a_command_waits() {
     let mut rig = Rig::new();
-    let recorder = recorder::Recorder::new();
+    let recorder = recorder::Recorder::new(true);
     rig.ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart)
         .with_recorder(Some(recorder.clone()));
     rig.boot_as_linux();
@@ -1610,7 +1610,7 @@ fn the_recorder_names_where_a_command_waits() {
 #[test]
 fn the_recorder_counts_the_flushes_and_what_runs_beside_them() {
     let (mut rig, disk) = gated_rig(64);
-    let recorder = recorder::Recorder::new();
+    let recorder = recorder::Recorder::new(true);
     rig.ans = rig.ans.with_recorder(Some(recorder.clone()));
     for tag in 1..=3 {
         rig.stage(1, tag, 0x00, 1, (0, 0), [0; 6]);
@@ -1635,6 +1635,45 @@ fn the_recorder_counts_the_flushes_and_what_runs_beside_them() {
     let flushes = recorder.summary().flushes;
     assert_eq!((flushes.count, flushes.behind, flushes.syncs), (3, 2, 2));
     assert!(flushes.longest > std::time::Duration::ZERO && flushes.longest <= flushes.time);
+}
+
+/// Card #3047: the log names a command that is open for 20 s one time, with
+/// what it waits for. The recorder of before was off, and had no such line.
+#[test]
+fn the_recorder_names_a_command_that_is_open_for_20_s_once() {
+    let (mut rig, disk) = gated_rig(64);
+    let recorder = recorder::Recorder::new(false);
+    rig.ans = rig.ans.with_recorder(Some(recorder.clone()));
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x02, 1, (DATA, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in 1u32..=2 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    wait_posted(&rig.memory, 0);
+    nvme.drain();
+    let second = std::time::Duration::from_secs(1);
+    assert_eq!(recorder.stuck(19 * second), None);
+    let line = recorder.stuck(25 * second).expect("both are open");
+    for part in [
+        "A sync of the image runs for 2",
+        "The interrupt line is high",
+        "tag 1 opcode 0x00 for 2",
+        "runs on the disk image; ",
+        "tag 2 opcode 0x02 for 2",
+        "not taken by the guest",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    assert_eq!(recorder.stuck(60 * second), None, "it is named once");
+    disk.open();
+    nvme.quiesce();
+    nvme.write(IO_CQ_HEAD, &2u32.to_le_bytes());
+    assert_eq!(recorder.ring().len(), 2);
+    // A doorbell of no command is not open.
+    nvme.write(LINEAR_IOSQ_DB, &200u32.to_le_bytes());
+    nvme.drain();
+    assert_eq!(recorder.stuck(120 * second), None);
 }
 
 #[test]

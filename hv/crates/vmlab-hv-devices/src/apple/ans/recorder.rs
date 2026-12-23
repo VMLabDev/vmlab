@@ -1,11 +1,19 @@
-//! The recorder of the ANS2's commands (card #2927): a diagnosis aid that
-//! is off unless `VMLAB_HV_ANS_RECORD` is `1`. It holds for each command
-//! its queue, its tag, its opcode and the host times of the doorbell, of
-//! the start on the worker, of the completion entry, of the interrupt and
-//! of the head doorbell that consumed the entry. It logs counts and ages:
-//! a line every [`PERIOD`], and one for each command that took longer than
-//! [`SLOW`], and one for each flush (card #2996), and it counts the
-//! flushes, their syncs, and the reads and writes that ran beside one. It never sees a block address or a byte of data.
+//! The recorder of the ANS2's commands (card #2927). It holds for each
+//! command its queue, its tag, its opcode and the host times of the
+//! doorbell, of the start on the worker, of the completion entry, of the
+//! interrupt and of the head doorbell that consumed the entry. It never sees
+//! a block address or a byte of data.
+//!
+//! It is always on (card #3047): when a command is open for [`STUCK`], one
+//! line names each open command with its age and what it waits for, and one
+//! more gives the times of that command at its end. The driver of macOS
+//! panics when it finds a command open at every look for about a minute,
+//! also when it is not the same one each time.
+//!
+//! With `VMLAB_HV_ANS_RECORD` as `1` it logs counts and ages too: a line
+//! every [`PERIOD`], one for each command that took longer than [`SLOW`],
+//! and one for each flush (card #2996), and the counts of the flushes, of
+//! their syncs, and of the reads and writes that ran beside one.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -18,13 +26,18 @@ use crate::nvme::{CommandRecorder, Shape};
 pub const ENV: &str = "VMLAB_HV_ANS_RECORD";
 /// The commands that the ring keeps after they ended.
 pub const RING: usize = 4096;
-/// The time between two summaries.
+/// The time between two looks at the open commands, and two summaries.
 pub const PERIOD: Duration = Duration::from_secs(1);
 /// A command older than this at its end gets a line of its own.
 pub const SLOW: Duration = Duration::from_secs(1);
 
+/// A command open for this long is named in the log.
+pub const STUCK: Duration = Duration::from_secs(20);
+
 const FLUSH: u8 = 0x00;
 const READ: u8 = 0x02;
+/// The admin command that the controller holds until it has an event.
+const ASYNC_EVENT: u8 = 0x0c;
 
 /// One command. The times are host time since the recorder began.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +62,11 @@ pub struct Entry {
     pub consumed: Option<Duration>,
     /// Another flush was open at its first start.
     pub beside_flush: bool,
+    /// Of a flush: the other commands but reads that started since the flush
+    /// before it, and those of them with FUA.
+    pub writes: (u64, u64),
+    /// The log has named it as open for [`STUCK`].
+    named: bool,
 }
 
 /// The flushes and what ran beside them (card #2996).
@@ -87,10 +105,16 @@ struct Log {
     resets: u64,
     line_high: Option<Duration>,
     raises: u64,
+    /// The commands but reads since the last flush, and those with FUA.
+    writes: (u64, u64),
+    /// The start of the sync of the image that runs.
+    syncing: Option<Duration>,
 }
 
 pub struct Recorder {
     began: Instant,
+    /// Log the summaries, the slow commands and the flushes.
+    verbose: bool,
     log: Mutex<Log>,
 }
 
@@ -118,20 +142,20 @@ pub struct Summary {
 }
 
 impl Recorder {
-    pub fn new() -> Arc<Self> {
+    /// A recorder with no thread, which logs what `verbose` asks for.
+    pub fn new(verbose: bool) -> Arc<Self> {
         Arc::new(Self {
             began: Instant::now(),
+            verbose,
             log: Mutex::default(),
         })
     }
 
-    /// The recorder that the environment asks for, with the thread that
-    /// logs its summaries. The thread ends with the recorder.
-    pub fn from_env() -> Option<Arc<Self>> {
-        if std::env::var(ENV).as_deref() != Ok("1") {
-            return None;
-        }
-        let recorder = Self::new();
+    /// The recorder of a machine, with the thread that looks for open
+    /// commands and, when the environment asks for it, logs the summaries.
+    /// The thread ends with the recorder.
+    pub fn from_env() -> Arc<Self> {
+        let recorder = Self::new(std::env::var(ENV).as_deref() == Ok("1"));
         let weak = Arc::downgrade(&recorder);
         let spawned = std::thread::Builder::new()
             .name("apple-ans-rec".into())
@@ -141,13 +165,61 @@ impl Recorder {
                     let Some(recorder) = weak.upgrade() else {
                         return;
                     };
-                    log::warn!("ans recorder: {}", recorder.summary().line(recorder.now()));
+                    if let Some(line) = recorder.stuck(recorder.now()) {
+                        log::warn!("ans recorder: {line}");
+                    }
+                    if recorder.verbose {
+                        log::warn!("ans recorder: {}", recorder.summary().line(recorder.now()));
+                    }
                 }
             });
         if let Err(error) = spawned {
             log::warn!("ans recorder: no thread: {error}");
         }
-        Some(recorder)
+        recorder
+    }
+
+    /// Every open command at the time `now`, in one line, when one of them has
+    /// been open for [`STUCK`] and no line has named it yet.
+    pub(super) fn stuck(&self, now: Duration) -> Option<String> {
+        let mut log = self.log.lock();
+        let is_stuck = |e: &Entry| {
+            now.saturating_sub(e.submit) >= STUCK && !(e.qid == 0 && e.opcode == Some(ASYNC_EVENT))
+        };
+        if !log.open.iter().any(|e| is_stuck(e) && !e.named) {
+            return None;
+        }
+        for entry in &mut log.open {
+            entry.named |= is_stuck(entry);
+        }
+        let ago = |since: Duration| now.saturating_sub(since).as_secs_f64();
+        let open: Vec<String> = log.open.iter().map(|e| e.state(now)).collect();
+        Some(format!(
+            "{:.1} s: a command is open for more than {} s. {}. The interrupt line is {}. Open: {}",
+            now.as_secs_f64(),
+            STUCK.as_secs(),
+            log.syncing
+                .map_or("No sync of the image runs".into(), |since| {
+                    format!("A sync of the image runs for {:.1} s", ago(since))
+                }),
+            log.line_high.map_or("low".into(), |since| format!(
+                "high for {:.1} s",
+                ago(since)
+            )),
+            open.join("; "),
+        ))
+    }
+
+    /// The doorbell of `tag` started no command.
+    pub fn ignored(&self, qid: usize, tag: u32) {
+        let mut log = self.log.lock();
+        if let Some(at) = log
+            .open
+            .iter()
+            .rposition(|e| usize::from(e.qid) == qid && e.tag == tag && e.start.is_none())
+        {
+            log.open.remove(at);
+        }
     }
 
     fn now(&self) -> Duration {
@@ -172,6 +244,8 @@ impl Recorder {
             interrupt: None,
             consumed: None,
             beside_flush: false,
+            writes: (0, 0),
+            named: false,
         });
     }
 
@@ -233,6 +307,7 @@ impl CommandRecorder for Recorder {
             .open
             .iter()
             .any(|e| e.qid != 0 && e.opcode == Some(FLUSH) && e.completion.is_none());
+        let writes = log.writes;
         let mut first = false;
         if let Some(entry) = log
             .open
@@ -243,6 +318,9 @@ impl CommandRecorder for Recorder {
             if first {
                 entry.start = Some(now);
                 entry.beside_flush = flush_open;
+                if qid != 0 && opcode == FLUSH {
+                    entry.writes = writes;
+                }
             }
             entry.opcode = Some(opcode);
             entry.cid = Some(cid);
@@ -251,8 +329,12 @@ impl CommandRecorder for Recorder {
         if first && qid != 0 && opcode == FLUSH {
             log.flushes.count += 1;
             log.flushes.behind += u64::from(flush_open);
+            log.writes = (0, 0);
+        } else if first && qid != 0 && opcode != READ {
+            log.writes.0 += 1;
+            log.writes.1 += u64::from(shape.fua);
         }
-        if qid == 0 {
+        if qid == 0 && self.verbose {
             log::warn!(
                 "ans recorder: {:.3} s: admin command {opcode:#04x}, tag {tag}",
                 now.as_secs_f64()
@@ -283,16 +365,20 @@ impl CommandRecorder for Recorder {
                 Some(FLUSH) if qid != 0 => {
                     flushes.time += took;
                     flushes.longest = flushes.longest.max(took);
-                    log::warn!(
-                        "ans recorder: flush: doorbell at {:.3} s, {} ms{}",
-                        entry.submit.as_secs_f64(),
-                        took.as_millis(),
-                        if entry.beside_flush {
-                            ", behind a flush"
-                        } else {
-                            ""
-                        }
-                    );
+                    if self.verbose {
+                        log::warn!(
+                            "ans recorder: flush: doorbell at {:.3} s, {} ms, after {} writes, {} with FUA{}",
+                            entry.submit.as_secs_f64(),
+                            took.as_millis(),
+                            entry.writes.0,
+                            entry.writes.1,
+                            if entry.beside_flush {
+                                ", behind a flush"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
                 }
                 Some(opcode) if qid != 0 && entry.beside_flush => {
                     let (count, longest) = if opcode == READ {
@@ -305,16 +391,24 @@ impl CommandRecorder for Recorder {
                 }
                 _ => {}
             }
-            if status != 0 {
+            if status != 0 && self.verbose {
                 log::warn!("ans recorder: failed: {}, {:?}", entry.line(), entry.shape);
             }
         }
         log.flushes = flushes;
     }
 
+    /// A sync of the image begins.
+    fn syncing(&self) {
+        let mut log = self.log.lock();
+        log.syncing = Some(self.now());
+    }
+
     /// A sync of the image returned after `took`.
     fn synced(&self, took: Duration) {
-        let flushes = &mut self.log.lock().flushes;
+        let mut log = self.log.lock();
+        log.syncing = None;
+        let flushes = &mut log.flushes;
         flushes.syncs += 1;
         flushes.sync_time += took;
         flushes.sync_longest = flushes.sync_longest.max(took);
@@ -361,7 +455,7 @@ impl CommandRecorder for Recorder {
             };
             entry.consumed = Some(now);
             log.consumed += 1;
-            if now - entry.submit >= SLOW {
+            if entry.named || (self.verbose && now - entry.submit >= SLOW) {
                 log::warn!("ans recorder: slow: {}", entry.line());
             }
             if log.ring.len() == RING {
@@ -376,20 +470,46 @@ impl CommandRecorder for Recorder {
         let mut log = self.log.lock();
         log.resets += 1;
         let now = self.now();
-        log::warn!(
-            "ans recorder: {:.3} s: the controller is disabled with {} commands open",
-            now.as_secs_f64(),
-            log.open.len()
-        );
+        if self.verbose {
+            log::warn!(
+                "ans recorder: {:.3} s: the controller is disabled with {} commands open",
+                now.as_secs_f64(),
+                log.open.len()
+            );
+        }
         for entry in log.open.drain(..) {
-            if now - entry.submit >= SLOW {
+            if entry.named || (self.verbose && now - entry.submit >= SLOW) {
                 log::warn!("ans recorder: dropped: {}", entry.line());
             }
         }
     }
+
+    /// The machine has the state of a snapshot, whose commands the recorder
+    /// has not seen.
+    fn forget(&self) {
+        self.log.lock().open.clear();
+    }
 }
 
 impl Entry {
+    /// The command as open at the time `now`: its age and what it waits for.
+    fn state(&self, now: Duration) -> String {
+        let ago = |since: Duration| now.saturating_sub(since).as_secs_f64();
+        let waits = match (self.start, self.completion) {
+            (_, Some(at)) => format!("completed {:.1} s ago, not taken by the guest", ago(at)),
+            (Some(_), None) => "runs on the disk image".into(),
+            (None, None) => "not taken by the worker".into(),
+        };
+        format!(
+            "queue {} tag {} opcode {} for {:.1} s, {waits}",
+            self.qid,
+            self.tag,
+            self.opcode
+                .map_or("unknown".into(), |opcode| format!("{opcode:#04x}")),
+            ago(self.submit),
+        )
+    }
+
     /// The command as a line: its opcode and its times in milliseconds
     /// after its doorbell.
     fn line(&self) -> String {

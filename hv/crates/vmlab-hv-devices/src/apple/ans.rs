@@ -80,8 +80,9 @@
 //! - **A write with FUA**, and every write while the guest has the volatile
 //!   write cache off, completes after a sync that began after its data was
 //!   written. Those that wait together share one sync.
-//! - **The recorder** ([`recorder`], card #2927) is a diagnosis aid, off
-//!   unless the environment asks for it.
+//! - **The recorder** ([`recorder`], cards #2927 and #3047) names a command
+//!   that is open for 20 s in the log, and more when the environment asks
+//!   for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
 //!   among them).
 
@@ -397,6 +398,9 @@ impl Ans {
     fn submit(&mut self, qid: usize, tag: u32) {
         if self.registers.linear_sq_ctrl & LINEAR_SQ_EN == 0 {
             log::warn!("{}: a linear doorbell while linear queues are off", self.id);
+            if let Some(recorder) = &self.recorder {
+                recorder.ignored(qid, tag);
+            }
             return;
         }
         if !self.held.is_empty() {
@@ -428,6 +432,9 @@ impl Ans {
         let outcome = self.nvme.linear_submit(qid, tag, tcb, null_check, waited);
         if outcome == Linear::Ignored {
             log::warn!("{}: tag {tag} of queue {qid} is no command", self.id);
+            if let Some(recorder) = &self.recorder {
+                recorder.ignored(qid, tag);
+            }
         }
         outcome
     }
