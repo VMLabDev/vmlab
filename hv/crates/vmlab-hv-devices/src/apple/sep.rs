@@ -26,11 +26,14 @@
 //! 0xff the endpoint of the boot ROM. The trace of the 13.5 kernel on our
 //! model (MC6g, card #2718): what the kernel accesses and what it sends.
 //! T5, "Demystifying the Secure Enclave Processor" (Mandt, Solnik and Wang,
-//! Black Hat USA 2016), the control endpoint's opcodes. T6, the SEP driver of
-//! the Linux fork `aurora-silicon/linux`, `drivers/soc/apple/proto.rs` and
-//! `sep.rs` at `5c54ae5ad`, and `xars.rs` of its pull request 3296: messages
-//! that its authors traced with macOS on a real SEP. Read for facts, nothing
-//! copied.
+//! Black Hat USA 2016), the control endpoint's opcodes. Read for facts,
+//! nothing copied.
+//!
+//! **Not a source any more** (the operator's answer to question 34, card
+//! #3021): the SEP driver of the Linux fork `aurora-silicon/linux`. Card #2962
+//! took the messages of the sleep and the shutdown from it. They stay, and
+//! what proves them are our own boots, where there is a proof: each constant
+//! below says which part no boot of ours has shown.
 //!
 //! **What the device does.**
 //!
@@ -143,7 +146,7 @@
 //!   the first time it comes. The real SEP answered each of the 104 requests
 //!   of MC12h, and without an answer the kernel panics about 100 s later. The
 //!   model keeps no keys, so "failed" is true of it.
-//! - **The sleep and the shutdown (T5, T6; card #2962).** The control
+//! - **The sleep and the shutdown (T5, our boots; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
 //!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
 //!   ([`Sep::set_power_hook`]), which the kernel waits for (stop G142). The xART control endpoint
@@ -285,19 +288,20 @@ pub const CONTROL_ALIVE_2: u8 = 0x29;
 /// the model's data is 0 (mark D).
 pub const CONTROL_REQUEST_14: u8 = 0x14;
 /// The AP's request that the SEP sleeps, at a system sleep (T5 names the
-/// opcode 12 "Sleep the SEP"; T6 traced the message with macOS on a real
-/// SEP; card #2962, stop G120). The answer is [`CONTROL_ACK`] with the
-/// request's tag, and parameter and data 0. Without it the 13.5 kernel
-/// panics 15 s after the request.
+/// opcode 12 "Sleep the SEP"; mark TR, card #2962, stop G120: a trace of
+/// boots). The answer is [`CONTROL_ACK`] with the request's tag, and parameter
+/// and data 0: with it the 13.5 kernel goes to sleep (c2962b1), and without it
+/// it panics 15 s after the request.
 pub const CONTROL_SLEEP: u8 = 0xc;
-/// The parameters of [`CONTROL_SLEEP`]. T6 has 2, a sleep in which the SEP
-/// keeps its state, and 3, one before a hibernation image. The 13.5 kernel
-/// sends 4 at a power-off (mark TR, card #2962, stop G144: a trace of a
-/// boot) and panics 15 s later without an answer, as it does for 2.
+/// The parameters of [`CONTROL_SLEEP`]. The 13.5 kernel sends 2 at a system
+/// sleep and 4 at a power-off (mark TR, card #2962, stops G120 and G144: a
+/// trace of boots) and panics 15 s later without an answer. No boot of ours
+/// has shown 3.
 pub const SLEEP_KINDS: [u8; 3] = [2, 3, 4];
 /// What the SEP says, unasked, when the first message after its sleep wakes
-/// it, in this order (T6). That message only rings: T6 found another content
-/// at each sleep, and nothing answers it.
+/// it, in this order. That message only rings, and nothing answers it. No boot
+/// of ours has shown a wake: nothing in the model wakes a guest that sleeps
+/// (card #2962).
 pub const WAKE: [u8; 2] = [CONTROL_ALIVE, CONTROL_FIRST_SET_UP];
 /// The control endpoint's message that comes once, unasked, between the
 /// last request of the first set-up and its answer, with tag, parameter
@@ -314,10 +318,10 @@ pub const XARM_START_TAG: u8 = 2;
 /// The xART control endpoint, and the two requests that the AP sends it at
 /// a shutdown, one after the answer to the other: the storage is about to
 /// unmount, then a flush of the cached state. The answer has the request's
-/// tag and [`XARS_DONE`] as its type, and parameter and data 0 (T6, which
-/// traced both with macOS on a real SEP; card #2962, stop G141). Without
-/// the first answer the 13.5 kernel panics about 90 s later and never
-/// powers off.
+/// tag and [`XARS_DONE`] as its type, and parameter and data 0. The first is
+/// proven by our boots (mark TR, card #2962, stop G141): with the answer the
+/// 13.5 kernel powers off, and without it it panics about 90 s later. No boot
+/// of ours has shown the second.
 pub const XARS_ENDPOINT: u8 = 0x10;
 pub const XARS_UNMOUNT: u8 = 0x0d;
 pub const XARS_FLUSH: u8 = 0x0c;

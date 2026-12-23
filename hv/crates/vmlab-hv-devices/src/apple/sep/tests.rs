@@ -704,8 +704,8 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
     );
 }
 
-/// The sleep of T6, with its two words as that source has them: the request
-/// 0x020c0800 and the answer 0x00010800. Then the next message only wakes the
+/// The sleep, with its two words: the request 0x020c0800 and the answer
+/// 0x00010800. Then the next message only wakes the
 /// SEP, which says 0xd and 0x10, and the services go on.
 #[test]
 fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
@@ -756,7 +756,7 @@ fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
 }
 
 /// The two requests of a shutdown on the xART control endpoint, with their
-/// words as T6 has them.
+/// words.
 #[test]
 fn the_xart_control_endpoint_answers_the_two_requests_of_a_shutdown() {
     let mut sep = Sep::new("apple/sep");
