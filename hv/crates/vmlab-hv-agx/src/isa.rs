@@ -1905,6 +1905,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G23 of YC6 (TR, Q4 = O1): bit 23, between the samples' high
             // bit and the format, in the background programs Apple's
             // driver made for the window server's passes and for ours.
+            // What it does is read by the run of such a program, not here
+            // (G473, `eot::tile_store_register`).
             .unread("23")
             .done(),
     ]);
