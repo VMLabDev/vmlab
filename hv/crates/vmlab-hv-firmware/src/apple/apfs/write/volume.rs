@@ -731,7 +731,12 @@ pub(crate) fn write(
     let oid = a.oid();
     let addr = a.block()?;
     // The blocks the writer gave the volume and its file extents (O26).
+    // apfs_fs_alloc_count leaves out the block of this superblock, whose
+    // object belongs to the container, and that of the snapshot's copy
+    // (`fsck_apfs`, card #3020).
     let blocks = a.allocated - first_block + caller_blocks;
+
+    let superblocks = 1 + u64::from(snap_sblock.is_some());
 
     let mut b = a.zeroed();
     header(&mut b, oid, OBJECT_TYPE_FS, 0);
@@ -755,7 +760,7 @@ pub(crate) fn write(
     }
     put64(&mut b, 56, incompat);
     put64(&mut b, 64, time);
-    put64(&mut b, 88, blocks);
+    put64(&mut b, 88, blocks - superblocks);
     put32(&mut b, 116, OBJECT_TYPE_BTREE);
     put32(&mut b, 120, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
     put32(&mut b, 124, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);

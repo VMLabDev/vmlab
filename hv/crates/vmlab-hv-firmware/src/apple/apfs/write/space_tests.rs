@@ -555,3 +555,20 @@ fn a_block_the_checker_cannot_place_is_judged_one_way() {
     assert!(!r.refuses(&rules::ALLOCATION_BITMAP), "{r}");
     assert!(r.notes.iter().any(|n| n.contains("not judged")), "{r}");
 }
+
+/// Card #3020: `fsck_apfs` counts the blocks of an empty volume as five,
+/// its object map, the map's tree, the file-system tree, the
+/// extent-reference tree and the snapshot metadata tree, and not the
+/// volume superblock.
+#[test]
+fn the_count_of_a_volume_leaves_out_its_superblock() {
+    let img = write(&spec((1u64 << 30) / u64::from(BS), volumes(1))).unwrap();
+    let c = Container::open(&img).unwrap();
+    let v = super::super::volume::volumes(&c)
+        .unwrap()
+        .remove(0)
+        .unwrap();
+    let sb = c.block(v.addr).unwrap();
+    assert_eq!(super::super::u64_at(&sb, 88), 5, "apfs_fs_alloc_count");
+    assert_eq!(super::super::u64_at(&sb, 224), 6, "apfs_total_blocks_alloced");
+}
