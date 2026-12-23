@@ -63,7 +63,7 @@ const fn fmt(what: &'static str, channels: u64, kind: u64, srgb: bool, bytes: u3
 }
 
 /// The float formats: those of GH10, then formats the host binds.
-const FLOAT_FORMATS: [Format; 14] = [
+const FLOAT_FORMATS: [Format; 15] = [
     fmt("rgba8 sRGB", 0x28, 0, true, 4),
     fmt("rg8 sRGB", 0x0a, 0, true, 2),
     fmt("r8 sRGB", 0x00, 0, true, 1),
@@ -77,6 +77,7 @@ const FLOAT_FORMATS: [Format; 14] = [
     fmt("rgba8 snorm", 0x28, 1, false, 4),
     fmt("rgb10a2", 0x26, 0, false, 4),
     fmt("rgba16f", 0x32, 4, false, 8),
+    fmt("bgra10 extended range", 0x32, 5, false, 8),
     fmt("rgba32f", 0x38, 4, false, 16),
 ];
 

@@ -9,8 +9,8 @@ use vmlab_hv_agx::translate::{Class, Image, Interface};
 use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
-    Chan, Decoded, HostBorder, check_views, custom_border, host_format, host_image, host_sampler,
-    sampler_flags, sampler_of_program,
+    Chan, Decoded, HOST_CHANNEL_IDENTITY, HostBorder, check_views, custom_border, host_format,
+    host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
@@ -164,6 +164,26 @@ fn the_host_format_of_each_kind_of_descriptor() {
     assert!(t(0x0d, 2, false).unwrap_err().contains("no host format"));
     assert!(t(0x36, 4, false).unwrap_err().contains("R32G32B32"));
     assert!(t(0x28, 5, false).unwrap_err().contains("XR"));
+    assert!(t(0x32, 5, true).unwrap_err().contains("XR"));
+    // G281: the wide extended range format, converted on the host CPU, its
+    // channels in the order of the memory.
+    let wide = t(0x32, 5, false).unwrap();
+    assert_eq!(
+        (wide.format, wide.decoded, wide.host_channel),
+        (
+            vk::Format::R16G16B16A16_SFLOAT,
+            Some(Decoded::Xr10Wide),
+            HOST_CHANNEL_IDENTITY
+        )
+    );
+    let texel: Vec<u8> = [384u16, 639, 894, 1023]
+        .iter()
+        .flat_map(|n| (n << 6).to_le_bytes())
+        .collect();
+    assert_eq!(
+        super::xr::floats(widen_xr10(&texel).try_into().unwrap()),
+        [0.0, 0.5, 1.0, 1.0]
+    );
     assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
 }
 

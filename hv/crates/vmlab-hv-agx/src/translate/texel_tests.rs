@@ -45,6 +45,49 @@ fn unorm_rounds_to_the_nearest_even_and_clamps() {
     assert_eq!(f32::from_bits(back[3]), 1.0);
 }
 
+/// Stop G282 (card #2997): the 64-bit extended range format by the numbers
+/// of its public documentation, 384 for 0, 639 for a half and 894 for 1,
+/// each above six zeros: the colour keeps what is outside 0 to 1, the alpha
+/// does not.
+#[test]
+fn the_extended_range_format_has_its_documented_numbers() {
+    let channel = |kind, m: u32| {
+        Some(Channel {
+            kind,
+            bits: 10,
+            shift: 16 * m + 6,
+        })
+    };
+    let colour = |m| channel(ChannelKind::Extended, m);
+    let alpha = channel(ChannelKind::ExtendedAlpha, 3);
+    let xr = format(
+        8,
+        Encoding::Channels([colour(0), colour(1), colour(2), alpha]),
+        false,
+    );
+    xr.check().unwrap();
+    assert_eq!(xr.class(), Class::Float);
+    let words = |n: [u32; 4]| [n[0] << 6 | n[1] << 22, n[2] << 6 | n[3] << 22, 0, 0];
+    assert_eq!(
+        xr.encode(f([0.0, 0.5, 1.0, 1.25])),
+        words([384, 639, 894, 894])
+    );
+    assert_eq!(
+        xr.encode(f([-0.5, 9.0, f32::NAN, -0.5])),
+        words([129, 1023, 0, 384])
+    );
+    assert_eq!(
+        xr.decode(words([384, 639, 894, 1023])),
+        f([0.0, 0.5, 1.0, 1.0])
+    );
+    for n in 0..1024 {
+        let there = words([n, 1023 - n, n ^ 0x155, n.clamp(384, 894)]);
+        assert_eq!(xr.encode(xr.decode(there)), there, "{n}");
+    }
+    let wide = format(8, chans(ChannelKind::Extended, &[(16, 0)]), false);
+    assert!(wide.check().unwrap_err().contains("16 bits"));
+}
+
 #[test]
 fn srgb_follows_the_curve_on_the_colour_channels_only() {
     let srgb = format(
