@@ -391,6 +391,8 @@ pub struct VulkanRenderer {
     cache: TextureCache,
     /// The translated kernels of the compute jobs (GZ19b, GD7).
     kernels: compute::KernelCache,
+    /// The host's time of the last compute job by part (card #3001).
+    kernel_parts: KernelParts,
     /// The programs and the translations of the fragment jobs' shaders
     /// (card #2998, GD7).
     shaders: ShaderCache,
@@ -485,6 +487,7 @@ impl VulkanRenderer {
             timing: None,
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
+            kernel_parts: KernelParts::default(),
             shaders: ShaderCache::default(),
             watch: Arc::new(OnceLock::new()),
             job_started: std::time::Instant::now(),
@@ -546,6 +549,11 @@ impl VulkanRenderer {
     /// device is open.
     pub fn cached_programs(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.guest.len())
+    }
+
+    /// The host's time of the last compute job by part (card #3001).
+    pub fn kernel_parts(&self) -> KernelParts {
+        self.kernel_parts
     }
 
     /// How many kernel pipelines are cached, once the device is open.
@@ -819,7 +827,9 @@ impl VulkanRenderer {
             let result = compute::run(job, users, &mut device, &mut self.kernels);
             let written = std::mem::take(&mut device.written);
             let stores = device.stores;
-            device.release();
+            let parts = device.release();
+            log::debug!("apple/agx: the host's time of a compute job: {parts}");
+            self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
             // again, and after a kernel's store every texture of its
             // address space is checked by its hash at its next use.
@@ -10005,7 +10015,7 @@ impl Gpu {
 
 #[path = "vulkan_kernels.rs"]
 mod kernels;
-pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES};
+pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts};
 
 impl Drop for Gpu {
     fn drop(&mut self) {

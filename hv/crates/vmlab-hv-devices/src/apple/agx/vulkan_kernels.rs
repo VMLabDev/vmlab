@@ -75,6 +75,7 @@
 //! between buffers and images).
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use vmlab_hv_agx::translate::{
@@ -156,6 +157,60 @@ struct HostImage {
     dirty: bool,
 }
 
+/// The host's time of one compute job by part (card #3001), for the log and
+/// the measurement: the storage images and the textures at the start, the
+/// submissions, and the write-back of the images.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Parts {
+    /// Guest memory read for a storage image.
+    pub read: Duration,
+    /// Its conversion to the host's packed form.
+    pub convert: Duration,
+    /// The host image and its staging buffer made and filled.
+    pub upload: Duration,
+    /// The textures the kernels sample: all three.
+    pub textures: Duration,
+    /// The submissions, which hold the device's copies: the host's time,
+    /// and the device's.
+    pub run: Duration,
+    pub device: Duration,
+    /// Guest memory read again for the write-back.
+    pub read_again: Duration,
+    /// The host's packed form converted back.
+    pub convert_back: Duration,
+    /// The compare with guest memory, and the bytes that changed written.
+    pub write: Duration,
+    /// The rest of a job's objects freed.
+    pub free: Duration,
+}
+
+impl std::fmt::Display for Parts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let us = |d: Duration| d.as_micros();
+        write!(
+            f,
+            "read {} us, conversion {} us, upload {} us, textures {} us, submissions {} us ({} us on the device), read again {} us, conversion back {} us, compare and write {} us, free {} us",
+            us(self.read),
+            us(self.convert),
+            us(self.upload),
+            us(self.textures),
+            us(self.run),
+            us(self.device),
+            us(self.read_again),
+            us(self.convert_back),
+            us(self.write),
+            us(self.free)
+        )
+    }
+}
+
+/// Add the time since `from` to `part`, and start the next part.
+fn lap(from: &mut Instant, part: &mut Duration) {
+    let now = Instant::now();
+    *part += now - *from;
+    *from = now;
+}
+
 /// The most kernel pipelines the renderer keeps (GR8, GD7).
 pub const MAX_KERNEL_PIPELINES: usize = 64;
 
@@ -224,6 +279,7 @@ pub(super) struct Dispatches<'a> {
     probe_map: Option<*mut u8>,
     probe_bytes: Option<Vec<u8>>,
     misses: Vec<(u64, *mut u8, vmlab_hv_agx::translate::Dependence)>,
+    parts: Parts,
 }
 
 impl<'a> Dispatches<'a> {
@@ -252,12 +308,14 @@ impl<'a> Dispatches<'a> {
             probe_map: None,
             probe_bytes: None,
             misses: Vec::new(),
+            parts: Parts::default(),
         }
     }
 
-    /// Free what the job made. No command is pending: every submit is
-    /// waited for.
-    pub(super) fn release(mut self) {
+    /// Free what the job made, and give its time by part. No command is
+    /// pending: every submit is waited for.
+    pub(super) fn release(mut self) -> Parts {
+        let mut from = Instant::now();
         // SAFETY: handles of this device that no pending command uses.
         unsafe {
             self.drop_recorded();
@@ -280,6 +338,8 @@ impl<'a> Dispatches<'a> {
                 self.gpu.free(&h.staging);
             }
         }
+        lap(&mut from, &mut self.parts.free);
+        self.parts
     }
 
     /// Free the command buffer and the objects of its dispatches.
@@ -556,11 +616,14 @@ impl<'a> Dispatches<'a> {
                 )));
             }
             let span = image_span(u, &tree);
+            let mut from = Instant::now();
             let mut guest = vec![0u8; tree.size as usize];
             users
                 .read(self.slot, u.image.address, &mut guest[..span as usize])
                 .map_err(|f| what(f.to_string()))?;
+            lap(&mut from, &mut self.parts.read);
             let view_bytes = u.image.view_from(&tree, &guest);
+            lap(&mut from, &mut self.parts.convert);
             let staging = self.gpu.read_back_buffer(len as u64)?;
             std::ptr::copy_nonoverlapping(view_bytes.as_ptr(), staging.map, len);
             let three = u.image.dimension == Dimension::D3;
@@ -701,6 +764,7 @@ impl<'a> Dispatches<'a> {
                 &[],
                 &[to_general],
             );
+            lap(&mut from, &mut self.parts.upload);
             Ok(view)
         }
     }
@@ -773,12 +837,15 @@ impl<'a> Dispatches<'a> {
             // it has completed (the wait).
             let view = unsafe { std::slice::from_raw_parts(h.staging.map, len) };
             let span = h.span as usize;
+            let mut from = Instant::now();
             let mut guest = vec![0u8; h.tree.size as usize];
             users
                 .read(self.slot, at, &mut guest[..span])
                 .map_err(|f| what(f.to_string()))?;
             let mut new = guest.clone();
+            lap(&mut from, &mut self.parts.read_again);
             h.info.write_back(&h.tree, &mut new, view);
+            lap(&mut from, &mut self.parts.convert_back);
             // GZ31p (M3): nothing past the span is written back.
             new.truncate(span);
             guest.truncate(span);
@@ -787,6 +854,7 @@ impl<'a> Dispatches<'a> {
                 .map_err(|f| what(f.to_string()))?;
             let ranges = super::ranges(users, self.slot, at, h.span).map_err(what)?;
             self.written.extend(ranges);
+            lap(&mut from, &mut self.parts.write);
         }
         Ok(())
     }
@@ -1091,10 +1159,12 @@ impl<'a> Dispatches<'a> {
             }
             // #1843: the textures, samplers and heap the kernel samples.
             let sampled = &dispatch.sampled;
+            let mut from = Instant::now();
             let mut texture_views = Vec::with_capacity(sampled.textures.len());
             for t in &sampled.textures {
                 texture_views.push((t.binding, self.texture(users, t)?));
             }
+            lap(&mut from, &mut self.parts.textures);
             let mut samplers = Vec::with_capacity(sampled.samplers.len());
             for s in &sampled.samplers {
                 let made = self.gpu.sampler(&s.sampler)?;
@@ -1557,6 +1627,8 @@ impl<'a> Dispatches<'a> {
                 host_ns: u64::try_from(took.as_nanos()).unwrap_or(u64::MAX),
                 device_ns: self.gpu.timed(KERNEL_TIMESTAMPS)?,
             };
+            self.parts.run += Duration::from_nanos(took.host_ns);
+            self.parts.device += Duration::from_nanos(took.device_ns.unwrap_or(0));
             log::debug!(
                 "apple/agx: a submission of {} dispatches took {} us on the host{}",
                 self.recorded,
