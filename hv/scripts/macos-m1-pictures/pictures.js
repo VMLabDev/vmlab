@@ -420,6 +420,9 @@ S.ca_corner_surface = () => {
   commands(c => pass(c, [[t, "bgra8"]], [{ f: "f_round" }], { clear: [0, 0, 0, 0] }));
   return layers("bgra8", 96, 96, r => { stripes(r); part(r, "CALayer", 16, 16, 64, 64, l => { l.contents = s; }); });
 };
+// A corner that is in the picture two times: a rounded fill under a rounded clip of the same shape, each a layer of its own
+S.ca_corner_twice = () => layers("bgra8", 96, 96, r => { stripes(r);
+  const g = part(r, "CALayer", 16, 16, 64, 64, l => { l.cornerRadius = 10; l.masksToBounds = true; }); sheet(g, 0, 0, 64, 64, () => {}); });
 // Two windows with a title bar. The one behind comes to the front in a second frame, drawn whole or only where they overlap
 function windows(r) {
   r.backgroundColor = colour(0.2, 0.45, 0.6); part(r, "CALayer", 0, 0, 90, 160, l => { l.backgroundColor = colour(0.95, 0.6, 0.2); });
