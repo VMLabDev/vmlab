@@ -1499,6 +1499,15 @@ impl Mmu {
             .then_some((entry.phys | offset, entry.flags as u8))
     }
 
+    /// The physical address of the instruction at `pc`, which is a multiple
+    /// of 4, when the TLB holds its page with one of the bits `need`, and
+    /// log2 of the size of the mapping of the page.
+    #[inline(always)]
+    pub fn hit_fetch(&self, pc: u64, need: u8) -> Option<(u64, u8)> {
+        let entry = self.tlbs[0].lookup(pc >> PAGE_BITS, self.asid)?;
+        allows(entry.flags as u8, need).then_some((entry.phys | (pc & 0xfff), entry.span))
+    }
+
     /// The entry of the TLB of the regime of now for the page of `va` under
     /// the ASID of now, whatever its permissions.
     pub fn entry(&self, va: u64) -> Option<Entry> {

@@ -3570,7 +3570,7 @@ unsafe fn serve_next<M: Memory>(
         return 0;
     }
     let need = mmu::needed(Kind::Execute, user);
-    let Some((phys, _)) = env.side.mmu.hit(pc, 4, need) else {
+    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
         return 0;
     };
     let seen = Seen {
@@ -3578,7 +3578,6 @@ unsafe fn serve_next<M: Memory>(
         epoch: lookup.epoch,
         check: lookup.check,
     };
-    let span = fetch_span(&env.side.mmu, pc);
     run::serve(&seen, jit, &(phys, context), pc, context_key(context), span)
 }
 
@@ -3649,7 +3648,7 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
         return 0;
     }
     let need = mmu::needed(Kind::Execute, context.el == 0);
-    let Some((phys, _)) = env.side.mmu.hit(pc, 4, need) else {
+    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
         return 0;
     };
     // SAFETY: the caller's promise. Only the entry is read.
@@ -3659,7 +3658,6 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
         epoch: lookup.epoch,
         check: lookup.check,
     };
-    let span = fetch_span(&env.side.mmu, pc);
     let code = run::serve(&seen, jit, &(phys, context), pc, key, span);
     env.served += u64::from(code != 0);
     code

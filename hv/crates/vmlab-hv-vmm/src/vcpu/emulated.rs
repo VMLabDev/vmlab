@@ -539,7 +539,7 @@ impl EmulatedVcpu {
         let tlbi = &jit.machine.tlbi;
         if tlbi.total() > 0 {
             log::info!(
-                "vcpu {}: TLBI: {} of everything, {} of a page, {} of a range, {} of an ASID, {} of a regime, {} of them from another CPU; jump cache: {} drops of a part, {} of them looked at the entries, {} entries dropped",
+                "vcpu {}: TLBI: {} of everything, {} of a page, {} of a range, {} of an ASID, {} of a regime, {} of them from another CPU; jump cache: {} drops of pages, {} of them looked at the entries, {} entries dropped, {} drops of an address space",
                 self.id,
                 tlbi.all,
                 tlbi.page,
@@ -550,6 +550,7 @@ impl EmulatedVcpu {
                 jit.jump_drops.asked,
                 jit.jump_drops.looks,
                 jit.jump_drops.dropped,
+                jit.jump_drops.spaces,
             );
         }
         let waits = &jit.machine.waits;

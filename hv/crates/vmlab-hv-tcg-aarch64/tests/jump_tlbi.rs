@@ -255,8 +255,9 @@ impl Seen {
     fn dropped_a_part(&self, name: &str) {
         let (before, after) = (&self.before, &self.after);
         assert!(before.jump_hits >= 1, "{name}: {before:?}");
-        assert_eq!(before.jump_drops.dropped, 0, "{name}: {before:?}");
-        assert!(after.jump_drops.dropped >= 1, "{name}: {after:?}");
+        let gone = |counts: &JitCounts| counts.jump_drops.dropped + counts.jump_drops.spaces;
+        assert_eq!(gone(before), 0, "{name}: {before:?}");
+        assert!(gone(after) >= 1, "{name}: {after:?}");
         assert_eq!(after.clears, before.clears, "{name}: {after:?}");
     }
 }

@@ -1861,6 +1861,31 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     assert_eq!(jit.jump_target(pc, 8), None);
 }
 
+#[test]
+fn the_numbers_of_the_address_spaces_start_again_on_an_empty_jump_cache() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let pc = 0x4000_0100u64;
+    jit.set_jump_space(3);
+    jit.fill(pc, 9, 12, &entry);
+    jit.set_jump_space(7);
+    jit.fill(pc + 4, 9, 12, &entry);
+    // Each drop of the space of now takes a number, more than there are.
+    for n in 0..(1u32 << 17) + 10 {
+        jit.fill(pc + 8, 9, 12, &entry);
+        assert_eq!(jit.jump_target(pc + 8, 9), Some(entry.address), "{n}");
+        jit.drop_jump_space(7);
+        assert_eq!(jit.jump_target(pc + 8, 9), None, "{n}");
+        assert_eq!(jit.jump_target(pc + 4, 9), None, "{n}");
+    }
+    // The other space went with the turn of the numbers, and works again.
+    jit.set_jump_space(3);
+    assert_eq!(jit.jump_target(pc, 9), None);
+    jit.fill(pc, 9, 12, &entry);
+    assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
+}
+
 /// Card #2990: a drop of pages takes the entries of every mapping that holds
 /// one of them, whatever its size, a drop of a space those of the space, and
 /// the others stay. Against a list of what was filled, entry by entry.
