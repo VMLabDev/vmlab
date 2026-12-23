@@ -564,6 +564,8 @@ pub struct Fragment {
     pub oclqry_base: u64,
     /// G86: the width and height of a tile in pixels ([`tile_size`]).
     pub tile_size: Option<(u32, u32)>,
+    /// G445: the samples of a pixel of the render pass ([`pass_samples`]).
+    pub samples: u32,
 }
 
 /// The width and height of a tile in pixels, by `utile_config` (G86):
@@ -574,6 +576,16 @@ pub fn tile_size(utile_config: u32) -> Option<(u32, u32)> {
         _ => None,
     };
     Some((side(12)?, side(14)?))
+}
+
+/// The samples of a pixel of the render pass, by `utile_config` (G445, card
+/// #3028): the kernel driver writes their log2 into its low bits
+/// (`queue/render.rs`). 1 for a value it does not write.
+pub fn pass_samples(utile_config: u32) -> u32 {
+    match utile_config & 0xfff {
+        n @ (1 | 2) => 1 << n,
+        _ => 1,
+    }
 }
 
 /// The words of a fragment job's parameters for its depth and stencil
@@ -1538,6 +1550,7 @@ impl Engine<'_> {
                 multisamplectl: self.vm.read_u64(params1 + PPP_MULTISAMPLECTL)?,
                 oclqry_base: self.vm.read_u64(params1 + OCLQRY_BASE)?,
                 tile_size: tile_size(self.vm.read_u32(params1 + UTILE_CONFIG)?),
+                samples: pass_samples(self.vm.read_u32(params1 + UTILE_CONFIG)?),
             })
         };
         read().map_err(fault("the fragment job's parameters", params1))
