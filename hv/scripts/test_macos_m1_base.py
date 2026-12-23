@@ -60,6 +60,10 @@ while True:
         if "pmset" in m["argv"][-1]:
             code = int(end == "sleeps")
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
+        if "DiagnosticReports" in m["argv"][-1]:
+            send(1, m["id"], b"  11 309\\n   1 409\\n")
+            code = int(end == "reports stay")
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
@@ -225,6 +229,26 @@ class Boots(unittest.TestCase):
         for log in logs:
             self.assertEqual(json.loads(log.read_text())["display"]["render_node"], "/dev/dri/renderD9", log)
 
+    def test_the_problem_reports_of_the_making_are_counted_and_do_not_stay_on_the_disk(self):
+        self.assertIsNone(self.make("off"))
+        facts = json.loads((self.root / "work/base.json").read_text())
+        self.assertEqual(facts["window_server_reports"], {"309": 11, "409": 1})
+        self.args.work = self.root / "stay"
+        self.assertIn("no boot made a base", self.make("reports stay"))
+        # The script itself, on a folder of the test.
+        reports = self.root / "reports"
+        script = BASE.REPORTS[-1].replace("/Library/Logs/DiagnosticReports", str(reports))
+        run = lambda: subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual((run().returncode, run().stdout), (0, ""))
+        (reports / "Retired").mkdir(parents=True)
+        for name, kind in [("WindowServer-1.ips", 309), ("Retired/WindowServer-2.ips", 309),
+                           ("WindowServer_3.ips", 409), ("configd-4.ips", 309)]:
+            (reports / name).write_text(f'{{"app_name":"x","bug_type":"{kind}","os_version":"y"}}\n{{}}\n')
+        (reports / "WindowServer_5.spin").write_text("text\n")
+        done = run()
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["2", "309", "1", "409"]))
+        self.assertEqual([path.name for path in reports.rglob("*") if path.is_file()], ["configd-4.ips"])
+
     def test_the_verbs_that_boot_take_a_gpu(self):
         common = ["--work", "w", "--hv", "h", "--set", "s"]
         seen = {}
@@ -347,7 +371,7 @@ class Boots(unittest.TestCase):
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2
-        for end in ["exit", "panic", "hang", "sleeps"]:
+        for end in ["exit", "panic", "hang", "sleeps", "reports stay"]:
             self.args.work = self.root / end
             self.assertIn("no boot made a base", self.make(end))
             logs = sorted(log.name for log in (self.args.work / "making").iterdir())

@@ -5,9 +5,9 @@ A fresh composed disk makes the work of a first boot in every run, on emulated C
 it boots a copy of the composed disk, turns the guest's sleep off with pmset, waits until the first-boot work is over,
 shuts the guest down in order and keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
-Each boot has the GPU that --render names. Without one the window server aborts every 36 s, and its problem reports
-stay on the disk: macOS shows the last one on the desktop of each later login (card #3050). --render none is for a
-look at such a guest. --lock names a lock file, which is held for each boot with a GPU. --host-config names a private
+Each boot has the GPU that --render names. Without one the window server aborts every 36 s (card #3050). --render none
+is for a look at such a guest. In a first boot the watchdog of macOS can end it too, when the guest is slow. Each boot
+counts the problem reports about the window server into the .json file and removes them before the shutdown. --lock names a lock file, which is held for each boot with a GPU. --host-config names a private
 vmlab host configuration: its pmp_clpc_name goes to vmlab-hv in such a boot, through a pipe, and into no file, output
 or log.
 
@@ -77,6 +77,12 @@ SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
 AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
     awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]
 DOWN = ["/sbin/shutdown", "-h", "now"]
+# The problem reports about the window server that the boots of this script made: how many of each type (309 is an end
+# of its own, 409 one by the watchdog), and then they go. macOS would show the last one on the desktop of a later login
+# (card #3050). A report on a disk from here is one of the run that has it. Nothing of a report is printed.
+REPORTS = ["/bin/sh", "-c", r"""d=/Library/Logs/DiagnosticReports; [ -d $d ] || exit 0
+    find $d -name 'WindowServer[-_]*.ips' -exec head -n 1 {} \; | sed -n 's/.*"bug_type":"\([0-9]*\)".*/\1/p' | sort | uniq -c
+    find $d -name 'WindowServer[-_]*' -delete && [ -z "$(find $d -name 'WindowServer[-_]*')" ]"""]
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
     "D108,D109,D110,D111,D112,D113,D100,D206,D207,D121,D122,D574,D120,D000,D001,D577,D126,D127,D128,D576,D552,"
@@ -536,7 +542,12 @@ def boot(args, render, disk, run, work, keyboard=False):
             facts["awake"] = agent.code == 0
             print(f"{since()} s: the step for no sleep ended with {agent.code}", flush=True)
         if going() and facts["awake"] and work(agent, going, since, facts):
-            asked = True
+            counts = re.findall(r"(\d+) (\d+)", agent.run(REPORTS, 120) or "")
+            facts["window_server_reports"] = {kind: int(count) for count, kind in counts}
+            asked = agent.code == 0
+            print(f"{since()} s: problem reports about the window server by type, removed with {agent.code}: "
+                  f"{facts['window_server_reports']}", flush=True)
+        if asked:
             agent.send({"cmd": "open_exec", "id": 99, "argv": DOWN, "env": []})
             agent.send({"cmd": "eof", "id": 99})
             end = time.monotonic() + SHUTDOWN
