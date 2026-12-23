@@ -543,15 +543,14 @@ fn directory_stats_count_the_sizes_of_files() {
 }
 
 /// Card MC12j (#2831, stop S23): a container of software cryptography
-/// has NX_CRYPTO_SW, every file extent names CRYPTO_SW_ID (page 37) and
-/// every data stream names it as its default (page 107); the checker,
-/// which holds the rule of page 37, accepts it and the files read back.
-/// Without the flag the three are zero, and a container with no volume
-/// never has the flag.
+/// has NX_CRYPTO_SW, and one with no volume never has it. With the flag and
+/// without it, every file extent and every data stream of its unencrypted
+/// volume has the crypto identifier zero: `fsck_apfs` refuses another
+/// default (card #3020), and so does the checker. The files read back.
 #[test]
-fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
+fn a_container_of_software_cryptography_names_no_crypto_state_on_an_unencrypted_volume() {
     use super::super::container::NX_CRYPTO_SW;
-    for (crypto_sw, flags, id) in [(true, NX_CRYPTO_SW, rvolume::CRYPTO_SW_ID), (false, 0, 0)] {
+    for (crypto_sw, flags) in [(true, NX_CRYPTO_SW), (false, 0)] {
         let mut v = volume(NAMINGS[2]);
         v.files = tree();
         let img = write(&ContainerSpec {
@@ -569,13 +568,13 @@ fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
             let value = r.value.as_ref().unwrap();
             match r.id().1 {
                 APFS_TYPE_FILE_EXTENT => {
-                    assert_eq!(u64_at(value, 16), id);
+                    assert_eq!(u64_at(value, 16), 0);
                     extents += 1;
                 }
                 // An attribute in a stream: the identifier, then the
                 // `j_dstream_t` (page 83).
                 APFS_TYPE_XATTR if u16_at(value, 0) == rvolume::XATTR_DATA_STREAM => {
-                    assert_eq!(u64_at(value, 4 + 8 + 16), id);
+                    assert_eq!(u64_at(value, 4 + 8 + 16), 0);
                 }
                 _ => {}
             }
@@ -590,7 +589,7 @@ fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
             let inode = v.inode(&c, at).unwrap();
             assert_eq!(
                 inode.default_crypto_id,
-                inode.dstream.map(|_| id),
+                inode.dstream.map(|_| 0),
                 "{}",
                 f.path
             );

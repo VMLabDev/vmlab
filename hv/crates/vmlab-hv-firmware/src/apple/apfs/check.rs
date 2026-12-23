@@ -54,7 +54,7 @@ rules! {
     OID_RESERVED = "oid-reserved", 13, "an ephemeral or virtual identifier other than the superblock's is at least OID_RESERVED_COUNT and below nx_next_oid";
     NX_INCOMPATIBLE = "nx-incompatible", 38, "nx_incompatible_features holds only NX_SUPPORTED_INCOMPAT_MASK";
     NX_TEST_FIELDS = "nx-test-fields", 32, "nx_test_type and nx_test_oid are zero on disk";
-    NX_CRYPTO_SW = "nx-crypto-sw", 37, "NX_CRYPTO_SW is not set on a container with no volumes, and when set every file extent's crypto_id is CRYPTO_SW_ID";
+    NX_CRYPTO_SW = "nx-crypto-sw", 37, "NX_CRYPTO_SW is not set on a container with no volumes, and when set every file extent's crypto_id is CRYPTO_SW_ID on a volume that is not unencrypted (the 13.5 driver writes zero on an unencrypted one)";
     NX_MAX_FILE_SYSTEMS = "nx-max-file-systems", 32, "nx_max_file_systems is the container's size divided by 512 MiB, rounded up, and at most NX_MAX_FILE_SYSTEMS";
     NX_EPHEMERAL_INFO = "nx-ephemeral-info", 34, "nx_ephemeral_info[0] records the minimum block count, NX_MAX_FILE_SYSTEM_EPH_STRUCTS and NX_EPH_INFO_VERSION_1";
     CHECKPOINT_AREA = "checkpoint-area", 30, "the checkpoint descriptor and data areas are inside the container";
@@ -109,7 +109,7 @@ rules! {
     PRIVATE_DIRECTORY = "private-directory", 96, "the private directory's inode exists and is a directory (its number, O22)";
     INODE = "inode", 89, "an inode's mode names a defined file type, its flags are valid, INODE_HAS_RSRC_FORK and INODE_NO_RSRC_FORK are not both set, INODE_MAINTAIN_DIR_STATS only on a directory";
     XFIELDS = "xfields", 109, "an object's extended fields fit, each type once, and xf_used_data counts them";
-    DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size, and only a regular file has one (apfsck)";
+    DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size, and only a regular file has one (apfsck); on an unencrypted volume its default_crypto_id is zero (fsck_apfs)";
     DSTREAM_ID = "dstream-id", 105, "on an unsealed volume a file's data stream has a dstream-id record whose refcnt counts the inodes that name it, an extended attribute's stream has none and one user, no stream is both, every dstream-id record names a stream in use, and a stream's identifier is at least MIN_USER_INO_NUM (apfsck)";
     FILE_EXTENTS = "file-extents", 104, "on an unsealed volume every file extent belongs to a data stream in use, and a stream's extents have blocks, start at logical address zero, follow each other with no gap or overlap and add up to its alloced_size; an extended attribute's stream has no hole (apfsck)";
     PHYS_EXTENT = "phys-extent", 103, "a record of the extent-reference tree is a j_phys_ext_key_t and j_phys_ext_val_t of APFS_TYPE_EXTENT, of kind APFS_KIND_NEW with an owner from MIN_USER_INO_NUM below apfs_next_obj_id or of kind APFS_KIND_UPDATE with OWNING_OBJ_ID_INVALID, with blocks inside the container and a nonzero refcnt, and no two new extents overlap (apfsck)";
@@ -1675,7 +1675,10 @@ impl Checker<'_, '_> {
                             .or_default()
                             .push((u64_at(&e.key, 8), len, phys));
                     }
-                    if c.sb.flags & NX_CRYPTO_SW != 0 && u64_at(value, 16) != volume::CRYPTO_SW_ID {
+                    if c.sb.flags & NX_CRYPTO_SW != 0
+                        && sb.fs_flags & volume::APFS_FS_UNENCRYPTED == 0
+                        && u64_at(value, 16) != volume::CRYPTO_SW_ID
+                    {
                         self.refuse(
                             &rules::NX_CRYPTO_SW,
                             format!("{place}: crypto_id {}", u64_at(value, 16)),
@@ -1828,6 +1831,15 @@ impl Checker<'_, '_> {
                 self.refuse(
                     &rules::INODE,
                     format!("{place}: mode {:#o}, flags {:#x}", i.mode, i.internal_flags),
+                );
+            }
+            if let Some(crypto) = i.default_crypto_id
+                && crypto != 0
+                && sb.fs_flags & volume::APFS_FS_UNENCRYPTED != 0
+            {
+                self.refuse(
+                    &rules::DSTREAM,
+                    format!("{place}: default_crypto_id {crypto} on an unencrypted volume"),
                 );
             }
             if let Some((size, alloced)) = i.dstream

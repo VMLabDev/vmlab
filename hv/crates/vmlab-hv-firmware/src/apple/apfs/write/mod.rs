@@ -122,7 +122,6 @@ use super::object::{
 };
 use super::snapshot::{OMAP_SNAPSHOT_KEY_LEN, OMAP_SNAPSHOT_LEN};
 use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
-use super::volume::CRYPTO_SW_ID;
 
 pub use volume::VolumeSpec;
 
@@ -189,11 +188,11 @@ pub struct ContainerSpec {
     /// 1970 (page 89), so that the same inputs give the same container.
     pub time: u64,
     /// NX_CRYPTO_SW (page 37): the container uses software cryptography,
-    /// the kind of storage with no hardware encryption (page 135). Every
-    /// file extent the writer makes then has the crypto identifier
-    /// CRYPTO_SW_ID (page 37), and every data stream names it as its
-    /// default (page 107). A container with no volume never has the flag
-    /// (page 37), so the writer sets it only when it writes a volume.
+    /// the kind of storage with no hardware encryption (page 135). The
+    /// crypto identifiers of the writer's file extents and data streams are
+    /// zero all the same, because its volumes are unencrypted (FB15). A
+    /// container with no volume never has the flag (page 37), so the writer
+    /// sets it only when it writes a volume.
     pub crypto_sw: bool,
 }
 
@@ -311,10 +310,6 @@ pub(crate) struct Alloc {
     /// The blocks given out, and how many.
     pub used: Blocks,
     pub allocated: u64,
-    /// The crypto identifier of every file extent and data stream the
-    /// writer makes: CRYPTO_SW_ID in a container of software cryptography
-    /// ([`ContainerSpec::crypto_sw`]), else zero.
-    pub crypto_id: u64,
 }
 
 impl Alloc {
@@ -569,7 +564,6 @@ pub(crate) fn write_around(
         image: Image::new(spec.block_count * u64::from(bs)),
         reserved: reserved.clone(),
         used: Blocks::new(),
-        crypto_id: if crypto_sw { CRYPTO_SW_ID } else { 0 },
         allocated: 0,
     };
 
