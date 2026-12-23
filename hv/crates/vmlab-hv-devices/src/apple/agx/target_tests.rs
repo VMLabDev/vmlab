@@ -224,12 +224,14 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
 #[test]
 fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
     let mut checked = 0;
-    let every = Format::all().into_iter().chain([Format::Bgra10XrWide]);
+    let xr = [Format::Bgra10XrWide, Format::Bgr10Xr];
+    let every = Format::all().into_iter().chain(xr);
     for (n, format) in every.enumerate() {
         let sizes = [(1, 1), (5, 3), (17, 90), (130, 9), (64, 64), (129, 65)];
         let tiled = sizes.map(|(w, h)| ("GPU-tiled", gpu(format, w, h, View::PLAIN)));
         for (what, t) in forms(format).into_iter().chain(tiled) {
             let element = format.bytes() * t.view.samples as usize;
+            let host = format.host_bytes() * t.view.samples as usize;
             let tree = t.tree().unwrap();
             let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, n as u64)).collect();
             let before: Vec<u8> = (0..t.span()).map(|i| byte(i, 99 + n as u64)).collect();
@@ -242,13 +244,13 @@ fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
                             0 => t.offset(x, y),
                             _ => tree.offset(t.view.level, z, x, y) as usize,
                         };
-                        let mut texel = packed[at..at + element].to_vec();
+                        let mut texel = packed[at..at + host].to_vec();
                         format.to_guest(&mut texel);
                         stored[g..g + element].copy_from_slice(&texel);
                         let mut texel = before[g..g + element].to_vec();
                         format.to_host(&mut texel);
-                        loaded[at..at + element].copy_from_slice(&texel);
-                        at += element;
+                        loaded[at..at + host].copy_from_slice(&texel);
+                        at += host;
                     }
                 }
             }
@@ -261,7 +263,7 @@ fn the_rows_of_a_target_move_the_bytes_that_its_pixels_one_by_one_do() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 59 * 16);
+    assert_eq!(checked, 60 * 16);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
@@ -1168,6 +1170,38 @@ fn a_target_of_the_wide_extended_range_format_has_half_floats_on_the_host() {
     );
     t.format.to_guest(&mut texel);
     assert_eq!(texel, guest);
+}
+
+/// Stop G461 (card #3036): a target of the 32-bit extended range format has
+/// four bytes a pixel in guest memory and four half floats on the host. The
+/// numbers are the documented ones, the ones in the padding what a real M1
+/// writes there for our scene `solid_bgr10xr`.
+#[test]
+fn a_target_of_the_32_bit_extended_range_format_has_half_floats_on_the_host() {
+    let pbe = |swizzle| {
+        let layout = Layout::Linear { stride: 256 };
+        let (channels, address) = (values::R10G10B10A2, 0x15_0000_0000);
+        target::encode_pbe(channels, values::XR, swizzle, 64, 32, address, layout)
+    };
+    let t = target::decode_pbe(0, &pbe([2, 1, 0, 3])).unwrap();
+    assert_eq!(t.format, Format::Bgr10Xr);
+    assert_eq!((t.span(), t.packed_size()), (64 * 32 * 4, 64 * 32 * 8));
+    assert_eq!((t.format.tile_bytes(), t.planes()), (8, vec![t]));
+    let got = target::decode_pbe(0, &pbe([0, 1, 2, 3])).unwrap_err();
+    assert!(got.contains("in the order R, G, B"), "{got}");
+
+    // Blue 0, green a half and red 1, and the alpha 1 whatever the padding.
+    for padding in [0, 3u32] {
+        let word = 384 | 639 << 10 | 894 << 20;
+        let mut texel = (word | padding << 30).to_le_bytes().to_vec();
+        t.format.to_host(&mut texel);
+        assert_eq!(
+            super::xr::floats(texel[..].try_into().unwrap()),
+            [1.0, 0.5, 0.0, 1.0]
+        );
+        t.format.to_guest(&mut texel);
+        assert_eq!(texel, (word | 3 << 30).to_le_bytes());
+    }
 }
 
 /// G162: the packed form of a target of two planes, four half floats a

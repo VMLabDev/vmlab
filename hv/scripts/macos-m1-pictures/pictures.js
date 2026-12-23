@@ -43,6 +43,10 @@ fragment half4 f_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { retu
 fragment half4 f_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, v.uv); }
 fragment float4 f_read(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)); }
 fragment half4 f_fetch(V v [[stage_in]], half4 d [[color(0)]]) { return half4(d.b, d.r, d.g * 0.5h, d.a); }
+fragment half4 f_save(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0), raster_order_group(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
+fragment half4 f_put(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
+fragment half4 f_save_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
+fragment half4 f_put_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
 struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 struct Second { half4 b [[color(1)]]; };
 fragment Second f_layer(V v [[stage_in]]) { Second o; o.b = half4(0.8h, 0.35h, 0.15h, 1) * half(0.25 + 0.5 * v.uv.x); return o; }
@@ -107,10 +111,14 @@ fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
 fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
 fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
+kernel void k_float(texture2d<float, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(float4(p.x * 0.01571 + 0.0003, p.y * 0.01571 + 0.0003, (p.x + p.y * 64) * 0.000243, 1 - p.x * 0.0123) * 0.913, p);
+}
 kernel void k_buffer(device half4 *o [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { o[p.y * 64 + p.x] = wave(p) * 1.37h - 0.2h; }
 kernel void k_blur(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
   o.write(blur(t, (float2(p) + 0.5) / 64, float2(1.0 / 64, 0)), p);
 }
+kernel void k_copy(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) { o.write(t.read(p + 9), p); }
 kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
     uint l [[thread_index_in_threadgroup]]) {
   g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
@@ -190,11 +198,12 @@ const CLEAR = [0.25, 0.5, 0.75, 1];
 function pass(c, targets, draws, o = {}) {
   const d = $.MTLRenderPassDescriptor.renderPassDescriptor;
   targets.forEach(([t, , stored = true], i) => {
-    const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = 2; a.storeAction = stored ? 1 : 0;
+    const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = o.load && !i ? 1 : 2; a.storeAction = stored ? 1 : 0;
     if (o.resolve) { a.resolveTexture = o.resolve; a.storeAction = 2; }
     send(a, "setClearColor:", [f64(...(i ? [0, 0, 0, 0] : o.clear || CLEAR))]);
   });
   const e = c.renderCommandEncoderWithDescriptor(d);
+  if (o.scissor) send(e, "setScissorRect:", [u64(...o.scissor)]);
   for (const w of draws) {
     e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples, vertex: w.vertex }));
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
@@ -211,7 +220,7 @@ function compute(c, name, textures, o = {}) {
   const e = c.computeCommandEncoder; e.setComputePipelineState(p); textures.forEach((t, i) => e.setTextureAtIndex(t, i));
   if (o.buffer) send(e, "setBuffer:offset:atIndex:", [object(o.buffer), u64(0), u64(0)]);
   if (o.group) e.setThreadgroupMemoryLengthAtIndex(o.group, 0);
-  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(8, 8, 1), u64(8, 8, 1)]); e.endEncoding;
+  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(o.groups || 8, o.groups || 8, 1), u64(8, 8, 1)]); e.endEncoding;
 }
 function read(t, f, w, h) {
   const out = $.NSMutableData.dataWithLength(w * h * bpp(f));
@@ -255,6 +264,15 @@ for (const f of ["bgra8", "bgr10a2", "rgba16f"]) {
     return read(out, f, 128, 128);
   };
 }
+// A later pass that loads the picture and draws a rounded corner over a part of it, as a window server does when a part of
+// the screen changes: in the whole target, in a part of it, and there with a second target that is not stored
+for (const f of ["bgra8", "bgr10a2", "rgba16f"]) for (const [name, scissor, second] of [["", null], ["_part", [5, 7, 40, 30]], ["_layer", [5, 7, 40, 30], true]])
+  S["load_" + f + name] = () => {
+    const t = texture(f, 64), out = shared("rgba16f", 64), l = second && texture("rgba16f", 64, 64, { storage: 3, usage: 4 });
+    commands(c => pass(c, [[t, f]], [{ v: "v_inset", f: "f_quads" }]));
+    commands(c => pass(c, [[t, f], ...(l ? [[l, "rgba16f", false]] : [])], l ? [{ v: "v_half", f: "f_layer" }, { f: "f_compose" }] : [{ f: "f_round", blend: "over" }], { load: true, scissor }));
+    commands(c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])); return read(out, "rgba16f", 64, 64);
+  };
 for (const m of Object.keys(BLEND)) S["blend_" + m] = () => draw("bgra8", [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: m }]);
 for (const f of ["rgba16f", "bgr10a2", "bgra8s"]) S["over_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: "over" }]);
 const CORNERS = [0.8, 0.3, 0.2, 1, 0.1, 0.6, 0.9, 1, 0.3, 0.7, 0.1, 1, 0.5, 0.2, 0.6, 0.5], FLAT = [1, 2, 3, 4].flatMap(() => [0.8, 0.3, 0.2, 1]);
@@ -290,6 +308,8 @@ S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constan
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
 S.slope = () => draw("rgba16f", [{ f: "f_slope" }]);
 for (const f of ["rgba16f", "rgba8", "bgra8"]) S["kernel_image_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_image", [t])); return read(t, f, 64, 64); };
+// 32-bit numbers, which each of these formats has to round
+for (const f of ["rgba16f", "rgba8", "bgr10xr", "bgra10xr"]) S["kernel_float_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_float", [t])); return read(t, f, 64, 64); };
 S.kernel_buffer = () => {
   const b = dev.newBufferWithLengthOptions(64 * 64 * 8, 0); commands(c => compute(c, "k_buffer", [], { buffer: b }));
   return { bytes: $.NSData.dataWithBytesLength(b.contents, 64 * 64 * 8), format: "rgba16f", width: 64, height: 64 };
@@ -299,6 +319,19 @@ S.kernel_blur = () => {
   commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
 };
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+// A kernel fills a picture that the GPU keeps in a layout of its own, and a draw reads it: the whole picture, a corner of one
+// that a pass drew, a part of a drawn picture copied into a new one, and the same with each step in a command buffer of its own
+for (const f of ["bgra8", "rgba16f"]) {
+  const steps = { whole: t => [c => compute(c, "k_image", [t])],
+    part: t => [c => pass(c, [[t, f]], [{ v: "v_inset", f: "f_quads" }]), c => compute(c, "k_image", [t], { groups: 3 })],
+    copy: t => { const from = texture(f, 128); return [c => pass(c, [[from, f]], [{ v: "v_inset", f: "f_quads" }]), c => compute(c, "k_copy", [from, t])]; } };
+  for (const k in steps) for (const apart of [false, true]) S["kernel_draw_" + k + (apart ? "_apart_" : "_") + f] = () => {
+    const t = texture(f, 64, 64, { usage: 7 }), out = shared("rgba16f", 64);
+    const all = [...steps[k](t), c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])];
+    if (apart) all.forEach(commands); else commands(c => all.forEach(step => step(c)));
+    return read(out, "rgba16f", 64, 64);
+  };
+}
 function surface(code, planes) {
   const s = $.IOSurface.alloc.initWithProperties($({ IOSurfaceWidth: 64, IOSurfaceHeight: 64, IOSurfacePixelFormat: code,
     ...(planes ? { IOSurfacePlaneInfo: planes.map(([w, n]) => ({ IOSurfacePlaneWidth: w, IOSurfacePlaneHeight: w, IOSurfacePlaneBytesPerElement: n })) } : { IOSurfaceBytesPerElement: 4 }) }));
@@ -322,6 +355,16 @@ S.surface_bgra8 = () => {
   const s = surface(0x42475241), t = texture("bgra8", 64, 64, { surface: s, storage: 0 }), out = shared("bgra8", 64);
   commands(c => { pass(c, [[t, "bgra8"]], [{ v: "v_inset", f: "f_quads" }]); pass(c, [[out, "bgra8"]], [{ f: "f_near", textures: [t] }]); }); return read(out, "bgra8", 64, 64);
 };
+// A draw saves the picture of its pass into a texture, a second draw covers it, and a third puts a part of it back, as Core Animation
+// does with the corners of a window (G448 of card #3028). Without a raster order group the real GPU reads old memory in 288 of the
+// pixels. `apart` puts it back in a pass of its own, which needs no such group
+for (const f of ["bgra8", "rgba16f"]) for (const apart of ["", "_apart"])
+  S["save_" + (apart ? "apart_" : "order_") + f] = () => {
+    const t = shared(f, 64), kept = texture("rgba16f", 64, 64, { usage: 7 });
+    const first = [{ f: "f_quads" }, { v: "v_inset", f: "f_save" + apart, textures: [kept] }, { v: "v_inset", f: "f_ramp" }], last = [{ v: "v_half", f: "f_put" + apart, textures: [kept] }];
+    commands(c => { if (apart) { pass(c, [[t, f]], first); pass(c, [[t, f]], last, { load: true }); } else pass(c, [[t, f]], [...first, ...last]); });
+    return read(t, f, 64, 64);
+  };
 S.upload_bgra8 = () => draw("bgra8", [{ f: "f_near", textures: [upload("bgra8", 64, 64, (x, y, k) => [x * 4, y * 4, 255 - x * 4, 255][k])] }]);
 S.text_r8 = () => draw("bgra8", [{ f: "f_mask", blend: "over", constants: f32(0.9, 0.9, 0.1, 1), textures: [upload("r8", 64, 64, glyph)] }]);
 S.text_a8 = () => draw("bgra8", [{ f: "f_maska", blend: "over", constants: f32(0.1, 0.1, 0.1, 1), textures: [upload("a8", 64, 64, glyph)] }]);
@@ -345,18 +388,23 @@ S.samples4 = () => {
   commands(c => pass(c, [[m, "bgra8"]], [{ v: "v_inset", f: "f_quads" }], { samples: 4, resolve: out })); return read(out, "bgra8", 64, 64);
 };
 // Core Animation draws a layer tree of our own into a texture: the renderer that the window server uses for its layers
-function layers(f, w, h, build) {
+// `changes` are [what changes in the tree, the rectangle that is drawn again]: each is one more frame into the same texture
+function layers(f, w, h, build, ...changes) {
   library();
   const t = shared(f, w, h), root = $.CALayer.layer;
   const r = $.CARenderer.rendererWithMTLTextureOptions(t, $.NSDictionary.dictionaryWithObjectForKey(queue, $.kCARendererMetalCommandQueue));
   if (r.isNil()) throw Error("no CARenderer");
   commands(c => pass(c, [[t, f]], [], { clear: [0, 0, 0, 0] }));
-  $.CATransaction.begin; $.CATransaction.setDisableActions(true); root.frame = $.CGRectMake(0, 0, w, h); build(root);
-  r.layer = root; r.bounds = $.CGRectMake(0, 0, w, h); $.CATransaction.commit; $.CATransaction.flush;
-  $.objc_msgSend(r, $.sel_registerName("beginFrameAtTime:timeStamp:"), $.CACurrentMediaTime(), null);
-  r.addUpdateRect(r.bounds); r.render; r.endFrame;
-  // The renderer commits to our queue, so a pass of ours that is done says that the picture is
-  commands(c => pass(c, [[shared("r8", 8), "r8"]], []));
+  const frame = (change, area) => {
+    $.CATransaction.begin; $.CATransaction.setDisableActions(true); change(root);
+    $.CATransaction.commit; $.CATransaction.flush;
+    $.objc_msgSend(r, $.sel_registerName("beginFrameAtTime:timeStamp:"), $.CACurrentMediaTime(), null);
+    r.addUpdateRect(area ? $.CGRectMake(...area) : r.bounds); r.render; r.endFrame;
+    // The renderer commits to our queue, so a pass of ours that is done says that the picture is
+    commands(c => pass(c, [[shared("r8", 8), "r8"]], []));
+  };
+  frame(() => { root.frame = $.CGRectMake(0, 0, w, h); build(root); r.layer = root; r.bounds = $.CGRectMake(0, 0, w, h); });
+  for (const [change, area] of changes) frame(change, area);
   return read(t, f, w, h);
 }
 const colour = (r, g, b, a = 1) => $.CGColorCreateGenericRGB(r, g, b, a);
@@ -398,6 +446,58 @@ S.ca_backdrop_plain = () => layers("bgra8", 96, 96, backdrop());
 for (const m of ["multiplyBlendMode", "screenBlendMode", "overlayBlendMode", "softLightBlendMode", "plusD", "plusL"])
   S["ca_mode_" + m.replace("BlendMode", "")] = () => layers("bgra8", 96, 96, r => { stripes(r);
     part(r, "CALayer", 16, 16, 64, 64, l => { l.backgroundColor = colour(0.6, 0.45, 0.7, 0.8); l.compositingFilter = filter(m); }); });
+
+// The places of a desktop where a window shows its edges (card #3036): each kind of rounded layer over two colours, opaque and half clear
+const INK = [0.93, 0.92, 0.9], sheet = (r, x, y, w, h, set) => part(r, "CALayer", x, y, w, h, l => { l.backgroundColor = colour(...INK); l.cornerRadius = 10; set(l); });
+const shade = l => { l.shadowOpacity = 0.6; l.shadowRadius = 6; l.shadowOffset = $.CGSizeMake(0, -3); l.shadowColor = colour(0, 0, 0); };
+const line = l => { l.borderWidth = 1; l.borderColor = colour(0.1, 0.1, 0.1, 0.5); };
+const bar = l => part(l, "CALayer", 0, 46, 64, 18, m => { m.backgroundColor = colour(0.7, 0.1, 0.5); });
+function cut(l) { const m = $.CALayer.layer; m.frame = $.CGRectMake(0, 0, 64, 64); m.cornerRadius = 10; m.backgroundColor = colour(0, 0, 0); l.cornerRadius = 0; bar(l); l.mask = m; }
+const CORNER = { plain: () => {}, clip: l => { l.masksToBounds = true; bar(l); }, mask: cut, shadow: shade, border: line, curve: l => { l.cornerCurve = $("continuous"); },
+  two: l => { l.maskedCorners = 3; }, clip_border: l => { l.masksToBounds = true; bar(l); line(l); }, shadow_border: l => { shade(l); line(l); } };
+for (const k in CORNER) for (const half of [false, true]) S["ca_corner_" + k + (half ? "_half" : "")] = () => layers("bgra8", 96, 96, r => {
+  stripes(r); sheet(r, 16, 16, 64, 64, l => { CORNER[k](l); if (half) l.opacity = 0.5; }); });
+// The picture of a window whose own pixels leave the corners clear, as the surface of a program
+S.ca_corner_surface = () => {
+  library(); const s = surface(0x42475241), t = texture("bgra8", 64, 64, { surface: s, storage: 0 });
+  commands(c => pass(c, [[t, "bgra8"]], [{ f: "f_round" }], { clear: [0, 0, 0, 0] }));
+  return layers("bgra8", 96, 96, r => { stripes(r); part(r, "CALayer", 16, 16, 64, 64, l => { l.contents = s; }); });
+};
+// A corner that is in the picture two times: a rounded fill under a rounded clip of the same shape, each a layer of its own
+S.ca_corner_twice = () => layers("bgra8", 96, 96, r => { stripes(r);
+  const g = part(r, "CALayer", 16, 16, 64, 64, l => { l.cornerRadius = 10; l.masksToBounds = true; }); sheet(g, 0, 0, 64, 64, () => {}); });
+// Two windows with a title bar. The one behind comes to the front in a second frame, drawn whole or only where they overlap
+function windows(r) {
+  r.backgroundColor = colour(0.2, 0.45, 0.6); part(r, "CALayer", 0, 0, 90, 160, l => { l.backgroundColor = colour(0.95, 0.6, 0.2); });
+  for (const [x, y, face] of [[20, 50, [0.93, 0.92, 0.9]], [70, 24, [0.16, 0.17, 0.19]]]) {
+    const w = part(r, "CALayer", x, y, 100, 80, l => { l.cornerRadius = 10; l.backgroundColor = colour(...face); shade(l); });
+    part(w, "CALayer", 0, 0, 100, 80, l => { l.cornerRadius = 10; l.masksToBounds = true; l.backgroundColor = colour(...face); line(l);
+      part(l, "CALayer", 0, 60, 100, 20, m => { m.backgroundColor = colour(0.5, 0.5, 0.55); }); });
+  }
+}
+const raise = r => { r.sublayers.objectAtIndex(1).zPosition = 5; };
+S.ca_stack = () => layers("bgra8", 192, 160, windows);
+S.ca_stack_swap = () => layers("bgra8", 192, 160, windows, [raise]);
+S.ca_stack_swap_part = () => layers("bgra8", 192, 160, windows, [raise, [64, 44, 64, 66]]);
+// A list with a selected row, on a plain ground and on the blurred ground of a sidebar
+const rows = ground => r => {
+  r.backgroundColor = colour(0.95, 0.6, 0.2); part(r, "CALayer", 0, 0, 60, 128, l => { l.backgroundColor = colour(0.1, 0.25, 0.8); });
+  const box = part(r, ground, 12, 8, 104, 112, l => { l.cornerRadius = 10; l.masksToBounds = true;
+    if (ground == "CALayer") l.backgroundColor = colour(0.9, 0.88, 0.8); else l.filters = list(filter("gaussianBlur", { inputRadius: 8 }), filter("colorSaturate", { inputAmount: 1.8 })); });
+  for (let i = 0; i < 4; i++) part(box, "CALayer", 6, 6 + i * 26, 92, 22, l => { l.cornerRadius = 5; if (i == 2) l.backgroundColor = colour(0.1, 0.1, 0.1, 0.25);
+    part(l, "CALayer", 6, 6, 10, 10, m => { m.backgroundColor = colour(0.1, 0.45, 0.95); }); });
+};
+S.ca_row = () => layers("bgra8", 128, 128, rows("CALayer"));
+S.ca_row_sidebar = () => layers("bgra8", 128, 128, rows("CABackdropLayer"));
+// A blur with a tint over a ground that goes from light to dark: the shelf of a Dock, with its line, and without the tint
+const shelf = tint => r => {
+  part(r, "CAGradientLayer", 0, 0, 192, 96, l => { l.startPoint = $.CGPointMake(0, 0); l.endPoint = $.CGPointMake(1, 0);
+    l.colors = $([colour(1, 0.85, 0.5), colour(0.8, 0.3, 0.25), colour(0.12, 0.05, 0.25)].map(c => ObjC.castRefToObject(c))); });
+  part(r, "CABackdropLayer", 16, 20, 160, 56, l => { l.cornerRadius = 16; l.masksToBounds = true;
+    l.filters = list(filter("gaussianBlur", { inputRadius: 12 }), filter("colorSaturate", { inputAmount: 1.8 }));
+    if (tint) part(l, "CALayer", 0, 0, 160, 56, m => { m.backgroundColor = colour(0.96, 0.96, 0.96, 0.4); m.cornerRadius = 16; m.borderWidth = 1; m.borderColor = colour(1, 1, 1, 0.35); }); });
+};
+for (const f of ["bgra8", "rgba16f"]) { S["ca_shelf_" + f] = () => layers(f, 192, 96, shelf(true)); S["ca_shelf_plain_" + f] = () => layers(f, 192, 96, shelf(false)); }
 
 function run(argv) {
   const out = argv[0], wanted = argv.slice(1), names = Object.keys(S);
