@@ -97,27 +97,41 @@ pub fn tiling_of(layout: u64) -> Option<Tiling> {
 /// wide as its tiles of 16 by 16, as it keeps a surface of two planes
 /// (`Target::planes`), which lie inside the texels at every size, and has no
 /// metadata. Each reader and each writer of the layout takes it from here.
-/// An image of more than one level, layer or sample is left as it is: no
-/// public source gives where its parts end.
+///
+/// The count of layers does not decide (card #2998, note N1 of the review of
+/// #2989): a 2D render target of an array names no count that is read, a
+/// texture of the same surface names all its layers, and a view of one layer
+/// names one. So each layer is rows where one layer alone would be, and the
+/// layers are as far apart as in the GPU-tiled layout. An image of more than
+/// one level or sample, and a 3D image of more than one slice, is left as it
+/// is: no public source gives where its parts end.
 pub fn interchange(shape: Shape) -> Shape {
-    let one = !shape.mipmapped && shape.layers == 1 && shape.samples == 1;
-    if shape.tiling != Tiling::Gpu || !one || shape.element.is_block() {
+    let volume = shape.mipmapped_z && shape.layers > 1;
+    let kept = shape.mipmapped || volume || shape.samples != 1 || shape.element.is_block();
+    if shape.tiling != Tiling::Gpu || kept {
         return shape;
     }
     let plain = Shape {
         compressed: false,
-        page_aligned_layers: false,
         ..shape
+    };
+    let one = Shape {
+        layers: 1,
+        page_aligned_layers: false,
+        ..plain
     };
     let row = shape.width.next_multiple_of(INTERCHANGE_TILE) * shape.element.bytes;
     let texels = u64::from(row) * u64::from(shape.height.next_multiple_of(INTERCHANGE_TILE));
-    match Miptree::new(plain) {
-        Ok(tree) if tree.size > texels => Shape {
-            tiling: Tiling::Linear,
-            linear_stride: row,
-            ..plain
-        },
-        _ => shape,
+    let layer_stride = match (Miptree::new(one), Miptree::new(plain)) {
+        (Ok(layer), Ok(all)) if layer.size > texels => all.layer_stride,
+        _ => return shape,
+    };
+    Shape {
+        tiling: Tiling::Linear,
+        linear_stride: row,
+        linear_layer_stride: if shape.layers > 1 { layer_stride } else { 0 },
+        page_aligned_layers: false,
+        ..plain
     }
 }
 

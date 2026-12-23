@@ -1113,7 +1113,11 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             target.layout = Layout::Linear {
                 stride: shape.linear_stride,
             };
-            target.view = View::PLAIN;
+            target.view = View {
+                layers: shape.layers,
+                linear_layer_stride: shape.linear_layer_stride,
+                ..View::PLAIN
+            };
         }
     }
     target.check_size().map_err(name)?;
