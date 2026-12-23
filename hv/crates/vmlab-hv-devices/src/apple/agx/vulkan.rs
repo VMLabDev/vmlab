@@ -581,6 +581,24 @@ impl VulkanRenderer {
         Some(gpu.kept_images.bytes())
     }
 
+    /// Record the rows that kernels write for images from `bytes` on, `None`
+    /// for no image, which copies all of each back (card #3010).
+    #[cfg(test)]
+    pub(super) fn record_from(&mut self, bytes: Option<usize>) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.kept_images.record_from = bytes.unwrap_or(usize::MAX);
+        }
+    }
+
+    /// Refuse the next `count` new images of kernels as a host with no memory
+    /// for them does; how many of those asked for before were not refused yet.
+    #[cfg(test)]
+    pub(super) fn refuse_images(&mut self, count: usize) -> usize {
+        self.gpu.as_mut().map_or(0, |gpu| {
+            std::mem::replace(gpu.kept_images.refuse.get_mut(), count)
+        })
+    }
+
     /// How many kernel pipelines are cached, once the device is open.
     pub fn cached_kernels(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.kernels.len())
@@ -1846,7 +1864,7 @@ unsafe fn stage_targets(
         let planes = target.planes();
         if let [colour, alpha] = &planes[..] {
             // G162: the two planes, one behind the other in the span.
-            let (first, second) = span.split_at(colour.span());
+            let (first, second) = span.split_at(colour.reach(false));
             let [mut c, mut a] = [colour, alpha].map(|p| vec![0u8; p.packed_size()]);
             colour.load(first, &mut c);
             alpha.load(second, &mut a);
@@ -2886,7 +2904,12 @@ fn zs_span(
     address: u64,
 ) -> Result<(Target, Vec<u8>), String> {
     let image = z.image(stencil, address);
-    let mut span = vec![0u8; image.span()];
+    let buffer = if stencil {
+        z.buffers.stencil
+    } else {
+        z.buffers.depth
+    };
+    let mut span = vec![0u8; image.reach(buffer.is_some_and(|b| b.compressed))];
     users.read(slot, address, &mut span).map_err(|f| {
         format!(
             "the {} buffer at {address:#x}: {f}",
@@ -3525,6 +3548,19 @@ impl Gpu {
         // handles of this instance; every object is destroyed on failure
         // or by Drop.
         unsafe {
+            let (entry, instance) = Self::instance()?;
+            Self::device(entry, instance, node, memory, mode)
+        }
+    }
+
+    /// The Vulkan loader and an instance of it.
+    ///
+    /// # Safety
+    ///
+    /// The caller destroys the instance before it drops the entry.
+    unsafe fn instance() -> VkResult<(ash::Entry, ash::Instance)> {
+        // SAFETY: the loader is called with structures ash builds.
+        unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default()
                 .application_name(c"vmlab-hv apple/agx")
@@ -3535,7 +3571,31 @@ impl Gpu {
                     None,
                 )
                 .map_err(vkerr("vkCreateInstance"))?;
-            Self::device(entry, instance, node, memory, mode)
+            Ok((entry, instance))
+        }
+    }
+
+    /// Whether the renderer can open the device of `node`, before a machine
+    /// runs (card #3019): the device is there and has what GH1 and GH2 ask.
+    /// Nothing of the guest is touched, and the device is closed again.
+    pub fn check(node: &Node) -> VkResult<()> {
+        // SAFETY: handles of this instance; the instance is destroyed on
+        // failure, and otherwise neither it nor its entry is dropped.
+        unsafe {
+            let (entry, instance) = Self::instance()?;
+            match Self::select(&instance, node) {
+                Ok(selected) => {
+                    selected.device.destroy_device(None);
+                    // The drivers stay loaded for the open that follows: to
+                    // unload one under its own threads can crash (#2322).
+                    std::mem::forget((entry, instance));
+                    Ok(())
+                }
+                Err(why) => {
+                    instance.destroy_instance(None);
+                    Err(why)
+                }
+            }
         }
     }
 
@@ -4960,7 +5020,7 @@ impl Gpu {
             let mut span = Vec::new();
             for plane in target.planes() {
                 let at = span.len();
-                span.resize(at + plane.span(), 0u8);
+                span.resize(at + plane.reach(false), 0u8);
                 users
                     .read(slot, plane.address, &mut span[at..])
                     .map_err(|f| {
@@ -5677,7 +5737,7 @@ impl Gpu {
                 let planes = target.planes();
                 let parts: Vec<&mut [u8]> = if let [colour, alpha] = &planes[..] {
                     // G162: the two planes, one behind the other.
-                    let (first, second) = span.split_at_mut(colour.span());
+                    let (first, second) = span.split_at_mut(colour.reach(false));
                     let (c, a) = Target::split(packed);
                     colour.store(&c, first);
                     alpha.store(&a, second);
@@ -10112,7 +10172,9 @@ impl Gpu {
 
 #[path = "vulkan_kernels.rs"]
 mod kernels;
-pub use kernels::{MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts};
+pub use kernels::{
+    MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, RECORD_FROM_BYTES,
+};
 
 impl Drop for Gpu {
     fn drop(&mut self) {
