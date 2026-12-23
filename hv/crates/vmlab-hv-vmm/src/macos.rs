@@ -83,14 +83,65 @@ pub(crate) fn skylake_cpuid(id: u8, count: u32) -> Result<CpuId, VmmError> {
     CpuId::from_entries(&entries).map_err(|e| VmmError::Other(format!("Skylake CPUID: {e}")))
 }
 
+/// KVM's `tsc_tolerance_ppm`, or its default.
+fn tsc_tolerance_ppm() -> u32 {
+    std::fs::read_to_string("/sys/module/kvm/parameters/tsc_tolerance_ppm")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(250)
+}
+
+/// Why KVM refused the pin with `KVM_SET_TSC_KHZ`: without TSC scaling it
+/// refuses a pin below the frequency of the host.
+fn refused_pin(pin: u32, host_khz: u32, scales: bool, error: kvm_ioctls::Error) -> VmmError {
+    if error.errno() != libc::EINVAL {
+        return VmmError::ioctl("KVM_SET_TSC_KHZ", error);
+    }
+    let reason = if scales {
+        "the TSC scaling of this host does not reach it"
+    } else {
+        "this host has no TSC scaling"
+    };
+    VmmError::Other(format!(
+        "KVM cannot run the pinned TSC frequency of {pin} kHz on this host at {host_khz} kHz: \
+         {reason}. Start the VM on a host with TSC scaling or with the pinned frequency"
+    ))
+}
+
+/// The warning for a pin KVM takes but cannot hold: without TSC scaling it
+/// runs a faster guest on the TSC of the host, and moves the offset forward at
+/// guest entries (`tsc_always_catchup`). Up to `tolerance_ppm` above the host
+/// it leaves the frequency alone (`kvm_set_tsc_khz` in arch/x86/kvm/x86.c).
+fn catch_up_warning(pin: u32, host_khz: u32, scales: bool, tolerance_ppm: u32) -> Option<String> {
+    let highest = u64::from(host_khz) * (1_000_000 + u64::from(tolerance_ppm)) / 1_000_000;
+    (!scales && u64::from(pin) > highest).then(|| {
+        format!(
+            "the pinned TSC frequency of {pin} kHz is above the {host_khz} kHz of this host, \
+             which has no TSC scaling: the guest TSC runs slow and jumps forward, also after \
+             the restore of a snapshot. Run the VM on a host with TSC scaling or with the \
+             pinned frequency"
+        )
+    })
+}
+
 pub(crate) fn configure_tsc(
+    kvm: &kvm_ioctls::Kvm,
     cpu: &VcpuFd,
     desc: &MachineDescription,
     report: bool,
 ) -> Result<(), VmmError> {
     if let Some(khz) = desc.tsc_khz {
+        // A new vCPU has the frequency of the host.
+        let host_khz = cpu
+            .get_tsc_khz()
+            .map_err(|e| VmmError::ioctl("KVM_GET_TSC_KHZ", e))?;
+        let scales = kvm.check_extension(kvm_ioctls::Cap::TscControl);
         cpu.set_tsc_khz(khz)
-            .map_err(|e| VmmError::ioctl("KVM_SET_TSC_KHZ", e))?;
+            .map_err(|e| refused_pin(khz, host_khz, scales, e))?;
+        if report && let Some(line) = catch_up_warning(khz, host_khz, scales, tsc_tolerance_ppm())
+        {
+            log::warn!("{line}");
+        }
     }
     if !desc.invtsc
         && !desc.vmware_cpuid_freq
@@ -744,6 +795,34 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_cannot_scale_to_the_pin_is_named() {
+        const HOST: u32 = 3_000_000;
+        let refused = |scales, errno| {
+            refused_pin(2_000_000, HOST, scales, kvm_ioctls::Error::new(errno)).to_string()
+        };
+        let text = refused(false, libc::EINVAL);
+        for part in ["2000000 kHz", "3000000 kHz", "has no TSC scaling"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(refused(true, libc::EINVAL).contains("does not reach"));
+        assert!(refused(false, libc::EIO).contains("KVM_SET_TSC_KHZ"));
+
+        // 250 ppm of the host is 750 kHz.
+        for (pin, scales, warns) in [
+            (HOST, false, false),
+            (HOST + 750, false, false),
+            (HOST + 751, false, true),
+            (4_000_000, false, true),
+            (4_000_000, true, false),
+            // KVM refuses this one.
+            (2_000_000, false, false),
+        ] {
+            let line = catch_up_warning(pin, HOST, scales, 250);
+            assert_eq!(line.is_some(), warns, "{pin}: {line:?}");
+        }
+    }
+
+    #[test]
     #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM")]
     fn pinned_tsc_preserves_hyperv_leaves_on_every_vcpu() {
         if !std::path::Path::new("/dev/kvm").exists() {
@@ -772,7 +851,7 @@ mod tests {
             )
             .unwrap();
             let before = cpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
-            configure_tsc(&cpu, &desc, false).unwrap();
+            configure_tsc(&vm.kvm, &cpu, &desc, false).unwrap();
             assert_eq!(cpu.get_tsc_khz().unwrap(), khz);
             let after = cpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
             for leaf in before
@@ -817,7 +896,7 @@ mod tests {
             "cpu_model":"Skylake-Client-v4","invtsc":true,"vmware_cpuid_freq":true,"tsc_khz":khz
         }))
         .unwrap();
-        configure_tsc(&cpu, &desc, true).unwrap();
+        configure_tsc(&vm.kvm, &cpu, &desc, true).unwrap();
         let cpuid = cpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES).unwrap();
         let leaf = cpuid
             .as_slice()

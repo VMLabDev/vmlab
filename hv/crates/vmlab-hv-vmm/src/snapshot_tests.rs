@@ -2140,7 +2140,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
         return;
     }
     let _permit = vmlab_hv_tests::process::VmPermit::acquire().unwrap();
-    let m = machine_with_setup(&[0xeb, 0xfe], 8, true, |_, cpu| {
+    let m = machine_with_setup(&[0xeb, 0xfe], 8, true, |kvm, cpu| {
         cpu.set_cpuid2(&crate::macos::skylake_cpuid(0, 1).unwrap())
             .unwrap();
         let desc = serde_json::from_value(serde_json::json!({
@@ -2151,7 +2151,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
             "tsc_khz":cpu.get_tsc_khz().unwrap()
         }))
         .unwrap();
-        crate::macos::configure_tsc(cpu, &desc, false).unwrap();
+        crate::macos::configure_tsc(&kvm.kvm, cpu, &desc, false).unwrap();
     })
     .expect("create snapshot test VM");
     // CPUID changes must precede the first KVM_RUN. Let the vCPU thread
