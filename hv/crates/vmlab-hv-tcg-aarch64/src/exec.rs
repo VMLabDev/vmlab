@@ -8878,23 +8878,16 @@ mod tests {
 
     #[test]
     fn a_machine_cpu_leaves_its_loop_when_its_timer_is_due() {
-        // The virtual timer is due 200 us from now on a 1 GHz clock, and the
-        // budget takes some milliseconds. A machine CPU leaves its loop
-        // within `CLOCK_BLOCKS` blocks of the deadline, so that its owner
-        // raises the line. A CPU without lines runs its budget. The budget
-        // is ten times what the loop runs in 300 us at the speed of its
-        // superblock (J14), 9,000 MIPS. A deadline of 20 us passed before
-        // the run began in 1 of 30 runs on a loaded host, and the CPU then
-        // had no deadline (#1217). A deadline of 200 us passed too, under
-        // two gates at once on helios: a machine CPU has five tries, and a
-        // CPU that never leaves its loop fails all five.
+        // Count four instructions per tick so the deadline cannot pass
+        // while the host has descheduled the test.
         let budget = 30_000_000;
+        let deadline = 200_000;
         let run = |machine: bool| {
             let mut cpu = cpu(&LOOP);
             cpu.state.set_x(1, budget);
-            cpu.clock = Clock::host(0, 1_000_000_000);
+            cpu.instructions_per_tick = Some(4);
             let timer = &mut cpu.state.system.timers[1];
-            timer.compare = cpu.clock.count() + 200_000;
+            timer.compare = deadline;
             timer.set_control(1);
             if machine {
                 cpu.lines = Some(std::sync::Arc::new(Lines::default()));
@@ -8902,15 +8895,8 @@ mod tests {
             assert_eq!(cpu.run(budget), Stop::Budget);
             cpu.instructions
         };
-        let mut tries = Vec::new();
-        while tries.len() < 5 {
-            let instructions = run(true);
-            tries.push(instructions);
-            if instructions < budget / 10 {
-                break;
-            }
-        }
-        assert!(tries.last().unwrap() < &(budget / 10), "{tries:?}");
+        let ran = run(true);
+        assert!((4 * deadline..budget / 10).contains(&ran), "{ran}");
         assert_eq!(run(false), budget);
     }
 

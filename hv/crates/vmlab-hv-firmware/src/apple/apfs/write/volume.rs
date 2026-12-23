@@ -24,8 +24,8 @@
 //!   the writer's or a caller's ([`extent_refs`]); two streams that share a
 //!   block are refused, the writer making no clone. Its keys are not of
 //!   fixed size (apfsck `parse_subtree`). A caller may give the records
-//!   instead ([`VolumeSpec::extentref`]). With a snapshot the records stay
-//!   in the volume's tree and the snapshot's is empty (O51).
+//!   instead ([`VolumeSpec::extentref`]). With a snapshot the records are in
+//!   the snapshot's tree and the volume's is empty (O51).
 //! - A volume group (page 59) is one system volume and one data volume
 //!   with the same `apfs_volume_group_id`, both with
 //!   APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE set.
@@ -668,20 +668,24 @@ pub(crate) fn write(
     }
     // A snapshot takes the extent-reference tree the volume had, and the
     // volume a new empty one (page 55, N3); the object map records it in
-    // its snapshot tree (N4). The physical extents of the files stay in the
-    // volume's tree (O51).
-    let snap_extentref = match v.snapshot {
-        Some(_) => Some(a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &[])?),
-        None => None,
-    };
-    let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
-    let omap = a.omap_of(&maps, 0, snap_xids)?;
+    // its snapshot tree (N4). The physical extents of the files are then in
+    // the snapshot's tree: a revert to the snapshot frees every extent that
+    // the volume's own tree names (O51).
     let mut refs = match (&v.extentref, derived_refs) {
         (Some(r), _) => r.clone(),
         (None, Some(r)) => r,
         (None, None) => Vec::new(),
     };
     refs.sort_by(|x, y| record_order(false, &x.0, &y.0));
+    let snap_extentref = match v.snapshot {
+        Some(_) => {
+            let refs = std::mem::take(&mut refs);
+            Some(a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?)
+        }
+        None => None,
+    };
+    let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
+    let omap = a.omap_of(&maps, 0, snap_xids)?;
     let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?;
     let snap_sblock = match v.snapshot {
         Some(_) => Some(a.block()?),

@@ -480,7 +480,7 @@ fn more_phys(va: u64) -> u64 {
 
 /// Guest RAM of the script from a memfd that allows sealing, as the apple
 /// machine's (`GuestRam::shared_memfd`).
-fn memfd_memory() -> GuestMemory {
+pub(super) fn memfd_memory() -> GuestMemory {
     // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
     // the File from here.
     let fd = unsafe {
@@ -612,7 +612,7 @@ pub(super) fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
             Some(gpu.imported().to_vec())
         }
         Err(why) if std::env::var_os("VMLAB_HV_TEST_REQUIRE_VULKAN").is_none() => {
-            eprintln!("SKIP agx render test: {why}");
+            eprintln!("SKIP: AGX render test needs Vulkan: {why}");
             None
         }
         Err(why) => panic!("VMLAB_HV_TEST_REQUIRE_VULKAN is set: {why}"),
@@ -5482,17 +5482,17 @@ fn a_compressed_depth_buffer_with_no_metadata_is_refused_by_name() {
 /// (`vmlab-hv-agx/tests/corpus/cs.jsonl`, `OUT`), mapped onto two pages of
 /// RAM in reverse order, so that a kernel's stores go page by page through
 /// the address table.
-const OUT_VA: u64 = 0x10_0000_0000;
+pub(super) const OUT_VA: u64 = 0x10_0000_0000;
 const OUT_PAGES: u64 = 2;
 const OUT_L1: u64 = fuzzing::RAM + 0x100_0000;
-const OUT_L0: u64 = OUT_L1 + uat::PAGE;
+pub(super) const OUT_L0: u64 = OUT_L1 + uat::PAGE;
 const OUT_BACKING: u64 = fuzzing::RAM + 0x110_0000;
 /// A word no kernel wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// The compute job's stream, and its kernels' word lists and code, one
 /// kernel to [`CS_KERNEL`] bytes, all in the scene's user pages.
 const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
-const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
+pub(super) const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
 const CS_KERNEL: u64 = 0x400;
 
 fn out_phys(va: u64) -> u64 {
@@ -5524,7 +5524,7 @@ fn cs_program(name: &str) -> (Vec<u8>, u64) {
 /// The scene with `OUT` mapped and filled with [`UNWRITTEN`], and the
 /// kernels of `names` each with its word list and code; the word list of
 /// each, relative to the USC base, the context's first page.
-fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
+pub(super) fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
     let scene = Scene::with_memory(memory);
     let lists = compute_into(&scene, names);
     (scene, lists)
@@ -5585,7 +5585,7 @@ fn compute_code_into(scene: &Scene, kernels: &[(String, Vec<u8>, u64)]) -> Vec<u
 
 /// Write `stream` as the compute job's stream, each launch at the offsets
 /// `launches` pointed at the word list of its kernel.
-fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
+pub(super) fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
     use super::cdm_tests::pack;
     for (at, list) in launches {
         stream[at + 4..at + 8].copy_from_slice(&pack("CDM Launch Word 1", &[("Pipeline", *list)]));
@@ -5596,7 +5596,7 @@ fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
         .unwrap();
 }
 
-fn compute_job() -> Job {
+pub(super) fn compute_job() -> Job {
     Job {
         pipe: pipe::COMPUTE,
         command: 0,

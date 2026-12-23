@@ -36,6 +36,7 @@ pub const FACTS: &[&str] = &[
     "S16 sfq_tree_node_limit of the main queue is a function of the device's blocks: 1 + (blocks - 1) / 4544 below 2^18 blocks, 116 + (blocks - 261281) / 2272 below 2^20, else 512; of the internal pool's queue, 3 (chunks + 751) / 1127 - 1 of the total chunk count; either is 3 where the formula gives 2 (lib/parameters.c, measured by apfsprogs from Apple's newfs_apfs)",
     "S17 an empty reaper has nr_next_reap_id 1, nr_flags NR_BHM_FLAG, nr_state_buffer_size the block less the 112 bytes of nx_reaper_phys_t, and every other field and the state buffer zero; NR_BHM_FLAG is always set, and only NR_BHM_FLAG and NR_CONTINUE are defined (mkapfs make_empty_reaper; apfsck parse_reaper)",
     "S18 the checkpoint of a new container holds the reaper, the space manager and the two free queue roots as ephemeral objects in its data area (mkapfs make_cpoint_map_block)",
+    "S19 the blocks of the two checkpoint areas are a function of the container's blocks, in steps from 8 and 52 blocks for the smallest container to 280 and 27672 at 50 GiB and more (mkapfs cpoint_desc_blocks and cpoint_data_blocks, measured by apfsprogs from Apple's newfs_apfs, whose author says that above 1 GiB they are not exact and that Apple's fsck asks no size)",
 ];
 
 /// The object types of the space manager's parts and the reaper's list

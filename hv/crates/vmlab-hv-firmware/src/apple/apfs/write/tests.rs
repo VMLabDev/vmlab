@@ -577,7 +577,7 @@ fn places(img: &Image) -> (u64, u64, u64) {
 fn each_broken_copy_is_refused_by_name() {
     let good = write(&spec(system_and_data())).unwrap();
     let (vsb, vomap, fsroot) = places(&good);
-    let spaceman = super::DESC_BLOCKS as u64 + 1;
+    let spaceman = Container::open(&good).unwrap().sb.xp_data_base;
     let cases: Vec<(Rule, Breaker)> = vec![
         (
             rules::OBJECT_CHECKSUM,

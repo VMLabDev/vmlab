@@ -37,6 +37,9 @@ def main():
             with Path("Cargo.toml").open("rb") as manifest:
                 package = tomllib.load(manifest)["package"]["name"]
             print(HV_BINARY_PREFIX + f"{package} / {Path(binary).name}", flush=True)
+        # libtest otherwise drops the SKIP reason on successful tests.
+        if Path(binary).name.startswith("vmlab_hv_devices-") and "--show-output" not in args:
+            args.append("--show-output")
         os.execvpe(binary, [binary, *args, "-Z", "unstable-options",
                            "--format", "json", "--report-time"],
                    dict(os.environ, RUSTC_BOOTSTRAP="1"))
@@ -75,6 +78,7 @@ def main():
     cargo_test = ["cargo", "test", "--no-fail-fast", *args]
     failures = []
     counts = []
+    render_skips = 0
     binary = None
     with result.open("w") as output:
         with subprocess.Popen([*cargo_test, *targets, *harness], env=env, stdout=subprocess.PIPE,
@@ -89,6 +93,10 @@ def main():
                 except json.JSONDecodeError:
                     event = None
                 event_type = event.get("type") if isinstance(event, dict) else None
+                # A test can try to open the device more than once.
+                if (event_type == "test" and event.get("event") == "ok"
+                        and "SKIP: AGX render test needs Vulkan:" in event.get("stdout", "")):
+                    render_skips += 1
                 if not hv_summary or event_type not in ("test", "suite"):
                     print(line, end="", flush=True)
                 if event_type == "test" and event.get("event") == "failed":
@@ -120,6 +128,8 @@ def main():
         print("Test binary counts:", flush=True)
         for count in counts:
             print(f"  {count}", flush=True)
+    if name in ("hv", "hv-gate"):
+        print(f"AGX render tests skipped without Vulkan: {render_skips}", flush=True)
     if failures:
         print(f"Failed tests ({len(failures)}) in {name}:", flush=True)
         for failure in failures:

@@ -53,6 +53,7 @@ ci_test hv-gate binary: fixture-second / jit-second
                 "Test binary counts:\n"
                 "  fixture-first / jit-first: 1 passed, 1 failed, 1 ignored\n"
                 "  fixture-second / jit-second: 1 passed, 1 failed, 1 ignored\n"
+                "AGX render tests skipped without Vulkan: 0\n"
                 "Failed tests (2) in hv-gate:\n"
                 "  fixture-first / jit-first / same_test\n"
                 "\nthread 'same_test' (3477868) panicked at <anon>:1:26:\nfirst panic\n"
@@ -61,6 +62,31 @@ ci_test hv-gate binary: fixture-second / jit-second
                 "\nthread 'same_test' (3477906) panicked at <anon>:1:26:\nsecond panic\n"
                 "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
                 console.getvalue())
+
+    def test_render_skips_count_tests_once_and_keep_raw_evidence(self):
+        binary = "/tmp/vmlab_hv_devices-123"
+        with patch("sys.argv", ["ci_test.py", "--run", "fast", binary]), \
+                patch("os.execvpe", side_effect=RuntimeError) as execute:
+            with self.assertRaises(RuntimeError):
+                ci_test.main()
+            self.assertIn("--show-output", execute.call_args.args[1])
+
+        stream = r"""{"type":"test","name":"a","event":"ok","stdout":"SKIP: AGX render test needs Vulkan: missing\nSKIP: AGX render test needs Vulkan: missing\n"}
+{"type":"test","name":"b","event":"ok","stdout":"SKIP: no KVM\n"}
+{"type":"test","name":"c","event":"ok","stdout":"agx render test on GPU\n"}
+"""
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
+                patch("sys.argv", ["ci_test.py", "hv", "--lib"]), \
+                patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
+                patch("subprocess.Popen") as popen, \
+                contextlib.redirect_stdout(io.StringIO()) as console:
+            process = popen.return_value.__enter__.return_value
+            process.stdout = stream.splitlines(keepends=True)
+            process.wait.return_value = 0
+            self.assertEqual(ci_test.main(), 0)
+            self.assertIn("AGX render tests skipped without Vulkan: 1\n", console.getvalue())
+            self.assertEqual((Path(root) / "test-results/hv.json").read_text(), stream)
 
     def test_raw_output_and_failure_status(self):
         for status in (0, 101):
