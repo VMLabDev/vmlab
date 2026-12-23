@@ -376,7 +376,7 @@ go to the target's code, when all of these hold:
   (4 KiB, the unit of the softmmu, for every granule). A block was entered
   through a valid translation of its page, so a target in that page has the
   same physical page. A target in another page goes through the jump cache
-  (H6), which is flushed with the TLB.
+  (H6), which is invalidated with the TLB.
 - **H5c.** The exit is not after an instruction that can change the context
   or the translation: `MSR`, `ERET`, an exception, a TLBI, a hypercall.
 
@@ -395,6 +395,11 @@ jump. A miss leaves to the Rust loop, which fills the entry. The cache is
 cleared when the TLB is flushed for more than one page, when the `Context`
 key cannot tell two address spaces apart (a change of ASID), and when a block
 is invalidated. A return stack that predicts `RET` is not in the first cards.
+
+Since card #2990 a `TLBI` that names a page, a range or an ASID drops only the
+entries fetched through a mapping of what it names. A `TLBI` of everything, of
+a whole regime, of stage 2, or one whose reach is not clear still clears the
+cache. The numbers are in `VERIFICATION.md` of `vmlab-hv-tcg-aarch64`.
 
 ### H7. The softmmu fast path
 
