@@ -508,7 +508,8 @@ fn a_refresh_names_what_changed() {
     assert_eq!(refresh(&mut job), [first, last]);
     // Two pages that follow one another.
     job.write(2 * page - 1, &[0xfe, 0xfd]);
-    assert_eq!(refresh(&mut job), [page - 100..3 * page - 100]);
+    let both = page - 100..3 * page - 100;
+    assert_eq!(refresh(&mut job), [both]);
 }
 
 /// What a compute job costs by part, at the size of the display and of the
