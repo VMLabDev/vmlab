@@ -24,7 +24,9 @@
 //!   least (linux-apfs-rw `apfs_node_min_table_size`, `apfs_copy_record_range`);
 //! - the table of a node of fixed sizes has room for every entry the node
 //!   can hold (page 125, the note; mkapfs `min_table_size`), and the node
-//!   is filled to three quarters of them;
+//!   is filled to three quarters of them. The values of a nonleaf node are
+//!   eight bytes, so it holds more entries than a leaf and its table is
+//!   longer: `fsck_apfs` refuses the table of a leaf there (card #3020);
 //! - a node of variable sizes keeps free the bytes of one more entry of
 //!   the longest key a tree of its node size may hold
 //!   ([`key_max_size`], page 134) with one more increment of the table,
@@ -166,7 +168,7 @@ enum Slack {
 }
 
 impl Slack {
-    fn of(spec: &TreeSpec) -> Slack {
+    fn of(spec: &TreeSpec, level: u16) -> Slack {
         match (spec.hashed, spec.fixed) {
             (Some(_), _) => Slack::Packed,
             (None, None) => Slack::Variable {
@@ -175,7 +177,9 @@ impl Slack {
             (None, Some((k, v))) => {
                 // Every entry a node can hold (mkapfs `min_table_size`,
                 // which does not count the root's `btree_info_t`), and
-                // those that fit a root beside that table.
+                // those that fit a root beside that table. A nonleaf
+                // node's value is an identifier.
+                let v = if level == 0 { v } else { 8 };
                 let entry = k.next_multiple_of(8) + v.next_multiple_of(8);
                 let slots = (spec.node_size - DATA_START) / (entry + 4);
                 let fit = (spec.node_size - DATA_START - INFO_LEN - slots * 4) / entry;
@@ -243,11 +247,11 @@ pub fn write(
         (k.max(key.len()), v.max(value.len()))
     });
 
-    let slack = Slack::of(spec);
     let mut nodes: Vec<WrittenNode> = Vec::new();
     let mut level: u16 = 0;
     let mut items: Vec<(Vec<u8>, Vec<u8>)> = records.to_vec();
     loop {
+        let slack = Slack::of(spec, level);
         let total: usize = items.iter().map(|(k, v)| kv_cost(k, v)).sum();
         if items.is_empty() || slack.takes(root_area, items.len(), total, toc_entry) {
             let (oid, addr) = place()?;
