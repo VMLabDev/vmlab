@@ -238,6 +238,20 @@ fn vm_restore(iterations: usize) {
     vm.exec(&mut agent, "umount /mnt/restore-check; sync");
     let partition = vm.exec(&mut agent, "dev=$(findmnt -n -o SOURCE /); block=${dev##*/}; printf '[%s,%s]\\n' \"$(cat /sys/class/block/$block/start)\" \"$(cat /sys/class/block/$block/size)\"");
     let [start, sectors]: [u64; 2] = serde_json::from_slice(&partition.stdout).unwrap();
+    // The agent answers in the middle of the guest's start. A power-off that
+    // comes then stops services that still start, and udisks2 can hang on
+    // that: it tells a thread that it just started to end, before the thread
+    // listens, and waits for it until systemd kills it after 90 s. This test
+    // is about the disk after a clean power-off, so the start ends first.
+    // `degraded` is a finished start too, with a unit that failed.
+    let started = vm.exec(
+        &mut agent,
+        "state=$(systemctl is-system-running --wait) || [ \"$state\" = degraded ]; echo \"$state\"",
+    );
+    eprintln!(
+        "guest start: {}",
+        String::from_utf8_lossy(&started.stdout).trim()
+    );
     vm.exec(&mut agent, "systemctl poweroff --no-block");
     let deadline = Instant::now() + Duration::from_secs(60);
     let status = loop {

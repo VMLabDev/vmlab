@@ -480,7 +480,7 @@ fn more_phys(va: u64) -> u64 {
 
 /// Guest RAM of the script from a memfd that allows sealing, as the apple
 /// machine's (`GuestRam::shared_memfd`).
-fn memfd_memory() -> GuestMemory {
+pub(super) fn memfd_memory() -> GuestMemory {
     // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
     // the File from here.
     let fd = unsafe {
@@ -1351,6 +1351,34 @@ fn a_clear_of_a_target_of_two_planes_arrives_in_both() {
             let at = u64::from(y * row + x);
             assert_eq!(read(&scene, LINEAR + at * 4, 4), word, "({x}, {y})");
             assert_eq!(read(&scene, alpha + at, 1), [a], "({x}, {y})");
+        }
+    }
+}
+
+/// G281 (card #2997), mark D for the raw halves of the clear: the same
+/// clear into a target of the wide extended range format. Each half arrives
+/// as the nearest number of ten bits above six zeros, blue first, the
+/// colour clamped to the range of the format and the alpha to 1.
+#[test]
+fn a_clear_of_a_target_of_the_wide_extended_range_format_arrives_as_its_numbers() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 8 };
+    let (channels, bgra) = (values::R16G16B16A16, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // [`HALVES`] are 1, -2, a third and the largest half: a third of 510 is
+    // 170 above the 384 of zero.
+    let expected = [554, 0, 894, 894].map(|n: u16| n << 6);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            assert_eq!(halves_at(&scene, x, y), expected, "({x}, {y})");
         }
     }
 }
@@ -5454,17 +5482,17 @@ fn a_compressed_depth_buffer_with_no_metadata_is_refused_by_name() {
 /// (`vmlab-hv-agx/tests/corpus/cs.jsonl`, `OUT`), mapped onto two pages of
 /// RAM in reverse order, so that a kernel's stores go page by page through
 /// the address table.
-const OUT_VA: u64 = 0x10_0000_0000;
+pub(super) const OUT_VA: u64 = 0x10_0000_0000;
 const OUT_PAGES: u64 = 2;
 const OUT_L1: u64 = fuzzing::RAM + 0x100_0000;
-const OUT_L0: u64 = OUT_L1 + uat::PAGE;
+pub(super) const OUT_L0: u64 = OUT_L1 + uat::PAGE;
 const OUT_BACKING: u64 = fuzzing::RAM + 0x110_0000;
 /// A word no kernel wrote.
 const UNWRITTEN: u32 = 0xdead_beef;
 /// The compute job's stream, and its kernels' word lists and code, one
 /// kernel to [`CS_KERNEL`] bytes, all in the scene's user pages.
 const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
-const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
+pub(super) const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
 const CS_KERNEL: u64 = 0x400;
 
 fn out_phys(va: u64) -> u64 {
@@ -5496,7 +5524,7 @@ fn cs_program(name: &str) -> (Vec<u8>, u64) {
 /// The scene with `OUT` mapped and filled with [`UNWRITTEN`], and the
 /// kernels of `names` each with its word list and code; the word list of
 /// each, relative to the USC base, the context's first page.
-fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
+pub(super) fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<u64>) {
     let scene = Scene::with_memory(memory);
     let lists = compute_into(&scene, names);
     (scene, lists)
@@ -5557,7 +5585,7 @@ fn compute_code_into(scene: &Scene, kernels: &[(String, Vec<u8>, u64)]) -> Vec<u
 
 /// Write `stream` as the compute job's stream, each launch at the offsets
 /// `launches` pointed at the word list of its kernel.
-fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
+pub(super) fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
     use super::cdm_tests::pack;
     for (at, list) in launches {
         stream[at + 4..at + 8].copy_from_slice(&pack("CDM Launch Word 1", &[("Pipeline", *list)]));
@@ -5568,7 +5596,7 @@ fn put_stream(scene: &Scene, mut stream: Vec<u8>, launches: &[(usize, u64)]) {
         .unwrap();
 }
 
-fn compute_job() -> Job {
+pub(super) fn compute_job() -> Job {
     Job {
         pipe: pipe::COMPUTE,
         command: 0,

@@ -975,7 +975,14 @@ unsafe fn serve<M: Memory>(env: &mut Env<M>) -> u64 {
         mark: (env.mark, env.watched),
     };
     let key = (fetched.address, BLOCK_LIMIT, env.key);
-    let code = run::serve(&current, jit, &key, pc, u64::from(env.key));
+    let code = run::serve(
+        &current,
+        jit,
+        &key,
+        pc,
+        u64::from(env.key),
+        jit::SPAN_UNKNOWN,
+    );
     env.served += u64::from(code != 0);
     code
 }
@@ -1163,11 +1170,21 @@ impl<M: Memory> Cpu<M> {
         let pc = self.state.pc;
         let marks = (forms.mark, forms.mmu_epoch);
         if let Some(pending) = forms.links.take() {
-            forms
-                .links
-                .link(&mut forms.jit, pending, &entry, pc, u64::from(key.2), marks);
+            forms.links.link(
+                &mut forms.jit,
+                pending,
+                &entry,
+                pc,
+                u64::from(key.2),
+                marks,
+                jit::SPAN_UNKNOWN,
+            );
         }
-        forms.jit.fill(pc, u64::from(key.2), &entry);
+        // This core keeps the mappings of its fetches itself
+        // (`Mmu::code_mapping_holds`).
+        forms
+            .jit
+            .fill(pc, u64::from(key.2), jit::SPAN_UNKNOWN, &entry);
 
         let state = &mut self.state;
         for (slot, value) in forms.slots.iter_mut().enumerate() {

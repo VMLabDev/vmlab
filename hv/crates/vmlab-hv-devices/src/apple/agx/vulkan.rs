@@ -391,6 +391,8 @@ pub struct VulkanRenderer {
     cache: TextureCache,
     /// The translated kernels of the compute jobs (GZ19b, GD7).
     kernels: compute::KernelCache,
+    /// The host's time of the last compute job by part (card #3001).
+    kernel_parts: KernelParts,
     /// The programs and the translations of the fragment jobs' shaders
     /// (card #2998, GD7).
     shaders: ShaderCache,
@@ -485,6 +487,7 @@ impl VulkanRenderer {
             timing: None,
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
+            kernel_parts: KernelParts::default(),
             shaders: ShaderCache::default(),
             watch: Arc::new(OnceLock::new()),
             job_started: std::time::Instant::now(),
@@ -546,6 +549,36 @@ impl VulkanRenderer {
     /// device is open.
     pub fn cached_programs(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.guest.len())
+    }
+
+    /// The host's time of the last compute job by part (card #3001).
+    pub fn kernel_parts(&self) -> KernelParts {
+        self.kernel_parts
+    }
+
+    /// The host's nanoseconds of the submission that the open made, and of
+    /// one more that has nothing in it either (card #3001).
+    #[cfg(test)]
+    pub(super) fn empty_submissions(&self) -> Option<(u64, u64)> {
+        let gpu = self.gpu.as_ref()?;
+        // SAFETY: no command is pending: each job waits for its own.
+        let again = unsafe { gpu.empty_submission() }.unwrap();
+        Some((gpu.first_submission_ns, again))
+    }
+
+    /// How many storage images of compute jobs are kept, once the device is
+    /// open (card #3001).
+    pub fn kept_images(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.kept_images.len())
+    }
+
+    /// Keep at most `limit` bytes of storage images; the bytes that the kept
+    /// ones take now.
+    #[cfg(test)]
+    pub(super) fn limit_kept_images(&mut self, limit: usize) -> Option<usize> {
+        let gpu = self.gpu.as_mut()?;
+        gpu.kept_images.limit = limit;
+        Some(gpu.kept_images.bytes())
     }
 
     /// How many kernel pipelines are cached, once the device is open.
@@ -693,6 +726,10 @@ impl VulkanRenderer {
                 Ok(mut gpu) => {
                     gpu.job_started = self.job_started;
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
+                    log::debug!(
+                        "apple/agx: the first submission took {} us, at the open",
+                        gpu.first_submission_ns / 1000
+                    );
                     self.gpu = Some(gpu);
                 }
                 Err(why) => {
@@ -717,6 +754,18 @@ impl VulkanRenderer {
         slot: u32,
         targets: &[Target],
     ) -> Result<(std::time::Duration, std::time::Duration), String> {
+        self.render_with(users, slot, targets, Program::Preserve)
+    }
+
+    /// [`VulkanRenderer::preserve`] with `program` in place of none.
+    #[cfg(test)]
+    pub(super) fn render_with(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        targets: &[Target],
+        program: Program,
+    ) -> Result<(std::time::Duration, std::time::Duration), String> {
         self.open()?;
         let gpu = self.gpu.as_mut().expect("open");
         let extent = targets.iter().fold((u32::MAX, u32::MAX), |(w, h), t| {
@@ -731,7 +780,7 @@ impl VulkanRenderer {
             extent,
             samples,
             1,
-            Program::Preserve,
+            program,
             None,
             None,
             &Textures::default(),
@@ -800,6 +849,10 @@ impl Renderer for VulkanRenderer {
         self.kernels.clear();
         self.shaders.clear();
         self.streams.clear();
+        if let Some(gpu) = self.gpu.as_mut() {
+            // SAFETY: no command is pending: each job waits for its own.
+            unsafe { gpu.drop_kept_images() };
+        }
     }
 }
 
@@ -819,7 +872,9 @@ impl VulkanRenderer {
             let result = compute::run(job, users, &mut device, &mut self.kernels);
             let written = std::mem::take(&mut device.written);
             let stores = device.stores;
-            device.release();
+            let parts = device.release();
+            log::debug!("apple/agx: the host's time of a compute job: {parts}");
+            self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
             // again, and after a kernel's store every texture of its
             // address space is checked by its hash at its next use.
@@ -2690,6 +2745,12 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    /// The host's time of the submission that the open made (card #3001,
+    /// [`Gpu::empty_submission`]).
+    first_submission_ns: u64,
+    /// The storage images of the compute jobs so far (card #3001, GD7: a
+    /// cache).
+    kept_images: kernels::KeptImages,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
     /// tile (GZ9b).
@@ -3103,8 +3164,8 @@ fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, but for the one conversion at load and
-/// store that [`Format::host_swaps`] names, or `None` where the renderer
+/// bytes of the guest's in memory, but for the two conversions at load and
+/// store ([`Format::to_host`]), or `None` where the renderer
 /// has none.
 ///
 /// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
@@ -3172,6 +3233,8 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             Some(F::R16G16_SINT),
             Some(F::R16G16_SFLOAT),
         ),
+        // G281: `Format::to_host` makes the half floats.
+        (R16G16B16A16, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         (R16G16B16A16, _, _) => by_kind(
             Some(F::R16G16B16A16_UNORM),
             Some(F::R16G16B16A16_SNORM),
@@ -3559,6 +3622,7 @@ impl Gpu {
                 depth_bias2,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
+                kept_images: kernels::KeptImages::default(),
                 limits,
                 local_read,
                 features,
@@ -3584,6 +3648,7 @@ impl Gpu {
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
+                first_submission_ns: 0,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
                 timestamp_bits: 0,
@@ -3607,10 +3672,52 @@ impl Gpu {
                 gpu.timestamps(family)?;
                 gpu.shaders()?;
                 gpu.import(memory, mode, dmabuf, host_pointer, host_align, window);
+                gpu.first_submission_ns = gpu.empty_submission()?;
                 Ok(())
             })();
             made.map(|()| gpu)
         }
+    }
+
+    /// Submit a command buffer with no command, and wait for it: the host's
+    /// nanoseconds. The kernel maps the guest RAM that was imported for the
+    /// device at the first submission, whatever it holds, which takes longer
+    /// the more RAM there is. The open makes that submission, on a thread of
+    /// its own, so that the first job of the guest does not hold a vCPU for
+    /// it (card #3001).
+    unsafe fn empty_submission(&self) -> VkResult<u64> {
+        let started = std::time::Instant::now();
+        // SAFETY: the function's contract: handles of this live device, and
+        // the command buffer is waited for before it is freed.
+        unsafe {
+            let d = &self.device;
+            let buffers = d
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(vkerr("vkAllocateCommandBuffers"))?;
+            let ran = (|| -> VkResult<()> {
+                let begin = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                d.begin_command_buffer(buffers[0], &begin)
+                    .map_err(vkerr("vkBeginCommandBuffer"))?;
+                d.end_command_buffer(buffers[0])
+                    .map_err(vkerr("vkEndCommandBuffer"))?;
+                let submit = vk::SubmitInfo::default().command_buffers(&buffers);
+                d.queue_submit(self.queue, &[submit], self.fence)
+                    .map_err(vkerr("vkQueueSubmit"))?;
+                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                d.reset_fences(&[self.fence])
+                    .map_err(vkerr("vkResetFences"))?;
+                waited.map_err(vkerr("vkWaitForFences"))
+            })();
+            d.free_command_buffers(self.pool, &buffers);
+            ran?;
+        }
+        Ok(started.elapsed().as_nanos() as u64)
     }
 
     /// #1916: the pool of the two timestamps of a submission of kernels
@@ -10005,7 +10112,7 @@ impl Gpu {
 
 #[path = "vulkan_kernels.rs"]
 mod kernels;
-pub use kernels::{MAX_COPY_PAGES, MAX_KERNEL_PIPELINES};
+pub use kernels::{MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts};
 
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -10013,6 +10120,7 @@ impl Drop for Gpu {
         // every handle is of this device and instance.
         unsafe {
             let _ = self.device.device_wait_idle();
+            self.drop_kept_images();
             for pipeline in self
                 .pipelines
                 .values()
