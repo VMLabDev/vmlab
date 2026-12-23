@@ -53,6 +53,52 @@ pub fn floats(texel: [u8; 8]) -> [f32; 4] {
     std::array::from_fn(|n| half(u16::from_le_bytes([texel[2 * n], texel[2 * n + 1]])))
 }
 
+/// The conversions between a pixel of two planes and four half floats, each
+/// channel looked up (card #2989): a channel has few values, and a render
+/// target of a desktop's size has millions of them.
+pub struct Tables {
+    /// The half float of each number of a channel.
+    colour: [u16; 1024],
+    /// The half float of each alpha.
+    alpha: [u16; 256],
+    /// The number of a channel, and the alpha, nearest to each half float.
+    numbers: Vec<(u16, u8)>,
+}
+
+impl Tables {
+    /// The tables, made at the first use from [`rgba`], [`halves`],
+    /// [`floats`] and [`planes`].
+    pub fn get() -> &'static Tables {
+        static TABLES: std::sync::LazyLock<Tables> = std::sync::LazyLock::new(|| Tables {
+            colour: std::array::from_fn(|n| to_half(rgba((n as u32).to_le_bytes(), 0)[2])),
+            alpha: std::array::from_fn(|n| to_half(rgba([0; 4], n as u8)[3])),
+            numbers: (0..=u16::MAX)
+                .map(|bits| {
+                    let (word, alpha) = planes([0.0, 0.0, half(bits), half(bits)]);
+                    ((u32::from_le_bytes(word) & 0x3ff) as u16, alpha)
+                })
+                .collect(),
+        });
+        &TABLES
+    }
+
+    /// `halves(rgba(word, alpha))`.
+    pub fn halves(&self, word: [u8; 4], alpha: u8) -> [u8; 8] {
+        let word = u32::from_le_bytes(word);
+        let channel = |shift: u32| u64::from(self.colour[(word >> shift) as usize & 0x3ff]);
+        let alpha = u64::from(self.alpha[usize::from(alpha)]);
+        (channel(20) | channel(10) << 16 | channel(0) << 32 | alpha << 48).to_le_bytes()
+    }
+
+    /// `planes(floats(texel))`.
+    pub fn planes(&self, texel: [u8; 8]) -> ([u8; 4], u8) {
+        let texel = u64::from_le_bytes(texel);
+        let of = |n: u32| self.numbers[usize::from((texel >> (16 * n)) as u16)];
+        let word = u32::from(of(0).0) << 20 | u32::from(of(1).0) << 10 | u32::from(of(2).0);
+        (word.to_le_bytes(), of(3).1)
+    }
+}
+
 /// `v`, of at most a magnitude of 2, as the nearest half float.
 fn to_half(v: f32) -> u16 {
     let sign = if v < 0.0 { 0x8000 } else { 0 };
@@ -89,6 +135,26 @@ mod tests {
         assert_eq!(rgba(word, 255), [1.0, 0.0, 0.5, 1.0]);
         assert_eq!(rgb8(word), [255, 0, 128]);
         assert_eq!(rgb8((1023u32 << 20).to_le_bytes()), [255, 0, 0], "clamped");
+    }
+
+    /// Card #2989: the tables give what the conversions by floats give, for
+    /// every number, every alpha and every half float in every channel.
+    #[test]
+    fn the_tables_give_what_the_floats_give() {
+        let tables = Tables::get();
+        for n in 0..=0x3ffu32 {
+            let word = (n << 20 | (n ^ 0x155) << 10 | (0x3ff - n)).to_le_bytes();
+            let alpha = (n % 256) as u8;
+            assert_eq!(tables.halves(word, alpha), halves(rgba(word, alpha)), "{n}");
+        }
+        for bits in 0..=u16::MAX {
+            let mut texel = [0; 8];
+            let of = [bits, bits ^ 0x1234, bits.rotate_left(5), !bits];
+            for (to, v) in texel.as_chunks_mut::<2>().0.iter_mut().zip(of) {
+                *to = v.to_le_bytes();
+            }
+            assert_eq!(tables.planes(texel), planes(floats(texel)), "{bits:#x}");
+        }
     }
 
     #[test]

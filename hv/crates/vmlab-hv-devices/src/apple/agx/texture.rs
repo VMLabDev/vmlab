@@ -455,13 +455,22 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     {
         last_level = 0;
     }
-    let acceleration = compressed.then(|| s.get("Acceleration buffer"));
+    if s.get("Layout") == super::miptree::INTERCHANGE && !xr_planes && !sparse {
+        // G240: the layout of the render target of the same surface.
+        shape = super::miptree::interchange(shape);
+    }
+    let acceleration = shape.compressed.then(|| s.get("Acceleration buffer"));
     let address = s.get("Address");
     if sparse {
         // The address names a sparse page table, not the image.
     } else if s.get("Layout") == super::miptree::INTERCHANGE {
-        let bytes = Miptree::new(shape).map_or(0, |t| t.size);
-        super::interchange::surface(address, bytes, "a texture");
+        let surface = super::interchange::Surface {
+            address,
+            bytes: Miptree::new(shape).map_or(0, |t| t.size),
+            sides: (width, height),
+            rows: shape.tiling == Tiling::Linear,
+        };
+        super::interchange::surface(surface, "a texture");
     } else {
         super::interchange::reader(address, s.get("Layout"), "a texture");
     }

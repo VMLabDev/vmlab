@@ -73,6 +73,10 @@ const SMALL: u32 = 4;
 /// cost follows what the TLB holds and not its size (3e DESIGN.md J12).
 const TRACKED: usize = ENTRIES / 4;
 
+/// The most places that the TLB remembers as marked (`FastTlb::mark`). With
+/// more, a drop of the marked entries drops everything.
+const MARKED: usize = 64;
+
 /// One entry, as compiled code reads it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,12 +327,20 @@ impl Set {
     /// Drop the entries at the place `index` of the four tables.
     fn drop_place(&mut self, index: usize) {
         for table in 0..4 {
-            let entry = self.entry_mut(table * ENTRIES + index);
-            if entry.tag != EMPTY {
-                *entry = NOTHING;
-                self.used -= 1;
-            }
+            self.drop_at(table * ENTRIES + index);
         }
+    }
+
+    /// Drop the entry at `at` of the tables, table after table. Whether it
+    /// held one.
+    fn drop_at(&mut self, at: usize) -> bool {
+        let entry = self.entry_mut(at);
+        if entry.tag == EMPTY {
+            return false;
+        }
+        *entry = NOTHING;
+        self.used -= 1;
+        true
     }
 
     /// Drop the write entries of the physical page `page`. Whether it held
@@ -377,6 +389,11 @@ pub struct FastTlb {
     active: usize,
     /// The count of switches, the clock of `Set::used_at`.
     clock: u64,
+    /// The entries that the owner marked since the last drop of the marked
+    /// ones or flush (`mark`), as the set and the place in its tables. An
+    /// entry can be gone since, or be another one. `None`: more than
+    /// `MARKED`.
+    marked: Option<Vec<(u8, u32)>>,
     /// Fills and the flushes of everything, for the counts of the owner.
     pub fills: u64,
     pub flushes: u64,
@@ -403,6 +420,7 @@ impl FastTlb {
             sets: Box::new(std::array::from_fn(|_| Set::new())),
             active: 0,
             clock: 0,
+            marked: Some(Vec::with_capacity(MARKED)),
             fills: 0,
             flushes: 0,
             local_drops: 0,
@@ -545,8 +563,51 @@ impl FastTlb {
         }
     }
 
+    /// Mark the entry that was filled last for the page of `va`, in the set
+    /// of now: it goes with `drop_marked`.
+    pub fn mark(&mut self, level: usize, write: bool, va: u64) {
+        let place = (
+            self.active as u8,
+            Self::place(level, write, Self::index(va)) as u32,
+        );
+        if let Some(marked) = &mut self.marked
+            && !marked.contains(&place)
+        {
+            if marked.len() < MARKED {
+                marked.push(place);
+            } else {
+                self.marked = None;
+            }
+        }
+    }
+
+    /// Drop every marked entry, in the set where it was marked, and maybe
+    /// one that took its place since. The others stay. Whether there was
+    /// something to drop.
+    #[inline]
+    pub fn drop_marked(&mut self) -> bool {
+        match &mut self.marked {
+            Some(marked) if marked.is_empty() => false,
+            Some(marked) => {
+                let mut dropped = false;
+                for (set, at) in marked.drain(..) {
+                    dropped |= self.sets[usize::from(set)].drop_at(at as usize);
+                }
+                dropped
+            }
+            None => {
+                self.flush();
+                true
+            }
+        }
+    }
+
     /// Drop every entry of every set.
     pub fn flush(&mut self) {
+        match &mut self.marked {
+            Some(marked) => marked.clear(),
+            None => self.marked = Some(Vec::with_capacity(MARKED)),
+        }
         let start = std::time::Instant::now();
         let mut flushed = false;
         for set in self.sets.iter_mut() {
@@ -640,6 +701,53 @@ impl FastTlb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card #2980: a drop of the marked entries takes those of every set and
+    /// no other, and with more marks than the TLB keeps it takes all.
+    #[test]
+    fn a_drop_of_the_marked_entries_keeps_the_others() {
+        let mut tlb = FastTlb::new();
+        let fill = |tlb: &mut FastTlb, write, va: u64| {
+            tlb.fill(1, write, va, 0x7000_0000, 0, 0x9000, 12, false);
+        };
+        let holds = |tlb: &FastTlb, write, va| tlb.lookup(1, write, va, 8).is_some();
+        tlb.switch(1);
+        assert!(!tlb.drop_marked());
+        fill(&mut tlb, false, 0x1000);
+        fill(&mut tlb, false, 0x2000);
+        fill(&mut tlb, true, 0x2000);
+        tlb.mark(1, false, 0x2000);
+        // The mark is of the set that was in use.
+        tlb.switch(2);
+        fill(&mut tlb, false, 0x2000);
+        fill(&mut tlb, true, 0x3000);
+        tlb.mark(1, true, 0x3000);
+        assert!(tlb.drop_marked());
+        assert!(holds(&tlb, false, 0x2000));
+        assert!(!holds(&tlb, true, 0x3000));
+        tlb.switch(1);
+        assert!(holds(&tlb, false, 0x1000));
+        assert!(!holds(&tlb, false, 0x2000));
+        assert!(holds(&tlb, true, 0x2000));
+        assert_eq!(tlb.len(), 3);
+        // The marks went with the drop, and go with a flush.
+        assert!(!tlb.drop_marked());
+        fill(&mut tlb, false, 0x2000);
+        tlb.mark(1, false, 0x2000);
+        tlb.flush();
+        fill(&mut tlb, false, 0x2000);
+        assert!(!tlb.drop_marked());
+        assert!(holds(&tlb, false, 0x2000));
+        // One more than it keeps.
+        for page in 0..=MARKED as u64 {
+            fill(&mut tlb, false, page << 12);
+            tlb.mark(1, false, page << 12);
+        }
+        fill(&mut tlb, true, 0x5000);
+        assert!(tlb.drop_marked());
+        assert!(tlb.is_empty());
+        assert!(!tlb.drop_marked());
+    }
 
     #[test]
     fn a_hit_needs_every_byte_of_the_access_in_the_page() {

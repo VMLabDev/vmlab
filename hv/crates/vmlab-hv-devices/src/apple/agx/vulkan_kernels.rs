@@ -561,7 +561,7 @@ impl<'a> Dispatches<'a> {
                 .read(self.slot, u.image.address, &mut guest[..span as usize])
                 .map_err(|f| what(f.to_string()))?;
             let view_bytes = u.image.view_from(&tree, &guest);
-            let staging = self.gpu.host_buffer(len as u64)?;
+            let staging = self.gpu.read_back_buffer(len as u64)?;
             std::ptr::copy_nonoverlapping(view_bytes.as_ptr(), staging.map, len);
             let three = u.image.dimension == Dimension::D3;
             let d = &self.gpu.device;
@@ -782,20 +782,9 @@ impl<'a> Dispatches<'a> {
             // GZ31p (M3): nothing past the span is written back.
             new.truncate(span);
             guest.truncate(span);
-            let mut i = 0;
-            while i < new.len() {
-                if new[i] == guest[i] {
-                    i += 1;
-                    continue;
-                }
-                let start = i;
-                while i < new.len() && new[i] != guest[i] {
-                    i += 1;
-                }
-                users
-                    .write(self.slot, at + start as u64, &new[start..i])
-                    .map_err(|f| what(f.to_string()))?;
-            }
+            users
+                .write_changed(self.slot, at, &guest, &new)
+                .map_err(|f| what(f.to_string()))?;
             let ranges = super::ranges(users, self.slot, at, h.span).map_err(what)?;
             self.written.extend(ranges);
         }

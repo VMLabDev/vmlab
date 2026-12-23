@@ -74,6 +74,7 @@ use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
+use super::shader_cache::{self, ShaderCache};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, TextureCache};
@@ -333,13 +334,50 @@ fn stored_slots(
     Ok(stores.iter().map(|s| s.slot).collect())
 }
 
-/// The renderer of GZ5: the device opens at the first fragment job.
+/// A device that opens on a thread of its own (card #2980). A drop waits for
+/// the thread, so that no host driver starts while the process ends.
+struct Opening(Option<std::thread::JoinHandle<VkResult<Gpu>>>);
+
+impl Opening {
+    /// Start `open`. `None`: the host starts no thread now.
+    fn start(open: impl FnOnce() -> VkResult<Gpu> + Send + 'static) -> Option<Self> {
+        std::thread::Builder::new()
+            .name("agx-open".into())
+            .spawn(open)
+            .ok()
+            .map(|thread| Self(Some(thread)))
+    }
+
+    /// What it opened, once it is done.
+    fn finish(mut self) -> VkResult<Gpu> {
+        match self.0.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(opened)) => opened,
+            _ => Err("the thread that opens it ended".into()),
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The renderer of GZ5. The device opens on a thread of its own when the
+/// guest's driver initializes the firmware ([`Renderer::prepare`]), and else
+/// at the first fragment job. An open takes about a second, and the call of
+/// the first job is made by a vCPU, which stood still for it with the lock
+/// of the GPU's block held (card #2980).
 pub struct VulkanRenderer {
     memory: GuestMemory,
     node: Node,
     mode: ImportMode,
     program: Program,
     gpu: Option<Gpu>,
+    /// The device that opens for the first job.
+    opening: Option<Opening>,
     /// The device did not open: every job completes with nothing drawn.
     failed: Option<String>,
     /// The VDM streams of the vertex jobs whose fragment jobs have not run,
@@ -353,6 +391,9 @@ pub struct VulkanRenderer {
     cache: TextureCache,
     /// The translated kernels of the compute jobs (GZ19b, GD7).
     kernels: compute::KernelCache,
+    /// The programs and the translations of the fragment jobs' shaders
+    /// (card #2998, GD7).
+    shaders: ShaderCache,
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -438,11 +479,13 @@ impl VulkanRenderer {
             mode: ImportMode::Auto,
             program: Program::Guest,
             gpu: None,
+            opening: None,
             failed: None,
             streams: HashMap::new(),
             timing: None,
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
+            shaders: ShaderCache::default(),
             watch: Arc::new(OnceLock::new()),
             job_started: std::time::Instant::now(),
         }
@@ -454,9 +497,20 @@ impl VulkanRenderer {
         self.watch.clone()
     }
 
+    /// Whether a device opens on a thread of its own, for a test.
+    #[cfg(test)]
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
     /// What the cache of translated kernels did (GZ19b).
     pub fn kernel_counts(&self) -> compute::KernelCounts {
         self.kernels.counts()
+    }
+
+    /// What the cache of the fragment jobs' shaders did (card #2998).
+    pub fn shader_counts(&self) -> shader_cache::Counts {
+        self.shaders.counts()
     }
 
     /// What the texture cache did, for the tests and the log.
@@ -631,7 +685,11 @@ impl VulkanRenderer {
             return Err(why.clone());
         }
         if self.gpu.is_none() {
-            match Gpu::open(&self.node, &self.memory, self.mode) {
+            let opened = match self.opening.take() {
+                Some(opening) => opening.finish(),
+                None => Gpu::open(&self.node, &self.memory, self.mode),
+            };
+            match opened {
                 Ok(mut gpu) => {
                     gpu.job_started = self.job_started;
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
@@ -646,6 +704,43 @@ impl VulkanRenderer {
             }
         }
         Ok(self.gpu.as_ref().unwrap())
+    }
+
+    /// Load `targets` of context `slot` from guest RAM and store them again,
+    /// a render pass with no program (card #2989): the time of the whole
+    /// render and of its write-back, for the test and the measurement of
+    /// the write-back.
+    #[cfg(test)]
+    pub(super) fn preserve(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        targets: &[Target],
+    ) -> Result<(std::time::Duration, std::time::Duration), String> {
+        self.open()?;
+        let gpu = self.gpu.as_mut().expect("open");
+        let extent = targets.iter().fold((u32::MAX, u32::MAX), |(w, h), t| {
+            (w.min(t.width), h.min(t.height))
+        });
+        let samples = target::job_samples(targets)?;
+        let started = std::time::Instant::now();
+        gpu.render(
+            users,
+            slot,
+            targets,
+            extent,
+            samples,
+            1,
+            Program::Preserve,
+            None,
+            None,
+            &Textures::default(),
+            Pass::Real,
+        )?;
+        Ok((
+            started.elapsed(),
+            std::time::Duration::from_nanos(gpu.write_back_ns),
+        ))
     }
 
     /// GZ34a: the open device's widest line as `most`, as a host whose
@@ -691,10 +786,19 @@ impl Renderer for VulkanRenderer {
         })
     }
 
+    fn prepare(&mut self) {
+        if self.gpu.is_some() || self.opening.is_some() || self.failed.is_some() {
+            return;
+        }
+        let (node, memory, mode) = (self.node.clone(), self.memory.clone(), self.mode);
+        self.opening = Opening::start(move || Gpu::open(&node, &memory, mode));
+    }
+
     fn reset(&mut self) {
         // GD7: the GPU keeps nothing across a reset.
         self.cache.clear();
         self.kernels.clear();
+        self.shaders.clear();
         self.streams.clear();
     }
 }
@@ -824,13 +928,21 @@ impl VulkanRenderer {
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
             Program::Guest => {
-                background::end_of_tile(users, job.vm_slot, &fragment, &targets, &tile)?;
+                background::end_of_tile(
+                    users,
+                    job.vm_slot,
+                    &fragment,
+                    &targets,
+                    &tile,
+                    &mut self.shaders,
+                )?;
                 Some(background::background(
                     users,
                     job.vm_slot,
                     &fragment,
                     &targets,
                     &tile,
+                    &mut self.shaders,
                 )?)
             }
             _ => None,
@@ -845,6 +957,7 @@ impl VulkanRenderer {
                 &tile,
                 extent,
                 stream,
+                &mut self.shaders,
             )?),
             _ => None,
         };
@@ -933,7 +1046,16 @@ impl VulkanRenderer {
                 vmlab_hv_agx::translate::Dependence::and,
             );
             let resolved = std::time::Instant::now();
-            let made = draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed);
+            let made = draw::resolve(
+                users,
+                job.vm_slot,
+                &fragment,
+                &targets,
+                &tile,
+                p,
+                &probed,
+                &mut self.shaders,
+            );
             probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
             let converting = std::time::Instant::now();
             let made = made.and_then(|()| {
@@ -1121,13 +1243,15 @@ impl VulkanRenderer {
                             // The hash of GD14's check, range by range as
                             // the check reads them.
                             let mut h = Vec::new();
-                            let mut at = 0usize;
-                            let read =
-                                [&guest[..span as usize], &metadata[..], &second[..]].concat();
-                            for &(_, len) in &ranges {
-                                let part = &read[at..at + len as usize];
-                                h.extend_from_slice(&texcache::hash(part).to_le_bytes());
-                                at += len as usize;
+                            // Each of the three starts a range of its own.
+                            let mut lens = ranges.iter().map(|&(_, len)| len as usize);
+                            for mut read in [&guest[..span as usize], &metadata, &second] {
+                                while !read.is_empty() {
+                                    let len = lens.next().unwrap_or(read.len());
+                                    let (part, rest) = read.split_at(len.min(read.len()));
+                                    h.extend_from_slice(&texcache::hash(part).to_le_bytes());
+                                    read = rest;
+                                }
                             }
                             let undefined = tree.resolve_compression(&mut guest, &metadata)?;
                             note_undefined_tiles(t.texture.address, undefined);
@@ -1358,6 +1482,31 @@ unsafe fn write_back_copies(users: &UserVm, table: &Table, before: &mut [u8]) ->
         before.copy_from_slice(now);
     }
     Ok(())
+}
+
+/// The first of the memory types `types` that `bits` allows and that has
+/// `flags`.
+fn memory_type_of(
+    types: &[vk::MemoryPropertyFlags],
+    bits: u32,
+    flags: vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    (0..types.len() as u32).find(|i| bits & (1 << i) != 0 && types[*i as usize].contains(flags))
+}
+
+/// The memory type of a mapped buffer: host-visible and coherent, and with
+/// `read_back` one that the CPU caches, where there is one (card #2989).
+pub(super) fn host_type(
+    types: &[vk::MemoryPropertyFlags],
+    bits: u32,
+    read_back: bool,
+) -> Option<u32> {
+    let mapped = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+    let cached = mapped | vk::MemoryPropertyFlags::HOST_CACHED;
+    read_back
+        .then(|| memory_type_of(types, bits, cached))
+        .flatten()
+        .or_else(|| memory_type_of(types, bits, mapped))
 }
 
 /// One buffer over an imported region: at most `maxBufferSize`, so a
@@ -4011,17 +4160,20 @@ impl Gpu {
     }
 
     fn memory_type(&self, bits: u32, flags: vk::MemoryPropertyFlags) -> Option<u32> {
+        memory_type_of(self.memory_types().as_slice(), bits, flags)
+    }
+
+    /// The property flags of the device's memory types.
+    fn memory_types(&self) -> Vec<vk::MemoryPropertyFlags> {
         // SAFETY: the physical device belongs to the live instance.
         let memory = unsafe {
             self.instance
                 .get_physical_device_memory_properties(self.physical)
         };
-        (0..memory.memory_type_count).find(|i| {
-            bits & (1 << i) != 0
-                && memory.memory_types[*i as usize]
-                    .property_flags
-                    .contains(flags)
-        })
+        memory.memory_types[..memory.memory_type_count as usize]
+            .iter()
+            .map(|t| t.property_flags)
+            .collect()
     }
 
     /// The buffer usage of every window and allocation.
@@ -4287,17 +4439,31 @@ impl Gpu {
 
     /// A host-visible buffer of `size` bytes with a device address.
     unsafe fn host_buffer(&self, size: u64) -> VkResult<Allocation> {
+        // SAFETY: the function's contract.
+        unsafe { self.mapped_buffer(size, false) }
+    }
+
+    /// A [`Gpu::host_buffer`] whose bytes the CPU reads after the device
+    /// wrote them, in memory that the CPU caches where the device has it
+    /// (card #2989). The first host-visible type of a device is often one
+    /// that the CPU does not cache: on RADV each read of it goes to RAM, and
+    /// the store of a 1920 by 1080 target, one read a pixel, took 0.5 s.
+    unsafe fn read_back_buffer(&self, size: u64) -> VkResult<Allocation> {
+        // SAFETY: the function's contract.
+        unsafe { self.mapped_buffer(size, true) }
+    }
+
+    unsafe fn mapped_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
             let buffer = self.buffer(size, None)?;
             let req = self.device.get_buffer_memory_requirements(buffer);
-            let index = self
-                .memory_type(
-                    req.memory_type_bits,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                )
-                .ok_or("no host-visible memory type")?;
+            let Some(index) = host_type(&self.memory_types(), req.memory_type_bits, read_back)
+            else {
+                self.device.destroy_buffer(buffer, None);
+                return Err("no host-visible memory type".into());
+            };
             let mut flags = Self::allocate_flags();
             let memory = match self.device.allocate_memory(
                 &vk::MemoryAllocateInfo::default()
@@ -4606,7 +4772,7 @@ impl Gpu {
             let copies = if copied.is_empty() {
                 None
             } else {
-                let copies = self.host_buffer(copied.len() as u64 * uat::PAGE)?;
+                let copies = self.read_back_buffer(copied.len() as u64 * uat::PAGE)?;
                 for (n, (_, pa)) in copied.iter().enumerate() {
                     let out = std::slice::from_raw_parts_mut(
                         copies.map.add(n * uat::PAGE as usize),
@@ -4745,7 +4911,7 @@ impl Gpu {
         unsafe {
             // A job that stores no target has no staging bytes: Vulkan
             // makes no buffer of none.
-            let staging = self.host_buffer(staging_size.max(16) as u64)?;
+            let staging = self.read_back_buffer(staging_size.max(16) as u64)?;
             if let Err(why) =
                 stage_targets(targets, &spans, &metas, &offsets, staging.map, bg, extent)
             {
@@ -5137,7 +5303,7 @@ impl Gpu {
             }
             .and_then(|buffers| {
                 if let Some((z, host)) = &zs {
-                    let buffer = self.host_buffer(host.size.max(16) as u64)?;
+                    let buffer = self.read_back_buffer(host.size.max(16) as u64)?;
                     let map = buffer.map;
                     zs_buffer = Some(buffer);
                     zs_load(users, slot, z, host, map)?;

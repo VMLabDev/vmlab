@@ -382,3 +382,21 @@ fn superblocks_run_the_programs_as_blocks_do() {
         assert!(chained[2] * 4 < chained[1], "{chained:?}");
     }
 }
+
+/// Card #2980: a machine picks the size of the code region. A CPU whose
+/// code is dropped, for the size or for a switch of the chaining, keeps the
+/// size and runs on.
+#[test]
+fn the_code_region_has_the_size_that_the_machine_sets() {
+    let mut cpu = flat(&[asm::NOP, HVC], true);
+    assert_eq!(cpu.jit_code_bytes(), Some(256 << 20));
+    assert!(matches!(cpu.run(10), Stop::Hypercall { .. }));
+    cpu.set_code_bytes(8 << 20).expect("a code region");
+    assert_eq!(cpu.jit_code_bytes(), Some(8 << 20));
+    for on in [false, true] {
+        cpu.set_chaining(on).expect("a code region");
+        assert_eq!(cpu.jit_code_bytes(), Some(8 << 20));
+    }
+    cpu.state.set_pc(BASE);
+    assert!(matches!(cpu.run(10), Stop::Hypercall { .. }));
+}

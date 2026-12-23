@@ -688,8 +688,23 @@ pub fn shaders(data: &[u8]) -> bool {
         },
     };
     let eot = stores.is_ok()
-        && background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets, &tile).is_ok();
-    match background::background(&mut users, VM_SLOT, &fragment, &targets, &tile) {
+        && background::end_of_tile(
+            &mut users,
+            VM_SLOT,
+            &fragment,
+            &targets,
+            &tile,
+            &mut Default::default(),
+        )
+        .is_ok();
+    match background::background(
+        &mut users,
+        VM_SLOT,
+        &fragment,
+        &targets,
+        &tile,
+        &mut Default::default(),
+    ) {
         Ok(bg) => {
             // The uniform file is 512 halves at most.
             assert!(bg.uniforms.len() <= 1024 + 16);

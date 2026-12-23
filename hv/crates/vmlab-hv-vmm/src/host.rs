@@ -82,6 +82,11 @@ pub(crate) fn stable_tsc(kvm: &Kvm) -> bool {
     probe_kvm(kvm).is_ok_and(|facts| facts.stable_tsc)
 }
 
+/// The TSC frequency KVM measured on the host, or `None` without a stable TSC.
+pub(crate) fn kvm_tsc_khz(kvm: &Kvm) -> Option<u32> {
+    probe_kvm(kvm).ok().and_then(|facts| facts.tsc_khz)
+}
+
 /// Whether a nested guest is offered the host's invariant TSC. The host is
 /// probed once per process, so a machine logs at most one line.
 pub(crate) fn offers_invariant_tsc(kvm: &Kvm) -> bool {

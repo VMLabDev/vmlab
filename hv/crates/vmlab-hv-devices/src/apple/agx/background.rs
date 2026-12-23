@@ -24,13 +24,15 @@
 //! the translation does not take is refused by name (GD8).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use vmlab_hv_agx::isa::{self, DecodeError, Kind, Op};
-use vmlab_hv_agx::program::{Program, ProgramError, decode_run};
+use vmlab_hv_agx::program::{Program, ProgramError, RunDecoder};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
 use super::eot;
 use super::queue::Fragment;
+use super::shader_cache::ShaderCache;
 use super::target::{self, Format, Target, TileStore, Tilebuffer, UscList};
 use super::uat::{self, UserVm};
 
@@ -168,7 +170,7 @@ fn read_parsed<T>(
     va: u64,
     max: usize,
     what: &str,
-    parse: impl Fn(&[u8]) -> Result<T, String>,
+    parse: impl FnMut(&[u8]) -> Result<T, String>,
 ) -> Result<T, String> {
     read_parsed_bytes(users, slot, va, max, what, parse).map(|(t, _)| t)
 }
@@ -181,7 +183,7 @@ fn read_parsed_bytes<T>(
     va: u64,
     max: usize,
     what: &str,
-    parse: impl Fn(&[u8]) -> Result<T, String>,
+    mut parse: impl FnMut(&[u8]) -> Result<T, String>,
 ) -> Result<(T, Vec<u8>), String> {
     let in_page = (uat::PAGE - (va & (uat::PAGE - 1))) as usize;
     let mut bytes = vec![0u8; in_page.min(max)];
@@ -280,7 +282,7 @@ pub fn program(
 }
 
 /// The code of a program as it was read (GZ19b): the bytes of its main
-/// part and of its preamble, each those its decoder found its end in.
+/// part and of its preamble, each those that its decoding depends on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Code {
     pub main: Vec<u8>,
@@ -315,20 +317,23 @@ fn program_code_max(
         .ok_or_else(|| (format!("{what}: the USC words name no Shader"), false))?;
     let code = |users: &mut UserVm, at: u32, part: &'static str| {
         let bound = std::cell::Cell::new(false);
-        read_parsed_bytes(
+        let mut decoder = RunDecoder::default();
+        let read = read_parsed_bytes(
             users,
             slot,
             base.wrapping_add(u64::from(at)),
             max,
             &format!("{what}: the {part}"),
             |bytes| {
-                decode_run(bytes, part).map_err(|e| {
+                decoder.decode(bytes, part).map_err(|e| {
                     bound.set(bytes.len() >= max && ends_short(&e));
                     e.to_string()
                 })
             },
-        )
-        .map_err(|why| (why, bound.get()))
+        );
+        let (code, mut bytes) = read.map_err(|why| (why, bound.get()))?;
+        bytes.truncate(decoder.read());
+        Ok((code, bytes))
     };
     let (main, main_bytes) = code(users, shader, "main")?;
     let (preamble, preamble_bytes) = match list.preshader {
@@ -368,16 +373,14 @@ fn ends_short(e: &ProgramError) -> bool {
 fn reached_case(
     users: &mut UserVm,
     slot: u32,
-    base: u64,
+    long: &Program,
     list: &UscList,
     what: &str,
     short: String,
     loads: eot::Loads,
 ) -> Result<Program, String> {
-    let (long, _) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
-        .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
     let halves = uniform_halves(users, slot, list)?;
-    let (case, run) = eot::dispatch(&long, &halves, loads, &mut |va: u64, buf: &mut [u8]| {
+    let (case, run) = eot::dispatch(long, &halves, loads, &mut |va: u64, buf: &mut [u8]| {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
@@ -413,6 +416,23 @@ fn reached_case(
     Ok(case)
 }
 
+/// [`program`], from `cache` when it holds one of the same bytes (card
+/// #2998).
+pub(super) fn cached_program(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    list: &UscList,
+    what: &str,
+    cache: &mut ShaderCache,
+) -> Result<Arc<Program>, String> {
+    if let Some((program, false)) = cache.program(users, slot, base, list) {
+        return Ok(program);
+    }
+    let (program, code) = program_code(users, slot, base, list, what)?;
+    Ok(cache.keep(program, code, false))
+}
+
 /// [`program`], and whether it is the case that a dispatch reaches: a
 /// program longer than [`MAX_CODE`] is run on the job's uniforms and
 /// memory, and only what the run went through is given ([`eot::dispatch`]).
@@ -430,14 +450,26 @@ pub fn program_or_case(
     list: &UscList,
     what: &str,
     loads: eot::Loads,
+    cache: &mut ShaderCache,
 ) -> Result<(Program, bool), String> {
-    match program_code_max(users, slot, base, list, what, MAX_CODE) {
-        Ok((program, _)) => Ok((program, false)),
-        Err((short, true)) => {
-            reached_case(users, slot, base, list, what, short, loads).map(|p| (p, true))
+    let short = match cache.program(users, slot, base, list) {
+        Some((program, false)) => return Ok((Program::clone(&program), false)),
+        Some((long, true)) => {
+            let short = format!("{what}: a program past {MAX_CODE:#x} bytes");
+            return reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true));
         }
-        Err((why, false)) => Err(why),
-    }
+        None => match program_code_max(users, slot, base, list, what, MAX_CODE) {
+            Ok((program, code)) => {
+                return Ok((Program::clone(&cache.keep(program, code, false)), false));
+            }
+            Err((why, false)) => return Err(why),
+            Err((short, true)) => short,
+        },
+    };
+    let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
+        .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
+    let long = cache.keep(long, code, true);
+    reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true))
 }
 
 /// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
@@ -559,6 +591,7 @@ pub fn background(
     fragment: &Fragment,
     targets: &[Target],
     tile: &Tilebuffer,
+    cache: &mut ShaderCache,
 ) -> Result<Background, String> {
     let what = "the background program";
     let list = usc(
@@ -574,6 +607,7 @@ pub fn background(
         &list,
         what,
         eot::Loads::Values,
+        cache,
     )?;
     // G26b (card #2903): the USC words of the generic background program
     // name the texture slots of every case; the case the dispatch reaches
@@ -694,10 +728,12 @@ pub fn background(
         zs_tests: None,
         uniform_values: Vec::new(),
     };
-    let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
-        super::draw::log_program(what, "refused", &program);
-        format!("{what}: {e}")
-    })?;
+    let t = cache
+        .translate(&program, Stage::Fragment, &bindings)
+        .map_err(|e| {
+            super::draw::log_program(what, "refused", &program);
+            format!("{what}: {e}")
+        })?;
     if t.interface.stores {
         super::draw::log_program(what, "stores", &program);
     }
@@ -796,6 +832,7 @@ pub fn end_of_tile(
     fragment: &Fragment,
     targets: &[Target],
     tile: &Tilebuffer,
+    cache: &mut ShaderCache,
 ) -> Result<(), String> {
     let what = "the end-of-tile program";
     let list = usc(
@@ -804,7 +841,7 @@ pub fn end_of_tile(
         target::usc_words(fragment.usc_base, fragment.eot_usc),
         what,
     )?;
-    let program = program(users, slot, fragment.usc_base, &list, what)?;
+    let program = cached_program(users, slot, fragment.usc_base, &list, what, cache)?;
     let halves = uniform_halves(users, slot, &list)?;
     let mut uniform_values: Vec<(u16, u16)> = halves.iter().map(|(h, v)| (*h, *v)).collect();
     uniform_values.sort_unstable();

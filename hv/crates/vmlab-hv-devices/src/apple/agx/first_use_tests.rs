@@ -1,0 +1,188 @@
+//! What a job spends on a shader before Vulkan sees it (card #2998), on a
+//! background program of the length of the generic one that Apple's driver
+//! gives the first pass of a process: 48,778 instructions, the count that
+//! `dispatch_tests` names. The program is our own dispatch of
+//! `dispatch_tests`, with enough cases for that length.
+
+use std::time::Instant;
+
+use vm_memory::{Bytes, GuestAddress};
+use vmlab_hv_agx::program::decode_run;
+use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+
+use super::background;
+use super::dispatch_tests::{REACHED, dispatch_of};
+use super::eot::{self, Loads};
+use super::queue::Fragment;
+use super::shader_cache::{Counts, MAX_KEPT, ShaderCache};
+use super::target::{self, Format, Layout, Target, Tilebuffer, usc};
+use super::uat::UserVm;
+use super::write_back_tests::{SLOT, TTBS, VA, guest, write};
+use crate::GuestMemory;
+
+/// 19 instructions a case with [`BODIES`] bodies: 48,774 with the `stop`.
+const CASES: u32 = 2567;
+const BODIES: usize = 3;
+const UNIFORM: u64 = VA + 0x100;
+const CODE: u64 = VA + 0x4000;
+
+/// A job whose background program is the dispatch of `cases` cases at
+/// [`CODE`], its case 1,250 asked for.
+fn job(cases: u32) -> (GuestMemory, UserVm, Fragment, Vec<Target>, Tilebuffer) {
+    let (memory, mut users) = guest();
+    let mut bytes = target::encode_uniform_word(4, 2, UNIFORM).to_vec();
+    bytes.extend([usc::SHADER, 0]);
+    bytes.extend(((CODE - VA) as u32).to_le_bytes());
+    bytes.extend([usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    bytes.resize((UNIFORM - VA) as usize, 0);
+    bytes.extend(REACHED.to_le_bytes());
+    bytes.resize((CODE - VA) as usize, 0);
+    bytes.extend(dispatch_of(cases, BODIES));
+    write(&memory, &bytes);
+    users.begin_job(SLOT).unwrap();
+    let fragment = Fragment {
+        width: 8,
+        height: 8,
+        usc_base: VA,
+        eot_usc: 0,
+        bg_usc: 4,
+        zs: Default::default(),
+        sampler_heap: 0,
+        sampler_count: 0,
+        multisamplectl: 0,
+        oclqry_base: 0,
+        tile_size: None,
+    };
+    let at = VA + (16 << 20);
+    let target = Target::plain(0, Format::Rgba8Unorm, Layout::GpuTiled, 8, 8, at);
+    let tile = Tilebuffer {
+        offsets: vec![(0, 0)],
+        samples: 1,
+        layered: false,
+    };
+    (memory, users, fragment, vec![target], tile)
+}
+
+/// What the parts of a first use take. Run by hand, with
+/// `--release -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_first_use_of_a_long_program() {
+    let (_, mut users, fragment, targets, tile) = job(CASES);
+    let mut cache = ShaderCache::default();
+    for n in 0..3 {
+        let started = Instant::now();
+        background::background(&mut users, SLOT, &fragment, &targets, &tile, &mut cache).unwrap();
+        eprintln!("background program, use {n}: {:?}", started.elapsed());
+    }
+    let code = dispatch_of(CASES, BODIES);
+    let started = Instant::now();
+    let main = decode_run(&code, "main").unwrap();
+    eprintln!(
+        "decode of {} instructions once: {:?}",
+        main.len(),
+        started.elapsed()
+    );
+    let program = vmlab_hv_agx::program::Program {
+        preamble: None,
+        main,
+    };
+    let uniforms = [(4, REACHED as u16), (5, 0)].into();
+    let started = Instant::now();
+    let (case, _) = eot::dispatch(&program, &uniforms, Loads::Values, &mut |_, _| {
+        Err("no memory".into())
+    })
+    .unwrap();
+    eprintln!("run as a dispatch: {:?}", started.elapsed());
+    let bindings = Bindings {
+        tile: vec![(0, 0)],
+        samples: 1,
+        ..Bindings::default()
+    };
+    let started = Instant::now();
+    let t = translate(&case, Stage::Fragment, &bindings).unwrap();
+    eprintln!(
+        "translation of the case of {} instructions to {} words: {:?}",
+        case.main.len(),
+        t.spirv.len(),
+        started.elapsed()
+    );
+}
+
+/// Card #2998: the second job with the same shader takes its program and its
+/// translation from the cache, and gets what the first got. The uniforms are
+/// read at each job: another case is run and translated, and the program
+/// stays. A program that the guest changed in place is decoded again.
+#[test]
+fn a_shader_is_decoded_and_translated_once() {
+    let (memory, mut users, fragment, targets, tile) = job(CASES);
+    let mut cache = ShaderCache::default();
+    let run = |users: &mut UserVm, cache: &mut ShaderCache| {
+        let b = background::background(users, SLOT, &fragment, &targets, &tile, cache).unwrap();
+        (b.spirv, cache.counts())
+    };
+    let (first, counts) = run(&mut users, &mut cache);
+    let once = Counts {
+        decoded: 1,
+        translated: 1,
+        ..Counts::default()
+    };
+    assert_eq!(counts, once);
+    let (second, counts) = run(&mut users, &mut cache);
+    let twice = Counts {
+        programs: 1,
+        translations: 1,
+        ..once
+    };
+    assert_eq!(counts, twice);
+    assert!(second == first);
+
+    // The case after it.
+    let put = |va: u64, bytes: &[u8]| {
+        let pa = users_address(&memory, va);
+        memory.write_slice(bytes, pa).unwrap();
+    };
+    put(UNIFORM, &(REACHED + 1).to_le_bytes());
+    let (other, counts) = run(&mut users, &mut cache);
+    assert_eq!((counts.decoded, counts.translated), (1, 2));
+    assert!(other != first);
+    let fresh = run(&mut users, &mut ShaderCache::default()).0;
+    assert!(other == fresh);
+
+    // One byte of the program: the case that the first `ldimm` names.
+    put(CODE + 2, &[1]);
+    let (changed, counts) = run(&mut users, &mut cache);
+    assert_eq!((counts.decoded, counts.translated), (2, 3));
+    let fresh = run(&mut users, &mut ShaderCache::default()).0;
+    assert!(changed == fresh);
+
+    // A reset keeps nothing.
+    cache.clear();
+    let (again, counts) = run(&mut users, &mut cache);
+    assert_eq!((counts.decoded, counts.translated), (3, 4));
+    assert!(again == changed);
+}
+
+fn users_address(memory: &GuestMemory, va: u64) -> GuestAddress {
+    let mut users = UserVm::new(memory.clone(), TTBS);
+    GuestAddress(users.translate(SLOT, va).unwrap())
+}
+
+/// The cache holds a bounded number of programs and of bytes (GR8), and the
+/// one used last stays.
+#[test]
+fn the_shader_cache_is_bounded() {
+    let (_, mut users, fragment, targets, tile) = job(4);
+    let mut cache = ShaderCache::default();
+    for rt in 0..MAX_KEPT as u32 + 9 {
+        // Another binding: another translation of the same program.
+        let tile = Tilebuffer {
+            samples: 1 + rt % 2 * 3,
+            offsets: vec![(0, 0), (64 + rt, 1)],
+            ..tile.clone()
+        };
+        background::background(&mut users, SLOT, &fragment, &targets, &tile, &mut cache).unwrap();
+        assert!(cache.len().1 <= MAX_KEPT);
+    }
+    assert_eq!(cache.len(), (1, MAX_KEPT));
+}

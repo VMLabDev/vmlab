@@ -1094,7 +1094,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         meta,
         alpha_plane,
     };
-    let target = Target {
+    let mut target = Target {
         index,
         format,
         layout,
@@ -1103,9 +1103,32 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         address,
         view,
     };
+    if layout_field == pbe::INTERCHANGE
+        && !planes
+        && let Ok(tree) = target.tree()
+    {
+        // G240: rows where the page tiles reach past the texels.
+        let shape = miptree::interchange(tree.shape);
+        if shape.tiling == Tiling::Linear {
+            target.layout = Layout::Linear {
+                stride: shape.linear_stride,
+            };
+            target.view = View {
+                layers: shape.layers,
+                linear_layer_stride: shape.linear_layer_stride,
+                ..View::PLAIN
+            };
+        }
+    }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
-        super::interchange::surface(address, target.span() as u64, "a render target");
+        let surface = super::interchange::Surface {
+            address,
+            bytes: target.span() as u64,
+            sides: (image_width, image_height),
+            rows: planes || target.layout != Layout::GpuTiled,
+        };
+        super::interchange::surface(surface, "a render target");
     } else {
         super::interchange::reader(address, layout_field.into(), "a render target");
     }
@@ -1216,6 +1239,7 @@ impl Target {
     /// green, blue and alpha as half floats.
     pub fn join(colour: &[u8], alpha: &[u8], packed: &mut [u8]) {
         let words = colour.as_chunks::<COLOUR_BYTES>().0;
+        let tables = super::xr::Tables::get();
         for ((out, word), a) in packed
             .as_chunks_mut::<8>()
             .0
@@ -1223,7 +1247,7 @@ impl Target {
             .zip(words)
             .zip(alpha)
         {
-            *out = super::xr::halves(super::xr::rgba(*word, *a));
+            *out = tables.halves(*word, *a);
         }
     }
 
@@ -1231,12 +1255,12 @@ impl Target {
     /// [`Target::join`].
     pub fn split(packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
         let texels = packed.as_chunks::<8>().0;
-        let mut colour = Vec::with_capacity(texels.len() * COLOUR_BYTES);
-        let mut alpha = Vec::with_capacity(texels.len());
-        for texel in texels {
-            let (word, a) = super::xr::planes(super::xr::floats(*texel));
-            colour.extend_from_slice(&word);
-            alpha.push(a);
+        let tables = super::xr::Tables::get();
+        let mut colour = vec![0; texels.len() * COLOUR_BYTES];
+        let mut alpha = vec![0; texels.len()];
+        let words = colour.as_chunks_mut::<COLOUR_BYTES>().0;
+        for ((word, a), texel) in words.iter_mut().zip(&mut alpha).zip(texels) {
+            (*word, *a) = tables.planes(*texel);
         }
         (colour, alpha)
     }
@@ -1388,37 +1412,51 @@ impl Target {
         }
     }
 
-    /// Walk the elements of the rendered level, every layer: the offset of
-    /// each in the packed form and in guest memory, and the bytes to move.
-    fn each(&self, mut f: impl FnMut(usize, usize, usize)) {
+    /// Walk the rows of the rendered level, every layer: the offset of the
+    /// row in the packed form, the offset in guest memory that its elements
+    /// count from, and the offset of each from there, none where the row is
+    /// one run of bytes. A tile's Morton order takes the bits of x and of y
+    /// from different places, so the offset of an element is a part of its
+    /// row and a part of its column, and the columns' parts are worked out
+    /// once (card #2989).
+    fn each_row(&self, mut f: impl FnMut(usize, usize, &[usize])) {
         let element = self.element();
         let row = self.width as usize * element;
-        if self.is_plain() {
-            for y in 0..self.height {
-                let packed = y as usize * row;
-                match self.layout {
-                    Layout::Linear { .. } => f(packed, self.offset(0, y), row),
-                    Layout::GpuTiled => {
-                        for x in 0..self.width {
-                            f(packed + x as usize * element, self.offset(x, y), element);
-                        }
-                    }
-                }
+        let tree = (!self.is_plain()).then(|| self.tree().expect("checked by decode_pbe"));
+        // The tile, the elements that a row of tiles covers, and where the
+        // level is in its layer.
+        let (tile, stride, level, layer_stride) = match &tree {
+            Some(tree) => {
+                let l = &tree.levels[self.view.level as usize];
+                (
+                    l.tile,
+                    l.stride_el,
+                    l.offset as usize,
+                    tree.layer_stride as usize,
+                )
             }
-            return;
-        }
-        let tree = self.tree().expect("checked by decode_pbe");
+            None => (tile(element, self.width, self.height), self.width, 0, 0),
+        };
+        let area = (tile.0 * tile.1) as usize;
+        let across = stride.div_ceil(tile.0) as usize;
+        let columns: Vec<usize> = match self.layout {
+            Layout::Linear { .. } => Vec::new(),
+            Layout::GpuTiled => (0..self.width)
+                .map(|x| ((x / tile.0) as usize * area + spread(x % tile.0) as usize) * element)
+                .collect(),
+        };
         let mut packed = 0usize;
-        for z in 0..self.view.layers {
+        for z in 0..self.view.layers as usize {
             for y in 0..self.height {
-                for x in 0..self.width {
-                    f(
-                        packed,
-                        tree.offset(self.view.level, z, x, y) as usize,
-                        element,
-                    );
-                    packed += element;
-                }
+                let start = match self.layout {
+                    Layout::Linear { stride } => y as usize * stride as usize,
+                    Layout::GpuTiled => {
+                        let inside = (spread(y % tile.1) << 1) as usize;
+                        ((y / tile.1) as usize * across * area + inside) * element
+                    }
+                };
+                f(packed, z * layer_stride + level + start, &columns);
+                packed += row;
             }
         }
     }
@@ -1427,20 +1465,26 @@ impl Target {
     /// is in guest memory: the bytes of each pixel move, the padding and
     /// every other level stay as they were (GD6).
     pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
-        let f = self.format;
-        self.each(|p, g, n| {
-            guest[g..g + n].copy_from_slice(&packed[p..p + n]);
-            f.swap_host(&mut guest[g..g + n]);
+        let element = self.element();
+        let bytes = self.width as usize * element;
+        let mut row = vec![0u8; bytes];
+        self.each_row(|p, g, columns| {
+            row.copy_from_slice(&packed[p..p + bytes]);
+            self.format.swap_host(&mut row);
+            miptree::scatter_row(element as u32, &row, columns, &mut guest[g..]);
         });
     }
 
     /// The packed form of the image in `guest`, its span: the inverse of
     /// [`Target::store`], for the render pass's load of the target.
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
-        let f = self.format;
-        self.each(|p, g, n| {
-            packed[p..p + n].copy_from_slice(&guest[g..g + n]);
-            f.swap_host(&mut packed[p..p + n]);
+        let element = self.element();
+        let bytes = self.width as usize * element;
+        let mut row = vec![0u8; bytes];
+        self.each_row(|p, g, columns| {
+            miptree::gather_row(element as u32, &guest[g..], columns, &mut row);
+            self.format.swap_host(&mut row);
+            packed[p..p + bytes].copy_from_slice(&row);
         });
     }
 

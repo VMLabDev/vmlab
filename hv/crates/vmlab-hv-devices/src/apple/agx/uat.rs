@@ -18,7 +18,7 @@
 
 use std::sync::atomic::Ordering;
 
-use vm_memory::{Bytes, GuestAddress};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 
 use crate::GuestMemory;
 
@@ -345,6 +345,49 @@ impl UserVm {
                 .write_slice(&buf[done..done + take], GuestAddress(phys))
                 .map_err(|_| Fault::NotRam(phys))?;
             done += take;
+        }
+        Ok(())
+    }
+
+    /// Write the bytes of `new` that differ from `old`, the bytes at `va` of
+    /// context `slot` as they were read, and no other: a byte that did not
+    /// change may have a new value from the guest since. Each page is
+    /// translated once, and only one with a change (card #2998).
+    pub fn write_changed(
+        &mut self,
+        slot: u32,
+        va: u64,
+        old: &[u8],
+        new: &[u8],
+    ) -> Result<(), Fault> {
+        let mut done = 0usize;
+        while done < new.len() {
+            let at = va.checked_add(done as u64).ok_or(Fault::NotUser)?;
+            let room = (PAGE - (at & (PAGE - 1))) as usize;
+            let take = room.min(new.len() - done);
+            let (old, new) = (&old[done..done + take], &new[done..done + take]);
+            done += take;
+            if old == new {
+                continue;
+            }
+            let phys = self.translate(slot, at)?;
+            let page = self
+                .memory
+                .get_slice(GuestAddress(phys), take)
+                .map_err(|_| Fault::NotRam(phys))?;
+            let mut i = 0;
+            while i < take {
+                if new[i] == old[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < take && new[i] != old[i] {
+                    i += 1;
+                }
+                page.write_slice(&new[start..i], start)
+                    .map_err(|_| Fault::NotRam(phys))?;
+            }
         }
         Ok(())
     }

@@ -10,8 +10,9 @@ use ash::vk;
 use vmlab_hv_agx::translate::{Class, Image};
 
 use super::cmdbuf;
+use super::image;
 use super::interchange;
-use super::miptree::{self, Tiling};
+use super::miptree::{self, Miptree, Tiling};
 use super::sampling;
 use super::target::{self, Format, Layout, Target, View};
 use super::texture::{self, Dimension, Texture};
@@ -28,14 +29,15 @@ fn with_layout<const N: usize>(mut bytes: [u8; N], layout: u64) -> [u8; N] {
     bytes
 }
 
-/// A BGRA target of 96 by 70, compressed, at addresses of our own.
+/// A BGRA target of 128 by 120, compressed, at addresses of our own: its
+/// page tiles end where its tiles of 16 by 16 pixels do.
 fn bgra(address: u64, meta: u64) -> Target {
     Target {
         index: 0,
         format: Format::Bgra8Unorm,
         layout: Layout::GpuTiled,
-        width: 96,
-        height: 70,
+        width: 128,
+        height: 120,
         address,
         view: View {
             meta: Some(meta),
@@ -74,11 +76,11 @@ fn a_render_target_of_layout_3_is_stored_gpu_tiled_with_its_swizzle_and_marked_u
         (0, 1),
         (63, 63),
         (64, 0),
-        (95, 69),
+        (127, 119),
         (40, 66),
     ] {
         let at = tree.offset(0, 0, x, y) as usize;
-        let host = ((y * 96 + x) * 4) as usize;
+        let host = ((y * 128 + x) * 4) as usize;
         assert_eq!(guest[at..at + 4], packed[host..host + 4], "({x}, {y})");
     }
     // Its metadata: every tile marked uncompressed, and the load takes
@@ -206,4 +208,201 @@ fn the_gpu_tiled_layout_of_a_1080p_surface_spans_the_interchange_texels() {
     // in tiles of 16 by 16, 8 bytes a tile, `meta_size` of the same
     // function.
     assert_eq!(t.meta_bytes(), 128 * 128 * 8);
+}
+
+/// Stop G240 (card #2989): a surface of layout 3 ends after its tiles of 16
+/// by 16 pixels, where its metadata or its next plane can follow. At 720
+/// rows the page tiles of the GPU-tiled layout end at row 768. The render
+/// target, the texture and the written image of such a surface, compressed
+/// or not, lie inside its texels at every size, agree on where each pixel
+/// is, and change no byte behind them. Layout 2 stays as it was.
+#[test]
+fn a_surface_of_layout_3_stays_inside_its_texels_at_every_size() {
+    let (address, meta) = (0x35_0000_0000u64, 0x35_4000_0000u64);
+    let sizes = [
+        (1280, 720, true),
+        (2056, 1216, true),
+        (141, 89, true),
+        (36, 21, true),
+        (1024, 768, false),
+        (1920, 1080, false),
+    ];
+    for format in [Format::R8Unorm, Format::Bgra8Unorm, Format::Rgba16Float] {
+        for (width, height, rows) in sizes {
+            for compressed in [true, false] {
+                let name = format!("{format:?} {width}x{height} compressed {compressed}");
+                let ours = Target {
+                    format,
+                    width,
+                    height,
+                    view: View {
+                        meta: compressed.then_some(meta),
+                        ..View::PLAIN
+                    },
+                    ..bgra(address, meta)
+                };
+                let gpu = target::encode_target_pbe(&ours);
+                assert_eq!(target::decode_pbe(0, &gpu).unwrap(), ours, "{name}");
+                let three = with_layout(gpu, miptree::INTERCHANGE);
+                let t = target::decode_pbe(0, &three).unwrap();
+                let bytes = format.bytes();
+                let texels = (width.next_multiple_of(16) * height.next_multiple_of(16)) as usize;
+                assert!(t.span() <= texels * bytes, "{name}: {} bytes", t.span());
+                if format == Format::Bgra8Unorm {
+                    assert_eq!(ours.span() > texels * bytes, rows, "{name}");
+                    assert_eq!(t != ours, rows, "{name}");
+                }
+                // The store, with a guard where the metadata can begin.
+                let packed: Vec<u8> = (0..t.packed_size()).map(byte).collect();
+                let mut guest = vec![0xa5u8; texels * bytes + 0x4000];
+                t.store(&packed, &mut guest);
+                assert!(guest[texels * bytes..].iter().all(|b| *b == 0xa5), "{name}");
+                // The texture and the written image of the same surface.
+                let mut shape = ours.tree().unwrap().shape;
+                shape.compressed = compressed;
+                let texture = texture::encode_texture(&Texture {
+                    dimension: Dimension::D2,
+                    channels: format.channels.into(),
+                    kind: format.kind.into(),
+                    swizzle: [0, 1, 2, 3],
+                    srgb: false,
+                    first_level: 0,
+                    last_level: 0,
+                    address,
+                    acceleration: ours.view.meta,
+                    sparse: false,
+                    shape,
+                });
+                let mut texture = texture;
+                cmdbuf::set_bits(&mut texture, 4, 2, miptree::INTERCHANGE);
+                let texture = texture::decode_texture(&texture).unwrap();
+                assert_eq!(texture.acceleration, t.view.meta, "{name}");
+                let tree = texture.miptree().unwrap();
+                assert!(tree.to_host(&guest) == packed, "{name}: the texture");
+                let (image, its_meta) = image::decode_written(&three).unwrap();
+                assert_eq!(its_meta.map(|c| c.meta), t.view.meta, "{name}");
+                let tree = Miptree::new(image.shape).unwrap();
+                assert!(tree.to_host(&guest) == packed, "{name}: the image");
+            }
+        }
+    }
+}
+
+/// Card #2998, note N1 of the review of #2989: the descriptors that can name
+/// one surface of several layers agree on where its pixels are: a 2D render
+/// target, whose count of layers is not read, a render target and a texture
+/// of all the layers, and a texture of the first. Each layer is stored and
+/// read back, no two of them share a byte, and the last ends inside the span
+/// of the GPU-tiled layout. At a size that fits the page tiles all stay
+/// GPU-tiled.
+#[test]
+fn the_views_of_an_array_of_layout_3_agree() {
+    const LAYERS: u32 = 3;
+    let address = 0x36_0000_0000u64;
+    let three = |t: &Target, dimension: u64| {
+        let mut pbe = with_layout(target::encode_target_pbe(t), miptree::INTERCHANGE);
+        cmdbuf::set_bits(&mut pbe, 0, 4, dimension);
+        target::decode_pbe(0, &pbe).unwrap()
+    };
+    let sizes = [
+        (1280, 720, true),
+        (141, 89, true),
+        (1024, 768, false),
+        (1920, 1080, false),
+    ];
+    for (width, height, rows) in sizes {
+        let name = format!("{width}x{height}");
+        let array = Target {
+            width,
+            height,
+            view: View {
+                layers: LAYERS,
+                ..View::PLAIN
+            },
+            ..bgra(address, 0)
+        };
+        // 2 is a 2D image, 3 an array of them (the genxml's `Dimension`).
+        let flat = three(&array, 2);
+        let layered = three(&array, 3);
+        assert_eq!((flat.view.layers, layered.view.layers), (1, LAYERS));
+        assert_eq!(flat.layout, layered.layout, "{name}");
+        assert_eq!(flat.layout != Layout::GpuTiled, rows, "{name}");
+        assert_eq!(layered == array, !rows, "{name}");
+        assert!(layered.span() <= array.span(), "{name}");
+
+        let packed: Vec<u8> = (0..layered.packed_size()).map(byte).collect();
+        let first = &packed[..flat.packed_size()];
+        let mut guest = vec![0u8; layered.span()];
+        layered.store(&packed, &mut guest);
+        let mut back = vec![0u8; packed.len()];
+        layered.load(&guest, &mut back);
+        assert!(back == packed, "{name}: two layers share a byte");
+        let mut alone = vec![0u8; flat.span()];
+        flat.store(first, &mut alone);
+        let mut back = vec![0u8; first.len()];
+        flat.load(&guest, &mut back);
+        assert!(back == first, "{name}: the 2D target");
+
+        for (dimension, layers, from, host) in [
+            (Dimension::D2Array, LAYERS, &guest, &packed[..]),
+            (Dimension::D2, 1, &alone, first),
+        ] {
+            let shape = miptree::Shape {
+                layers,
+                ..array.tree().unwrap().shape
+            };
+            let mut texture = texture::encode_texture(&Texture {
+                dimension,
+                channels: 0x28,
+                kind: 0,
+                swizzle: [2, 1, 0, 3],
+                srgb: false,
+                first_level: 0,
+                last_level: 0,
+                address,
+                acceleration: None,
+                sparse: false,
+                shape,
+            });
+            cmdbuf::set_bits(&mut texture, 4, 2, miptree::INTERCHANGE);
+            let tree = texture::decode_texture(&texture).unwrap().miptree();
+            let tree = tree.unwrap();
+            assert!(tree.to_host(from) == host, "{name}: {dimension:?}");
+            assert!(tree.to_host(&guest) == host, "{name}: {dimension:?}");
+        }
+    }
+}
+
+/// Card #2998, notes N1 and N2 of the review of #2989: a descriptor of
+/// layout 2 in a surface of layout 3 is counted where the model keeps the
+/// surface as rows, and one of layout 3 that has a known surface in the
+/// other form is counted too. A surface of other sides at the same address
+/// is a new one.
+#[test]
+fn a_view_that_reads_a_surface_in_another_form_is_counted() {
+    let kept = |address, sides, rows| interchange::Surface {
+        address,
+        bytes: 0x1_0000,
+        sides,
+        rows,
+    };
+    let what = "a test's texture";
+    let (tiled, rows) = (0x37_0000_0000u64, 0x37_1000_0000u64);
+    let before = interchange::counts();
+    assert!(!interchange::surface(kept(tiled, (64, 64), false), what));
+    assert!(!interchange::surface(kept(rows, (40, 40), true), what));
+    assert!(!interchange::reader(tiled + 0x100, 2, what));
+    assert!(interchange::reader(rows + 0x100, 2, what));
+    assert!(interchange::reader(rows + 0x100, 0, what));
+    assert!(!interchange::reader(rows + 0x1_0000, 2, what));
+    // The same surface again, then in the other form, which it has from now.
+    assert!(!interchange::surface(kept(rows, (40, 40), true), what));
+    assert!(interchange::surface(kept(rows, (40, 40), false), what));
+    assert!(!interchange::reader(rows + 0x100, 2, what));
+    // Other sides: the memory was given to another surface.
+    assert!(!interchange::surface(kept(rows, (50, 40), true), what));
+    assert!(interchange::reader(rows + 0x100, 2, what));
+    let after = interchange::counts();
+    assert!(after.readers >= before.readers + 3 && after.split > before.split);
+    assert!(after.rows >= before.rows + 3 && after.surfaces >= before.surfaces + 5);
 }

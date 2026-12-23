@@ -23,6 +23,7 @@
 mod audit;
 pub(crate) mod cpu;
 pub mod format;
+mod tsc;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,6 +51,10 @@ const IRQ_WIRING: &str = "irq-wiring";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TscState {
     host_tsc: u64,
+    /// `host_tsc` as KVM scaled it for the guest on the host of the snapshot,
+    /// without the offset. Older snapshots lack it.
+    #[serde(default)]
+    scaled_tsc: Option<u64>,
     clock: u64,
     khz: u32,
     offsets: Vec<(u8, u64)>,
@@ -146,8 +151,13 @@ fn save_tsc(
         None if unequal => measured_pair(kvm)?,
         reported => reported,
     };
-    Ok(pair.map(|pair| TscState {
+    let (Some(pair), Some((_, first))) = (pair, vcpus.first()) else {
+        return Ok(None);
+    };
+    let scaling = tsc::Scaling::of_vcpu(&kvm.kvm, &first.lock())?;
+    Ok(scaling.map(|scaling| TscState {
         host_tsc: pair.host_tsc,
+        scaled_tsc: Some(scaling.apply(pair.host_tsc)),
         clock: pair.clock,
         khz,
         offsets,
@@ -334,6 +344,7 @@ impl DeviceNode {
 /// them. Unknown keys are kept but ignored on restore (best effort within a
 /// major version, D32).
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct SavedSections {
     map: std::collections::BTreeMap<String, Vec<u8>>,
 }
@@ -1655,12 +1666,30 @@ pub(crate) fn restore_kernel_state(
                 None => measured_pair(&shared.kvm).map_err(io)?,
                 reported => reported,
             };
-            let pair = pair.ok_or_else(|| {
+            let unstable = || {
                 SnapshotError::Unsupported(
                     "restoring TSC offsets requires a stable host TSC".into(),
                 )
-            })?;
-            Some((saved, pair))
+            };
+            let pair = pair.ok_or_else(unstable)?;
+            let saved_scaled = match saved.offsets.first() {
+                None => saved.host_tsc,
+                Some((id, offset)) => {
+                    let key = format!("vcpu{id}/msrs");
+                    let msrs = decode_msrs(sections.get(&key).ok_or_else(|| missing(&key))?)?;
+                    let guest_tsc = msrs.iter().find(|entry| entry.index == tsc::IA32_TSC);
+                    tsc::saved_scaled_tsc(&saved, *offset, guest_tsc.map(|entry| entry.data))
+                }
+            };
+            // The vCPUs have one frequency, so one scaling.
+            let scaling = match vcpus.first() {
+                None => tsc::Scaling::NONE,
+                Some((_, fd)) => tsc::Scaling::of_vcpu(&shared.kvm.kvm, &fd.lock())
+                    .map_err(io)?
+                    .ok_or_else(unstable)?,
+            };
+            let elapsed = i128::from(pair.clock) - i128::from(saved.clock);
+            Some((saved, saved_scaled, scaling.apply(pair.host_tsc), elapsed))
         }
     };
 
@@ -1715,7 +1744,7 @@ pub(crate) fn restore_kernel_state(
         )?;
         let deadline = entries.iter().find(|entry| entry.index == 0x6e0).copied();
         entries.retain(|entry| entry.index != 0x6e0);
-        if let Some((tsc, destination)) = &tsc {
+        if let Some((tsc, saved_scaled, destination_scaled, elapsed)) = &tsc {
             if fd.get_tsc_khz().map_err(io)? != tsc.khz {
                 return Err(SnapshotError::Unsupported(
                     "snapshot TSC frequency differs from this vCPU".into(),
@@ -1733,14 +1762,15 @@ pub(crate) fn restore_kernel_state(
             // successive loads are less than a second apart. The offset API
             // applies an exact value. Use one clock pair for every vCPU so
             // the saved inter-vCPU offsets and reference-time relation survive.
-            let elapsed = i128::from(destination.clock) - i128::from(tsc.clock);
-            let cycles = elapsed * i128::from(tsc.khz) / 1_000_000;
-            let mut restored = offset
-                .wrapping_add(tsc.host_tsc)
-                .wrapping_sub(destination.host_tsc)
-                .wrapping_add(cycles as u64);
+            let mut restored = tsc::restored_offset(
+                offset,
+                *saved_scaled,
+                *destination_scaled,
+                *elapsed,
+                tsc.khz,
+            );
             tsc_offset(&fd, &mut restored, true).map_err(io)?;
-            entries.retain(|entry| entry.index != 0x10);
+            entries.retain(|entry| entry.index != tsc::IA32_TSC);
         }
         restore_msrs(&fd, *id, &entries)?;
         let lapic = decode_lapic(get("lapic")?)?;

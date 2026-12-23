@@ -253,7 +253,7 @@ const JUMP_SPACE_SHIFT: u32 = 32;
 /// The bits of a key that hold the generation.
 const JUMP_GENERATIONS: u64 = (1 << 62) - JUMP_GENERATION_STEP;
 /// The generation after which the cache is emptied and starts again.
-const JUMP_GENERATION_LAST: u64 = (1 << 62) - JUMP_GENERATION_STEP;
+const JUMP_GENERATION_LAST: u64 = JUMP_GENERATIONS;
 
 /// The entries of the jump cache, a power of two.
 pub const JUMP_ENTRIES: usize = 4096;
@@ -381,6 +381,11 @@ pub struct Jit {
 impl Jit {
     pub fn new() -> std::io::Result<Self> {
         Self::with_capacity(REGION_BYTES)
+    }
+
+    /// The bytes of the code region.
+    pub fn capacity(&self) -> usize {
+        self.region.size()
     }
 
     pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
