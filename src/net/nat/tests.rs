@@ -1033,6 +1033,9 @@ async fn tcp_port_forward_end_to_end() {
 async fn forwarded_connections_are_bounded() {
     use super::forward::MAX_TCP_PER_FORWARD;
 
+    if run_socket_test_in_child("forwarded_connections_are_bounded") {
+        return;
+    }
     assert_forwarded_connection_limit(&[80], MAX_TCP_PER_FORWARD).await;
 }
 
@@ -1044,6 +1047,9 @@ async fn forwarded_connections_are_bounded_across_forwards() {
     use super::MAX_FORWARDED_TCP;
     use super::forward::MAX_TCP_PER_FORWARD;
     const { assert!(3 * MAX_TCP_PER_FORWARD > MAX_FORWARDED_TCP) };
+    if run_socket_test_in_child("forwarded_connections_are_bounded_across_forwards") {
+        return;
+    }
     assert_forwarded_connection_limit(&[80, 81, 82], MAX_FORWARDED_TCP).await;
 }
 
@@ -1056,9 +1062,11 @@ async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
     // so every admitted flow holds its slot throughout the test.
     let (keep_clock_paused, guard) = std::sync::mpsc::channel::<()>();
     let (clock_ready, clock_paused) = tokio::sync::oneshot::channel();
-    let clock_guard = tokio::task::spawn_blocking(move || {
+    // A Tokio timeout would also be frozen if accept ran out of descriptors
+    // and waited for its retry timer. Bound the guard in wall time instead.
+    let mut clock_guard = tokio::task::spawn_blocking(move || {
         let _ = clock_ready.send(());
-        let _ = guard.recv();
+        let _ = guard.recv_timeout(WAIT);
     });
     clock_paused.await.unwrap();
     let (engine, mut rx) = engine();
@@ -1076,9 +1084,14 @@ async fn assert_forwarded_connection_limit(ports: &[u16], limit: usize) {
         ));
     }
     for (attempt, &(addr, port)) in addrs.iter().cycle().take(limit + ports.len()).enumerate() {
-        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut client = TcpStream::connect(addr)
+            .await
+            .unwrap_or_else(|e| panic!("open TCP client {attempt} for port {port}: {e}"));
         let mut byte = [0];
         tokio::select! {
+            _ = &mut clock_guard => {
+                panic!("timed out waiting for TCP accept on port {port} at attempt {attempt} of {limit}, check the open file limit");
+            }
             frame = rx.recv() => {
                 let frame = frame.expect("engine output channel closed");
                 let ethernet = EthView::parse(&frame).unwrap();
@@ -1160,11 +1173,43 @@ async fn udp_port_forward_skips_a_full_peer_queue() {
     .expect("the listener must admit B while A is blocked");
 }
 
+/// Keep hundreds of live sockets out of the descriptor table shared by
+/// libtest workers. Only the child may raise its soft limit.
+fn run_socket_test_in_child(name: &str) -> bool {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    const CHILD: &str = "VMLAB_NAT_SOCKET_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        let mut limit = getrlimit(Resource::Nofile);
+        limit.current = limit.maximum;
+        setrlimit(Resource::Nofile, limit).expect("raise child open file limit");
+        return false;
+    }
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .expect("start isolated NAT test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{name} exited with {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 #[tokio::test]
 async fn udp_port_forward_bounds_peers_by_source_and_listener() {
     use super::forward::{MAX_UDP_PER_FORWARD, MAX_UDP_PER_SOURCE};
     use crate::sync::LockRecover;
 
+    if run_socket_test_in_child("udp_port_forward_bounds_peers_by_source_and_listener") {
+        return;
+    }
     let (engine, mut rx) = engine();
     let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = sock.local_addr().unwrap();
@@ -1173,7 +1218,9 @@ async fn udp_port_forward_bounds_peers_by_source_and_listener() {
     for i in 0..MAX_UDP_PER_FORWARD {
         let host = 1 + (i / MAX_UDP_PER_SOURCE) as u8;
         let ip = Ipv4Addr::new(127, 0, 0, host);
-        let peer = UdpSocket::bind((ip, 0)).await.unwrap();
+        let peer = UdpSocket::bind((ip, 0))
+            .await
+            .unwrap_or_else(|e| panic!("bind UDP peer {i} on {ip}: {e}"));
         peer.send_to(b"new", addr).await.unwrap();
         assert_eq!(recv_udp(&mut rx).await.payload, b"new");
         peers.push(peer);

@@ -4963,7 +4963,9 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
     run of compiled code before that vCPU answers. The drop comes before the
     next lookup or run.
 - **The proof.** `tests/jump_tlbi.rs`, each test on the JIT with chaining and
-  in the interpreter with the same registers: a page mapped to other code
+  in the interpreter (card #3017 added the interpreter to the two tests with
+  a second vCPU). Both leave the same registers, which the last test does not
+  compare, as its count of turns depends on time: a page mapped to other code
   (granules of 4K, 16K and 64K, by page and by range), a block split into
   pages, a page that loses the right to execute, an ASID used again, a
   chained jump into the page, and a `TLBI` from another vCPU, also into a
