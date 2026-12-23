@@ -581,6 +581,15 @@ impl VulkanRenderer {
         Some(gpu.kept_images.bytes())
     }
 
+    /// Record the rows that kernels write for images from `bytes` on, `None`
+    /// for no image, which copies all of each back (card #3010).
+    #[cfg(test)]
+    pub(super) fn record_from(&mut self, bytes: Option<usize>) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.kept_images.record_from = bytes.unwrap_or(usize::MAX);
+        }
+    }
+
     /// How many kernel pipelines are cached, once the device is open.
     pub fn cached_kernels(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.kernels.len())
