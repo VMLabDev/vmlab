@@ -3539,7 +3539,7 @@ unsafe fn serve_next<M: Memory>(
         }
         // SAFETY: the context of the run, which compiled code does not
         // hold while it calls.
-        unsafe { (*env.context).jump_generation = jit.jump_tag() };
+        unsafe { jit.tag_context(env.context) };
         // The jump cache holds the translation of now: a miss can be
         // served again.
         if let Some(lookup) = &mut env.lookup {
@@ -5898,6 +5898,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.jit = if on {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
+            jit.spread_jump_spaces();
             jit.host_flags = host_flags_from_environment();
             jit.set_perf_map(self.jit_perf_map)?;
             Some(jit)
@@ -5948,6 +5949,7 @@ impl<M: Memory> Cpu<M> {
         self.chaining.links.forget();
         if self.jit.is_some() {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
+            jit.spread_jump_spaces();
             jit.set_perf_map(self.jit_perf_map)?;
             self.jit = Some(jit);
         }
@@ -8760,21 +8762,22 @@ mod tests {
         }
     }
 
-    /// Card J10: two blocks 16 KiB apart take the same entry of the jump
-    /// cache, so that each exit misses it. The thunk serves the miss with
-    /// the code of the other block, and the run does not come back to the
-    /// loop for it. The registers are those of the interpreter, and of a
-    /// run that comes back for every miss.
+    /// Card J10: two blocks `JUMP_ENTRIES` instructions apart take the same
+    /// entry of the jump cache, so that each exit misses it. The thunk serves
+    /// the miss with the code of the other block, and the run does not come
+    /// back to the loop for it. The registers are those of the interpreter,
+    /// and of a run that comes back for every miss.
     #[test]
     fn a_miss_of_the_jump_cache_is_served_without_a_return_to_the_loop() {
-        const OTHER: u64 = BASE + 0x4000;
-        assert_eq!(jit::jump_index(BASE), jit::jump_index(OTHER));
+        const APART: usize = 4 * jit::JUMP_ENTRIES;
+        const OTHER: u64 = BASE + APART as u64;
+        assert_eq!(jit::jump_index(BASE, 0), jit::jump_index(OTHER, 0));
         let make = |jit: bool, serve: bool| {
-            let mut data = vec![0u8; 0x8000];
+            let mut data = vec![0u8; APART + 0x1000];
             // add x0, x0, #1 ; br x2 / add x1, x1, #1 ; br x3
             for (at, words) in [
                 (0usize, [0x9100_0400u32, 0xd61f_0040]),
-                (0x4000, [0x9100_0421, 0xd61f_0060]),
+                (APART, [0x9100_0421, 0xd61f_0060]),
             ] {
                 for (n, word) in words.iter().enumerate() {
                     data[at + n * 4..at + n * 4 + 4].copy_from_slice(&word.to_le_bytes());

@@ -30,9 +30,9 @@ const KEEP: u64 = BASE + 0x14_0000;
 const RUN: u64 = 0x40_0020_0000;
 const KEPT: u64 = 0x40_0100_0000;
 /// Where the code sits in its page. The jump cache has one place for all PCs
-/// a multiple of 16 KiB apart, so the program, the code that changes and the
-/// code that is kept each have places of their own: an entry that another
-/// one replaced would pass a test that drops nothing.
+/// a multiple of 64 KiB apart in one address space, so the program, the code
+/// that changes and the code that is kept each have places of their own: an
+/// entry that another one replaced would pass a test that drops nothing.
 const AT: u64 = 0x100;
 const KEPT_AT: u64 = 0x200;
 
