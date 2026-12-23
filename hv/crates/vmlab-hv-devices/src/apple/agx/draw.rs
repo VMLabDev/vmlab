@@ -412,6 +412,7 @@ impl Source {
                 count: 0,
                 point_coord: translate::PointCoord::NotPoints,
                 outputs: 0,
+                halves: None,
                 zs_tests: None,
             },
             extended: false,
@@ -1527,6 +1528,8 @@ fn read_cf_bindings(
     slot: u32,
     va: u64,
     count: u32,
+    outputs: u32,
+    halves: Option<(u32, u32)>,
 ) -> Result<(Vec<translate::CfBinding>, bool), String> {
     if count > MAX_CF_BINDINGS {
         return Err(format!("{count} coefficient bindings"));
@@ -1535,7 +1538,82 @@ fn read_cf_bindings(
     users
         .read(slot, va, &mut raw)
         .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
-    cf_bindings_of(&raw)
+    let (mut bindings, last) = cf_bindings_of(&raw)?;
+    if let Some((first, count)) = halves {
+        let words = cmdbuf::by_name("CF binding header")
+            .unpack(&raw[..4])?
+            .get("Number of 32-bit slots") as u32;
+        place_half_varyings(&mut bindings, reads_z(&raw)?, words, outputs, first, count)?;
+    }
+    Ok((bindings, last))
+}
+
+/// Whether an entry of the coefficient binding table `raw` binds the z of the
+/// position, which then takes slot 1, before the user varyings.
+fn reads_z(raw: &[u8]) -> Result<bool, String> {
+    for entry in raw.as_chunks::<4>().0.iter().skip(1) {
+        if cmdbuf::by_name("CF binding").unpack(entry)?.get("Source") == 1 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// G464 (card #3027): the 16-bit varyings among `bindings`, moved to the
+/// indices where the vertex module has them (`Bindings::uvs_halves`): after
+/// the `outputs` words of the UVS. `first` is the UVS index of the first word
+/// that holds 16-bit varyings and `count` their number, from the counts of the
+/// draw. A slot is one component, 32-bit ones first, so the header's number of
+/// 32-bit slots `words` says the same. A draw whose two sources differ is
+/// refused, because its colours would be wrong.
+pub fn place_half_varyings(
+    bindings: &mut [translate::CfBinding],
+    reads_z: bool,
+    words: u32,
+    outputs: u32,
+    first: u32,
+    count: u32,
+) -> Result<(), String> {
+    let user_base = 1 + u32::from(reads_z);
+    if words + 4 != first + user_base {
+        return Err(format!(
+            "16-bit varyings from UVS index {first}, where the coefficient bindings have {words} 32-bit slots, {user_base} of them the position's"
+        ));
+    }
+    for b in bindings.iter_mut().filter(|b| {
+        b.slot != translate::SLOT_POS
+            && b.slot != translate::SLOT_POINT_COORD
+            && b.slot != translate::SLOT_PRIMITIVE_ID
+    }) {
+        if b.slot >= first {
+            let k = b.slot - first;
+            if k + b.count > count {
+                return Err(format!(
+                    "a coefficient binding of 16-bit varyings {k} to {}, of {count}",
+                    k + b.count - 1
+                ));
+            }
+            b.slot = outputs + k;
+        } else if b.slot + b.count > first {
+            return Err(format!(
+                "a coefficient binding of UVS index {} and {} components, across the first 16-bit varying at {first}",
+                b.slot, b.count
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The 16-bit varyings of a draw (G464): the UVS index of the first word that
+/// holds them, after the position and the 32-bit ones, and their count.
+fn half_varyings(ppp: &vdm::PppState) -> Option<(u32, u32)> {
+    let sum = |part| {
+        ppp.part(part).map_or(0, |c| {
+            (c.get("Smooth") + c.get("Flat") + c.get("Linear")) as u32
+        })
+    };
+    let count = sum(Part::VaryingCounts16);
+    (count != 0).then(|| (4 + sum(Part::VaryingCounts32), count))
 }
 
 /// The bindings by UVS index of a coefficient binding table, its header
@@ -1736,6 +1814,7 @@ const NO_FRAGMENT_SHADER: ShaderKey = (
     u64::MAX,
     0,
     None,
+    None,
     translate::PositionForm {
         w_clamp: None,
         screen: None,
@@ -1750,6 +1829,7 @@ type ShaderKey = (
     u64,
     u64,
     u32,
+    Option<(u32, u32)>,
     Option<translate::ZsTests>,
     translate::PositionForm,
 );
@@ -1934,6 +2014,7 @@ fn one(
         ),
     };
     let clip = (clip != 0).then_some((clip_first, clip));
+    let halves = half_varyings(&d.ppp);
     let vs = shader(
         users,
         slot,
@@ -1947,6 +2028,7 @@ fn one(
             layer,
             clip,
             outputs,
+            halves,
             position,
         },
         vs_extended,
@@ -1982,6 +2064,7 @@ fn one(
                 cf_bindings: fs.cf_bindings,
                 count: fs.cf_binding_count,
                 outputs,
+                halves,
                 // GZ30b: Mesa's GL driver writes the object type of a
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
@@ -2053,10 +2136,7 @@ fn one(
             // and lowers every draw that robustness asks to keep inside its
             // buffer in a kernel, so no defined draw sees another value
             // (*inferred*: what the GPU fetches past the size is not known).
-            let mut raw = vec![0u8; need as usize];
-            let have = need.min(i.bytes) as usize;
-            users
-                .read(slot, i.va, &mut raw[..have])
+            let raw = read_indices(i, need as usize, |va, out| users.read(slot, va, out))
                 .map_err(|f| format!("the index buffer at {:#x}: {f}", i.va))?;
             let data = index_data(topology, i, d.vertex.restart_index, &raw)?;
             // GZ18b: the indices a geometry kernel wrote, for whoever asks
@@ -2104,6 +2184,32 @@ fn one(
         keys: Vec::new(),
         occlusion,
     }))
+}
+
+/// G471 (card #3027), mark TR: the size word of an index list names the last
+/// word that the GPU fetches, not the first one past it. macOS writes 8 for
+/// the 12 bytes of two triangles of 16-bit indices: the pictures
+/// `attribute_indexed*` of `hv/scripts/macos-m1-pictures` lost their last
+/// indices against those of a real M1. Mesa writes the whole range, so the
+/// word after it is read too, which no defined draw of it uses (GZ28).
+const LAST_INDEX_WORD: usize = 4;
+
+/// The `need` bytes of the indices `i`: the size, then the word after it
+/// (G471) when `read` has one, and zeros.
+pub fn read_indices<E>(
+    i: vdm::Indices,
+    need: usize,
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<(), E>,
+) -> Result<Vec<u8>, E> {
+    let mut raw = vec![0u8; need];
+    let size = need.min(usize::try_from(i.bytes).unwrap_or(need));
+    read(i.va, &mut raw[..size])?;
+    let last = need.min(size + LAST_INDEX_WORD);
+    if size < last && read(i.va + size as u64, &mut raw[size..last]).is_err() {
+        // Mesa's range may end with the last page that is mapped.
+        raw[size..last].fill(0);
+    }
+    Ok(raw)
 }
 
 /// The indices of a draw as the host takes them, and how many.
@@ -2378,6 +2484,8 @@ enum Link {
         /// count of them.
         clip: Option<(u32, u32)>,
         outputs: u32,
+        /// G464: the 16-bit varyings ([`half_varyings`]).
+        halves: Option<(u32, u32)>,
         /// G51: what the draw's `Cull` word makes of the position.
         position: translate::PositionForm,
     },
@@ -2390,6 +2498,8 @@ enum Link {
         count: u32,
         point_coord: translate::PointCoord,
         outputs: u32,
+        /// G464: the 16-bit varyings ([`half_varyings`]).
+        halves: Option<(u32, u32)>,
         /// GZ33c: the draw's depth and stencil tests ([`zs_tests`]).
         zs_tests: Option<translate::ZsTests>,
     },
@@ -2596,6 +2706,9 @@ fn shader(
             Link::Vertex { .. } => 0,
         },
         match link {
+            Link::Fragment { halves, .. } | Link::Vertex { halves, .. } => halves,
+        },
+        match link {
             Link::Fragment { zs_tests, .. } => zs_tests,
             Link::Vertex { .. } => None,
         },
@@ -2628,13 +2741,36 @@ fn shader(
 /// streams, each with one such draw). Mesa's table names the flag, its
 /// compiler never sets it, and no public source gives what it does. The
 /// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. `iter` with `kill` stays refused by the translation.
+/// returned. [`iter_kill_unread`] does the same for `iter`.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
     for ins in parts
         .flatten()
         .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iterproj)
+    {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// G469 (card #3027, decided under question 5 = G25 and question 29 = G370),
+/// mark TR: `iter` with its `kill` flag (bit 52) in a draw's fragment shader
+/// is taken as `iter` without it. Seen in our own pictures `vary_half4_screen`
+/// and `vary_same_half4_screen` of `hv/scripts/macos-m1-pictures`, whose
+/// reference is a real M1's. The flag is cleared in both parts, and the
+/// count returned.
+pub fn iter_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts
+        .flatten()
+        .filter(|i| i.op == vmlab_hv_agx::isa::Op::Iter)
     {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "kill" && *value != 0 {
@@ -2770,6 +2906,12 @@ fn build(
                 "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
             );
         }
+        let iterated = iter_kill_unread(&mut program);
+        if iterated > 0 {
+            log::debug!(
+                "apple/agx: {what} at {va:#x}: {iterated} iter with kill taken without it (G469, TR)"
+            );
+        }
         let derived = derivative_kill_unread(&mut program);
         if derived > 0 {
             log::debug!(
@@ -2797,15 +2939,31 @@ fn build(
     };
     let cf = match link {
         Link::Fragment {
-            cf_bindings, count, ..
+            cf_bindings,
+            count,
+            outputs,
+            halves,
+            ..
         } if count != 0 => read_cf_bindings(
             users,
             slot,
             fragment.usc_base.wrapping_add(cf_bindings),
             count,
+            outputs,
+            halves,
         )?,
         _ => (Vec::new(), false),
     };
+    // G460: a target that the background program did not show as sRGB would
+    // hold the linear colour.
+    if let (Link::Fragment { .. }, Some(rt)) = (
+        &link,
+        background::srgb_in_tile(&program, targets, tile).first(),
+    ) {
+        return Err(format!(
+            "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
+        ));
+    }
     // GZ24: a texture at a computed offset is the probe form until the
     // draw's probe has run, then the table of the descriptors it found.
     // GD38 (GZ33w): the name a refusal of its table takes.
@@ -2844,9 +3002,11 @@ fn build(
             layer,
             clip,
             outputs,
+            halves,
             position,
         } => Bindings {
             position,
+            uvs_halves: halves,
             uvs_point_size: point_size,
             uvs_layer: layer,
             uvs_clip: clip,
@@ -2858,10 +3018,12 @@ fn build(
         Link::Fragment {
             point_coord,
             outputs,
+            halves,
             zs_tests,
             ..
         } => Bindings {
             zs_tests,
+            uvs_halves: halves,
             point_coord,
             // GZ28y: a binding past the vertex shader's UVS reads 0.
             uvs_outputs: outputs,

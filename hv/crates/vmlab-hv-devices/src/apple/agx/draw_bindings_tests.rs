@@ -213,6 +213,32 @@ fn coefficient_source_2_binds_the_point_coordinate() {
     }
 }
 
+/// G464 (card #3027): the slots after the 32-bit ones are 16-bit varyings. They
+/// go to the indices after the words of the UVS, and a table that disagrees
+/// with the counts of the draw is refused, as is a binding of both kinds.
+#[test]
+fn slots_after_the_32_bit_ones_are_16_bit_varyings() {
+    use super::draw::{cf_bindings_of, place_half_varyings};
+    // The position's w, two 32-bit components at slot 1 and four halves at 3.
+    let mut raw = vec![0u8; 4];
+    raw.extend(cf_entry(0, 0, 0, 1, 0x3));
+    raw.extend(cf_entry(0, 1, 1, 2, 0x7));
+    raw.extend(cf_entry(0, 3, 3, 4, 0x7));
+    let place = |words, first, count| {
+        let (mut bindings, _) = cf_bindings_of(&raw).unwrap();
+        place_half_varyings(&mut bindings, false, words, 8, first, count)
+            .map(|()| bindings.iter().map(|b| b.slot).collect::<Vec<_>>())
+    };
+    // A UVS of 8 words: the position, two floats and two words of halves.
+    assert_eq!(place(3, 6, 4).unwrap(), [0, 4, 8]);
+    let e = place(4, 6, 4).unwrap_err();
+    assert!(e.contains("have 4 32-bit slots"), "{e}");
+    let e = place(3, 6, 3).unwrap_err();
+    assert!(e.contains("16-bit varyings 0 to 3, of 3"), "{e}");
+    let e = place(2, 5, 6).unwrap_err();
+    assert!(e.contains("across the first 16-bit varying at 5"), "{e}");
+}
+
 /// GZ30e (N2 of #1976): a flat point coordinate or primitive ID names no
 /// provoking vertex, so it counts toward neither the first vertex nor the
 /// last, and a shade model of another vertex is no refusal for it. Flat
@@ -830,4 +856,41 @@ fn only_a_draw_of_points_has_a_point_size() {
     }
     let lines = of(PolygonMode::Line);
     assert_eq!(point_size_index(Topology::Triangles, &lines, 8), None);
+}
+
+/// G471 (card #3027), mark TR: the word that the size of an index list names
+/// is read, and nothing past it. Without a page behind the size, which is
+/// how Mesa's whole range may end, the rest is 0 as before. The indices are
+/// our own: two triangles of 16 bits, 12 bytes, whose size word is 8.
+#[test]
+fn the_last_word_that_the_size_of_an_index_list_names_is_read() {
+    use super::draw;
+    use super::vdm::Indices;
+    let memory: Vec<u8> = [0u16, 1, 2, 1, 3, 2, 7, 7]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let run = |bytes: u64, need: usize, mapped: usize| {
+        let i = Indices {
+            va: 0x1000,
+            bytes,
+            size: 2,
+            restart: false,
+        };
+        draw::read_indices(i, need, |va, out| {
+            let at = (va - 0x1000) as usize;
+            let from = memory[..mapped].get(at..at + out.len()).ok_or("a fault")?;
+            out.copy_from_slice(from);
+            Ok::<_, &str>(())
+        })
+    };
+    assert_eq!(run(8, 12, 16).unwrap(), memory[..12]);
+    let mut short = memory[..12].to_vec();
+    short.extend([0; 4]);
+    assert_eq!(run(8, 16, 16).unwrap(), short);
+    // The size alone, a list that ends before it, and a page that ends there.
+    assert_eq!(run(12, 12, 12).unwrap(), memory[..12]);
+    assert_eq!(run(12, 4, 12).unwrap(), memory[..4]);
+    assert_eq!(run(12, 16, 12).unwrap(), short);
+    assert_eq!(run(16, 16, 12), Err("a fault"));
 }
