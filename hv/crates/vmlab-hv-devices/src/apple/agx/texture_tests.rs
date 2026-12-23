@@ -803,7 +803,7 @@ pub(super) fn two_planes(first: u64, second: u64) -> Vec<u8> {
 /// stride are in the extended word. Every other form is refused by name.
 #[test]
 fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
-    use super::texture::second_plane;
+    use super::texture::{self, YCbCr, second_plane};
     let raw = two_planes(0x15_0000_0040, 0x15_0000_4000);
     let t = decode_texture(&raw).unwrap();
     assert_eq!((t.shape.linear_stride, t.shape.layers), (32, 1));
@@ -819,6 +819,15 @@ fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
     super::cmdbuf::set_bits(&mut set, 185, 1, 1);
     assert_eq!(decode_texture(&set).as_ref(), Ok(&t));
     assert_eq!(second_plane(&set, &t), second_plane(&raw, &t));
+    // G468: the conversion to RGB moves no plane, and one that no picture
+    // showed is refused.
+    for (v, ycbcr) in [(0, YCbCr::Planes), (1, YCbCr::Full), (4, YCbCr::Video)] {
+        super::cmdbuf::set_bits(&mut set, 180, 4, v);
+        let with = decode_texture(&set).unwrap();
+        assert_eq!(texture::ycbcr(with.kind), Ok(ycbcr));
+        assert_eq!(Texture { kind: 0, ..with }, t);
+        assert_eq!(second_plane(&set, &with), second_plane(&raw, &t));
+    }
     // One plane has no second.
     let one = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
     assert_eq!(second_plane(&encode_texture(&one), &one), Ok(None));
@@ -831,7 +840,9 @@ fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
         (108, 1, 1, "of a type other than unorm"),
         (28, 14, 14, "of an odd width or height"),
         (42, 14, 4, "of an odd width or height"),
-        (180, 1, 1, "with bit 180 set, past its second stride"),
+        (180, 4, 2, "with the conversion 2"),
+        (180, 4, 5, "with the conversion 5"),
+        (180, 4, 8, "with the conversion 8"),
         (184, 1, 1, "with bit 184 set, past its second stride"),
         (186, 1, 1, "with bit 186 set, past its second stride"),
         (191, 1, 1, "with bit 191 set, past its second stride"),

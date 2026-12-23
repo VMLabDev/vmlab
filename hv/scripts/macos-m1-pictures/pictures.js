@@ -309,8 +309,10 @@ S.yuv_planes = () => {
   const s = surface(0x34323076, [[64, 1], [32, 2]]), out = shared("rgba8", 64);
   commands(c => { const t = planes(c, s); pass(c, [[out, "rgba8"]], [{ f: "f_yuv", textures: t }]); }); return read(out, "rgba8", 64, 64);
 };
-S.yuv_two_plane = () => {
-  const s = surface(0x34323076, [[64, 1], [32, 2]]), out = shared("rgba16f", 64), t = texture("yuv8", 64, 64, { surface: s, storage: 0, usage: 1 });
+// One texture of both planes: the GPU makes RGB of it, by the range that the format of the surface names. An attachment of
+// Core Video that names another matrix changes nothing here
+for (const [name, code] of [["yuv_two_plane", 0x34323076], ["yuv_two_plane_full", 0x34323066]]) S[name] = () => {
+  const s = surface(code, [[64, 1], [32, 2]]), out = shared("rgba16f", 64), t = texture("yuv8", 64, 64, { surface: s, storage: 0, usage: 1 });
   commands(c => { planes(c, s); }); commands(c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])); return read(out, "rgba16f", 64, 64);
 };
 S.surface_bgra8 = () => {

@@ -122,7 +122,9 @@ pub fn element(channels: u64) -> Option<Element> {
 pub struct Texture {
     pub dimension: Dimension,
     /// The raw `Channels` and `Type`: the host format is chosen from them
-    /// with the swizzle and sRGB by the renderer.
+    /// with the swizzle and sRGB by the renderer. Of [`PLANES_420`], whose
+    /// `Type` is 0, `kind` is what the GPU makes of the two planes
+    /// ([`ycbcr`]).
     pub channels: u64,
     pub kind: u64,
     /// The `Channel` of each of R, G, B and A: 0 to 3 a component, 4 one,
@@ -215,6 +217,33 @@ pub fn buffer_elements(descriptor: &[u8], t: &Texture) -> Option<u64> {
     buffer.then(|| size + s.get("Buffer offset (sw)"))
 }
 
+/// G468 (card #3027), mark TR: what the GPU makes of a texture of two planes
+/// ([`PLANES_420`]), by the four bits behind the stride of its second plane.
+/// With 0 a program gets the bytes of the planes. With the others it gets
+/// RGB, of the public matrix of BT.601: seen in the pictures `yuv_two_plane*`
+/// of `hv/scripts/macos-m1-pictures`, which are our own, against those of a
+/// real M1. Any other value is refused by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum YCbCr {
+    Planes,
+    /// Luma and chroma of 0 to 255.
+    Full,
+    /// Luma of 16 to 235 and chroma of 16 to 240.
+    Video,
+}
+
+/// [`YCbCr`] by the value of its bits, which `Texture::kind` holds.
+pub fn ycbcr(value: u64) -> Result<YCbCr, String> {
+    match value {
+        0 => Ok(YCbCr::Planes),
+        1 => Ok(YCbCr::Full),
+        4 => Ok(YCbCr::Video),
+        v => Err(format!(
+            "two planes with the conversion {v}, of which no colours are known (G468)"
+        )),
+    }
+}
+
 /// The address and the layout of the second plane of `t`, whose descriptor
 /// is `descriptor`, when its `Channels` names two ([`is_planar`]).
 ///
@@ -243,8 +272,9 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
         return Ok(Some((bits(128, 36) << 4, tree)));
     }
     // G84 (card #2943, TR, Q9 = O1): bit 185 is set in all those launches,
-    // the only bit past the stride, and no public source names it.
-    if let Some(bit) = (180..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
+    // the only bit past the stride, and no public source names it. The bits
+    // before 184 are those of [`ycbcr`].
+    if let Some(bit) = (184..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
         return Err(format!(
             "a texture of two planes with bit {bit} set, past its second stride (G52)"
         ));
@@ -477,7 +507,13 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let texture = Texture {
         dimension,
         channels,
-        kind: s.get("Type"),
+        kind: if planes {
+            let conversion = super::cmdbuf::bits(bytes, 180, 4);
+            ycbcr(conversion).map_err(name)?;
+            conversion
+        } else {
+            s.get("Type")
+        },
         swizzle,
         srgb: s.flag("sRGB"),
         first_level,
