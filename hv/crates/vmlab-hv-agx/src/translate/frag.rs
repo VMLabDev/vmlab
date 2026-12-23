@@ -185,7 +185,12 @@ pub(super) struct FragState {
 /// G166 (card #2973), mark TR: also those where a texture sample wrote the
 /// whole pair last. The window server's program has the colour it sampled
 /// there, which is no place, so the load does not read the pair, as G17
-/// found for a store. A pair that anything else wrote stays refused.
+/// found for a store. G367 (card #3002), mark TR: an iterator is taken as
+/// the sample is, because an interpolated float is no place either. G379 (card
+/// #3002), mark TR: so is one instruction that wrote the pair as one register
+/// of 32 bits or more, which is no pair of 16-bit coordinates: the login
+/// window's program has the low half of an address there. A pair that anything
+/// else wrote stays refused.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -201,11 +206,17 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
                     .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
             })
         };
-        !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && [0, 1]
-                .map(last)
+        let wide = |i: &Instr| {
+            i.dests
                 .iter()
-                .all(|i| i.is_some_and(|i| i.op == Op::Smpf))
+                .any(|d| d.kind == Kind::Reg && d.size > 16 && d.halves().any(|h| h == 0))
+        };
+        let pair = [0, 1].map(last);
+        !code[..n].iter().any(|i| flow::is_flow(i.op))
+            && (pair
+                .iter()
+                .all(|i| i.is_some_and(|i| matches!(i.op, Op::Smpf | Op::Iter | Op::Iterproj)))
+                || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {
@@ -373,7 +384,9 @@ impl Tx<'_> {
             if !(2..=3).contains(&c) || projected {
                 return Err(format!("component {c} of the position"));
             }
-            if !matches!(at, Where::Center) {
+            // G371 (card #3002): with one sample a pixel, the centroid and
+            // the sample are at the centre.
+            if !matches!(at, Where::Center) && self.bindings.samples > 1 {
                 return Err("the position away from the centre".into());
             }
             return Ok(self.frag_coord_component(c));
@@ -734,7 +747,7 @@ impl Tx<'_> {
                 .iter()
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
-                .unwrap_or_else(|| self.integer_class(ins.modifier("format").unwrap_or(0), rt));
+                .unwrap_or_else(|| self.load_class(ins.modifier("format").unwrap_or(0), rt));
             self.load_tile(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;
         }
@@ -848,7 +861,7 @@ impl Tx<'_> {
         self.raw_halves(ins.modifier("format").unwrap_or(0), rt, dest.size)?;
         let class = match self.outputs.get(&rt) {
             Some((_, c)) => *c,
-            None => self.integer_class(ins.modifier("format").unwrap_or(0), rt),
+            None => self.load_class(ins.modifier("format").unwrap_or(0), rt),
         };
         let out = self.output(rt, class)?;
         let texel = self.m.emit(op::LOAD, &vec4(class), &[out]);
@@ -921,13 +934,7 @@ impl Tx<'_> {
             ));
         }
         self.raw_halves(format, rt, dest.size)?;
-        // G283 (card #2997): a raw `i16` load of a tile of 16-bit floats is
-        // the halves themselves ([`Self::raw_halves`]), as its store is.
-        let class = if self.is_raw_half(format, rt) {
-            Class::Float
-        } else {
-            self.integer_class(format, rt)
-        };
+        let class = self.load_class(format, rt);
         let int = Type::Int {
             width: 32,
             signed: true,

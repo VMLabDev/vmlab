@@ -443,6 +443,69 @@ fn the_fill_takes_the_audio_property_off_both_dcp_nodes() {
     );
 }
 
+/// G363 (card #3002): the audio converters go whole, the control node on
+/// the I2C bus with the data node below the I2S cluster, on a machine with
+/// and without `gpu`, and the buses and the clusters with their other
+/// children stay. The properties are made up.
+#[test]
+fn the_fill_takes_the_audio_converters_out_with_their_control_nodes() {
+    const CONTROLS: [(&str, &str); 2] = [
+        ("i2c1", "audio-tas5770L-speaker"),
+        ("i2c2", "audio-codec-output"),
+    ];
+    const LEAVES: [(&str, &str, &str); 4] = [
+        ("mca0", "mca0a", "audio-loopback"),
+        ("mca1", "mca1a", "audio-tas5770L-speaker"),
+        ("mca3", "mca3a", "audio-codec-output"),
+        ("mca3", "mca3b", "audio-codec-input"),
+    ];
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    for cluster in ["mca0", "mca1", "mca3"] {
+        let mut node = Node::new(cluster).u32("made-up", 1);
+        for (_, port, leaf) in LEAVES.iter().filter(|(c, _, _)| *c == cluster) {
+            node = node.with(
+                Node::new(port)
+                    .u32("made-up", 2)
+                    .with(Node::new(leaf).u32("made-up", 3))
+                    .with(Node::new("made-up-child").u32("made-up", 4)),
+            );
+        }
+        *arm_io = arm_io.clone().with(node);
+    }
+    for (bus, control) in CONTROLS {
+        let bus = tree.root.at_mut(&format!("/arm-io/{bus}")).unwrap();
+        *bus = bus
+            .clone()
+            .with(Node::new(control).u32("made-up", 5))
+            .with(Node::new("made-up-child").u32("made-up", 6));
+    }
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    for machine in [inputs(), headless] {
+        let filled = fill(&tree, &machine).unwrap();
+        for (bus, control) in CONTROLS {
+            let node = filled.tree.at(&format!("/arm-io/{bus}")).unwrap();
+            assert!(node.child(control).is_none(), "{bus}/{control}");
+            assert!(node.child("made-up-child").is_some());
+            let gone = format!("/arm-io/{bus}/{control}");
+            assert!(filled.removed.iter().any(|(p, _)| *p == gone));
+        }
+        for (cluster, port, leaf) in LEAVES {
+            let path = format!("/arm-io/{cluster}/{port}");
+            let node = filled.tree.at(&path).unwrap();
+            assert!(node.child(leaf).is_none(), "{path}/{leaf}");
+            assert!(node.child("made-up-child").is_some());
+            assert_eq!(node.property("made-up"), Some(&2u32.to_le_bytes()[..]));
+            let gone = format!("{path}/{leaf}");
+            let (_, reason) = filled.removed.iter().find(|(p, _)| *p == gone).unwrap();
+            assert!(reason.contains("G363"));
+        }
+    }
+}
+
 /// A made-up tree with the CPUs of an M1: eight, `cpu-id` 0 to 7, CPUs 0
 /// to 3 of cluster 0 (E) and 4 to 7 of cluster 1 (P), as vmlab-hv's
 /// machine numbers them (`apple/cpu.rs`, from Asahi's tree of the M1);
