@@ -46,9 +46,13 @@ impl Video {
     pub(crate) fn accelerated(&self) -> bool {
         matches!(self, Self::Virtio(device) if device.lock().accelerated())
     }
-    pub(crate) fn poll_scanout(&self) -> bool {
+    /// Whether to capture a frame now. `watched`: a client wants frames.
+    pub(crate) fn poll_scanout(&self, watched: bool) -> bool {
         match self {
-            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) | Self::Apple(_) => true,
+            Self::Standard(_) | Self::Cirrus(_) | Self::Raspi(_) => true,
+            // A capture reads the whole picture, 8 MiB, through the cache
+            // that the emulated CPUs need for their code (card #3008).
+            Self::Apple(_) => watched,
             Self::Virtio(device) => device.lock().poll_scanout(),
             Self::Gpu(device) => device.lock().poll_scanout(),
         }
