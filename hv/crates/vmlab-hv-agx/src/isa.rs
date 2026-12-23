@@ -2087,7 +2087,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // Mesa's GL driver fetches a vertex attribute (GF13, GF14).
         Spec::new(Op::Load, "load", (6, 8))
             .exact("0:6", "0000101")
-            .exact("26 46", "11")
+            // G368 (card #3002, TR, Q9 = O1): bit 26, which Mesa's table
+            // holds at 1 with no name and the applegpu documentation lists
+            // as `u1`, is clear in fragment shaders of the setup.
+            .exact("46", "1")
+            .unread("26")
             .dest(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
             .src(Memindex, "20:23 32:35 56:63 24 25")
@@ -2927,6 +2931,23 @@ mod tests {
             "a181004000002000",
             53,
         );
+    }
+
+    #[test]
+    fn a_load_with_bit_26_clear_is_that_load() {
+        // G368 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002f1. The word is Mesa's, of the corpus, with that bit
+        // cleared. Bit 28 stays refused.
+        taken_unread(
+            "0516080480c10000",
+            "0516080080c10000",
+            "0516081480c10000",
+            28,
+        );
+        // `store`, in which no run showed the bit clear, does not take it.
+        assert!(decode_one(&hex("4516080480c10000"), 0).is_ok());
+        assert!(decode_one(&hex("4516080080c10000"), 0).is_err());
     }
 
     #[test]
