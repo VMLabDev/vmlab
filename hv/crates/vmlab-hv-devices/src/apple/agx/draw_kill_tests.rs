@@ -81,3 +81,34 @@ fn iter_with_kill_is_not_taken() {
     assert_eq!(draw::iterproj_kill_unread(&mut p), 0);
     assert_eq!(p.main[0].modifier("kill"), Some(1));
 }
+
+/// G370 (card #3002, GPU YC26, question 29 = O1 of the operator), mark TR:
+/// `dfdx` and `dfdy` with their `kill` flag (bit 46) in a draw's fragment
+/// shader are taken without it. The words are `dfdx r0l, u0l.neg` and
+/// `dfdy r0l, $r0l, sat` of Mesa's corpus in their 6-byte form (bit 15),
+/// with and without that bit.
+#[test]
+fn a_derivative_with_kill_in_a_draw_is_that_derivative_without_it() {
+    for (plain, kill, op) in [
+        ("0a8000490000", "0a8000490040", Op::Dfdx),
+        ("4a8080600000", "4a8080600040", Op::Dfdy),
+    ] {
+        let mut killing = program(&format!("{kill}{STOP}"));
+        let plain = program(&format!("{plain}{STOP}"));
+        assert_eq!(killing.main[0].op, op);
+        assert_eq!(killing.main[0].modifier("kill"), Some(1));
+        assert_eq!(plain.main[0].modifier("kill"), Some(0));
+        // Untaken, the translation refuses it by name.
+        let e = translate(&killing, Stage::Fragment, &bindings()).unwrap_err();
+        assert!(e.to_string().contains("kill"), "{e}");
+        assert_eq!(draw::derivative_kill_unread(&mut killing), 1);
+        let (a, b) = (&killing.main[0], &plain.main[0]);
+        assert_eq!(
+            (a.op, &a.dests, &a.srcs, &a.imms, &a.mods),
+            (b.op, &b.dests, &b.srcs, &b.imms, &b.mods)
+        );
+        let of = |p: &Program| translate(p, Stage::Fragment, &bindings()).map(|t| t.spirv);
+        assert_eq!(of(&killing).unwrap(), of(&plain).unwrap());
+        assert_eq!(draw::derivative_kill_unread(&mut killing), 0);
+    }
+}

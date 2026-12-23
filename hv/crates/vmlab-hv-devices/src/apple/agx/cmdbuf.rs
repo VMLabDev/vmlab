@@ -53,7 +53,11 @@ pub use super::cmdbuf_table::*;
 ///   PowerVR does not name). The operator's answer to question 19 takes
 ///   them in a draw of rectangles, and `draw::check_rectangles` refuses
 ///   [`RECTANGLE_CULL_2`] in any other.
+/// - `CDM Launch Word 1` bit 0 (G381): set in launches of a session of
+///   macOS (card #3002, GPU YC26, run c3002f4), below the `Pipeline` of the
+///   word. Q9 = O1's rule: ignored.
 pub static UNREAD: &[(&str, u32)] = &[
+    ("CDM Launch Word 1", 0),
     ("Cull 2", 3),
     ("Cull 2", 7),
     ("Cull 2", 8),

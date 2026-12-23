@@ -1025,8 +1025,17 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
     // The command of a shutdown (card #2962), which the trace does not have.
     let (reply, sequence) = send(&mut sep, SKS_SHUTDOWN).expect("an answer");
     assert_eq!(reply, (SKS_ENDPOINT, 0x9b, sequence, 0, 0));
+    // The command of a password (card #3002, G372) fails: no key is kept.
+    let (reply, sequence) = send(&mut sep, SKS_PASSWORD).expect("an answer");
+    assert_eq!(reply, (SKS_ENDPOINT, 0xc2, sequence, 0xff, 0));
+    // So do those of the setup's authorization (card #3002, G369) and
+    // those of a login (G380).
+    for command in SKS_SETUP.into_iter().chain(SKS_LOGIN) {
+        let (reply, sequence) = send(&mut sep, command).expect("an answer");
+        assert_eq!(reply, (SKS_ENDPOINT, command | 0x80, sequence, 0xff, 0));
+    }
     // Another command that the trace does not have gets no answer.
-    assert_eq!(send(&mut sep, 0x01), None);
+    assert_eq!(send(&mut sep, 0x02), None);
 }
 
 #[test]
@@ -1062,7 +1071,7 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
         message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1),
         message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
-        message(0x12, 1, 0, 0, 0),
+        message(0x12, 2, 0, 0, 0),
         message(0x13, 2, 0, 0, 0x100),
         message(0x00, 1, 0x6, 0x13, 0),
     ];
