@@ -921,7 +921,13 @@ impl Tx<'_> {
             ));
         }
         self.raw_halves(format, rt, dest.size)?;
-        let class = self.integer_class(format, rt);
+        // G283 (card #2997): a raw `i16` load of a tile of 16-bit floats is
+        // the halves themselves ([`Self::raw_halves`]), as its store is.
+        let class = if self.is_raw_half(format, rt) {
+            Class::Float
+        } else {
+            self.integer_class(format, rt)
+        };
         let int = Type::Int {
             width: 32,
             signed: true,

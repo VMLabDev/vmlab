@@ -1133,3 +1133,57 @@ fn an_i16_store_into_a_half_float_target_writes_the_floats_of_its_bits() {
     let e = translate(&from_parts(&hex(&wide), None).unwrap(), Stage::Fragment, &b).unwrap_err();
     assert!(e.to_string().contains("with 32-bit registers"), "{e}");
 }
+
+/// Stop G283 (card #2997): a raw `i16` load at a place of the tile of a
+/// target whose tile holds 16-bit floats reads the copy of the target as
+/// floats, and the registers hold the halves. In another target it stays an
+/// integer load. The program is that of the renderer's test of G86: the
+/// pixel's place in its tile, the load there and a store of it, here both
+/// of `i16` and the store into the second target at tile offset 8.
+#[test]
+fn an_i16_load_at_a_place_of_a_half_float_tile_reads_its_halves() {
+    let main = [
+        "480c0000",
+        "72003000",
+        "72023100",
+        "49900001fc0480000000",
+        "09100081f0fc0003",
+        "8800",
+    ];
+    let program = from_parts(&hex(&main), None).unwrap();
+    let mut b = bindings(Vec::new());
+    b.tile = vec![(0, 0), (8, 1)];
+    b.tile_place = Some(crate::translate::TilePlace {
+        tile: (32, 16),
+        target: (64, 64),
+    });
+    let class = |b: &Bindings| {
+        let t = translate(&program, Stage::Fragment, b).unwrap();
+        t.interface.tile_copies[0].class
+    };
+    assert_eq!(class(&b), Class::Uint);
+    b.half_targets = vec![0, 1];
+    assert_eq!(class(&b), Class::Float);
+
+    let texel = [1.0f32, -2.0, 0.5, 65504.0];
+    let fetch = |_, x, y, _| {
+        assert_eq!((x, y), (37, 21), "the pixel itself");
+        texel.map(f32::to_bits)
+    };
+    let env = Env {
+        frag_coord: [37.5, 21.5, 0.5, 1.0],
+        sample_id: 0,
+        invocation: [37, 21, 0],
+        uniforms: &[0; 16],
+        fetch: &fetch,
+        read: &|_, _, _, _| [0; 4],
+        inputs: &input,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &[],
+        memory: &exec::no_memory,
+    };
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
+    assert_eq!(out.map(f32::from_bits), texel);
+}

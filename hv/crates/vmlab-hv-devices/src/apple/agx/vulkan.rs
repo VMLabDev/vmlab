@@ -3164,8 +3164,8 @@ fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, but for the one conversion at load and
-/// store that [`Format::host_swaps`] names, or `None` where the renderer
+/// bytes of the guest's in memory, but for the two conversions at load and
+/// store ([`Format::to_host`]), or `None` where the renderer
 /// has none.
 ///
 /// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
@@ -3233,6 +3233,8 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             Some(F::R16G16_SINT),
             Some(F::R16G16_SFLOAT),
         ),
+        // G281: `Format::to_host` makes the half floats.
+        (R16G16B16A16, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         (R16G16B16A16, _, _) => by_kind(
             Some(F::R16G16B16A16_UNORM),
             Some(F::R16G16B16A16_SNORM),

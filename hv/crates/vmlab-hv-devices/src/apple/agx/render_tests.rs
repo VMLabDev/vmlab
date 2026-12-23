@@ -1355,6 +1355,34 @@ fn a_clear_of_a_target_of_two_planes_arrives_in_both() {
     }
 }
 
+/// G281 (card #2997), mark D for the raw halves of the clear: the same
+/// clear into a target of the wide extended range format. Each half arrives
+/// as the nearest number of ten bits above six zeros, blue first, the
+/// colour clamped to the range of the format and the alpha to 1.
+#[test]
+fn a_clear_of_a_target_of_the_wide_extended_range_format_arrives_as_its_numbers() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 8 };
+    let (channels, bgra) = (values::R16G16B16A16, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // [`HALVES`] are 1, -2, a third and the largest half: a third of 510 is
+    // 170 above the 384 of zero.
+    let expected = [554, 0, 894, 894].map(|n: u16| n << 6);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            assert_eq!(halves_at(&scene, x, y), expected, "({x}, {y})");
+        }
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:
