@@ -383,6 +383,9 @@ pub(super) struct KeptImages {
     pub(super) limit: usize,
     /// [`RECORD_FROM_BYTES`], another in a test: `usize::MAX` for no record.
     pub(super) record_from: usize,
+    /// The new images that a test has refused.
+    #[cfg(test)]
+    pub(super) refuse: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for KeptImages {
@@ -391,6 +394,8 @@ impl Default for KeptImages {
             list: Vec::new(),
             limit: MAX_KEPT_IMAGE_BYTES,
             record_from: RECORD_FROM_BYTES,
+            #[cfg(test)]
+            refuse: Default::default(),
         }
     }
 }
@@ -882,7 +887,7 @@ impl<'a> Dispatches<'a> {
             .miptree()
             .map_err(what)?
             .through_level(u.image.level);
-        let (extent, layers) = u.image.extent(&tree);
+        let (_, layers) = u.image.extent(&tree);
         let (_, len) = u.image.view_range(&tree);
         if self.image_bytes + len > MAX_JOB_IMAGE_BYTES {
             return Err(what(format!(
@@ -2235,6 +2240,15 @@ impl Gpu {
         tree: &Miptree,
         span: u64,
     ) -> VkResult<HostImage> {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let refuse = &self.kept_images.refuse;
+            if refuse.load(Relaxed) != 0 {
+                refuse.fetch_sub(1, Relaxed);
+                return Err("no memory for an image (a test)".into());
+            }
+        }
         let (extent, layers) = u.image.extent(tree);
         let (_, len) = u.image.view_range(tree);
         // SAFETY: the function's contract: handles of this live device and
