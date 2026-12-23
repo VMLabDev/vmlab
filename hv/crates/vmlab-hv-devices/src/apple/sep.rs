@@ -138,6 +138,11 @@
 //!   x2b, x2c) reached the agent. Not modelled: the xART manager's fetch,
 //!   which the SEP leads with data the trace does not have (MC12h K2), and
 //!   the six messages that the key store sends by itself.
+//! - **A key store command that no text and no trace has (mark D, card
+//!   #3021).** It fails with [`SKS_FAILED`], and one warning names its number
+//!   the first time it comes. The real SEP answered each of the 104 requests
+//!   of MC12h, and without an answer the kernel panics about 100 s later. The
+//!   model keeps no keys, so "failed" is true of it.
 //! - **The sleep and the shutdown (T5, T6; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
 //!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
@@ -148,7 +153,7 @@
 //! - **Every other message** gets a log line with its endpoint and the
 //!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
 //!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
-//!   item 3; the SEP's protocol has no error answer in any text): the
+//!   item 3; no text has an error answer for another endpoint): the
 //!   model does not guess what a SEP would say. That holds for a request
 //!   of the boot conversation in a stage that no text shows it in.
 //! - Replies that find I2A full wait in the device and follow as the
@@ -332,10 +337,15 @@ pub const PNON_ENDPOINT: u8 = 0x15;
 pub const SKDL_ENDPOINT: u8 = 0x17;
 pub const SKS_ENDPOINT: u8 = 0x12;
 
-/// The key store's command that the 13.5 kernel sends once, 1 s after the
-/// request for a shutdown (mark TR, card #2962, stop G143: a trace of
-/// boots, in no text that was found). Without an answer the power-off waits
-/// for the key store's driver until the kernel panics.
+/// The status with which the key store says that a command failed (MC12h T9:
+/// the real SEP's answer to 0x0a).
+pub const SKS_FAILED: u8 = 0xff;
+
+/// The key store's command that the 13.5 kernel sends 1 s after the request
+/// for a shutdown (mark TR, card #2962, stop G143: a trace of boots, in no
+/// text that was found), and also many times in the session of a user (card
+/// #3021). Without an answer the power-off waits for the key store's driver
+/// until the kernel panics.
 pub const SKS_SHUTDOWN: u8 = 0x1b;
 
 /// The key store's command that the 13.5 kernel sends when a password of an
@@ -768,16 +778,17 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
 /// which the key store says that a command is done.
 ///
 /// [`SKS_PASSWORD`], [`SKS_SETUP`] and [`SKS_LOGIN`] are not in the trace
-/// either: they take 0xff, the status of a command that failed.
+/// either: they take [`SKS_FAILED`].
 ///
-/// `None`: a command that none of them has.
+/// `None`: a command that none of them has. The model answers it with
+/// [`SKS_FAILED`] too, and warns (card #3021).
 pub fn key_store_status(command: u8) -> Option<u8> {
     Some(match command {
         SKS_SHUTDOWN | 0x09 | 0x10 | 0x22 | 0x2a | 0x32 | 0x41 | 0x44 | 0x47 | 0x48 | 0x4d => 0,
         0x04 | 0x19 => 0xfd,
         0x45 => 0xfe,
-        0x0a | SKS_PASSWORD => 0xff,
-        _ if SKS_SETUP.contains(&command) || SKS_LOGIN.contains(&command) => 0xff,
+        0x0a | SKS_PASSWORD => SKS_FAILED,
+        _ if SKS_SETUP.contains(&command) || SKS_LOGIN.contains(&command) => SKS_FAILED,
         _ => return None,
     })
 }
@@ -910,15 +921,13 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
         // The key store's own layout (MC12h T9): the command in the tag's
         // byte, answered with bit 7 set, the sequence in the type's byte,
         // kept, and the status in the parameter's byte.
-        SKS_ENDPOINT => key_store_status(message.tag).map(|status| {
-            vec![SepMessage {
-                endpoint: SKS_ENDPOINT,
-                tag: message.tag | 0x80,
-                kind: message.kind,
-                param: status,
-                data: 0,
-            }]
-        }),
+        SKS_ENDPOINT => Some(vec![SepMessage {
+            endpoint: SKS_ENDPOINT,
+            tag: message.tag | 0x80,
+            kind: message.kind,
+            param: key_store_status(message.tag).unwrap_or(SKS_FAILED),
+            data: 0,
+        }]),
         _ => None,
     }
 }
@@ -999,6 +1008,9 @@ pub struct Sep {
     unanswered: u64,
     /// The last message that got no reply, as the log line names it.
     last_unanswered: Option<SepMessage>,
+    /// The key store commands that failed because no text and no trace has
+    /// them: each is logged once.
+    unknown_commands: BTreeSet<u8>,
     /// Told `false` when the SEP goes to sleep and gates its own power
     /// domain, `true` when it wakes.
     power: Option<PowerHook>,
@@ -1016,6 +1028,7 @@ impl Sep {
             answered: 0,
             unanswered: 0,
             last_unanswered: None,
+            unknown_commands: BTreeSet::new(),
             power: None,
             id: id.into(),
         }
@@ -1040,6 +1053,12 @@ impl Sep {
     /// The last message of the AP that got a log line and no reply.
     pub fn last_unanswered(&self) -> Option<SepMessage> {
         self.last_unanswered
+    }
+
+    /// The key store commands that failed because the model does not know
+    /// them.
+    pub fn unknown_commands(&self) -> &BTreeSet<u8> {
+        &self.unknown_commands
     }
 
     /// Where the model is in its boot.
@@ -1086,6 +1105,18 @@ impl Sep {
                 continue;
             };
             self.answered += 1;
+            // The message that wakes a sleeping SEP only rings: it is no command.
+            if endpoint == SKS_ENDPOINT
+                && !asleep
+                && key_store_status(tag).is_none()
+                && self.unknown_commands.insert(tag)
+            {
+                log::warn!(
+                    "{}: the key store command {tag:#x} is not known: it fails with the status \
+                     {SKS_FAILED:#x}",
+                    self.id
+                );
+            }
             let up = replies.contains(&alive());
             let kinds: Vec<String> = replies
                 .iter()
