@@ -79,6 +79,8 @@ FLOATS = {"r16f", "rg16f", "rgba16f", "rgba32f", "rg11b10f"}
 LIMITS = [
     ("(solid|sample|read)_rg11b10f$", 0, 1 / 64, "the blue channel has 5 bits after the point, and the formats leave the rounding open"),
     ("solid_rgba16$", 32, 0, "the colour is a half float, whose own step near 0.9 is 32 of 65535"),
+    ("(sample|read)_bgra10xr$", 0, 1 / 510 + 1 / 2048, "the step of the format, whose 10 bits go from -0.75 to 1.25, and that of the half float"),
+    ("(sample|read)_bgra8s$", 0, 1 / 512, "the curve of sRGB is read out of 8 bits, and each GPU rounds it its own way"),
     ("solid_|sample_|read_|upload_|surface_|text_", 1, 1 / 1024,
      "one conversion of a constant: the last step of the format, or of a half float near 1. Smaller formats read back exactly"),
     ("fetch_|blend_|over_|layer_|kernel_|gradient|wide_|gamut_|vary_|attribute_|constant_|quad_swap|samples4", 2, 1 / 512,

@@ -200,7 +200,7 @@ function pass(c, targets, draws, o = {}) {
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
     if (w.constants) e.setFragmentBytesLengthAtIndex(w.constants.bytes, w.constants.length, 0);
     if (w.corners) e.setVertexBytesLengthAtIndex(w.corners.bytes, w.corners.length, 0);
-    if (w.indices) send(e, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", [u64(3), u64(6), u64(0), object(w.indices), u64(0)]);
+    if (w.indices) send(e, "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:", [u64(3), u64(6), u64(w.wide), object(w.indices), u64(0)]);
     else e.drawPrimitivesVertexStartVertexCount(4, 0, 4);
   }
   e.endEncoding;
@@ -278,10 +278,13 @@ for (const k in ATTRIBUTES) {
     return data(out);
   };
   S["attribute_" + k] = () => draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners() }]);
-  if (k == "half4") S.attribute_indexed = () => {
-    const i = data(new Uint16Array([0, 1, 2, 1, 3, 2])), buffer = dev.newBufferWithBytesLengthOptions(i.bytes, i.length, 0);
-    return draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners(), indices: buffer }]);
-  };
+  // Two triangles of an index buffer: of its exact size, with 20 bytes behind them, and in 32 bits
+  const QUAD = [0, 1, 2, 1, 3, 2];
+  for (const [name, list, type] of [["", new Uint16Array(QUAD), 0], ["_long", new Uint16Array([...QUAD, ...Array(10).fill(0)]), 0], ["_32", new Uint32Array(QUAD), 1]]) if (k == "half4")
+    S["attribute_indexed" + name] = () => {
+      const i = data(list), indices = dev.newBufferWithBytesLengthOptions(i.bytes, i.length, 0);
+      return draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners(), indices, wide: type }]);
+    };
 }
 S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([0.8, 0.3, 0.2, 1].map(half))) }]);
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
