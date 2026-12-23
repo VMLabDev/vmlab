@@ -2065,6 +2065,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Ldcf, "ldcf", (4, 8))
             .exact("0:7", "10100001")
+            // G361 (card #3002, TR, Q9 = O1): bit 46 of the 8-byte form,
+            // in the fragment shaders of the first window. Mesa's table
+            // and the applegpu documentation name it for `iter`
+            // (`elide`, no change of the result) and not for `ldcf`.
+            .unread("46")
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -2842,6 +2847,20 @@ mod tests {
             "028184f10384f1333043",
             "028184f10384f1333083",
             79,
+        );
+    }
+
+    #[test]
+    fn bit_46_of_ldcf_is_taken_unread() {
+        // G361 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the first window in the run c3002a1.
+        // The word is Mesa's: `ldcf r0_r1_r2, cf0`, with that bit set. Bit
+        // 47 stays refused.
+        taken_unread(
+            "a181004000000000",
+            "a181004000400000",
+            "a181004000800000",
+            47,
         );
     }
 
