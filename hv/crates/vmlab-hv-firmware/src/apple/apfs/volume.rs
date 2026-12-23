@@ -542,11 +542,17 @@ impl PhysExtent {
 pub type NamedValue = (Vec<u8>, Vec<u8>);
 
 /// An extended attribute's value (page 82): its bytes, or the data
-/// stream `(identifier, size, alloced_size)` that holds them.
+/// stream that holds them: its identifier, and `size`, `alloced_size` and
+/// `default_crypto_id` of its `j_dstream_t` (page 106).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum XattrData {
     Embedded(Vec<u8>),
-    Stream { id: u64, size: u64, alloced: u64 },
+    Stream {
+        id: u64,
+        size: u64,
+        alloced: u64,
+        default_crypto_id: u64,
+    },
 }
 
 /// The value of an extended attribute record, or why it is not one:
@@ -572,6 +578,7 @@ pub fn xattr_data(value: &[u8]) -> Result<XattrData, String> {
                 id: u64_at(data, 0),
                 size: u64_at(data, 8),
                 alloced: u64_at(data, 16),
+                default_crypto_id: u64_at(data, 24),
             })
         }
         _ => Err(format!(
