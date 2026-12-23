@@ -97,6 +97,17 @@
 //! progress, the swaps owed and the shared memory go, and the next
 //! `SET_SHMEM` starts a new conversation on the same display.
 //!
+//! What the DCP says without a message (phase macos-m1, card #2997, stop
+//! G220). Behind the channels, at +0x80000 of the shared memory ([`SHARED`]),
+//! the firmware keeps two words that the driver reads by itself: whether the
+//! display takes swaps, and the ID of the last swap it completed. A trace of
+//! a real DCP under m1n1's hypervisor has them: the first is 1 from the ack
+//! of `A401` on, before any `A472`, and the second has the ID of a swap when
+//! its `D589` arrives. T2's tracer (`hv/trace_dcp.py`) watches the same place
+//! and gives it no meaning, and no open driver reads it. With zeros there the
+//! 13.5 driver answers every wait for a swap with "no power", and the window
+//! server stops after its third swap.
+//!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
 //! swap. The display applies the last one to the blended frame
@@ -148,6 +159,10 @@ pub const ENDPOINT: u8 = 0x37;
 
 /// The size of the shared memory.
 pub const SHMEM_SIZE: u64 = 0x10_0000;
+
+/// Where the DCP keeps the two words that the driver reads without a
+/// message ([`Iomfb::share`]): behind the last channel's room.
+pub const SHARED: u64 = 0x8_0000;
 
 /// The coprocessor reads guest memory at a bus address: `false` when
 /// nothing is there.
@@ -653,6 +668,10 @@ pub struct IomfbState {
     /// The swaps accepted and not yet completed, the oldest first.
     #[serde(default)]
     owed: VecDeque<u32>,
+    /// The ID of the last swap that `D589` completed ([`SHARED`]), 0 before
+    /// the first.
+    #[serde(default)]
+    completed: u32,
     /// The callback sent on the asynchronous context and not yet acked: a
     /// `D589`, or one of `events`.
     #[serde(default)]
@@ -967,6 +986,7 @@ impl Iomfb {
             mode: self.state.mode,
             scene: self.state.scene.take(),
             swap_id: self.state.swap_id,
+            completed: self.state.completed,
             off: self.state.off,
             matrix: self.state.matrix,
             ..IomfbState::default()
@@ -1068,6 +1088,7 @@ impl Iomfb {
             mode: self.state.mode,
             scene: self.state.scene.take(),
             swap_id: self.state.swap_id,
+            completed: self.state.completed,
             off: self.state.off,
             matrix: self.state.matrix,
             quiet: false,
@@ -1118,6 +1139,18 @@ impl Iomfb {
         }
     }
 
+    /// The two words at [`SHARED`]: 1 while the display is on, and the ID of
+    /// the last completed swap. The trace has the 1 from the ack of `A401`
+    /// on, and no display that is off: the 0 for it is ours (mark D), after
+    /// the driver of a real machine, which answers "no power" then. With no
+    /// display connected nothing is written (mark D).
+    fn share(&self) {
+        if self.connected {
+            let words = [u32::from(self.powered()), self.state.completed];
+            self.write_at(SHARED, words.map(u32::to_le_bytes).as_flattened());
+        }
+    }
+
     /// A message of the AP on [`ENDPOINT`].
     pub fn receive(&mut self, rtkit: &mut Rtkit, message: u64) {
         match message & 0xf {
@@ -1131,6 +1164,7 @@ impl Iomfb {
                     mode: self.state.mode,
                     scene: self.state.scene.take(),
                     swap_id: self.state.swap_id,
+                    completed: self.state.completed,
                     off: self.state.off,
                     matrix: self.state.matrix,
                     ..IomfbState::default()
@@ -1583,6 +1617,10 @@ impl Iomfb {
                     log::info!("{}: booted, no display connected", self.name);
                 }
             }
+            // The words are there before the ack that lets the driver go on.
+            if frame.is(Call::StartSignal) || frame.is(Call::SetPowerState) {
+                self.share();
+            }
             rtkit.send_app(ENDPOINT, ack(frame.context));
             if frame.is(Call::BeforeIdle) {
                 self.state.quiet = true;
@@ -1655,20 +1693,20 @@ impl Iomfb {
         if std::mem::take(&mut self.state.called) && self.state.idles {
             return;
         }
-        self.complete(rtkit);
+        self.complete(rtkit, now);
     }
 
-    /// The oldest swap owed completes with `D589`.
-    fn complete(&mut self, rtkit: &mut Rtkit) {
+    /// The oldest swap owed completes with `D589` at `now` nanoseconds.
+    fn complete(&mut self, rtkit: &mut Rtkit, now: u64) {
         let id = self.state.owed.pop_front().unwrap();
-        let mut input = vec![0; scanout::COMPLETE_SIZE];
-        input[..4].copy_from_slice(&id.to_le_bytes());
-        input[scanout::COMPLETE_SHOWN] = 1;
+        let input = scanout::completion(id, now, self.mode().frame_ns());
         let mut callback = Outgoing::new(Callback::SwapComplete, input, 0);
         if self.lead.given() {
             callback = lead::sized(callback);
         }
         log::debug!("{}: swap {id} completes", self.name);
+        self.state.completed = id;
+        self.share();
         self.send_async(rtkit, callback);
     }
 

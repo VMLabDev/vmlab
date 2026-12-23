@@ -71,6 +71,13 @@ pub enum ChannelKind {
     Uint,
     Sint,
     Float,
+    /// G282 (card #2997): a number `n` of ten bits of an extended range
+    /// format that is the value `(n - 384) / 510`, as Apple's public
+    /// documentation of `MTLPixelFormat.bgra10_xr` gives it.
+    Extended,
+    /// The alpha of such a format: the same numbers, always clamped to 0
+    /// to 1.
+    ExtendedAlpha,
 }
 
 /// One channel of a texel: its kind, its bits, and its first bit from the
@@ -228,6 +235,12 @@ fn snorm_max(bits: u32) -> f32 {
     mask(bits - 1) as f32
 }
 
+/// The number of the value 0 in a channel of the extended range, the
+/// numbers from 0 to 1, and the largest number.
+const EXTENDED_ZERO: f32 = 384.0;
+const EXTENDED_ONE: f32 = 510.0;
+const EXTENDED_MAX: f32 = 1023.0;
+
 /// The largest finite value of the shared exponent format.
 const RGB9E5_MAX: f32 = 65408.0;
 const SRGB_LINEAR_TOP: f32 = 0.003_130_8;
@@ -253,6 +266,19 @@ mod model {
 
     pub fn unorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
         whole(clamp01(f) * unorm_max(bits), toward_zero) as u32
+    }
+
+    /// The number of an extended range channel, clamped to its ten bits (a
+    /// NaN is 0).
+    pub fn extended(f: f32, toward_zero: bool) -> u32 {
+        let x = f * EXTENDED_ONE + EXTENDED_ZERO;
+        let x = if x > 0.0 { x } else { 0.0 };
+        let x = if x < EXTENDED_MAX { x } else { EXTENDED_MAX };
+        whole(x, toward_zero) as u32
+    }
+
+    pub fn extended_back(n: u32) -> f32 {
+        (n as f32 - EXTENDED_ZERO) / EXTENDED_ONE
     }
 
     pub fn snorm(f: f32, bits: u32, toward_zero: bool) -> u32 {
@@ -473,7 +499,11 @@ impl TexelFormat {
     /// which no run showed.
     pub(super) fn check_toward_zero(&self) -> Result<(), String> {
         let rounds = |c: &Channel| match c.kind {
-            ChannelKind::Unorm | ChannelKind::Snorm => true,
+            // Mark D for the two of the extended range: no run showed them.
+            ChannelKind::Unorm
+            | ChannelKind::Snorm
+            | ChannelKind::Extended
+            | ChannelKind::ExtendedAlpha => true,
             ChannelKind::Float => c.bits == 32,
             ChannelKind::Uint | ChannelKind::Sint => false,
         };
@@ -510,6 +540,11 @@ impl TexelFormat {
                     }
                     if c.kind == ChannelKind::Float && !matches!(c.bits, 16 | 32) {
                         return Err(format!("a float channel of {} bits", c.bits));
+                    }
+                    if matches!(c.kind, ChannelKind::Extended | ChannelKind::ExtendedAlpha)
+                        && c.bits != 10
+                    {
+                        return Err(format!("an extended range channel of {} bits", c.bits));
                     }
                     let same = match c.kind {
                         ChannelKind::Uint => class == Class::Uint,
@@ -617,6 +652,10 @@ impl TexelFormat {
                             model::unorm(model::srgb(fl(m)), c.bits, self.toward_zero)
                         }
                         ChannelKind::Unorm => model::unorm(fl(m), c.bits, self.toward_zero),
+                        ChannelKind::Extended => model::extended(fl(m), self.toward_zero),
+                        ChannelKind::ExtendedAlpha => {
+                            model::extended(model::clamp01(fl(m)), self.toward_zero)
+                        }
                     } & mask(c.bits);
                     words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
                 }
@@ -658,6 +697,10 @@ impl TexelFormat {
                             let s = ((raw << (32 - c.bits)) as i32) >> (32 - c.bits);
                             let x = s as f32 / snorm_max(c.bits);
                             (if x > -1.0 { x } else { -1.0 }).to_bits()
+                        }
+                        ChannelKind::Extended => model::extended_back(raw).to_bits(),
+                        ChannelKind::ExtendedAlpha => {
+                            model::clamp01(model::extended_back(raw)).to_bits()
                         }
                         ChannelKind::Unorm => {
                             let x = raw as f32 / unorm_max(c.bits);
@@ -765,6 +808,29 @@ impl Tx<'_> {
         let x = self.fop(op::F_MUL, c, max);
         let x = self.whole(x, toward_zero);
         self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
+    }
+
+    /// [`model::extended`], step for step.
+    fn extended(&mut self, f: Id, toward_zero: bool) -> Id {
+        let one = self.f(EXTENDED_ONE);
+        let zero = self.f(EXTENDED_ZERO);
+        let x = self.fop(op::F_MUL, f, one);
+        let x = self.fop(op::F_ADD, x, zero);
+        let least = self.f(0.0);
+        let most = self.f(EXTENDED_MAX);
+        let x = self.fmax_to(x, least);
+        let x = self.fmin_to(x, most);
+        let x = self.whole(x, toward_zero);
+        self.m.emit(op::CONVERT_F_TO_U, &u32_type(), &[x])
+    }
+
+    /// [`model::extended_back`], step for step.
+    fn extended_back(&mut self, raw: Id) -> Id {
+        let x = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[raw]);
+        let zero = self.f(EXTENDED_ZERO);
+        let one = self.f(EXTENDED_ONE);
+        let x = self.fop(op::F_SUB, x, zero);
+        self.fop(op::F_DIV, x, one)
     }
 
     fn snorm(&mut self, f: Id, bits: u32, toward_zero: bool) -> Id {
@@ -1127,6 +1193,15 @@ impl Tx<'_> {
                             };
                             self.unorm(f, c.bits, format.toward_zero)
                         }
+                        ChannelKind::Extended => {
+                            let f = fl(self, m);
+                            self.extended(f, format.toward_zero)
+                        }
+                        ChannelKind::ExtendedAlpha => {
+                            let f = fl(self, m);
+                            let f = self.clamp01(f);
+                            self.extended(f, format.toward_zero)
+                        }
                     };
                     let k = self.u(mask(c.bits));
                     let bits = self.uop(op::BITWISE_AND, bits, k);
@@ -1200,6 +1275,15 @@ impl Tx<'_> {
                             let x = self.fop(op::F_DIV, x, max);
                             let neg = self.f(-1.0);
                             let x = self.fmax_to(x, neg);
+                            bits_of(self, x)
+                        }
+                        ChannelKind::Extended => {
+                            let x = self.extended_back(raw);
+                            bits_of(self, x)
+                        }
+                        ChannelKind::ExtendedAlpha => {
+                            let x = self.extended_back(raw);
+                            let x = self.clamp01(x);
                             bits_of(self, x)
                         }
                         ChannelKind::Unorm => {

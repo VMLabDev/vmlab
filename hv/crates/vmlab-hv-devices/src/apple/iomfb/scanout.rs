@@ -61,6 +61,27 @@ pub const COMPLETE_SIZE: usize = 0x6d7;
 /// shows them, and with 1 it leaves them mapped (found by tries, mark TR).
 /// Linux reads no field of the record but the swap ID.
 pub const COMPLETE_SHOWN: usize = 4;
+/// Where the input of `D589` has times of the AP's system counter, 64 bits
+/// each (the trace of a real DCP, card #2997): one of up to a frame before
+/// the callback, and two equal ones of the callback. No open text names
+/// them. The model gives the refresh before the one that completes the swap
+/// and the one that does (mark D).
+pub const COMPLETE_FRAME: usize = 0x27;
+pub const COMPLETE_TIMES: [usize; 2] = [0x37, 0x3f];
+
+/// The input of the `D589` of swap `id` at `now` nanoseconds of a machine
+/// whose frames take `frame` of them, the times in ticks of 24 MHz.
+pub fn completion(id: u32, now: u64, frame: u64) -> Vec<u8> {
+    let mut input = vec![0; COMPLETE_SIZE];
+    input[..4].copy_from_slice(&id.to_le_bytes());
+    input[COMPLETE_SHOWN] = 1;
+    let ticks = |ns: u64| ((u128::from(ns) * 24 / 1000) as u64).to_le_bytes();
+    input[COMPLETE_FRAME..][..8].copy_from_slice(&ticks(now.saturating_sub(frame)));
+    for at in COMPLETE_TIMES {
+        input[at..][..8].copy_from_slice(&ticks(now));
+    }
+    input
+}
 
 // `dcp_swap`, at the start of the request.
 const SWAP_ID: usize = 0x50;

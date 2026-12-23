@@ -5,12 +5,21 @@
 //! Source: Apple's public documentation of `MTLPixelFormat.bgr10_xr`: a
 //! channel of ten bits `n` is the value `(n - 384) / 510`, so that 384 is 0
 //! and 894 is 1. The alpha is the byte over 255.
+//!
+//! The wide form (stop G281, card #2997) is one 64-bit word: blue, green,
+//! red and alpha from the low bits up, each such a number in the high ten
+//! bits of 16, the six bits below it zeros. Source: Apple's public
+//! documentation of `MTLPixelFormat.bgra10_xr`, which also says that the
+//! alpha is always clamped to 0 to 1.
 
 use super::cmdbuf::half;
 
 /// The number of the value 0, and the numbers from 0 to 1.
 const ZERO: f32 = 384.0;
 const ONE: f32 = 510.0;
+
+/// The padding below a number of the wide form.
+const PADDING: u32 = 6;
 
 /// Red, green, blue and alpha of a pixel.
 pub fn rgba(word: [u8; 4], alpha: u8) -> [f32; 4] {
@@ -97,6 +106,28 @@ impl Tables {
         let word = u32::from(of(0).0) << 20 | u32::from(of(1).0) << 10 | u32::from(of(2).0);
         (word.to_le_bytes(), of(3).1)
     }
+
+    /// The half floats of a pixel of the wide form, in the order of its
+    /// channels in memory: blue, green, red and alpha.
+    pub fn wide_halves(&self, texel: [u8; 8]) -> [u8; 8] {
+        let texel = u64::from_le_bytes(texel);
+        let number = |n: u32| (texel >> (16 * n + PADDING)) as usize & 0x3ff;
+        let alpha = number(3).clamp(ZERO as usize, (ZERO + ONE) as usize);
+        let half = |n: u32, number: usize| u64::from(self.colour[number]) << (16 * n);
+        (half(0, number(0)) | half(1, number(1)) | half(2, number(2)) | half(3, alpha))
+            .to_le_bytes()
+    }
+
+    /// The pixel of the wide form nearest to four half floats, the inverse
+    /// of [`Tables::wide_halves`].
+    pub fn wide(&self, halves: [u8; 8]) -> [u8; 8] {
+        let halves = u64::from_le_bytes(halves);
+        let number = |n: u32| self.numbers[usize::from((halves >> (16 * n)) as u16)].0;
+        let alpha = number(3).clamp(ZERO as u16, (ZERO + ONE) as u16);
+        let texel = |n: u32, number: u16| u64::from(number) << (16 * n + PADDING);
+        (texel(0, number(0)) | texel(1, number(1)) | texel(2, number(2)) | texel(3, alpha))
+            .to_le_bytes()
+    }
 }
 
 /// `v`, of at most a magnitude of 2, as the nearest half float.
@@ -155,6 +186,41 @@ mod tests {
             }
             assert_eq!(tables.planes(texel), planes(floats(texel)), "{bits:#x}");
         }
+    }
+
+    /// Stop G281 (card #2997): the numbers of the documentation of the wide
+    /// form, 384 for 0, 639 for a half and 894 for 1, in the high ten bits
+    /// of each 16 with blue the lowest, every number of a colour channel
+    /// there and back, and the alpha clamped to 0 to 1 both ways.
+    #[test]
+    fn a_pixel_of_the_wide_form_comes_back_from_the_half_floats() {
+        let tables = Tables::get();
+        let texel = |bgra: [u16; 4]| -> [u8; 8] {
+            let mut out = [0; 8];
+            for (to, n) in out.as_chunks_mut::<2>().0.iter_mut().zip(bgra) {
+                *to = (n << 6).to_le_bytes();
+            }
+            out
+        };
+        assert_eq!(
+            floats(tables.wide_halves(texel([384, 639, 894, 894]))),
+            [0.0, 0.5, 1.0, 1.0]
+        );
+        for n in 0..=0x3ffu16 {
+            let there = texel([n, 0x3ff - n, n ^ 0x155, n.clamp(384, 894)]);
+            assert_eq!(tables.wide(tables.wide_halves(there)), there, "{n}");
+        }
+        assert_eq!(floats(tables.wide_halves(texel([0, 0, 0, 0])))[3], 0.0);
+        assert_eq!(floats(tables.wide_halves(texel([0, 0, 0, 1023])))[3], 1.0);
+        assert_eq!(
+            tables.wide(halves([0.0, 0.0, 0.0, 1.25])),
+            texel([384, 384, 384, 894])
+        );
+        assert_eq!(
+            tables.wide(halves([-0.5, 1.25, 1.0, -0.5])),
+            texel([129, 1022, 894, 384]),
+            "the colour keeps its extended range"
+        );
     }
 
     #[test]

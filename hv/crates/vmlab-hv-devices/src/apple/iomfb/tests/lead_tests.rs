@@ -559,7 +559,7 @@ fn linux_answers_every_callback_of_the_full_list() {
     assert_eq!(input.len() as u32, table::method("D589").unwrap().input);
     assert_eq!(le32(&input, 0), id);
     assert_eq!(input[scanout::COMPLETE_SHOWN], 1, "the swap was shown");
-    assert!(input[scanout::COMPLETE_SHOWN + 1..].iter().all(|b| *b == 0));
+    no_more_than_the_times(&input);
     assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
     assert_eq!(ap.asc.iomfb().unwrap().noted().count(), 0);
 }
