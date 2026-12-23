@@ -4937,3 +4937,75 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1607/`.
   Unicorn. The CPU core is not changed.
 
 The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
+
+## Card #2990 (2026-12-23): a `TLBI` drops a part of the jump cache
+
+- **The finding.** Every `TLBI` emptied the whole jump cache of the JIT. A
+  Debian 13 arm64 boot and a load of many processes on 4 vCPUs apply 5.5
+  million `TLBI` of a page and 110,000 of an ASID, about three quarters of
+  them from another vCPU, and 800 of everything. No guest here used a range.
+  Each emptying cost about 95 misses, and most of the pages named hold data.
+- **The change.**
+  - An entry of the jump cache holds the size of the stage 1 mapping that its
+    PC was fetched through, as the TLB holds it. A `TLBI` of a page or of a range drops each entry whose mapping
+    holds one of the pages, so a block of 2 MiB goes whole. The ASID and the
+    regime of the `TLBI` are not looked at: more goes than must.
+  - A filter of 16,384 bits says which mappings the cache may hold. A `TLBI`
+    of a page without code reads the filter and looks at no entry. One that
+    finds its page there looks at all 4,096 entries and makes the filter
+    again.
+  - An ASID that is invalidated gets a new number in the key of the entries,
+    so its entries never hit again, without a look at them.
+  - What stays as it was, an empty cache: a `TLBI` of everything, of a
+    regime, by IPA, of an ASID in a regime that does not run, a range
+    without a granule or past the limit, and more than 64 drops that wait.
+  - A `TLBI` still ends the block, and one from another vCPU still ends the
+    run of compiled code before that vCPU answers. The drop comes before the
+    next lookup or run.
+- **The proof.** `tests/jump_tlbi.rs`, each test on the JIT with chaining and
+  in the interpreter with the same registers: a page mapped to other code
+  (granules of 4K, 16K and 64K, by page and by range), a block split into
+  pages, a page that loses the right to execute, an ASID used again, a
+  chained jump into the page, and a `TLBI` from another vCPU, also into a
+  loop that runs in compiled code. With the drop taken out all 8 tests fail:
+  the call runs the old code. With every mapping recorded as 4 KiB the test
+  of the split block fails. In `vmlab-hv-tcg-jit` a model test of 3,000
+  rounds compares the cache with a list of what must go. A boot and the load
+  with `VMLAB_HV_JIT_CHAIN=verify`, which compares each hit with the lookup
+  of the run loop, had no mismatch.
+- **The counters**, 4 vCPUs, boot and load, the median of 6 runs:
+
+  | | before | after |
+  |---|---|---|
+  | emptyings of the jump cache | 5.58 million | 84,000 |
+  | misses | 533 million | 212 million |
+  | hits in code | 1,218 million | 1,540 million |
+  | looks at all entries | none | 20,000 |
+
+- **The time**, 4 vCPUs, the median of 6 pairs. Both builds ran at the same
+  time, each on five cores that share one L3, and changed places after each
+  pair:
+
+  | | before | after | lower after in |
+  |---|---|---|---|
+  | many processes, seconds | 38.2 | 37.9 | 3 of 6 |
+  | many processes, host instructions | 601.6 G | 596.5 G | 3 of 6 |
+  | `mmap` and `munmap`, seconds | 19.1 | 15.5 | 6 of 6 |
+  | `mmap` and `munmap`, host instructions | 577.8 G | 510.4 G | 6 of 6 |
+  | the boot, host instructions | 428.0 G | 423.3 G | 3 of 6 |
+
+  With 1 vCPU, the median of 4 pairs: many processes 73.3 s and 72.1 s, with
+  1 % more host instructions after in all 4, `mmap` and `munmap` 43.0 s and
+  38.1 s (lower in all 4), and the boot 350.0 G host instructions in both.
+
+  So a load that unmaps pages takes 19 % less time with 4 vCPUs and 11 %
+  less with one. The boot and the load of many processes take the same time
+  within the noise. A first form that looked at
+  all entries for each ASID cost 2 to 4 % more instructions in the load of
+  many processes, which is why the ASID has a number.
+- **How not to measure it.** `bench/run.py` chooses its CPUs for each run.
+  Pairs taken so compared one core group with two, and showed the change up
+  to 58 % slower or 23 % faster in cycles at equal instructions. Give both
+  sides `--cpus` with cores of one L3.
+- **Sources.** The TLB of this crate and the rustdoc of the JIT. No QEMU
+  source, no Arm ASL, XML or pseudocode, no Unicorn.
