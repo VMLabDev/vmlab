@@ -234,6 +234,22 @@ def test_publish_only_uploads(tmp_path):
     assert {path.name: path.read_bytes() for path in dist.iterdir()} == before
 
 
+def test_version_recipe_preserves_arguments(tmp_path):
+    (tmp_path / 'justfile').write_text("mod release '.just/release'\n")
+    module = Path('.just/release/mod.just')
+    (tmp_path / module).parent.mkdir(parents=True)
+    (tmp_path / module).write_text((ROOT / module).read_text())
+    fake = tmp_path / 'scripts/release-version.sh'
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nset -eu\nprintf "%s\\n" "$@"\n')
+    fake.chmod(0o755)
+    args = ['--pre-release', '--bump', """today's "patch" *""", '']
+    result = subprocess.run(['just', 'release::version', *args], cwd=tmp_path,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == args
+
+
 def test_publish_recipe_preserves_quoted_notes_path(tmp_path):
     dist = release_dir(tmp_path, '1.2.3')
     notes = tmp_path / """today's "release notes".md"""

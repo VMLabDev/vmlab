@@ -612,7 +612,7 @@ pub(super) fn open(renderer: &mut VulkanRenderer) -> Option<Vec<Imported>> {
             Some(gpu.imported().to_vec())
         }
         Err(why) if std::env::var_os("VMLAB_HV_TEST_REQUIRE_VULKAN").is_none() => {
-            eprintln!("SKIP agx render test: {why}");
+            eprintln!("SKIP: AGX render test needs Vulkan: {why}");
             None
         }
         Err(why) => panic!("VMLAB_HV_TEST_REQUIRE_VULKAN is set: {why}"),
