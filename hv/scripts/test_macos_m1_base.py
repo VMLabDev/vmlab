@@ -73,7 +73,9 @@ while True:
             # The window takes its keys after the first page is there, so the first round of them is lost.
             through = typed.count("slash") >= 2 and typed[-4:] == ["ret", "z", "slash", "ret"]
             if through: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
-            code = int(end == "no window" or through) if m["argv"][-1].startswith("ps") else int(not through)
+            # Without -ww, ps of macOS cuts its lines at 79 columns, and the end of this path is not in them.
+            seen = "ps -axww" in m["argv"][-1] and end != "no window" and not through
+            code = int(not seen) if m["argv"][-1].startswith("ps") else int(not through)
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         if "/dev/console" in m["argv"][-1] or "pgrep" in m["argv"][-1]:
             # The login window takes the second password: the first comes before it is there.

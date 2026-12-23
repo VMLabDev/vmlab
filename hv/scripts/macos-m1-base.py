@@ -148,15 +148,16 @@ DESKTOP = ["/bin/sh", "-c", "pgrep -u lab -x Dock && pgrep -u lab -x Finder"]
 # (card #3032). The answers are keys: Return for its first page, the key right of the left Shift, the key left of the
 # right Shift, and Return for the type that macOS found. The window comes to the front before them. It is through when
 # its process ended and macOS has the type of a keyboard.
-SETUP_FROM = 180.0
+# The window came 174 s after the desktop on a busy host. Without -ww, ps cuts the path of the program off.
+SETUP_FROM = 480.0
 SETUP_DRAWS = 20.0
 SETUP_PAGE = 5.0
 SETUPS = 5
 SETUP_KEYS = ("ret", "z", "slash", "ret")
-SETUP_RUNS = ["/bin/sh", "-c", "ps -axo comm | grep -q '/KeyboardSetupAssistant$'"]
+SETUP_RUNS = ["/bin/sh", "-c", "ps -axwwo comm | grep -q '/KeyboardSetupAssistant$'"]
 SETUP_FRONT = ["/bin/sh", "-c", "launchctl asuser 501 sudo -u lab open "
                "/System/Library/CoreServices/KeyboardSetupAssistant.app"]
-SETUP_DONE = ["/bin/sh", "-c", "! ps -axo comm | grep -q '/KeyboardSetupAssistant$' && "
+SETUP_DONE = ["/bin/sh", "-c", "! ps -axwwo comm | grep -q '/KeyboardSetupAssistant$' && "
               "defaults read /Library/Preferences/com.apple.keyboardtype keyboardtype"]
 
 
