@@ -2894,7 +2894,7 @@ mod tests {
         // in the fragment shaders of the setup in the run c3002d1. The
         // word is Mesa's, of the corpus, with that bit set. Bit 47 stays
         // refused.
-        taken_unread("aa8548020100", "aa8548020140", "aa8548020180", 47);
+        taken_unread("aa854802a900", "aa854802a940", "aa854802a980", 47);
     }
 
     #[test]
