@@ -17,14 +17,14 @@ use crate::GuestMemory;
 
 const RAM: u64 = 0x8_0000_0000;
 const RAM_BYTES: usize = 64 << 20;
-const TTBS: u64 = RAM;
+pub(super) const TTBS: u64 = RAM;
 const TOP: u64 = RAM + PAGE;
 const MIDDLE: u64 = RAM + 2 * PAGE;
 const LEAF: u64 = RAM + 3 * PAGE;
-const SLOT: u32 = 1;
+pub(super) const SLOT: u32 = 1;
 /// The VAs of the targets, and the RAM behind them: the pages of one half
 /// of the RAM in reverse order, so that no two of them are adjacent.
-const VA: u64 = 0x1_0000_0000;
+pub(super) const VA: u64 = 0x1_0000_0000;
 const BACKING: u64 = RAM + (32 << 20);
 const PAGES: u64 = (32 << 20) / PAGE;
 
@@ -34,7 +34,7 @@ fn phys(va: u64) -> u64 {
 
 /// Guest RAM from a memfd, as the apple machine's, with one user context
 /// that maps [`PAGES`] pages at [`VA`].
-fn guest() -> (GuestMemory, UserVm) {
+pub(super) fn guest() -> (GuestMemory, UserVm) {
     // SAFETY: memfd_create with a NUL-terminated name; the fd is owned by
     // the File from here.
     let file = unsafe {
@@ -80,7 +80,7 @@ fn pages(len: usize) -> impl Iterator<Item = (u64, std::ops::Range<usize>)> {
         .map(move |at| (phys(VA + at as u64), at..len.min(at + PAGE as usize)))
 }
 
-fn write(memory: &GuestMemory, bytes: &[u8]) {
+pub(super) fn write(memory: &GuestMemory, bytes: &[u8]) {
     for (pa, part) in pages(bytes.len()) {
         memory.write_slice(&bytes[part], GuestAddress(pa)).unwrap();
     }

@@ -97,27 +97,41 @@ pub fn tiling_of(layout: u64) -> Option<Tiling> {
 /// wide as its tiles of 16 by 16, as it keeps a surface of two planes
 /// (`Target::planes`), which lie inside the texels at every size, and has no
 /// metadata. Each reader and each writer of the layout takes it from here.
-/// An image of more than one level, layer or sample is left as it is: no
-/// public source gives where its parts end.
+///
+/// The count of layers does not decide (card #2998, note N1 of the review of
+/// #2989): a 2D render target of an array names no count that is read, a
+/// texture of the same surface names all its layers, and a view of one layer
+/// names one. So each layer is rows where one layer alone would be, and the
+/// layers are as far apart as in the GPU-tiled layout. An image of more than
+/// one level or sample, and a 3D image of more than one slice, is left as it
+/// is: no public source gives where its parts end.
 pub fn interchange(shape: Shape) -> Shape {
-    let one = !shape.mipmapped && shape.layers == 1 && shape.samples == 1;
-    if shape.tiling != Tiling::Gpu || !one || shape.element.is_block() {
+    let volume = shape.mipmapped_z && shape.layers > 1;
+    let kept = shape.mipmapped || volume || shape.samples != 1 || shape.element.is_block();
+    if shape.tiling != Tiling::Gpu || kept {
         return shape;
     }
     let plain = Shape {
         compressed: false,
-        page_aligned_layers: false,
         ..shape
+    };
+    let one = Shape {
+        layers: 1,
+        page_aligned_layers: false,
+        ..plain
     };
     let row = shape.width.next_multiple_of(INTERCHANGE_TILE) * shape.element.bytes;
     let texels = u64::from(row) * u64::from(shape.height.next_multiple_of(INTERCHANGE_TILE));
-    match Miptree::new(plain) {
-        Ok(tree) if tree.size > texels => Shape {
-            tiling: Tiling::Linear,
-            linear_stride: row,
-            ..plain
-        },
-        _ => shape,
+    let layer_stride = match (Miptree::new(one), Miptree::new(plain)) {
+        (Ok(layer), Ok(all)) if layer.size > texels => all.layer_stride,
+        _ => return shape,
+    };
+    Shape {
+        tiling: Tiling::Linear,
+        linear_stride: row,
+        linear_layer_stride: if shape.layers > 1 { layer_stride } else { 0 },
+        page_aligned_layers: false,
+        ..plain
     }
 }
 
@@ -286,6 +300,52 @@ fn spread(v: u32) -> u64 {
         out |= u64::from((v >> bit) & 1) << (2 * bit);
     }
     out
+}
+
+/// Put the elements of `row`, `N` bytes each, at the offsets `columns` of
+/// `guest`.
+fn scatter<const N: usize>(row: &[u8], columns: &[usize], guest: &mut [u8]) {
+    for (element, at) in row.as_chunks::<N>().0.iter().zip(columns) {
+        guest[*at..*at + N].copy_from_slice(element);
+    }
+}
+
+/// The inverse of [`scatter`].
+fn gather<const N: usize>(guest: &[u8], columns: &[usize], row: &mut [u8]) {
+    for (element, at) in row.as_chunks_mut::<N>().0.iter_mut().zip(columns) {
+        element.copy_from_slice(&guest[*at..*at + N]);
+    }
+}
+
+/// Put a row of elements of `element` bytes into `guest`, each at its
+/// offset of `columns`, or as one run where there is none.
+pub(super) fn scatter_row(element: u32, row: &[u8], columns: &[usize], guest: &mut [u8]) {
+    match element {
+        _ if columns.is_empty() => guest[..row.len()].copy_from_slice(row),
+        1 => scatter::<1>(row, columns, guest),
+        2 => scatter::<2>(row, columns, guest),
+        4 => scatter::<4>(row, columns, guest),
+        8 => scatter::<8>(row, columns, guest),
+        16 => scatter::<16>(row, columns, guest),
+        32 => scatter::<32>(row, columns, guest),
+        64 => scatter::<64>(row, columns, guest),
+        n => unreachable!("an element of {n} bytes has no tile"),
+    }
+}
+
+/// The inverse of [`scatter_row`].
+pub(super) fn gather_row(element: u32, guest: &[u8], columns: &[usize], row: &mut [u8]) {
+    match element {
+        _ if columns.is_empty() => row.copy_from_slice(&guest[..row.len()]),
+        1 => gather::<1>(guest, columns, row),
+        2 => gather::<2>(guest, columns, row),
+        4 => gather::<4>(guest, columns, row),
+        8 => gather::<8>(guest, columns, row),
+        16 => gather::<16>(guest, columns, row),
+        32 => gather::<32>(guest, columns, row),
+        64 => gather::<64>(guest, columns, row),
+        n => unreachable!("an element of {n} bytes has no tile"),
+    }
 }
 
 /// The modes of an uncompressed 8 by 4 subtile, by the bytes of a pixel,
@@ -752,22 +812,32 @@ impl Miptree {
         self.levels.iter().map(|l| self.host_level_size(l)).sum()
     }
 
-    /// Walk every element: its offset in the host form and in guest memory.
-    fn each(&self, mut f: impl FnMut(usize, usize)) {
+    /// Walk the rows of every level and layer: the offset of the row in the
+    /// host form and its bytes there, the offset in guest memory that its
+    /// elements count from, and the offset of each from there, none where
+    /// the row is one run of bytes. A tile's Morton order takes the bits of
+    /// x and of y from different places, so the offset of an element
+    /// ([`Miptree::offset`]) is a part of its row and a part of its column,
+    /// and the columns' parts are worked out once a level (card #2998).
+    fn each_row(&self, mut f: impl FnMut(std::ops::Range<usize>, usize, &[usize])) {
         let bytes = self.shape.pixel_bytes() as usize;
         let mut host = 0usize;
         for (l, lv) in self.levels.iter().enumerate() {
+            let row = lv.width_el as usize * bytes;
+            let (tw, th) = lv.tile;
+            let area = tw as usize * th as usize;
+            let columns: Vec<usize> = match self.shape.tiling {
+                Tiling::Linear => Vec::new(),
+                Tiling::Gpu | Tiling::Twiddled => (0..lv.width_el)
+                    .map(|x| ((x / tw) as usize * area + spread(x % tw) as usize) * bytes)
+                    .collect(),
+            };
             for z in 0..lv.layers {
                 for y in 0..lv.height_el {
-                    if self.shape.tiling == Tiling::Linear {
-                        f(host, self.offset(l as u32, z, 0, y) as usize);
-                        host += lv.width_el as usize * bytes;
-                        continue;
-                    }
-                    for x in 0..lv.width_el {
-                        f(host, self.offset(l as u32, z, x, y) as usize);
-                        host += bytes;
-                    }
+                    // Column 0 of the row: its part is 0.
+                    let start = self.offset(l as u32, z, 0, y) as usize;
+                    f(host..host + row, start, &columns);
+                    host += row;
                 }
             }
         }
@@ -777,8 +847,8 @@ impl Miptree {
     /// address ([`Miptree::size`] of them).
     pub fn to_host(&self, guest: &[u8]) -> Vec<u8> {
         let mut out = vec![0u8; self.host_size() as usize];
-        let n = self.run();
-        self.each(|h, g| out[h..h + n].copy_from_slice(&guest[g..g + n]));
+        let element = self.shape.pixel_bytes();
+        self.each_row(|h, g, columns| gather_row(element, &guest[g..], columns, &mut out[h]));
         out
     }
 
@@ -786,18 +856,8 @@ impl Miptree {
     /// of each element move, the padding stays as it was. The inverse of
     /// [`Miptree::to_host`].
     pub fn to_guest(&self, host: &[u8], guest: &mut [u8]) {
-        let n = self.run();
-        self.each(|h, g| guest[g..g + n].copy_from_slice(&host[h..h + n]));
-    }
-
-    /// The bytes [`Miptree::each`] moves at once: a row of a linear image,
-    /// else an element.
-    fn run(&self) -> usize {
-        let bytes = self.shape.pixel_bytes() as usize;
-        match self.shape.tiling {
-            Tiling::Linear => self.levels[0].width_el as usize * bytes,
-            _ => bytes,
-        }
+        let element = self.shape.pixel_bytes();
+        self.each_row(|h, g, columns| scatter_row(element, &host[h], columns, &mut guest[g..]));
     }
 
     /// The offset in the metadata buffer of the 16 by 16 tile (`x`, `y`) of
