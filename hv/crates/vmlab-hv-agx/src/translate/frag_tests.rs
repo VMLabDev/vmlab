@@ -892,7 +892,7 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
 /// G43 (card #2943, question 17 of the operator), mark TR: a tile load
 /// whose coordinate is the whole pair at register 0 (bit 55), which nothing
 /// wrote before it, is at the invocation's own pixel, as with the immediate
-/// 0. A pair of another register, one that a register write or the nesting
+/// 0. A pair of another register, one that an `ldimm` or the nesting
 /// counter wrote in part, and one that a later pass of a loop reads after a
 /// write are refused by the register's number. The words are Mesa's
 /// `LOAD_YZ` with bit 55 set, and Mesa's `ldimm`, `if`, `pop_exec` and
@@ -942,7 +942,6 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
     refused(&["480c0000", PAIR_2, "8800"], 2);
     refused(&["480c0000", LDIMM_R0L, OWN, "8800"], 0);
     refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
-    refused(&["480c0000", INTO_0, OWN, "8800"], 0);
     refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
     // `jmp_any` back over the load and a write after it, 12 bytes.
     refused(&["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"], 0);
@@ -1059,6 +1058,49 @@ fn a_tile_load_at_a_pair_that_two_fcsel_wrote_is_at_its_own_pixel() {
         why.contains("ld_tile: at the pixel that register 0 names"),
         "{why}"
     );
+}
+
+/// G440 (card #3018), mark TR: so is the load at the pair that an `ld_tile`
+/// wrote, a colour, and the one whose halves an `hmul` and an `fcsel` wrote. A
+/// half that an `ldimm` wrote after them stays refused. The words are
+/// [`LOAD_YZ`] with the destination r0, `hmul r0l, r0l, 0.0` of
+/// `encodings.jsonl`, and the `fcsel` of G383.
+#[test]
+fn a_tile_load_at_a_pair_that_a_tile_load_or_an_hmul_wrote_is_at_its_own_pixel() {
+    use crate::isa::Op;
+    const OWN: &str = "4910000468fc8003";
+    const HMUL_R0L: &str = "16004000";
+    const FCSEL_R0H: &str = "028284f10384f1333003";
+    const LDIMM_R0H: &str = "62020000";
+    let load_r0 = LOAD_YZ.replacen("4910", "4900", 1);
+    let load_r0 = ["480c0000", &load_r0];
+    let b = bindings(Vec::new());
+    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
+    let writes: Vec<(Op, Vec<u16>)> = program(&[&load_r0[..], &[HMUL_R0L, "8800"]].concat())
+        .main
+        .iter()
+        .filter(|i| !i.dests.is_empty())
+        .map(|i| (i.op, i.dests[0].halves().collect()))
+        .collect();
+    assert_eq!(writes, [(Op::LdTile, vec![0, 1]), (Op::Hmul, vec![0])]);
+    let run = |main: &[&str]| {
+        translate(&program(main), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    for before in [
+        &load_r0[..],
+        &["480c0000", FCSEL_R0H, HMUL_R0L],
+        &[load_r0[0], load_r0[1], HMUL_R0L],
+    ] {
+        let at = |load| run(&[before, &[load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+        let why = run(&[before, &[LDIMM_R0H, OWN, "8800"]].concat()).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{why}"
+        );
+    }
 }
 
 /// G371 (card #3002): with one sample a pixel, the centroid is the centre,
