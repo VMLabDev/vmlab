@@ -704,8 +704,8 @@ fn the_control_endpoint_answers_the_set_up_of_an_endpoints_buffers() {
     );
 }
 
-/// The sleep of T6, with its two words as that source has them: the request
-/// 0x020c0800 and the answer 0x00010800. Then the next message only wakes the
+/// The sleep, with its two words: the request 0x020c0800 and the answer
+/// 0x00010800. Then the next message only wakes the
 /// SEP, which says 0xd and 0x10, and the services go on.
 #[test]
 fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
@@ -756,7 +756,7 @@ fn the_sep_sleeps_when_asked_and_the_next_message_wakes_it() {
 }
 
 /// The two requests of a shutdown on the xART control endpoint, with their
-/// words as T6 has them.
+/// words.
 #[test]
 fn the_xart_control_endpoint_answers_the_two_requests_of_a_shutdown() {
     let mut sep = Sep::new("apple/sep");
@@ -1034,8 +1034,38 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
         let (reply, sequence) = send(&mut sep, command).expect("an answer");
         assert_eq!(reply, (SKS_ENDPOINT, command | 0x80, sequence, 0xff, 0));
     }
-    // Another command that the trace does not have gets no answer.
-    assert_eq!(send(&mut sep, 0x02), None);
+}
+
+/// Card #3021: a key store command that the model does not know fails, with
+/// its own number and sequence, and each number is noted for the log once.
+/// Every byte is a command: none may end the guest's session by a silence.
+#[test]
+fn a_key_store_command_that_is_not_known_fails_and_is_named_once() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    let (_, unanswered) = sep.counts();
+    for sequence in [1, 2] {
+        for command in 0..=0xff {
+            assert_eq!(
+                exchange(&mut sep, message(SKS_ENDPOINT, command, sequence, 0, 0)),
+                [message(
+                    SKS_ENDPOINT,
+                    command | 0x80,
+                    sequence,
+                    key_store_status(command).unwrap_or(SKS_FAILED),
+                    0
+                )],
+                "{command:#x}"
+            );
+        }
+    }
+    assert_eq!(sep.counts().1, unanswered);
+    // 0 to 0xff without the 14 commands of the trace (MC12h T9), the one of
+    // the shutdown, the one of a password, the 5 of the setup and the 3 of a
+    // login.
+    assert_eq!(sep.unknown_commands().len(), 256 - 14 - 1 - 1 - 5 - 3);
+    assert!(sep.unknown_commands().contains(&0x02));
+    assert!(!sep.unknown_commands().contains(&SKS_PASSWORD));
 }
 
 #[test]
@@ -1064,14 +1094,13 @@ fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
     boot(&mut sep);
     let (answered, _) = sep.counts();
     // The requests of the boot ROM, a second firmware, a second shared
-    // memory, a message to the key store and to the xART manager, and a
-    // control message that sets up no buffer (card #2852).
+    // memory, a message to the xART manager, and a control message that sets
+    // up no buffer (card #2852).
     let others = [
         message(ROM_ENDPOINT, 0, ROM_GET_STATUS, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1),
         message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
-        message(0x12, 2, 0, 0, 0),
         message(0x13, 2, 0, 0, 0x100),
         message(0x00, 1, 0x6, 0x13, 0),
     ];
