@@ -87,6 +87,8 @@ struct GatedFlushDisk {
     /// How many syncs may pass.
     gate: Arc<(StdMutex<usize>, std::sync::Condvar)>,
     syncs: Arc<std::sync::atomic::AtomicUsize>,
+    /// The syncs that the device started.
+    started: Arc<std::sync::atomic::AtomicUsize>,
     /// The first sync fails, and each one after it works.
     fails_once: Arc<AtomicBool>,
     /// Has a writer, as a raw image does (card #2996).
@@ -99,6 +101,18 @@ impl GatedFlushDisk {
     /// Every sync passes from now on.
     fn open(&self) {
         self.pass(usize::MAX);
+    }
+
+    /// Wait until the device started `count` syncs.
+    fn wait_syncing(&self, count: usize) {
+        let began = std::time::Instant::now();
+        while self.started.load(Ordering::SeqCst) < count {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(10),
+                "no sync {count}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// Hold the writes of the writer, or let them go.
@@ -132,6 +146,7 @@ impl DiskImage for GatedFlushDisk {
         unreachable!("the ANS2 behind its worker flushes in steps")
     }
     fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
+        self.started.fetch_add(1, Ordering::SeqCst);
         let gate = self.gate.clone();
         let syncs = self.syncs.clone();
         let fails_once = self.fails_once.clone();
@@ -604,6 +619,7 @@ fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        started: Arc::default(),
         fails_once: Arc::default(),
         has_writer: false,
         held: Arc::default(),
@@ -675,13 +691,18 @@ fn a_read_completes_while_a_flush_syncs_and_a_write_waits_for_the_flush() {
 /// A rig whose I/O queues of `depth` entries are on a disk with a gate,
 /// which has a writer.
 fn gated_rig(depth: u32) -> (Rig, GatedFlushDisk) {
+    gated_rig_on(depth, true)
+}
+
+fn gated_rig_on(depth: u32, has_writer: bool) -> (Rig, GatedFlushDisk) {
     let mut rig = Rig::new();
     let disk = GatedFlushDisk {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        started: Arc::default(),
         fails_once: Arc::default(),
-        has_writer: true,
+        has_writer,
         held: Arc::default(),
     };
     rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
@@ -815,6 +836,108 @@ fn a_snapshot_waits_for_the_writes_in_flight_and_keeps_a_completion_without_room
     assert_eq!(wait_posted(&rig.memory, 3), (3, 0));
 }
 
+/// A disk of 256 MiB that keeps no data and notes the writes it gets: the
+/// bytes in all and the largest buffer.
+#[derive(Clone)]
+struct HugeDisk {
+    has_writer: bool,
+    seen: Arc<StdMutex<(u64, usize)>>,
+}
+
+impl HugeDisk {
+    const SIZE: u64 = 256 << 20;
+
+    fn note(&self, bytes: &[u8]) {
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        let mut seen = self.seen.lock().unwrap();
+        *seen = (seen.0 + bytes.len() as u64, seen.1.max(bytes.len()));
+    }
+}
+
+impl DiskImage for HugeDisk {
+    fn size(&self) -> u64 {
+        Self::SIZE
+    }
+    fn read_only(&self) -> bool {
+        false
+    }
+    fn read_at(&mut self, _: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write_at(&mut self, _: u64, buf: &[u8]) -> vmlab_disk::Result<()> {
+        self.note(buf);
+        Ok(())
+    }
+    fn flush(&mut self) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn writer(&self) -> vmlab_disk::Result<Option<vmlab_disk::ImageWriter>> {
+        let disk = self.clone();
+        Ok(self.has_writer.then(|| {
+            vmlab_disk::ImageWriter::new(move |_, bytes| {
+                disk.note(bytes);
+                Ok(())
+            })
+        }))
+    }
+    fn discard(&mut self, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Ok(())
+    }
+    fn snapshots(&self) -> vmlab_disk::Result<Vec<vmlab_disk::SnapshotInfo>> {
+        Ok(Vec::new())
+    }
+    fn snapshot_create(&mut self, _: &str, _: u64, _: u64) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_apply(&mut self, _: &str) -> vmlab_disk::Result<vmlab_disk::SnapshotInfo> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn snapshot_delete(&mut self, _: &str) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn write_vmstate(&mut self, _: u64, _: &[u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+    fn read_vmstate(&mut self, _: u64, _: &mut [u8]) -> vmlab_disk::Result<()> {
+        Err(vmlab_disk::Error::Unsupported("test disk".into()))
+    }
+}
+
+/// The largest write of zeroes, 65536 blocks of 4 KiB, reaches the image in
+/// pieces: no buffer comes near the 64 MiB that the writes in flight may
+/// hold. Before the fix one buffer held the 256 MiB.
+#[test]
+fn the_largest_write_of_zeroes_reaches_the_image_in_pieces() {
+    for has_writer in [true, false] {
+        let mut rig = Rig::new();
+        let disk = HugeDisk {
+            has_writer,
+            seen: Arc::default(),
+        };
+        rig.ans = Ans::new(
+            "apple/ans",
+            rig.memory.clone(),
+            rig.line.clone(),
+            Box::new(disk.clone()),
+            "vmlab-ans",
+            rig.sart.clone(),
+        )
+        .unwrap();
+        rig.boot_as_linux();
+        rig.enable_as_linux();
+        rig.io_queues(64);
+        rig.stage(1, 1, 0x08, 1, (0, 0), [0, 0, 0xffff, 0, 0, 0]);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        nvme.quiesce();
+        assert_eq!(posted(&rig.memory, 0), Some((1, 0)));
+        let (written, largest) = *disk.seen.lock().unwrap();
+        assert_eq!(written, HugeDisk::SIZE);
+        assert!(largest <= 1 << 20, "a buffer of {largest} bytes");
+    }
+}
+
 /// Card #2996: the flushes that waited for a flush in flight share the next
 /// sync, which starts after all of them were sent. A flush that arrives
 /// while that sync runs gets one of its own. Before the fix each flush had
@@ -922,6 +1045,238 @@ fn a_failed_sync_that_a_write_overlapped_fails_the_flush_that_covers_the_write()
     }
 }
 
+/// A write that completes after the guest sent a flush and before the sync of
+/// that flush starts: the flush does not cover it, so when the sync fails,
+/// the next flush fails too, and the one after works. Before the fix only a
+/// write that had not returned at the start of the sync counted.
+#[test]
+fn a_failed_sync_fails_the_next_flush_for_a_write_that_completed_before_its_start() {
+    let (rig, disk) = gated_rig(64);
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 3, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 5, 0x00, 1, (0, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    // The second flush waits for the first, and the write completes.
+    for tag in 1u32..=3 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    assert_eq!(wait_posted(&rig.memory, 0), (3, 0));
+    disk.pass(1);
+    assert_eq!(wait_posted(&rig.memory, 1), (1, 0));
+    // The sync of the second flush fails.
+    disk.fails_once.store(true, Ordering::SeqCst);
+    disk.open();
+    assert_eq!(wait_posted(&rig.memory, 2), (2, 0x06));
+    for (tag, index, status) in [(4u32, 3, 0x06), (5, 4, 0)] {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, index), (tag as u16, status));
+    }
+}
+
+/// A controller reset gives up a flush whose sync then fails. The next flush
+/// reports it, also over a snapshot, and the one after works. Reads and writes
+/// after the reset do not wait for that sync. Before the fix nobody heard of
+/// the failure.
+#[test]
+fn the_flush_after_a_controller_reset_reports_the_sync_that_the_reset_gave_up() {
+    for (has_writer, snapshot) in [(true, false), (true, true), (false, false)] {
+        let mut rig = Rig::new();
+        let disk = GatedFlushDisk {
+            disk: rig.disk.clone(),
+            gate: Arc::default(),
+            syncs: Arc::default(),
+            started: Arc::default(),
+            fails_once: Arc::new(AtomicBool::new(true)),
+            has_writer,
+            held: Arc::default(),
+        };
+        rig.ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+        rig.boot_as_linux();
+        rig.enable_as_linux();
+        rig.io_queues(64);
+        rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+        let spare = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+        let ans = std::mem::replace(&mut rig.ans, spare);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        nvme.drain();
+        // CC.EN off and on, and the queues again.
+        let mut cc = [0; 4];
+        nvme.read(0x14, &mut cc);
+        nvme.write(0x14, &0u32.to_le_bytes());
+        rig.put(IOCQ, &[0; 64 * 16]);
+        rig.put(ACQ, &[0; 2 * 16]);
+        nvme.write(0x14, &cc);
+        rig.stage(0, 0, 0x05, 0, (IOCQ, 0), [1 | 63 << 16, 3, 0, 0, 0, 0]);
+        nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+        nvme.drain();
+        nvme.write(0x1004, &1u32.to_le_bytes());
+        rig.stage(
+            0,
+            0,
+            0x01,
+            0,
+            (IOSQ, 0),
+            [1 | 63 << 16, 1 | 1 << 16, 0, 0, 0, 0],
+        );
+        nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+        nvme.drain();
+        nvme.write(0x1004, &0u32.to_le_bytes());
+        rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
+        rig.stage(1, 3, 0x00, 1, (0, 0), [0; 6]);
+        rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+        nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 0), (2, 0), "a write goes on");
+        if snapshot {
+            disk.open();
+            nvme.quiesce();
+            let saved = nvme.save_state().unwrap();
+            drop(nvme);
+            let ans = gated_ans(&rig.memory, &rig.line, &disk, &rig.sart);
+            nvme = AnsNvme::new(Arc::new(Mutex::new(ans))).unwrap();
+            nvme.restore_state(&saved).unwrap();
+        }
+        nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+        disk.open();
+        assert_eq!(wait_posted(&rig.memory, 1), (3, 0x06));
+        nvme.write(LINEAR_IOSQ_DB, &4u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 2), (4, 0));
+    }
+}
+
+/// Bit 30 of dword 12: Force Unit Access.
+const FUA: u32 = 1 << 30;
+
+/// A write and a write of zeroes with FUA complete only after a sync that
+/// began after their data was written, on an image with a writer and on one
+/// without. Reads go on meanwhile, and a plain write starts no sync. Before the
+/// fix the bit was ignored: both completed with no sync at all.
+#[test]
+fn a_write_with_fua_completes_after_a_sync_that_began_after_its_data() {
+    for (has_writer, opcode) in [(true, 0x01), (true, 0x08), (false, 0x01), (false, 0x08)] {
+        let (rig, disk) = gated_rig_on(64, has_writer);
+        let expected = if opcode == 0x01 {
+            [0xa5; 4096]
+        } else {
+            [0; 4096]
+        };
+        rig.put(DATA, &[0xa5; 4096]);
+        rig.stage(1, 1, opcode, 1, (DATA, 0), [0, 0, FUA, 0, 0, 0]);
+        rig.stage(1, 2, 0x02, 1, (DATA + 0x1000, 0), [1, 0, 0, 0, 0, 0]);
+        rig.stage(1, 3, opcode, 1, (DATA, 0), [2, 0, 0, 0, 0, 0]);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+        nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 0), (2, 0), "the read goes on");
+        disk.wait_syncing(1);
+        assert_eq!(rig.disk.0.lock().unwrap()[..4096], expected[..]);
+        assert_eq!(posted(&rig.memory, 1), None, "the write waits for its sync");
+        disk.open();
+        assert_eq!(wait_posted(&rig.memory, 1), (1, 0));
+        nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+        assert_eq!(wait_posted(&rig.memory, 2), (3, 0));
+        nvme.quiesce();
+        assert_eq!(
+            disk.syncs.load(Ordering::SeqCst),
+            1,
+            "none for a plain write"
+        );
+    }
+}
+
+/// Writes with FUA that return while a sync runs wait for the next one, which
+/// they share: the running one began before their data was written.
+#[test]
+fn writes_with_fua_beside_a_running_sync_share_the_next_one() {
+    let (rig, disk) = gated_rig(64);
+    rig.put(DATA, &[0xa5; 4096]);
+    rig.stage(1, 1, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 2, 0x01, 1, (DATA, 0), [0, 0, FUA, 0, 0, 0]);
+    rig.stage(1, 3, 0x01, 1, (DATA, 0), [1, 0, FUA, 0, 0, 0]);
+    rig.stage(1, 4, 0x01, 1, (DATA, 0), [2, 0, 0, 0, 0, 0]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for tag in 1u32..=4 {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+    }
+    // The writes run in order, so those with FUA returned before this one.
+    assert_eq!(wait_posted(&rig.memory, 0), (4, 0), "a plain write");
+    disk.pass(1);
+    assert_eq!(wait_posted(&rig.memory, 1), (1, 0), "the flush");
+    disk.wait_syncing(2);
+    assert_eq!(posted(&rig.memory, 2), None);
+    disk.pass(1);
+    assert_eq!(wait_posted(&rig.memory, 2), (2, 0));
+    assert_eq!(wait_posted(&rig.memory, 3), (3, 0));
+    nvme.quiesce();
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 2);
+}
+
+/// The sync of a write with FUA fails: the write fails, and so does the next
+/// flush, because the sync covered the writes before it too.
+#[test]
+fn a_failed_sync_of_a_write_with_fua_fails_the_write_and_the_next_flush() {
+    let (rig, disk) = gated_rig(64);
+    disk.fails_once.store(true, Ordering::SeqCst);
+    disk.open();
+    rig.stage(1, 1, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 2, 0x01, 1, (DATA, 0), [1, 0, FUA, 0, 0, 0]);
+    rig.stage(1, 3, 0x01, 1, (DATA, 0), [1, 0, FUA, 0, 0, 0]);
+    rig.stage(1, 4, 0x00, 1, (0, 0), [0; 6]);
+    rig.stage(1, 5, 0x00, 1, (0, 0), [0; 6]);
+    let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+    for (tag, status) in [(1u32, 0), (2, 0x06), (3, 0), (4, 0x06), (5, 0)] {
+        nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+        let index = u64::from(tag) - 1;
+        assert_eq!(wait_posted(&rig.memory, index), (tag as u16, status));
+    }
+}
+
+/// Set Features 06h turns the volatile write cache off: what it holds is synced
+/// before the command completes, and then each write is durable before it
+/// completes. Before the fix the feature only kept its value.
+#[test]
+fn with_the_write_cache_off_every_write_completes_after_a_sync() {
+    let (rig, disk) = gated_rig(64);
+    rig.stage(0, 0, 0x09, 0, (0, 0), [0x06, 0, 0, 0, 0, 0]);
+    rig.stage(1, 1, 0x01, 1, (DATA, 0), [0; 6]);
+    rig.stage(1, 2, 0x01, 1, (DATA, 0), [0; 6]);
+    let memory = rig.memory.clone();
+    // The phase bit of the first of the two entries of the admin queue.
+    let phase = || {
+        let mut byte = [0; 1];
+        memory
+            .read_slice(&mut byte, GuestAddress(ACQ + 14))
+            .unwrap();
+        byte[0] & 1
+    };
+    let before = phase();
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans).unwrap();
+    nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+    disk.wait_syncing(1);
+    assert_eq!(phase(), before, "the command waits for the sync");
+    disk.pass(1);
+    nvme.quiesce();
+    assert_ne!(phase(), before);
+    nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
+    disk.wait_syncing(2);
+    assert_eq!(posted(&memory, 0), None, "the write waits for the sync");
+    disk.open();
+    assert_eq!(wait_posted(&memory, 0), (1, 0));
+    // On again: a write starts no sync.
+    nvme.write(0x1004, &1u32.to_le_bytes());
+    memory
+        .write_slice(&1u32.to_le_bytes(), GuestAddress(ASQ + 44))
+        .unwrap();
+    nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
+    nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
+    assert_eq!(wait_posted(&memory, 1), (2, 0));
+    nvme.quiesce();
+    assert_eq!(disk.syncs.load(Ordering::SeqCst), 2);
+}
+
 /// Card #2865: a snapshot waits for the flush in flight and for the
 /// commands behind it, so that the saved state holds none of them.
 #[test]
@@ -931,6 +1286,7 @@ fn a_snapshot_waits_for_the_flush_in_flight_and_the_commands_behind_it() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        started: Arc::default(),
         fails_once: Arc::default(),
         has_writer: false,
         held: Arc::default(),
@@ -983,6 +1339,7 @@ fn a_flush_that_ends_with_its_completion_queue_full_waits_for_room() {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        started: Arc::default(),
         fails_once: Arc::default(),
         has_writer: false,
         held: Arc::default(),
@@ -1049,6 +1406,7 @@ fn flush_ended_without_room(fails: bool) -> (Flushed, AnsNvme) {
         disk: rig.disk.clone(),
         gate: Arc::default(),
         syncs: Arc::default(),
+        started: Arc::default(),
         fails_once: Arc::new(AtomicBool::new(fails)),
         has_writer: false,
         held: Arc::default(),

@@ -659,6 +659,35 @@ fn a_prp_list_that_links_to_itself_is_refused() {
     assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
 }
 
+/// Force Unit Access and the volatile write cache on the queues of the PCI
+/// function: a write or a write of zeroes with FUA syncs the image before it
+/// completes, a plain one does not, and with the cache off each one does. The
+/// controller says in identify that it has the cache (VWC bit 0). Before the
+/// fix none of them synced.
+#[test]
+fn writes_with_fua_and_writes_without_the_cache_sync_the_image() {
+    let mut d = Driver::new(false, 16);
+    assert_eq!(d.command(0, 0x06, 0, [1, 0, 0, 0], DATA, 0), (0, 0));
+    assert_eq!(d.rig.get(DATA + 525, 1)[0] & 1, 1);
+    let flushes = d.rig.flushes.clone();
+    let syncs = || *flushes.lock().unwrap();
+    const FUA: u32 = 1 << 30;
+    for (opcode, dword12, count) in [(0x01, 0, 0), (0x01, FUA, 1), (0x08, 0, 1), (0x08, FUA, 2)] {
+        assert_eq!(d.command(1, opcode, 1, [0, 0, dword12, 0], DATA, 0), (0, 0));
+        assert_eq!(syncs(), count);
+    }
+    // The cache off: what it holds is synced, then every write.
+    assert_eq!(d.command(0, 0x09, 0, [6, 0, 0, 0], 0, 0), (0, 0));
+    assert_eq!(syncs(), 3);
+    assert_eq!(d.command(1, 0x01, 1, [0; 4], DATA, 0), (0, 0));
+    assert_eq!(d.command(1, 0x08, 1, [0; 4], DATA, 0), (0, 0));
+    assert_eq!(syncs(), 5);
+    assert_eq!(d.command(1, 0x02, 1, [0; 4], DATA, 0), (0, 0));
+    assert_eq!(d.command(0, 0x09, 0, [6, 1, 0, 0], 0, 0), (0, 0));
+    assert_eq!(d.command(1, 0x01, 1, [0; 4], DATA, 0), (0, 0));
+    assert_eq!(syncs(), 5);
+}
+
 /// Card Z16: a namespace of 4096-byte blocks, as the ANS2's. Identify
 /// namespace counts the image in them and selects LBA format 4 (LBADS 12),
 /// and a read of one block at LBA 3 reads bytes 12288 to 16383. An image
