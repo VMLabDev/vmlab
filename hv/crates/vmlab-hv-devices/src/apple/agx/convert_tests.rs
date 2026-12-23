@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::miptree::{Element, Miptree, Shape, Tiling};
+use super::miptree::{Element, Miptree, Shape, Tiling, page_tile};
 use super::uat::{self, UserVm};
 use super::write_back_tests::{SLOT, VA, guest};
 use super::xr;
@@ -110,8 +110,6 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         (33, 17),
         (64, 64),
         (100, 37),
-        (130, 257),
-        (256, 128),
     ];
     let mut converted = 0;
     // The bytes of every image, and what is in guest memory before it is
@@ -139,7 +137,10 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         let mut want = other[..size].to_vec();
         for at in offsets {
             let element = &guest[at..at + bytes];
-            assert!(want[at..at + bytes] != *element, "{shape:?}: two elements at {at:#x}");
+            assert!(
+                want[at..at + bytes] != *element,
+                "{shape:?}: two elements at {at:#x}"
+            );
             host.extend_from_slice(element);
             want[at..at + bytes].copy_from_slice(element);
         }
@@ -150,7 +151,12 @@ fn the_conversion_by_rows_is_the_conversion_by_elements() {
         converted += 1;
     };
     for element in elements {
-        for (width, height) in sizes {
+        // Past the tiles of a page in both directions, and two whole ones: as
+        // large as the tile of the element asks for (card #3001).
+        let (tw, th) = page_tile(element.bytes).unwrap();
+        let tiles = [(tw + 2, 2 * th + 1), (2 * tw, th)]
+            .map(|(w, h)| (w * element.width, h * element.height));
+        for (width, height) in sizes.into_iter().chain(tiles) {
             for tiling in [Tiling::Gpu, Tiling::Twiddled, Tiling::Linear] {
                 let one = Shape {
                     element,
