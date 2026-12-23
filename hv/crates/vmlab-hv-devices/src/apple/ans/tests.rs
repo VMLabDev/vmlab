@@ -1087,7 +1087,7 @@ fn the_flush_after_a_controller_reset_reports_the_sync_that_the_reset_gave_up() 
             disk: rig.disk.clone(),
             gate: Arc::default(),
             syncs: Arc::default(),
-        started: Arc::default(),
+            started: Arc::default(),
             fails_once: Arc::new(AtomicBool::new(true)),
             has_writer,
             held: Arc::default(),
@@ -1109,14 +1109,7 @@ fn the_flush_after_a_controller_reset_reports_the_sync_that_the_reset_gave_up() 
         rig.put(IOCQ, &[0; 64 * 16]);
         rig.put(ACQ, &[0; 2 * 16]);
         nvme.write(0x14, &cc);
-        rig.stage(
-            0,
-            0,
-            0x05,
-            0,
-            (IOCQ, 0),
-            [1 | 63 << 16, 3, 0, 0, 0, 0],
-        );
+        rig.stage(0, 0, 0x05, 0, (IOCQ, 0), [1 | 63 << 16, 3, 0, 0, 0, 0]);
         nvme.write(LINEAR_ASQ_DB, &0u32.to_le_bytes());
         nvme.drain();
         nvme.write(0x1004, &1u32.to_le_bytes());
@@ -1164,7 +1157,11 @@ const FUA: u32 = 1 << 30;
 fn a_write_with_fua_completes_after_a_sync_that_began_after_its_data() {
     for (has_writer, opcode) in [(true, 0x01), (true, 0x08), (false, 0x01), (false, 0x08)] {
         let (rig, disk) = gated_rig_on(64, has_writer);
-        let expected = if opcode == 0x01 { [0xa5; 4096] } else { [0; 4096] };
+        let expected = if opcode == 0x01 {
+            [0xa5; 4096]
+        } else {
+            [0; 4096]
+        };
         rig.put(DATA, &[0xa5; 4096]);
         rig.stage(1, 1, opcode, 1, (DATA, 0), [0, 0, FUA, 0, 0, 0]);
         rig.stage(1, 2, 0x02, 1, (DATA + 0x1000, 0), [1, 0, 0, 0, 0, 0]);
@@ -1181,7 +1178,11 @@ fn a_write_with_fua_completes_after_a_sync_that_began_after_its_data() {
         nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
         assert_eq!(wait_posted(&rig.memory, 2), (3, 0));
         nvme.quiesce();
-        assert_eq!(disk.syncs.load(Ordering::SeqCst), 1, "none for a plain write");
+        assert_eq!(
+            disk.syncs.load(Ordering::SeqCst),
+            1,
+            "none for a plain write"
+        );
     }
 }
 

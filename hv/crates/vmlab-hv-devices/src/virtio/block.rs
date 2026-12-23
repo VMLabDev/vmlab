@@ -1373,7 +1373,12 @@ mod tests {
 
         /// What a driver does after a reset: its features and an empty queue.
         fn reactivate(&mut self) {
-            let Self { block, mem, interrupt, .. } = self;
+            let Self {
+                block,
+                mem,
+                interrupt,
+                ..
+            } = self;
             for ring in [0x2000u64, 0x3000] {
                 mem.write_slice(&[0; 0x100], GuestAddress(ring)).unwrap();
             }

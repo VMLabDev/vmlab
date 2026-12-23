@@ -181,7 +181,10 @@ impl DiskImage for SharedImage {
         offset: u64,
         buf: &mut [u8],
     ) -> vmlab_disk::Result<()> {
-        self.image.lock().image.read_snapshot_vmstate(name, offset, buf)
+        self.image
+            .lock()
+            .image
+            .read_snapshot_vmstate(name, offset, buf)
     }
 }
 

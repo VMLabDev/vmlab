@@ -777,20 +777,20 @@ impl Nvme {
             if let Some(thread) = flushing.thread.take() {
                 let _ = thread.join();
             }
-            let done = match synced
-                .map_err(vmlab_disk::Error::from)
-                .and_then(|()| match abandoned {
-                    true => Ok(vmlab_disk::FlushStep::Done),
-                    false => self.disk.flush_continue(),
-                })
-            {
-                Ok(vmlab_disk::FlushStep::Sync(job)) => {
-                    self.run_sync(job);
-                    continue;
-                }
-                Ok(vmlab_disk::FlushStep::Done) => true,
-                Err(_) => false,
-            };
+            let done =
+                match synced
+                    .map_err(vmlab_disk::Error::from)
+                    .and_then(|()| match abandoned {
+                        true => Ok(vmlab_disk::FlushStep::Done),
+                        false => self.disk.flush_continue(),
+                    }) {
+                    Ok(vmlab_disk::FlushStep::Sync(job)) => {
+                        self.run_sync(job);
+                        continue;
+                    }
+                    Ok(vmlab_disk::FlushStep::Done) => true,
+                    Err(_) => false,
+                };
             let waiters = self.flushing.take().map_or(Vec::new(), |f| f.waiters);
             self.sync_ended(waiters, done);
             self.start_sync();
