@@ -111,6 +111,7 @@ kernel void k_buffer(device half4 *o [[buffer(0)]], uint2 p [[thread_position_in
 kernel void k_blur(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
   o.write(blur(t, (float2(p) + 0.5) / 64, float2(1.0 / 64, 0)), p);
 }
+kernel void k_copy(texture2d<half> t [[texture(0)]], texture2d<half, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) { o.write(t.read(p + 9), p); }
 kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
     uint l [[thread_index_in_threadgroup]]) {
   g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
@@ -212,7 +213,7 @@ function compute(c, name, textures, o = {}) {
   const e = c.computeCommandEncoder; e.setComputePipelineState(p); textures.forEach((t, i) => e.setTextureAtIndex(t, i));
   if (o.buffer) send(e, "setBuffer:offset:atIndex:", [object(o.buffer), u64(0), u64(0)]);
   if (o.group) e.setThreadgroupMemoryLengthAtIndex(o.group, 0);
-  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(8, 8, 1), u64(8, 8, 1)]); e.endEncoding;
+  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(o.groups || 8, o.groups || 8, 1), u64(8, 8, 1)]); e.endEncoding;
 }
 function read(t, f, w, h) {
   const out = $.NSMutableData.dataWithLength(w * h * bpp(f));
@@ -309,6 +310,19 @@ S.kernel_blur = () => {
   commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
 };
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+// A kernel fills a picture that the GPU keeps in a layout of its own, and a draw reads it: the whole picture, a corner of one
+// that a pass drew, a part of a drawn picture copied into a new one, and the same with each step in a command buffer of its own
+for (const f of ["bgra8", "rgba16f"]) {
+  const steps = { whole: t => [c => compute(c, "k_image", [t])],
+    part: t => [c => pass(c, [[t, f]], [{ v: "v_inset", f: "f_quads" }]), c => compute(c, "k_image", [t], { groups: 3 })],
+    copy: t => { const from = texture(f, 128); return [c => pass(c, [[from, f]], [{ v: "v_inset", f: "f_quads" }]), c => compute(c, "k_copy", [from, t])]; } };
+  for (const k in steps) for (const apart of [false, true]) S["kernel_draw_" + k + (apart ? "_apart_" : "_") + f] = () => {
+    const t = texture(f, 64, 64, { usage: 7 }), out = shared("rgba16f", 64);
+    const all = [...steps[k](t), c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])];
+    if (apart) all.forEach(commands); else commands(c => all.forEach(step => step(c)));
+    return read(out, "rgba16f", 64, 64);
+  };
+}
 function surface(code, planes) {
   const s = $.IOSurface.alloc.initWithProperties($({ IOSurfaceWidth: 64, IOSurfaceHeight: 64, IOSurfacePixelFormat: code,
     ...(planes ? { IOSurfacePlaneInfo: planes.map(([w, n]) => ({ IOSurfacePlaneWidth: w, IOSurfacePlaneHeight: w, IOSurfacePlaneBytesPerElement: n })) } : { IOSurfaceBytesPerElement: 4 }) }));
