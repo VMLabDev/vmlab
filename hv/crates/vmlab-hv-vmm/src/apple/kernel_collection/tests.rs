@@ -1191,12 +1191,15 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
                 "{name}"
             );
             // No stream enabled, but the one of the AES accelerator behind
-            // `dart-sio` (card MC6y) and the PMP's behind `dart-pmp` (card
-            // #2876); their TCR is 0 like the others.
+            // `dart-sio` (card MC6y), the PMP's behind `dart-pmp` (card
+            // #2876) and the SEP's behind `dart-sep` (card #3044); their TCR
+            // is 0 like the others.
             let enabled = if name == map::AES_DART {
                 1 << map::AES_STREAM
             } else if name == map::PMP_DART {
                 1 << map::PMP_STREAM
+            } else if name == map::SEP_DART {
+                1 << map::SEP_STREAM
             } else {
                 0
             };
