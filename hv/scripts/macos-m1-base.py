@@ -2,8 +2,8 @@
 """The base disk of the macos-m1 boots: a composed macOS disk that went through one full boot (card #2962).
 
 A fresh composed disk makes the work of a first boot in every run, on emulated CPUs. `make` does that work once:
-it boots a copy of the composed disk, waits until the first-boot work is over, shuts the guest down in order and
-keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
+it boots a copy of the composed disk, turns the guest's sleep off with pmset, waits until the first-boot work is over,
+shuts the guest down in order and keeps the disk. `use` gives a run its own copy, which shares the base's blocks.
 
 `make` has two passes. The first has no GPU: the window server cannot run there, and nothing competes with the work.
 The second, from the disk of the first, has the GPU that --render names, for the work of the window server. --lock
@@ -13,10 +13,14 @@ its pmp_clpc_name goes to vmlab-hv in the second pass, through a pipe, and into 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
                         [--host-config FILE]
   macos-m1-base.py user --work DIR --hv BIN --set DIR
-  macos-m1-base.py use --work DIR [--user] OUT
+  macos-m1-base.py warm --work DIR --hv BIN --set DIR --render NODE [--lock FILE] [--host-config FILE]
+  macos-m1-base.py use --work DIR [--user | --warm] OUT
 
 `user` boots a copy of the base without the GPU, makes the administrator `lab` in it and keeps the disk as user.img.
 The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
+
+`warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
+of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one.
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
@@ -47,6 +51,7 @@ import string
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 # The first hello to the agent, in seconds of the boot: nothing is on the guest's port before that.
@@ -66,8 +71,10 @@ SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
 SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
-# The guest sleeps by itself after about 750 s, and the model cannot wake it (card #2962).
-AWAKE = ["/bin/sh", "-c", "nohup /usr/bin/caffeinate -dims >/dev/null 2>&1 </dev/null &"]
+# The guest sleeps by itself, in the setup within 221 s, and the model cannot wake it (cards #2962 and #3021). The
+# power settings stay on the disk, so a run from it does not sleep either. The code is 0 when the guest shows them.
+AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
+    awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]
 DOWN = ["/sbin/shutdown", "-h", "now"]
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
@@ -118,6 +125,17 @@ ACCOUNT = [
         dsmemberutil checkmembership -U lab -G admin | grep -q 'is a member'
         sync"""),
 ]
+
+# The login of `warm`. The agent cannot see the login window, which draws within 85 s of the agent's answer (card
+# #3018), so the password is typed LOGIN_FROM seconds after it, and again each LOGIN_AGAIN seconds while the console is
+# not the user's.
+LOGIN_FROM = 120.0
+LOGIN_AGAIN = 60.0
+LOGIN_POLL = 3.0
+LOGINS = 5
+KEY = 0.06
+LOGGED_IN = ["/bin/sh", "-c", '[ "$(stat -f %Su /dev/console)" = lab ]']
+DESKTOP = ["/bin/sh", "-c", "pgrep -u lab -x Dock && pgrep -u lab -x Finder"]
 
 
 def cpu_seconds(text):
@@ -208,13 +226,14 @@ def folder_refusal(work, names=("base.img",)):
     return None
 
 
-def machine(boot_set, disk, run, render):
-    """The machine description of the boot."""
+def machine(boot_set, disk, run, render, keyboard=False):
+    """The machine description of the boot. `keyboard` adds the USB keyboard and tablet that vmlab gives a machine."""
     boot_set, run = str(boot_set), str(run)
     display = {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
     if render != "none":
         display["gpu"] = "agx"
         display["render_node" if render.startswith("/dev/") else "render_device"] = render
+    inputs = {"usb_keyboard": True, "tablet": {"bus": 0, "device": 0, "function": 0}} if keyboard else {}
     return {
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"}, "cpu_model": "apple-m1",
         "vcpus": 8, "memory_mib": 8192,
@@ -230,7 +249,7 @@ def machine(boot_set, disk, run, render):
         "nics": [],
         "ports": [{"transport": "com2", "name": "vmlab.agent.0", "socket": run + "/agent.sock"}],
         "serial_log": run + "/serial.log", "display": display,
-        "dcp_callbacks": DCP_CALLBACKS, "apple_dcp_endpoints": DCP_ENDPOINTS,
+        "dcp_callbacks": DCP_CALLBACKS, "apple_dcp_endpoints": DCP_ENDPOINTS, **inputs,
     }
 
 
@@ -336,6 +355,47 @@ class Agent:
         return None
 
 
+class Keyboard:
+    """The keys of the machine, over the display socket (vmlab-hv-display's protocol: Hello is 1, Key is 8)."""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(str(path))
+        # Version 1, with the capabilities INPUT and POINTER_PIXELS.
+        self.send(1, struct.pack("<II", 1, 4 | 256))
+        threading.Thread(target=self.drain, daemon=True).start()
+
+    def send(self, kind, payload):
+        self.socket.sendall(struct.pack("<IHH", len(payload) + 8, kind, 0) + payload)
+
+    def drain(self):
+        """Read what the server sends, so that it does not wait for this client."""
+        with contextlib.suppress(OSError):
+            while self.socket.recv(65536):
+                pass
+
+    def press(self, *keys):
+        """Press the keys in this order and let them go in the other."""
+        for down, names in [(1, keys), (0, keys[::-1])]:
+            for name in names:
+                self.send(8, struct.pack("<II", down, len(name)) + name.encode())
+                time.sleep(KEY)
+
+    def login(self, password):
+        """Type the password over what the field holds, and Return."""
+        self.press("meta_l", "a")
+        self.press("backspace")
+        for key in password:
+            self.press(key)
+        self.press("ret")
+
+    def close(self):
+        # The shutdown wakes the thread that reads.
+        with contextlib.suppress(OSError):
+            self.socket.shutdown(socket.SHUT_RDWR)
+        self.socket.close()
+
+
 def first_boot(agent, going, since, facts):
     """Wait for the end of the first-boot work. True when it is over."""
     facts["loads"] = []
@@ -385,7 +445,48 @@ def account(password):
     return work
 
 
-def boot(args, render, disk, run, work):
+def first_login(password, run, limit):
+    """The work of a boot that logs the account in. The work after the desktop may take until `limit`: the disk is good
+    without its end, which the facts then do not have."""
+
+    def work(agent, going, since, facts):
+        def wait(argv, end):
+            """Whether `argv` ended with 0 before `end`, or before the boot did."""
+            while going() and since() < end:
+                agent.run(argv, 60)
+                if agent.code == 0:
+                    return True
+                time.sleep(LOGIN_POLL)
+            return False
+
+        while going() and since() < facts["agent"] + LOGIN_FROM:
+            time.sleep(0.1)
+        if not going():
+            return False
+        keyboard = Keyboard(run / "display.sock")
+        try:
+            for number in range(1, LOGINS + 1):
+                keyboard.login(password)
+                facts["return"] = since()
+                print(f"{since()} s: the password and Return are sent, time {number}", flush=True)
+                if wait(LOGGED_IN, since() + LOGIN_AGAIN):
+                    break
+            else:
+                return False
+        finally:
+            keyboard.close()
+        facts["login"] = since()
+        if not wait(DESKTOP, limit):
+            return False
+        facts["desktop"] = since()
+        print(f"the Dock and the Finder run at {since()} s", flush=True)
+        first_boot(agent, lambda: going() and since() < limit, since, facts)
+        return going()
+
+    return work
+
+
+def boot(args, render, disk, run, work, keyboard=False):
     """Boot `disk`, do `work` in the guest and shut down: the facts of the boot, and why the disk is not kept (None:
     it is)."""
     description = run / "machine.json"
@@ -409,7 +510,7 @@ def boot(args, render, disk, run, work):
     with open(run / "hv.log", "wb") as log:
         child = start(
             [args.hv, "--machine", description, "--control", run / "control.sock"], description,
-            machine(args.set.resolve(), disk, run, render), name,
+            machine(args.set.resolve(), disk, run, render, keyboard), name,
             stdout=log, stderr=log, env=environment, start_new_session=True,
         )
 
@@ -430,8 +531,10 @@ def boot(args, render, disk, run, work):
                 facts["agent"] = since()
                 print(f"the agent answered at {since()} s", flush=True)
         if going():
-            agent.run(AWAKE, 60)
-        if going() and work(agent, going, since, facts):
+            agent.run(AWAKE, 120)
+            facts["awake"] = agent.code == 0
+            print(f"{since()} s: the step for no sleep ended with {agent.code}", flush=True)
+        if going() and facts["awake"] and work(agent, going, since, facts):
             asked = True
             agent.send({"cmd": "open_exec", "id": 99, "argv": DOWN, "env": []})
             agent.send({"cmd": "eof", "id": 99})
@@ -475,15 +578,16 @@ def lock(path):
         yield
 
 
-def keep_trying(args, render, source, disk, run, stem, work):
-    """Boot copies of `source` as `disk` until one ends in order: its facts, or None. The logs go into `run`."""
+def keep_trying(args, render, source, disk, run, stem, work, keyboard=False):
+    """Boot copies of `source` as `disk` until one ends in order: its facts, or None. The logs go into `run`. `work`
+    gets the folder of the logs of its boot."""
     for number in range(1, args.tries + 1):
         log = run / f"{stem}-{number}"
         log.mkdir()
         disk.unlink(missing_ok=True)
         with lock(args.lock if render != "none" else None):
             copy(source, disk)
-            fact, why = boot(args, render, disk, log, work)
+            fact, why = boot(args, render, disk, log, work(log), keyboard)
         if not why:
             return {"render": render, **fact}
         print(f"{log.name}: the disk is not kept: {why} ({json.dumps(fact)}). The logs are in {log}", flush=True)
@@ -510,7 +614,7 @@ def make(args):
         for render, name in zip(renders, pass_names):
             made = work / name
             passes.append(made)
-            fact = keep_trying(args, render, source, disk, run, made.stem, first_boot)
+            fact = keep_trying(args, render, source, disk, run, made.stem, lambda _: first_boot)
             if fact is None:
                 return "no boot made a base"
             disk.rename(made)
@@ -543,7 +647,7 @@ def user(args):
     password = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(20))
     try:
         word.write_text(password + "\n")
-        fact = keep_trying(args, "none", base, disk, run, "user", account(password))
+        fact = keep_trying(args, "none", base, disk, run, "user", lambda _: account(password))
         if fact is None:
             return "no boot made the user"
         facts.write_text(json.dumps(fact) + "\n")
@@ -557,12 +661,45 @@ def user(args):
     return None
 
 
+def warm(args):
+    names = ["user-warm.img", "user-warm.json", "making-warm.img", "making-warm/"]
+    if why := folder_refusal(args.work, names):
+        return why
+    os.umask(0o077)
+    source, word, made, facts, disk, run = (args.work.resolve() / name for name in ["user.img", "user.pw", *names])
+    if not source.exists() or not word.exists():
+        return f"there is no {source} with its {word.name}: run user first"
+    if args.render == "none":
+        return "a login needs the GPU: name one with --render"
+    if made.exists():
+        return f"{made} is there already: remove it for a new one"
+    try:
+        run.mkdir()
+    except FileExistsError:
+        return f"{run} is there: another run makes the disk, or one was cut off. Look at it and remove it"
+    password = word.read_text().strip()
+    try:
+        # The order to shut down comes within the limit of the boot.
+        work = lambda log: first_login(password, log, args.limit - 60)
+        fact = keep_trying(args, args.render, source, disk, run, "warm", work, keyboard=True)
+        if fact is None:
+            return "no boot logged the user in"
+        facts.write_text(json.dumps(fact) + "\n")
+        os.chmod(disk, 0o400)
+        disk.rename(made)
+    finally:
+        disk.unlink(missing_ok=True)
+    print(f"{made}: {json.dumps(fact)}")
+    return None
+
+
 def use(args):
     if why := folder_refusal(args.out.parent, [args.out.name]):
         return why
-    base = args.work / ("user.img" if args.user else "base.img")
+    verb = "warm" if args.warm else "user" if args.user else "make"
+    base = args.work / {"make": "base.img", "user": "user.img", "warm": "user-warm.img"}[verb]
     if not base.exists():
-        return f"there is no {base}: run {'user' if args.user else 'make'} first"
+        return f"there is no {base}: run {verb} first"
     if args.out.exists():
         return f"{args.out} is there already"
     copy(base, args.out)
@@ -578,6 +715,12 @@ def boots(verb):
     verb.add_argument("--tries", type=int, default=3, help="the most boots of a pass: S30 can end one")
 
 
+def gpu(verb):
+    """The arguments of a verb that boots with the GPU."""
+    verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     verbs = parser.add_subparsers(required=True)
@@ -585,15 +728,21 @@ def main():
     boots(verb)
     verb.add_argument("--disk", type=Path, required=True)
     verb.add_argument("--render", default="software", help="the GPU of the second pass, or none: no second pass")
-    verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
-    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
+    gpu(verb)
     verb.set_defaults(action=make)
     verb = verbs.add_parser("user", help="make a disk with a throwaway administrator from the base")
     boots(verb)
     verb.set_defaults(action=user, lock=None, host_config=None)
+    verb = verbs.add_parser("warm", help="make a disk whose user has logged in once, from the disk with the user")
+    boots(verb)
+    verb.add_argument("--render", required=True, help="the GPU")
+    gpu(verb)
+    verb.set_defaults(action=warm)
     verb = verbs.add_parser("use", help="copy the base for one run")
     verb.add_argument("--work", type=Path, required=True)
-    verb.add_argument("--user", action="store_true", help="copy the disk with the user")
+    disks = verb.add_mutually_exclusive_group()
+    disks.add_argument("--user", action="store_true", help="copy the disk with the user")
+    disks.add_argument("--warm", action="store_true", help="copy the disk whose user has logged in once")
     verb.add_argument("out", type=Path)
     verb.set_defaults(action=use)
     args = parser.parse_args()
