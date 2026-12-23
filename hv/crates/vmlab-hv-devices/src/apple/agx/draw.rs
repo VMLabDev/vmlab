@@ -1525,7 +1525,7 @@ fn read_cf_bindings(
 /// Whether an entry of the coefficient binding table `raw` binds the z of the
 /// position, which then takes slot 1, before the user varyings.
 fn reads_z(raw: &[u8]) -> Result<bool, String> {
-    for entry in raw.chunks_exact(4).skip(1) {
+    for entry in raw.as_chunks::<4>().0.iter().skip(1) {
         if cmdbuf::by_name("CF binding").unpack(entry)?.get("Source") == 1 {
             return Ok(true);
         }
