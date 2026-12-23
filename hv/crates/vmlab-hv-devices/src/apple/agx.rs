@@ -907,3 +907,5 @@ mod tilebuffer_tests;
 mod vdm_tests;
 #[cfg(test)]
 mod write_back_tests;
+#[cfg(test)]
+mod written_rows_tests;
