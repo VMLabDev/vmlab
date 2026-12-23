@@ -137,7 +137,7 @@ rules! {
     SNAP_METADATA = "snap-metadata", 117, "a snapshot metadata record's key is a j_key_t of a nonzero transaction not past the checkpoint's, its value j_snap_metadata_val_t and a null-terminated UTF-8 name that name_len counts, its flags of snap_meta_flags, and its inum nonzero, below apfs_next_obj_id and no inode's number (N2, N5)";
     SNAP_NAME = "snap-name", 119, "a snapshot name record's key has the identifier ~0 (O42) and a null-terminated UTF-8 name that name_len counts, at most 256 bytes, and its value is a transaction; each snapshot has one metadata record and one name record of the same name that names its transaction (N5, N6)";
     SNAP_SUPERBLOCK = "snap-superblock", 117, "sblock_oid names a physical volume superblock of the volume's apfs_fs_index with APFS_MAGIC, of a transaction not past the snapshot's, whose apfs_omap_oid, apfs_extentref_tree_oid and apfs_snap_meta_tree_oid are zero, and whose file-system tree the volume's object map finds as of the snapshot (N1)";
-    SNAP_EXTENTREF = "snap-extentref", 55, "a snapshot's extent-reference tree is a physical tree of subtype OBJECT_TYPE_BLOCKREFTREE, not the volume's own tree and not another snapshot's (N2, N3)";
+    SNAP_EXTENTREF = "snap-extentref", 55, "a snapshot's extent-reference tree is a physical tree of subtype OBJECT_TYPE_BLOCKREFTREE, not the volume's own tree and not another snapshot's, and while the volume's file-system tree is still the snapshot's, the volume's own tree has no extent of kind APFS_KIND_NEW (N2, N3, O51)";
     SNAP_COUNT = "snap-count", 56, "apfs_num_snapshots counts the snapshot metadata records (N6), and apfs_snap_meta_ext_oid is zero on a volume with none (N8)";
     OMAP_SNAPSHOT = "omap-snapshot", 45, "the container's object map has no snapshot (page 49); a volume's object map with snapshots names a physical snapshot tree of type OBJ_PHYSICAL | OBJECT_TYPE_BTREE and subtype OBJECT_TYPE_OMAP_SNAPSHOT with 8-byte keys and 16-byte values, om_snap_count its keys and om_most_recent_snap the largest; each key is a nonzero transaction not past the checkpoint's, each value's oms_flags defined and oms_pad and oms_oid zero (page 47, N4); each snapshot metadata record has its key there and each key its record (N6)";
     FILE_INFO = "file-info", 157, "a file-info record is of type APFS_FILE_INFO_DATA_HASH with the hash size of the volume's hash type";
@@ -1979,8 +1979,9 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// The extent-reference tree of a volume against its file extents
-    /// (page 103; apfsck `parse_phys_ext_record`, `free_dstream`, MQ13).
+    /// The extent-reference trees of a volume, its own and those its
+    /// snapshots took (N3, O51), against its file extents (page 103; apfsck
+    /// `parse_phys_ext_record`, `free_dstream`, `v_extent_table`, MQ13).
     fn extent_refs(&mut self, v: &Volume, what: &str, streams: Option<&Streams>) {
         let c = self.c;
         let sb = &v.sb;
@@ -2045,6 +2046,26 @@ impl Checker<'_, '_> {
                     format!(
                         "{place}: kind {}, owner {}, {} blocks, refcnt {}",
                         p.kind, p.owner, p.blocks, p.refcnt
+                    ),
+                );
+                continue;
+            }
+            self.used.add(p.addr, p.blocks);
+            if p.kind == volume::APFS_KIND_NEW {
+                new.push(p);
+            } else {
+                update = true;
+            }
+        }
+        // The snapshots' trees, whose form [`Checker::snapshots`] judges.
+        for p in v.snapshot_extents(c) {
+            let end = p.addr.checked_add(p.blocks);
+            if p.blocks == 0 || end.is_none_or(|end| end > c.sb.block_count) {
+                self.refuse(
+                    &rules::PHYS_EXTENT,
+                    format!(
+                        "{what}: a snapshot's physical extent at {}, {} blocks",
+                        p.addr, p.blocks
                     ),
                 );
                 continue;
