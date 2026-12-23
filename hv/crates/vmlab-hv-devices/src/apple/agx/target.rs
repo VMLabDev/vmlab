@@ -1448,7 +1448,7 @@ impl Target {
         let (Some(samples), Some(mean)) = (self.view.resolve, Mean::of(self.format)) else {
             return packed.to_vec();
         };
-        let bytes = self.format.bytes();
+        let bytes = self.format.host_bytes();
         let mut out = Vec::with_capacity(packed.len() / samples as usize);
         for pixel in packed.chunks_exact(bytes * samples as usize) {
             mean.push(pixel, bytes, &mut out);
@@ -1459,7 +1459,7 @@ impl Target {
     /// Copy the pixels of the first `layers` layers inside `extent` from one
     /// packed form of the target into another.
     pub fn copy_area(&self, from: &[u8], extent: (u32, u32), layers: u32, to: &mut [u8]) {
-        let element = self.element();
+        let element = self.host_element();
         let row = self.width as usize * element;
         let run = extent.0.min(self.width) as usize * element;
         for z in 0..layers.min(self.view.layers) as usize {
@@ -1876,13 +1876,16 @@ impl Target {
                             found.undefined += 1;
                             continue;
                         }
+                        // The host's texel can be wider than the guest's (G461).
+                        let mut pixel = Vec::with_capacity(out);
                         for y in y0..(y0 + ph).min(self.height) {
                             for x in x0..(x0 + pw).min(self.width) {
-                                let to = ((z * self.height + y) * self.width + x) as usize * bytes;
+                                let to = ((z * self.height + y) * self.width + x) as usize * out;
                                 let own = tree.offset(self.view.level, z, x, y) as usize - from;
-                                let pixel = &mut packed[to..to + bytes];
-                                pixel.copy_from_slice(&tile[own..own + bytes]);
-                                self.format.to_host(pixel);
+                                pixel.clear();
+                                pixel.extend_from_slice(&tile[own..own + bytes]);
+                                self.format.to_host(&mut pixel);
+                                packed[to..to + out].copy_from_slice(&pixel);
                             }
                         }
                         found.solid += 1;

@@ -1032,6 +1032,28 @@ fn a_resolve_is_the_mean_of_the_samples() {
     assert_eq!(got, 2.5f32.to_le_bytes());
 }
 
+/// G445 with G461: the packed form of the 32-bit extended range format has
+/// four half floats a pixel, twice the bytes of guest memory. A resolve takes
+/// the mean of those, and the copy of a part moves whole pixels.
+#[test]
+fn a_resolve_of_the_32_bit_extended_range_format_works_on_its_half_floats() {
+    let t = at(0, Format::Bgr10Xr).resolving(2).unwrap();
+    let halves = |v: u16| [v; 4].map(u16::to_le_bytes).concat();
+    // The samples 1 and 3, then 0 and 1.
+    let drawn = [0x3c00, 0x4200, 0, 0x3c00].map(halves).concat();
+    assert_eq!(t.resolved(&drawn), [halves(0x4000), halves(0x3800)].concat());
+
+    let (width, height) = (t.width as usize, t.height as usize);
+    let from = vec![1u8; t.packed_size()];
+    let mut to = vec![0u8; t.packed_size()];
+    assert_eq!(to.len(), width * height * 8);
+    t.copy_area(&from, (3, 2), 1, &mut to);
+    for (n, pixel) in to.chunks_exact(8).enumerate() {
+        let inside = n % width < 3 && n / width < 2;
+        assert_eq!(pixel, [u8::from(inside); 8], "pixel {n}");
+    }
+}
+
 /// G445: the samples of a pass, as the kernel driver writes `utile_config`.
 #[test]
 fn the_samples_of_a_pass_are_in_its_tile_configuration() {

@@ -696,11 +696,17 @@ fn a_loaded_compressed_texture_is_read_after_it_is_decompressed() {
 /// follow one another, so the pixels at (8, 24) lie at byte 672 and not at
 /// byte 704, their place in the layout. The three readers of a compressed
 /// image see every pixel at its place, and a second reading after the
-/// decompression in guest memory sees the same.
+/// decompression in guest memory sees the same. A pixel of the 32-bit extended
+/// range format (G461) is wider in the packed form of a target than in guest
+/// memory.
 #[test]
 fn a_packed_tile_has_its_subtiles_one_behind_another() {
     use super::target::{Format, Layout, Target, View};
-    for (bytes, format) in [(1, Format::R8Unorm), (4, Format::Rgba8Unorm)] {
+    for (bytes, format) in [
+        (1, Format::R8Unorm),
+        (4, Format::Rgba8Unorm),
+        (4, Format::Bgr10Xr),
+    ] {
         let n = bytes as usize;
         let side = 27;
         let c = Compressed {
@@ -773,11 +779,16 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
         target.load(&guest, &mut packed);
         let found = target.load_meta(&guest, &meta, &mut packed).unwrap();
         assert_eq!(found.undefined, 0);
-        let row = (side as usize) * n;
-        check(
-            &|x, y| packed[y as usize * row + x as usize * n..][..n].to_vec(),
-            "a target",
-        );
+        let host = format.host_bytes();
+        assert_eq!(packed.len(), (side * side) as usize * host);
+        for y in 0..side {
+            for x in 0..side {
+                let mut want = pixel(x, y).to_vec();
+                format.to_host(&mut want);
+                let got = &packed[(y * side + x) as usize * host..][..host];
+                assert_eq!(got, want, "a target, {format:?}, ({x}, {y})");
+            }
+        }
         // An image that a shader loads or writes, decompressed in place.
         let found = c.decompress(&tree, &mut guest, &mut meta).unwrap();
         assert_eq!(found.undefined, 0);
