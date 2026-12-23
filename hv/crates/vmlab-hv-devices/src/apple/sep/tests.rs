@@ -1028,9 +1028,9 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
     // The command of a password (card #3002, G372) fails: no key is kept.
     let (reply, sequence) = send(&mut sep, SKS_PASSWORD).expect("an answer");
     assert_eq!(reply, (SKS_ENDPOINT, 0xc2, sequence, 0xff, 0));
-    // So do those of the setup's authorization (card #3002, G369) and the
-    // one of a login (G380).
-    for command in SKS_SETUP.into_iter().chain([SKS_LOGIN]) {
+    // So do those of the setup's authorization (card #3002, G369) and
+    // those of a login (G380).
+    for command in SKS_SETUP.into_iter().chain(SKS_LOGIN) {
         let (reply, sequence) = send(&mut sep, command).expect("an answer");
         assert_eq!(reply, (SKS_ENDPOINT, command | 0x80, sequence, 0xff, 0));
     }
