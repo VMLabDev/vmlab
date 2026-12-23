@@ -659,9 +659,7 @@ impl TexelFormat {
                         }
                         ChannelKind::Unorm => model::unorm(fl(m), c.bits),
                         ChannelKind::Extended => model::extended(fl(m)),
-                        ChannelKind::ExtendedAlpha => {
-                            model::extended(model::clamp01(fl(m)))
-                        }
+                        ChannelKind::ExtendedAlpha => model::extended(model::clamp01(fl(m))),
                     } & mask(c.bits);
                     words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
                 }
