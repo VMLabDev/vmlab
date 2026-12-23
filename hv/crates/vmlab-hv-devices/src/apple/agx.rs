@@ -871,6 +871,8 @@ mod cdm_tests;
 #[cfg(test)]
 mod cmdbuf_tests;
 #[cfg(test)]
+mod convert_tests;
+#[cfg(test)]
 mod dispatch_tests;
 #[cfg(test)]
 mod draw_bindings_tests;

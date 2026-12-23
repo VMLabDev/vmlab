@@ -1214,13 +1214,15 @@ impl VulkanRenderer {
                             // The hash of GD14's check, range by range as
                             // the check reads them.
                             let mut h = Vec::new();
-                            let mut at = 0usize;
-                            let read =
-                                [&guest[..span as usize], &metadata[..], &second[..]].concat();
-                            for &(_, len) in &ranges {
-                                let part = &read[at..at + len as usize];
-                                h.extend_from_slice(&texcache::hash(part).to_le_bytes());
-                                at += len as usize;
+                            // Each of the three starts a range of its own.
+                            let mut lens = ranges.iter().map(|&(_, len)| len as usize);
+                            for mut read in [&guest[..span as usize], &metadata, &second] {
+                                while !read.is_empty() {
+                                    let len = lens.next().unwrap_or(read.len());
+                                    let (part, rest) = read.split_at(len.min(read.len()));
+                                    h.extend_from_slice(&texcache::hash(part).to_le_bytes());
+                                    read = rest;
+                                }
                             }
                             let undefined = tree.resolve_compression(&mut guest, &metadata)?;
                             note_undefined_tiles(t.texture.address, undefined);
