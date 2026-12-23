@@ -2343,9 +2343,11 @@ to 8.6 s, and slower in two, by 10.1 and 12.0 s.
   (H13b).
 - **Beside the region**, each JIT, so each vCPU, holds the table that numbers
   the address spaces of the jump cache (`JumpSpaces`, card #2990): 2^17
-  numbers of 4 bytes, 512 KiB. It is written whole when the JIT is made, so
-  all of it is host memory from the start. riscv64 takes the same crate and
-  the same 512 KiB, and uses the half of its 16-bit ASIDs.
+  numbers of 4 bytes, 512 KiB. That is the bound: an optimised build gets
+  the table as zero pages, and a page of 4 KiB takes host memory once one of
+  its 1,024 numbers is written (*measured*: 4 KiB for a new table, and the
+  whole 512 KiB in a build without optimisation). riscv64 takes the same
+  crate and the same table, and uses the half of its 16-bit ASIDs.
 
 **T3-D3f. Superblocks for warm blocks only** (the lead's review proposal
 V5: form superblocks only for warm blocks before growing the region).
