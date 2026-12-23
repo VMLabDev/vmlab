@@ -1647,7 +1647,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             spec.unread("39")
         };
         t.push(
-            spec.exact("0:5", opcode)
+            // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
+            // the destination as in `fadd` (G364), in fragment programs of
+            // our own that read the tile.
+            spec.unread("46")
+                .exact("0:5", opcode)
                 .dest(Dhalf, DEST1)
                 .src(Half, HSRC1)
                 .src(Half, HSRC2)
@@ -2901,6 +2905,12 @@ mod tests {
     #[test]
     fn bit_30_of_mfsr_is_taken_unread() {
         taken_unread("f2050000", "f2050040", "f2050080", 31);
+    }
+
+    #[test]
+    fn bit_46_of_hadd_and_hmul_is_taken_unread() {
+        taken_unread("2690c4000c00", "2690c4000c40", "2690c4000c80", 47);
+        taken_unread("9680c2400c00", "9680c2400c40", "9680c2400c80", 47);
     }
 
     #[test]
