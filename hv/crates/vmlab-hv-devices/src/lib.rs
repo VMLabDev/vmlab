@@ -36,6 +36,7 @@ pub mod rp1;
 pub mod sd;
 pub mod serial;
 mod serial_listener;
+mod sync_errors;
 pub mod tpm;
 pub mod usb;
 pub mod vdisplay;
