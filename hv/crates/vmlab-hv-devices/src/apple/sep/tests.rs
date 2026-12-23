@@ -1025,6 +1025,9 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
     // The command of a shutdown (card #2962), which the trace does not have.
     let (reply, sequence) = send(&mut sep, SKS_SHUTDOWN).expect("an answer");
     assert_eq!(reply, (SKS_ENDPOINT, 0x9b, sequence, 0, 0));
+    // The command of a password (card #3002, G372) fails: no key is kept.
+    let (reply, sequence) = send(&mut sep, SKS_PASSWORD).expect("an answer");
+    assert_eq!(reply, (SKS_ENDPOINT, 0xc2, sequence, 0xff, 0));
     // Another command that the trace does not have gets no answer.
     assert_eq!(send(&mut sep, 0x01), None);
 }
