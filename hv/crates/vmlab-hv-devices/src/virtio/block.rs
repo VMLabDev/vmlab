@@ -29,6 +29,7 @@ use vm_memory::{
     VolatileSlice,
 };
 
+use crate::sync_errors::SyncErrors;
 use crate::{
     DeviceError, GuestMemory, GuestRegion, GuestSlice, QueueWake, Snapshot, VirtioDevice,
     VirtioInterrupt,
@@ -40,7 +41,9 @@ type Chain = DescriptorChain<Arc<GuestMemory>>;
 
 /// A guest flush whose syncs run off the queue thread (card #1625).
 struct Flushing {
-    /// The flush requests it completes, each with its queue.
+    /// The flush requests it completes, each with its queue. Without any a
+    /// reset gave the flush up. Its result still counts: the host reports an
+    /// error of its storage once.
     chains: Vec<(usize, Chain)>,
     /// The result of the sync that runs, put there before its thread kicks
     /// the queue.
@@ -466,6 +469,10 @@ pub struct Block {
     wake: Option<QueueWake>,
     /// The flush in flight.
     flushing: Option<Flushing>,
+    /// Which flush reports a sync that failed. A snapshot does not hold it:
+    /// only a raw image works on after a failed sync, and it takes no
+    /// snapshot.
+    sync_errors: SyncErrors,
     /// What the queues gave while a flush was in flight, other than reads:
     /// it waits for the flush's end, in ring order.
     held: VecDeque<(usize, Chain)>,
@@ -516,6 +523,7 @@ impl Block {
             read_ranges: Vec::new(),
             wake: None,
             flushing: None,
+            sync_errors: SyncErrors::default(),
             held: VecDeque::new(),
         }
     }
@@ -650,7 +658,13 @@ impl Block {
         chain: Chain,
     ) -> Option<(u16, usize)> {
         let kind = request_kind(mem, &chain);
-        if self.flushing.is_some() && !matches!(kind, Some(T_IN | T_GET_ID)) {
+        let waits = self.flushing.as_ref().is_some_and(|flushing| {
+            // Beside the sync of a flush that a reset gave up, the image takes
+            // everything but the next flush.
+            !matches!(kind, Some(T_IN | T_GET_ID))
+                && (!flushing.chains.is_empty() || kind == Some(T_FLUSH))
+        });
+        if waits {
             self.held.push_back((index, chain));
             return None;
         }
@@ -671,6 +685,7 @@ impl Block {
     /// flush's, and the caller drops its copies.
     fn start_flush(&mut self, chains: Vec<(usize, Chain)>) -> Option<u8> {
         let queue = chains.first().map_or(0, |(queue, _)| *queue);
+        self.sync_errors.started(false);
         match self.disk.flush_start() {
             Ok(vmlab_disk::FlushStep::Sync(job)) => {
                 self.flushing = Some(Flushing {
@@ -681,9 +696,34 @@ impl Block {
                 self.run_sync(job, queue);
                 None
             }
-            Ok(vmlab_disk::FlushStep::Done) => Some(S_OK),
-            Err(_) => Some(S_IOERR),
+            Ok(vmlab_disk::FlushStep::Done) => Some(self.flush_status(true)),
+            Err(_) => Some(self.flush_status(false)),
         }
+    }
+
+    /// The status of a flush whose sync ended ([`SyncErrors`]).
+    fn flush_status(&mut self, synced: bool) -> u8 {
+        if self.sync_errors.ended(synced, true) {
+            S_OK
+        } else {
+            S_IOERR
+        }
+    }
+
+    /// Sync the image here, for a flush or for a write that must be durable:
+    /// whether the request succeeds.
+    fn sync(&mut self, flush: bool) -> bool {
+        // The sync that a reset gave up can take the error of this one.
+        if let Some(mut flushing) = self.flushing.take_if(|f| f.chains.is_empty()) {
+            if let Some(thread) = flushing.thread.take() {
+                let _ = thread.join();
+            }
+            let synced = matches!(flushing.result.lock().take(), Some(Ok(())));
+            self.sync_errors.ended(synced, false);
+        }
+        self.sync_errors.started(false);
+        let synced = self.disk.flush().is_ok();
+        self.sync_errors.ended(synced, flush)
     }
 
     /// Run the sync of the flush in flight on a thread of its own, which
@@ -734,17 +774,25 @@ impl Block {
                 break;
             };
             flushing.thread = None;
+            let given_up = flushing.chains.is_empty();
             let status = match synced
                 .map_err(vmlab_disk::Error::from)
-                .and_then(|()| self.disk.flush_continue())
-            {
+                .and_then(|()| match given_up {
+                    // The image may have changed since: its steps end here.
+                    true => Ok(vmlab_disk::FlushStep::Done),
+                    false => self.disk.flush_continue(),
+                }) {
+                result if given_up => {
+                    self.sync_errors.ended(result.is_ok(), false);
+                    S_OK
+                }
                 Ok(vmlab_disk::FlushStep::Sync(job)) => {
                     let queue = self.flushing.as_ref().map_or(0, |f| f.chains[0].0);
                     self.run_sync(job, queue);
                     continue;
                 }
-                Ok(vmlab_disk::FlushStep::Done) => S_OK,
-                Err(_) => S_IOERR,
+                Ok(vmlab_disk::FlushStep::Done) => self.flush_status(true),
+                Err(_) => self.flush_status(false),
             };
             let chains = self.flushing.take().map(|f| f.chains).unwrap_or_default();
             for (queue, chain) in chains {
@@ -826,10 +874,18 @@ impl Block {
         let sector = header.sector.to_native();
         let status = match kind {
             T_IN => self.read(sector, &mut writer),
-            T_OUT => self.write(sector, &mut reader, &mut writer),
-            T_FLUSH => match self.disk.flush() {
-                Ok(()) => S_OK,
-                Err(_) => S_IOERR,
+            T_OUT => {
+                self.sync_errors.wrote();
+                match self.write(sector, &mut reader, &mut writer) {
+                    // A driver without VIRTIO_BLK_F_FLUSH takes every
+                    // completed write for stable (VIRTIO 1.2 5.2.6.2).
+                    S_OK if self.acked_features & F_FLUSH == 0 && !self.sync(false) => S_IOERR,
+                    status => status,
+                }
+            }
+            T_FLUSH => match self.sync(true) {
+                true => S_OK,
+                false => S_IOERR,
             },
             T_GET_ID => match writer.write_all(&self.serial) {
                 Ok(()) => S_OK,
@@ -1118,9 +1174,11 @@ impl VirtioDevice for Block {
         self.interrupt = None;
         self.queues.clear();
         self.pending_queues = None;
-        // A sync that still runs touches no guest memory, and its kick
-        // finds a device with no queues.
-        self.flushing = None;
+        // A sync that still runs touches no guest memory. The next flush
+        // waits for it, and reports it when it fails.
+        if let Some(flushing) = &mut self.flushing {
+            flushing.chains.clear();
+        }
         self.held.clear();
     }
 }
@@ -1295,26 +1353,10 @@ mod tests {
             Self::with_block(Block::new("virtio-blk@test", disk))
         }
 
-        fn with_block(mut block: Block) -> Self {
+        fn with_block(block: Block) -> Self {
             let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 1 << 20)]).unwrap();
             let interrupt = Arc::new(RecInterrupt::default());
-            block.ack_features(block.features());
-            let mut q = Queue::new(QUEUE_MAX_SIZE).unwrap();
-            q.set_size(16);
-            q.set_desc_table_address(Some(0x1000), Some(0));
-            q.set_avail_ring_address(Some(0x2000), Some(0));
-            q.set_used_ring_address(Some(0x3000), Some(0));
-            q.set_event_idx(true);
-            q.set_ready(true);
-            assert!(q.is_valid(&mem));
-            block
-                .activate(
-                    mem.clone(),
-                    interrupt.clone() as Arc<dyn VirtioInterrupt>,
-                    vec![q],
-                )
-                .unwrap();
-            Self {
+            let mut fixture = Self {
                 block,
                 mem,
                 desc: 0x1000,
@@ -1324,7 +1366,38 @@ mod tests {
                 headers: 0x5000,
                 interrupt,
                 submitted: 0,
+            };
+            fixture.reactivate();
+            fixture
+        }
+
+        /// What a driver does after a reset: its features and an empty queue.
+        fn reactivate(&mut self) {
+            let Self {
+                block,
+                mem,
+                interrupt,
+                ..
+            } = self;
+            for ring in [0x2000u64, 0x3000] {
+                mem.write_slice(&[0; 0x100], GuestAddress(ring)).unwrap();
             }
+            block.ack_features(block.features());
+            let mut q = Queue::new(QUEUE_MAX_SIZE).unwrap();
+            q.set_size(16);
+            q.set_desc_table_address(Some(0x1000), Some(0));
+            q.set_avail_ring_address(Some(0x2000), Some(0));
+            q.set_used_ring_address(Some(0x3000), Some(0));
+            q.set_event_idx(true);
+            q.set_ready(true);
+            assert!(q.is_valid(mem));
+            block
+                .activate(
+                    mem.clone(),
+                    interrupt.clone() as Arc<dyn VirtioInterrupt>,
+                    vec![q],
+                )
+                .unwrap();
         }
 
         fn write_desc(&self, i: u16, d: Desc) {
@@ -2283,6 +2356,8 @@ mod tests {
         /// Syncs handed out after a flush's first, until none are left, as
         /// qcow2's mappings take one.
         more_syncs: u32,
+        /// So many whole flushes fail.
+        fails: Arc<Mutex<u32>>,
     }
 
     impl HeldSyncDisk {
@@ -2311,6 +2386,11 @@ mod tests {
         }
         fn flush(&mut self) -> vmlab_disk::Result<()> {
             self.log.lock().push("flush");
+            let mut fails = self.fails.lock();
+            if *fails > 0 {
+                *fails -= 1;
+                return Err(std::io::Error::other("the host's storage failed").into());
+            }
             Ok(())
         }
         fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
@@ -2366,6 +2446,7 @@ mod tests {
         release: std::sync::mpsc::Sender<std::io::Result<()>>,
         log: Arc<Mutex<Vec<&'static str>>>,
         wakes: std::sync::mpsc::Receiver<u16>,
+        fails: Arc<Mutex<u32>>,
     }
 
     impl HeldFlush {
@@ -2385,11 +2466,13 @@ mod tests {
             let content = inner.content();
             let (release, held) = std::sync::mpsc::channel();
             let log = Arc::new(Mutex::new(Vec::new()));
+            let fails = Arc::new(Mutex::new(0));
             let disk = HeldSyncDisk {
                 inner,
                 release: Arc::new(Mutex::new(held)),
                 log: log.clone(),
                 more_syncs,
+                fails: fails.clone(),
             };
             let mut block = Block::new("virtio-blk@test", Box::new(disk));
             let (kick, wakes) = std::sync::mpsc::channel();
@@ -2446,7 +2529,24 @@ mod tests {
                 release,
                 log,
                 wakes,
+                fails,
             }
+        }
+
+        /// Offer one more request at `slot` of the ring, and kick.
+        fn offer(&mut self, slot: u16, head: u16) {
+            self.f
+                .mem
+                .write_obj(
+                    Le16::from(head),
+                    GuestAddress(self.f.avail + 4 + u64::from(slot) * 2),
+                )
+                .unwrap();
+            self.f
+                .mem
+                .write_obj(Le16::from(slot + 1), GuestAddress(self.f.avail + 2))
+                .unwrap();
+            self.f.block.queue_notify(0);
         }
 
         /// Offer the four requests and kick the queue once.
@@ -2607,6 +2707,82 @@ mod tests {
         h.f.block.queue_notify(h.wakes.recv().unwrap());
         assert_eq!(h.used().len(), 2);
         assert!(!h.log.lock().contains(&"write"));
+    }
+
+    /// The driver sends a flush and a write together. The write completes
+    /// after that flush was sent, so the flush does not cover it: when its
+    /// sync fails, the next flush fails too, and the one after works. Before
+    /// the fix the next one succeeded, with the write perhaps lost.
+    #[test]
+    fn a_failed_sync_fails_the_next_flush_for_a_write_beside_the_first() {
+        for wake in [true, false] {
+            let mut h = HeldFlush::new(wake);
+            let gone = || Err(std::io::Error::other("the host's storage failed"));
+            if wake {
+                h.submit(&[HeldFlush::WRITE_HEAD, 0]);
+                h.release.send(gone()).unwrap();
+                h.f.block.queue_notify(h.wakes.recv().unwrap());
+            } else {
+                *h.fails.lock() = 1;
+                h.submit(&[HeldFlush::WRITE_HEAD, 0]);
+            }
+            assert_eq!((h.status(2), h.status(0)), (S_OK, S_IOERR));
+            for (request, slot, head, status) in [(4, 2, 11, S_IOERR), (5, 3, 13, S_OK)] {
+                h.offer(slot, head);
+                if wake {
+                    h.release.send(Ok(())).unwrap();
+                    h.f.block.queue_notify(h.wakes.recv().unwrap());
+                }
+                assert_eq!(h.status(request), status);
+            }
+        }
+    }
+
+    /// A reset gives up a flush whose sync then fails: the next flush waits
+    /// for that sync and reports it, and the one after works. A write does
+    /// not wait for it. Before the fix nobody heard of the failure.
+    #[test]
+    fn the_flush_after_a_reset_reports_the_sync_that_the_reset_gave_up() {
+        let mut h = HeldFlush::new(true);
+        h.submit(&[0]);
+        h.f.block.reset();
+        h.f.reactivate();
+        h.submit(&[11, HeldFlush::WRITE_HEAD]);
+        assert_eq!((h.status(4), h.status(2)), (0xff, S_OK));
+        h.release
+            .send(Err(std::io::Error::other("the host's storage failed")))
+            .unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.status(4), 0xff, "its own sync runs");
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.status(4), S_IOERR);
+        h.offer(2, 13);
+        h.release.send(Ok(())).unwrap();
+        h.f.block.queue_notify(h.wakes.recv().unwrap());
+        assert_eq!(h.status(5), S_OK);
+    }
+
+    /// A driver that does not take VIRTIO_BLK_F_FLUSH sends no flush: a write
+    /// completes after a sync, and one whose sync fails fails. With the
+    /// feature a write starts no sync.
+    #[test]
+    fn a_write_is_synced_for_a_driver_without_the_flush_feature() {
+        for (flush, fails, status, log) in [
+            (true, 0, S_OK, &["write"][..]),
+            (false, 0, S_OK, &["write", "flush"][..]),
+            (false, 1, S_IOERR, &["write", "flush"][..]),
+        ] {
+            let mut h = HeldFlush::new(true);
+            if !flush {
+                let features = h.f.block.features() & !F_FLUSH;
+                h.f.block.ack_features(features);
+            }
+            *h.fails.lock() = fails;
+            h.submit(&[HeldFlush::WRITE_HEAD]);
+            assert_eq!(h.status(2), status);
+            assert_eq!(*h.log.lock(), log);
+        }
     }
 
     /// A flush with two syncs (qcow2's refcounts, then its mappings)
