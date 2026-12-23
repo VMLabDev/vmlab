@@ -2272,6 +2272,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         Spec::new(Op::Shuffle, "shuffle", (6, 6))
             .exact("0:6", "1101111")
             .zero("15 27")
+            // G466 (card #3027, TR, Q9 = O1): bit 46, the one after the
+            // destination, in a fragment program of our own that swaps in
+            // the quad.
+            .unread("46")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -2911,6 +2915,13 @@ mod tests {
     fn bit_46_of_hadd_and_hmul_is_taken_unread() {
         taken_unread("2690c4000c00", "2690c4000c40", "2690c4000c80", 47);
         taken_unread("9680c2400c00", "9680c2400c40", "9680c2400c80", 47);
+    }
+
+    #[test]
+    fn bit_46_of_shuffle_is_taken_unread() {
+        assert_eq!(line("ef0944160440"), line("ef0944160400"));
+        // Bit 42 is the source's and 47 the flag `rotate`. Bit 27 stays zero.
+        assert!(decode_one(&hex("ef09441e0400"), 0).is_err());
     }
 
     #[test]
