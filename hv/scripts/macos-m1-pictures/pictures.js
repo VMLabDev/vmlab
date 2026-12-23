@@ -43,11 +43,10 @@ fragment half4 f_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { retu
 fragment half4 f_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, v.uv); }
 fragment float4 f_read(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)); }
 fragment half4 f_fetch(V v [[stage_in]], half4 d [[color(0)]]) { return half4(d.b, d.r, d.g * 0.5h, d.a); }
-fragment half4 f_save(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
-fragment half4 f_put(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
-fragment half4 f_put_near(V v [[stage_in]], half4 d [[color(0)]], texture2d<half> t [[texture(0)]]) { return t.sample(near, v.at.xy / 64) * 0.75h + d * 0.25h; }
-fragment half4 f_save_order(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0), raster_order_group(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
-fragment half4 f_put_order(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
+fragment half4 f_save(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0), raster_order_group(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
+fragment half4 f_put(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
+fragment half4 f_save_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
+fragment half4 f_put_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
 struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 struct Second { half4 b [[color(1)]]; };
 fragment Second f_layer(V v [[stage_in]]) { Second o; o.b = half4(0.8h, 0.35h, 0.15h, 1) * half(0.25 + 0.5 * v.uv.x); return o; }
@@ -357,11 +356,12 @@ S.surface_bgra8 = () => {
   commands(c => { pass(c, [[t, "bgra8"]], [{ v: "v_inset", f: "f_quads" }]); pass(c, [[out, "bgra8"]], [{ f: "f_near", textures: [t] }]); }); return read(out, "bgra8", 64, 64);
 };
 // A draw saves the picture of its pass into a texture, a second draw covers it, and a third puts a part of it back, as Core Animation
-// does with the corners of a window (G448 of card #3028). `apart` puts it back in a pass of its own, `order` names a raster order group
-for (const f of ["bgra8", "rgba16f"]) for (const [name, save, put, apart] of [["", "f_save", "f_put"], ["near_", "f_save", "f_put_near"], ["order_", "f_save_order", "f_put_order"], ["apart_", "f_save", "f_put", true]])
-  S["save_" + name + f] = () => {
+// does with the corners of a window (G448 of card #3028). Without a raster order group the real GPU reads old memory in 288 of the
+// pixels. `apart` puts it back in a pass of its own, which needs no such group
+for (const f of ["bgra8", "rgba16f"]) for (const apart of ["", "_apart"])
+  S["save_" + (apart ? "apart_" : "order_") + f] = () => {
     const t = shared(f, 64), kept = texture("rgba16f", 64, 64, { usage: 7 });
-    const first = [{ f: "f_quads" }, { v: "v_inset", f: save, textures: [kept] }, { v: "v_inset", f: "f_ramp" }], last = [{ v: "v_half", f: put, textures: [kept] }];
+    const first = [{ f: "f_quads" }, { v: "v_inset", f: "f_save" + apart, textures: [kept] }, { v: "v_inset", f: "f_ramp" }], last = [{ v: "v_half", f: "f_put" + apart, textures: [kept] }];
     commands(c => { if (apart) { pass(c, [[t, f]], first); pass(c, [[t, f]], last, { load: true }); } else pass(c, [[t, f]], [...first, ...last]); });
     return read(t, f, 64, 64);
   };
