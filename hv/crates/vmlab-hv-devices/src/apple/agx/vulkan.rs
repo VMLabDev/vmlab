@@ -3419,7 +3419,7 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             Some(F::R16G16_SINT),
             Some(F::R16G16_SFLOAT),
         ),
-        // G281: `Format::to_host` makes the half floats.
+        // G281, G461: `Format::to_host` makes the half floats.
         (R16G16B16A16, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         (R16G16B16A16, _, _) => by_kind(
             Some(F::R16G16B16A16_UNORM),
@@ -3451,6 +3451,7 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
         ),
         // Red in the low bits, as Vulkan's packed formats name them from
         // the high bits.
+        (R10G10B10A2, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         (R10G10B10A2, _, false) => by_kind(
             Some(F::A2B10G10R10_UNORM_PACK32),
             None,
@@ -6430,7 +6431,7 @@ impl Gpu {
             let mut ms_sets = Vec::new();
             if ms {
                 for target in targets {
-                    let raw = raw_format(target.format.bytes())
+                    let raw = raw_format(target.format.host_bytes())
                         .ok_or_else(|| format!("render target {}: no raw format", target.index))?;
                     let made = self.image_of(
                         raw,
@@ -6461,7 +6462,7 @@ impl Gpu {
                 // GZ26b2d: a pass for each layer of a layered target, through
                 // a view of that layer of both images.
                 for (image, at, back) in passes {
-                    let raw = raw_format(targets[at].format.bytes()).expect("checked above");
+                    let raw = raw_format(targets[at].format.host_bytes()).expect("checked above");
                     for layer in 0..targets[at].view.layers {
                         for of in [images[image].0, images[wide_at + at].0] {
                             let view = self
@@ -7008,7 +7009,7 @@ impl Gpu {
             let mut ms_passes = Vec::with_capacity(ms_sets.len());
             for &(raw_view, wide_view, at, back) in &ms_sets {
                 let target = &targets[at];
-                let raw = raw_format(target.format.bytes()).expect("checked above");
+                let raw = raw_format(target.format.host_bytes()).expect("checked above");
                 let pipeline = self.ms_pipeline(raw, samples, back)?;
                 let layouts = [self.ms_set_layout];
                 let set = self
@@ -9653,7 +9654,7 @@ impl Gpu {
             }
             // The attachment of the target's format, and its raw view's
             // format, which the passes render to and sample (GZ26b2c).
-            let raw = raw_format(t.format.bytes()).ok_or_else(|| {
+            let raw = raw_format(t.format.host_bytes()).ok_or_else(|| {
                 format!("render target {}: no raw format of {:?}", t.index, t.format)
             })?;
             let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED;
