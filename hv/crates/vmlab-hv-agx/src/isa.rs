@@ -1636,9 +1636,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // Mesa's table and the applegpu documentation both end the source
         // at bit 26. G373 (card #3002, TR, Q9 = O1): bit 39 of `hadd`, the
         // one after the second source, in the fragment shaders of the
-        // setup, as G47 has it for `hfma`.
+        // setup, as G47 has it for `hfma`. G374 (the same): that of `hmul`.
         let spec = if op == Op::Hmul {
-            spec.unread("27")
+            spec.unread("27 39")
         } else {
             spec.unread("39")
         };
@@ -2827,8 +2827,16 @@ mod tests {
         // G48 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
         // the same shader as G47, in the YC14 run c2928p5. The word is
         // Mesa's, of the corpus: `hmul $r0l, ^r1l, ^r2l`, with that bit
-        // set. Bit 39, the one after the second source, stays refused.
-        taken_unread("9680c2400c00", "9680c2480c00", "9680c2408c00", 39);
+        // set. Bit 47 stays refused.
+        taken_unread("9680c2400c00", "9680c2480c00", "9680c2400c80", 47);
+    }
+
+    #[test]
+    fn bit_39_of_hmul_is_taken_unread() {
+        // G374 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
+        // in the fragment shaders of the setup in the runs c3002e1 and
+        // c3002e3. The word is that of G48, with that bit set.
+        taken_unread("9680c2400c00", "9680c2408c00", "9680c2400c80", 47);
     }
 
     #[test]
