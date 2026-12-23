@@ -518,7 +518,10 @@ fn a_tlbi_of_another_cpu_drops_the_entries_of_this_one() {
             first.stop();
             assert_eq!(first.cpu.state.x(1), 1 + 1 + 5, "{op:#x}, jit {jit}");
             let after = first.cpu.jit_counts();
-            assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}, jit {jit}: {after:?}");
+            assert_eq!(
+                after.machine.tlbi.mailed, 1,
+                "{op:#x}, jit {jit}: {after:?}"
+            );
             if jit {
                 Seen { before, after }.dropped_a_part("another CPU");
             }
@@ -561,10 +564,16 @@ fn a_tlbi_of_another_cpu_ends_a_loop_that_runs_in_compiled_code() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
                 assert!(matches!(second.cpu.run(100), Stop::Hypercall { .. }));
                 let stop = running.join().unwrap();
-                assert!(matches!(stop, Stop::Hypercall { .. }), "{op:#x}, jit {jit}: {stop:?}");
+                assert!(
+                    matches!(stop, Stop::Hypercall { .. }),
+                    "{op:#x}, jit {jit}: {stop:?}"
+                );
             });
             let after = first.cpu.jit_counts();
-            assert_eq!(after.machine.tlbi.mailed, 1, "{op:#x}, jit {jit}: {after:?}");
+            assert_eq!(
+                after.machine.tlbi.mailed, 1,
+                "{op:#x}, jit {jit}: {after:?}"
+            );
             if jit {
                 Seen { before, after }.dropped_a_part("another CPU");
             }
