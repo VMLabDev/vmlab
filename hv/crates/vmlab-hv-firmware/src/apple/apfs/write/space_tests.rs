@@ -17,7 +17,7 @@ use super::super::volume::{
 };
 use super::tests::bare;
 use super::volume::VolumeSpec;
-use super::{ContainerSpec, DESC_BLOCKS, Image, XID, put16, put32, put64, write};
+use super::{ContainerSpec, Image, XID, data_blocks, desc_blocks, put16, put32, put64, write};
 
 const BS: u32 = 4096;
 const TIME: u64 = 1_700_000_000_000_000_000;
@@ -131,7 +131,8 @@ fn a_container_of_several_volumes_counts_its_blocks() {
     assert_eq!(s.ip_bm_block_count, 16 * s.ip_bm_size_in_blocks);
     assert_eq!(s.fq[SFQ_MAIN].node_limit, 512);
     assert_eq!(s.fq[SFQ_IP].node_limit, sm::ip_fq_node_limit(800));
-    assert!(free > blocks - 3000, "{free}");
+    let areas = u64::from(desc_blocks(blocks) + data_blocks(blocks, 4));
+    assert!(free > blocks - areas - 3000, "{free}");
     let c = Container::open(&img).unwrap();
     assert_eq!(super::super::volume::volumes(&c).unwrap().len(), 8);
 }
@@ -197,7 +198,48 @@ fn a_nearly_empty_container_uses_cib_address_blocks() {
     assert_eq!(s.ip_bm_block_count, 128);
     // The internal pool spans chunks, and nothing else is in use.
     assert!(s.ip_block_count > blocks_per_chunk(BS));
-    assert!(blocks - free < s.ip_block_count + 300, "{}", blocks - free);
+    let areas = u64::from(desc_blocks(blocks) + data_blocks(blocks, 4));
+    assert!(
+        blocks - free < areas + s.ip_block_count + 300,
+        "{}",
+        blocks - free
+    );
+}
+
+/// G221 (card #2999): in a checkpoint data area of eight blocks macOS 13.5
+/// failed syncs and writes with ENOSPC, and with the sizes of S19 none. The
+/// sizes are those of [`super::super::spaceman::FACTS`]; 10,223,349 blocks
+/// is the container of the build's disk of 40 GiB.
+#[test]
+fn the_checkpoint_areas_have_the_sizes_of_newfs_at_every_size() {
+    for (blocks, desc, data) in [
+        (1u64 << 8, 8u32, 52u32),
+        (4_545, 8, 124),
+        (13_633, 8, 160),
+        (36_353, 8, 308),
+        (1 << 17, 12, 388),
+        (131_777, 12, 648),
+        (1 << 18, 20, 992),
+        ((1 << 18) + 1, 20, 1_248),
+        // A step whose last term is below zero.
+        (7 << 17, 33, 3_684),
+        (1 << 20, 35, 4_112),
+        (31 << 17, 95, 10_000),
+        (10_223_349, 215, 21_776),
+        (50 << 18, 280, 27_672),
+    ] {
+        assert_eq!(
+            (desc_blocks(blocks), data_blocks(blocks, 4)),
+            (desc, data),
+            "{blocks} blocks"
+        );
+        let img = write(&spec(blocks, Vec::new())).unwrap();
+        accepted(&img);
+        let c = Container::open(&img).unwrap();
+        assert_eq!((c.sb.desc_count(), c.sb.data_count()), (desc, data));
+    }
+    // A container whose space manager is larger than its share of S19.
+    assert_eq!(data_blocks(1 << 8, 100), 400);
 }
 
 #[test]
@@ -270,7 +312,10 @@ fn each_broken_space_manager_is_refused_by_name() {
     let good = write(&spec((1u64 << 30) / u64::from(BS), volumes(2))).unwrap();
     accepted(&good);
     let p = places(&good);
-    assert_eq!(p.spaceman, u64::from(DESC_BLOCKS) + 1);
+    assert_eq!(
+        p.spaceman,
+        1 + u64::from(desc_blocks((1 << 30) / u64::from(BS)))
+    );
     let main = 48 + 48 * SD_MAIN;
     let cases: Vec<(Rule, Breaker)> = vec![
         (

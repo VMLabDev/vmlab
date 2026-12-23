@@ -344,11 +344,14 @@ impl Checker<'_, '_> {
                             ))
                         ),
                     );
-                } else if let Err(e) = v.at_snapshot(c, m).and_then(|at| at.fs_root(c)) {
-                    self.refuse(
-                        &rules::SNAP_SUPERBLOCK,
-                        format!("{sb_what}: its file-system tree: {e}"),
-                    );
+                } else {
+                    match v.at_snapshot(c, m).and_then(|at| at.fs_root(c)) {
+                        Ok((root, _)) => self.unchanged_since(v, &place, root),
+                        Err(e) => self.refuse(
+                            &rules::SNAP_SUPERBLOCK,
+                            format!("{sb_what}: its file-system tree: {e}"),
+                        ),
+                    }
                 }
             }
             Err(e) => self.refuse(
@@ -403,6 +406,27 @@ impl Checker<'_, '_> {
                 &rules::SNAP_EXTENTREF,
                 format!("{place}: the extent-reference tree: {e}"),
             ),
+        }
+    }
+
+    /// A volume whose file-system tree is still the one of the snapshot at
+    /// `root` got no file data since, so its own extent-reference tree names
+    /// no new extent: a revert to the snapshot would free it (O51).
+    fn unchanged_since(&mut self, v: &Volume, place: &str, root: u64) {
+        let c = self.c;
+        if v.fs_root(c).map_or(true, |(now, _)| now != root) {
+            return;
+        }
+        let new = v.phys_extents(c).map_or(0, |e| {
+            e.iter().filter(|p| p.kind == volume::APFS_KIND_NEW).count()
+        });
+        if new > 0 {
+            self.refuse(
+                &rules::SNAP_EXTENTREF,
+                format!(
+                    "{place}: the volume did not change since, and its own extent-reference tree has {new} new extents"
+                ),
+            );
         }
     }
 }

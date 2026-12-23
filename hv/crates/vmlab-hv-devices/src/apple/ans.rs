@@ -77,6 +77,9 @@
 //! - **A write** to an image with a writer runs on a thread of its own too
 //!   (card #2996): the host held a write for up to 2.3 s, and the reads behind
 //!   it on the worker waited as long.
+//! - **A write with FUA**, and every write while the guest has the volatile
+//!   write cache off, completes after a sync that began after its data was
+//!   written. Those that wait together share one sync.
 //! - **The recorder** ([`recorder`], card #2927) is a diagnosis aid, off
 //!   unless the environment asks for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
@@ -452,8 +455,14 @@ impl Ans {
     /// it start, and for the writes in flight, as a snapshot and a drain
     /// need.
     pub fn finish_flush(&mut self) {
-        while self.advance_flush(true) {}
-        self.nvme.finish_writes();
+        loop {
+            while self.advance_flush(true) {}
+            self.nvme.finish_writes();
+            // A write with FUA that just returned starts a sync.
+            if !self.nvme.syncing() {
+                return;
+            }
+        }
     }
 
     /// `true` when a flush ended. One that ends with its completion queue
