@@ -962,3 +962,105 @@ fn a_run_counts_bits_as_the_translation_does() {
         ]
     );
 }
+
+/// G445 (card #3028): in a pass of 4 samples an image of one sample takes a
+/// resolve, stored through slot 8 or slot 0, and one target is stored once.
+#[test]
+fn a_target_of_one_sample_takes_the_resolve_of_a_pass_of_several() {
+    assert_eq!(target::target_of_slot(0, 1), Some(0));
+    assert_eq!(target::target_of_slot(8, 1), None);
+    assert_eq!(target::target_of_slot(8, 4), Some(0));
+    assert_eq!(target::target_of_slot(15, 4), Some(7));
+    assert_eq!(target::target_of_slot(16, 4), None);
+    let resolve = at(0, Format::Rgba8Srgb).resolving(4).unwrap();
+    assert_eq!(resolve.tile_samples(), 4);
+    assert_eq!(resolve.attachment().view.samples, 4);
+    assert_eq!(
+        resolve.packed_size() * 4,
+        resolve.attachment().packed_size()
+    );
+    for slot in [0, 8] {
+        let tile = target::tilebuffer(&mut [resolve], &[store(0, slot, "srgba8")]).unwrap();
+        assert_eq!(tile.samples, 4);
+    }
+    let twice = [store(0, 0, "srgba8"), store(0, 8, "srgba8")];
+    let why = target::tilebuffer(&mut [resolve], &twice).unwrap_err();
+    assert!(why.contains("stores it twice"), "{why}");
+    let ms = TileStore {
+        ms: true,
+        ..store(0, 0, "srgba8")
+    };
+    let why = target::tilebuffer(&mut [resolve], &[ms]).unwrap_err();
+    assert!(why.contains("dimension 2d_ms in a job of 4"), "{why}");
+    for (format, what) in [
+        (Format::R32Uint, "whose mean no run showed"),
+        (Format::Rgba32Float, ""),
+    ] {
+        match at(0, format).resolving(4) {
+            Err(why) => assert!(!what.is_empty() && why.contains(what), "{why}"),
+            Ok(_) => assert!(what.is_empty()),
+        }
+    }
+}
+
+/// G445: the mean of a pixel's samples in each kind of format, and an sRGB
+/// colour averaged as light.
+#[test]
+fn a_resolve_is_the_mean_of_the_samples() {
+    let mean = |format, packed: &[u8]| at(0, format).resolving(2).unwrap().resolved(packed);
+    let pair = [0, 255, 10, 0, 255, 255, 13, 255];
+    assert_eq!(mean(Format::Rgba8Unorm, &pair), [128, 255, 12, 128]);
+    // The light 0.5 is 188 in sRGB; alpha is no light.
+    assert_eq!(mean(Format::Rgba8Srgb, &pair)[..2], [188, 255]);
+    assert_eq!(mean(Format::Rgba8Srgb, &pair)[3], 128);
+    for v in 0..=255u8 {
+        assert_eq!(mean(Format::Rgba8Srgb, &[v; 8]), [v; 4]);
+    }
+    let ten = |r: u32, a: u32| (r | r << 10 | r << 20 | a << 30).to_le_bytes();
+    let got = mean(Format::Rgb10A2Unorm, &[ten(1023, 3), ten(1, 3)].concat());
+    assert_eq!(got, ten(512, 3));
+    let halves = |v: u16| [v; 4].map(u16::to_le_bytes).concat();
+    let got = mean(
+        Format::Rgba16Float,
+        &[halves(0x3c00), halves(0x4200)].concat(),
+    );
+    assert_eq!(got, halves(0x4000));
+    let got = mean(
+        Format::R32Float,
+        &[1f32, 4.0].map(f32::to_le_bytes).concat(),
+    );
+    assert_eq!(got, 2.5f32.to_le_bytes());
+}
+
+/// G445 with G461: the packed form of the 32-bit extended range format has
+/// four half floats a pixel, twice the bytes of guest memory. A resolve takes
+/// the mean of those, and the copy of a part moves whole pixels.
+#[test]
+fn a_resolve_of_the_32_bit_extended_range_format_works_on_its_half_floats() {
+    let t = at(0, Format::Bgr10Xr).resolving(2).unwrap();
+    let halves = |v: u16| [v; 4].map(u16::to_le_bytes).concat();
+    // The samples 1 and 3, then 0 and 1.
+    let drawn = [0x3c00, 0x4200, 0, 0x3c00].map(halves).concat();
+    assert_eq!(
+        t.resolved(&drawn),
+        [halves(0x4000), halves(0x3800)].concat()
+    );
+
+    let (width, height) = (t.width as usize, t.height as usize);
+    let from = vec![1u8; t.packed_size()];
+    let mut to = vec![0u8; t.packed_size()];
+    assert_eq!(to.len(), width * height * 8);
+    t.copy_area(&from, (3, 2), 1, &mut to);
+    for (n, pixel) in to.as_chunks::<8>().0.iter().enumerate() {
+        let inside = n % width < 3 && n / width < 2;
+        assert_eq!(*pixel, [u8::from(inside); 8], "pixel {n}");
+    }
+}
+
+/// G445: the samples of a pass, as the kernel driver writes `utile_config`.
+#[test]
+fn the_samples_of_a_pass_are_in_its_tile_configuration() {
+    use super::queue::pass_samples;
+    let tile = 1 << 12 | 1 << 14;
+    assert_eq!([0, 1, 2, 3].map(|n| pass_samples(tile | n)), [1, 2, 4, 1]);
+}

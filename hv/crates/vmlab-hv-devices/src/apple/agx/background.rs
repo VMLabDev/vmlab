@@ -173,6 +173,10 @@ pub struct TileAccess {
     /// The program reads what the pass left there before it writes it.
     pub reads: bool,
     pub writes: bool,
+    /// N2 of the review of #3018 (card #3028): the program writes the
+    /// offset in more than one layout, `kind` the first. Which write is the
+    /// last one of a pixel is not followed, so nothing may read it.
+    pub mixed: bool,
 }
 
 /// The accesses of `program` with `st_tile` and `ld_tile` at tile offsets
@@ -181,7 +185,7 @@ pub struct TileAccess {
 /// `GZ25b-REPORT.md`, GZ25d), one for each offset, in the order of the
 /// code. A load at a place of the tile (G86) is not one of them. A read of
 /// an offset in another layout than the program's first access of it is
-/// refused by name.
+/// refused by name, and so is a read after writes in two layouts.
 pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<TileAccess>, String> {
     let mut out: Vec<TileAccess> = Vec::new();
     for ins in program
@@ -214,6 +218,7 @@ pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<Til
                 bytes,
                 reads: load,
                 writes: !load,
+                mixed: false,
             }),
             Some(a) => {
                 if a.kind != kind && (load || a.reads) {
@@ -222,6 +227,12 @@ pub fn unstored_accesses(program: &Program, tile: &Tilebuffer) -> Result<Vec<Til
                         a.kind
                     ));
                 }
+                if load && a.mixed {
+                    return Err(format!(
+                        "it reads tile offset {offset}, which no stored attachment has, as {kind:?} after it wrote it in two layouts (G376)"
+                    ));
+                }
+                a.mixed |= a.kind != kind;
                 a.bytes = a.bytes.max(bytes);
                 a.writes |= !load;
             }
@@ -326,14 +337,20 @@ impl Contents {
                     a.offset
                 ));
             }
-            if let Some(w) = self
-                .0
-                .iter()
-                .find(|w| meet(a, w.offset, w.bytes) && (w.offset, w.kind) != (a.offset, a.kind))
-            {
+            if let Some(w) = self.0.iter().find(|w| {
+                meet(a, w.offset, w.bytes) && (w.mixed || (w.offset, w.kind) != (a.offset, a.kind))
+            }) {
                 return Err(format!(
-                    "a read of tile offset {} as {:?}, whose bytes a program of the pass wrote at tile offset {} as {:?} (G376)",
-                    a.offset, a.kind, w.offset, w.kind
+                    "a read of tile offset {} as {:?}, whose bytes a program of the pass wrote at tile offset {} as {:?}{} (G376)",
+                    a.offset,
+                    a.kind,
+                    w.offset,
+                    w.kind,
+                    if w.mixed {
+                        " and in another layout"
+                    } else {
+                        ""
+                    }
                 ));
             }
         }
@@ -437,34 +454,6 @@ pub fn smpf_kill_unread(program: &mut Program) -> usize {
                 *value = 0;
                 n += 1;
             }
-        }
-    }
-    n
-}
-
-/// G27 (card #2906, runs m14 to m16), Q7 = O1 of the operator, mark TR
-/// (HM4): an `st_tile` with bit 23 set (G23, taken unread under Q4 = O1)
-/// is a store of every sample, whatever its samples source holds. The case
-/// the generic background program reaches (G26) stores its clear so, with
-/// a samples immediate of one bit that is not bit 0 in a pass of one
-/// sample. Mesa packs that source as the mask of the samples written (0xFF
-/// for all, `agx_pack.c` at `mesa-26.3.1`), and as a mask it writes
-/// nothing, while on the chip the pass is cleared; no public source says
-/// what bit 23 does to it. The samples source of each such `st_tile` of
-/// both parts is made the immediate 0xFF, and the count of those changed
-/// returned. Only the background program is given to this.
-pub fn st_tile_every_sample(program: &mut Program) -> usize {
-    let mut n = 0;
-    let parts = program.preamble.iter_mut().chain([&mut program.main]);
-    for ins in parts.flatten().filter(|i| i.op == Op::StTile) {
-        let bit23 = ins.bytes.get(2).is_some_and(|b| b & 0x80 != 0);
-        let Some(s) = ins.srcs.get_mut(2) else {
-            continue;
-        };
-        if bit23 && !(s.kind == Kind::Imm && s.value & 0xff == 0xff) {
-            s.kind = Kind::Imm;
-            s.value = 0xff;
-            n += 1;
         }
     }
     n
@@ -659,6 +648,14 @@ pub fn program_or_case(
             return reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true));
         }
         None => match program_code_max(users, slot, base, list, what, MAX_CODE) {
+            // G473: the background program that stores where a register says
+            // is run whatever its length, for the register's value.
+            Ok((program, code)) if loads == eot::Loads::Values && placed_stores(&program) => {
+                let long = cache.keep(program, code, true);
+                let short = format!("{what}: a tile store placed by a register (G473)");
+                return reached_case(users, slot, &long, list, what, short, loads)
+                    .map(|p| (p, true));
+            }
             Ok((program, code)) => {
                 return Ok((Program::clone(&cache.keep(program, code, false)), false));
             }
@@ -670,6 +667,28 @@ pub fn program_or_case(
         .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
     let long = cache.keep(long, code, true);
     reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true))
+}
+
+/// Whether `program` has an `st_tile` whose samples and tile offset a
+/// register holds ([`eot::tile_store_register`]).
+fn placed_stores(program: &Program) -> bool {
+    let parts = program.preamble.iter().chain([&program.main]);
+    parts
+        .flatten()
+        .any(|i| eot::tile_store_register(i).is_some())
+}
+
+/// Refuse a draw's fragment shader `program`, which `what` names, when it
+/// still has a tile store placed by a register (N1 of the review of card
+/// #3028): the value is known only where the program was run ([`eot::dispatch`]),
+/// and the store would go to the place that the instruction itself names.
+pub fn no_placed_store(program: &Program, what: &str) -> Result<(), String> {
+    if placed_stores(program) {
+        return Err(format!(
+            "{what}: a tile store placed by a register in a draw's fragment shader (G473)"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the `len` bytes at `va` of context `slot` are `bytes`, read a
@@ -821,12 +840,6 @@ pub fn background(
         .filter(|o| o.kind == Kind::Ts)
         .map(|o| o.value as u32)
         .collect();
-    let every = st_tile_every_sample(&mut program);
-    if every > 0 {
-        log::debug!(
-            "apple/agx: {what}: {every} st_tile with bit 23 taken as a store of every sample (G27, TR)"
-        );
-    }
     let killed = smpf_kill_unread(&mut program);
     if killed > 0 {
         log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
@@ -848,6 +861,14 @@ pub fn background(
             }
             let rt = ts / 2;
             match target_of(rt) {
+                // G445: guest memory holds no samples of a target that takes
+                // a resolve, so there is nothing of it to load.
+                Some(t) if ts % 2 == 0 && t.view.resolve.is_some() && sampled.contains(&ts) => {
+                    return Err(format!(
+                        "{what}: it loads render target {rt}, whose samples the pass only resolves (G445)"
+                    ));
+                }
+                Some(t) if ts % 2 == 0 && t.view.resolve.is_some() => {}
                 Some(t) if ts % 2 == 0 => textures.push((ts, class(t.format))),
                 // F3 of GZ26b, and S3 of GZ31h: the load of an attachment
                 // that the job does not store (Mesa's `hk_build_bg_eot`
@@ -1109,7 +1130,12 @@ pub fn end_of_tile(
     }
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
-    let mut images: Vec<u32> = t.interface.images.iter().map(|i| i.slot).collect();
+    let mut images: Vec<u32> = t
+        .interface
+        .images
+        .iter()
+        .map(|i| target::target_of_slot(i.slot, tile.samples).unwrap_or(i.slot))
+        .collect();
     images.sort_unstable();
     let mut tiles: Vec<u32> = t.interface.tiles.iter().map(|i| i.slot).collect();
     tiles.sort_unstable();
@@ -1131,7 +1157,8 @@ fn generic_stores(
 ) -> Result<(), String> {
     let mut stored: Vec<u32> = targets.iter().map(|t| t.index).collect();
     stored.sort_unstable();
-    let mut slots: Vec<u32> = stores.iter().map(|s| s.slot).collect();
+    let slot = |s: &TileStore| target::target_of_slot(s.slot, tile.samples).unwrap_or(s.slot);
+    let mut slots: Vec<u32> = stores.iter().map(slot).collect();
     slots.sort_unstable();
     if slots != stored {
         return Err(format!(
@@ -1144,7 +1171,7 @@ fn generic_stores(
             .iter()
             .find(|(o, _)| *o == s.offset)
             .map(|(_, rt)| *rt);
-        if rt != Some(s.slot) {
+        if rt != Some(slot(s)) {
             return Err(format!(
                 "run as a program, it stores tile offset {} into texture slot {}, and that offset is {}",
                 s.offset,
