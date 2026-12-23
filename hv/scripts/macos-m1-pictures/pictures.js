@@ -190,11 +190,12 @@ const CLEAR = [0.25, 0.5, 0.75, 1];
 function pass(c, targets, draws, o = {}) {
   const d = $.MTLRenderPassDescriptor.renderPassDescriptor;
   targets.forEach(([t, , stored = true], i) => {
-    const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = 2; a.storeAction = stored ? 1 : 0;
+    const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = o.load && !i ? 1 : 2; a.storeAction = stored ? 1 : 0;
     if (o.resolve) { a.resolveTexture = o.resolve; a.storeAction = 2; }
     send(a, "setClearColor:", [f64(...(i ? [0, 0, 0, 0] : o.clear || CLEAR))]);
   });
   const e = c.renderCommandEncoderWithDescriptor(d);
+  if (o.scissor) send(e, "setScissorRect:", [u64(...o.scissor)]);
   for (const w of draws) {
     e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples, vertex: w.vertex }));
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
@@ -255,6 +256,15 @@ for (const f of ["bgra8", "bgr10a2", "rgba16f"]) {
     return read(out, f, 128, 128);
   };
 }
+// A later pass that loads the picture and draws a rounded corner over a part of it, as a window server does when a part of
+// the screen changes: in the whole target, in a part of it, and there with a second target that is not stored
+for (const f of ["bgra8", "bgr10a2", "rgba16f"]) for (const [name, scissor, second] of [["", null], ["_part", [5, 7, 40, 30]], ["_layer", [5, 7, 40, 30], true]])
+  S["load_" + f + name] = () => {
+    const t = texture(f, 64), out = shared("rgba16f", 64), l = second && texture("rgba16f", 64, 64, { storage: 3, usage: 4 });
+    commands(c => pass(c, [[t, f]], [{ v: "v_inset", f: "f_quads" }]));
+    commands(c => pass(c, [[t, f], ...(l ? [[l, "rgba16f", false]] : [])], l ? [{ v: "v_half", f: "f_layer" }, { f: "f_compose" }] : [{ f: "f_round", blend: "over" }], { load: true, scissor }));
+    commands(c => pass(c, [[out, "rgba16f"]], [{ f: "f_near", textures: [t] }])); return read(out, "rgba16f", 64, 64);
+  };
 for (const m of Object.keys(BLEND)) S["blend_" + m] = () => draw("bgra8", [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: m }]);
 for (const f of ["rgba16f", "bgr10a2", "bgra8s"]) S["over_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_over", blend: "over" }]);
 const CORNERS = [0.8, 0.3, 0.2, 1, 0.1, 0.6, 0.9, 1, 0.3, 0.7, 0.1, 1, 0.5, 0.2, 0.6, 0.5], FLAT = [1, 2, 3, 4].flatMap(() => [0.8, 0.3, 0.2, 1]);

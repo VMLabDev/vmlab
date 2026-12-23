@@ -83,7 +83,7 @@ LIMITS = [
     ("(sample|read)_bgra8s$", 0, 1 / 512, "the curve of sRGB is read out of 8 bits, and each GPU rounds it its own way"),
     ("solid_|sample_|read_|upload_|surface_|text_", 1, 1 / 1024,
      "one conversion of a constant: the last step of the format, or of a half float near 1. Smaller formats read back exactly"),
-    ("fetch_|blend_|over_|layer_|kernel_|gradient|wide_|gamut_|vary_|attribute_|constant_|quad_swap|samples4", 2, 1 / 512,
+    ("fetch_|blend_|over_|load_|layer_|kernel_|gradient|wide_|gamut_|vary_|attribute_|constant_|quad_swap|samples4", 2, 1 / 512,
      "two roundings: the arithmetic in half floats and the conversion"),
     ("slope", 0, 1 / 64, "a difference of neighbours, times 16, so an error of the interpolation counts 16 times"),
     ("curve", 0, 1 / 256, "pow() is not exact in either GPU"),
