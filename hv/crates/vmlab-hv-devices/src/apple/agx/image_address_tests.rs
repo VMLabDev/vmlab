@@ -339,7 +339,8 @@ fn a_store_by_address_takes_a_coordinate_in_16_bit_registers() {
 
 /// G101 (card #2957): bit 53 of an image write is its rounding, toward
 /// zero when set (applegpu's table). A store of the same values into each
-/// normalised format and into floats of 32 and 16 bits (G443, card #3018),
+/// normalised format, which takes the nearest number all the same (G490,
+/// card #3036), and into floats of 32 and 16 bits (G443, card #3018),
 /// against the model's rounding.
 #[test]
 fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
@@ -348,16 +349,16 @@ fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
     for f in FLOAT_FORMATS.iter().filter(takes) {
         assert!(run_edited("store_2d_rgba32f", f, true, false, &mut table) > 0);
     }
-    // The two roundings differ: half of 255 is 127 or 128.
+    // G490: a normalised channel takes the nearest number all the same.
     let ident = [0, 1, 2, 3];
     let mut rgba8 = super::image::texel_format(0x28, 0, false, ident, ident).unwrap();
     let half = [0.5f32.to_bits(); 4];
     assert_eq!(rgba8.encode(half)[0], 0x8080_8080);
     rgba8.toward_zero = true;
-    assert_eq!(rgba8.encode(half)[0], 0x7f7f_7f7f);
+    assert_eq!(rgba8.encode(half)[0], 0x8080_8080);
     let mut snorm = super::image::texel_format(0x28, 1, false, ident, ident).unwrap();
     snorm.toward_zero = true;
-    assert_eq!(snorm.encode([(-0.5f32).to_bits(); 4])[0], 0xc1c1_c1c1);
+    assert_eq!(snorm.encode([(-0.5f32).to_bits(); 4])[0], 0xc0c0_c0c0);
     // Of a half float: a value just below 1, its negative, one past the
     // largest finite half float, and an infinity, which stays one.
     let mut half = super::image::texel_format(0x32, 4, false, ident, ident).unwrap();
