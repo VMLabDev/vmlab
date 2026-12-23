@@ -1278,9 +1278,18 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
+        // The end of the last plane: the span of the target is that of its
+        // texels of four half floats, which reaches past the two planes of
+        // G162 into the memory behind them (G447).
+        let end = target
+            .planes()
+            .iter()
+            .map(|p| p.address + p.span() as u64)
+            .max()
+            .unwrap_or(address);
         let surface = super::interchange::Surface {
             address,
-            bytes: target.span() as u64,
+            bytes: end - address,
             sides: (image_width, image_height),
             rows: planes || target.layout != Layout::GpuTiled,
         };

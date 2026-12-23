@@ -437,3 +437,18 @@ fn a_target_of_another_layout_takes_the_memory_of_a_surface() {
     assert!(!interchange::surface(kept(address), what));
     assert!(interchange::reader(address + 0x8000, 0, what));
 }
+
+/// G447 (card #3028): a target of two planes is a surface up to the end of
+/// its second plane. An image in the memory behind it is no reader of it.
+#[test]
+fn a_surface_of_two_planes_ends_with_its_second_plane() {
+    let (colour, alpha) = (0x39_0000_0000u64, 0x39_0039_4000u64);
+    let pbe = super::target_tests::planes_pbe(1280, 720, colour, alpha);
+    target::decode_pbe(0, &pbe).unwrap();
+    // 720 rows of 1280 bytes.
+    let end = alpha + 1280 * 720;
+    let what = "a test's texture";
+    assert!(interchange::reader(colour, 0, what));
+    assert!(interchange::reader(end - 1, 0, what));
+    assert!(!interchange::reader(end, 0, what));
+}
