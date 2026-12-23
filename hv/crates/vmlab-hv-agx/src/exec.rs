@@ -1414,9 +1414,10 @@ fn run_parsed(
                 };
                 Val::Float(float(&there)? - here)
             }
-            // G377: the value in the neighbour of the quad, whose pixels
-            // are at even places: x, y or both the other of the pair.
-            op::QUAD_SWAP => {
+            // G377: in a fragment, the value in the neighbour of the quad,
+            // whose pixels are at even places: x, y or both the other of
+            // the pair. A dispatch's is a group instruction (GZ17).
+            op::QUAD_SWAP if compute.is_none() => {
                 let Val::Int { bits, .. } = get(&values, w[4])? else {
                     return Err(ExecError("the direction of a quad swap".into()));
                 };
