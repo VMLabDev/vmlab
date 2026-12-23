@@ -43,6 +43,9 @@ fragment half4 f_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { retu
 fragment half4 f_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, v.uv); }
 fragment float4 f_read(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy)); }
 fragment half4 f_fetch(V v [[stage_in]], half4 d [[color(0)]]) { return half4(d.b, d.r, d.g * 0.5h, d.a); }
+fragment half4 f_save(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0), raster_order_group(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
+fragment half4 f_put(V v [[stage_in]], texture2d<half, access::read> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)); }
+fragment half4 f_put_image(V v [[stage_in]], texture2d<half, access::read_write> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)); }
 struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 struct Second { half4 b [[color(1)]]; };
 fragment Second f_layer(V v [[stage_in]]) { Second o; o.b = half4(0.8h, 0.35h, 0.15h, 1) * half(0.25 + 0.5 * v.uv.x); return o; }
@@ -351,6 +354,15 @@ S.surface_bgra8 = () => {
   const s = surface(0x42475241), t = texture("bgra8", 64, 64, { surface: s, storage: 0 }), out = shared("bgra8", 64);
   commands(c => { pass(c, [[t, "bgra8"]], [{ v: "v_inset", f: "f_quads" }]); pass(c, [[out, "bgra8"]], [{ f: "f_near", textures: [t] }]); }); return read(out, "bgra8", 64, 64);
 };
+// A draw saves the picture of its pass into a texture, a second draw covers it, and a third puts a part of it back, as Core Animation
+// does with the corners of a window (G448 of card #3028). `apart` puts it back in a pass of its own
+for (const f of ["bgra8", "rgba16f"]) for (const [name, put, apart] of [["", "f_put"], ["image_", "f_put_image"], ["apart_", "f_put", true]])
+  S["save_" + name + f] = () => {
+    const t = shared(f, 64), kept = texture("rgba16f", 64, 64, { usage: 7 });
+    const first = [{ f: "f_quads" }, { v: "v_inset", f: "f_save", textures: [kept] }, { v: "v_inset", f: "f_ramp" }], last = [{ v: "v_half", f: put, textures: [kept] }];
+    commands(c => { if (apart) { pass(c, [[t, f]], first); pass(c, [[t, f]], last, { load: true }); } else pass(c, [[t, f]], [...first, ...last]); });
+    return read(t, f, 64, 64);
+  };
 S.upload_bgra8 = () => draw("bgra8", [{ f: "f_near", textures: [upload("bgra8", 64, 64, (x, y, k) => [x * 4, y * 4, 255 - x * 4, 255][k])] }]);
 S.text_r8 = () => draw("bgra8", [{ f: "f_mask", blend: "over", constants: f32(0.9, 0.9, 0.1, 1), textures: [upload("r8", 64, 64, glyph)] }]);
 S.text_a8 = () => draw("bgra8", [{ f: "f_maska", blend: "over", constants: f32(0.1, 0.1, 0.1, 1), textures: [upload("a8", 64, 64, glyph)] }]);
