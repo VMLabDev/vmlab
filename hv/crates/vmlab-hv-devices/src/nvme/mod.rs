@@ -795,6 +795,13 @@ impl Nvme {
                         continue;
                     }
                     Ok(vmlab_disk::FlushStep::Done) => true,
+                    Err(error) if abandoned => {
+                        log::warn!(
+                            "{}: abandoned disk sync failed: {error}. Writes may be missing from the disk, and the next flush fails",
+                            self.id
+                        );
+                        false
+                    }
                     Err(_) => false,
                 };
             let waiters = self.flushing.take().map_or(Vec::new(), |f| f.waiters);
