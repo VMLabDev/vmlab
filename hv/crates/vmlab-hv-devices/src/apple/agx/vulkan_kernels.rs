@@ -193,8 +193,10 @@ impl HostImage {
 }
 
 /// The most bytes of the host that the images kept between jobs take, and the
-/// most of them (GR8).
-pub const MAX_KEPT_IMAGE_BYTES: usize = 512 << 20;
+/// most of them (GR8). The window server's kernels work on images of up to
+/// 121 MiB, two in turn, and one with its copies ([`HostImage::bytes`]) takes
+/// four times that.
+pub const MAX_KEPT_IMAGE_BYTES: usize = 1 << 30;
 pub const MAX_KEPT_IMAGES: usize = 64;
 
 /// The storage images of the compute jobs so far, the one used last at the
@@ -205,22 +207,39 @@ pub const MAX_KEPT_IMAGES: usize = 64;
 /// the display: nothing has to say that it did, and an image is never older
 /// than the read that each job made before. For the same reason the context
 /// is not part of what names an image.
-#[derive(Default)]
-pub(super) struct KeptImages(Vec<HostImage>);
+pub(super) struct KeptImages {
+    list: Vec<HostImage>,
+    /// [`MAX_KEPT_IMAGE_BYTES`], less in a test.
+    pub(super) limit: usize,
+}
+
+impl Default for KeptImages {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            limit: MAX_KEPT_IMAGE_BYTES,
+        }
+    }
+}
 
 impl KeptImages {
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.list.len()
+    }
+
+    /// The host's bytes that they take.
+    pub(super) fn bytes(&self) -> usize {
+        self.list.iter().map(HostImage::bytes).sum()
     }
 
     /// Take the image of `info`, its first `span` bytes read, that can have
     /// views of other formats where `mutable` asks for it.
     fn take(&mut self, info: &WrittenImage, span: u64, mutable: bool) -> Option<HostImage> {
         let at = self
-            .0
+            .list
             .iter()
             .position(|h| h.info == *info && h.span == span && (h.mutable || !mutable))?;
-        Some(self.0.remove(at))
+        Some(self.list.remove(at))
     }
 
     /// Keep `h`, and give those that go for it: one of the same view, and
@@ -228,14 +247,12 @@ impl KeptImages {
     fn keep(&mut self, h: HostImage) -> Vec<HostImage> {
         let same = |k: &HostImage| k.info == h.info && k.span == h.span;
         let mut out: Vec<HostImage> = Vec::new();
-        while let Some(at) = self.0.iter().position(same) {
-            out.push(self.0.remove(at));
+        while let Some(at) = self.list.iter().position(same) {
+            out.push(self.list.remove(at));
         }
-        self.0.push(h);
-        while self.0.len() > MAX_KEPT_IMAGES
-            || self.0.iter().map(HostImage::bytes).sum::<usize>() > MAX_KEPT_IMAGE_BYTES
-        {
-            out.push(self.0.remove(0));
+        self.list.push(h);
+        while self.list.len() > MAX_KEPT_IMAGES || self.bytes() > self.limit {
+            out.push(self.list.remove(0));
         }
         out
     }
@@ -732,10 +749,19 @@ impl<'a> Dispatches<'a> {
                         .map_err(|f| what(f.to_string()))?;
                     lap(&mut from, &mut self.parts.read);
                     let all = 0..guest.len();
-                    let h = self
-                        .gpu
-                        .make_image(u, format, mutable, tree, guest, span)
-                        .map_err(what)?;
+                    // The images kept for later jobs give way to this one.
+                    let h = match self.gpu.make_image(u, format, mutable, &tree, span) {
+                        Err(e) if self.gpu.kept_images.len() != 0 => {
+                            log::debug!("apple/agx: {e}: the kept images are dropped");
+                            self.gpu.drop_kept_images();
+                            self.gpu.make_image(u, format, mutable, &tree, span)
+                        }
+                        made => made,
+                    };
+                    let h = HostImage {
+                        guest,
+                        ..h.map_err(what)?
+                    };
                     lap(&mut from, &mut self.parts.make);
                     log::debug!(
                         "apple/agx: a storage image of {}x{}x{}, {} layers, {} bytes a pixel, {:?}, {} bytes",
@@ -1959,20 +1985,18 @@ pub(super) struct KernelLayout<'a> {
 }
 
 impl Gpu {
-    /// The host image of `u`, with nothing in it yet, in `format`: of the
-    /// view of `tree` whose bytes in guest memory are `guest`, the first
-    /// `span` of them read.
+    /// The host image of `u`, the view of `tree`, with nothing in it yet and
+    /// no copy of guest memory: in `format`, `span` bytes of it to be read.
     unsafe fn make_image(
         &self,
         u: &ImageUse,
         format: vk::Format,
         mutable: bool,
-        tree: Miptree,
-        guest: Vec<u8>,
+        tree: &Miptree,
         span: u64,
     ) -> VkResult<HostImage> {
-        let (extent, layers) = u.image.extent(&tree);
-        let (_, len) = u.image.view_range(&tree);
+        let (extent, layers) = u.image.extent(tree);
+        let (_, len) = u.image.view_range(tree);
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -2060,10 +2084,10 @@ impl Gpu {
                 memory,
                 now,
                 back: None,
-                guest,
+                guest: Vec::new(),
                 info: u.image,
                 bands: tree.bands(u.image.level),
-                tree,
+                tree: tree.clone(),
                 span,
                 extent,
                 layers,
@@ -2102,7 +2126,7 @@ impl Gpu {
 
     /// Drop the images kept between jobs. No command is pending.
     pub(super) unsafe fn drop_kept_images(&mut self) {
-        for h in std::mem::take(&mut self.kept_images).0 {
+        for h in std::mem::take(&mut self.kept_images.list) {
             // SAFETY: the function's contract.
             unsafe { self.destroy_image(&h) };
         }

@@ -454,6 +454,33 @@ fn the_kept_images_have_a_limit() {
     assert_eq!(job.run(&mut renderer).1.kept, 0);
 }
 
+/// The host's bytes behind the kept images have a limit too: the image, its
+/// two buffers and the copy of guest memory count, two views that fit stay in
+/// turn, and past the limit the one not used for longest goes.
+#[test]
+fn the_bytes_of_the_kept_images_have_a_limit() {
+    let mut job = small(Tiling::Linear);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    let at = |n: u64| WrittenImage {
+        address: IMAGE_VA + n * 32 * uat::PAGE,
+        ..job.image
+    };
+    let views = [at(0), at(1), at(2)];
+    job.run(&mut renderer);
+    let one = 3 * job.tree.host_size() as usize + job.tree.size as usize;
+    assert_eq!(renderer.limit_kept_images(2 * one), Some(one));
+    let mut kept = |n: usize| {
+        job.view(&views[n]);
+        job.run(&mut renderer).1.kept
+    };
+    assert_eq!([1, 0, 1, 0, 1].map(&mut kept), [0, 1, 1, 1, 1]);
+    // The third takes the place of the first.
+    assert_eq!([2, 1, 2, 0].map(&mut kept), [0, 1, 1, 0]);
+    assert_eq!(renderer.limit_kept_images(0), Some(2 * one));
+}
+
 /// `UserVm::refresh` reads every byte again and names the pieces of pages
 /// that changed, those that follow one another as one.
 #[test]

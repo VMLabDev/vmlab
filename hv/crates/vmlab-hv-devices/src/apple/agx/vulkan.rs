@@ -572,6 +572,15 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.kept_images.len())
     }
 
+    /// Keep at most `limit` bytes of storage images; the bytes that the kept
+    /// ones take now.
+    #[cfg(test)]
+    pub(super) fn limit_kept_images(&mut self, limit: usize) -> Option<usize> {
+        let gpu = self.gpu.as_mut()?;
+        gpu.kept_images.limit = limit;
+        Some(gpu.kept_images.bytes())
+    }
+
     /// How many kernel pipelines are cached, once the device is open.
     pub fn cached_kernels(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.kernels.len())
