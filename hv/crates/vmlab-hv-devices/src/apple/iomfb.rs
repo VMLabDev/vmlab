@@ -1687,15 +1687,13 @@ impl Iomfb {
         if std::mem::take(&mut self.state.called) && self.state.idles {
             return;
         }
-        self.complete(rtkit);
+        self.complete(rtkit, now);
     }
 
-    /// The oldest swap owed completes with `D589`.
-    fn complete(&mut self, rtkit: &mut Rtkit) {
+    /// The oldest swap owed completes with `D589` at `now` nanoseconds.
+    fn complete(&mut self, rtkit: &mut Rtkit, now: u64) {
         let id = self.state.owed.pop_front().unwrap();
-        let mut input = vec![0; scanout::COMPLETE_SIZE];
-        input[..4].copy_from_slice(&id.to_le_bytes());
-        input[scanout::COMPLETE_SHOWN] = 1;
+        let input = scanout::completion(id, now, self.mode().frame_ns());
         let mut callback = Outgoing::new(Callback::SwapComplete, input, 0);
         if self.lead.given() {
             callback = lead::sized(callback);

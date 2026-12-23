@@ -836,7 +836,31 @@ fn a_completed_swap_says_that_it_was_shown() {
     assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
     assert_eq!(scanout::COMPLETE_SHOWN, 4, "the byte after the swap ID");
     assert_eq!(input[scanout::COMPLETE_SHOWN], 1);
-    assert!(input[scanout::COMPLETE_SHOWN + 1..].iter().all(|b| *b == 0));
+    assert_eq!(times(&input), [0, FRAME, FRAME].map(ticks));
+    no_more_than_the_times(&input);
+}
+
+/// `ns` in ticks of the 24 MHz counter of the AP.
+fn ticks(ns: u64) -> u64 {
+    (u128::from(ns) * 24 / 1000) as u64
+}
+
+/// The three times of the input of a `D589`: a frame before it, and twice
+/// its own.
+fn times(input: &[u8]) -> [u64; 3] {
+    let [one, two] = scanout::COMPLETE_TIMES;
+    [scanout::COMPLETE_FRAME, one, two]
+        .map(|at| u64::from_le_bytes(input[at..at + 8].try_into().unwrap()))
+}
+
+/// The input of a `D589` has the swap ID, the flag and the times, whose
+/// places are those of the trace of a real DCP (card #2997), and zeros.
+fn no_more_than_the_times(input: &[u8]) {
+    let mut rest = input.to_vec();
+    rest[..=scanout::COMPLETE_SHOWN].fill(0);
+    rest[0x27..0x2f].fill(0);
+    rest[0x37..0x47].fill(0);
+    assert!(rest.iter().all(|b| *b == 0));
 }
 
 /// `A407` and `A408` as `dcp_swap_started` makes them: the swap ID that
