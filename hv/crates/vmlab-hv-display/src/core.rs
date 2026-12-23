@@ -273,6 +273,7 @@ struct Shared {
     changed: Condvar,
     source: Arc<dyn FrameSource>,
     cpu_clients: AtomicUsize,
+    viewers: AtomicUsize,
     accept_failures: AtomicU64,
     input: Arc<crate::input::InputQueue>,
     input_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -421,6 +422,7 @@ impl DisplayServer {
                 changed: Condvar::new(),
                 source,
                 cpu_clients: AtomicUsize::new(0),
+                viewers: AtomicUsize::new(0),
                 accept_failures: AtomicU64::new(0),
                 input,
                 input_worker: Mutex::new(Some(input_worker)),
@@ -546,6 +548,18 @@ impl DisplayServer {
 
     pub fn needs_cpu(&self) -> bool {
         self.shared.cpu_clients.load(Ordering::SeqCst) != 0
+    }
+
+    /// Whether a connected client wants frames. A client that connects gets a
+    /// frame captured for it, so a source that costs much to capture can rest
+    /// while there is none (card #3008).
+    pub fn watched(&self) -> bool {
+        self.shared.viewers.load(Ordering::SeqCst) != 0
+    }
+
+    pub(crate) fn viewer(&self) -> Viewer {
+        self.shared.viewers.fetch_add(1, Ordering::SeqCst);
+        Viewer(self.clone())
     }
 
     pub(crate) fn cpu_client(&self) -> CpuClient {
@@ -869,6 +883,8 @@ impl DisplayServer {
         let caps = Capabilities(capabilities.0 & Capabilities::ALL.0);
         let _cpu = (caps.has(Capabilities::FRAMES) && !caps.has(Capabilities::DMABUF_OK))
             .then(|| self.cpu_client());
+        // Before the capture, so that no change after it is missed.
+        let _viewer = caps.has(Capabilities::FRAMES).then(|| self.viewer());
         if caps.has(Capabilities::FRAMES) {
             // A source that fails now does not refuse the client: it gets
             // the last valid frame.
@@ -1524,6 +1540,14 @@ impl DisplayServer {
 type HeldFrame = (Arc<Frame>, Option<crate::BufferGuard>);
 /// A subscribed window and its latest frame with its sequence, if it is live.
 type SubscribedWindow = (u64, Option<(Arc<Frame>, u64)>);
+
+/// A connection that wants frames.
+pub(crate) struct Viewer(DisplayServer);
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.0.shared.viewers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 pub(crate) struct CpuClient(DisplayServer);
 impl Drop for CpuClient {

@@ -91,6 +91,7 @@ impl DisplayServer {
         read::<1>(&mut stream)?;
         session.established()?;
         let _cpu = self.cpu_client();
+        let _viewer = self.viewer();
         // A source that fails now does not refuse the client: it gets the
         // last valid frame.
         self.publish_or_warn();
