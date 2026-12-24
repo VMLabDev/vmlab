@@ -1097,6 +1097,9 @@ pub enum Op {
     NoVar,
     StVar,
     LdTile,
+    /// The masks of the samples that share a colour of the pixel (G621).
+    /// The name is ours: no public source has one.
+    LdColorMasks,
     SampleMask,
     ZsEmit,
     Iter,
@@ -1257,6 +1260,7 @@ impl Op {
             Op::NoVar => "no_var",
             Op::StVar => "st_var",
             Op::LdTile => "ld_tile",
+            Op::LdColorMasks => "ld_color_masks",
             Op::SampleMask => "sample_mask",
             Op::ZsEmit => "zs_emit",
             Op::Iter => "iter",
@@ -2064,6 +2068,25 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // #2938) and G81 (card #2943).
             .flag("x1", "64")
             .flag("y1", "72")
+            .done(),
+        // G621 (cards #3120 and #3153, question 45): no public description
+        // of the instruction set names this instruction: neither Mesa's
+        // tables nor applegpu has the opcode. The Metal Shading Language
+        // Specification (4.1, section 6.14) describes its value, as
+        // `get_num_colors` and `get_color_coverage_mask`. The proof is our
+        // own measurement on an M1 (card #3120), with shaders of our own: a
+        // 32-bit register gets one byte for each colour of the pixel, the
+        // mask of the samples that hold it, and 0 in the other bytes. It is
+        // 8 bytes long. Its operands are where `ld_tile` has them. A bit
+        // that is not listed here was clear in every word we saw, and is
+        // refused by its number. What the translation takes of the listed
+        // ones is in `ld_color_masks` of `translate/frag.rs`.
+        Spec::new(Op::LdColorMasks, "ld_color_masks", (8, 8))
+            .exact("0:7", "01011001")
+            .dest(Memory, "9:14 60:61 8 36:39")
+            .src(Tilecoord, "16:21 58:59 55")
+            .imm("samples", "42:47")
+            .flag("place", "34")
             .done(),
         Spec::new(Op::SampleMask, "sample_mask", (4, 4))
             .exact("0:7", "11000001")
@@ -2879,6 +2902,48 @@ mod tests {
         // `st_tile`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("0990000460fc00030100"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 64, .. }), "{e}");
+    }
+
+    #[test]
+    fn ld_color_masks_is_decoded_by_our_own_measurement() {
+        // G621 (cards #3120 and #3153). The words are of shaders of our
+        // own, compiled by Metal: a fragment function of four samples that
+        // loads its pixel, and a tile function (bit 34).
+        for (word, half, place) in [
+            ("590d0000103c8000", 6, 0),
+            ("59050000103c8000", 2, 0),
+            ("59010000143c8000", 0, 1),
+        ] {
+            // The next instruction is `stop`, so the length counts.
+            let code = hex(&format!("{word}8800"));
+            let i = decode_one(&code, 0).unwrap();
+            assert_eq!((i.op, i.len()), (Op::LdColorMasks, 8), "{word}");
+            assert_eq!(decode_one(&code, 8).unwrap().op, Op::Stop, "{word}");
+            let d = i.dests[0];
+            assert_eq!(
+                (d.kind, d.value, d.size, d.count),
+                (Kind::Reg, half, 32, 1),
+                "{word}"
+            );
+            assert_eq!((i.srcs[0].kind, i.srcs[0].value), (Kind::Reg, 0));
+            assert_eq!(i.immediate("samples"), Some(15), "{word}");
+            assert_eq!(i.modifier("place"), Some(place), "{word}");
+        }
+        // Every bit that no word of ours had set is refused by its number.
+        let word = u64::from_le_bytes(hex("590d0000103c8000").try_into().unwrap());
+        for bit in [15, 22, 23]
+            .into_iter()
+            .chain(24..34)
+            .chain([35, 40, 41])
+            .chain(48..55)
+            .chain([56, 57, 62, 63])
+        {
+            let e = decode_one(&(word | 1 << bit).to_le_bytes(), 0).unwrap_err();
+            assert!(
+                matches!(e, DecodeError::UnknownBit { name: "ld_color_masks", bit: b, .. } if b == bit),
+                "{bit}: {e}"
+            );
+        }
     }
 
     #[test]
