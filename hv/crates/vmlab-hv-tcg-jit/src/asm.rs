@@ -28,12 +28,14 @@ pub const R13: Reg = Reg(13);
 pub const R14: Reg = Reg(14);
 pub const R15: Reg = Reg(15);
 
-/// A register or a quadword in memory at a base register and a
+/// A register, or a quadword in memory at a base register and a
+/// displacement, or at the sum of a base, an index that is not RSP, and a
 /// displacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rm {
     Reg(Reg),
     Mem(Reg, i32),
+    Index(Reg, Reg, i32),
 }
 
 /// The arithmetic and logic group: the value is the `/n` of the immediate
@@ -245,6 +247,11 @@ impl Asm {
         self.hot.len() + self.cold.len()
     }
 
+    /// The bytes of the hot section.
+    pub fn hot_len(&self) -> usize {
+        self.hot.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -325,10 +332,12 @@ impl Asm {
     /// extended register in the reg field or in the r/m field. `force`
     /// writes one also when it would be 0x40.
     fn rex(&mut self, w: bool, reg: u8, rm: Rm, force: bool) {
-        let base = match rm {
-            Rm::Reg(r) | Rm::Mem(r, _) => r.0,
+        let (base, index) = match rm {
+            Rm::Reg(r) | Rm::Mem(r, _) => (r.0, 0),
+            Rm::Index(base, index, _) => (base.0, index.0),
         };
-        let value = 0x40 | (u8::from(w) << 3) | ((reg >> 3) << 2) | (base >> 3);
+        let value =
+            0x40 | (u8::from(w) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
         if value != 0x40 || force {
             self.byte(value);
         }
@@ -358,6 +367,30 @@ impl Asm {
                     _ => {}
                 }
             }
+            Rm::Index(base, index, displacement) => {
+                self.indexed(reg, base, index, displacement);
+            }
+        }
+    }
+
+    /// The ModRM byte, the SIB byte with a scale of 1 and the displacement of
+    /// `Rm::Index`.
+    fn indexed(&mut self, reg: u8, base: Reg, index: Reg, displacement: i32) {
+        debug_assert!(index != RSP, "RSP is no index");
+        let low = base.0 & 7;
+        let mode = if displacement == 0 && low != 5 {
+            0
+        } else if fits_i8(displacement.into()) {
+            1
+        } else {
+            2
+        };
+        self.byte((mode << 6) | ((reg & 7) << 3) | 4);
+        self.byte(((index.0 & 7) << 3) | low);
+        match mode {
+            1 => self.byte(displacement as u8),
+            2 => self.bytes(&displacement.to_le_bytes()),
+            _ => {}
         }
     }
 
@@ -519,6 +552,11 @@ impl Asm {
         }
     }
 
+    /// `<alu> dst, src` with a memory destination.
+    pub fn alu_store(&mut self, alu: Alu, dst: Rm, src: Reg) {
+        self.op(None, true, &[((alu as u8) << 3) | 1], src.0, dst);
+    }
+
     /// `test a, b`.
     pub fn test(&mut self, a: Reg, b: Reg) {
         self.op(None, true, &[0x85], b.0, Rm::Reg(a));
@@ -540,27 +578,22 @@ impl Asm {
         self.op(None, true, &[0x8d], dst.0, Rm::Mem(base, displacement));
     }
 
+    /// `lea dst32, [base + displacement]`: the low 32 bits of the sum,
+    /// zero-extended.
+    pub fn lea32(&mut self, dst: Reg, base: Reg, displacement: i32) {
+        self.op(None, false, &[0x8d], dst.0, Rm::Mem(base, displacement));
+    }
+
     /// `lea dst, [base + index + displacement]`, through a SIB byte with a
     /// scale of 1. `index` is not RSP, which a SIB byte cannot name.
     pub fn lea_index(&mut self, dst: Reg, base: Reg, index: Reg, displacement: i32) {
-        debug_assert!(index != RSP, "RSP is no index");
-        self.byte(0x48 | ((dst.0 >> 3) << 2) | ((index.0 >> 3) << 1) | (base.0 >> 3));
-        self.byte(0x8d);
-        let low = base.0 & 7;
-        let mode = if displacement == 0 && low != 5 {
-            0
-        } else if fits_i8(displacement.into()) {
-            1
-        } else {
-            2
-        };
-        self.byte((mode << 6) | ((dst.0 & 7) << 3) | 4);
-        self.byte(((index.0 & 7) << 3) | low);
-        match mode {
-            1 => self.byte(displacement as u8),
-            2 => self.bytes(&displacement.to_le_bytes()),
-            _ => {}
-        }
+        self.op(
+            None,
+            true,
+            &[0x8d],
+            dst.0,
+            Rm::Index(base, index, displacement),
+        );
     }
 
     /// `imul dst, src`: the low 64 bits of the product.
@@ -584,6 +617,12 @@ impl Asm {
             return;
         }
         self.op(None, true, &[0xc1], shift as u8, Rm::Reg(dst));
+        self.byte(count);
+    }
+
+    /// `<shift> dst32, count`, the result zero-extended.
+    pub fn shift_imm32(&mut self, shift: Shift, dst: Reg, count: u8) {
+        self.op(None, false, &[0xc1], shift as u8, Rm::Reg(dst));
         self.byte(count);
     }
 
@@ -737,6 +776,15 @@ mod tests {
                     d => format!("qword ptr [{base} - {}]", -i64::from(d)),
                 }
             }
+            Rm::Index(base, index, displacement) => {
+                let base = NAMES[usize::from(base.0)];
+                let index = NAMES[usize::from(index.0)];
+                match displacement {
+                    0 => format!("qword ptr [{base} + {index}]"),
+                    d if d > 0 => format!("qword ptr [{base} + {index} + {d}]"),
+                    d => format!("qword ptr [{base} + {index} - {}]", -i64::from(d)),
+                }
+            }
         }
     }
 
@@ -756,7 +804,27 @@ mod tests {
                 [0, 8, -8, 127, 128, -129, 0x1234_5678]
                     .map(|displacement| Rm::Mem(*base, displacement))
             })
+            .chain([RAX, RBP, R12, R13].iter().flat_map(|base| {
+                [(RCX, 0), (R9, 8), (R12, -129)]
+                    .map(|(index, displacement)| Rm::Index(*base, index, displacement))
+            }))
             .collect();
+        for mem in &mems {
+            let text = rm_text(*mem);
+            add(format!("add {text}, rcx"), &|a| {
+                a.alu_store(Alu::Add, *mem, RCX);
+            });
+        }
+        for d in [RCX, R9] {
+            let name = NAMES32[usize::from(d.0)];
+            add(format!("shr {name}, 7"), &|a| {
+                a.shift_imm32(Shift::Shr, d, 7)
+            });
+            add(format!("lea {name}, [rbx + 8]"), &|a| a.lea32(d, RBX, 8));
+            add(format!("lea {name}, [r13 - 300]"), &|a| {
+                a.lea32(d, R13, -300)
+            });
+        }
         let alus = [
             (Alu::Add, "add"),
             (Alu::Or, "or"),

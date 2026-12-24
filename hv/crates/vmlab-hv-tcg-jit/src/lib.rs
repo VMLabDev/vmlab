@@ -27,7 +27,7 @@
 //! after its last operation, when the thunk also ran the instruction after
 //! it that the owner runs (`TERMINAL`, card T3-D2); and any other value that
 //! the thunk returned, with the words of the leave in the frame.
-//! `Context::block` names the block that left.
+//! `Context::block` names the block that left, for every value but `LOOKUP`.
 //!
 //! Chaining (H5): the exit of a block to a constant target in its page is a
 //! jump that starts at a stub, which leaves with `CHAIN` and the index of
@@ -86,6 +86,7 @@ pub const BUDGET: u64 = 1;
 /// linked yet.
 pub const CHAIN: u64 = 0x10;
 /// The block ran to its end, and the jump cache had no entry for the PC.
+/// `Context::block` does not name the block.
 pub const LOOKUP: u64 = 0x20;
 /// The block ran to its end and the jump cache had an entry for the PC,
 /// which it did not take (`Chain::verify`).
@@ -103,8 +104,8 @@ pub const SITES: usize = 10;
 /// The function that runs an operation of a block for its code: `env` is
 /// what the context holds, `index` the operation in the low 32 bits and
 /// what is asked of it in the high ones (`MISS`, `WATCHED`, `LOGGED`; none:
-/// run the operation), `block` what the head of the block that runs stored
-/// in `Context::block`. 0: go on. Anything else: the block leaves with that
+/// run the operation), `block` the `Chain::tag` of the block that runs, or
+/// `Context::block` for a block that does not chain. 0: go on. Anything else: the block leaves with that
 /// value.
 pub type Thunk = unsafe extern "sysv64" fn(env: *mut c_void, index: u64, block: *mut c_void) -> u64;
 
@@ -140,7 +141,9 @@ pub const WATCH_BITS: u8 = 3;
 pub const LOGGED: u64 = 4 << 32;
 /// A miss of the jump cache, in a block whose `Chain::serve` is set: the PC
 /// of the state is the target, and every output of the block is written.
-/// The low 32 bits are 0, not an operation. The thunk returns the address
+/// The low 32 bits are the key of the block that asks (`Chain::key`), not an
+/// operation, and `block` is null: one piece of code asks for all blocks
+/// (card #3133). The thunk returns the address
 /// of the code to go on to, or 0, and the block then leaves with `LOOKUP`.
 pub const JUMP: u64 = 8 << 32;
 /// The end of a block whose `Chain::terminal` is set, before the
@@ -159,13 +162,13 @@ pub struct Context {
     pub budget: i64,
     pub thunk: Thunk,
     pub env: *mut c_void,
-    /// The block that runs: the head of a block that chains stores its
-    /// `Chain::tag` here.
+    /// The block that left: a block that chains stores its `Chain::tag` here
+    /// as it leaves.
     pub block: *mut c_void,
     /// The jump cache of the JIT that runs the code.
     pub jump: *const JumpEntry,
     /// Exits through a jump of `CHAIN`, linked or not, and hits of the jump
-    /// cache. Compiled code counts them.
+    /// cache. Compiled code counts them with `Jit::counting`.
     pub chained: u64,
     pub hits: u64,
     /// The generation of the jump cache and its address space, which every
@@ -180,8 +183,8 @@ pub struct Context {
     /// its level.
     pub reads: *const tlb::Entry,
     pub writes: *const tlb::Entry,
-    /// The loads and stores that the code makes inline (H7): the head of a
-    /// block adds those of its block, so a block that leaves before its end
+    /// The loads and stores that the code makes inline (H7), with
+    /// `Jit::counting`: the head of a block adds those of its block, so a block that leaves before its end
     /// counts all of them.
     pub accesses: u64,
     /// The instructions that the head of a superblock took from the budget
@@ -256,7 +259,7 @@ impl JumpEntry {
 }
 
 /// A step of the generation of the jump cache. A key of a context uses the
-/// bits below 32 and the bit 63, and the address space the bits 32 to 48,
+/// bits below 32, and the address space the bits 32 to 48,
 /// so a generation never meets them.
 const JUMP_GENERATION_STEP: u64 = 1 << (JUMP_SPACE_SHIFT + JUMP_SPACE_BITS);
 /// The bits of an address space: an ASID of 16 bits and one more, which
@@ -285,14 +288,16 @@ pub(crate) const JUMP_SHIFT: u8 = 5;
 /// (`Context::jump_salt`).
 #[inline]
 pub fn jump_index(pc: u64, salt: u64) -> usize {
-    ((pc >> 2) ^ salt) as usize & (JUMP_ENTRIES - 1)
+    ((pc >> 2) ^ (salt >> JUMP_SHIFT)) as usize & (JUMP_ENTRIES - 1)
 }
 
 /// The salt of the address space with the number `number`: spread over all
-/// places, so that the spaces that run after each other share few of them.
+/// places, so that the spaces that run after each other share few of them. It
+/// is in bytes of the jump cache, as compiled code computes the place.
 #[inline]
 fn jump_salt(number: u32) -> u64 {
-    u64::from(number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros()))
+    let place = number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros());
+    u64::from(place) << JUMP_SHIFT
 }
 
 /// The span of an entry whose mapping the owner does not know: every
@@ -544,7 +549,28 @@ pub struct Stats {
     pub linkable: u64,
     pub crossing: u64,
     pub padding: u64,
+    /// The guest instructions of the blocks compiled, and the bytes of their
+    /// hot code by `HOT_PARTS` (card #3133): the code without the stubs.
+    pub guest: u64,
+    pub hot: [u64; HOT_PARTS.len()],
 }
+
+/// The parts of the hot code of a block, as `Stats::hot` counts them: the
+/// head, the inline loads and stores, the operations of one word, those of
+/// two words, the calls and the guards, the outputs written to the state,
+/// the next PC with the jumps that can be linked, and the lookup in the jump
+/// cache.
+pub const HOT_PARTS: [&str; 9] = [
+    "head",
+    "loads",
+    "stores",
+    "one word",
+    "two words",
+    "calls and guards",
+    "write-back",
+    "next PC",
+    "jump cache",
+];
 
 /// Whether `VMLAB_HV_JIT_ALIGN` leaves the alignment of the jumps that can
 /// be linked on: `0`, `off` and `false` give the code as it was before card
@@ -554,6 +580,16 @@ fn align_jumps_from_environment() -> bool {
         std::env::var("VMLAB_HV_JIT_ALIGN").as_deref(),
         Ok("0" | "off" | "false")
     )
+}
+
+/// Whether `VMLAB_HV_JIT_COUNTS` asks compiled code to count
+/// (`Jit::counting`): `1`, `on` or `true`. The tests of this crate always ask.
+fn counting_from_environment() -> bool {
+    cfg!(test)
+        || matches!(
+            std::env::var("VMLAB_HV_JIT_COUNTS").as_deref(),
+            Ok("1" | "on" | "true")
+        )
 }
 
 /// The default size of the code region of one CPU (H13b). 256 MiB holds
@@ -569,7 +605,7 @@ type Enter = unsafe extern "sysv64" fn(*mut Context, u64, *mut u128, *mut u64) -
 pub struct Jit {
     region: Region,
     enter: Enter,
-    exit: u64,
+    common: emit::Common,
     features: Features,
     /// The linked jumps, by the part of the region that they lead into.
     links: Box<[LinkSet]>,
@@ -610,6 +646,11 @@ pub struct Jit {
     /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
     /// off.
     pub align_jumps: bool,
+    /// The blocks compiled from now on count their inline accesses, their
+    /// jumps to the next block and their hits of the jump cache
+    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
+    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
+    pub counting: bool,
     pub stats: Stats,
     /// The buffers of the emitter, kept from one block to the next (3e
     /// DESIGN.md J11).
@@ -647,16 +688,36 @@ impl Jit {
         asm.mov(R15, Rm::Reg(RDX));
         asm.mov(R14, Rm::Reg(RCX));
         asm.jmp_reg(RSI);
-        let exit_offset = asm.len();
+        let exit = asm.label();
+        asm.bind(exit);
         asm.alu_imm(asm::Alu::Add, Rm::Reg(RSP), 8);
         for reg in saved.iter().rev() {
             asm.pop(*reg);
         }
         asm.ret();
+        // The lookups in the jump cache, by `emit::lookup_index`.
+        let lookups = [false, true].map(|counting| {
+            [false, true].map(|serve| {
+                let start = asm.label();
+                asm.bind(start);
+                emit::lookup(&mut asm, exit, serve, counting);
+                start
+            })
+        });
         let len = asm.len();
         let base = region
             .next(len)
             .ok_or_else(|| std::io::Error::other("the code region has no room"))?;
+        let at = |label| base + asm.position(label).unwrap_or(0) as u64;
+        let common = emit::Common {
+            exit: at(exit),
+            lookups: [
+                at(lookups[0][0]),
+                at(lookups[0][1]),
+                at(lookups[1][0]),
+                at(lookups[1][1]),
+            ],
+        };
         let code = asm
             .finish(base)
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
@@ -672,7 +733,7 @@ impl Jit {
         Ok(Self {
             region,
             enter,
-            exit: base + exit_offset as u64,
+            common,
             features,
             links: sets(),
             retired: sets(),
@@ -693,6 +754,7 @@ impl Jit {
             memory: Memory::Thunk,
             host_flags: true,
             align_jumps: align_jumps_from_environment(),
+            counting: counting_from_environment(),
             stats: Stats::default(),
             scratch: emit::Scratch::default(),
         })
@@ -1199,11 +1261,12 @@ impl Jit {
     fn place(&mut self, shape: &Shape, scratch: &mut emit::Scratch) -> Result<Entry, Refused> {
         let (fused, lazy) = emit::emit(
             shape,
-            self.exit,
+            self.common,
             self.features,
             self.defect,
             self.host_flags,
             self.align_jumps,
+            self.counting,
             scratch,
         )?;
         let asm = &scratch.asm;
@@ -1240,6 +1303,10 @@ impl Jit {
         }
         self.stats.linkable += labels.len() as u64;
         self.stats.padding += scratch.asm.padding() as u64;
+        self.stats.guest += u64::from(shape.instructions);
+        for (sum, bytes) in self.stats.hot.iter_mut().zip(scratch.hot) {
+            *sum += u64::from(bytes);
+        }
         self.stats.fused += fused;
         self.stats.lazy += lazy;
         Ok(Entry {

@@ -541,6 +541,23 @@ impl EmulatedVcpu {
             jit.crossing,
             jit.padding
         );
+        log::info!(
+            "vcpu {}: hot code: {} guest instructions compiled, {} bytes: {}; chained, jump cache hits and accesses {}",
+            self.id,
+            jit.guest,
+            jit.hot.iter().sum::<u64>(),
+            vmlab_hv_tcg_aarch64::exec::HOT_PARTS
+                .iter()
+                .zip(&jit.hot)
+                .map(|(part, bytes)| format!("{part} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if jit.counting {
+                "counted"
+            } else {
+                "not counted (VMLAB_HV_JIT_COUNTS=1 counts them)"
+            },
+        );
         if self.wfe.waits > 0 {
             log::info!(
                 "vcpu {}: WFE: {} waits, {} with an exclusive mark, {} ended while it spun, {} ms",

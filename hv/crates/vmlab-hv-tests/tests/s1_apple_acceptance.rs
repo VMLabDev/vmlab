@@ -18,7 +18,8 @@
 //!
 //! - RO7 1: the kernel's log starts with its first line in `dmesg`, and the
 //!   serial console shows it from there.
-//! - RO7 2: the root is the NVMe disk's third partition, and the first boot
+//! - RO7 2: Linux sees all three ANS2 namespaces at their expected sizes.
+//!   The root is the first namespace's third partition, and the first boot
 //!   grew its file system into the partition the installer expanded.
 //! - RO7 3: the serial console shows the image's first-boot setup
 //!   (`initial-setup`, which asks for a user before a login exists).
@@ -861,6 +862,23 @@ fn fedora_asahi_run(usb_only: bool) {
     input_proof(&mut agent, &run.control_dir);
 
     // RO7 2.
+    let disks = ok(&mut agent, "lsblk -bdnr -o NAME,SIZE");
+    let mut namespaces: Vec<_> = disks
+        .lines()
+        .filter(|line| line.starts_with("nvme0n"))
+        .collect();
+    namespaces.sort_unstable();
+    eprintln!("RO7 2: ANS2 namespaces in bytes: {namespaces:?}");
+    let disk_bytes = std::fs::metadata(fedora.join("disk.img")).unwrap().len();
+    assert_eq!(
+        namespaces,
+        [
+            format!("nvme0n1 {disk_bytes}"),
+            format!("nvme0n2 {}", 3 << 20),
+            format!("nvme0n3 {}", 128 << 20),
+        ],
+        "RO7 2: the boot disk, panic log and EAN namespaces"
+    );
     let root = ok(&mut agent, "findmnt -n -o SOURCE /");
     assert!(
         root.trim().starts_with("/dev/nvme0n1p3"),

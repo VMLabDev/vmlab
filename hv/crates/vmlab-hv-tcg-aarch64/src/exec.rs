@@ -127,7 +127,7 @@ use vmlab_hv_tcg_ir::native::{
 };
 use vmlab_hv_tcg_jit as jit;
 /// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
-pub use vmlab_hv_tcg_jit::Defect as JitDefect;
+pub use vmlab_hv_tcg_jit::{Defect as JitDefect, HOT_PARTS};
 
 /// The most instructions in one block.
 pub const BLOCK_INSTRUCTIONS: u32 = 64;
@@ -3995,10 +3995,10 @@ fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
 /// ends the run at the next block head for those (H10c).
 ///
 /// # Safety
-/// As for `thunk`, and `tag` is the block that left. The blocks of the
-/// lookup and the JIT live while the code runs, and nothing holds a
+/// As for `thunk`, and `left` is the key of the context that the block left
+/// in (`jit::Chain::key`). The blocks of the lookup and the JIT live while the code runs, and nothing holds a
 /// reference into them.
-unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) -> u64 {
+unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     let Some(lookup) = env.lookup else {
         return 0;
     };
@@ -4006,11 +4006,11 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
         return 0;
     }
     // SAFETY: the caller's promise.
-    let (from, state) = unsafe { (&*tag.cast::<Compiled>(), &*env.state) };
+    let state = unsafe { &*env.state };
     let pc = state.pc();
     let context = state.context;
     let key = context_key(context);
-    if key != context_key(from.onward) || pc & 3 != 0 || !mmu::canonical(pc) {
+    if key != left || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
     let need = mmu::needed(Kind::Execute, context.el == 0);
@@ -4049,9 +4049,9 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     // SAFETY: the caller's promise. Compiled code holds no reference into
     // the environment or the block while it calls.
     let env = unsafe { &mut *env.cast::<Env<M>>() };
-    if index == jit::JUMP {
+    if index & !u64::from(u32::MAX) == jit::JUMP {
         // SAFETY: as above.
-        return unsafe { serve_jump(env, tag) };
+        return unsafe { serve_jump(env, index & u64::from(u32::MAX)) };
     }
     if index == jit::TERMINAL {
         // SAFETY: as above.
@@ -4273,7 +4273,7 @@ unsafe extern "sysv64" fn replay_thunk<M: Memory>(
 ) -> u64 {
     // A replay checks one block, and serves no miss of the jump cache and
     // no last instruction (the loop runs it).
-    if index == jit::JUMP || index == jit::TERMINAL {
+    if index & !u64::from(u32::MAX) == jit::JUMP || index == jit::TERMINAL {
         return 0;
     }
     // SAFETY: the caller's promise. The references end before `thunk`
@@ -4846,9 +4846,9 @@ fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effe
 }
 
 /// The key of a context in the jump cache (3e DESIGN.md H6): every field,
-/// and a bit that no empty entry has.
+/// and a bit that no empty entry has. It has at most 32 bits (`jit::Chain::key`).
 fn context_key(context: Context) -> u64 {
-    1 << 63
+    1 << 15
         | u64::from(context.el)
         | u64::from(context.sp_sel) << 8
         | u64::from(context.fp) << 9
@@ -5015,7 +5015,7 @@ unsafe fn run_chained<M: Memory>(
     // The context of now: that of the last block, or what its end left
     // (`Compiled::onward`).
     let pending = entered.pending(jit, pc, context_key(state.context));
-    // SAFETY: the head of the block that ran last stored it, and it is
+    // SAFETY: the block that ran last stored it as it left, and it is
     // alive (above). Nothing else refers to it now.
     // Another CPU can run the same record: it is read only.
     let last = unsafe { &*entered.last };
@@ -5516,8 +5516,15 @@ pub struct JitCounts {
     pub linkable: u64,
     pub crossing: u64,
     pub padding: u64,
+    /// The guest instructions of the blocks compiled, and the bytes of their
+    /// hot code by part (`jit::HOT_PARTS`, card #3133).
+    pub guest: u64,
+    pub hot: [u64; jit::HOT_PARTS.len()],
+    /// Compiled code counts its accesses, its jumps to the next block and its
+    /// hits of the jump cache (`VMLAB_HV_JIT_COUNTS`, card #3133).
+    pub counting: bool,
     /// The exits of compiled blocks to the next block (H5, H6): through a
-    /// linked jump (`chained`), through a hit of the jump cache
+    /// linked jump (`chained`, 0 unless `counting`), through a hit of the jump cache
     /// (`jump_hits`), and to the loop through a jump that is not linked
     /// yet (`unlinked`) or a miss of the jump cache (`lookups`). An exit
     /// to the loop for another reason (the last instruction that the loop
@@ -5567,7 +5574,8 @@ pub struct JitCounts {
     /// head ran, those that missed, and the fills and the flushes of
     /// everything. The hit rate is one less the misses over the accesses.
     /// A block that leaves before its end counts all of its accesses, which
-    /// makes the rate a little higher than it is.
+    /// makes the rate a little higher than it is. The accesses are 0 unless
+    /// `counting`.
     pub tlb_accesses: u64,
     pub tlb_misses: u64,
     pub tlb_fills: u64,
@@ -6730,6 +6738,15 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// Whether the blocks compiled from now on count their inline accesses,
+    /// their jumps to the next block and their hits of the jump cache (card
+    /// #3133), whatever `VMLAB_HV_JIT_COUNTS` says. For tests.
+    pub fn set_jit_counting(&mut self, on: bool) {
+        if let Some(jit) = &mut self.jit {
+            jit.counting = on;
+        }
+    }
+
     /// What the JIT did since the CPU was made.
     pub fn jit_counts(&self) -> JitCounts {
         let mut counts = self.jit_counts;
@@ -6745,6 +6762,9 @@ impl<M: Memory> Cpu<M> {
             counts.linkable = jit.stats.linkable;
             counts.crossing = jit.stats.crossing;
             counts.padding = jit.stats.padding;
+            counts.guest = jit.stats.guest;
+            counts.hot = jit.stats.hot;
+            counts.counting = jit.counting;
             counts.links = jit.stats.links;
             counts.unlinks = jit.stats.unlinks;
             counts.fills = jit.stats.fills;

@@ -5162,3 +5162,18 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   as the tests and examples of this crate, can still wait without end after
   a panic. Its author has to end the loop of the CPU that is gone, as the
   test of card #1580 does.
+
+## The counts of compiled code (phase macos-m1, card #3133)
+
+- `VMLAB_HV_JIT_COUNTS=1`, `on` or `true` lets compiled code count its inlined
+  accesses, its jumps to the next block and its hits of the jump cache
+  (`Jit::counting`). It is off by default, and these three counts of the log
+  are then 0. The riscv64 CPU has the same switch. The tests turn it on
+  themselves (`Cpu::set_jit_counting`).
+- The line `hot code:` of each vCPU in the log gives the guest instructions
+  compiled and the bytes of the hot code by its parts
+  (`vmlab_hv_tcg_jit::HOT_PARTS`), with the switch or without.
+- On `apple-m1` a form that signs or checks a pointer calls a pure helper
+  (`helpers::pauth::in_words`), which reads its words from the frame.
+  `tests/apple_pauth_inline.rs` compares 28 forms with the general helper in the
+  interpreter, in compiled code and under K3.
