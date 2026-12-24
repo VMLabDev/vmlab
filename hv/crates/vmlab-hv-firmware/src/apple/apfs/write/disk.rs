@@ -401,7 +401,10 @@ fn board_ticket(
     // Keep searching other Preboot volumes. The VMM logs the error once,
     // so never pass through reader errors that can include the group name.
     let mut failure = None;
-    for pre in volumes.iter().filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT) {
+    for pre in volumes
+        .iter()
+        .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+    {
         match ticket_inode(c, pre, &path) {
             Ok(None) => continue,
             Err(_) => failure = Some(Err("cannot read a Preboot directory".into())),
