@@ -86,8 +86,8 @@ impl M1Store {
     /// Write whole blocks from `slba` on.
     pub fn write(&mut self, nsid: u32, slba: u64, data: &[u8]) -> Result<(), u16> {
         let range = Self::range(nsid, slba, (data.len() / BLOCK) as u64)?;
-        for (block, content) in range.zip(data.chunks_exact(BLOCK)) {
-            self.0.insert((nsid, block), content.into());
+        for (block, content) in range.zip(data.as_chunks::<BLOCK>().0) {
+            self.0.insert((nsid, block), content[..].into());
         }
         Ok(())
     }

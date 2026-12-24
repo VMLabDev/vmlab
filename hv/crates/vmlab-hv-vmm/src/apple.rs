@@ -2843,12 +2843,13 @@ type Staged = (
 /// property `namespaces` of the user's `/arm-io/ans` has for each. Empty for
 /// a tree without it, as ours for m1n1.
 fn namespace_types(adt: &Node) -> Vec<(u32, u32)> {
-    let word = |bytes: &[u8]| bytes.first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
     adt.at("/arm-io/ans")
         .and_then(|node| node.property("namespaces"))
         .map(|bytes| {
-            let entries = bytes.chunks_exact(12);
-            entries.map(|e| (word(e), word(&e[4..]))).collect()
+            let words = bytes.as_chunks::<4>().0.iter();
+            let words: Vec<u32> = words.map(|word| u32::from_le_bytes(*word)).collect();
+            let entries = words.as_chunks::<3>().0.iter();
+            entries.map(|&[number, kind, _]| (number, kind)).collect()
         })
         .unwrap_or_default()
 }
