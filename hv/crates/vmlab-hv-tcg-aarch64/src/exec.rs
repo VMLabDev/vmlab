@@ -91,6 +91,14 @@
 //! and at every exception and exception return, which are the points where
 //! the architecture lets a CPU see new code.
 //!
+//! A memory that names the pages whose code a write ended
+//! (`Memory::code_ended_since`) needs no new epoch for them (macos-m1 card
+//! #3131): the CPU takes the blocks of those pages out of its caches, by a
+//! list of the blocks of each page (`Cache::pages`), and cuts the links to
+//! them alone (`Cpu::end_pages`). There the watch word of a page says whether
+//! a store hits code, that of any CPU, and a block without a stamp runs once
+//! and never goes into a cache. `VMLAB_HV_JIT_PAGES=0` gives the epochs back.
+//!
 //! Sources read: S6 for what a system instruction does at each level (the
 //! lockstep of the cards C6 and C8 and the probe of the system registers).
 //! This file holds no other instruction semantics.
@@ -113,7 +121,7 @@ use vmlab_hv_tcg::run::{self, Exit, Pending};
 use vmlab_hv_tcg::{CodeStamp, Error, Memory};
 use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
-use vmlab_hv_tcg_ir::native::fasthash::{FastSet, SplitIter, SplitMap};
+use vmlab_hv_tcg_ir::native::fasthash::{FastMap, FastSet, SplitIter, SplitMap};
 use vmlab_hv_tcg_ir::native::{
     Graph, Helper, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
 };
@@ -407,6 +415,12 @@ struct Side {
     code_counts: Vec<u8>,
     /// The physical pages that hold translated code.
     code_set: FastSet<u64>,
+    /// The memory names the pages whose code a write ended, and the CPU
+    /// ends the blocks of those alone (macos-m1 card #3131).
+    by_page: bool,
+    /// With `by_page`, the addresses of the pages that a store of this CPU
+    /// took out of `code_set` since the caches were last checked.
+    own_pages: Vec<u64>,
     /// Writes of this CPU to the memory since the caches were last checked.
     own_writes: u64,
     /// One of them went into a page that holds translated code.
@@ -566,6 +580,8 @@ impl Side {
             code_pages: vec![0; CODE_PAGE_BITS / 64],
             code_counts: vec![0; CODE_PAGE_BITS],
             code_set: FastSet::default(),
+            by_page: false,
+            own_pages: Vec::new(),
             own_writes: 0,
             code_written: false,
             mmu: Mmu::new(state),
@@ -698,6 +714,8 @@ impl Side {
         let ended = memory.ended_code();
         if ended != self.ended_code {
             self.ended_code = ended;
+            // The CPU does not ask whether the code was its own (I3).
+            self.code_written |= self.by_page;
             self.broadcast(None);
         }
     }
@@ -723,6 +741,9 @@ impl Side {
     /// known to hold: a store of this CPU went into it.
     fn unmark_code(&mut self, address: u64) {
         if self.code_set.remove(&(address >> 12)) {
+            if self.by_page {
+                self.own_pages.push(address & !0xfff);
+            }
             let count = &mut self.code_counts[(address >> 12) as usize & (CODE_PAGE_BITS - 1)];
             if *count != u8::MAX {
                 *count -= 1;
@@ -740,6 +761,16 @@ impl Side {
     fn maybe_code(&self, address: u64) -> bool {
         let (word, bit) = Self::page_bit(address);
         self.code_pages[word] & bit != 0
+    }
+
+    /// Whether a store into the page of the physical address hits translated
+    /// code. With `by_page` its watch word says so, for the code of every
+    /// CPU (macos-m1 card #3131, I3). The set of this CPU still counts for
+    /// its own code: another write can have made the word even just now and
+    /// not have named the page yet, and this store ends the blocks too.
+    #[inline(always)]
+    fn hits_code<M: Memory>(&self, memory: &M, address: u64) -> bool {
+        self.holds_code(address) || (self.by_page && memory.holds_code(address) == Some(true))
     }
 
     /// Whether the page of the physical address holds translated code of
@@ -829,10 +860,9 @@ impl Side {
     }
 
     /// Whether the bytes at `spot` are in a page that holds translated code.
-    fn is_code(&self, spot: Spot, bytes: u8) -> bool {
-        let holds =
-            |address: u64| self.maybe_code(address) && self.code_set.contains(&(address >> 12));
-        holds(spot.first) || (spot.in_first < usize::from(bytes) && holds(spot.second))
+    fn is_code<M: Memory>(&self, memory: &M, spot: Spot, bytes: u8) -> bool {
+        self.hits_code(memory, spot.first)
+            || (spot.in_first < usize::from(bytes) && self.hits_code(memory, spot.second))
     }
 
     /// A store of this CPU reached the memory, in `writes` parts. `code`: it
@@ -1154,7 +1184,7 @@ impl Side {
         single: bool,
     ) -> Result<(), Unstored> {
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1209,7 +1239,7 @@ impl Side {
     ) -> Result<u128, Unstored> {
         self.machine.atomics += 1;
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1262,7 +1292,7 @@ impl Side {
                     Fault::Abort(fault, _) => Fault::Abort(fault, address),
                     host => host,
                 })?;
-        let code = self.is_code(spot, 1);
+        let code = self.is_code(memory, spot, 1);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1337,7 +1367,7 @@ impl Side {
         // The store is aligned, so it is in one page. It is an access that
         // writes, also when it then finds another value and writes nothing.
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -2939,7 +2969,7 @@ fn store_pair<M: Memory>(
         && side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Write, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
-        && !side.maybe_code(phys)
+        && !side.hits_code(memory, phys)
         && memory.write(phys, &low.to_le_bytes()).is_ok()
     {
         // The first half is written, as a store of the 16 bytes writes it
@@ -3056,7 +3086,7 @@ fn store<M: Memory, const N: usize>(
         if side.exclusive.is_none()
             && let Some((phys, flags)) = side.mmu.hit(at, N as u64, need)
             && aligned(flags)
-            && !side.maybe_code(phys)
+            && !side.hits_code(memory, phys)
             && side
                 .write_phys(memory, phys, &value.to_le_bytes()[..N])
                 .is_ok()
@@ -5534,6 +5564,19 @@ pub struct JitCounts {
     pub epochs_moved: u64,
     pub unlinks_dropped: u64,
     pub terminal_epoch: u64,
+    /// The invalidation by page (macos-m1 card #3131). `epochs_written` and
+    /// `epochs_moved` count its events too, which start no new epoch.
+    /// `code_unlinks`: the links cut in all of those events, by page or
+    /// whole. `code_mails` of `machine` counts the stores that caused them.
+    pub code_unlinks: u64,
+    /// The pages that a write ended in which this CPU had blocks, those
+    /// blocks, and the events that had to look at every block again.
+    pub pages_ended: u64,
+    pub blocks_ended: u64,
+    pub epochs_whole: u64,
+    /// The blocks that ran once and went into no cache, because a write
+    /// raced their translation or the memory gives their code no stamp.
+    pub unpublished: u64,
 }
 
 /// Make the link that the run before left for `block`, whose code is
@@ -5839,6 +5882,16 @@ pub fn superblocks_from_environment() -> bool {
     )
 }
 
+/// Whether a write into translated code ends the blocks of its page alone
+/// (macos-m1 card #3131): on unless `VMLAB_HV_JIT_PAGES` is `0`, `off` or
+/// `false`. Off, it starts a new epoch, which cuts every link.
+pub fn pages_from_environment() -> bool {
+    !matches!(
+        std::env::var("VMLAB_HV_JIT_PAGES").as_deref(),
+        Ok("0" | "off" | "false")
+    )
+}
+
 pub fn jit_from_environment() -> bool {
     switch("VMLAB_HV_JIT") || jit_check_from_environment()
 }
@@ -5917,6 +5970,10 @@ const UNLINKS: usize = 64;
 /// hands it the blocks that it drops (`left`, `replaced`).
 struct Cache {
     entries: Vec<Option<BlockBox>>,
+    /// The blocks of each physical page, by the address of their box: every
+    /// one that `add` took and that is not freed yet, wherever it is
+    /// (macos-m1 card #3131, I1). A page whose code ended is not in it.
+    pages: FastMap<u64, Vec<usize>>,
     young: SplitMap<BlockKey, BlockBox>,
     old: SplitMap<BlockKey, BlockBox>,
     /// The heap bytes of the blocks in `young`.
@@ -5950,6 +6007,7 @@ impl Cache {
         entries.resize_with(CACHE_ENTRIES, || None);
         Self {
             entries,
+            pages: FastMap::default(),
             young: SplitMap::default(),
             old: SplitMap::default(),
             young_bytes: 0,
@@ -5969,6 +6027,53 @@ impl Cache {
     #[inline(always)]
     fn index(phys: u64) -> usize {
         ((phys >> 2) ^ (phys >> 22) ^ (phys >> 44)) as usize & (CACHE_ENTRIES - 1)
+    }
+
+    /// Put the new block `block` in the entry at `index`, and into the list
+    /// of its page.
+    fn add(&mut self, index: usize, block: BlockBox) {
+        self.pages
+            .entry(block.phys >> 12)
+            .or_default()
+            .push(&raw const *block as usize);
+        self.put(index, block);
+    }
+
+    /// Take `block`, which is freed next, out of the list of its page.
+    fn unlist(pages: &mut FastMap<u64, Vec<usize>>, block: &Compiled) {
+        let page = block.phys >> 12;
+        let Some(blocks) = pages.get_mut(&page) else {
+            return;
+        };
+        if let Some(at) = blocks
+            .iter()
+            .position(|at| *at == &raw const *block as usize)
+        {
+            blocks.swap_remove(at);
+            if blocks.is_empty() {
+                pages.remove(&page);
+            }
+        }
+    }
+
+    /// Take the block at the address `at`, of `key`, out of the entries or
+    /// the store, so that no lookup finds it. `None`: no lookup found it
+    /// before, and it waits to be freed (`retired`, `left`, `replaced`).
+    fn take_out(&mut self, at: usize, key: &BlockKey) -> Option<BlockBox> {
+        let is = |block: &Compiled| &raw const *block as usize == at;
+        let entry = &mut self.entries[Self::index(key.0)];
+        if entry.as_deref().is_some_and(is) {
+            return entry.take();
+        }
+        if self.young.get(key).is_some_and(|block| is(block)) {
+            let block = self.young.remove(key)?;
+            self.young_bytes = self.young_bytes.saturating_sub(block.heap_bytes());
+            return Some(block);
+        }
+        if self.old.get(key).is_some_and(|block| is(block)) {
+            return self.old.remove(key);
+        }
+        None
     }
 
     /// Put `block` in the entry at `index`, and keep the block that was
@@ -6193,6 +6298,10 @@ pub struct Cpu<M> {
     own_generation: u64,
     /// `Memory::code_ends` at that check (card #1284).
     code_ends: u64,
+    /// The memory that `code_ends` is of (`Memory::host_mapping`), and the
+    /// pages of the last event (`end_pages`), a buffer.
+    code_memory: Option<(u64, u64)>,
+    ended_pages: Vec<u64>,
     /// A block whose epoch is this one is known to hold the code that the
     /// memory holds.
     epoch: u64,
@@ -6301,7 +6410,9 @@ impl<M: Memory> Cpu<M> {
         let generation = memory.generation();
         let own_generation = memory.own_generation().unwrap_or(0);
         let code_ends = memory.code_ends().unwrap_or(0);
-        let side = Side::new(&state);
+        let mut side = Side::new(&state);
+        side.by_page = pages_from_environment() && memory.code_ends().is_some();
+        let code_memory = memory.host_mapping();
         let mut cpu = Self {
             state,
             memory,
@@ -6333,6 +6444,8 @@ impl<M: Memory> Cpu<M> {
             generation,
             own_generation,
             code_ends,
+            code_memory,
+            ended_pages: Vec::new(),
             epoch: 1,
             side,
             jit: None,
@@ -6431,6 +6544,18 @@ impl<M: Memory> Cpu<M> {
         self.superblocks = on;
     }
 
+    /// Turn the invalidation by page on or off (macos-m1 card #3131), as
+    /// `VMLAB_HV_JIT_PAGES` does. It stays off where the memory does not name
+    /// the pages that a write ended.
+    pub fn set_code_pages(&mut self, on: bool) {
+        self.side.by_page = on && self.memory.code_ends().is_some();
+        self.side.own_pages.clear();
+        // Every block is looked at again at the next check, under the rule
+        // of now.
+        self.code_memory = None;
+        self.side.code_written = true;
+    }
+
     pub fn superblocks_enabled(&self) -> bool {
         self.superblocks
     }
@@ -6487,8 +6612,9 @@ impl<M: Memory> Cpu<M> {
         for cache in [&mut self.blocks, &mut self.singles] {
             let Some(jit) = &mut self.jit else {
                 cache.turned = false;
-                cache.left.clear();
-                cache.replaced.clear();
+                for block in cache.left.drain(..).chain(cache.replaced.drain(..)) {
+                    Cache::unlist(&mut cache.pages, &block);
+                }
                 continue;
             };
             if std::mem::take(&mut cache.turned) {
@@ -6499,6 +6625,7 @@ impl<M: Memory> Cpu<M> {
             // A block of the retired generation was put into the jump cache
             // before the turn at the latest, which emptied it.
             for block in cache.left.drain(..) {
+                Cache::unlist(&mut cache.pages, &block);
                 if let Some(code) = block.code {
                     links.forget_from(&code);
                     if jit.current(&code) {
@@ -6507,6 +6634,7 @@ impl<M: Memory> Cpu<M> {
                 }
             }
             for block in cache.replaced.drain(..) {
+                Cache::unlist(&mut cache.pages, &block);
                 self.jit_counts.unlinks_dropped += 1;
                 if let Some(code) = block.code {
                     links.forget_from(&code);
@@ -6852,7 +6980,9 @@ impl<M: Memory> Cpu<M> {
         self.state = state;
         let log = self.side.log.take();
         let asked = self.side.asked.take();
+        let by_page = self.side.by_page;
         self.side = Side::new(&self.state);
+        self.side.by_page = by_page;
         self.side.log = log;
         self.side.asked = asked;
         // The event register is not in the state: a new state finds it
@@ -6872,6 +7002,7 @@ impl<M: Memory> Cpu<M> {
         self.generation = self.memory.generation();
         self.own_generation = self.memory.own_generation().unwrap_or(0);
         self.code_ends = self.memory.code_ends().unwrap_or(0);
+        self.code_memory = self.memory.host_mapping();
         self.epoch += 1;
         self.taken = None;
     }
@@ -7621,7 +7752,10 @@ impl<M: Memory> Cpu<M> {
         // that of a block without a stamp in a memory that counts only the
         // writes into watched code (`Memory::code_ends`): no write that
         // changes its bytes would start a new epoch (card #1284).
-        if !held || (compiled.stamp.is_none() && self.memory.code_ends().is_some()) {
+        // By page, such a block goes into no cache instead
+        // (`run_block_unchecked`).
+        let counted = self.memory.code_ends().is_some();
+        if !(self.side.by_page && counted) && (!held || (compiled.stamp.is_none() && counted)) {
             self.side.code_written = true;
         }
         compiled.epoch = self.epoch;
@@ -7664,7 +7798,9 @@ impl<M: Memory> Cpu<M> {
     /// (`memory_moved`), a new epoch starts: a block of an older epoch is
     /// used again only when the code stamp of the memory for its bytes
     /// still holds. A memory whose generation does not count writes one by
-    /// one starts an epoch here every time, which is slow and correct.
+    /// one starts an epoch here every time, which is slow and correct. Where
+    /// the memory names the pages of those writes, only their blocks end, and
+    /// no epoch starts (`end_pages`).
     fn settle(&mut self) {
         let marks = Marks::of(&self.memory);
         let moved = marks.moved(
@@ -7674,7 +7810,7 @@ impl<M: Memory> Cpu<M> {
             self.side.own_writes,
         );
         self.own_generation = marks.own_generation.unwrap_or(0);
-        self.code_ends = marks.code_ends.unwrap_or(0);
+        let before = std::mem::replace(&mut self.code_ends, marks.code_ends.unwrap_or(0));
         let generation = marks.generation;
         if self.side.code_written || moved {
             if self.side.code_written {
@@ -7682,15 +7818,91 @@ impl<M: Memory> Cpu<M> {
             } else {
                 self.jit_counts.epochs_moved += 1;
             }
-            self.epoch += 1;
-            // Chained code skips the check of `usable`: no link may outlive
-            // the epoch in which both of its blocks were seen to hold the
-            // code of the memory (3e DESIGN.md H11).
-            self.unlink_all();
+            let unlinks = self.jit_unlinks();
+            if let Some(ends) = self.end_pages(before) {
+                self.code_ends = ends;
+            } else {
+                self.jit_counts.epochs_whole += 1;
+                self.code_memory = self.memory.host_mapping();
+                self.epoch += 1;
+                // Chained code skips the check of `usable`: no link may
+                // outlive the epoch in which both of its blocks were seen to
+                // hold the code of the memory (3e DESIGN.md H11).
+                self.unlink_all();
+            }
+            self.jit_counts.code_unlinks += self.jit_unlinks() - unlinks;
         }
         self.generation = generation;
         self.side.own_writes = 0;
         self.side.code_written = false;
+    }
+
+    fn jit_unlinks(&self) -> u64 {
+        self.jit.as_ref().map_or(0, |jit| jit.stats.unlinks)
+    }
+
+    /// End the blocks of the pages whose code a write of any CPU or device
+    /// ended since the memory counted `count` of them (macos-m1 card #3131,
+    /// I1 and I4): no lookup finds them any more, no link and no entry of
+    /// the jump cache leads to them, and they are freed. Every other block
+    /// and the links to it stay. A block in a cache was translated under a
+    /// watch word that held, so a write into its page is among them. The
+    /// count reached, or `None` when the memory does not name them all:
+    /// then nothing is done, and the caller looks at every block again.
+    ///
+    /// No compiled code of this CPU runs during the call.
+    fn end_pages(&mut self, count: u64) -> Option<u64> {
+        let mut pages = std::mem::take(&mut self.ended_pages);
+        pages.clear();
+        // The stores of this CPU, whether the memory named them yet or not.
+        pages.append(&mut self.side.own_pages);
+        if !self.side.by_page || self.code_memory != self.memory.host_mapping() {
+            return None;
+        }
+        let ends = self.memory.code_ended_since(count, &mut pages);
+        if ends.is_some() {
+            let mut first = true;
+            for page in &pages {
+                self.end_page(*page, &mut first);
+            }
+        }
+        self.ended_pages = pages;
+        ends
+    }
+
+    /// `end_pages` for the page at `address`. `first`: no page of the event
+    /// had a block yet. The jump cache is emptied once for all of them.
+    fn end_page(&mut self, address: u64, first: &mut bool) {
+        let mut had = false;
+        for cache in [&mut self.blocks, &mut self.singles] {
+            let Some(blocks) = cache.pages.remove(&(address >> 12)) else {
+                continue;
+            };
+            had = true;
+            if std::mem::take(first) {
+                self.chaining.links.forget();
+                if let Some(jit) = &mut self.jit {
+                    jit.clear_jumps();
+                }
+            }
+            for at in blocks {
+                // SAFETY: a block is in the list from `Cache::add` until just
+                // before it is freed (`unlink_dropped`, and below), and its
+                // box does not move. Nothing else refers to it now: the code
+                // of the CPU does not run.
+                let block = unsafe { &*(at as *const Compiled) };
+                // Also a block that waits to be freed can have links to it.
+                if let (Some(jit), Some(code)) = (&mut self.jit, &block.code)
+                    && jit.current(code)
+                {
+                    jit.drop_links(code.address);
+                }
+                let key = (block.phys, block.context);
+                drop(cache.take_out(at, &key));
+                self.jit_counts.blocks_ended += 1;
+            }
+        }
+        self.jit_counts.pages_ended += u64::from(had);
     }
 
     /// Whether the block of the cache at `index` is the one for the code at
@@ -7850,6 +8062,8 @@ impl<M: Memory> Cpu<M> {
         let mut ready = self.usable(single, index, phys, context);
         // The cache held a block of the code whose stamp failed.
         let mut stale = false;
+        // A block that goes into no cache.
+        let mut once = None;
         if !ready {
             let cache = if single {
                 &mut self.singles
@@ -7885,12 +8099,20 @@ impl<M: Memory> Cpu<M> {
                     return Ok((0, Some(Halt::Taken)));
                 }
             };
-            let cache = if single {
-                &mut self.singles
+            // By page, only a block that a later write would end may stay: a
+            // write raced this translation, or the memory gives no stamp for
+            // the code. It runs once, and nothing leads to it (I2).
+            if self.side.by_page && compiled.stamp.is_none() {
+                self.jit_counts.unpublished += 1;
+                once = Some(compiled);
             } else {
-                &mut self.blocks
-            };
-            cache.put(index, compiled);
+                let cache = if single {
+                    &mut self.singles
+                } else {
+                    &mut self.blocks
+                };
+                cache.add(index, compiled);
+            }
         }
         // The first instruction can be fetched: now the illegal state.
         if self.state.il {
@@ -7903,7 +8125,10 @@ impl<M: Memory> Cpu<M> {
         } else {
             &mut self.blocks
         };
-        let Some(block) = cache.entries[index].as_mut() else {
+        // A block of `once` makes no link and no exit of it chains, as one
+        // of one instruction.
+        let alone = single || once.is_some();
+        let Some(block) = once.as_mut().or(cache.entries[index].as_mut()) else {
             return Err(host("the block cache lost a block"));
         };
         let block: *mut Compiled = &mut **block;
@@ -7941,7 +8166,7 @@ impl<M: Memory> Cpu<M> {
                 pending,
                 self.epoch,
                 budget,
-                single,
+                alone,
             )
         };
         self.chaining
@@ -8129,9 +8354,6 @@ impl<M: Memory> Cpu<M> {
                     chain = chain_budget(Some(deadline - now), self.rate);
                 }
             }
-            // The link that the run before left, for the block that runs
-            // next and no other.
-            let pending = self.chaining.links.take();
             // Another CPU invalidated translations: no block starts before
             // this CPU has dropped them too. Code mail: another CPU wrote
             // into a page of translated code, and the blocks are looked at
@@ -8140,6 +8362,9 @@ impl<M: Memory> Cpu<M> {
             if self.side.code_written {
                 self.settle();
             }
+            // The link that the run before left, for the block that runs
+            // next and no other. A block that ended just now left none.
+            let pending = self.chaining.links.take();
             self.read_lines();
             // A pause or a snapshot asked the CPU to leave its run.
             if let Some(lines) = &self.lines
@@ -9841,6 +10066,241 @@ mod tests {
         assert_eq!((counts.records, counts.record_bytes), held(&cpu));
         assert_eq!(cpu.run(300), Stop::Budget);
         assert_eq!(cpu.jit_counts().records, counts.records);
+    }
+
+    /// `FlatMemory` that names the pages whose code a write ended, as the
+    /// memory of a machine does (macos-m1 card #3131).
+    struct Named {
+        flat: FlatMemory,
+        /// The pages that hold code, and those that a write ended, in order.
+        code: std::collections::BTreeSet<u64>,
+        ended: Vec<u64>,
+        /// Once, after the word at the first address is read: another CPU
+        /// writes the word at the second.
+        strike: Option<(u64, u64, u32)>,
+    }
+
+    impl Named {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                flat: FlatMemory::new(BASE, data),
+                code: Default::default(),
+                ended: Vec::new(),
+                strike: None,
+            }
+        }
+
+        fn ends(&mut self, address: u64) {
+            if self.code.remove(&(address & !0xfff)) {
+                self.ended.push(address & !0xfff);
+            }
+        }
+    }
+
+    impl Memory for Named {
+        fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+            self.flat.read(address, bytes)?;
+            if let Some((_, to, word)) = self.strike.take_if(|strike| strike.0 == address) {
+                self.write(to, &word.to_le_bytes())?;
+            }
+            Ok(())
+        }
+        fn write(&mut self, address: u64, bytes: &[u8]) -> vmlab_hv_tcg::Result<()> {
+            self.flat.write(address, bytes)?;
+            self.ends(address);
+            Ok(())
+        }
+        fn generation(&self) -> u64 {
+            self.flat.generation()
+        }
+        fn code_stamp(&self, address: u64, len: usize) -> Option<CodeStamp> {
+            self.flat.code_stamp(address, len)
+        }
+        fn ram_bounds(&self, address: u64) -> Option<(u64, u64)> {
+            self.flat.ram_bounds(address)
+        }
+        fn load_reserved(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<u64> {
+            self.flat.load_reserved(address, bytes)
+        }
+        fn store_conditional(
+            &mut self,
+            address: u64,
+            bytes: &[u8],
+            generation: u64,
+        ) -> vmlab_hv_tcg::Result<bool> {
+            let wrote = self.flat.store_conditional(address, bytes, generation)?;
+            if wrote {
+                self.ends(address);
+            }
+            Ok(wrote)
+        }
+        fn transaction_lock(&self) -> Option<std::sync::Arc<parking_lot::ReentrantMutex<()>>> {
+            self.flat.transaction_lock()
+        }
+        fn watch_code(&mut self, address: u64) -> Option<u32> {
+            self.code.insert(address & !0xfff);
+            self.flat.watch_code(address)
+        }
+        fn watch_holds(&self, address: u64, word: u32) -> bool {
+            self.flat.watch_holds(address, word)
+        }
+        fn code_ends(&self) -> Option<u64> {
+            Some(self.ended.len() as u64)
+        }
+        fn code_ended_since(&self, count: u64, pages: &mut Vec<u64>) -> Option<u64> {
+            pages.extend(&self.ended[count as usize..]);
+            self.code_ends()
+        }
+        fn holds_code(&self, address: u64) -> Option<bool> {
+            Some(self.code.contains(&(address & !0xfff)))
+        }
+    }
+
+    /// macos-m1 card #3131, I1: a write into a page ends each of its blocks,
+    /// in the entries, in the store, and where a block waits to be freed. No
+    /// link leads to one of them, and every link of another page stays.
+    #[test]
+    fn a_write_into_code_ends_the_blocks_of_its_page_wherever_they_are() {
+        /// `add x0, x0, #1 ; b .+4`, and at the end `br x2`, to the first.
+        const CHAIN: u64 = 100;
+        const PASSES: u64 = 2 * (2 * CHAIN + 1);
+        let mut data = vec![0u8; 0x3000];
+        for page in 0..3 {
+            for n in 0..=2 * CHAIN {
+                let word: u32 = match n {
+                    n if n == 2 * CHAIN => 0xd61f_0040,
+                    n if n % 2 == 0 => 0x9100_0400,
+                    _ => 0x1400_0001,
+                };
+                let at = (page * 0x1000 + 4 * n) as usize;
+                data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        for place in ["entries", "young", "old", "retired", "left", "replaced"] {
+            let mut cpu = Cpu::new(Named::new(data.clone()), State::reset(BASE));
+            cpu.set_jit(true).unwrap();
+            cpu.set_chaining(true).unwrap();
+            cpu.set_superblocks(false);
+            cpu.set_code_pages(true);
+            let run = |cpu: &mut Cpu<Named>, page: u64| {
+                let start = BASE + page * 0x1000;
+                cpu.state.set_pc(start);
+                cpu.state.set_x(0, 0);
+                cpu.state.set_x(2, start);
+                assert_eq!(cpu.run(PASSES), Stop::Budget);
+                cpu.state.x(0)
+            };
+            let links = |cpu: &Cpu<Named>, page: u64| {
+                let blocks = &cpu.blocks.pages[&((BASE >> 12) + page)];
+                let code: FastSet<u64> = blocks
+                    .iter()
+                    // SAFETY: the blocks of the list live.
+                    .filter_map(|at| unsafe { (*(*at as *const Compiled)).code })
+                    .map(|code| code.address)
+                    .collect();
+                let jit = cpu.jit.as_ref().unwrap();
+                jit.link_targets().filter(|at| code.contains(at)).count()
+            };
+            for page in [0, 1, 0, 1] {
+                assert_eq!(run(&mut cpu, page), 2 * CHAIN, "{place}");
+            }
+            let (gone, kept) = (links(&cpu, 0), links(&cpu, 1));
+            assert!(gone as u64 >= CHAIN - 1, "{place}: {gone} links");
+            assert_eq!(cpu.jit_links(), gone + kept, "{place}");
+            // Move the blocks of page 0 to the place.
+            let cache = &mut cpu.blocks;
+            let blocks: Vec<_> = cache
+                .entries
+                .iter_mut()
+                .filter_map(|entry| entry.take_if(|block| block.phys >> 12 == BASE >> 12))
+                .collect();
+            assert!(blocks.len() as u64 > CHAIN, "{place}");
+            let count = blocks.len() as u64;
+            let mut store = SplitMap::default();
+            match place {
+                "entries" => {
+                    for block in blocks {
+                        let index = Cache::index(block.phys);
+                        cache.entries[index] = Some(block);
+                    }
+                }
+                "left" => cache.left = blocks,
+                "replaced" => cache.replaced = blocks,
+                _ => {
+                    for block in blocks {
+                        store.insert((block.phys, block.context), block);
+                    }
+                    match place {
+                        "young" => cache.young = store,
+                        "old" => cache.old = store,
+                        _ => cache.retired = Some(store.into_iter()),
+                    }
+                }
+            }
+            let before = cpu.jit_counts();
+            // Another CPU makes the first `add` one of two.
+            cpu.memory
+                .write(BASE, &0x9100_0800_u32.to_le_bytes())
+                .unwrap();
+            cpu.settle();
+            let after = cpu.jit_counts();
+            assert_eq!(after.blocks_ended - before.blocks_ended, count, "{place}");
+            assert_eq!(after.pages_ended - before.pages_ended, 1, "{place}");
+            let cut = after.code_unlinks - before.code_unlinks;
+            assert_eq!(cut, gone as u64, "{place}");
+            assert_eq!(after.epochs_whole, before.epochs_whole, "{place}");
+            assert_eq!(cpu.jit_links(), kept, "{place}");
+            assert_eq!(links(&cpu, 1), kept, "{place}");
+            assert_eq!(cpu.jit.as_ref().unwrap().jump_targets().count(), 0);
+            assert!(!cpu.blocks.pages.contains_key(&(BASE >> 12)), "{place}");
+            // The new code runs, and what waited is freed.
+            assert_eq!(run(&mut cpu, 0), 2 * CHAIN + 2, "{place}");
+            assert_eq!(run(&mut cpu, 1), 2 * CHAIN, "{place}");
+            // The lists hold each block that is not freed, and no other.
+            let cache = &cpu.blocks;
+            assert!(cache.left.is_empty() && cache.replaced.is_empty());
+            let stored = cache.young.len() + cache.old.len();
+            let waiting = cache.retired.as_ref().map_or(0, ExactSizeIterator::len);
+            let listed: usize = cache.pages.values().map(Vec::len).sum();
+            let found = cache.entries.iter().flatten().count() + stored;
+            let unlisted = if place == "retired" { waiting } else { 0 };
+            assert_eq!(listed, found + waiting - unlisted, "{place}");
+        }
+    }
+
+    /// macos-m1 card #3131, I2: another CPU writes into the page of a block
+    /// while this one reads its code. The block can hold the old bytes. It
+    /// runs once and no cache holds it, so the next run has the new code.
+    #[test]
+    fn a_block_whose_page_was_written_during_its_compile_is_never_published() {
+        for jit in [false, true] {
+            // movz x1, #1 ; add x0, x0, #1 ; b .-8
+            let words = [0xd280_0021_u32, 0x9100_0400, 0x17ff_fffe];
+            let mut data = vec![0u8; 0x1000];
+            for (index, word) in words.iter().enumerate() {
+                data[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            let mut cpu = Cpu::new(Named::new(data), State::reset(BASE));
+            cpu.set_jit(jit).unwrap();
+            cpu.set_superblocks(false);
+            cpu.set_code_pages(true);
+            cpu.settle();
+            cpu.memory.strike = Some((BASE + 4, BASE, 0xd280_0041));
+            // The first block, alone.
+            let (count, _) = cpu.run_block(false).unwrap();
+            assert_eq!(count, 3, "jit {jit}");
+            assert!(cpu.memory.strike.is_none(), "jit {jit}");
+            assert_eq!(cpu.state.x(1), 1, "jit {jit}: the block of the old code");
+            assert_eq!(cpu.jit_counts().unpublished, 1, "jit {jit}");
+            assert_eq!(cpu.blocks.entries.iter().flatten().count(), 0);
+            assert!(cpu.blocks.pages.is_empty() && cpu.blocks.young.is_empty());
+            assert_eq!(cpu.jit_links(), 0);
+            // It started no epoch, and the new code runs and is kept.
+            assert_eq!(cpu.run(300), Stop::Budget);
+            assert_eq!(cpu.state.x(1), 2, "jit {jit}");
+            assert_eq!(cpu.jit_counts().unpublished, 1, "jit {jit}");
+            assert!(cpu.blocks.entries.iter().flatten().count() > 0);
+        }
     }
 
     #[test]
