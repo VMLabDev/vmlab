@@ -159,9 +159,12 @@ fn a_block_with_code_makes_one_heap_call_once_the_buffers_have_grown() {
     );
     // Beside the records: the map of the blocks of the CPU is 64 maps, each
     // of which grows once in the second run, and lists that change places
-    // grow each for itself.
+    // grow each for itself. The list of the blocks of each page (macos-m1
+    // card #3131) starts at 4 and doubles, so it grows at most 8 times: a
+    // page has 1,024 instructions, and half as many blocks at most here.
+    let pages = (PIECES as u64 * PIECE.len() as u64 * 4).div_ceil(0x1000);
     assert!(
-        (blocks..=blocks + 64 + 16).contains(&compiled),
+        (blocks..=blocks + 64 + 16 + pages * 8).contains(&compiled),
         "{compiled} heap calls: a block with code makes one, for its record"
     );
     assert!(
