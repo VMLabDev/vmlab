@@ -34,6 +34,9 @@ class KvmPolicy(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("cargo:rustc-cfg=vmlab_ci_no_kvm", result.stdout)
         self.assertIn("KVM tests ignored: /dev/kvm is absent", result.stdout)
+        self.assertIn("VMLAB_REQUIRE_KVM=1", result.stdout)
+        self.assertIn("cargo:rerun-if-env-changed=VMLAB_KVM_ACCESS", result.stdout)
+        self.assertNotIn("cargo:rerun-if-changed=/dev/kvm", result.stdout)
 
     def test_required_kvm_fails(self):
         result = self.probe("1")
