@@ -2758,13 +2758,47 @@ impl Emitter<'_> {
     /// exit. The exits that chain go into `sites`: the label of each jump
     /// and of its stub. `slots` and `spans` are the words of each operation.
     fn outputs(&mut self, slots: &[Slot], spans: &[Span]) {
+        let next = self.shape.next;
+        let room = SITES - self.sites.len();
+        let chain = self.shape.chain.filter(|chain| {
+            (chain.sites || chain.jumps)
+                && next.is_some_and(|next| !matches!(next.kind, NextPc::Fixed(_)))
+        });
+        // H5: a constant distance to a target in the page of the block is a
+        // jump that its owner links. `closed`: the block reaches no other
+        // target, and needs no look at the jump cache (card #3133).
+        let mut jumps = [None; 2];
+        let mut closed = false;
+        let mut constant = None;
+        match next.map(|next| next.kind) {
+            Some(NextPc::Fixed(distance)) => constant = i32::try_from(distance as i64).ok(),
+            Some(NextPc::Relative(place)) => {
+                let (distances, all) = self.candidates(place.slot, slots, spans);
+                if let (true, [Some(distance), None]) = (all, distances) {
+                    constant = i32::try_from(distance as i64).ok();
+                }
+                if let Some(chain) = chain.filter(|chain| chain.sites) {
+                    let linked = distances.into_iter().flatten().filter_map(|distance| {
+                        let target = i64::from(chain.page_offset) + distance as i64;
+                        let distance = i32::try_from(distance as i64).ok()?;
+                        (0..4096).contains(&target).then_some(distance)
+                    });
+                    for (jump, distance) in jumps.iter_mut().zip(linked.take(room)) {
+                        *jump = Some(distance);
+                    }
+                    let count = |list: usize| list == distances.iter().flatten().count();
+                    closed = all && count(jumps.iter().flatten().count());
+                }
+            }
+            _ => {}
+        }
         // The word of the next PC goes into RCX before an output can write
         // over the slot that it is still in.
-        let next = self.shape.next;
         if let Some(Next {
             kind: NextPc::Relative(place) | NextPc::Absolute(place),
             ..
         }) = next
+            && constant.is_none()
         {
             let value = self.current(place.slot);
             self.load(RCX, value);
@@ -2778,24 +2812,37 @@ impl Emitter<'_> {
         };
         let pc = i32::try_from(u64::from(next.pc) * 16).unwrap_or(i32::MAX);
         let slot = Rm::Mem(R15, pc);
-        match next.kind {
-            NextPc::Fixed(distance) => {
-                self.asm.mov(RAX, slot);
-                if i32::try_from(distance as i64).is_ok() {
-                    self.asm.alu_imm(Alu::Add, Rm::Reg(RAX), distance as i32);
-                } else {
-                    self.asm.mov_imm(RDX, distance);
-                    self.asm.alu(Alu::Add, RAX, Rm::Reg(RDX));
+        // The new PC goes to its slot, and into RAX for the jump cache.
+        let looks = chain.is_some_and(|chain| chain.jumps) && !closed;
+        match (next.kind, constant) {
+            (NextPc::Fixed(_) | NextPc::Relative(_), Some(distance)) if !looks => {
+                self.asm.alu_imm(Alu::Add, slot, distance);
+            }
+            (NextPc::Relative(_), None) if !looks => self.asm.alu_store(Alu::Add, slot, RCX),
+            (NextPc::Absolute(_), _) => {
+                self.asm.store(slot, RCX);
+                if looks {
+                    self.asm.mov(RAX, Rm::Reg(RCX));
                 }
             }
-            NextPc::Relative(_) => {
+            (kind, constant) => {
                 self.asm.mov(RAX, slot);
-                self.asm.alu(Alu::Add, RAX, Rm::Reg(RCX));
+                match (kind, constant) {
+                    (_, Some(distance)) => {
+                        self.asm.alu_imm(Alu::Add, Rm::Reg(RAX), distance);
+                    }
+                    (NextPc::Fixed(distance), None) => {
+                        self.asm.mov_imm(RDX, distance);
+                        self.asm.alu(Alu::Add, RAX, Rm::Reg(RDX));
+                    }
+                    _ => self.asm.alu(Alu::Add, RAX, Rm::Reg(RCX)),
+                }
+                self.asm.store(slot, RAX);
             }
-            NextPc::Absolute(_) => self.asm.mov(RAX, Rm::Reg(RCX)),
         }
-        self.asm.store(slot, RAX);
-        self.asm.store_imm(Rm::Mem(R15, pc + 8), 0);
+        if !self.narrow(next.pc) {
+            self.asm.store_imm(Rm::Mem(R15, pc + 8), 0);
+        }
         if let (NextPc::Fixed(_), Some(chain)) = (next.kind, self.shape.chain)
             && chain.terminal
         {
@@ -2810,50 +2857,34 @@ impl Emitter<'_> {
             self.asm.jmp_reg(RAX);
             return;
         }
-        let chain = match self.shape.chain {
-            Some(chain)
-                if (chain.sites || chain.jumps) && !matches!(next.kind, NextPc::Fixed(_)) =>
-            {
-                chain
-            }
-            _ => {
-                self.asm.xor32(RAX, RAX);
-                self.leave();
-                return;
-            }
+        let Some(chain) = chain else {
+            self.asm.xor32(RAX, RAX);
+            self.leave();
+            return;
         };
-        // H5: a constant distance to a target in the page of the block is a
-        // jump that its owner links. RCX holds the distance.
-        if let NextPc::Relative(place) = next.kind
-            && chain.sites
-        {
-            for distance in self
-                .candidates(place.slot, slots, spans)
-                .into_iter()
-                .flatten()
-            {
-                let target = i64::from(chain.page_offset) + distance as i64;
-                if !(0..4096).contains(&target) || self.sites.len() >= SITES {
-                    continue;
-                }
-                let Ok(immediate) = i32::try_from(distance as i64) else {
-                    continue;
-                };
-                let other = self.asm.label();
-                let jump = self.asm.label();
-                let stub = self.asm.label();
-                self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), immediate);
+        // RCX holds the distance where more than one target is left. The last
+        // jump of a block that reaches no other target needs no comparison.
+        let last = jumps.iter().flatten().count().wrapping_sub(1);
+        for (at, distance) in jumps.into_iter().flatten().enumerate() {
+            let other = self.asm.label();
+            let jump = self.asm.label();
+            let stub = self.asm.label();
+            if !(closed && at == last) {
+                self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), distance);
                 self.asm.jcc(Cond::Ne, other);
-                self.count(CONTEXT_CHAINED);
-                self.linkable_jump(jump, stub);
-                self.asm.bind(other);
-                self.asm.cold(true);
-                self.asm.bind(stub);
-                self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
-                self.leave();
-                self.asm.cold(false);
-                self.sites.push((jump, stub));
             }
+            self.count(CONTEXT_CHAINED);
+            self.linkable_jump(jump, stub);
+            self.asm.bind(other);
+            self.asm.cold(true);
+            self.asm.bind(stub);
+            self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
+            self.leave();
+            self.asm.cold(false);
+            self.sites.push((jump, stub));
+        }
+        if closed {
+            return;
         }
         if !chain.jumps {
             self.asm.xor32(RAX, RAX);
@@ -2905,15 +2936,20 @@ impl Emitter<'_> {
 
     /// The constant values that the word `slot` can have at the end of
     /// the block: a constant, or a `Select` of two constants (a
-    /// conditional branch). `slots` and `spans` are the words that each
-    /// operation reads and writes.
-    fn candidates(&self, slot: Slot, slots: &[Slot], spans: &[Span]) -> [Option<u64>; 2] {
+    /// conditional branch), and whether it has no other. `slots` and `spans`
+    /// are the words that each operation reads and writes.
+    fn candidates(
+        &self,
+        slot: Slot,
+        slots: &[Slot],
+        spans: &[Span],
+    ) -> ([Option<u64>; 2], bool) {
         let constant = |word: Slot| match self.initial.get(usize::from(word)) {
             Some(Home::Const(value)) => Some(*value),
             _ => None,
         };
         if let Some(value) = constant(slot) {
-            return [Some(value), None];
+            return ([Some(value), None], true);
         }
         let Some((op, _)) = self
             .shape
@@ -2923,14 +2959,14 @@ impl Emitter<'_> {
             .rev()
             .find(|(_, span)| span.writes(slots).contains(&slot))
         else {
-            return [None, None];
+            return ([None, None], false);
         };
         if op.code != Code::Select || op.dst != slot {
-            return [None, None];
+            return ([None, None], false);
         }
-        let a = constant(op.a);
-        let b = constant(op.b).filter(|value| a != Some(*value));
-        [a, b]
+        let (a, b) = (constant(op.a), constant(op.b));
+        let all = a.is_some() && b.is_some();
+        ([a, b.filter(|_| a != b)], all)
     }
 
     /// The outputs of the end of the block to the state.

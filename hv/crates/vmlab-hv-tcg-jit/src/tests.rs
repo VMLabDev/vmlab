@@ -1913,6 +1913,55 @@ fn a_block_names_itself_where_it_leaves() {
     }
 }
 
+/// Card #3133: a block whose every next PC is a jump that can be linked has
+/// no lookup in the jump cache, and one that has another next PC keeps it.
+#[test]
+fn a_block_with_only_linked_targets_has_no_lookup() {
+    let lookup = HOT_PARTS.len() - 1;
+    let mut slots = [0u128; 3];
+    for far in [false, true] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        // The register 2 picks the distance: 8, or 16 bytes back, which is
+        // in the page of the block (`page_offset` 0x100), or a page back.
+        let back = if far { -4096i64 } else { -16 };
+        let mut block = Looping::new();
+        block.frame.extend([8, back as u64, 0]);
+        block.ops.push(Op {
+            code: Code::Select,
+            aux: 0,
+            dst: 8,
+            a: 6,
+            b: 7,
+            imm: 5,
+        });
+        let entry = block.compile(&mut jit, NextPc::Relative(word(8)), 9);
+        assert_eq!(usize::from(entry.site_count), if far { 1 } else { 2 });
+        assert_eq!(jit.stats.hot[lookup] == 0, !far);
+        let pc = 0x4000_0100u64;
+        for (pick, distance) in [(3, 8), (0, back)] {
+            slots[1] = u128::from(pc);
+            slots[2] = pick;
+            let (code, _) = block.run(&jit, &entry, &mut slots, 10);
+            let expected = match (pick, far) {
+                (0, true) => LOOKUP,
+                (0, false) => CHAIN + 1,
+                _ => CHAIN,
+            };
+            assert_eq!(code, expected, "{pick} {far}");
+            assert_eq!(slots[1], u128::from(pc.wrapping_add_signed(distance)));
+        }
+    }
+    // One constant distance: a jump, and nothing to compare.
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    block.frame[4] = 32;
+    let entry = block.compile(&mut jit, NextPc::Relative(word(4)), 9);
+    assert_eq!((entry.site_count, jit.stats.hot[lookup]), (1, 0));
+    slots[1] = 0x4000_0100;
+    let (code, _) = block.run(&jit, &entry, &mut slots, 10);
+    assert_eq!((code, slots[1]), (CHAIN, 0x4000_0120));
+}
+
 #[test]
 fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");

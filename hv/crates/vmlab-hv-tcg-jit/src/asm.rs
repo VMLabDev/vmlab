@@ -552,6 +552,11 @@ impl Asm {
         }
     }
 
+    /// `<alu> dst, src` with a memory destination.
+    pub fn alu_store(&mut self, alu: Alu, dst: Rm, src: Reg) {
+        self.op(None, true, &[((alu as u8) << 3) | 1], src.0, dst);
+    }
+
     /// `test a, b`.
     pub fn test(&mut self, a: Reg, b: Reg) {
         self.op(None, true, &[0x85], b.0, Rm::Reg(a));
@@ -804,6 +809,12 @@ mod tests {
                     .map(|(index, displacement)| Rm::Index(*base, index, displacement))
             }))
             .collect();
+        for mem in &mems {
+            let text = rm_text(*mem);
+            add(format!("add {text}, rcx"), &|a| {
+                a.alu_store(Alu::Add, *mem, RCX);
+            });
+        }
         for d in [RCX, R9] {
             let name = NAMES32[usize::from(d.0)];
             add(format!("shr {name}, 7"), &|a| {
