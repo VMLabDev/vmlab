@@ -4157,10 +4157,12 @@ fn in_registers(
     helper: &Helper,
     args: &[ScalarId],
 ) -> Option<crate::helpers::InRegisters> {
-    let code = args.first().and_then(|id| match graph.scalars[*id].operation {
-        Operation::Constant(value) => Some(value),
-        _ => None,
-    });
+    let code = args
+        .first()
+        .and_then(|id| match graph.scalars[*id].operation {
+            Operation::Constant(value) => Some(value),
+            _ => None,
+        });
     crate::helpers::in_registers_of(helper, code)
 }
 

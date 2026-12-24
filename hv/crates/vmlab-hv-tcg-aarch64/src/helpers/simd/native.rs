@@ -249,16 +249,8 @@ fn run(op: Op, size: u8, full: bool, a: __m128i, b: __m128i, imm: u64) -> __m128
         CmHi => greater(size, biased(size, a), biased(size, b)),
         CmHs => not(greater(size, biased(size, b), biased(size, a))),
         SMax | UMax | SMin | UMin => extreme(op, size, a, b),
-        SAbd => sub(
-            size,
-            extreme(SMax, size, a, b),
-            extreme(SMin, size, a, b),
-        ),
-        UAbd => sub(
-            size,
-            extreme(UMax, size, a, b),
-            extreme(UMin, size, a, b),
-        ),
+        SAbd => sub(size, extreme(SMax, size, a, b), extreme(SMin, size, a, b)),
+        UAbd => sub(size, extreme(UMax, size, a, b), extreme(UMin, size, a, b)),
         UShl => shift(size, a, b),
         Neg => sub(size, _mm_setzero_si128(), a),
         Abs => match size {
