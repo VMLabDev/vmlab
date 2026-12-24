@@ -299,6 +299,44 @@ fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
     assert!(e.to_string().contains("not a known constant"), "{e}");
 }
 
+/// G519 (card #3046): the tile offset of an `imgwblk` in an `if` can be the
+/// nesting counter `r0l`, which is 0 in every thread that runs. The blit above
+/// with that register writes the same texels. A half that the `if` wrote
+/// nothing into and no constant did stays unknown.
+#[test]
+fn the_nesting_counter_is_the_tile_offset_0_inside_an_if() {
+    const AT_R1L: &str = "b1848480024a00000a00";
+    let writes = |main: &str| {
+        let program = from_parts(&hex(main), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings(true)).map_err(|e| e.to_string())?;
+        let mut uniforms = vec![0u32; 10];
+        uniforms[2] = AT[0];
+        uniforms[3] = AT[1];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+            push[4 + 2 * c] = g;
+        }
+        let grid = Grid {
+            groups: [2, 1, 1],
+            local: [32, 32, 1],
+            limit: None,
+        };
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        Ok::<_, String>(device.writes)
+    };
+    let mesa = writes(BLIT).unwrap();
+    assert_eq!(mesa.len(), 24 * 22);
+    assert_eq!(
+        writes(&BLIT.replace(AT_R1L, "b1808480024a00000a00")),
+        Ok(mesa)
+    );
+    let why = writes(&BLIT.replace(AT_R1L, "b1828480024a00000a00")).unwrap_err();
+    assert!(why.contains("not a known constant"), "{why}");
+}
+
 /// GZ28n: the blit of a half-float texture, as the guest's Mesa wrote it
 /// under dEQP's GLES 3 `texture_functions` (`measure/gz28n/` of
 /// `phase-asahi`): the sample into 16-bit registers, the block filled by an
