@@ -364,6 +364,11 @@ impl Tx<'_> {
                 }
                 Node::Flow(ins) => {
                     self.flow(ins).map_err(|w| outside(ins, part, w))?;
+                    // G519 (card #3046): a thread that runs after it has the
+                    // count 0 (see the top of this file). The Metal compiler
+                    // of the guest takes `r0l` as the tile offset 0 of an
+                    // `imgwblk` inside an `if`.
+                    self.known.insert(0, 0);
                     let nest = ins.immediate("nest");
                     self.ifs = match (ins.op, self.ifs, nest) {
                         (Op::IfIcmp | Op::IfFcmp, Some(n), Some(1)) => Some(n + 1),

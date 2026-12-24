@@ -720,6 +720,8 @@ def warm(args):
         fact = keep_trying(args, args.render, source, disk, run, "warm", work, keyboard=True)
         if fact is None:
             return "no boot logged the user in"
+        if fact["keyboard_type"] is not True:
+            return "keyboard setup did not finish, so the warm disk was not kept"
         facts.write_text(json.dumps(fact) + "\n")
         os.chmod(disk, 0o400)
         disk.rename(made)

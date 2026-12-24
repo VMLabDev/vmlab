@@ -112,7 +112,34 @@ fragment half4 f_float4_flat(FF v [[stage_in]]) { return half4(v.c); }
 fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
 fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
 fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
+// A varying of each interpolation, on a quad whose corners are at different distances
+#define VARYING(name, how) struct D_##name { float4 at [[position]]; float2 c [[how]]; half e [[how]]; }; \\
+  vertex D_##name v_##name(uint i [[vertex_id]]) { const float w[4] = { 1, 2.5, 3.5, 1.5 }; V v = corner(i, 0.75); return { v.at * w[i], v.uv, half(v.uv.x * v.uv.y) }; } \\
+  fragment half4 f_##name(D_##name v [[stage_in]]) { return half4(half2(v.c), v.e, 1); }
+VARYING(center_perspective, center_perspective) VARYING(center_no_perspective, center_no_perspective)
+VARYING(centroid_perspective, centroid_perspective) VARYING(centroid_no_perspective, centroid_no_perspective)
+VARYING(sample_perspective, sample_perspective) VARYING(sample_no_perspective, sample_no_perspective) VARYING(flat, flat)
+// A texture coordinate with a divisor of its own, on the same quad
+struct Q { float4 at [[position]]; float3 c; };
+static Q divided(uint i, float w) { V v = corner(i, 0.75); float q = 1 + 0.6 * (i & 1) + 0.9 * (i >> 1); return { v.at * w, float3(v.uv, 1) * q }; }
+vertex Q v_divide(uint i [[vertex_id]]) { return divided(i, 1); }
+vertex Q v_divide_deep(uint i [[vertex_id]]) { const float w[4] = { 1, 2.5, 3.5, 1.5 }; return divided(i, w[i]); }
+fragment half4 f_divide(Q v [[stage_in]]) { return half4(half2(v.c.xy / v.c.z), 0.25h, 1); }
+fragment half4 f_divide_texture(Q v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(near, v.c.xy / v.c.z); }
+// Programs that make a colour with a constant or a computed channel beside the colour that the pixel holds
+fragment half4 f_keep_one(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, d.gba); }
+fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, half(v.uv.x) * 0.5h, d.b, 1); }
+fragment half4 f_keep_mix(V v [[stage_in]], half4 d [[color(0)]], texture2d<half> t [[texture(0)]]) { half4 s = t.sample(lin, v.uv) * 0.5h; return half4(0.125h, s.g, s.b, s.a) + d * (1 - s.a); }
+fragment half4 f_keep_alpha(V v [[stage_in]], half4 d [[color(0)]], constant half4 &c [[buffer(0)]]) { half a = half(v.uv.y) * c.a; return half4(0, 0, a, a) + d * (1 - a); }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
+// Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
+constexpr sampler texels(coord::pixel, filter::linear, address::clamp_to_edge);
+kernel void k_texels_array(texture2d<half, access::write> o [[texture(0)]], texture2d_array<half> t [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(t.sample(texels, float2(p) * float2(0.28125, 0.21875) - 0.5, p.x / 16 + p.y / 32), p);
+}
+kernel void k_texels_3d(texture2d<half, access::write> o [[texture(0)]], texture3d<half> t [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(t.sample(texels, float3(float2(p) * float2(0.28125, 0.21875) - 0.5, (p.x + p.y) * 0.0703125 - 0.25)), p);
+}
 kernel void k_float(texture2d<float, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
   o.write(float4(p.x * 0.01571 + 0.0003, p.y * 0.01571 + 0.0003, (p.x + p.y * 64) * 0.000243, 1 - p.x * 0.0123) * 0.913, p);
 }
@@ -124,6 +151,18 @@ kernel void k_copy(texture2d<half> t [[texture(0)]], texture2d<half, access::wri
 kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
     uint l [[thread_index_in_threadgroup]]) {
   g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
+}
+// A kernel whose group fills a block of pixels in tile memory, and one thread writes the whole block into the picture
+struct Cell { half4 c; };
+kernel void k_block(texture2d<half, access::write> o [[texture(0)]], imageblock<Cell> b, uint2 p [[thread_position_in_grid]],
+    ushort2 l [[thread_position_in_threadgroup]]) {
+  threadgroup_imageblock Cell *d = b.data(l); d->c = wave(p) * 0.913h;
+  threadgroup_barrier(mem_flags::mem_threadgroup_imageblock); if (all(l == 0)) o.write(b.slice(d->c), p);
+}
+// A group of 9 by 18 threads in a block of 16 by 32: each thread reads what the one across the group wrote
+kernel void k_block_part(texture2d<half, access::write> o [[texture(0)]], imageblock<Cell> b, uint2 p [[thread_position_in_grid]],
+    ushort2 l [[thread_position_in_threadgroup]]) {
+  b.data(l)->c = wave(p) * 0.913h; threadgroup_barrier(mem_flags::mem_threadgroup_imageblock); o.write(b.data(ushort2(8, 17) - l)->c, p);
 }`;
 
 // --- the bridge: a struct goes to Metal as the bytes of an NSInvocation argument, since the bridge knows no Metal struct
@@ -162,6 +201,7 @@ function texture(f, w, h, o = {}) {
   const d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F[f], w, h || w, !!o.mips);
   d.usage = o.usage || 5; d.storageMode = o.storage === undefined ? 2 : o.storage;
   if (o.samples) { d.textureType = 4; d.sampleCount = o.samples; }
+  if (o.layers) { d.textureType = 3; d.arrayLength = o.layers; }
   const t = o.surface ? dev.newTextureWithDescriptorIosurfacePlane(d, o.surface, o.plane || 0) : dev.newTextureWithDescriptor(d);
   if (t.isNil()) throw Error("no texture of " + f);
   return t;
@@ -201,6 +241,7 @@ function pass(c, targets, draws, o = {}) {
   const d = $.MTLRenderPassDescriptor.renderPassDescriptor;
   targets.forEach(([t, , stored = true], i) => {
     const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = o.load && !i ? 1 : 2; a.storeAction = stored ? 1 : 0;
+    if (o.slice) a.slice = o.slice;
     if (o.resolve) { a.resolveTexture = o.resolve; a.storeAction = 2; }
     send(a, "setClearColor:", [f64(...(i ? [0, 0, 0, 0] : o.clear || CLEAR))]);
   });
@@ -208,6 +249,7 @@ function pass(c, targets, draws, o = {}) {
   if (o.scissor) send(e, "setScissorRect:", [u64(...o.scissor)]);
   for (const w of draws) {
     e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples, vertex: w.vertex }));
+    if (w.scissor) send(e, "setScissorRect:", [u64(...w.scissor)]);
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
     if (w.constants) e.setFragmentBytesLengthAtIndex(w.constants.bytes, w.constants.length, 0);
     if (w.corners) e.setVertexBytesLengthAtIndex(w.corners.bytes, w.corners.length, 0);
@@ -222,7 +264,8 @@ function compute(c, name, textures, o = {}) {
   const e = c.computeCommandEncoder; e.setComputePipelineState(p); textures.forEach((t, i) => e.setTextureAtIndex(t, i));
   if (o.buffer) send(e, "setBuffer:offset:atIndex:", [object(o.buffer), u64(0), u64(0)]);
   if (o.group) e.setThreadgroupMemoryLengthAtIndex(o.group, 0);
-  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(o.groups || 8, o.groups || 8, 1), u64(8, 8, 1)]); e.endEncoding;
+  if (o.block) send(e, "setImageblockWidth:height:", [u64(o.block[0]), u64(o.block[1])]);
+  const g = o.threads || o.block || [8, 8]; send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [o.block ? u64(64 / g[0] | 0, 64 / g[1] | 0, 1) : u64(o.groups || 8, o.groups || 8, 1), u64(...g, 1)]); e.endEncoding;
 }
 function read(t, f, w, h) {
   const out = $.NSMutableData.dataWithLength(w * h * bpp(f));
@@ -321,6 +364,44 @@ S.kernel_blur = () => {
   commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
 };
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
+  S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
+for (const k of ["center", "centroid", "sample"].flatMap(p => [p + "_perspective", p + "_no_perspective"]).concat("flat")) for (const n of [1, 4])
+  S["varying_" + k + "_" + n] = () => {
+    if (n === 1) return draw("rgba16f", [{ v: "v_" + k, f: "f_" + k }]);
+    const t = texture("rgba16f", 64, 64, { samples: 4, storage: 2 }), out = shared("rgba16f", 64);
+    commands(c => pass(c, [[t, "rgba16f"]], [{ v: "v_" + k, f: "f_" + k }], { samples: 4, resolve: out })); return read(out, "rgba16f", 64, 64);
+  };
+for (const v of ["divide", "divide_deep"]) {
+  S["varying_" + v] = () => draw("rgba16f", [{ v: "v_" + v, f: "f_divide" }]);
+  S["varying_" + v + "_texture"] = () => through("bgra8", [{ v: "v_inset", f: "f_quads" }], t => [{ v: "v_" + v, f: "f_divide_texture", textures: [t] }]);
+}
+for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba16f"]) S["keep_" + k + "_" + f] = () => {
+  const s = texture(f, 64); commands(c => pass(c, [[s, f]], [{ v: "v_inset", f: "f_quads" }]));
+  return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);
+};
+S.kernel_block_part = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_block_part", [t], { block: [16, 32], threads: [9, 18] })); return read(t, "rgba16f", 64, 64); };
+// Eight pictures of 16 by 12, as an array and as one 3D picture, with another value in each channel of each texel
+for (const [k, type] of [["array", 3], ["3d", 7]]) S["texels_" + k] = () => {
+  const [w, h, n] = [16, 12, 8], d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F.rgba8, w, h, false);
+  d.textureType = type; d.storageMode = 0; d.usage = 1; if (type == 7) d.depth = n; else d.arrayLength = n;
+  const t = dev.newTextureWithDescriptor(d), b = new Uint8Array(w * h * n * 4), o = shared("rgba16f", 64);
+  for (let i = 0; i < b.length; i += 4) { const j = i >> 2, x = j % w, y = (j / w | 0) % h, z = j / (w * h) | 0; b.set([x * 16 + z, y * 20 + z * 4, z * 32 + (x ^ y), 255 - ((x * 7 + y * 5 + z * 3) & 127)], i); }
+  const all = type == 7 ? [[0, n]] : Array.from({ length: n }, (_, i) => [i, 1]);
+  for (const [z, deep] of all) {
+    const part = data(b.slice(z * w * h * 4, (z + deep) * w * h * 4));
+    send(t, "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", [u64(0, 0, 0, w, h, deep), u64(0), u64(z), pointer(part.bytes), u64(w * 4), u64(w * h * 4)]);
+  }
+  commands(c => compute(c, "k_texels_" + k, [o, t])); return read(o, "rgba16f", 64, 64);
+};
+// One picture of an array of 64, read through a view of a single picture. Each picture of the array has another colour
+for (const f of ["bgra8", "rgba16f"]) S["view_of_array_" + f] = () => {
+  const t = texture(f, 64, 64, { layers: 64, usage: 21 }), out = shared("rgba16f", 64);
+  const view = n => t.newTextureViewWithPixelFormatTextureTypeLevelsSlices(F[f], 2, $.NSMakeRange(0, 1), $.NSMakeRange(n, 1));
+  const each = [0, 1, 5, 6, 40, 63];
+  commands(c => { for (const n of each) pass(c, [[t, f]], [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([n / 64, 1 - n / 64, 0.25, 1].map(half))) }], { slice: n }); });
+  commands(c => pass(c, [[out, "rgba16f"]], each.map((n, i) => ({ f: "f_near", textures: [view(n)], scissor: [(i % 3) * 21, i > 2 ? 32 : 0, 21, 32] })))); return read(out, "rgba16f", 64, 64);
+};
 // A kernel fills a picture that the GPU keeps in a layout of its own, and a draw reads it: the whole picture, a corner of one
 // that a pass drew, a part of a drawn picture copied into a new one, and the same with each step in a command buffer of its own
 for (const f of ["bgra8", "rgba16f"]) {

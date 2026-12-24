@@ -5,6 +5,7 @@
 # helios, with the shared virgl cache. The checkout is mounted at its own
 # path, where the tests read the corpus. No host GPU is used (MD15). Run as
 # vmlab.
+# Pass the virglrenderer cache directory containing lib/ as the first argument.
 set -eu
 virgl=$(realpath -e -- "${1:?give the virglrenderer cache directory}")
 [ -d "$virgl/lib" ] || { echo "no virgl cache at $virgl" >&2; exit 1; }

@@ -1707,7 +1707,11 @@ pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), S
         // provoking vertex the host must take.
         let of_a_vertex = source == 0;
         let (smooth, perspective) = match shade {
-            0x7 => (true, true),
+            // G515 (card #3046), mark TR: the animation of a window into the
+            // Dock has 5, the perspective model without the bit that the
+            // linear one has too. No public source names that bit, so it is
+            // taken as unread.
+            0x7 | 0x5 => (true, true),
             0x3 => (true, false),
             0x0 => {
                 first |= of_a_vertex;
@@ -2690,7 +2694,7 @@ pub fn background_samplers(
             Ok(SamplerUse {
                 binding: s.binding,
                 sampler: one(s.slot)
-                    .and_then(|h| sampling::check_views(&h, s.plain_2d).map(|()| h))
+                    .and_then(|h| sampling::of_views(h, s))
                     .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
         })
@@ -3830,7 +3834,7 @@ pub fn sampled(
     for s in &i.samplers {
         let ss = s.slot;
         let sampler = one(users, ss)
-            .and_then(|h| sampling::check_views(&h, s.plain_2d).map(|()| h))
+            .and_then(|h| sampling::of_views(h, s))
             .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
             binding: s.binding,

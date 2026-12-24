@@ -74,7 +74,8 @@
 //! ([`Iomfb::scanout`]); until the first swap there is no scene, and the
 //! display shows the boot framebuffer that the boot stage put in the video
 //! record (I13). Each accepted swap is completed by `D589` on the
-//! asynchronous context, one at each vertical blank of the mode: the
+//! asynchronous context at a vertical blank of the mode, which completes
+//! all the swaps before it, one after the other (G510): the
 //! machine's clock drives [`Iomfb::tick`], and the blanks fall on the
 //! multiples of the mode's frame time. The scene, the mode, the swaps
 //! still owed a `D589` and the next blank are in the snapshot.
@@ -684,6 +685,10 @@ pub struct IomfbState {
     /// nanoseconds of the machine's clock.
     #[serde(default)]
     blank: Option<u64>,
+    /// The swaps of the last blank that still complete, once the `D589`
+    /// before each is acked (G510, card #3046).
+    #[serde(default)]
+    due: usize,
     /// The driver has called `A500` ([`Iomfb::tick`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     idles: bool,
@@ -1651,8 +1656,15 @@ impl Iomfb {
     }
 
     /// The machine's clock at `now` nanoseconds: at each vertical blank of
-    /// the mode one swap that is owed completes with `D589` on the
-    /// asynchronous context, once the last `D589` is acked.
+    /// the mode the swaps that are owed complete with `D589` on the
+    /// asynchronous context, each once the last `D589` is acked.
+    ///
+    /// G510 (card #3046), mark TR: the window server makes more swaps than
+    /// there are blanks at times. With one completion a blank the swaps
+    /// waited in a queue that never became short again, and each kept boot
+    /// that ended in the guest's panic about memory changed after it was
+    /// freed had 8 or more of them open. A swap that a later one replaced
+    /// before the blank has nothing to wait for.
     ///
     /// The 13.5 driver makes `A500` some milliseconds after each other
     /// call, also while a swap is owed, and then takes the DCP's power away
@@ -1666,6 +1678,7 @@ impl Iomfb {
     pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
         if self.state.shmem.is_none() || self.state.owed.is_empty() {
             self.state.blank = None;
+            self.state.due = 0;
             return;
         }
         // A list without `D589` completes no swap (card YC2): the swaps
@@ -1686,12 +1699,24 @@ impl Iomfb {
             .state
             .blank
             .get_or_insert_with(|| (now / frame + 1) * frame);
-        if now < blank || self.state.completing.is_some() || self.state.quiet {
+        if self.state.completing.is_some() || self.state.quiet {
+            return;
+        }
+        if now < blank {
+            if self.state.due > 0 {
+                self.state.due -= 1;
+                self.complete(rtkit, now);
+            }
             return;
         }
         self.state.blank = Some((now / frame + 1) * frame);
+        self.state.due = 0;
         if std::mem::take(&mut self.state.called) && self.state.idles {
             return;
+        }
+        // A driver that makes `A500` gets one a blank, as G163 has it.
+        if !self.state.idles {
+            self.state.due = self.state.owed.len() - 1;
         }
         self.complete(rtkit, now);
     }
