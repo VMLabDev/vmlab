@@ -765,7 +765,7 @@ mod tests {
             false,
         );
         let entry = *tlb.lookup(1, false, 0x1234_5000, 8).expect("a hit");
-        assert_eq!(entry.tag, 0x1234_5);
+        assert_eq!(entry.tag, 0x1_2345);
         assert_eq!(0x1234_5678u64.wrapping_add(entry.addend), 0x7000_0678);
         assert_eq!(entry.phys, 0x8000_5000);
         // Aligned accesses of every size hit, up to the last of the page.
