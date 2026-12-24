@@ -131,6 +131,13 @@ fragment half4 f_keep_one(V v [[stage_in]], half4 d [[color(0)]]) { return half4
 fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, half(v.uv.x) * 0.5h, d.b, 1); }
 fragment half4 f_keep_mix(V v [[stage_in]], half4 d [[color(0)]], texture2d<half> t [[texture(0)]]) { half4 s = t.sample(lin, v.uv) * 0.5h; return half4(0.125h, s.g, s.b, s.a) + d * (1 - s.a); }
 fragment half4 f_keep_alpha(V v [[stage_in]], half4 d [[color(0)]], constant half4 &c [[buffer(0)]]) { half a = half(v.uv.y) * c.a; return half4(0, 0, a, a) + d * (1 - a); }
+// Programs that hold the place of another pixel, two half floats or the values of a loop when they load their own pixel (G620 of card #3097)
+fragment half4 f_other_place(V v [[stage_in]], half4 d [[color(0)]]) { ushort2 a = ushort2(v.at.xy) ^ ushort2(8, 3); if (all(a == 999)) discard_fragment(); return half4(half2(a) / 64, d.ba); }
+fragment half4 f_other_half(V v [[stage_in]], half4 d [[color(0)]]) { half2 a = half2(v.uv) * 0.5h + 0.25h; if (a.x + a.y == 7) discard_fragment(); return half4(a, d.ba); }
+fragment half4 f_other_loop(V v [[stage_in]], half4 d [[color(0)]], constant half4 &c [[buffer(0)]]) {
+  ushort2 a = ushort2(v.at.xy) ^ ushort2(8, 3); for (half i = 0; i < c.a * 6; i++) { if (a.x > a.y) a.x = a.x * 3 + 1; else a.y = a.y * 5 + 7; }
+  a &= 31; if (all(a == 999)) discard_fragment(); return half4(half2(a) / 32, d.ba);
+}
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 // Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
 constexpr sampler texels(coord::pixel, filter::linear, address::clamp_to_edge);
@@ -380,6 +387,8 @@ for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba1
   const s = texture(f, 64); commands(c => pass(c, [[s, f]], [{ v: "v_inset", f: "f_quads" }]));
   return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);
 };
+for (const k of ["place", "half", "loop"]) for (const f of ["bgra8", "rgba16f"])
+  S["other_" + k + "_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_other_" + k, constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.5].map(half))) }]);
 S.kernel_block_part = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_block_part", [t], { block: [16, 32], threads: [9, 18] })); return read(t, "rgba16f", 64, 64); };
 // Eight pictures of 16 by 12, as an array and as one 3D picture, with another value in each channel of each texel
 for (const [k, type] of [["array", 3], ["3d", 7]]) S["texels_" + k] = () => {

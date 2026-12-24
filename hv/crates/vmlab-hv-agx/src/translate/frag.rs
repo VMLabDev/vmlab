@@ -50,9 +50,9 @@
 //!
 //! `st_var` is of the vertex stage ([`super::vertex`], GZ7b).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use super::{Class, Stage, TranslateError, Tx, class_type, flow, outside, vec4};
+use super::{Class, Stage, TranslateError, Tx, class_type, outside, vec4};
 use crate::isa::{Instr, Kind, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -167,162 +167,6 @@ pub(super) struct FragState {
     nan_failed: Option<Id>,
     /// GZ33z: the `SampleMask` input (`gl_SampleMaskIn`).
     sample_mask_in: Option<Id>,
-    /// G43 and G166: the offsets of the `ld_tile`s whose coordinate is
-    /// register 0's pair, and is no place ([`own_pixel_loads`]).
-    own_loads: HashSet<usize>,
-    /// Of each other `ld_tile` that names its pixel by a register, the last
-    /// writers of the two halves, for the message of its refusal (G462).
-    place_writers: HashMap<usize, [Option<Op>; 2]>,
-}
-
-/// The operations that wrote the two halves of the coordinate of each
-/// `ld_tile` last, in the order of the code (G462, card #3027).
-fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
-    let loads = code.iter().enumerate();
-    loads
-        .filter(|(_, i)| i.op == Op::LdTile && i.srcs[0].kind == Kind::Reg)
-        .map(|(n, i)| {
-            let first = i.srcs[0].halves().next().unwrap_or(0);
-            let last = |half: u16| {
-                let mut dests = code[..n].iter().rev().filter(|j| {
-                    j.dests
-                        .iter()
-                        .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
-                });
-                dests.next().map(|j| j.op)
-            };
-            (i.offset, [last(first), last(first + 1)])
-        })
-        .collect()
-}
-
-/// G43 (card #2943, GPU YC18, question 17 of the operator), mark TR: the
-/// offsets of the `ld_tile`s of a main part whose coordinate is the whole
-/// 16-bit pair at register 0 while nothing of the part has written either
-/// half. The pair holds the invocation's own position when the shader
-/// starts, or the load does not read it, as G17 found for a store; both
-/// readings give the own pixel. A control flow instruction writes the low
-/// half, its nesting counter. In a loop a write later in the code comes
-/// before the load of the next pass, so it counts too. The preamble runs
-/// once for the draw with registers of its own, so its writes do not count.
-///
-/// G166 (card #2973), mark TR: also those where a texture sample wrote the
-/// whole pair last. The window server's program has the colour it sampled
-/// there, which is no place, so the load does not read the pair, as G17
-/// found for a store. G367 (card #3002), mark TR: an iterator is taken as
-/// the sample is, because an interpolated float is no place either. G379 (card
-/// #3002), mark TR: so is one instruction that wrote the pair as one register
-/// of 32 bits or more, which is no pair of 16-bit coordinates: the login
-/// window's program has the low half of an address there. G383 (card #3018,
-/// question 31 = yes), mark TR: so is an `fcsel` of 16 bits, seen in a program
-/// of the desktop whose two halves two of them wrote. G440 (card #3018), mark
-/// TR: so are a load of the tile, whose colour is no place as a sampled one is
-/// not, and an `hmul`, whose half float is none as an interpolated one is not:
-/// two programs of the login window have them there, the second beside an
-/// `fcsel`. A pair that anything else wrote stays refused.
-///
-/// G462 (card #3027), mark TR: so are two half floats of the arithmetic, or of
-/// a selection by an integer. A Core Animation program has them there in the
-/// picture `ca_light` of `hv/scripts/macos-m1-pictures`, whose reference is a
-/// real M1's.
-///
-/// G512 (card #3046), mark TR: so is a constant low half beside a half float,
-/// whatever the control flow before the load, in programs that System Settings
-/// and the Font Book have draws of. The low half is the nesting counter of the
-/// control flow, which a program starts with a constant. G516 (card #3046),
-/// mark TR: so is one beside a high half that nothing wrote, seen while a window
-/// went into the full screen. G520 (card #3046), mark TR: so is a half of a
-/// 32-bit float beside a half float, once in a boot with every program.
-/// G521 (card #3046), mark TR: so is a high half that nothing wrote, whose low
-/// half an `fcsel` wrote after the last control flow, in the programs of two
-/// draws while the Calculator was opened.
-fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
-    let writes = |i: &Instr| {
-        flow::is_flow(i.op)
-            || i.dests
-                .iter()
-                .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h < 2))
-    };
-    let sampled = |n: usize| {
-        let last = |half: u16| {
-            code[..n].iter().rfind(|i| {
-                i.dests
-                    .iter()
-                    .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
-            })
-        };
-        let wide = |i: &Instr| {
-            i.dests
-                .iter()
-                .any(|d| d.kind == Kind::Reg && d.size > 16 && d.halves().any(|h| h == 0))
-        };
-        let pair = [0, 1].map(last);
-        !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && (pair.iter().all(|i| {
-                i.is_some_and(|i| {
-                    matches!(
-                        i.op,
-                        Op::Smpf | Op::Iter | Op::Iterproj | Op::Fcsel | Op::LdTile | Op::Hmul
-                    )
-                })
-            }) || matches!(pair, [Some(a), Some(b)] if a.offset == b.offset && wide(a)))
-    };
-    // G462, after the code of G166 to G379, which it adds to.
-    let coloured = |n: usize| {
-        let last = |half: u16| {
-            code[..n].iter().rfind(|i| {
-                i.dests
-                    .iter()
-                    .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
-            })
-        };
-        let float = |i: &Instr| {
-            matches!(
-                i.op,
-                Op::Hmul | Op::Hadd | Op::Hfma | Op::Fmul | Op::Fadd | Op::Ffma
-            )
-        };
-        let pair = [0, 1].map(last);
-        if let [Some(low), high] = pair
-            && low.op == Op::Ldimm16
-            && high.is_none_or(float)
-        {
-            return true;
-        }
-        if let [Some(low), None] = pair
-            && low.op == Op::Fcsel
-            && !code[..n]
-                .iter()
-                .any(|i| i.offset > low.offset && flow::is_flow(i.op))
-        {
-            return true;
-        }
-        !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && pair
-                .iter()
-                .all(|i| i.is_some_and(|i| float(i) || i.op == Op::Icsel))
-    };
-    let first = code.iter().position(writes).unwrap_or(code.len());
-    let looped = |at: usize| {
-        code.iter().any(|j| {
-            j.op == Op::JmpAny
-                && j.offset >= code[at].offset
-                && flow::jump_target(j) <= code[at].offset as i64
-        })
-    };
-    code.iter()
-        .enumerate()
-        .filter(|(n, i)| {
-            // The load reads its coordinate before it writes its own result.
-            i.op == Op::LdTile
-                && (*n <= first || sampled(*n) || coloured(*n))
-                && !looped(*n)
-                && i.srcs[0].kind == Kind::Reg
-                && i.srcs[0].size == 16
-                && i.srcs[0].halves().eq([0, 1])
-        })
-        .map(|(_, i)| i.offset)
-        .collect()
 }
 
 /// Where an iterator interpolates.
@@ -831,8 +675,6 @@ impl Tx<'_> {
     /// Load the colour output of every render target that `code` reads
     /// with `ld_tile` from its input attachment, at the start.
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
-        self.fs.own_loads = own_pixel_loads(code);
-        self.fs.place_writers = place_writers(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             if self.placed(ins) {
                 continue;
@@ -934,6 +776,9 @@ impl Tx<'_> {
     }
 
     pub(super) fn ld_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.ld_tile_block(ins);
+        }
         if self.stage != Stage::Fragment {
             return Err("ld_tile outside a fragment program".into());
         }
@@ -945,24 +790,22 @@ impl Tx<'_> {
         if set("x1") || set("y1") {
             return Err("bit 64 or 72 without an explicit place in the tile (G86)".into());
         }
-        // G43 of YC14 (card #2928, Q13 = O1): a load is taken at the
-        // invocation's own pixel only, which the immediate 0 is. Mesa sets
-        // the register case of the coordinate (bit 55) for a pixel that the
-        // program names, so a register is refused, by its number, but for
-        // the pair at register 0 where it is no place ([`own_pixel_loads`]).
+        // G620 (card #3097), mark TR: with bit 34 clear ([`TILE_PLACE`] of the
+        // offset), the load is at the invocation's own pixel and does not read
+        // its coordinate, whatever register it names and whatever wrote that.
+        // Measured on an M1 with shaders of our own whose register held the
+        // place of another pixel (a constant, a uniform, the position with bits
+        // flipped, a texel, a varying, half floats, in and after a loop): every
+        // pixel got its own colour, also with bit 55 or the register's number
+        // changed. With bit 34 alone set, the same shaders got the colour at the
+        // place in the register. It replaces the rules by what wrote register 0
+        // (G43, G166, G367, G379, G383, G440, G462, G512, G516, G520, G521).
         match coord.kind {
             Kind::Imm if coord.value == 0 => {}
-            Kind::Reg if self.fs.own_loads.contains(&ins.offset) => {}
+            Kind::Reg if ins.immediate("offset").unwrap_or(0) as u32 & TILE_PLACE == 0 => {}
             Kind::Reg => {
-                let writers = self.fs.place_writers.get(&ins.offset);
-                let [x, y] = writers.copied().unwrap_or_default().map(|op| match op {
-                    Some(op) => format!("{op:?}"),
-                    None => "nothing".into(),
-                });
                 return Err(format!(
-                    "at the pixel that register {} names: only the \
-                     invocation's own pixel (its halves last written by {x} \
-                     and {y})",
+                    "at the pixel that register {} names, or at tile offset {TILE_PLACE}",
                     coord.value
                 ));
             }
@@ -1124,7 +967,12 @@ impl Tx<'_> {
 
     /// The components of `texel` that the mask of `ins`, an `ld_tile`,
     /// names, into its registers.
-    fn loaded_texel(&mut self, ins: &Instr, texel: Id, class: Class) -> Result<(), String> {
+    pub(super) fn loaded_texel(
+        &mut self,
+        ins: &Instr,
+        texel: Id,
+        class: Class,
+    ) -> Result<(), String> {
         let dest = ins.dests[0];
         let mask = ins.modifier("mask").unwrap_or(0);
         let mut element = 0;
