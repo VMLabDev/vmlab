@@ -1759,6 +1759,7 @@ impl<'a> Tx<'a> {
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,
+            Op::LdColorMasks => self.ld_color_masks(ins).map_err(|w| bad(&w))?,
             Op::SampleMask => self.sample_mask(ins).map_err(|w| bad(&w))?,
             Op::ZsEmit => self.zs_emit(ins).map_err(|w| bad(&w))?,
             Op::JmpIncomplete | Op::Ret | Op::CallReg | Op::Call => {
