@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import shlex
@@ -162,18 +163,36 @@ ci_test hv-gate binary: fixture-second / jit-second
 
     def test_fast_partition_runs_doctests_and_slow_skips_them(self):
         runner_key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
+
+        def build(command, text):
+            if command == ["rustc", "-vV"]:
+                return "host: x86_64-unknown-linux-gnu\n"
+            self.assertEqual(command[:4], ["cargo", "build", "-p", "vmlab-hv"])
+            # Cargo overwrites the same file on each build.
+            executable = Path(root) / "vmlab-hv"
+            executable.write_text("testing" if "--features" in command else "plain")
+            return json.dumps({"target": {"name": "vmlab-hv"}, "executable": str(executable)})
+
+        def run(command, **kwargs):
+            env = kwargs.get("env", {})
+            if partition == "fast" and "--doc" not in command:
+                self.assertEqual(Path(env["VMLAB_HV_BIN"]).read_text(), "plain")
+                self.assertEqual(Path(env["VMLAB_HV_TESTING_BIN"]).read_text(), "testing")
+            return popen.return_value
+
         for partition in ("fast", "slow"):
             with self.subTest(partition=partition), tempfile.TemporaryDirectory() as root, \
                     patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
                     patch("sys.argv", ["ci_test.py", "hv", "--hv-partition", partition,
                                        "--workspace", "--exclude", "vmlab"]), \
-                    patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
-                    patch("subprocess.Popen") as popen, \
+                    patch("subprocess.check_output", side_effect=build) as commands, \
+                    patch("subprocess.Popen", side_effect=run) as popen, \
                     contextlib.redirect_stdout(io.StringIO()):
                 process = popen.return_value.__enter__.return_value
                 process.stdout = []
                 process.wait.return_value = 0
                 self.assertEqual(ci_test.main(), 0)
+                self.assertEqual(commands.call_count, 3 if partition == "fast" else 1)
                 runner = popen.call_args_list[0].kwargs["env"][runner_key]
                 self.assertEqual(shlex.split(runner)[-2:], ["--run", partition])
                 if partition == "fast":
