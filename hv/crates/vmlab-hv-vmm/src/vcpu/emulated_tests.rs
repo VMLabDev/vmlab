@@ -2050,3 +2050,190 @@ fn a_data_abort_and_an_unaligned_access_are_exceptions_of_the_guest_and_no_exit(
     assert_eq!(esr & 0x7f, 0x40 | 0x10, "ESR_EL1 is {esr:#x}");
     assert_eq!(state.system.regs[reg::FAR_EL1], NOTHING + 4);
 }
+
+/// The exit codes of `panicking_vcpu_child` when the panic did not end it:
+/// the thread of vCPU 1 is gone and vCPU 0 stands still, vCPU 0 goes on, or
+/// the time limit is over.
+const CHILD_WAITS: i32 = 40;
+const CHILD_GOES_ON: i32 = 41;
+const CHILD_TIMEOUT: i32 = 42;
+
+/// A device whose read panics once vCPU 0 stands still.
+struct PanicsOnRead {
+    memory: GuestMemory,
+    rounds: u64,
+}
+
+/// Wait until the count of rounds at `at` did not move for `quiet`.
+fn wait_still(memory: &GuestMemory, at: u64, quiet: Duration, limit: Duration) -> bool {
+    let started = Instant::now();
+    let mut last = (rounds(memory, at), Instant::now());
+    while last.1.elapsed() < quiet {
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        let now = rounds(memory, at);
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
+    }
+    true
+}
+
+fn rounds(memory: &GuestMemory, at: u64) -> u64 {
+    let mut bytes = [0; 8];
+    memory.read_slice(&mut bytes, GuestAddress(at)).unwrap();
+    u64::from_le_bytes(bytes)
+}
+
+impl vmlab_hv_devices::BusDevice for PanicsOnRead {
+    fn read(&mut self, _offset: u64, _data: &mut [u8]) {
+        let still = wait_still(
+            &self.memory,
+            self.rounds,
+            Duration::from_millis(100),
+            TIMEOUT,
+        );
+        panic!("injected panic inside the run loop, vCPU 0 waits: {still}");
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {}
+}
+
+/// The process of `a_panic_inside_the_run_loop_ends_the_process`: the panic
+/// hook of `vmlab-hv`, and two vCPUs on their threads. vCPU 0 counts rounds
+/// of `TLBI VMALLE1IS`, each of which waits for vCPU 1 to take its mail.
+/// vCPU 1 panics in the device read of an exclusive load, which, unlike a
+/// plain load, does not take the vCPU out of its run loop.
+#[test]
+fn panicking_vcpu_child() {
+    const CODE: u64 = RAM + 0x10_0000;
+    const ROUNDS: u64 = RAM + 0x2000;
+    const DEVICE: u64 = 0x1000;
+    let Some(directory) = std::env::var_os("VMLAB_HV_VCPU_PANIC_DIR") else {
+        return;
+    };
+    // The limit of the process, also when nobody waits for it any more.
+    // `_exit` waits for nothing.
+    std::thread::spawn(|| {
+        std::thread::sleep(3 * TIMEOUT);
+        // SAFETY: `_exit` takes no pointer and ends the process.
+        unsafe { libc::_exit(CHILD_TIMEOUT) };
+    });
+    crate::diagnostics::report::init_logging().unwrap();
+    crate::diagnostics::report::configure(
+        &std::path::PathBuf::from(directory).join("control.sock"),
+        &serde_json::json!({"name": "vcpu-panic-test"}),
+    )
+    .unwrap();
+    if std::env::var_os("VMLAB_HV_VCPU_PANIC_NO_HOOK").is_some() {
+        let _ = std::panic::take_hook();
+    }
+    let memory = ram();
+    let host = Arc::new(TestHost::default());
+    let mut devices = MmioBus::new();
+    devices
+        .register(
+            DEVICE,
+            8,
+            Arc::new(Mutex::new(PanicsOnRead {
+                memory: memory.clone(),
+                rounds: ROUNDS,
+            })),
+        )
+        .unwrap();
+    assert!(host.bus.set(devices).is_ok());
+    let bus = GuestBus::new(memory.clone(), host.clone(), 2).unwrap();
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+    let programs = [
+        [
+            asm::add(3, 3, 1),
+            str64(3, 2),
+            asm::sys(8 << 7 | 3 << 3, 31), // tlbi vmalle1is
+            asm::b(-3),
+        ],
+        [ldaxr32(1, 2), asm::b(-1), asm::b(0), asm::b(0)],
+    ];
+    let start = |id: u8, data: u64| {
+        let at = CODE + 0x1000 * u64::from(id);
+        memory
+            .write_slice(&asm::bytes(&programs[usize::from(id)]), GuestAddress(at))
+            .unwrap();
+        let mut state = State::reset(at);
+        state.set_x(2, data);
+        let mut vcpu = EmulatedVcpu::new(id, bus.clone(), state, Clock::host(0, 62_500_000));
+        vcpu.set_shootdown(shootdown.clone());
+        VcpuThread::spawn_backend(id, vcpu, host.clone()).unwrap()
+    };
+    let _first = start(0, ROUNDS);
+    wait_until("vCPU 0 to run", || rounds(&memory, ROUNDS) > 100);
+    let second = start(1, DEVICE);
+    // The panic ends the process here. Without the hook its thread ends.
+    while !second.is_finished() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let waits = wait_still(&memory, ROUNDS, Duration::from_secs(1), TIMEOUT / 4);
+    // SAFETY: as above.
+    unsafe { libc::_exit(if waits { CHILD_WAITS } else { CHILD_GOES_ON }) };
+}
+
+fn panicking_vcpu(directory: &std::path::Path, jit: &str, hook: bool) -> std::process::Output {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "vcpu::emulated_tests::panicking_vcpu_child",
+            "--nocapture",
+        ])
+        .env("VMLAB_HV_VCPU_PANIC_DIR", directory)
+        .env("VMLAB_HV_JIT", jit)
+        .env("VMLAB_HV_LOG", "off")
+        .env_remove("VMLAB_HV_VCPU_PANIC_NO_HOOK");
+    if !hook {
+        child.env("VMLAB_HV_VCPU_PANIC_NO_HOOK", "1");
+    }
+    child.output().unwrap()
+}
+
+/// Card #3062: a vCPU that panics inside its run loop stays marked as
+/// running, and another vCPU that posts it mail waits for it. The wait ends
+/// with the process: the panic hook of `vmlab-hv` ends it on the thread
+/// that panics, with the crash report and the exit code of a panic.
+#[test]
+fn a_panic_inside_the_run_loop_ends_the_process() {
+    for jit in ["0", "1"] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = panicking_vcpu(directory.path(), jit, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "jit {jit}: {stderr}");
+        let last: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(last["thread"], "vcpu-1", "jit {jit}");
+        let report = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|end| end == "json"))
+            .expect("a crash report");
+        let report: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+        assert_eq!(report["reason"]["kind"], "panic", "jit {jit}");
+        let message = report["panic"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("injected panic inside the run loop, vCPU 0 waits: true"),
+            "jit {jit}: {message}"
+        );
+    }
+}
+
+/// The control of the test above, out of the merge bar because it shows
+/// what no `vmlab-hv` does: without the hook only the thread ends, and the
+/// other vCPU waits for it without end. In the interpreter: a panic cannot
+/// unwind out of a call of compiled code, and aborts the process.
+#[test]
+#[ignore = "a control: what a process without the panic hook does"]
+fn without_the_panic_hook_the_other_vcpu_waits() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = panicking_vcpu(directory.path(), "0", false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(CHILD_WAITS), "{stderr}");
+}
