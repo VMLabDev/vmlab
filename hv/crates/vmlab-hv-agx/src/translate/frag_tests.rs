@@ -1142,6 +1142,36 @@ fn a_tile_load_at_a_half_float_and_a_half_of_a_float_is_at_its_own_pixel() {
     assert_eq!(run(OWN), run(LOAD_YZ));
 }
 
+/// G521 (card #3046), mark TR: so is the load whose low half an `fcsel` wrote
+/// after the last control flow, and whose high half nothing did. The counter of
+/// a later `if` in the low half stays refused, and so does a constant in the
+/// high one. The words are those of G383 and of G516 below.
+#[test]
+fn a_tile_load_at_an_fcsel_and_an_unwritten_half_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const FCSEL_R0L: &str = "028084f10384f1333003";
+    const LDIMM_R0H: &str = "62020000";
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    let b = bindings(Vec::new());
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    for before in [&[FCSEL_R0L][..], &[IF_R0, POP_EXEC, FCSEL_R0L]] {
+        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+    }
+    for before in [&[FCSEL_R0L, IF_R0, POP_EXEC][..], &[LDIMM_R0H, FCSEL_R0L]] {
+        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{before:?}: {why}"
+        );
+    }
+}
+
 /// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
 /// and whose high half a half float did, also after control flow, which counts
 /// its nesting in the low half. G516 (card #3046), mark TR: so is the one whose

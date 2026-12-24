@@ -233,6 +233,9 @@ fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
 /// mark TR: so is one beside a high half that nothing wrote, seen while a window
 /// went into the full screen. G520 (card #3046), mark TR: so is a half of a
 /// 32-bit float beside a half float, once in a boot with every program.
+/// G521 (card #3046), mark TR: so is a high half that nothing wrote, whose low
+/// half an `fcsel` wrote after the last control flow, in the programs of two
+/// draws while the Calculator was opened.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -283,6 +286,14 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
         if let [Some(low), high] = pair
             && low.op == Op::Ldimm16
             && high.is_none_or(float)
+        {
+            return true;
+        }
+        if let [Some(low), None] = pair
+            && low.op == Op::Fcsel
+            && !code[..n]
+                .iter()
+                .any(|i| i.offset > low.offset && flow::is_flow(i.op))
         {
             return true;
         }
