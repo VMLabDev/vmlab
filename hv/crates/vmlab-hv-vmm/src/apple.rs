@@ -2903,16 +2903,34 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
 /// The images, the address names of the tree, the dock channel's
-/// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]) and
+/// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]),
 /// the PMP's device information from the tree's perf domains (card #2871,
-/// [`pmp_device_information`]).
+/// [`pmp_device_information`]) and the types of the ANS2's namespaces
+/// ([`namespace_types`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
     Option<usize>,
     Vec<(u64, usize)>,
     Vec<u8>,
+    Vec<(u32, u32)>,
 );
+
+/// The types of the ANS2's namespaces, each the number of a namespace and
+/// its type (card #3104, G660): the first two of the three numbers that the
+/// property `namespaces` of the user's `/arm-io/ans` has for each. Empty for
+/// a tree without it, as ours for m1n1.
+fn namespace_types(adt: &Node) -> Vec<(u32, u32)> {
+    adt.at("/arm-io/ans")
+        .and_then(|node| node.property("namespaces"))
+        .map(|bytes| {
+            let words = bytes.as_chunks::<4>().0.iter();
+            let words: Vec<u32> = words.map(|word| u32::from_le_bytes(*word)).collect();
+            let entries = words.as_chunks::<3>().0.iter();
+            entries.map(|&[number, kind, _]| (number, kind)).collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The device information that the PMP's firmware writes at
 /// `Configure` (card #2871): from the property `perf-domains` of the
@@ -2979,6 +2997,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 },
                 Vec::new(),
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ))
@@ -3299,6 +3318,7 @@ fn kernel_collection_images(
         .transpose()?;
     let remaps = dart_remaps(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
+    let namespaces = namespace_types(&adt);
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -3342,6 +3362,7 @@ fn kernel_collection_images(
         dock_irq,
         remaps,
         device_info,
+        namespaces,
     ))
 }
 
@@ -3440,6 +3461,21 @@ fn user_tree(
             None
         }
     });
+    // The board's cryptex ticket (card #3100): with it the machine says
+    // Reduced Security. The line has no value of the ticket (V6).
+    let cryptex_ticket = match boot.as_ref().and_then(|volume| volume.ticket.as_ref()) {
+        Some(Ok(hash)) => {
+            log::info!(
+                "apple: the disk has the board's cryptex ticket, and `/chosen/asmb` says Reduced Security with its hash"
+            );
+            Some(*hash)
+        }
+        Some(Err(e)) => {
+            log::warn!("apple: the board's cryptex ticket on the disk is not used: {e}");
+            None
+        }
+        None => None,
+    };
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -3463,6 +3499,7 @@ fn user_tree(
         dcp_firmware: Some(iboot.dcp_firmware),
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
+        cryptex_ticket,
         gpu: has_agx(desc),
         vcpus: desc.vcpus,
         seed,
@@ -4357,7 +4394,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps, pmp_device_info) = images(desc)?;
+    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -5154,7 +5191,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             sart.clone(),
         )
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
-        .with_recorder(Some(ans::recorder::Recorder::from_env()));
+        .with_recorder(Some(ans::recorder::Recorder::from_env()))
+        .with_namespace_types(namespace_types);
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));

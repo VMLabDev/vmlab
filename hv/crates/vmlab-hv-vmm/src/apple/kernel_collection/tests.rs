@@ -522,7 +522,7 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq, _, device_info) =
+    let (images, names, irq, _, device_info, _) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
