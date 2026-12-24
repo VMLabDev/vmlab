@@ -3409,6 +3409,21 @@ fn user_tree(
             None
         }
     });
+    // The board's cryptex ticket (card #3100): with it the machine says
+    // Reduced Security. The line has no value of the ticket (V6).
+    let cryptex_ticket = match boot.as_ref().and_then(|volume| volume.ticket.as_ref()) {
+        Some(Ok(hash)) => {
+            log::info!(
+                "apple: the disk has the board's cryptex ticket, and `/chosen/asmb` says Reduced Security with its hash"
+            );
+            Some(*hash)
+        }
+        Some(Err(e)) => {
+            log::warn!("apple: the board's cryptex ticket on the disk is not used: {e}");
+            None
+        }
+        None => None,
+    };
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -3432,6 +3447,7 @@ fn user_tree(
         dcp_firmware: Some(iboot.dcp_firmware),
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
+        cryptex_ticket,
         gpu: has_agx(desc),
         vcpus: desc.vcpus,
         seed,

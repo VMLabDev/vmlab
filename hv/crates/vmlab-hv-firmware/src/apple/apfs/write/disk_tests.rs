@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use sha2::{Digest, Sha384};
+
 use super::super::super::testing as apple_testing;
 use super::super::super::{boot_set, im4p};
 use super::super::check;
@@ -17,14 +19,14 @@ use super::super::volume::{
 };
 use super::super::{Source, Window, u64_at};
 use super::content::{
-    AGENT_PATH, BootObject, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
-    parse_firmlinks, restore_objects,
+    AGENT_PATH, BOARD_TICKET, BootObject, Cryptex, Cryptexes, FIRMLINKS_PATH, LAUNCH_DESCRIPTION,
+    LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
     ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR,
-    SEP_FIRMWARE_PATH, Uuids, VM_NAME, auth_blob, boot_volume, compose, root_hash_member,
-    user_container,
+    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
+    root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -217,6 +219,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         boot_objects: objects(),
         agent,
         cryptex: None,
+        cryptexes: None,
         sep_firmware: None,
         size: DISK,
         uuids: uuids(),
@@ -594,6 +597,107 @@ fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() 
     assert!(err.contains("fewer than a header and one slot"), "{err}");
     let err = auth_blob(&[0; BLOB_HEADER + BLOB_SLOT], &[1; 65]).unwrap_err();
     assert!(err.contains("does not fit a slot"), "{err}");
+}
+
+/// The hash of the board's cryptex ticket (card #3100) is computed from the
+/// file in the group's directory of the disk; a disk without the ticket
+/// gives none, and an empty ticket is refused. The ticket is made up.
+#[test]
+fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
+    let mut src = testing::container();
+    src.edit(testing::SYS_SB, |b| b[240..256].copy_from_slice(&[1; 16]));
+    let user = user_container(&src).unwrap();
+    let agent = agent();
+    let of = |ticket: Option<Vec<u8>>| {
+        let mut files = files();
+        let mut i = inputs(&user, &agent);
+        i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+        if let Some(ticket) = ticket {
+            i.boot_objects.push(BootObject {
+                path: BOARD_TICKET.to_string(),
+                source: "ticket".to_string(),
+            });
+            files.insert("ticket".to_string(), ticket);
+        }
+        let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
+        boot_volume(&d).unwrap().ticket
+    };
+    let ticket = bytes("ticket", 9000);
+    let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
+    assert_eq!(of(Some(ticket)), Some(Ok(hash)));
+    assert_eq!(of(None), None);
+    assert!(of(Some(Vec::new())).unwrap().unwrap_err().contains("empty"));
+}
+
+/// Card #3100 (FB17): the disk has the two cryptexes with their root hash
+/// files and trust caches, the ticket and the attach folders, each file as
+/// it was given; the checker accepts it, and it reads the same from the
+/// composer as from a file it was written to. Everything is made up; one
+/// image is longer than the piece the composer reads at once.
+#[test]
+fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
+    let mut src = testing::container();
+    src.edit(testing::SYS_SB, |b| b[240..256].copy_from_slice(&[1; 16]));
+    let user = user_container(&src).unwrap();
+    let agent = agent();
+    let os = bytes(
+        "os",
+        (super::outside::PIECE + 5 * u64::from(BS) + 7) as usize,
+    );
+    let app = bytes("app", 3 * BS as usize + 1);
+    let ticket = bytes("ticket", 9000);
+    let cryptex = |image, name: &str| Cryptex {
+        image,
+        root_hash: bytes(&format!("{name} root"), 300),
+        trust_cache: bytes(&format!("{name} trust"), 5000),
+    };
+    let mut i = inputs(&user, &agent);
+    i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+    i.cryptexes = Some(Cryptexes {
+        os: cryptex(&os, "os"),
+        app: cryptex(&app, "app"),
+        ticket: ticket.clone(),
+    });
+    let files = files();
+    let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    for disk in [&d as &dyn Source, &file] {
+        let part = partition(disk, d.offset);
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
+        let c = Container::open(&part).unwrap();
+        let vols = volumes(&c);
+        let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+        let dir = format!("{}/cryptex1/current", group_dir(d.group));
+        let at = pre.lookup(&c, &dir).unwrap();
+        assert_eq!(pre.entries(&c, at).unwrap().len(), 8);
+        for (name, body) in [
+            ("os.dmg", &os),
+            ("os.clone.dmg", &os),
+            ("os.dmg.root_hash", &bytes("os root", 300)),
+            ("os.dmg.trustcache", &bytes("os trust", 5000)),
+            ("app.dmg", &app),
+            ("app.dmg.root_hash", &bytes("app root", 300)),
+            ("app.dmg.trustcache", &bytes("app trust", 5000)),
+            ("apticket.j274ap.im4m", &ticket),
+        ] {
+            let id = pre.lookup(&c, &format!("{dir}/{name}")).unwrap();
+            assert!(pre.read_file(&c, id).unwrap() == *body, "{name}");
+        }
+        for dir in [
+            "Cryptexes/OS",
+            "Cryptexes/App",
+            "Cryptexes/Incoming/OS",
+            "Cryptexes/Incoming/App",
+        ] {
+            let id = pre.lookup(&c, dir).unwrap();
+            assert!(pre.inode(&c, id).unwrap().is_dir());
+            assert!(pre.entries(&c, id).unwrap().is_empty());
+        }
+        let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
+        assert_eq!(boot_volume(disk).unwrap().ticket, Some(Ok(hash)));
+    }
 }
 
 /// A disk with no container, as a new empty disk, has no boot volume, and

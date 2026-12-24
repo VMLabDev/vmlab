@@ -254,8 +254,8 @@ pub struct Composed<'s> {
     pub kept: Vec<(u64, u64)>,
     pub block_size: u32,
     /// File data made when it is read ([`Made`]), none for a container
-    /// that only keeps.
-    pub made: Option<Box<dyn Made + 's>>,
+    /// that only keeps. No two share a block.
+    pub made: Vec<Box<dyn Made + 's>>,
 }
 
 /// File data the composer makes when it is read, and holds nowhere: the
@@ -300,7 +300,7 @@ pub fn compose<'s>(
         source,
         kept: kept_ranges,
         block_size: spec.block_size,
-        made: None,
+        made: Vec::new(),
     })
 }
 
@@ -324,14 +324,14 @@ impl Composed<'_> {
     /// Write the made pieces into `file`, `base` bytes in, each made once.
     fn write_made(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
         use std::os::unix::fs::FileExt;
-        let Some(made) = &self.made else {
-            return Ok(());
-        };
         let bs = u64::from(self.block_size);
-        for (i, &(first, _)) in made.ranges().iter().enumerate() {
-            let data = made.bytes(i)?;
-            file.write_all_at(&data, base + first * bs)
-                .map_err(|e| format!("writing {} made bytes at block {first}: {e}", data.len()))?;
+        for made in &self.made {
+            for (i, &(first, _)) in made.ranges().iter().enumerate() {
+                let data = made.bytes(i)?;
+                file.write_all_at(&data, base + first * bs).map_err(|e| {
+                    format!("writing {} made bytes at block {first}: {e}", data.len())
+                })?;
+            }
         }
         Ok(())
     }
@@ -376,24 +376,23 @@ impl Source for Composed<'_> {
             self.source
                 .read_at(a, &mut buf[(a - offset) as usize..(b - offset) as usize])?;
         }
-        let Some(made) = &self.made else {
-            return Ok(());
-        };
-        let ranges = made.ranges();
-        let at = ranges.partition_point(|(s, n)| (s + n) * bs <= offset);
-        for (i, &(s, n)) in ranges.iter().enumerate().skip(at) {
-            let (from, to) = (s * bs, (s + n) * bs);
-            if from >= end {
-                break;
-            }
-            let data = made.bytes(i)?;
-            let (a, b) = (from.max(offset), to.min(end));
-            let dst = &mut buf[(a - offset) as usize..(b - offset) as usize];
-            dst.fill(0);
-            let lo = (a - from) as usize;
-            if lo < data.len() {
-                let hi = ((b - from) as usize).min(data.len());
-                dst[..hi - lo].copy_from_slice(&data[lo..hi]);
+        for made in &self.made {
+            let ranges = made.ranges();
+            let at = ranges.partition_point(|(s, n)| (s + n) * bs <= offset);
+            for (i, &(s, n)) in ranges.iter().enumerate().skip(at) {
+                let (from, to) = (s * bs, (s + n) * bs);
+                if from >= end {
+                    break;
+                }
+                let data = made.bytes(i)?;
+                let (a, b) = (from.max(offset), to.min(end));
+                let dst = &mut buf[(a - offset) as usize..(b - offset) as usize];
+                dst.fill(0);
+                let lo = (a - from) as usize;
+                if lo < data.len() {
+                    let hi = ((b - from) as usize).min(data.len());
+                    dst[..hi - lo].copy_from_slice(&data[lo..hi]);
+                }
             }
         }
         Ok(())
