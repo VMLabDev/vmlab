@@ -1472,6 +1472,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6 8", "01100010")
             .dest(Dalu, DEST1)
             .imm("imm", "16:31")
+            // G518 (card #3046, TR, Q9 = O1): bit 46 of the 6-byte form, as
+            // that of `mov` is (G39), in our own fragment shaders that write
+            // a constant channel.
+            .unread("46")
             .done(),
         Spec::new(Op::Ldimm32, "ldimm", (6, 8))
             .exact("0:6 8", "11100010")
@@ -2613,6 +2617,17 @@ mod tests {
         // After another instruction the same bit is still unknown.
         let e = decode_one(&hex(&format!("3800{ldimm}")), 2).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_ldimm16_is_taken_unread_at_any_offset() {
+        // G518 (card #3046, Q9 = O1), mark TR: seen on the first instruction
+        // of our own fragment shaders `varying_*` and after it in
+        // `keep_one_*` (`hv/scripts/macos-m1-pictures`), as Apple's compiler
+        // makes them. No public source names it. The word is our own: the
+        // 6-byte form of `ldimm r0l, 0` with that bit set. Bit 47 stays
+        // refused.
+        taken_unread("628000000000", "628000000040", "628000000080", 47);
     }
 
     #[test]
