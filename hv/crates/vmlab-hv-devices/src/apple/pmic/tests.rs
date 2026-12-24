@@ -183,6 +183,57 @@ fn an_alarm_that_is_set_in_the_past_does_not_fire() {
     assert!(!pmic.alarm_fires());
 }
 
+/// Card #3118: an alarm whose second passes while the machine is awake has
+/// its event and wakes no later sleep. One that passes while the guest goes
+/// to sleep still wakes it.
+#[test]
+fn an_alarm_that_passes_in_a_machine_that_is_awake_wakes_no_later_sleep() {
+    let (clock, time) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 + 10;
+    pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    pmic.alarm_passes();
+    *time.lock().unwrap() = NOW + Duration::from_secs(11);
+    pmic.alarm_passes();
+    assert_eq!(
+        pmic.bus_read(RTC_ALARM_CTRL, 1),
+        vec![RTC_ALARM_ENABLE | 1],
+        "a second late: the guest may be on its way down"
+    );
+    let saved = pmic.save_state().unwrap();
+    assert!(pmic.alarm_fires());
+    pmic.restore_state(&saved).unwrap();
+    *time.lock().unwrap() = NOW + Duration::from_secs(10 + ALARM_KEPT_SECONDS);
+    pmic.alarm_passes();
+    let event = RTC_ALARM_ENABLE | RTC_ALARM_FIRED | 1;
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![event]);
+    assert!(!pmic.alarm_fires(), "the next sleep goes on");
+    let next = second + 20;
+    pmic.bus_write(RTC_ALARM, &next.to_le_bytes());
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    *time.lock().unwrap() = NOW + Duration::from_secs(30);
+    assert!(pmic.alarm_fires(), "the next alarm wakes it");
+}
+
+/// Card #3118: `rtc-macsmc.c` writes 1 to the interrupt mask to keep the
+/// alarm quiet, and 0 when it sets one.
+#[test]
+fn a_masked_alarm_has_its_event_and_wakes_nothing() {
+    for masked in [false, true] {
+        let (clock, time) = clock(NOW);
+        let mut pmic = Pmic::new("apple/pmic", clock);
+        let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 + 10;
+        pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+        pmic.bus_write(RTC_IRQ_MASK, &[u8::from(masked)]);
+        pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+        *time.lock().unwrap() = NOW + Duration::from_secs(10);
+        assert_eq!(pmic.alarm_fires(), !masked);
+        let event = RTC_ALARM_ENABLE | RTC_ALARM_FIRED | 1;
+        assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![event]);
+    }
+}
+
 #[test]
 fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
     let (clock, _) = clock(NOW);
