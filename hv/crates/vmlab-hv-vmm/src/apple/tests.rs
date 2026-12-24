@@ -4004,6 +4004,42 @@ mod p2_z22 {
         }
     }
 
+    /// Card #3105: a pause at the moment of the sleep waits until the
+    /// machine is suspended. Between the two the machine would be paused
+    /// with every CPU off, and nothing would start one again.
+    #[test]
+    fn a_pause_at_the_moment_of_the_sleep_leaves_a_machine_that_wakes() {
+        use vmlab_hv_proto::control::RunState;
+        let mut program = load(0, map::PMGR_MINI + s2r::TIMER);
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(true));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let handle = crate::vm::VmHandle::from_shared(shared.clone());
+        handle.resume().unwrap();
+        run_to_wfi(&assembled, 64);
+        let mut pause = None;
+        assert!(shared.suspend_guest_when(|| {
+            let down = virt.power_down(virt.apple.as_ref().unwrap());
+            let handle = crate::vm::VmHandle::from_shared(shared.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            pause = Some(std::thread::spawn(move || {
+                tx.send(()).unwrap();
+                handle.pause()
+            }));
+            rx.recv().unwrap();
+            // Time for a pause that does not wait.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            down
+        }));
+        assert_eq!(pause.unwrap().join().unwrap(), Ok(RunState::Suspended));
+        assert!(!virt.powered(0));
+        assert_eq!(handle.resume().unwrap(), RunState::Running);
+        assert!(virt.powered(0), "the wake starts the first CPU");
+    }
+
     /// Card #3095: an armed timer waits for a core that still runs.
     #[test]
     fn the_armed_timer_waits_for_a_core_that_keeps_its_state() {

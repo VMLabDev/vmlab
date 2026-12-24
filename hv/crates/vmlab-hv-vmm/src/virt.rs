@@ -1728,7 +1728,7 @@ impl Virt {
     /// each that is on is on its way down. A wake on another thread takes
     /// the timer back before it powers the first CPU, so this never puts a
     /// machine that wakes to sleep again.
-    fn power_down(&self, apple: &crate::apple::Peripherals) -> bool {
+    pub(crate) fn power_down(&self, apple: &crate::apple::Peripherals) -> bool {
         let mut powered = self.powered.lock();
         let down = apple.sleeps(&powered);
         if down {
@@ -1809,10 +1809,8 @@ impl Virt {
                 shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown));
             } else if events.reset {
                 shared.request_reset();
-            } else if events.sleep && shared.status() == RunState::Running && self.power_down(apple)
-            {
-                log::info!("apple: the chip powers down, and RAM stays on");
-                shared.suspend_guest();
+            } else if events.sleep && shared.suspend_guest_when(|| self.power_down(apple)) {
+                log::info!("apple: the chip is powered down, and RAM stays on");
             }
         }
         if let (Some(console), Some(uart)) = (&self.console, &self.uart) {
