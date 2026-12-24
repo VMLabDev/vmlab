@@ -1913,6 +1913,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G23 of YC6 (TR, Q4 = O1): bit 23, between the samples' high
             // bit and the format, in the background programs Apple's
             // driver made for the window server's passes and for ours.
+            // What it does is read by the run of such a program, not here
+            // (G473, `eot::tile_store_register`).
             .unread("23")
             .done(),
     ]);
@@ -1992,12 +1994,23 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.push(
         Spec::new(Op::Imgw, "imgw", (6, 8))
             .exact("0:7", "11110001")
+            // G550 (card #3058, TR): bit 46, which Mesa's table holds at 1
+            // with no name and applegpu lists in an unnamed field. Apple's
+            // compiler clears it at the first write of a value of which a
+            // component comes from `ld_tile` or `iter`. No effect seen: our
+            // own shaders on an M1, with that bit alone flipped both ways,
+            // wrote the same texels. 0 of 15,728,640 were wrong in each of
+            // eight shaders, all 65,536 half values gave the same rgba16f,
+            // rgba8 and rgb10a2, discards and edges the same texels, and
+            // overlapping draws came out of order as often in both states.
+            // What it is for (a hint, perhaps) is not known.
+            .unread("46")
             .src(Pbesource, "9:14 56:57 8")
             .src(Heap, "48:52 39")
             .src(Texture, "32:37 62:63 38:39")
             .src(Coord, "16:21 58:59 22 47")
             .src(Uvs, "24:29 60:61 31")
-            .exact("23 43 46", "111")
+            .exact("23 43", "11")
             .enumerated("dim", DIM, "40:42 55")
             .flag("rtz", "53")
             .enumerated("coherency", COHERENCY, "44:45")
@@ -3028,6 +3041,29 @@ mod tests {
         // `smpi`, in which no run showed the bit clear, does not take it.
         assert!(decode_one(&hex("7101400000e20100"), 0).is_ok());
         assert!(decode_one(&hex("7101400000a20100"), 0).is_err());
+    }
+
+    #[test]
+    fn an_imgw_with_bit_46_clear_is_that_imgw() {
+        // G550 (card #3058), mark TR: `imgw r0l_r0h_r1l_r1h, ts0, r2_r3, 0,
+        // 2d, rtz` of our own fragment function that writes the colour of
+        // its pixel into a texture. The compiler clears the bit there and
+        // sets it for a value that the shader computed. Bit 54 stays
+        // refused.
+        taken_unread(
+            "f1808480004a2000",
+            "f1808480000a2000",
+            "f1808480004a6000",
+            54,
+        );
+        // Bits 23 and 43 did not change in any shader, so they stay needed.
+        assert!(decode_one(&hex("f1800480000a2000"), 0).is_err());
+        assert!(decode_one(&hex("f180848000022000"), 0).is_err());
+        // `imgwblk`, in which no run showed the bit clear, needs it.
+        let mut block = imgwblk(0x0a);
+        assert!(decode_one(&block, 0).is_ok());
+        block[5] &= !0x40;
+        assert!(decode_one(&block, 0).is_err());
     }
 
     #[test]

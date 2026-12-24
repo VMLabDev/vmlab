@@ -5013,3 +5013,85 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   sides `--cpus` with cores of one L3.
 - **Sources.** The TLB of this crate and the rustdoc of the JIT. No QEMU
   source, no Arm ASL, XML or pseudocode, no Unicorn.
+
+## Card #3048 (2026-12-23): fewer misses of the jump cache and of the fast TLB
+
+- **The finding.** In a macOS boot to the login window compiled code left its
+  path mostly for two reasons: a miss of the jump cache (3.8 for each 1,000
+  guest instructions) and a miss of the fast TLB (4.7). Interrupt checks and
+  changes of the address space are less than 0.1. The jump cache was too small,
+  gave one PC one place whatever the address space, and was emptied by changes
+  that left its entries true.
+- **The change.**
+  - The jump cache has 16,384 entries, and the place of a PC depends on the
+    address space (`Jit::spread_jump_spaces`). riscv64 has the size and not
+    the spread, because `drop_jump_page` looks at the places of one page.
+  - A new table base under the ASID of now keeps the jump cache, as it keeps
+    the TLB: a `TLBI` drops what the guest changed. A `TLBI` by range of more
+    than 512 pages drops its own pages from the jump cache. A write of a
+    permission register of SPRR empties it only when a right to execute moves,
+    at the privileged level, its guarded state or EL0.
+  - The filter of card #2990 is a count for each mapping, with the sixteenths
+    of the cache that got entries of it. A `TLBI` of a page of code looks at
+    those and not at every entry.
+  - Each table of the fast TLB has 1,024 entries.
+- **The proof.** `tests/jump_tlbi.rs` has a long range, and a new table base
+  under the same ASID followed by the `TLBI` of that ASID, on the JIT and in
+  the interpreter. `mmu::tests::new_rights_empty_the_jump_cache_when_one_to_execute_moves`
+  covers each half of the SPRR rule in both guarded states. In
+  `vmlab-hv-tcg-jit` the model test of 3,000 rounds runs with the places spread
+  and not, with ranges of up to 2^22 pages, and checks at its end that no count
+  is left. A Linux boot and its load with `VMLAB_HV_JIT_CHAIN=verify` had no
+  mismatch.
+- **What did not work.** One word of 64 bits for each group of 64 places, in
+  place of the filter: the words fill, each `TLBI` looked at 115 of the 256
+  groups, and the load of many processes took 1,334 G host instructions
+  against 613 G. 32,768 entries miss 12 % less than 16,384 and gave the same
+  share of the dispatch.
+- **The numbers** are in
+  `hv/docs/plans/phase-macos-m1/reports/card-3048.md`.
+- **Sources.** The TLB of this crate, the rustdoc of the JIT, and the module
+  text of `gxf.rs` for SPRR. No QEMU source, no Arm ASL, XML or pseudocode, no
+  Unicorn.
+
+## Card #3062 (2026-12-24): a vCPU that panics inside its run loop
+
+- **The question.** `Cpu::run` marks the CPU as running, calls `run_inner`,
+  and clears the mark after it. A panic in `run_inner` leaves the mark, and
+  another CPU that posts mail then waits in `Side::broadcast` without end
+  (card #1580 met this in a test process).
+- **The answer.** In `vmlab-hv` the wait ends with the process, so the core
+  is unchanged. `main` calls `diagnostics::report::configure` before it
+  builds the machine, and that sets a panic hook for the whole process. The
+  hook runs on the thread that panics, before anything unwinds: it sends the
+  event `exiting` with the reason `panic`, writes the crash report, and ends
+  the process with exit code 3. A CPU that spins does not hold up the exit.
+- **What the hook can wait for.** It reads the state of the machine with
+  `try_lock`, the control socket has a write timeout of 1 s, and the last
+  lines of the log have 5 s and the output files 10 s. No code of `vmlab-hv`
+  replaces the hook or raises a panic that passes it by (`resume_unwind` is
+  in tests only). A panic inside the hook aborts the process.
+- **Compiled code.** A helper that compiled code calls is `extern "sysv64"`,
+  and a panic cannot unwind out of it. The hook runs before that, so the
+  process ends in the same way. Without the hook it aborts.
+- **Devices.** A plain device access takes the CPU out of its loop
+  (`Quiesce`), so a panic in the device leaves no mark. The device read of
+  an exclusive load does not, and the test panics there.
+- **The other cores.** A riscv64 hart has no mailbox and waits for no other
+  hart: `sfence.vma` is local, and the guest sends its own interrupts. No
+  machine runs the x86 core of `vmlab-hv-tcg` on a vCPU thread. KVM vCPUs do
+  not wait for each other in the process. The hook covers the threads of all
+  of them.
+- **The tests**, in `vmlab-hv-vmm`, `vcpu::emulated_tests`:
+  `a_panic_inside_the_run_loop_ends_the_process` starts a process with the
+  hook and two vCPUs, one of which sends `TLBI VMALLE1IS` again and again
+  while the other panics with its mark set. It asks for exit code 3, the
+  thread `vcpu-1` and the crash report, in the interpreter and with the JIT.
+  The ignored control `without_the_panic_hook_the_other_vcpu_waits` runs the
+  same process without the hook: the thread of the panic ends, and the other
+  vCPU makes no round for a second. The process of both has a time limit of
+  60 s of its own.
+- **What stays.** A process that runs `Cpu` on threads and has no such hook,
+  as the tests and examples of this crate, can still wait without end after
+  a panic. Its author has to end the loop of the CPU that is gone, as the
+  test of card #1580 does.

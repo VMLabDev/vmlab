@@ -52,6 +52,7 @@ fn job(cases: u32) -> (GuestMemory, UserVm, Fragment, Vec<Target>, Tilebuffer) {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let at = VA + (16 << 20);
     let target = Target::plain(0, Format::Rgba8Unorm, Layout::GpuTiled, 8, 8, at);

@@ -264,6 +264,24 @@ impl Sprr {
         };
         rights | EL_RIGHTS[field(self.user, index)] << 3
     }
+
+    /// The right to execute of each index, and no other right: a byte for
+    /// each with that of the privileged level, of its guarded state and of
+    /// EL0, whichever state is the one of now. Two values that agree here
+    /// differ only in what may be read and written (card #3048).
+    pub fn executable(&self) -> [u8; 16] {
+        std::array::from_fn(|index| {
+            let privileged = field(self.privileged, index);
+            let user = field(self.user, index);
+            [
+                EL_RIGHTS[privileged],
+                GL_RIGHTS[privileged],
+                EL_RIGHTS[user],
+            ]
+            .iter()
+            .fold(0, |bits, rights| bits << 1 | rights >> 2 & 1)
+        })
+    }
 }
 
 /// The registers of one guarded level that the instructions and the
