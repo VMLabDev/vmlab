@@ -41,6 +41,7 @@ fn access_size(code: Code) -> Option<(u8, bool)> {
         Code::Store8 => (8, true),
         Code::LoadPair => (16, false),
         Code::StorePair => (16, true),
+        Code::Zero => (ZERO_BYTES, true),
         _ => return None,
     })
 }
@@ -49,10 +50,18 @@ fn access_size(code: Code) -> Option<(u8, bool)> {
 /// it, and the access leaves the block.
 fn access(op: &Op, frame: &mut [u64], ram: &mut [u8]) -> bool {
     let (bytes, store) = access_size(op.code).expect("an access");
-    let Some(offset) = offset_of(frame[usize::from(op.a)], bytes) else {
+    let mut address = frame[usize::from(op.a)];
+    if op.code == Code::Zero {
+        address &= !63;
+    }
+    let Some(offset) = offset_of(address, bytes) else {
         return false;
     };
     let part = &mut ram[offset..offset + usize::from(bytes)];
+    if op.code == Code::Zero {
+        part.fill(0);
+        return true;
+    }
     if bytes == 16 {
         // A pair: the result in `dst` and the word after it, the value in
         // `b` (low) and `dst` (high).
@@ -275,6 +284,10 @@ unsafe extern "sysv64" fn thunk(env: *mut c_void, index: u64, _block: *mut c_voi
                 assert!(store);
                 assert_eq!(offset_of(va, bytes).map(|at| at / 4096), Some(WATCHED_PAGE));
                 env.watched += 1;
+                return 0;
+            }
+            LOGGED if op.code == Code::Zero => {
+                env.logged.push((va, bytes, 0, store));
                 return 0;
             }
             LOGGED => {
@@ -965,6 +978,7 @@ fn random_block_with(random: &mut Random, count: usize, memory: Memory) -> Block
                     condition: None,
                     registers,
                     fence: false,
+                    state: None,
                 });
             }
             1 => {
@@ -1301,6 +1315,7 @@ fn lazy_conditions_run_their_forms_inline_and_call_for_other_kinds() {
                     condition: Some(lazy),
                     registers: None,
                     fence: false,
+                    state: None,
                 }];
                 let block = Block {
                     generics: Vec::new(),
@@ -1368,6 +1383,7 @@ fn a_lazy_condition_for_another_code_is_a_call() {
             condition: Some(lazy),
             registers: None,
             fence: false,
+            state: None,
         }],
         leaves: Vec::new(),
         inputs: vec![(word(1), 0), (word(2), 1), (word(3), 2)],
@@ -2701,6 +2717,55 @@ fn an_access_with_the_rights_of_the_lower_level_looks_up_the_user_tables() {
     assert_eq!(run(&mut jit, &plain, &mut ram, tables), (DONE, 2, 2, 0));
 }
 
+/// `Code::Zero` clears the aligned block of 64 bytes of its address, and no
+/// other byte: inline where the page hits, also for an address in the last
+/// bytes of the page, and through the thunk where it misses (card #3123).
+/// A watched page asks the thunk once after the write, and a CPU that keeps
+/// its accesses is told of each.
+#[test]
+fn a_zeroed_block_is_inline_where_its_page_hits() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let page = RAM + 4096 * WATCHED_PAGE as u64;
+    for (address, memory, watched) in [
+        (RAM + 0x1040, Memory::Inline, 0),
+        (RAM + 0x1fff, Memory::Inline, 0),
+        (page + 0x47, Memory::Inline, 1),
+        (RAM + 0x1081, Memory::Logged, 0),
+    ] {
+        let zero = Op {
+            code: Code::Zero,
+            aux: 0,
+            dst: 0,
+            a: 1,
+            b: 0,
+            imm: 0,
+        };
+        let block = access_block(vec![zero], vec![0, address], 1, memory);
+        let start = pattern(&mut Random(9));
+        let mut expected = start.clone();
+        let at = ((address - RAM) & !63) as usize;
+        expected[at..at + 64].fill(0);
+        let ops = block.ops.clone();
+        let empty = tlb::EMPTY_TABLE.as_ptr();
+        let mut ram = start.clone();
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, empty, empty);
+        assert_eq!(ran, (DONE, 1, 1, 0), "{address:#x}: a miss");
+        assert!(ram == expected, "{address:#x}: a miss");
+        let mut ram = start;
+        let offset = (address - RAM) as usize & !0xfff;
+        let watch = AtomicU32::new(watched);
+        let watch_at = &watch as *const AtomicU32 as usize;
+        let host = ram.as_ptr() as usize + offset;
+        let mut tlb = FastTlb::new();
+        tlb.fill(1, true, address, host, watch_at, offset as u64, 12, false);
+        let writes = tlb.table(1, true);
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, empty, writes);
+        let asked = u64::from(watched) + u64::from(memory == Memory::Logged);
+        assert_eq!(ran, (DONE, asked, 0, watched.into()), "{address:#x}: a hit");
+        assert!(ram == expected, "{address:#x}: a hit");
+    }
+}
+
 #[test]
 fn a_store_into_a_watched_page_tells_the_thunk_after_its_write() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
@@ -2812,6 +2877,7 @@ fn a_direct_call_runs_its_function_and_not_the_thunk() {
         condition: None,
         registers: None,
         fence: false,
+        state: None,
     };
     let block = Block {
         ops: vec![Op {
@@ -2894,6 +2960,110 @@ fn a_fence_effect_is_inline_and_calls_nothing() {
     assert_eq!((ran.thunk_calls, ran.direct_calls), (0, 0));
 }
 
+/// An effect with `Effect::state` is a load of the state in place, one word
+/// or a shifted byte of it (card #3123): no thunk call and no direct call,
+/// and the words live across it keep their values. One that does not fit
+/// the words that the call writes calls as before.
+#[test]
+fn a_state_load_is_inline_and_calls_nothing() {
+    for (bytes, shift, writes, value, calls) in [
+        (8, 0, vec![3], 0x5678_9abc_def0, 0),
+        (1, 6, vec![3], 0xf0 << 6, 0),
+        (8, 0, vec![3, 4], 0, 1),
+    ] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let fits = writes.len() == 1;
+        let load = Effect {
+            reads: vec![1, 2],
+            writes,
+            direct: Some((direct as Thunk as usize as u64, 0)),
+            state: Some(StateAccess::Load {
+                // The slot 2.
+                offset: 32,
+                bytes,
+                shift,
+            }),
+            ..Effect::default()
+        };
+        let op = |code, dst, a, b| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm: if code == Code::Call { 0 } else { u64::MAX },
+        };
+        let block = Block {
+            ops: vec![op(Code::Call, 0, 0, 0), op(Code::Add, 5, 3, 1)],
+            generics: Vec::new(),
+            frame: vec![0; 6],
+            calls: vec![load],
+            leaves: Vec::new(),
+            inputs: vec![(word(1), 1), (word(2), 2)],
+            outputs: vec![(0, word(5)), (3, word(3))],
+            memory: Memory::Thunk,
+            narrow: 0,
+        };
+        let slots = [0, 0x1234, 0x5678_9abc_def0, 7];
+        let mut got = slots;
+        let mut ram = vec![0u8; PAGES * 4096];
+        let ran = compiled_on(&mut jit, &block, &mut got, 10, &mut ram, None);
+        assert_eq!(ran.code, DONE);
+        assert_eq!((ran.thunk_calls, ran.direct_calls), (0, calls));
+        if fits {
+            assert_eq!((got[3], got[0]), (value, value + 0x1234));
+        }
+    }
+}
+
+/// An effect with `StateAccess::Store` stores its word in place and calls
+/// nothing (card #3123, G825), with the word in a register or in its slot.
+/// One whose word the call does not read calls as before.
+#[test]
+fn a_state_store_is_inline_and_calls_nothing() {
+    for (value, stored, calls) in [(1, 0x1234, 0), (2, 0x5678_9abc_def0, 0), (3, 7, 1)] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let store = Effect {
+            reads: vec![1, 2],
+            writes: vec![4],
+            direct: Some((direct as Thunk as usize as u64, 0)),
+            state: Some(StateAccess::Store {
+                // The slot 3.
+                offset: 48,
+                value,
+            }),
+            ..Effect::default()
+        };
+        let op = |code, dst, a, b| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm: if code == Code::Call { 0 } else { u64::MAX },
+        };
+        let block = Block {
+            ops: vec![op(Code::Call, 0, 0, 0), op(Code::Add, 5, 1, 2)],
+            generics: Vec::new(),
+            frame: vec![0; 6],
+            calls: vec![store],
+            leaves: Vec::new(),
+            inputs: vec![(word(1), 1), (word(2), 2)],
+            outputs: vec![(0, word(5))],
+            memory: Memory::Thunk,
+            narrow: 0,
+        };
+        let mut got = [0, 0x1234, 0x5678_9abc_def0, 7];
+        let mut ram = vec![0u8; PAGES * 4096];
+        let ran = compiled_on(&mut jit, &block, &mut got, 10, &mut ram, None);
+        assert_eq!(ran.code, DONE);
+        assert_eq!((ran.thunk_calls, ran.direct_calls), (0, calls));
+        if calls == 0 {
+            assert_eq!((got[3], got[0]), (stored, 0x1234 + 0x5678_9abc_def0));
+        }
+    }
+}
+
 /// A helper call with `Effect::registers` takes six words in the argument
 /// registers and gives two in RAX and RDX, with no thunk and no direct
 /// call (3e DESIGN.md J13), while other words stay live in the registers
@@ -2917,6 +3087,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 results: if fits { vec![7, 8] } else { vec![7, 9] },
             }),
             fence: false,
+            state: None,
         };
         // Words 1 to 6 are read again after the call, from the registers
         // that the allocator gave them.

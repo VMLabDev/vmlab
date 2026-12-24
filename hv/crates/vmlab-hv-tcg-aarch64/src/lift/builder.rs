@@ -15,7 +15,7 @@ use vmlab_hv_tcg_ir::native::regfile::Writeback;
 use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, Operation, ScalarId, ScalarType, Unary};
 
 /// A PSTATE field that `MSR` writes with an immediate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PstateField {
     SpSel,
     DaifSet,
@@ -232,6 +232,8 @@ pub struct Builder {
     current: [Option<ScalarId>; slot::COUNT],
     written: [bool; slot::COUNT],
     context: Context,
+    /// The context after the block, when it ends at its last instruction.
+    onward: Context,
     /// The address of the instruction that is being lifted.
     pc: u64,
     /// The address of the first instruction of the block.
@@ -336,6 +338,7 @@ impl Builder {
             current: [None; slot::COUNT],
             written: [false; slot::COUNT],
             context,
+            onward: context,
             pc,
             entry: pc,
             branch: None,
@@ -481,6 +484,21 @@ impl Builder {
     /// is lifted for.
     pub fn context(&self) -> Context {
         self.context
+    }
+
+    /// The context that the end of the block leaves in: that of the block,
+    /// but for PSTATE.SP after `select_sp`.
+    pub fn onward(&self) -> Context {
+        self.onward
+    }
+
+    /// Give PSTATE.SP the value `sp_sel` (`MSR SPSel, #imm` above EL0). The
+    /// instruction that calls this ends the block: what follows is lifted
+    /// for another context.
+    pub fn select_sp(&mut self, sp_sel: bool) {
+        let value = self.imm(64, sp_sel.into());
+        self.call_ordered(64, &crate::stored::SELECT_SP, &[value]);
+        self.onward.sp_sel = sp_sel;
     }
 
     // --- slots -----------------------------------------------------------
@@ -1333,6 +1351,24 @@ impl Builder {
             error,
         });
         result
+    }
+
+    /// Zeros in the aligned block of `ZERO_BYTES` bytes that holds
+    /// `address`: `DC ZVA`. The event is a store of that size, whose value
+    /// is the word 0.
+    pub fn zero_block(&mut self, address: ScalarId) {
+        let value = self.imm(64, 0);
+        let error = self.abort_exit();
+        self.block.events.push(Event::WriteMemory {
+            address,
+            value,
+            bytes: vmlab_hv_tcg_jit::ZERO_BYTES,
+            exclusive: false,
+            result: None,
+            error,
+            // As for a store.
+            invalidated: error,
+        });
     }
 
     fn write_event(

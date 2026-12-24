@@ -365,6 +365,8 @@ pub fn random_slide() -> u64 {
 pub fn entry_state(state: &mut State) {
     state.gxf.sprr_config = gxf::config::EN;
     state.gxf.gxf_config = gxf::GXF_EN;
+    // The context of a block names both.
+    state.refresh();
 }
 
 #[cfg(test)]

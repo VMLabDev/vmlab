@@ -206,6 +206,18 @@ pub struct Context {
     /// can trap a register there, so a block reads none inside itself
     /// that one could trap (`sysreg::hyp_trappable`).
     pub guest: bool,
+    /// SPRR is on, and GXF is, on a model with them (`crate::gxf`): their
+    /// registers are then words of the state that a block reads inside
+    /// itself (`crate::stored`, card #3123).
+    pub sprr: bool,
+    pub gxf: bool,
+    /// `DC ZVA` runs at this level: SCTLR.DZE allows it at EL0, and in a
+    /// guest HCR_EL2.TDZ does not trap it. A block then clears the memory
+    /// itself (card #3123).
+    pub zva: bool,
+    /// `State::apctl` holds the register: a block then reads it inside
+    /// itself (card #3123).
+    pub apctl: bool,
 }
 
 impl Context {
@@ -291,6 +303,9 @@ pub struct State {
     /// `apple-m1` (phase macos-m1, card #2836, S27), and whoever sets it
     /// calls `refresh_pac`. Off after a reset, and on every other model.
     pub pac_el0_enables: bool,
+    /// What `APCTL_EL1` of `apple-m1` reads as, while `Context::apctl` is
+    /// set (`set_apctl`). The machine holds the register.
+    pub apctl: u64,
     /// The system registers.
     pub system: System,
 }
@@ -324,6 +339,10 @@ impl State {
                 lse2: false,
                 naa: false,
                 guest: false,
+                sprr: false,
+                gxf: false,
+                zva: false,
+                apctl: false,
             },
             daif: 0xf,
             il: false,
@@ -339,6 +358,7 @@ impl State {
             amx: crate::amx::Amx::default(),
             serror: false,
             pac_el0_enables: false,
+            apctl: 0,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -358,7 +378,8 @@ impl State {
 
     /// Bring the part of the context that follows from the system registers
     /// up to date. Whoever changes the level, CPACR_EL1, TCR_EL1, or on a
-    /// model with EL2 HCR_EL2 and the registers of EL2, calls this.
+    /// model with EL2 HCR_EL2 and the registers of EL2, or SPRR_CONFIG_EL1
+    /// and GXF_CONFIG_EL1, calls this.
     pub fn refresh(&mut self) {
         let host = self.host();
         let regs = &self.system.regs;
@@ -394,7 +415,24 @@ impl State {
         self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
         self.context.naa = self.context.lse2 && sctlr & crate::sysreg::sctlr::NAA != 0;
         self.context.guest = !host && self.has_el2();
+        let gxf = crate::gxf::present(self);
+        self.context.sprr = gxf && self.gxf.sprr_on();
+        self.context.gxf = gxf && self.gxf.gxf_on();
+        // The rule of `exec::operation` and `exec::hyp_traps_operation`.
+        let trapped = self.context.guest && self.system.regs[reg::HCR_EL2] & sysreg::HCR_TDZ != 0;
+        let allowed = self.context.el != 0 || sctlr & crate::sysreg::sctlr::DZE != 0;
+        self.context.zva = allowed && !trapped;
         self.refresh_pac();
+    }
+
+    /// The machine read or wrote its `APCTL_EL1`, which holds `value`: from
+    /// now on compiled code reads it from here. Each access that the machine
+    /// serves calls this. The register belongs to one CPU and no other
+    /// writes it. A new state, after a reset or a restore, holds no value,
+    /// and its first read goes to the machine.
+    pub fn set_apctl(&mut self, value: u64) {
+        self.apctl = value;
+        self.context.apctl = true;
     }
 
     /// Bring the copies of the keys of pointer authentication and of their
@@ -605,6 +643,7 @@ impl PartialEq for State {
             && self.gxf == other.gxf
             && self.amx == other.amx
             && self.pac_el0_enables == other.pac_el0_enables
+            && self.apctl == other.apctl
             && self.system == other.system
     }
 }
@@ -721,6 +760,10 @@ mod tests {
             lse2: false,
             naa: false,
             guest: false,
+            sprr: false,
+            gxf: false,
+            zva: false,
+            apctl: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);
