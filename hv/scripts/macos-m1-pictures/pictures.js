@@ -172,6 +172,7 @@ function texture(f, w, h, o = {}) {
   const d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F[f], w, h || w, !!o.mips);
   d.usage = o.usage || 5; d.storageMode = o.storage === undefined ? 2 : o.storage;
   if (o.samples) { d.textureType = 4; d.sampleCount = o.samples; }
+  if (o.layers) { d.textureType = 3; d.arrayLength = o.layers; }
   const t = o.surface ? dev.newTextureWithDescriptorIosurfacePlane(d, o.surface, o.plane || 0) : dev.newTextureWithDescriptor(d);
   if (t.isNil()) throw Error("no texture of " + f);
   return t;
@@ -211,6 +212,7 @@ function pass(c, targets, draws, o = {}) {
   const d = $.MTLRenderPassDescriptor.renderPassDescriptor;
   targets.forEach(([t, , stored = true], i) => {
     const a = d.colorAttachments.objectAtIndexedSubscript(i); a.texture = t; a.loadAction = o.load && !i ? 1 : 2; a.storeAction = stored ? 1 : 0;
+    if (o.slice) a.slice = o.slice;
     if (o.resolve) { a.resolveTexture = o.resolve; a.storeAction = 2; }
     send(a, "setClearColor:", [f64(...(i ? [0, 0, 0, 0] : o.clear || CLEAR))]);
   });
@@ -218,6 +220,7 @@ function pass(c, targets, draws, o = {}) {
   if (o.scissor) send(e, "setScissorRect:", [u64(...o.scissor)]);
   for (const w of draws) {
     e.setRenderPipelineState(pipeline(w.v || "v_full", w.f, targets.map(t => t[1]), { blend: w.blend, samples: o.samples, vertex: w.vertex }));
+    if (w.scissor) send(e, "setScissorRect:", [u64(...w.scissor)]);
     (w.textures || []).forEach((t, i) => e.setFragmentTextureAtIndex(t, i));
     if (w.constants) e.setFragmentBytesLengthAtIndex(w.constants.bytes, w.constants.length, 0);
     if (w.corners) e.setVertexBytesLengthAtIndex(w.corners.bytes, w.corners.length, 0);
@@ -334,6 +337,14 @@ S.kernel_blur = () => {
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
 for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
   S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
+// One picture of an array of 64, read through a view of a single picture. Each picture of the array has another colour
+for (const f of ["bgra8", "rgba16f"]) S["view_of_array_" + f] = () => {
+  const t = texture(f, 64, 64, { layers: 64, usage: 21 }), out = shared("rgba16f", 64);
+  const view = n => t.newTextureViewWithPixelFormatTextureTypeLevelsSlices(F[f], 2, $.NSMakeRange(0, 1), $.NSMakeRange(n, 1));
+  const each = [0, 1, 5, 6, 40, 63];
+  commands(c => { for (const n of each) pass(c, [[t, f]], [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([n / 64, 1 - n / 64, 0.25, 1].map(half))) }], { slice: n }); });
+  commands(c => pass(c, [[out, "rgba16f"]], each.map((n, i) => ({ f: "f_near", textures: [view(n)], scissor: [(i % 3) * 21, i > 2 ? 32 : 0, 21, 32] })))); return read(out, "rgba16f", 64, 64);
+};
 // A kernel fills a picture that the GPU keeps in a layout of its own, and a draw reads it: the whole picture, a corner of one
 // that a pass drew, a part of a drawn picture copied into a new one, and the same with each step in a command buffer of its own
 for (const f of ["bgra8", "rgba16f"]) {
