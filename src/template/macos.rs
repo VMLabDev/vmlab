@@ -511,8 +511,9 @@ pub const OS_MEMBER: &str = "096-63007-081.dmg";
 /// identity's `Cryptex1,SystemOS`, an APFS container with one sealed volume
 /// and no partition table, deflated in the zip.
 /// The dyld shared cache of macOS 13 is in it and not on the system
-/// volume, and the composer puts it on the system volume (card MC12e,
-/// #2793, stop S13; names and sizes in MC12e of `MC6-REPORT.md`).
+/// volume: the guest attaches the image, and only for a user's image
+/// without the ticket of the board does the composer put the cache on the
+/// system volume (card MC12e, #2793, stop S13; card #3100).
 pub const OS_CRYPTEX_MEMBER: &str = "096-62994-081.dmg";
 
 /// The members of the restore image that hold the two cryptexes, and the
@@ -535,8 +536,8 @@ pub const CRYPTEXES: CryptexMembers<'static> = CryptexMembers {
 };
 
 /// The size of a macOS template's disk when the definition names none.
-/// The system volume with the dyld shared cache of the OS cryptex on it
-/// does not fit a disk of 20 GiB (card MC12e, measured on the build).
+/// The form with the dyld shared cache on the system volume does not fit a
+/// disk of 20 GiB (card MC12e, measured on the build).
 pub const DEFAULT_DISK: u64 = 40 << 30;
 
 /// The macOS version a disk is composed of (card MC12r): 13.5, the
@@ -879,7 +880,8 @@ pub struct Composed {
     /// The Preboot volume's directory of the volume group.
     pub preboot_dir: String,
     /// The files of the dyld shared cache on the system volume, each by
-    /// its name and its size in bytes; empty without an OS cryptex.
+    /// its name and its size in bytes; empty where the guest attaches the
+    /// OS cryptex, and without one.
     pub cache: Vec<(String, u64)>,
     /// The files of the cryptex's cache directory left out, each by its
     /// name and the reason.
@@ -983,8 +985,8 @@ fn fresh_uuids() -> disk::Uuids {
 /// work directory first. What the composer cannot read or refuses it names.
 /// With `plan.cryptexes`, the Preboot volume holds both cryptexes with the
 /// ticket of the board, as an install does (FB17). An image without the
-/// ticket is composed without them, and the words say so. The system
-/// volume gains the dyld shared cache of the OS cryptex in both cases.
+/// ticket is composed without them, and the words say so: then the system
+/// volume gains the dyld shared cache of the OS cryptex.
 pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Composed> {
     let mut file = File::open(ipsw)
         .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
@@ -1125,7 +1127,9 @@ fn compose_container(
     plan: &DiskPlan<'_>,
     out: &Path,
 ) -> Result<Composed> {
-    let cryptex = match taken.map(|t| &t.os) {
+    // Without the ticket the guest attaches no cryptex, so the system
+    // volume gains the dyld shared cache (S13).
+    let cryptex = match taken.filter(|t| t.rest.is_err()).map(|t| &t.os) {
         None => None,
         Some((name, file)) => Some(
             disk::user_container(file)
@@ -2037,6 +2041,9 @@ pub(crate) mod tests {
             preboot.lookup(&c, dir).unwrap();
         }
         assert!(disk::boot_volume(&file).unwrap().ticket.unwrap().is_ok());
+        // The guest attaches the OS cryptex, so the system volume has no
+        // copy of its dyld shared cache.
+        assert!(prepared.cache.is_empty(), "{:?}", prepared.cache);
 
         for lacks in [3, 5] {
             let mut some = extra.to_vec();

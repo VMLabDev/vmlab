@@ -19,7 +19,9 @@
 //! shared cache (`scdir_path` of `bsd/vm/vm_unix.c`). So the composer puts
 //! the files of that directory of the user's cryptex image into that
 //! directory of the system volume it makes again and seals (the design D3
-//! of MC12e in `MC6-REPORT.md`):
+//! of MC12e in `MC6-REPORT.md`). An image with the ticket of the board
+//! needs none of this: the guest attaches the cryptex itself (FB17, card
+//! #3100).
 //!
 //! - **The files** are every regular file of [`CACHE_DIR`] of the one
 //!   volume of the cryptex's container, and of [`DRIVERKIT_CACHE_DIR`],

@@ -127,7 +127,8 @@ pub struct Inputs<'a> {
     pub agent: &'a [u8],
     /// The container of the user's OS cryptex image, whose dyld shared
     /// cache the system volume gains ([`super::added`]; card MC12e, stop
-    /// S13); `None` for a system volume that holds its own.
+    /// S13); `None` for a system volume that holds its own, and where the
+    /// guest attaches the cryptex ([`Self::cryptexes`]).
     pub cryptex: Option<&'a dyn Source>,
     /// The two cryptexes with the ticket of the board, for the Preboot
     /// volume (FB17); `None` for a user's image without the ticket.

@@ -1484,7 +1484,9 @@ memory, entry 648.
   decode at each write of the disk. A compressed file with its data in
   the attribute (kind 9, 17,112 files) has no stream and no hash record:
   the boots met no complaint about one. D3 of MC12e (the dyld cache of
-  the OS cryptex as plain data) is not changed.
+  the OS cryptex as plain data) is used only for a user's image without
+  the ticket of the board, where the guest attaches no cryptex (card
+  #3100).
 
 ### B4 on paper: the image that is signed for one machine (MU17)
 
