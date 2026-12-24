@@ -57,6 +57,7 @@ pub mod pmic;
 pub mod pmp;
 pub mod regfile;
 pub mod rtkit;
+pub mod s2r;
 pub mod sart;
 pub mod sep;
 pub mod smc;

@@ -1159,19 +1159,45 @@ impl VmShared {
             SleepState::S4 | SleepState::S5 => {
                 self.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown))
             }
-            SleepState::S3 => {
-                let mut state = self.state.lock();
-                if *state == RunState::Running {
-                    *state = RunState::Suspended;
-                    drop(state);
-                    self.clock_running(false);
-                    self.kick_all();
-                    self.state_cv.notify_all();
-                    self.emit(Event::Suspend);
-                }
-            }
+            SleepState::S3 => self.suspend_guest(),
         }
         Some(sleep)
+    }
+
+    /// The guest went to sleep with its RAM kept; emits `suspend`.
+    pub(crate) fn suspend_guest(&self) {
+        let mut state = self.state.lock();
+        if *state == RunState::Running {
+            *state = RunState::Suspended;
+            drop(state);
+            self.clock_running(false);
+            self.kick_all();
+            self.state_cv.notify_all();
+            self.emit(Event::Suspend);
+        }
+    }
+
+    /// A device of the machine wakes the sleeping guest; emits `wakeup`.
+    pub(crate) fn wake_guest(&self) {
+        let mut state = self.state.lock();
+        if *state == RunState::Suspended {
+            *state = RunState::Running;
+            drop(state);
+            self.woken();
+        }
+    }
+
+    /// The state went from suspended to running: the machine follows.
+    fn woken(&self) {
+        self.clock_running(true);
+        if let Some(chipset) = self.chipset.lock().as_ref() {
+            chipset.lpc.lock().wakeup();
+        }
+        if let Some(virt) = self.virt.get() {
+            virt.wake(self);
+        }
+        self.state_cv.notify_all();
+        self.emit(Event::Wakeup);
     }
 
     // ---- dispatch (called from vCPU threads) ---------------------------
@@ -2208,18 +2234,13 @@ impl VmHandle {
             RunState::Paused | RunState::Suspended => {
                 *state = RunState::Running;
                 drop(state);
-                self.0.clock_running(true);
-                if was == RunState::Suspended
-                    && let Some(chipset) = self.0.chipset.lock().as_ref()
-                {
-                    chipset.lpc.lock().wakeup();
-                }
-                self.0.state_cv.notify_all();
-                self.0.emit(if was == RunState::Suspended {
-                    Event::Wakeup
+                if was == RunState::Suspended {
+                    self.0.woken();
                 } else {
-                    Event::Resumed
-                });
+                    self.0.clock_running(true);
+                    self.0.state_cv.notify_all();
+                    self.0.emit(Event::Resumed);
+                }
                 Ok(RunState::Running)
             }
             RunState::Running => Ok(RunState::Running),

@@ -3951,6 +3951,79 @@ mod p2_z22 {
         assert_eq!(state.x(5), 0x1234, "the state is kept");
     }
 
+    /// Card #3095: made-up code counts its starts in RAM, arms the timer of
+    /// the system sleep and powers its core down. The machine is then
+    /// suspended with every CPU off, and it does not sleep before that. A
+    /// `resume` of the host starts the first CPU at its reset address, with
+    /// RAM as it was: the count goes on, and the guest sleeps again. A
+    /// second CPU that never ran does not hold the sleep.
+    #[test]
+    fn the_armed_timer_suspends_the_machine_and_a_wake_starts_the_first_cpu_again() {
+        use vmlab_hv_proto::control::RunState;
+        const COUNT: u64 = map::IMAGE + 0x8000 + 0x100;
+        let mut program = load(0, COUNT);
+        program.extend([
+            0xf940_0001, // ldr x1, [x0]
+            0x9100_0421, // add x1, x1, #1
+            0xf900_0001, // str x1, [x0]
+        ]);
+        program.extend(load(0, map::PMGR_MINI + s2r::TIMER));
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(true));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let handle = crate::vm::VmHandle::from_shared(shared.clone());
+        assert_eq!(handle.resume().unwrap(), RunState::Running);
+        let count = || {
+            let mut count = [0u8; 8];
+            assembled
+                .ram
+                .mem
+                .read_slice(&mut count, vm_memory::GuestAddress(COUNT))
+                .unwrap();
+            u64::from_le_bytes(count)
+        };
+        let before = count();
+        for start in 1..=2 {
+            virt.poll(shared).unwrap();
+            assert_eq!(shared.status(), RunState::Running, "the timer is not armed");
+            assert_eq!(run_to_wfi(&assembled, 64).pc(), CODE);
+            assert_eq!(count(), before + start);
+            virt.poll(shared).unwrap();
+            assert_eq!(shared.status(), RunState::Suspended);
+            assert!(!virt.powered(0));
+            let apple = virt.apple.as_ref().unwrap();
+            assert!(apple.sleeps(&[true]));
+            assert!(!apple.sleeps(&[false]), "it never sleeps two times");
+            virt.poll(shared).unwrap();
+            assert_eq!(shared.status(), RunState::Suspended, "nothing wakes it");
+            assert_eq!(handle.resume().unwrap(), RunState::Running);
+            assert!(virt.powered(0));
+        }
+    }
+
+    /// Card #3095: an armed timer waits for a core that still runs.
+    #[test]
+    fn the_armed_timer_waits_for_a_core_that_keeps_its_state() {
+        use vmlab_hv_proto::control::RunState;
+        let mut program = load(0, map::PMGR_MINI + s2r::TIMER);
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(false));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        crate::vm::VmHandle::from_shared(shared.clone())
+            .resume()
+            .unwrap();
+        run_to_wfi(&assembled, 64);
+        let virt = shared.virt.get().unwrap();
+        virt.poll(shared).unwrap();
+        assert_eq!(shared.status(), RunState::Running);
+        assert!(virt.powered(0));
+    }
+
     /// `movk xd, #imm, lsl #shift`
     fn movk(rd: u32, imm: u16, shift: u32) -> u32 {
         0xf280_0000 | (shift / 16) << 21 | u32::from(imm) << 5 | rd

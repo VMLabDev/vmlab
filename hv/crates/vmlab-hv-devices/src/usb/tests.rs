@@ -2103,6 +2103,44 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
     }
 }
 
+/// Card #3095: a machine that sleeps stopped its controller, and a key of a
+/// suspended keyboard asks for the wake, once. The port is then in Resume.
+#[test]
+fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
+    use super::{KEYBOARD_PORT, Keyboard, SetupPacket, UsbDevice};
+    let mut driver = Driver::new();
+    let mut keyboard = Keyboard::new("kbd");
+    keyboard.control(
+        SetupPacket {
+            request_type: 0,
+            request: 3,
+            value: 1,
+            index: 0,
+            length: 0,
+        },
+        &[],
+    );
+    let _ = driver.hc.detach(KEYBOARD_PORT);
+    driver.hc.attach(KEYBOARD_PORT, Box::new(keyboard)).unwrap();
+    driver.hc.config_write(1, 0, &6u16.to_le_bytes());
+    driver.write(0x40, 1);
+    let portsc = 0x440 + (u64::from(KEYBOARD_PORT) - 1) * 16;
+    driver.write(portsc, 0x200 | (1 << 17));
+    driver.write(portsc, 0x200 | (1 << 16) | (3 << 5));
+    driver.write(portsc, 0x200 | (1 << 22));
+    driver.write(0x40, 0);
+    assert!(!driver.hc.wakes_machine());
+    driver.hc.inject_key("a", true).unwrap();
+    assert_eq!(
+        driver.read(portsc) >> 5 & 15,
+        3,
+        "the controller is stopped"
+    );
+    assert!(driver.hc.wakes_machine());
+    assert_eq!(driver.read(portsc) >> 5 & 15, 15);
+    assert!(!driver.hc.wakes_machine());
+}
+
 /// The CM4's xHCI behind an MMIO front end (phase raspi RG4, card RC7):
 /// no guest reaches its command register, so memory decoding and bus
 /// mastering are on, and stay on across a reset; without them the

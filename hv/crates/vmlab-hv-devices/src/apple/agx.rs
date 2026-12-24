@@ -514,6 +514,18 @@ impl Firmware {
         self.users.clear();
     }
 
+    /// The CPU started again and the AP keeps the endpoints (card #3095):
+    /// the firmware takes back the state that it kept in RAM, `kept`, with
+    /// no fault and the magic number of this start.
+    pub fn resume(&mut self, kept: FirmwareState) {
+        log::info!("{}: the firmware takes back its state", self.id);
+        self.state = FirmwareState {
+            magic_pending: self.state.magic_pending,
+            fault_info: 0,
+            ..kept
+        };
+    }
+
     /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
     /// It answers the driver's request in the globals by clearing it
     /// ([`initdata::globals::SLEEP_REQUEST`], G87, mark TR).
