@@ -2007,7 +2007,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // eight shaders, all 65,536 half values gave the same rgba16f,
             // rgba8 and rgb10a2, discards and edges the same texels, and
             // overlapping draws came out of order as often in both states.
-            // What it is for (a hint, perhaps) is not known.
+            // What it is for (a hint, perhaps) is not known. Card #3097: the
+            // same word, in a kernel that writes a pixel of its imageblock
+            // (G522), gives the same picture in both states too.
             .unread("46")
             .src(Pbesource, "9:14 56:57 8")
             .src(Heap, "48:52 39")
