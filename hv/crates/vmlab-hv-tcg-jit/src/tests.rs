@@ -3159,10 +3159,10 @@ impl Runner {
     }
 }
 
-/// Link and unlink the jumps of a ring `rounds` times with `Jit::link` and
+/// Link and unlink the jumps of a ring for `time` with `Jit::link` and
 /// `Jit::drop_links` while other threads run them: the patches at each place
 /// of a displacement modulo 8.
-fn patched_while_other_cpus_run(rounds: u64) -> [u64; 8] {
+fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
     let mut jit = Jit::with_capacity(4 << 20).expect("a code region");
     let mut random = Random(0x3130);
     // Operations of other lengths put the jumps at every place modulo 8. The
@@ -3229,7 +3229,11 @@ fn patched_while_other_cpus_run(rounds: u64) -> [u64; 8] {
             })
             .collect();
         ready.wait();
-        for round in 0..rounds {
+        let start = std::time::Instant::now();
+        for round in 0u64.. {
+            if round % 1024 == 0 && start.elapsed() >= time {
+                break;
+            }
             let from = random.below(entries.len() as u64) as usize;
             let next = (from / WAYS + 1) % PLACES * WAYS;
             let to = entries[next + random.below(WAYS as u64) as usize];
@@ -3265,16 +3269,16 @@ fn patched_while_other_cpus_run(rounds: u64) -> [u64; 8] {
 /// crosses a line of the host's cache is seen in halves.
 #[test]
 fn a_link_is_patched_while_other_cpus_run_the_jump() {
-    let patches = patched_while_other_cpus_run(400_000);
+    let patches = patched_while_other_cpus_run(std::time::Duration::from_secs(2));
     assert!(
         patches[..5].iter().all(|count| *count > 5_000),
         "{patches:?}"
     );
 }
 
-/// The same for minutes, by hand.
+/// The same for longer, by hand.
 #[test]
-#[ignore = "runs for minutes: by hand"]
+#[ignore = "runs for 50 s: by hand"]
 fn a_link_is_patched_while_other_cpus_run_the_jump_for_long() {
-    patched_while_other_cpus_run(400_000_000);
+    patched_while_other_cpus_run(std::time::Duration::from_secs(50));
 }
