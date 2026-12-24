@@ -42,7 +42,7 @@ use vmlab_hv_devices::{
     BusDevice, DeviceError, IrqLine, MsiMessage, MsiSink, PciSnapshot, Resettable, Snapshot, ged,
 };
 use vmlab_hv_firmware::fw_cfg::{self, FwCfgMmio};
-use vmlab_hv_proto::control::ShutdownReason;
+use vmlab_hv_proto::control::{RunState, ShutdownReason};
 use vmlab_hv_proto::machine::{
     Accel, Arch, AudioDevice, Boot, DiskBus, DisplayDevice, FirmwareKind, FsBacking, GicVersion,
     Machine, MachineDescription, NicModel,
@@ -1724,6 +1724,27 @@ impl Virt {
         shared.wake_parked();
     }
 
+    /// Take every CPU off for the sleep of the Apple M1 (card #3095), once
+    /// each that is on is on its way down. A wake on another thread takes
+    /// the timer back before it powers the first CPU, so this never puts a
+    /// machine that wakes to sleep again.
+    fn power_down(&self, apple: &crate::apple::Peripherals) -> bool {
+        let mut powered = self.powered.lock();
+        let down = apple.sleeps(&powered);
+        if down {
+            powered.fill(false);
+        }
+        down
+    }
+
+    /// The machine wakes from its sleep (card #3095): the first CPU starts
+    /// at its reset address, and starts the others itself.
+    pub(crate) fn wake(&self, shared: &VmShared) {
+        if let Some(apple) = &self.apple {
+            self.start_cpu(shared, 0, apple.wake());
+        }
+    }
+
     /// Give the sound card the time of the machine since the last call.
     /// The clock stands still while the machine is paused, and a snapshot
     /// load puts it back: then the card waits for the next call.
@@ -1770,6 +1791,14 @@ impl Virt {
         // still holds, bit at each poll until its state came back. The
         // machine is stopped then: nothing of the guest waits on a poll.
         if let Some(apple) = &self.apple
+            && shared.status() == RunState::Suspended
+        {
+            // The chip is off (card #3095): only a wake is looked for.
+            if !shared.snapshot_busy() && apple.usb_wakes() {
+                log::info!("apple: a USB device wakes the machine");
+                shared.wake_guest();
+            }
+        } else if let Some(apple) = &self.apple
             && !shared.snapshot_busy()
         {
             let events = apple.poll();
@@ -1780,6 +1809,12 @@ impl Virt {
                 shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown));
             } else if events.reset {
                 shared.request_reset();
+            } else if events.sleep
+                && shared.status() == RunState::Running
+                && self.power_down(apple)
+            {
+                log::info!("apple: the chip powers down, and RAM stays on");
+                shared.suspend_guest();
             }
         }
         if let (Some(console), Some(uart)) = (&self.console, &self.uart) {
