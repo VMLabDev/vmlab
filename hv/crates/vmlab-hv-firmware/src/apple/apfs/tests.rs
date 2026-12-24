@@ -524,6 +524,7 @@ fn inode_rules() {
             put32(&mut find(r, 17, 3).1, 56, 0);
             if private {
                 r.retain(|e| volume::key_id(&e.0) != (16, 9));
+                // The public Linux APFS driver (linux-apfs-rw, dir.c) uses this entry name format.
                 r.push(testing::drec(3, "0x11-dead", 17, volume::S_IFREG, false));
                 put32(&mut find(r, 16, 3).1, 56, 0);
                 put32(&mut find(r, 3, 3).1, 56, 1);

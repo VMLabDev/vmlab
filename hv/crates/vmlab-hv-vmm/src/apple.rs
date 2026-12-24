@@ -104,6 +104,12 @@
 //! on endpoint `0x23` (`apple::afk::disp0`), puts the framebuffer of the
 //! video record on it in its 30-bit format, and puts the DCP to sleep
 //! before Linux.
+//! Card #3095 brings the system sleep of macOS (`apple::s2r`): the timer in
+//! `pmgr_mini` that the guest arms last and the wake words at
+//! `0x2_3d00_4000`. With the timer armed and every core down without
+//! retention the machine is suspended, and a wake starts CPU 0 at its reset
+//! address with RAM as it was. The control socket's `resume`, a key and the
+//! pointer wake it.
 //!
 //! The boot stage loads the m1n1 Mach-O that the description names as its
 //! kernel (B3, B4), writes the device tree in Apple's format (V4) below it
@@ -237,6 +243,7 @@ use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::pmp;
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
+use vmlab_hv_devices::apple::s2r::{self, SystemSleep};
 use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::sep::{self, Sep};
 use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
@@ -317,6 +324,9 @@ pub mod map {
     /// the CPU start block at +0x54000) and `power-management@23d280000`.
     pub const PMGR: u64 = 0x2_3b70_0000;
     pub const PMGR_MINI: u64 = 0x2_3d28_0000;
+    /// The wake words of the AOP (card #3095), of the node
+    /// `sleep-controller@23b700000` that `apple::s2r` names.
+    pub const AOP_WAKE: u64 = 0x2_3d00_4000;
     /// The watchdog, `watchdog@23d2b0000`.
     pub const WDT: u64 = 0x2_3d2b_0000;
     /// The AES accelerator (card MC6y): the first `reg` of `/arm-io/aes`
@@ -1560,6 +1570,8 @@ pub struct Peripherals {
     /// the control socket unplugs and plugs (card #1555).
     typec: Vec<TypecPort>,
     pub(crate) cores: Arc<Cores>,
+    /// The timer that powers the chip down, and what wakes it (card #3095).
+    sleep: Arc<Mutex<SystemSleep>>,
     /// The reset address that the boot stage gives every CPU, locked (B5,
     /// card #2755).
     boot_rvbar: u64,
@@ -1603,6 +1615,8 @@ pub(crate) struct Events {
     pub(crate) reset: bool,
     /// The SMC's power-off: the machine ends.
     pub(crate) power_off: bool,
+    /// The guest armed the sleep of the chip (card #3095).
+    pub(crate) sleep: bool,
 }
 
 impl Peripherals {
@@ -1681,6 +1695,7 @@ impl Peripherals {
         self.dockchannel.lock().reset().map_err(device)?;
         self.amcc.lock().reset().map_err(device)?;
         self.sep.lock().reset().map_err(device)?;
+        self.sleep.lock().reset().map_err(device)?;
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in self
@@ -1698,6 +1713,37 @@ impl Peripherals {
         }
         self.cores.reset();
         self.aic.lock().reset().map_err(device)
+    }
+
+    /// Whether the guest armed the sleep of the chip and each core of `on`
+    /// is down for it. With no core on, the chip sleeps already or wakes.
+    pub(crate) fn sleeps(&self, on: &[bool]) -> bool {
+        let down = |(id, on): (usize, &bool)| !on || self.cores.is_down(id);
+        self.sleep.lock().armed() && on.contains(&true) && on.iter().enumerate().all(down)
+    }
+
+    /// Whether a device behind a type C port wakes the sleeping machine
+    /// (card #3095), and the guest left that source on.
+    pub(crate) fn usb_wakes(&self) -> bool {
+        self.xhci
+            .iter()
+            .take(self.typec.len())
+            .enumerate()
+            .any(|(port, xhci)| {
+                xhci.lock().wakes_machine() && self.sleep.lock().wake(s2r::SOURCE_USB + port)
+            })
+    }
+
+    /// Wake the sleeping machine for the host (card #3095), as its power
+    /// button does through the SMC: whatever the guest masked. It gives the
+    /// reset address of the first CPU, which starts there.
+    pub(crate) fn wake(&self) -> u64 {
+        let mut sleep = self.sleep.lock();
+        if sleep.armed() && !sleep.wake(s2r::SOURCE_SMC) {
+            log::warn!("apple: the guest masked the wake of the SMC");
+            sleep.disarm();
+        }
+        self.cpu_impl[0].lock().read_u64(0) & RVBAR_ADDRESS
     }
 
     /// Feed the serial ports from their sockets and send what waits in
@@ -1757,6 +1803,7 @@ impl Peripherals {
         if let Some(gpu) = &self.gpu {
             Asc::poll_unless_busy(gpu);
         }
+        events.sleep = self.sleep.lock().armed();
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
@@ -4444,6 +4491,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mini = Arc::new(Mutex::new(PowerManager::mini()));
     place(map::PMGR_MINI, pmgr::MINI_STATES, mini.clone())?;
     files.push(mini);
+    // The timer of the system sleep and the wake words (card #3095).
+    let sleep = Arc::new(Mutex::new(SystemSleep::default()));
+    for (base, block) in [
+        (map::PMGR_MINI + s2r::TIMER, s2r::Block::Timer),
+        (map::AOP_WAKE, s2r::Block::Wake),
+    ] {
+        let sleep = sleep.clone();
+        let region = Arc::new(Mutex::new(s2r::Region { sleep, block }));
+        place(base, s2r::SIZE, region)?;
+    }
 
     // The watchdog (H7), on the machine's counter.
     let mut watchdog = Watchdog::new(counter.clone());
@@ -5287,6 +5344,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // Snapshots from before card #2723 have no section of the SEP's block:
     // it resets.
     nodes.push(DeviceNode::NewResettable(sep.clone()));
+    // Snapshots from before card #3095 have no section of the sleep: it
+    // resets.
+    nodes.push(DeviceNode::NewResettable(sleep.clone()));
     // Snapshots from before card Z24 have no sections of the display's
     // DARTs and coprocessor: those reset, to the boot stage's streams.
     nodes.extend(display_files.iter().cloned().map(DeviceNode::NewResettable));
@@ -5356,6 +5416,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 .collect(),
             typec,
             cores: cores.clone(),
+            sleep,
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,
@@ -5389,6 +5450,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             let entry = rvbar.lock().read_u64(0) & RVBAR_ADDRESS;
             log::info!("apple: core {id} loses its state in WFI, and wakes at {entry:#x}");
             hook_cores.start_core(id);
+            hook_cores.set_down(id);
             Some(virt.start_state(id, entry, 0))
         }));
     }

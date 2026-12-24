@@ -197,6 +197,8 @@ pub static SHADE_MODEL: Enum = Enum {
         ("Flat vertex 0", 0x0),
         ("Flat vertex 2", 0x2),
         ("Linear", 0x3),
+        // G515 (card #3046), TR: no public source names it.
+        ("Perspective 5", 0x5),
         ("Flat vertex 1", 0x6),
         ("Perspective", 0x7),
     ],

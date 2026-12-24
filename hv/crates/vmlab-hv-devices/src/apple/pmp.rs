@@ -21,6 +21,11 @@
 //!
 //! - When the AP starts endpoint 0x20, the firmware sends `Startup`: once
 //!   for each context of RTKit (a new `HELLO` loses it, `Rtkit::epoch`).
+//!   After a system sleep the AP starts the CPU again and keeps its
+//!   endpoints: the firmware "keeps its endpoints and everything the host
+//!   gave it" (`aurora-silicon/linux` at `5c54ae5ad`, `drivers/soc/apple/
+//!   pmp.rs`) and says no `Startup`, on which the 13.5 kernel panics then
+//!   (card #3095, stop G603).
 //! - `Configure` is acknowledged at once with `Configure_Ack`, whose field
 //!   is the physical page number of the firmware's information page (card
 //!   #2871; T12 of MC6-REPORT.md: on a real M1 a page of the PMP's SRAM,
@@ -223,10 +228,12 @@ pub fn message(kind: u64, fields: u64) -> u64 {
 }
 
 /// What the model keeps: the context of RTKit in which it last sent
-/// `Startup`.
+/// `Startup`, and the count of RTKit's warm starts that it followed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PmpState {
     pub announced: Option<u64>,
+    #[serde(default)]
+    pub resumed: u64,
 }
 
 /// The PMP's firmware on endpoint 0x20.
@@ -259,6 +266,11 @@ impl Pmp {
     /// RTKit and it was not sent in it yet.
     pub fn poll(&mut self, rtkit: &mut Rtkit) {
         let epoch = rtkit.epoch();
+        if rtkit.resumed() != self.state.resumed {
+            // A warm start: the conversation goes on.
+            self.state.resumed = rtkit.resumed();
+            self.state.announced = self.state.announced.map(|_| epoch);
+        }
         if self.state.announced == Some(epoch) || !rtkit.is_started(ENDPOINT) {
             return;
         }

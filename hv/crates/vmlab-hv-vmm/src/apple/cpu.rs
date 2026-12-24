@@ -619,6 +619,9 @@ pub struct Cores {
     /// The stop mode (P2): what ends the machine, and whether it has.
     stop: Mutex<Option<Stop>>,
     stopped: AtomicBool,
+    /// Whether each core lost its state in a `WFI` and has run nothing
+    /// since (card #3095).
+    down: Vec<AtomicBool>,
 }
 
 /// What ends the slice that a vCPU runs, or raises an SError on it.
@@ -704,6 +707,7 @@ impl Cores {
             serror: (0..cpus).map(|_| Mutex::new(None)).collect(),
             stop: Mutex::new(None),
             stopped: AtomicBool::new(false),
+            down: (0..cpus).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -810,6 +814,18 @@ impl Cores {
             })
     }
 
+    /// Core `id` lost its state in a `WFI` (card #3095).
+    pub fn set_down(&self, id: usize) {
+        self.down[id].store(true, Ordering::SeqCst);
+    }
+
+    /// Whether core `id` is down for a sleep of the chip (card #3095): it
+    /// lost its state, or it asked for that and an interrupt that is
+    /// pending keeps ending its `WFI`, which the sleep does not wait for.
+    pub fn is_down(&self, id: usize) -> bool {
+        self.down[id].load(Ordering::SeqCst) || self.loses_state_in_wfi(id)
+    }
+
     /// Core `id` read or wrote `address`, where the M1 decodes nothing
     /// (card Z22, N29): under `apple-m1` the L2 error registers of its
     /// cluster take the fault, the access fault bit, the recursive bit
@@ -882,6 +898,7 @@ impl Cores {
     /// Put core `id` in the state of a core that starts: its rows at their
     /// reset values, no fast IPI pending or deferred.
     pub fn start_core(&self, id: usize) {
+        self.down[id].store(false, Ordering::SeqCst);
         self.rows[id].lock().reset();
         self.fiq[id].set(FIQ_FAST_IPI, false);
         self.fiq[id].set(FIQ_PMU, false);
@@ -1220,6 +1237,8 @@ pub struct PmuWatch {
 
 impl crate::vcpu::emulated::InstructionWatch for PmuWatch {
     fn deadline(&self) -> Option<u64> {
+        // The slice starts: the core runs.
+        self.cores.down[self.id].store(false, Ordering::SeqCst);
         self.cores.pmu_deadline(self.id)
     }
 

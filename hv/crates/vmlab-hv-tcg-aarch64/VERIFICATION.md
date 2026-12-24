@@ -5068,7 +5068,9 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   the process with exit code 3. A CPU that spins does not hold up the exit.
 - **What the hook can wait for.** It reads the state of the machine with
   `try_lock`, the control socket has a write timeout of 1 s, and the last
-  lines of the log have 5 s and the output files 10 s. No code of `vmlab-hv`
+  lines of the log have 5 s and the output files 10 s. In `finish_report`,
+  acquiring the stderr lock and writing the final line to stderr both have
+  no time limit. No code of `vmlab-hv`
   replaces the hook or raises a panic that passes it by (`resume_unwind` is
   in tests only). A panic inside the hook aborts the process.
 - **Compiled code.** A helper that compiled code calls is `extern "sysv64"`,

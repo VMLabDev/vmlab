@@ -103,6 +103,10 @@ pub struct Sampler {
     /// no cube and no 3D image. Vulkan allows a sampler of unnormalised
     /// coordinates on no other view (F3 of card #2929).
     pub plain_2d: bool,
+    /// The sampler takes unnormalised coordinates, and the module divides
+    /// them by the size of the view, because the view is an array or a 3D
+    /// image (G523): the host's sampler is one of normalised coordinates.
+    pub divided: bool,
 }
 
 /// The image a `dim` names.
@@ -120,6 +124,15 @@ impl Shape {
     /// ([`Sampler::plain_2d`]).
     fn plain_2d(self) -> bool {
         self.dim == num::DIM_2D && !self.arrayed
+    }
+
+    /// G523 (card #3046), mark D: whether the module divides the coordinates
+    /// of a sample of unnormalised ones. Metal has them for an array and a 3D
+    /// image, and a kernel that runs while a Quick Look opens has such a
+    /// sample. Vulkan does not (F3 of card #2929). A cube stays refused: a
+    /// direction has no place in texels.
+    fn divided(self) -> bool {
+        !self.plain_2d() && self.dim != num::DIM_CUBE && !self.ms
     }
 }
 
@@ -259,14 +272,20 @@ impl Tx<'_> {
         Ok(var)
     }
 
-    /// The sampler of state slot `slot`, for a sample of a view of `shape`.
-    fn sampler(&mut self, slot: u32, shape: Shape) -> Id {
+    /// The sampler of state slot `slot`, for a sample of a view of `shape`,
+    /// whose coordinates the module has `divided` (G523).
+    fn sampler(&mut self, slot: u32, shape: Shape, divided: bool) -> Result<Id, String> {
         let plain_2d = shape.plain_2d();
         if let Some(id) = self.samplers.get(&slot) {
             for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
+                if s.divided != divided {
+                    return Err(
+                        "a sampler of unnormalised coordinates on views of two kinds".into(),
+                    );
+                }
                 s.plain_2d &= plain_2d;
             }
-            return *id;
+            return Ok(*id);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
         let binding = SAMPLER_BINDING + slot;
@@ -278,8 +297,25 @@ impl Tx<'_> {
             slot,
             binding,
             plain_2d,
+            divided,
         });
-        var
+        Ok(var)
+    }
+
+    /// `coord` in texels of the base level of `image`, over the size of that
+    /// level: what a sampler of normalised coordinates takes (G523).
+    fn divide(&mut self, image: Id, s: Shape, coord: &mut [Id]) {
+        self.m.capability(num::CAP_IMAGE_QUERY);
+        let zero = self.m.constant_u32(0);
+        let t = vector(u32_type(), s.comps + u16::from(s.arrayed));
+        let size = self.m.emit(op::IMAGE_QUERY_SIZE_LOD, &t, &[image, zero]);
+        for (i, c) in coord.iter_mut().enumerate() {
+            let n = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i as u32]);
+            let n = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[n]);
+            *c = self.m.emit(op::F_DIV, &Type::Float, &[*c, n]);
+        }
     }
 
     /// The sampler of the job's sampler heap whose handle the 16-bit
@@ -503,7 +539,7 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler, s)?
         } else if sampler.kind == Kind::Ss {
-            let v = self.sampler(sampler.value as u32, s);
+            let v = self.sampler(sampler.value as u32, s, false)?;
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
             return Err("a sampler that is not a state slot or a register".into());
@@ -971,6 +1007,7 @@ impl Tx<'_> {
             words.extend(ops.words());
             self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
         } else {
+            let divided = pixel && s.divided();
             let smp = if sampler.kind == Kind::Reg {
                 self.heap_sampler(&sampler, s)?
             } else if let Some(ss) = computed_sampler {
@@ -991,7 +1028,7 @@ impl Tx<'_> {
                 });
                 self.table_sampler(samplers, index)?
             } else {
-                let sampler_var = self.sampler(sampler.value as u32, s);
+                let sampler_var = self.sampler(sampler.value as u32, s, divided)?;
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));
@@ -1007,6 +1044,12 @@ impl Tx<'_> {
             for i in 0..s.comps {
                 let w = self.read(&coord, i, false).ok_or("coordinate")?;
                 parts.push(self.m.emit(op::BITCAST, &Type::Float, &[w]));
+            }
+            if divided {
+                if sparse {
+                    return Err("the sparse form of a sample at divided coordinates".into());
+                }
+                self.divide(image, s, &mut parts);
             }
             let mut layer = None;
             if s.arrayed {

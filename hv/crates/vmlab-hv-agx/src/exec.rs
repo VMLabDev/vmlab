@@ -185,6 +185,9 @@ pub enum SampleKind {
     /// the level it would use and the level it computed in the first two
     /// words.
     QueryLod,
+    /// `OpImageQuerySizeLod` (G523): the size of the image at the level, its
+    /// layers after it.
+    Size,
 }
 
 /// What an image instruction asks of the host's texture unit (GZ10c):
@@ -2220,6 +2223,15 @@ fn run_parsed(
                 q.neighbour = probe.is_some();
                 q.sampler = Some(sampler);
                 q.coord = floats(&get(&values, w[3])?)?;
+                texel_value(types, w[0], (env.sample)(&q))
+            }
+            op::IMAGE_QUERY_SIZE_LOD => {
+                let Val::Image(image) = get(&values, w[2])? else {
+                    return Err(ExecError("a size query of a non-image".into()));
+                };
+                let (dim, arrayed) = image_kinds.get(&image).copied().unwrap_or((0, false));
+                let mut q = Sample::new(SampleKind::Size, image, dim, arrayed);
+                q.level = Some(get(&values, w[3])?.bits32() as i32);
                 texel_value(types, w[0], (env.sample)(&q))
             }
             op::IMAGE_FETCH | op::IMAGE_READ => {
