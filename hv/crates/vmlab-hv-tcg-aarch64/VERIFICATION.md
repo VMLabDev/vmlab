@@ -548,8 +548,9 @@ the exceptions of the guest itself.
   block ends in `A64Next::Trap`, and the loop runs the instruction in Rust
   after the register slots are written back. The hints, the barriers, `MRS`
   and `MSR` of NZCV, FPCR and FPSR, and `MRS` of a stored register (through
-  the ordered helper `sysreg::READ_STORED`, the first use of R10's ordered
-  form) stay inside the block.
+  the ordered helper `stored::READ_WORD`, the first use of R10's ordered
+  form) stay inside the block. Card #3123 added more of them (see "System
+  registers, `DC ZVA` and `DAIFSet` in compiled code").
 - **Exceptions are delivered.** `Stop::Undefined`, `Stop::FetchAbort` and
   `Stop::PcAlignment` are gone. The guest takes the exception to VBAR_EL1,
   and `Cpu::taken` names it. The loop still stops for a hypercall
@@ -1849,6 +1850,70 @@ to guest RAM is therefore 3.44%, with a ceiling of 4.82% if all of those
 outlined mutex samples belong to it. The dirty callback with its SeqCst
 generation updates and the identified lock together account for 16.21%.
 The rest of the RAM store path accounts for 3.67%.
+
+### Registers that end a block
+
+Set `VMLAB_HV_REGISTER_COUNTS=1` with the JIT log on
+(`VMLAB_HV_LOG=vmlab_hv_vmm::vcpu::emulated=info`) to get, after each line of
+the JIT, the `MRS`, `MSR` and `DC ZVA` that ended a block of the vCPU: the
+register, the exception level, and how many the thunk of compiled code ran
+and how many the loop (card #3123).
+
+### System registers, `DC ZVA` and `DAIFSet` in compiled code
+
+Card #3123 (G821 to G826). These instructions no longer go to the loop or
+the thunk:
+
+- **An `MRS` whose value is a word of the state or follows from the context**
+  (`stored::source`). Compiled code loads the word in place
+  (`jit::StateAccess::Load`), and the interpreter reads it through
+  `stored::READ_WORD`. These are the stored rows of `sysreg`, at EL2 by the
+  register that the name reaches there, DAIF, CurrentEL, SPSel, SP_EL0 and
+  SP_EL1 above EL0, and the registers of SPRR and GXF while each is on, which
+  the context of a block names (`Context::sprr`, `Context::gxf`).
+- **`DC ZVA`** where the context lets it run (`Context::zva`: SCTLR.DZE at
+  EL0, HCR_EL2.TDZ in a guest). It is a store of 64 bytes (`Code::Zero`):
+  one lookup in the fast TLB, eight stores of the host, and the test of the
+  watch word that every inline store makes. A store into a page that holds
+  code of this CPU leaves the block and runs alone, as any other store does.
+- **`MSR DAIFSet` above EL0** (`stored::MASK_INTERRUPTS`), an `or` of one
+  byte. It can make no interrupt due.
+- **`MSR` of a stored register from which nothing else follows**
+  (`stored::target`): TPIDR, ELR, SPSR, ESR and FAR of EL1 and EL2, TPIDR_EL0
+  and TPIDRRO_EL0, and SP_EL0 while SP is another register. No translation,
+  no context of a block and no interrupt depends on one of them. It is one
+  store of the state (`jit::StateAccess::Store`, `stored::WRITE_ROW`).
+- **`MSR SPSel, #imm` above EL0** (`Builder::select_sp`). It stores one byte
+  and ends its block, because the context names PSTATE.SP. The end of the
+  block goes on to the block of the other context with the key of that
+  context (`Compiled::onward`).
+- **`APCTL_EL1` of the Apple cores**, above EL0 and outside a guest. The
+  machine holds the register. The state has a copy from the first access that
+  the machine serves (`State::set_apctl`, `Context::apctl`), and a new state
+  has none.
+
+A read of a register that the machine answers ends its block still. The
+thunk asks the hook of the machine for those that `Hooks::thunk_reads` names,
+the counter alias, `APCTL` without a copy and five rows of the Apple cores
+that only store a value, and the run goes on. The
+loop reads the others, among them the counters of the PMU, which need the
+count of the instructions that ran.
+
+`ISR_EL1`, the counters, the timers and the registers that the machine
+answers stay outside, and so does every write of PSTATE that can make an
+interrupt due (`DAIFClr`, `MSR DAIF`) or that changes the context of a block
+in another way or the TLB (`MSR SPSel, Xt`, PAN, UAO).
+
+The tests are in `exec.rs`. `an_mrs_in_a_block_reads_and_traps_as_the_loop_does`
+runs an `MRS` of every register with a name on three CPU models, at EL0, EL1
+and EL2, guarded and not, with the bits that trap or gate a register clear,
+set and random, in a block and by the loop, and compares the exception and the
+whole state. `a_dc_zva_in_a_block_clears_and_traps_as_the_loop_does` and
+`a_daifset_in_a_block_masks_and_traps_as_the_loop_does` do the same for the
+other two. `a_dc_zva_over_translated_code_drops_it` zeroes a function that ran
+in compiled code, and the end of the block that runs.
+`the_thunk_reads_the_registers_that_the_machine_names` compares the thunk with
+the loop for a register of the hook, and for its trap at EL0 and in a guest.
 
 ### Counts per translated block
 

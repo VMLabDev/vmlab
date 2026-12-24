@@ -100,6 +100,9 @@ pub enum Code {
     /// Store the 16 bytes of `b`, the low word, and `dst`, the high one, at
     /// the address `a`. The exit is `imm`.
     StorePair,
+    /// Store zeros in the aligned block of 64 bytes that holds the address
+    /// `a`. The exit is `imm`, and `aux` as for a store.
+    Zero,
     /// The access of the index `imm`: 16 bytes that are not two words, or
     /// exclusive.
     Access,
@@ -367,6 +370,7 @@ pub unsafe fn step_unchecked(op: &Op, frame: &mut [u64], generics: &[Generic]) -
             | Code::Store8
             | Code::LoadPair
             | Code::StorePair
+            | Code::Zero
             | Code::Access
             | Code::Call => return true,
         };
