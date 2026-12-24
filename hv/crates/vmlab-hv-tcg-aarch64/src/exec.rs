@@ -110,7 +110,7 @@ use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Pl
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
 use vmlab_hv_tcg_ir::native::fasthash::{FastSet, SplitIter, SplitMap};
 use vmlab_hv_tcg_ir::native::{
-    Graph, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
+    Graph, Helper, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
 };
 use vmlab_hv_tcg_jit as jit;
 /// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
@@ -1636,7 +1636,7 @@ struct Call {
     condition: bool,
     /// The function that compiled code calls with the words of the
     /// arguments in registers, for a helper that has one (3e DESIGN.md J13).
-    registers: Option<jit::RegisterFn>,
+    registers: Option<crate::helpers::InRegisters>,
     /// The words of the arguments.
     args: Inline<Place, CALL_ARGUMENTS>,
     /// The words of each result, with the mask of its type.
@@ -1764,7 +1764,7 @@ impl Parts {
                     let call = Call {
                         function: helper.0.function,
                         condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
-                        registers: crate::helpers::in_registers_of(helper.0),
+                        registers: in_registers(graph, helper.0, args),
                         args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                         results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                             .collect(),
@@ -1818,7 +1818,7 @@ impl Parts {
                         let call = Call {
                             function: helper.0.function,
                             condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
-                            registers: crate::helpers::in_registers_of(helper.0),
+                            registers: in_registers(graph, helper.0, args),
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                             results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                                 .collect(),
@@ -4150,20 +4150,42 @@ fn place_words(place: Place) -> impl Iterator<Item = Slot> {
     std::iter::once(place.slot).chain(place.wide.then_some(place.slot + 1))
 }
 
+/// The function that compiled code calls for the pure call of `helper` with
+/// `args` (`helpers::in_registers_of`).
+fn in_registers(
+    graph: &Graph,
+    helper: &Helper,
+    args: &[ScalarId],
+) -> Option<crate::helpers::InRegisters> {
+    let code = args.first().and_then(|id| match graph.scalars[*id].operation {
+        Operation::Constant(value) => Some(value),
+        _ => None,
+    });
+    crate::helpers::in_registers_of(helper, code)
+}
+
 /// The call of `call` with its words in registers (3e DESIGN.md J13): for
-/// a helper with such a function, whose arguments and result are values of
-/// 128 bits, two words each, and whose result needs no mask.
+/// a helper with such a function, whose arguments are as wide as it says,
+/// and whose result is a value of 128 bits, two words, that needs no mask.
 fn register_call(call: &Call) -> Option<jit::Registers> {
-    let function = call.registers?;
+    let registers = call.registers?;
     let [(result, u128::MAX)] = call.results[..] else {
         return None;
     };
-    if !result.wide || !call.args.iter().all(|place| place.wide) {
+    let mut args = Vec::with_capacity(6);
+    for (at, index) in registers.args.iter().enumerate() {
+        let place = *call.args.get(usize::from(*index))?;
+        if place.wide != (at < registers.wide) {
+            return None;
+        }
+        args.extend(place_words(place));
+    }
+    if !result.wide {
         return None;
     }
     Some(jit::Registers {
-        function: function as usize as u64,
-        args: call.args.iter().copied().flat_map(place_words).collect(),
+        function: registers.function as usize as u64,
+        args,
         results: place_words(result).collect(),
     })
 }
