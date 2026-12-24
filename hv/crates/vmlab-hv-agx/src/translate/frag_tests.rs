@@ -906,9 +906,10 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
 /// G43 (card #2943, question 17 of the operator), mark TR: a tile load
 /// whose coordinate is the whole pair at register 0 (bit 55), which nothing
 /// wrote before it, is at the invocation's own pixel, as with the immediate
-/// 0. A pair of another register, one that an `ldimm` or the nesting
-/// counter wrote in part, and one that a later pass of a loop reads after a
-/// write are refused by the register's number. The words are Mesa's
+/// 0. A pair of another register, one that an `ldimm` wrote in its high half
+/// (the low one: G516), one that the nesting counter wrote in part, and one that
+/// a later pass of a loop reads after a write are refused by the register's
+/// number. The words are Mesa's
 /// `LOAD_YZ` with bit 55 set, and Mesa's `ldimm`, `if`, `pop_exec` and
 /// `jmp_any`.
 #[test]
@@ -954,7 +955,6 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
         assert!(why.contains(&words), "{main:?}: {why}");
     };
     refused(&["480c0000", PAIR_2, "8800"], 2);
-    refused(&["480c0000", LDIMM_R0L, OWN, "8800"], 0);
     refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
     refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
     // `jmp_any` back over the load and a write after it, 12 bytes.
@@ -1088,8 +1088,8 @@ fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
 
 /// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
 /// and whose high half a half float did, also after control flow, which counts
-/// its nesting in the low half.A
-/// high half that nothing or a constant wrote stays refused, and so does the
+/// its nesting in the low half. G516 (card #3046), mark TR: so is the one whose
+/// high half nothing wrote. A constant high half stays refused, and so does the
 /// counter of a program that wrote no constant (G43).
 #[test]
 fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
@@ -1107,7 +1107,10 @@ fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
             .map_err(|e| e.to_string())
     };
     for before in [
-        &[LDIMM_R0L, HADD_R0H][..],
+        &[LDIMM_R0L][..],
+        &[LDIMM_R0L, IF_R0, LDIMM_R0L, POP_EXEC],
+        &[LDIMM_R0L, IF_R0, POP_EXEC],
+        &[LDIMM_R0L, HADD_R0H],
         &[LDIMM_R0L, IF_R0, HADD_R0H, POP_EXEC],
     ] {
         let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
@@ -1115,7 +1118,6 @@ fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
     }
     for before in [
         &[LDIMM_R0H][..],
-        &[LDIMM_R0L],
         &[LDIMM_R0L, LDIMM_R0H],
         &[HADD_R0H, LDIMM_R0L, LDIMM_R0H],
         &[IF_R0, POP_EXEC],

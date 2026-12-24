@@ -110,6 +110,11 @@ fragment half4 f_float4_flat(FF v [[stage_in]]) { return half4(v.c); }
 fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
 fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
 fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
+// Programs that make a colour with a constant or a computed channel beside the colour that the pixel holds
+fragment half4 f_keep_one(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, d.gba); }
+fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, half(v.uv.x) * 0.5h, d.b, 1); }
+fragment half4 f_keep_mix(V v [[stage_in]], half4 d [[color(0)]], texture2d<half> t [[texture(0)]]) { half4 s = t.sample(lin, v.uv) * 0.5h; return half4(0.125h, s.g, s.b, s.a) + d * (1 - s.a); }
+fragment half4 f_keep_alpha(V v [[stage_in]], half4 d [[color(0)]], constant half4 &c [[buffer(0)]]) { half a = half(v.uv.y) * c.a; return half4(0, 0, a, a) + d * (1 - a); }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 kernel void k_float(texture2d<float, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
   o.write(float4(p.x * 0.01571 + 0.0003, p.y * 0.01571 + 0.0003, (p.x + p.y * 64) * 0.000243, 1 - p.x * 0.0123) * 0.913, p);
@@ -337,6 +342,11 @@ S.kernel_blur = () => {
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
 for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
   S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
+for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba16f"]) S["keep_" + k + "_" + f] = () => {
+  const s = texture(f, 64); commands(c => pass(c, [[s, f]], [{ v: "v_inset", f: "f_quads" }]));
+  return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);
+};
+S.kernel_block_part = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_block_part", [t], { block: [16, 32], threads: [9, 18] })); return read(t, "rgba16f", 64, 64); };
 // One picture of an array of 64, read through a view of a single picture. Each picture of the array has another colour
 for (const f of ["bgra8", "rgba16f"]) S["view_of_array_" + f] = () => {
   const t = texture(f, 64, 64, { layers: 64, usage: 21 }), out = shared("rgba16f", 64);
