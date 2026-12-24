@@ -562,7 +562,6 @@ pub const UF_COMPRESSED: u32 = 0x20;
 /// a socket, a pipe) is refused by its path, and so is a tree past
 /// [`MAX_TEMPLATE`] bytes.
 pub fn read_template(c: &Container<'_>, system: &Volume) -> Result<Vec<FileSpec>, String> {
-    use super::super::volume::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
     let Ok(top) = system.lookup(c, TEMPLATE_PATH) else {
         return Ok(Vec::new());
     };
@@ -571,6 +570,19 @@ pub fn read_template(c: &Container<'_>, system: &Volume) -> Result<Vec<FileSpec>
             "the system volume's {TEMPLATE_PATH} is not a directory"
         ));
     }
+    read_tree(c, system, top, "the data template")
+}
+
+/// The tree below the directory `top` of the volume `v`, as
+/// [`read_template`] describes it, each path from `top`. `of` names the
+/// tree in a refusal.
+pub fn read_tree(
+    c: &Container<'_>,
+    v: &Volume,
+    top: u64,
+    of: &str,
+) -> Result<Vec<FileSpec>, String> {
+    use super::super::volume::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
     let mut out = Vec::new();
     // The first path of each file, for its hard links.
     let mut seen: std::collections::HashMap<u64, String> = Default::default();
@@ -579,15 +591,15 @@ pub fn read_template(c: &Container<'_>, system: &Volume) -> Result<Vec<FileSpec>
     let mut stack: Vec<(u64, String)> = vec![(top, String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let mut below = Vec::new();
-        for (name, id) in system.entries(c, dir)? {
+        for (name, id) in v.entries(c, dir)? {
             let path = format!("{prefix}{name}");
-            let what = |e: String| format!("the data template's {path}: {e}");
+            let what = |e: String| format!("{of}'s {path}: {e}");
             if let Some(first) = seen.get(&id) {
                 out.push(FileSpec::link(&path, first));
                 continue;
             }
-            let inode = system.inode(c, id).map_err(what)?;
-            let xattrs = system.xattrs(c, id).map_err(what)?;
+            let inode = v.inode(c, id).map_err(what)?;
+            let xattrs = v.xattrs(c, id).map_err(what)?;
             let named = |n: &[u8]| xattrs.iter().find(|(name, _)| name == n).map(|x| &x.1[..]);
             let packed = named(b"com.apple.decmpfs");
             let mut spec = match inode.mode & S_IFMT {
@@ -606,14 +618,12 @@ pub fn read_template(c: &Container<'_>, system: &Volume) -> Result<Vec<FileSpec>
                             if size > MAX_TEMPLATE_FILE {
                                 return Err(what(format!("a file of {size} bytes")));
                             }
-                            system.read_file(c, id).map_err(what)?
+                            v.read_file(c, id).map_err(what)?
                         }
                     };
                     total += data.len() as u64;
                     if total > MAX_TEMPLATE {
-                        return Err(format!(
-                            "the system volume's {TEMPLATE_PATH} holds more than {MAX_TEMPLATE} bytes"
-                        ));
+                        return Err(format!("{of} holds more than {MAX_TEMPLATE} bytes"));
                     }
                     seen.insert(id, path.clone());
                     FileSpec::with_data(&path, &data)

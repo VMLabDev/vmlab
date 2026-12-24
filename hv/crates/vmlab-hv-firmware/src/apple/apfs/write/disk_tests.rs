@@ -217,6 +217,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         boot_objects: objects(),
         agent,
         cryptex: None,
+        app_cryptex: None,
         sep_firmware: None,
         size: DISK,
         uuids: uuids(),
