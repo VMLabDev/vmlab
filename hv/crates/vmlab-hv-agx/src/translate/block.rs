@@ -173,9 +173,13 @@ impl Tx<'_> {
         if lod.kind != Kind::Imm || lod.value != 0 {
             return Err("only level 0".into());
         }
-        if ins.modifier("explicit_coords") != Some(1) || ins.modifier("rtz") != Some(0) {
-            return Err("an imgwblk of a kernel without explicit coordinates, or rtz".into());
+        if ins.modifier("explicit_coords") != Some(1) {
+            return Err("an imgwblk of a kernel without explicit coordinates".into());
         }
+        // G514 (card #3046), mark TR: the Metal compiler of the guest sets
+        // the rounding toward zero in the `imgwblk` of our own kernels, as
+        // in their `imgw` (G101).
+        let toward_zero = ins.modifier("rtz") == Some(1);
         // GZ28: the copy kernel of Mesa's Vulkan driver writes its block
         // into a 2D array always, the layer the third coordinate.
         let arrayed = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
@@ -226,7 +230,13 @@ impl Tx<'_> {
         let var = self.block(offset, tile_class)?;
         // GZ28n: the image of a slot the device names by address (a format
         // with no host storage image, GZ16c) is written in guest memory.
-        let address = self.address_image(slot);
+        let address = self
+            .address_image(slot)
+            .map(|img| img.rounded(toward_zero))
+            .transpose()?;
+        if toward_zero && address.is_none() {
+            return Err("rtz into a storage image, whose conversion is the host's (G101)".into());
+        }
         let class = match &address {
             Some(img) => img.format.class(),
             None => {

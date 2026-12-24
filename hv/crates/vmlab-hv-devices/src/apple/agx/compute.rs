@@ -716,7 +716,8 @@ fn translate_kernel(
     let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
     // G441 (card #3018): so is every image of a kernel with a store that
     // rounds toward zero (G101), which a host storage image does not.
-    let toward_zero = all().any(|i| i.op == Op::Imgw && i.modifier("rtz") == Some(1));
+    let toward_zero =
+        all().any(|i| matches!(i.op, Op::Imgw | Op::Imgwblk) && i.modifier("rtz") == Some(1));
     let by_address = flush
         || unbound
         || multisampled

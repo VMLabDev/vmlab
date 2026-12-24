@@ -166,6 +166,22 @@ pub struct AddressImage {
     pub layout: TexelLayout,
 }
 
+impl AddressImage {
+    /// The image as a store with `rtz` sees it (G101): its format rounds
+    /// toward zero where it can, and is refused where no run showed it.
+    pub(super) fn rounded(self, toward_zero: bool) -> Result<Self, String> {
+        if !toward_zero {
+            return Ok(self);
+        }
+        self.format.check_toward_zero()?;
+        let format = TexelFormat {
+            toward_zero,
+            ..self.format
+        };
+        Ok(Self { format, ..self })
+    }
+}
+
 /// The bits of `v` spread to the even bit positions (`Miptree`'s).
 fn spread(v: u32) -> u64 {
     let mut out = 0u64;

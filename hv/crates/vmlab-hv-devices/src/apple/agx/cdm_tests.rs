@@ -3877,6 +3877,25 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
     }
 }
 
+/// G514 of macos-m1 (card #3046), mark TR: an `imgwblk` that rounds toward
+/// zero (bit 53), as the Metal compiler of the guest writes it, reaches its
+/// image by address, where the module rounds, as an `imgw` does (G441).
+#[test]
+fn a_block_write_that_rounds_toward_zero_is_by_address() {
+    let mut main = blit_main();
+    let whole = vmlab_hv_agx::program::from_parts(&main, None).unwrap().main;
+    let at = whole
+        .iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgwblk)
+        .unwrap()
+        .offset;
+    let run = |main: &[u8]| run_blit(main, 0x2f, [32, 32, 1], BLIT_IMAGES, 32).unwrap();
+    assert!(!run(&main)[0].by_address);
+    main[at + 53 / 8] |= 1 << (53 % 8);
+    let rounded = run(&main);
+    assert!(rounded[0].by_address && rounded[0].stores);
+}
+
 /// G71 of macos-m1 (card #2944): `rw` on a kernel's sample is Mesa's
 /// "Read/write image (affects caching)", so the launch is one that samples
 /// the texture, after a wait. The renderer samples a copy taken before the
