@@ -3,13 +3,14 @@
 //! copy at another address, so that every block of the second run is
 //! translated, and compiled, with the buffers that the first run grew. The
 //! heap calls of the second run are counted on this thread, once with the
-//! JIT off and once with it on: their difference is what the compiles
-//! make, and it is none. What a translation makes is the lists that the
-//! block it makes keeps, and the box of the block: 13.5 a block of this
-//! program when card J11 measured it, 71.2 before, and 5.5 after card #1282
-//! made the lists of the leaves lists of the block, put the arguments of a
-//! helper call in place, made the outputs of an exit only where a list
-//! takes them, and kept the lifter's list of aligned addresses.
+//! JIT off and once with it on. With the JIT a block takes one, for its
+//! record (card #3125), and the compile takes none. In the interpreter a
+//! block keeps its operations too: the lists that it keeps took 13.5 heap
+//! calls a block of this program when card J11 measured it, 71.2 before,
+//! and 5.5 after card #1282 made the lists of the leaves lists of the
+//! block, put the arguments of a helper call in place, made the outputs of
+//! an exit only where a list takes them, and kept the lifter's list of
+//! aligned addresses.
 //!
 //! Linking and unlinking (card #1282): a run that links the blocks again
 //! after every link was undone makes no heap call, and frees nothing,
@@ -140,7 +141,7 @@ fn second_run(jit: bool) -> (u64, u64, u64) {
 }
 
 #[test]
-fn a_compile_makes_no_heap_call_once_the_buffers_have_grown() {
+fn a_block_with_code_makes_one_heap_call_once_the_buffers_have_grown() {
     let (interpreted, translations, none) = second_run(false);
     let (compiled, again, blocks) = second_run(true);
     assert_eq!(none, 0);
@@ -156,9 +157,15 @@ fn a_compile_makes_no_heap_call_once_the_buffers_have_grown() {
         interpreted as f64 / translations as f64,
         compiled as f64 / translations as f64,
     );
-    assert_eq!(
-        compiled, interpreted,
-        "the compiles of {blocks} blocks made heap calls"
+    // Beside the records: the map of the blocks of the CPU is 64 maps, each
+    // of which grows once in the second run, and lists that change places
+    // grow each for itself. The list of the blocks of each page (macos-m1
+    // card #3131) starts at 4 and doubles, so it grows at most 8 times: a
+    // page has 1,024 instructions, and half as many blocks at most here.
+    let pages = (PIECES as u64 * PIECE.len() as u64 * 4).div_ceil(0x1000);
+    assert!(
+        (blocks..=blocks + 64 + 16 + pages * 8).contains(&compiled),
+        "{compiled} heap calls: a block with code makes one, for its record"
     );
     assert!(
         interpreted < translations * 8,
