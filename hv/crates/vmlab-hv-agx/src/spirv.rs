@@ -53,6 +53,7 @@ pub mod op {
     pub const IMAGE_DREF_GATHER: u16 = 97;
     pub const IMAGE_READ: u16 = 98;
     pub const IMAGE_WRITE: u16 = 99;
+    pub const IMAGE_QUERY_SIZE_LOD: u16 = 103;
     /// The level of detail a sample would use (GZ28t).
     pub const IMAGE_QUERY_LOD: u16 = 105;
     pub const CONVERT_F_TO_U: u16 = 109;

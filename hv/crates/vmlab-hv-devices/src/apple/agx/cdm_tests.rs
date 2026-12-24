@@ -3735,7 +3735,7 @@ fn blit_smpf(main: &[u8]) -> std::ops::Range<usize> {
 }
 
 /// Two places of an image for [`run_blit`].
-const BLIT_IMAGES: [u64; 2] = [
+pub(super) const BLIT_IMAGES: [u64; 2] = [
     super::fuzzing::UVA + 5 * super::uat::PAGE,
     super::fuzzing::UVA + 6 * super::uat::PAGE,
 ];
@@ -3750,17 +3750,67 @@ fn run_blit(
     [src, dst]: [u64; 2],
     size: u32,
 ) -> Result<Vec<super::compute::Dispatch>, String> {
-    use super::cmdbuf::by_name;
-    use super::compute;
-    use super::fuzzing::{self, Scene};
-    use super::image::{WrittenImage, encode_pbe};
+    let scene = super::fuzzing::Scene::new();
+    let view = (super::texture::Dimension::D2, 1);
+    let job = blit_job(&scene, main, layout, local, [src, dst], size, view, false);
+    dispatches_of(&scene, &job)
+}
+
+/// What the launches of `job` in `scene` hand to the device.
+fn dispatches_of(
+    scene: &super::fuzzing::Scene,
+    job: &super::queue::Job,
+) -> Result<Vec<super::compute::Dispatch>, String> {
+    let mut users = super::uat::UserVm::new(scene.memory.clone(), super::fuzzing::TTBS);
+    users.bind(super::fuzzing::VM_SLOT).unwrap();
+    let mut r = Recorder::default();
+    super::compute::run(job, &mut users, &mut r, &mut Default::default()).map(|()| r.dispatches)
+}
+
+/// The shape of the texture of [`blit_job`], of `layers` layers.
+pub(super) fn blit_shape(size: u32, layers: u32) -> super::miptree::Shape {
     use super::miptree::{Element, Shape, Tiling};
+    Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: size,
+        height: size,
+        layers,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    }
+}
+
+/// The job of [`run_blit`] in `scene`. ts0 has the dimension and the layers of
+/// `view`. With `texels` its sampler takes coordinates in texels, with a linear
+/// filter, and the blit's scale is 1 and its offset 0.5: thread (x, y) samples
+/// at (x + 0.5, y + 0.5).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn blit_job(
+    scene: &super::fuzzing::Scene,
+    main: &[u8],
+    layout: u8,
+    local: [u32; 3],
+    [src, dst]: [u64; 2],
+    size: u32,
+    view: (super::texture::Dimension, u32),
+    texels: bool,
+) -> super::queue::Job {
+    use super::cmdbuf::by_name;
+    use super::fuzzing;
+    use super::image::{WrittenImage, encode_pbe};
     use super::queue::{Job, pipe};
     use super::target::{encode_texture_word, encode_uniform_word, usc};
     use super::texture::{Dimension, Texture, encode_texture};
-    use super::uat::{PAGE, UserVm};
+    use super::uat::PAGE;
     use vm_memory::{Bytes, GuestAddress};
-    let scene = Scene::new();
     let write = |va: u64, bytes: &[u8]| {
         scene
             .memory
@@ -3783,8 +3833,8 @@ fn run_blit(
         sampler_count: 0,
         layers: 1,
     };
-    let texture = |address| Texture {
-        dimension: Dimension::D2,
+    let texture = |address, (dimension, layers)| Texture {
+        dimension,
         channels: 0x28,
         kind: 0,
         swizzle: [0, 1, 2, 3],
@@ -3794,22 +3844,7 @@ fn run_blit(
         address,
         acceleration: None,
         sparse: false,
-        shape: Shape {
-            tiling: Tiling::Gpu,
-            element: Element::pixel(4),
-            width: size,
-            height: size,
-            layers: 1,
-            mipmapped: false,
-            mipmapped_z: false,
-            min_levels: 0,
-            stride_levels: 0,
-            linear_stride: 0,
-            linear_layer_stride: 0,
-            page_aligned_layers: false,
-            compressed: false,
-            samples: 1,
-        },
+        shape: blit_shape(size, layers),
     };
     let mut samplers = encode_texture_word(1, 1, set + 0x100);
     samplers[0] = usc::SAMPLER;
@@ -3823,13 +3858,23 @@ fn run_blit(
     list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
     write(words, &list);
     write(code, main);
-    write(set, &encode_texture(&texture(src)));
-    let image = WrittenImage::from_texture(&texture(dst)).unwrap();
+    write(set, &encode_texture(&texture(src, view)));
+    let image = WrittenImage::from_texture(&texture(dst, (Dimension::D2, 1))).unwrap();
     write(set + 0x40, &encode_pbe(&image));
     write(
         set + 0x100,
-        &by_name("Sampler").pack(&[("Maximum LOD", 0), ("Maximum anisotropy", 1)]),
+        &by_name("Sampler").pack(&[
+            ("Maximum LOD", 0),
+            ("Maximum anisotropy", 1),
+            ("Magnify", texels.into()),
+            ("Minify", texels.into()),
+            ("Pixel coordinates", texels.into()),
+        ]),
     );
+    if texels {
+        let words = [0.0, 0.0, 0.0, 0.5, 1.0f32].map(|v: f32| [v.to_le_bytes(); 2].concat());
+        write(set + 0x200, &words.concat());
+    }
     let mut s = Stream::new();
     s.first_barrier();
     let launch = s.words.len();
@@ -3839,10 +3884,175 @@ fn run_blit(
         &[("Pipeline", words - fuzzing::UVA)],
     ));
     write(stream, &s.words);
-    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    users.bind(fuzzing::VM_SLOT).unwrap();
-    let mut r = Recorder::default();
-    compute::run(&job, &mut users, &mut r, &mut Default::default()).map(|()| r.dispatches)
+    job
+}
+
+/// The blit with the `dim` of its `smpf` made `dim`, whose third coordinate is
+/// `third`: the bits of a layer or of a z.
+pub(super) fn blit_main_of(dim: &str, third: u32) -> Vec<u8> {
+    let mut main = blit_main();
+    let at = blit_smpf(&main);
+    let program = vmlab_hv_agx::program::from_parts(&main, None).unwrap();
+    let smpf = program.main.iter().find(|i| i.offset == at.start).unwrap();
+    // `ldimm` of 32 bits into the register after the two coordinates.
+    let register = smpf.srcs[3].value as u8 + 4;
+    let names = vmlab_hv_agx::isa::DIM.iter();
+    let dim = names.clone().find(|(_, n)| *n == dim).unwrap().0 as u8;
+    main[at.start + 5] = main[at.start + 5] & !7 | dim;
+    let mut ldimm = vec![0x62, register << 1 | 1];
+    ldimm.extend(third.to_le_bytes());
+    main.splice(at.start..at.start, ldimm);
+    main
+}
+
+/// G523 of macos-m1 (card #3046): a kernel samples an array and a 3D picture
+/// with coordinates in texels, as one does while a Quick Look opens. The module
+/// divides them by the size of the picture, the layer stays, and the host's
+/// sampler is one of normalised coordinates. A plain 2D picture keeps both, and
+/// a cube is refused by name.
+#[test]
+fn a_kernel_samples_an_array_and_a_3d_picture_in_texels() {
+    use super::fuzzing::Scene;
+    use super::texture::Dimension;
+    use std::cell::RefCell;
+    use vmlab_hv_agx::exec::{self, DeviceMemory, Sample, SampleKind};
+    const SIZE: u32 = 16;
+    const LAYERS: u32 = 4;
+    #[derive(Default)]
+    struct Unit(RefCell<Vec<Vec<f32>>>);
+    impl DeviceMemory for Unit {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, _: u64, _: u32) -> bool {
+            false
+        }
+        fn write_texel(&mut self, _: u32, _: [u32; 3], _: [u32; 4]) -> bool {
+            true
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            if q.kind == SampleKind::Size {
+                return Some([SIZE, SIZE, LAYERS, 0]);
+            }
+            self.0.borrow_mut().push(q.coord.clone());
+            Some([0; 4])
+        }
+    }
+    let run = |dim: &str, dimension, third| {
+        let scene = Scene::new();
+        let main = blit_main_of(dim, third);
+        let layers = match dim {
+            "2d" => 1,
+            "cube" => 6,
+            _ => LAYERS,
+        };
+        let view = (dimension, layers);
+        let job = blit_job(
+            &scene,
+            &main,
+            0x2f,
+            [32, 32, 1],
+            BLIT_IMAGES,
+            SIZE,
+            view,
+            true,
+        );
+        dispatches_of(&scene, &job)
+    };
+    let z = 1.5f32.to_bits();
+    for (dim, dimension, third, over, last) in [
+        ("2d", Dimension::D2, 0, 1.0, None),
+        ("2d_array", Dimension::D2Array, 2, 16.0, Some(2.0)),
+        ("3d", Dimension::D3, z, 16.0, Some(1.5 / LAYERS as f32)),
+    ] {
+        let d = run(dim, dimension, third).unwrap_or_else(|e| panic!("{dim}: {e}"));
+        let [d] = &d[..] else {
+            panic!("{dim}: {} dispatches", d.len());
+        };
+        let [s] = &d.sampled.samplers[..] else {
+            panic!("{dim}: {} samplers", d.sampled.samplers.len());
+        };
+        assert_eq!(s.sampler.unnormalised, dim == "2d", "{dim}");
+        let uniforms: Vec<u32> = d
+            .uniforms
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect();
+        let grid = exec::Grid {
+            groups: [1; 3],
+            local: [32, 32, 1],
+            limit: None,
+        };
+        let mut push = vec![0; (vmlab_hv_agx::translate::KERNEL_PUSH_BYTES / 4) as usize];
+        for (c, g) in [32, 32, 1].into_iter().enumerate() {
+            push[4 + 2 * c] = g;
+        }
+        let mut unit = Unit::default();
+        exec::dispatch(&d.spirv, &grid, &uniforms, &push, &mut unit).unwrap();
+        let asked = unit.0.into_inner();
+        assert_eq!(asked.len(), 32 * 32, "{dim}");
+        for (i, got) in asked.iter().enumerate() {
+            let (x, y) = ((i % 32) as f32 + 0.5, (i / 32) as f32 + 0.5);
+            let mut want = vec![x / over, y / over];
+            want.extend(last);
+            assert_eq!(*got, want, "{dim}: thread {i}");
+        }
+    }
+    let why = run("cube", Dimension::Cube, z).unwrap_err();
+    assert!(why.contains("unnormalised"), "{why}");
+}
+
+/// G511 of macos-m1 (card #3046), mark TR: each layout of an imageblock has a
+/// block of its size, which is the group, and is taken as the 32x32 layout of
+/// Mesa's blit is, also when the group is smaller than the block. A larger
+/// group is refused by name. The layouts are
+/// those that the guest's Metal gives our own kernels `kernel_block_*` of
+/// `hv/scripts/macos-m1-pictures`.
+#[test]
+fn a_block_of_each_imageblock_layout_is_its_group() {
+    let main = blit_main();
+    let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
+    for (layout, w, h) in [
+        (0x3f, 32, 16),
+        (0x3e, 16, 32),
+        (0x36, 16, 16),
+        (0x16, 16, 8),
+        (0x12, 8, 16),
+        (0x1a, 8, 8),
+        (0x03, 4, 4),
+    ] {
+        let one = run(layout, [w, h, 1]).unwrap();
+        let same = run(0x2f, [w, h, 1]).unwrap();
+        assert_eq!((one.len(), same.len()), (1, 1));
+        assert_eq!(one[0].spirv, same[0].spirv, "{layout:#x}");
+        assert_eq!(one[0].local_bytes, w * h * 16);
+        let part = [w / 2 + 1, h / 2 + 2, 1];
+        let same = run(0x2f, part).unwrap();
+        assert_eq!(run(layout, part).unwrap()[0].spirv, same[0].spirv);
+        let why = run(layout, [h, w + 1, 1]).unwrap_err();
+        assert!(why.contains("(G511)"), "{layout:#x}: {why}");
+    }
+}
+
+/// G514 of macos-m1 (card #3046), mark TR: an `imgwblk` that rounds toward
+/// zero (bit 53), as the Metal compiler of the guest writes it, reaches its
+/// image by address, where the module rounds, as an `imgw` does (G441).
+#[test]
+fn a_block_write_that_rounds_toward_zero_is_by_address() {
+    let mut main = blit_main();
+    let whole = vmlab_hv_agx::program::from_parts(&main, None).unwrap().main;
+    let at = whole
+        .iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgwblk)
+        .unwrap()
+        .offset;
+    let run = |main: &[u8]| run_blit(main, 0x2f, [32, 32, 1], BLIT_IMAGES, 32).unwrap();
+    assert!(!run(&main)[0].by_address);
+    main[at + 53 / 8] |= 1 << (53 % 8);
+    let rounded = run(&main);
+    assert!(rounded[0].by_address && rounded[0].stores);
 }
 
 /// G71 of macos-m1 (card #2944): `rw` on a kernel's sample is Mesa's

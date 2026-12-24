@@ -1023,6 +1023,47 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(poll(&mut ap.asc), vec![], "nothing owed, nothing sent");
 }
 
+/// G510 (card #3046), mark TR: a blank completes every swap that came before
+/// it, in their order and each after the ack of the one before, so more swaps
+/// than blanks make no queue. A swap that comes after the blank waits for the
+/// next one.
+#[test]
+fn a_blank_completes_every_swap_before_it() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let black = || scanout::Swap {
+        id: 0,
+        mask: scanout::SET_BACKGROUND | 0x7,
+        background: 0xff00_0000,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    let ids = [0; 3].map(|_| swap(&mut ap, black()));
+    ap.asc.tick(FRAME / 2);
+    assert_eq!(poll(&mut ap.asc), vec![], "no D589 before the blank");
+    let mut late = 0;
+    for (n, id) in ids.into_iter().enumerate() {
+        let now = FRAME + n as u64;
+        ap.asc.tick(now);
+        let message = ap.answer();
+        let (tag, input) = async_callback(&mut ap, message);
+        assert_eq!((tag.as_str(), le32(&input, 0)), ("D589", id));
+        ap.asc.tick(now);
+        assert_eq!(poll(&mut ap.asc), vec![], "one D589 waits for its ack");
+        if n == 0 {
+            late = swap(&mut ap, black());
+        }
+        send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    }
+    ap.asc.tick(FRAME + 10);
+    assert_eq!(poll(&mut ap.asc), vec![], "a swap after the blank");
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    ap.asc.tick(2 * FRAME);
+    let message = ap.answer();
+    let (_, input) = async_callback(&mut ap, message);
+    assert_eq!(le32(&input, 0), late);
+}
+
 /// Stops G163 and G165 (card #2973): the 13.5 driver calls `A500` before it
 /// takes the DCP's power away. Nothing follows its ack, whatever is owed,
 /// and while the DCP is awake a swap completes only at the blank of a frame

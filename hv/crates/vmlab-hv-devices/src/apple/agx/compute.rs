@@ -563,6 +563,7 @@ fn translate_kernel(
     let imageblock = imageblock(kernel).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
+    let extended = draw::extended(kernel.launch.counts.samplers);
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,
@@ -573,6 +574,16 @@ fn translate_kernel(
             job.sampler_count
         },
         bound_samplers: draw::bound_samplers(&kernel.list),
+        // G523 (card #3046): the module divides the coordinates of these
+        // where the view asks for it, as a draw's shader does.
+        pixel_samplers: draw::pixel_samplers(
+            users,
+            job.vm_slot,
+            &kernel.list,
+            &slots,
+            extended,
+            &kernel.program,
+        ),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -716,7 +727,8 @@ fn translate_kernel(
     let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
     // G441 (card #3018): so is every image of a kernel with a store that
     // rounds toward zero (G101), which a host storage image does not.
-    let toward_zero = all().any(|i| i.op == Op::Imgw && i.modifier("rtz") == Some(1));
+    let toward_zero =
+        all().any(|i| matches!(i.op, Op::Imgw | Op::Imgwblk) && i.modifier("rtz") == Some(1));
     let by_address = flush
         || unbound
         || multisampled
@@ -816,7 +828,7 @@ fn translate_kernel(
         &kernel.list,
         i,
         &slots,
-        draw::extended(kernel.launch.counts.samplers),
+        extended,
         job.sampler_heap,
         &what,
     )?;
@@ -944,12 +956,11 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,
 /// GZ15): none without the word or its flag. A kernel's layout is
-/// `Vertex/compute`, or the 32x32 imageblock of Mesa's compute blit
-/// (GZ18c, [`imageblock`]), which holds no local memory of its own; any
-/// other imageblock layout is a fragment program's, and is refused by name.
+/// `Vertex/compute`, or that of an imageblock ([`imageblock`]), which holds
+/// no local memory of its own; any other layout is refused by name.
 pub fn local_bytes(list: &UscList) -> Result<u32, String> {
     match list.shared {
-        Some(w) if w.uses && w.layout == target::SHARED_LAYOUT_32X32 => Ok(0),
+        Some(w) if w.uses && target::block_size(w.layout).is_some() => Ok(0),
         Some(w) if w.uses => {
             if w.layout != target::SHARED_LAYOUT_COMPUTE {
                 return Err(format!(
@@ -965,7 +976,12 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
 
 /// Whether a kernel has an imageblock (GZ18c): its `st_tile` and `imgwblk`
 /// reach a block of the host's work group memory (`translate/block.rs` of
-/// `vmlab-hv-agx`). The 32x32 layout of its `USC Shared` word names one.
+/// `vmlab-hv-agx`). The layout of its `USC Shared` word names the size of the
+/// block ([`target::block_size`]). The block of the model is the group, whose
+/// threads fill its part of the block: Metal takes a group that is smaller
+/// than its block, and a kernel of the window server has 9 by 18 threads in
+/// 16 by 32 (G511). A larger group is refused by name, but for the 32x32
+/// layout, which Mesa's blit has with its own group.
 ///
 /// G70 of macos-m1 (card #2944): so does the Vertex/compute layout when the
 /// kernel has an `st_tile`, which accesses shared memory by the pixel
@@ -976,7 +992,13 @@ pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
     let Some(shared) = kernel.list.shared.filter(|w| w.uses) else {
         return Ok(false);
     };
-    if shared.layout == target::SHARED_LAYOUT_32X32 {
+    if let Some((w, h)) = target::block_size(shared.layout) {
+        let [x, y, z] = kernel.grid.local;
+        if shared.layout != target::SHARED_LAYOUT_32X32 && (x > w || y > h || z != 1) {
+            return Err(format!(
+                "a block of {w} by {h} in a group of {x} by {y} by {z} (G511)"
+            ));
+        }
         return Ok(true);
     }
     let program = &kernel.program;

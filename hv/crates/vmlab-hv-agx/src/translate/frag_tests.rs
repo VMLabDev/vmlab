@@ -14,7 +14,8 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID, Stage, translate,
+    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, Stage,
+    translate,
 };
 
 /// `mov r4, u10`.
@@ -246,6 +247,40 @@ fn registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input() {
             assert_eq!(got, want, "element {e} at ({x}, {y})");
         }
     }
+}
+
+/// G517 (card #3046), mark TR: an `iterproj` whose projector is a varying
+/// divides by its value, as a texture coordinate with a divisor of its own
+/// needs. The position's w stays the projector of a plain varying, whose value
+/// it leaves as it is. A flat projector is refused. The words are [`ITER_CF0`] in
+/// the opcode of `iterproj`, with the projectors cf4 and cf5.
+#[test]
+fn an_iterator_projects_by_a_varying_of_the_program() {
+    const BY_CF4: &str = "6181000400000000";
+    const BY_CF5: &str = "6181000500000000";
+    let perspective = |cf_base, slot, count| CfBinding {
+        perspective: true,
+        ..linear(cf_base, slot, count)
+    };
+    let mut b = bindings(vec![
+        perspective(0, VAR0, 4),
+        perspective(4, VAR0 + 1, 1),
+        CfBinding {
+            offset: 3,
+            ..linear(5, SLOT_POS, 1)
+        },
+    ]);
+    for (x, y) in [(0, 0), (9, 4)] {
+        let fx = 0.25 * (x as f32 + 0.5);
+        let value = [0, 1, 2, 3].map(|c| 1.0 + c as f32 + fx);
+        assert_eq!(run(&b, &[BY_CF5, STORE], 0, x, y), value);
+        let q = 11.0 + fx;
+        assert_eq!(run(&b, &[BY_CF4, STORE], 0, x, y), value.map(|v| v / q));
+    }
+    b.varyings[1].smooth = false;
+    let program = from_parts(&hex(&[BY_CF4, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.why.contains("neither 1/w nor a smooth varying"), "{e}");
 }
 
 /// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,
@@ -906,9 +941,10 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
 /// G43 (card #2943, question 17 of the operator), mark TR: a tile load
 /// whose coordinate is the whole pair at register 0 (bit 55), which nothing
 /// wrote before it, is at the invocation's own pixel, as with the immediate
-/// 0. A pair of another register, one that an `ldimm` or the nesting
-/// counter wrote in part, and one that a later pass of a loop reads after a
-/// write are refused by the register's number. The words are Mesa's
+/// 0. A pair of another register, one that an `ldimm` wrote in its high half
+/// (the low one: G516), one that the nesting counter wrote in part, and one that
+/// a later pass of a loop reads after a write are refused by the register's
+/// number. The words are Mesa's
 /// `LOAD_YZ` with bit 55 set, and Mesa's `ldimm`, `if`, `pop_exec` and
 /// `jmp_any`.
 #[test]
@@ -954,7 +990,6 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
         assert!(why.contains(&words), "{main:?}: {why}");
     };
     refused(&["480c0000", PAIR_2, "8800"], 2);
-    refused(&["480c0000", LDIMM_R0L, OWN, "8800"], 0);
     refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
     refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
     // `jmp_any` back over the load and a write after it, 12 bytes.
@@ -1084,6 +1119,101 @@ fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
         why.contains("ld_tile: at the pixel that register 0 names"),
         "{why}"
     );
+}
+
+/// G520 (card #3046), mark TR: so is the load at a half float beside a half of a
+/// 32-bit float. The words are the `hadd` above and the same operation of 32
+/// bits into r0, whose high half then stays.
+#[test]
+fn a_tile_load_at_a_half_float_and_a_half_of_a_float_is_at_its_own_pixel() {
+    use crate::isa::Op;
+    const OWN: &str = "4910000468fc8003";
+    const HADD_R0L: &str = "2680c4000c00";
+    const FADD_R0: &str = "2a81c4000c00";
+    let b = bindings(Vec::new());
+    let fadd = &from_parts(&hex(&[FADD_R0, "8800"]), None).unwrap().main[0];
+    assert_eq!((fadd.op, fadd.dests[0].size), (Op::Fadd, 32));
+    assert!(fadd.dests[0].halves().eq([0, 1]));
+    let run = |load| {
+        let main = [FADD_R0, HADD_R0L, "480c0000", load];
+        let program = from_parts(&hex(&[&main[..], &["8800"]].concat()), None).unwrap();
+        translate(&program, Stage::Fragment, &b).unwrap().spirv
+    };
+    assert_eq!(run(OWN), run(LOAD_YZ));
+}
+
+/// G521 (card #3046), mark TR: so is the load whose low half an `fcsel` wrote
+/// after the last control flow, and whose high half nothing did. The counter of
+/// a later `if` in the low half stays refused, and so does a constant in the
+/// high one. The words are those of G383 and of G516 below.
+#[test]
+fn a_tile_load_at_an_fcsel_and_an_unwritten_half_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const FCSEL_R0L: &str = "028084f10384f1333003";
+    const LDIMM_R0H: &str = "62020000";
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    let b = bindings(Vec::new());
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    for before in [&[FCSEL_R0L][..], &[IF_R0, POP_EXEC, FCSEL_R0L]] {
+        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+    }
+    for before in [&[FCSEL_R0L, IF_R0, POP_EXEC][..], &[LDIMM_R0H, FCSEL_R0L]] {
+        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{before:?}: {why}"
+        );
+    }
+}
+
+/// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
+/// and whose high half a half float did, also after control flow, which counts
+/// its nesting in the low half. G516 (card #3046), mark TR: so is the one whose
+/// high half nothing wrote. A constant high half stays refused, and so does the
+/// counter of a program that wrote no constant (G43).
+#[test]
+fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const LDIMM_R0L: &str = "62000000";
+    const LDIMM_R0H: &str = "62020000";
+    const HADD_R0H: &str = "2682c4000c00";
+    // `if r0, 0, 1, ieq` and `pop_exec 1`.
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    let b = bindings(Vec::new());
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    for before in [
+        &[LDIMM_R0L][..],
+        &[LDIMM_R0L, IF_R0, LDIMM_R0L, POP_EXEC],
+        &[LDIMM_R0L, IF_R0, POP_EXEC],
+        &[LDIMM_R0L, HADD_R0H],
+        &[LDIMM_R0L, IF_R0, HADD_R0H, POP_EXEC],
+    ] {
+        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+    }
+    for before in [
+        &[LDIMM_R0H][..],
+        &[LDIMM_R0L, LDIMM_R0H],
+        &[HADD_R0H, LDIMM_R0L, LDIMM_R0H],
+        &[IF_R0, POP_EXEC],
+    ] {
+        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{before:?}: {why}"
+        );
+    }
 }
 
 /// G383 (card #3018, question 31 = yes), mark TR: so is the load at the pair
@@ -1225,6 +1355,68 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
             assert_eq!(got, (implicit, explicit), "{smpf} {slots:?}");
         }
     }
+}
+
+/// G523 (card #3046): a sample of unnormalised coordinates in an array or a 3D
+/// image is one at the coordinates over the size of the base level, the layer
+/// as it is, and the interface says so of the sampler. In a 2D image, and
+/// through another sampler, the coordinates stay. One sampler for both kinds of
+/// view is refused, and so is the sparse form. The word is the one above with
+/// its `dim` (bits 40 to 42) made another.
+#[test]
+fn a_sample_of_unnormalised_coordinates_in_an_array_or_3d_is_over_the_size() {
+    // `ldimm r0, 4.0`, `r1, 6.0` and `r2`, which is 2.0 or the layer 1.
+    const AT: [&str; 2] = ["620100008040", "62050000c040"];
+    let run = |main: &[&str], pixel: bool| {
+        let program = from_parts(&hex(&[main, &["8800"]].concat()), None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, Class::Float), (1, Class::Float)],
+            samples: 1,
+            pixel_samplers: if pixel { vec![1] } else { Vec::new() },
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    for (smpf, r2, pixel, want) in [
+        ("3101400000630f01", "620901000000", true, [0.25, 0.5, 1.0]),
+        ("3101400000650f01", "620900000040", true, [0.25, 0.5, 0.25]),
+        ("3101400000650f01", "620900000040", false, [4.0, 6.0, 2.0]),
+    ] {
+        let t = run(&[AT[0], AT[1], r2, smpf], pixel).unwrap();
+        let s = t.interface.samplers[0];
+        assert_eq!((s.divided, s.plain_2d), (pixel, false));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sample = |s: &exec::Sample| {
+            if s.kind == exec::SampleKind::Size {
+                assert_eq!(s.level, Some(0));
+                return [16, 12, 8, 0];
+            }
+            asked.borrow_mut().push(s.coord.clone());
+            [0; 4]
+        };
+        let env = exec::Env {
+            frag_coord: [0.5, 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0; 64],
+            fetch: &|_, _, _, _| [0; 4],
+            read: &|_, _, _, _| [0; 4],
+            inputs: &exec::no_inputs,
+            sample: &sample,
+            vertex: [0; 2],
+            push: &[0; 16],
+            memory: &exec::no_memory,
+        };
+        exec::run(&t.spirv, &env).unwrap();
+        assert_eq!(asked.into_inner(), [want.to_vec()], "{smpf}");
+    }
+    let flat = run(&["3101400000620f01"], true).unwrap();
+    assert!(!flat.interface.samplers[0].divided);
+    // The second word samples ts1, in 2D.
+    let why = run(&["3101400000630f01", "3101400001620f01"], true).unwrap_err();
+    assert!(why.contains("views of two kinds"), "{why}");
+    let why = run(&["3181400000630f0140000000"], true).unwrap_err();
+    assert!(why.contains("divided coordinates"), "{why}");
 }
 
 /// Card #2929 (GPU YC15): the draw of G41 has one sample at `auto_lod`
