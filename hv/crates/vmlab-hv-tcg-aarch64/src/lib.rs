@@ -29,6 +29,7 @@ pub mod mmu;
 pub mod oracle;
 pub mod shootdown;
 pub mod state;
+pub mod stored;
 pub mod sysreg;
 pub mod timer;
 pub mod trace;

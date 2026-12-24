@@ -965,6 +965,7 @@ fn random_block_with(random: &mut Random, count: usize, memory: Memory) -> Block
                     condition: None,
                     registers,
                     fence: false,
+                    state: None,
                 });
             }
             1 => {
@@ -1301,6 +1302,7 @@ fn lazy_conditions_run_their_forms_inline_and_call_for_other_kinds() {
                     condition: Some(lazy),
                     registers: None,
                     fence: false,
+                    state: None,
                 }];
                 let block = Block {
                     generics: Vec::new(),
@@ -1368,6 +1370,7 @@ fn a_lazy_condition_for_another_code_is_a_call() {
             condition: Some(lazy),
             registers: None,
             fence: false,
+            state: None,
         }],
         leaves: Vec::new(),
         inputs: vec![(word(1), 0), (word(2), 1), (word(3), 2)],
@@ -2812,6 +2815,7 @@ fn a_direct_call_runs_its_function_and_not_the_thunk() {
         condition: None,
         registers: None,
         fence: false,
+        state: None,
     };
     let block = Block {
         ops: vec![Op {
@@ -2894,6 +2898,62 @@ fn a_fence_effect_is_inline_and_calls_nothing() {
     assert_eq!((ran.thunk_calls, ran.direct_calls), (0, 0));
 }
 
+/// An effect with `Effect::state` is a load of the state in place, one word
+/// or a shifted byte of it (card #3123): no thunk call and no direct call,
+/// and the words live across it keep their values. One that does not fit
+/// the words that the call writes calls as before.
+#[test]
+fn a_state_load_is_inline_and_calls_nothing() {
+    for (bytes, shift, writes, value, calls) in [
+        (8, 0, vec![3], 0x5678_9abc_def0, 0),
+        (1, 6, vec![3], 0xf0 << 6, 0),
+        (8, 0, vec![3, 4], 0, 1),
+    ] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let fits = writes.len() == 1;
+        let load = Effect {
+            reads: vec![1, 2],
+            writes,
+            direct: Some((direct as Thunk as usize as u64, 0)),
+            state: Some(StateAccess::Load {
+                // The slot 2.
+                offset: 32,
+                bytes,
+                shift,
+            }),
+            ..Effect::default()
+        };
+        let op = |code, dst, a, b| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm: if code == Code::Call { 0 } else { u64::MAX },
+        };
+        let block = Block {
+            ops: vec![op(Code::Call, 0, 0, 0), op(Code::Add, 5, 3, 1)],
+            generics: Vec::new(),
+            frame: vec![0; 6],
+            calls: vec![load],
+            leaves: Vec::new(),
+            inputs: vec![(word(1), 1), (word(2), 2)],
+            outputs: vec![(0, word(5)), (3, word(3))],
+            memory: Memory::Thunk,
+            narrow: 0,
+        };
+        let slots = [0, 0x1234, 0x5678_9abc_def0, 7];
+        let mut got = slots;
+        let mut ram = vec![0u8; PAGES * 4096];
+        let ran = compiled_on(&mut jit, &block, &mut got, 10, &mut ram, None);
+        assert_eq!(ran.code, DONE);
+        assert_eq!((ran.thunk_calls, ran.direct_calls), (0, calls));
+        if fits {
+            assert_eq!((got[3], got[0]), (value, value + 0x1234));
+        }
+    }
+}
+
 /// A helper call with `Effect::registers` takes six words in the argument
 /// registers and gives two in RAX and RDX, with no thunk and no direct
 /// call (3e DESIGN.md J13), while other words stay live in the registers
@@ -2917,6 +2977,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 results: if fits { vec![7, 8] } else { vec![7, 9] },
             }),
             fence: false,
+            state: None,
         };
         // Words 1 to 6 are read again after the call, from the registers
         // that the allocator gave them.

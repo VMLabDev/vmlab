@@ -111,6 +111,18 @@ pub struct Effect {
     /// no thunk and no function (riscv64 3c H1b). It reads and writes no
     /// word and never leaves the block.
     pub fence: bool,
+    /// An access of the state of the CPU in place of the call (card #3123).
+    pub state: Option<StateAccess>,
+}
+
+/// An access of the state of the CPU that compiled code makes in place of a
+/// call, `offset` bytes from the register slots: no thunk and no function.
+/// It never leaves the block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateAccess {
+    /// Load `bytes` (1, 2, 4 or 8), zero-extended and shifted left by
+    /// `shift`, into the one word that the effect writes.
+    Load { offset: i32, bytes: u8, shift: u8 },
 }
 
 /// A pure helper call whose words go to the function in the argument
@@ -1219,6 +1231,11 @@ impl Emitter<'_> {
             self.asm.mfence();
             return;
         }
+        if let Some(access) = call.and_then(|call| call.state)
+            && self.state_access(access, reads, writes, index as u32)
+        {
+            return;
+        }
         let direct = call.and_then(|call| call.direct);
         let registers = call
             .and_then(|call| call.registers.as_ref())
@@ -1245,6 +1262,37 @@ impl Emitter<'_> {
         }
         self.asm.test(RAX, RAX);
         self.asm.jcc_absolute(Cond::Ne, self.exit);
+    }
+
+    /// Make `access` in place of the call of the operation at `at`. `false`:
+    /// it does not fit what the call writes, and nothing is emitted.
+    fn state_access(
+        &mut self,
+        access: StateAccess,
+        reads: &[Slot],
+        writes: &[Slot],
+        at: u32,
+    ) -> bool {
+        match (access, writes) {
+            (
+                StateAccess::Load {
+                    offset,
+                    bytes,
+                    shift,
+                },
+                [result],
+            ) => {
+                if self.next_use(*result, at).is_some() {
+                    self.asm.load_sized(RAX, Rm::Mem(R15, offset), bytes);
+                    if shift != 0 {
+                        self.asm.shift_imm(Shift::Shl, RAX, shift);
+                    }
+                }
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::Load { .. }, _) => false,
+        }
     }
 
     /// Whether `lazy` describes the call at `index` as the block holds it:

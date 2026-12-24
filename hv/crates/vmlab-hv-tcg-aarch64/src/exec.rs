@@ -102,6 +102,7 @@ use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField
 use crate::mmu::{self, JumpDrop, Kind, Miss, Mmu, Regime};
 use crate::shootdown::Invalidation;
 use crate::state::{Context, State, slot};
+use crate::stored;
 use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
 use crate::timer::{self, Clock};
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
@@ -111,7 +112,7 @@ use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Pl
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
 use vmlab_hv_tcg_ir::native::fasthash::{FastSet, SplitIter, SplitMap};
 use vmlab_hv_tcg_ir::native::{
-    Graph, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
+    Graph, Helper, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
 };
 use vmlab_hv_tcg_jit as jit;
 /// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
@@ -1650,6 +1651,9 @@ struct Call {
     /// The function that compiled code calls with the words of the
     /// arguments in registers, for a helper that has one (3e DESIGN.md J13).
     registers: Option<jit::RegisterFn>,
+    /// The access of the state that compiled code makes in place of the call
+    /// (card #3123).
+    state: Option<jit::StateAccess>,
     /// The words of the arguments.
     args: Inline<Place, CALL_ARGUMENTS>,
     /// The words of each result, with the mask of its type.
@@ -1778,6 +1782,7 @@ impl Parts {
                         function: helper.0.function,
                         condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                         registers: crate::helpers::in_registers_of(helper.0),
+                        state: None,
                         args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                         results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                             .collect(),
@@ -1832,6 +1837,7 @@ impl Parts {
                             function: helper.0.function,
                             condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                             registers: crate::helpers::in_registers_of(helper.0),
+                            state: None,
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                             results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                                 .collect(),
@@ -2124,6 +2130,7 @@ fn compile_with(
                     function: helper.0.function,
                     condition: false,
                     registers: None,
+                    state: state_access(helper.0, args.first().and_then(|arg| graph.literal(*arg))),
                     args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                     results: results
                         .iter()
@@ -4161,6 +4168,21 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
     format!("{} instructions, then {halt}", done.0)
 }
 
+/// The access of the state that compiled code makes in place of a call of
+/// the ordered helper `helper`, whose first argument is the constant
+/// `argument` (card #3123): a load of the word that `READ_WORD` reads.
+fn state_access(helper: &'static Helper, argument: Option<u128>) -> Option<jit::StateAccess> {
+    if !std::ptr::eq(helper, &stored::READ_WORD) {
+        return None;
+    }
+    let place = stored::Word::of_id(u64::try_from(argument?).ok()?)?.place();
+    Some(jit::StateAccess::Load {
+        offset: place.offset,
+        bytes: place.bytes,
+        shift: place.shift,
+    })
+}
+
 /// The words of a place.
 fn place_words(place: Place) -> impl Iterator<Item = Slot> {
     std::iter::once(place.slot).chain(place.wide.then_some(place.slot + 1))
@@ -4295,6 +4317,7 @@ impl Compiled {
             ));
             effect.condition = self.lazy_condition(call);
             effect.registers = register_call(call);
+            effect.state = call.state;
         }
         let (leaves, accesses, calls) = (&*leaves, &*accesses, &*calls);
         // The compiled code sets the PC (3e DESIGN.md H5): the last
@@ -4397,6 +4420,7 @@ fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effe
         effect.direct = None;
         effect.condition = None;
         effect.registers = None;
+        effect.state = None;
     }
     effects
 }
@@ -4414,6 +4438,8 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.naa) << 26
         | u64::from(context.lse2) << 27
         | u64::from(context.guest) << 28
+        | u64::from(context.sprr) << 29
+        | u64::from(context.gxf) << 30
 }
 
 /// The chaining of a CPU: whether it is on, the link that the next block
@@ -9721,11 +9747,12 @@ mod tests {
         assert_eq!(cpu.translations, 2);
         // At EL0 only what EL0 may read without a control bit stays inside:
         // TPIDR_EL1 is undefined there, and CTR_EL0 asks SCTLR_EL1.
-        assert!(sysreg::reads_stored(sysreg::index("TPIDR_EL0"), 0));
-        assert!(!sysreg::reads_stored(sysreg::index("TPIDR_EL1"), 0));
-        assert!(!sysreg::reads_stored(sysreg::index("CTR_EL0"), 0));
-        assert!(sysreg::reads_stored(sysreg::index("CTR_EL0"), 1));
-        assert!(!sysreg::reads_stored(sysreg::index("OSLAR_EL1"), 1));
+        let stored = |name, el| sysreg::reads_stored(sysreg::index(name), el).is_some();
+        assert!(stored("TPIDR_EL0", 0));
+        assert!(!stored("TPIDR_EL1", 0));
+        assert!(!stored("CTR_EL0", 0));
+        assert!(stored("CTR_EL0", 1));
+        assert!(!stored("OSLAR_EL1", 1));
         let mut user = with_vectors(&[mrs(0, "TPIDR_EL1")]);
         assert!(user.state.set_cpsr(0x3c0));
         user.step().unwrap();
@@ -9733,6 +9760,281 @@ mod tests {
             user.taken,
             sync(Exception::Undefined, BASE, VECTORS + 0x400)
         );
+    }
+
+    /// The states that the tests of card #3123 (G821) read every register
+    /// in: each word a value of its own, at `el`, with the bits that trap or
+    /// gate a register clear in the round 0, set in the round 1 and random
+    /// after it, and SPRR and GXF on and off.
+    fn register_state(
+        model: &'static sysreg::CpuModel,
+        el: u8,
+        round: u64,
+        random: &mut impl FnMut() -> u64,
+    ) -> State {
+        let el2 = model.extensions.contains(Extensions::EL2);
+        let mut state = match el {
+            2 => State::reset_at_el2(BASE, model),
+            _ => State::reset_as(BASE, model),
+        };
+        for (row, word) in sysreg::ROWS.iter().zip(&mut state.system.regs) {
+            // Nothing writes a register that the model does not have.
+            let has = model.extensions.contains(row.needs);
+            if has && row.kind == sysreg::Kind::Stored && row.mask != 0 {
+                *word = random();
+            }
+        }
+        for slot in &mut state.slots[slot::X0..slot::X0 + 31] {
+            *slot = random().into();
+        }
+        state.slots[slot::SP_EL0] = random().into();
+        state.slots[slot::SP_EL1] = random().into();
+        let mut bits = |set: u64| match round {
+            0 => 0,
+            1 => set,
+            _ => random() & set,
+        };
+        let user = sctlr::UMA | sctlr::UCT | sctlr::DZE | sctlr::UCI;
+        // The MMU stays off, so the PC is an address of the memory.
+        let mut set = |name: &str, value: u64| {
+            state.system.regs[sysreg::index(name)] = value;
+        };
+        set("SCTLR_EL1", bits(user));
+        set("CPACR_EL1", bits(3 << 20));
+        set("CNTKCTL_EL1", bits(0x3ff));
+        set("MDSCR_EL1", bits(1 << 12));
+        if el2 {
+            // TGE is not set while EL1 runs.
+            let tge = if el == 1 { 0 } else { sysreg::HCR_TGE };
+            let traps = sysreg::HCR_TVM
+                | sysreg::HCR_TRVM
+                | sysreg::HCR_TID1
+                | sysreg::HCR_TID2
+                | sysreg::HCR_TID3
+                | sysreg::HCR_TACR
+                | sysreg::HCR_TIDCP
+                | sysreg::HCR_TLOR
+                | tge;
+            set("HCR_EL2", sysreg::HCR_E2H | sysreg::HCR_RW | bits(traps));
+            set("SCTLR_EL2", bits(user));
+            set("MDCR_EL2", bits(3 << 9));
+            set("CPTR_EL2", bits(1 << 31 | 3 << 20));
+            set("CNTHCTL_EL2", bits(0xfff));
+        }
+        state.context.el = el;
+        state.context.sp_sel = round & 1 == 0;
+        state.daif = random() as u8 & 15;
+        if crate::gxf::present(&state) {
+            let mut words = state.gxf.words();
+            words.iter_mut().for_each(|word| *word = random());
+            words[0] = u64::from(el != 0 && round & 2 != 0);
+            words[1] = u64::from(round % 3 != 1);
+            words[2] = u64::from(round % 5 != 2);
+            state.gxf = crate::gxf::Gxf::of_words(&words).unwrap();
+        }
+        state.refresh();
+        state
+    }
+
+    fn register_random() -> impl FnMut() -> u64 {
+        let mut seed = 0x3123_9e37_79b9_7f4au64;
+        move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        }
+    }
+
+    /// Every register with a name, those of SPRR and GXF among them.
+    fn register_encodings() -> Vec<u16> {
+        sysreg::ROWS
+            .iter()
+            .map(|row| row.encoding)
+            .chain(crate::gxf::REGISTERS.iter().map(|(_, encoding)| *encoding))
+            .collect()
+    }
+
+    const REGISTER_MODELS: [&sysreg::CpuModel; 3] =
+        [&sysreg::V8_0, &sysreg::V8_5_EL2, &sysreg::APPLE_M1_ICESTORM];
+
+    /// Card #3123, G821: an `MRS` of every register, at EL0, EL1 and EL2,
+    /// guarded and not, under the bits that trap it clear, set and random,
+    /// gives as an instruction of a block what the loop gives: the value, or
+    /// the exception.
+    #[test]
+    fn an_mrs_in_a_block_reads_and_traps_as_the_loop_does() {
+        let mut random = register_random();
+        let mut inside = std::collections::BTreeMap::new();
+        for model in REGISTER_MODELS {
+            let levels = if model.extensions.contains(Extensions::EL2) {
+                0..3
+            } else {
+                0..2
+            };
+            for el in levels {
+                for round in 0..8 {
+                    let state = register_state(model, el, round, &mut random);
+                    let encodings = register_encodings();
+                    let words: Vec<u32> = encodings
+                        .iter()
+                        .map(|encoding| 0xd520_0000 | u32::from(*encoding) << 5 | 3)
+                        .collect();
+                    let mut block = cpu(&words);
+                    let mut looped = cpu(&words);
+                    for cpu in [&mut block, &mut looped] {
+                        cpu.clock = Clock::Manual(77);
+                        cpu.replace_state(state.clone());
+                    }
+                    for (pc, encoding) in (BASE..).step_by(4).zip(encodings) {
+                        for cpu in [&mut block, &mut looped] {
+                            cpu.state = state.clone();
+                            cpu.state.set_pc(pc);
+                            cpu.side.mmu.set_pan(state.pan);
+                            cpu.side.mmu.sync(&state);
+                            cpu.taken = None;
+                        }
+                        block.step().unwrap();
+                        looped.trap(pc, Trap::Mrs { encoding, rt: 3 }).unwrap();
+                        block.state.retired = 0;
+                        let at =
+                            format!("{encoding:#x} on {} at EL{el}, round {round}", model.name);
+                        assert_eq!(block.taken, looped.taken, "{at}");
+                        assert!(block.state == looped.state, "{at}: the states differ");
+                        if stored::source(encoding, state.context).is_some() {
+                            assert_eq!(looped.taken, None, "{at}: a trap");
+                            inside
+                                .entry((model.name, el))
+                                .or_insert_with(std::collections::BTreeSet::new)
+                                .insert(encoding);
+                        }
+                    }
+                }
+            }
+        }
+        // The registers that a login of macOS reads most (card #3111, F6)
+        // are read inside a block at EL2.
+        let names = [
+            "DAIF",
+            "CurrentEL",
+            "SPSel",
+            "ESR_EL1",
+            "FAR_EL1",
+            "ELR_EL1",
+            "SPSR_EL1",
+            "TPIDR_EL0",
+            "TPIDR_EL1",
+            "SP_EL0",
+        ];
+        use crate::gxf;
+        let apple = &inside[&(sysreg::APPLE_M1_ICESTORM.name, 2)];
+        for encoding in names
+            .iter()
+            .map(|name| sysreg::ROWS[sysreg::index(name)].encoding)
+            .chain([
+                gxf::GXF_STATUS_EL1,
+                gxf::SPSR_GL1,
+                gxf::ASPSR_GL1,
+                gxf::ESR_GL1,
+                gxf::ELR_GL1,
+                gxf::TPIDR_GL2,
+                gxf::SPRR_PERM_EL1,
+            ])
+        {
+            assert!(apple.contains(&encoding), "{encoding:#x}");
+        }
+        // Those that must stay outside, at every level.
+        for name in [
+            "ISR_EL1",
+            "CNTVCT_EL0",
+            "CNTPCT_EL0",
+            "CNTV_CTL_EL0",
+            "CNTP_TVAL_EL0",
+        ] {
+            let encoding = sysreg::ROWS[sysreg::index(name)].encoding;
+            assert!(
+                inside.values().all(|set| !set.contains(&encoding)),
+                "{name}"
+            );
+        }
+        // At EL0 only the names that no bit gates.
+        for ((_, el), set) in &inside {
+            if *el == 0 {
+                for encoding in set {
+                    let row = &sysreg::ROWS[sysreg::find(*encoding).unwrap()];
+                    assert_eq!(row.gate, sysreg::Gate::Open, "{}", row.name);
+                }
+            }
+        }
+    }
+
+    /// Card #3123, G821: compiled code loads each of those registers from
+    /// the state, in one block with what follows, and K3 agrees.
+    #[test]
+    fn compiled_code_reads_the_registers_of_a_block_from_the_state() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for el in 0..=top {
+                for round in 0..4 {
+                    let state = register_state(model, el, round, &mut random);
+                    let encodings: Vec<u16> = register_encodings()
+                        .into_iter()
+                        .filter(|encoding| stored::source(*encoding, state.context).is_some())
+                        .collect();
+                    for chunk in encodings.chunks(28) {
+                        // Each into a register of its own, and a branch to
+                        // itself.
+                        let words: Vec<u32> = chunk
+                            .iter()
+                            .enumerate()
+                            .map(|(rt, encoding)| {
+                                0xd520_0000 | u32::from(*encoding) << 5 | rt as u32
+                            })
+                            .chain([0x1400_0000])
+                            .collect();
+                        let expected: Vec<u64> = chunk
+                            .iter()
+                            .map(|encoding| {
+                                let mut looped = cpu(&words);
+                                looped.replace_state(state.clone());
+                                looped
+                                    .trap(
+                                        BASE,
+                                        Trap::Mrs {
+                                            encoding: *encoding,
+                                            rt: 3,
+                                        },
+                                    )
+                                    .unwrap();
+                                looped.state.x(3)
+                            })
+                            .collect();
+                        for runner in [Runner::Jit, Runner::Checked] {
+                            let mut cpu = cpu(&words);
+                            runner.apply(&mut cpu);
+                            cpu.replace_state(state.clone());
+                            assert_eq!(cpu.run(200), Stop::Budget, "{runner:?}");
+                            assert_eq!(cpu.taken, None);
+                            let got: Vec<u64> = (0..chunk.len()).map(|n| cpu.state.x(n)).collect();
+                            assert_eq!(
+                                got, expected,
+                                "{} EL{el} {runner:?} {chunk:x?}",
+                                model.name
+                            );
+                            // One block for all of them, and the branch, also
+                            // as what a budget leaves of it.
+                            assert!(cpu.translations <= 3, "{} in {chunk:x?}", cpu.translations);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -9769,7 +10071,10 @@ mod tests {
             assert_eq!((el, thunk + by_loop), (1, 100), "{lines:?}");
             assert!(thunk >= 98, "{lines:?}");
         }
-        assert_eq!(*of("MRS S3_0_C15_C0_0"), ("MRS S3_0_C15_C0_0".into(), 1, 0, 100));
+        assert_eq!(
+            *of("MRS S3_0_C15_C0_0"),
+            ("MRS S3_0_C15_C0_0".into(), 1, 0, 100)
+        );
         assert_eq!(lines.len(), 4, "{lines:?}");
         // A machine starts a CPU with a new state, and the counts go on.
         cpu.replace_state(cpu.state.clone());

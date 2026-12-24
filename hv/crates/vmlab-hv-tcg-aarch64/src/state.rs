@@ -206,6 +206,11 @@ pub struct Context {
     /// can trap a register there, so a block reads none inside itself
     /// that one could trap (`sysreg::hyp_trappable`).
     pub guest: bool,
+    /// SPRR is on, and GXF is, on a model with them (`crate::gxf`): their
+    /// registers are then words of the state that a block reads inside
+    /// itself (`crate::stored`, card #3123).
+    pub sprr: bool,
+    pub gxf: bool,
 }
 
 impl Context {
@@ -324,6 +329,8 @@ impl State {
                 lse2: false,
                 naa: false,
                 guest: false,
+                sprr: false,
+                gxf: false,
             },
             daif: 0xf,
             il: false,
@@ -358,7 +365,8 @@ impl State {
 
     /// Bring the part of the context that follows from the system registers
     /// up to date. Whoever changes the level, CPACR_EL1, TCR_EL1, or on a
-    /// model with EL2 HCR_EL2 and the registers of EL2, calls this.
+    /// model with EL2 HCR_EL2 and the registers of EL2, or SPRR_CONFIG_EL1
+    /// and GXF_CONFIG_EL1, calls this.
     pub fn refresh(&mut self) {
         let host = self.host();
         let regs = &self.system.regs;
@@ -394,6 +402,9 @@ impl State {
         self.context.lse2 = self.system.model.extensions.contains(Extensions::LSE2);
         self.context.naa = self.context.lse2 && sctlr & crate::sysreg::sctlr::NAA != 0;
         self.context.guest = !host && self.has_el2();
+        let gxf = crate::gxf::present(self);
+        self.context.sprr = gxf && self.gxf.sprr_on();
+        self.context.gxf = gxf && self.gxf.gxf_on();
         self.refresh_pac();
     }
 
@@ -721,6 +732,8 @@ mod tests {
             lse2: false,
             naa: false,
             guest: false,
+            sprr: false,
+            gxf: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);

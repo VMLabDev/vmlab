@@ -1939,48 +1939,32 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
     }
 }
 
-/// Whether an `MRS` of the row at the level `el` is a read of the stored
-/// word and nothing else: no control bit decides it, and nothing is
-/// computed. A lifter then reads the word inside the block (`READ_STORED`).
-/// A row that only some models have (`Row::needs`) is never read so: the
-/// lifter does not know the model, and the trap checks it.
-pub fn reads_stored(row: usize, el: u8) -> bool {
+/// The row whose stored word an `MRS` of the name `row` reads at the level
+/// `el`, where the read is that and nothing else: no control bit decides it,
+/// and nothing is computed. A lifter then reads the word inside the block
+/// (`stored::source`). A name that only some models have (`Row::needs`,
+/// `Row::requires`) is never read so, since the lifter does not know the
+/// model and the trap checks it. The names of EL2 are, at EL2, which only a
+/// model with them reaches.
+pub fn reads_stored(row: usize, el: u8) -> Option<usize> {
     let info = &ROWS[row];
     let access = match el {
         0 => info.el0,
         1 => info.el1,
         _ => info.el2,
     };
-    // A register of some models only is read where the model is known, and
-    // a name that reaches another register at EL2 (E4 of phase asahi) by
-    // the loop.
-    redirect_at(row, el) == row
+    // At EL2 a name can reach another register (E4 of phase asahi).
+    let target = redirect_at(row, el);
+    let known = info.needs == Extensions::NONE || (el == 2 && info.needs == Extensions::EL2);
+    (ROWS[target].kind == Kind::Stored
         // RVBAR_EL1 is undefined on a model with EL2 (`check`).
         && row != reg::RVBAR_EL1
-        && info.kind == Kind::Stored
-        && info.needs == Extensions::NONE
+        && known
         && info.requires.is_none()
         && access.allows(false)
-        && (el != 0 || info.gate == Gate::Open)
+        && (el != 0 || info.gate == Gate::Open))
+        .then_some(target)
 }
-
-fn read_stored(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
-    let state = context
-        .downcast_mut::<State>()
-        .expect("the context of an aarch64 helper is the state");
-    results[0] = state.system.regs[args[0] as usize].into();
-}
-
-/// The ordered helper that reads the stored word of the row that its
-/// argument names. A register that a guest reads often, as TPIDR_EL1 for
-/// every per-CPU variable of a kernel, then does not end its block.
-pub static READ_STORED: vmlab_hv_tcg_ir::native::Helper = vmlab_hv_tcg_ir::native::Helper {
-    name: "sysreg_read_stored",
-    args: 1,
-    results: 1,
-    effects: vmlab_hv_tcg_ir::native::Effects::READS_STATE,
-    function: vmlab_hv_tcg_ir::native::HelperFn::Ordered(read_stored),
-};
 
 /// The word of a row as a snapshot, a debugger and the lockstep see it,
 /// without the access rules and without what a read computes: the stored

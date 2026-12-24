@@ -8,7 +8,8 @@
 //! the graph is what a guest runs often and what touches only register
 //! slots: the hints, the barriers, and NZCV, FPCR and FPSR. An `MRS` of a
 //! register that is a stored word, such as TPIDR_EL1, stays in the block
-//! too, as an ordered helper call (R10).
+//! too, as an ordered helper call (R10) that compiled code makes a load of
+//! (`crate::stored`, card #3123).
 //!
 //! Sources read (DESIGN.md "Sources"):
 //! - S1: the generated tables, for the records, their fields and the PSTATE
@@ -26,6 +27,7 @@ use crate::generated::decode::{
     CRmSystemI, ExceptionGeneration, HintI, MRSI, MSRI, MSRpstateImm0_15, Record, UDFType,
 };
 use crate::state::slot;
+use crate::stored::{self, Source};
 use crate::sysreg::{self, FPSR_MASK};
 use vmlab_hv_tcg_ir::native::Binary;
 
@@ -186,15 +188,19 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
             Lifted::Next
         }
         encoding => {
-            // A stored word that this level may read without a condition is
-            // read inside the block. Every write of a system register ends
-            // its block, so the word is current.
-            if let Some(row) = sysreg::find(encoding as u16)
-                && sysreg::reads_stored(row, b.context().el)
-                && !(b.context().guest && sysreg::hyp_trappable(encoding as u16))
-            {
-                let row = b.imm(64, row as u64);
-                let value = b.call_ordered(64, &sysreg::READ_STORED, &[row]);
+            // A word of the state that this level may read without a
+            // condition outside the context is read inside the block. Every
+            // write of a system register ends its block, so the word is
+            // current.
+            if let Some(source) = stored::source(encoding as u16, b.context()) {
+                let value = match source {
+                    Source::Word(word) => {
+                        let word = b.imm(64, word.id());
+                        b.call_ordered(64, &stored::READ_WORD, &[word])
+                    }
+                    Source::Slot(slot) => b.read(slot),
+                    Source::Constant(value) => b.imm(64, value),
+                };
                 b.set_x(f.rt, 64, value);
                 return Lifted::Next;
             }
