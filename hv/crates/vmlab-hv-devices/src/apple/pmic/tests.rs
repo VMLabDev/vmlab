@@ -130,6 +130,35 @@ fn the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value() {
     );
 }
 
+/// Card #3105: the alarm counts whole seconds of the counter, without the
+/// offset. It fires once, when it is on and its second has come, and again
+/// only after the guest cleared the event by a write of 1.
+#[test]
+fn the_alarm_fires_once_at_its_second() {
+    let (clock, time) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 + 10;
+    pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+    *time.lock().unwrap() = NOW + Duration::from_secs(20);
+    assert!(!pmic.alarm_fires(), "it is off");
+    *time.lock().unwrap() = NOW;
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert!(!pmic.alarm_fires(), "ten seconds early");
+    *time.lock().unwrap() = NOW + Duration::from_secs(10);
+    assert!(pmic.alarm_fires());
+    assert!(!pmic.alarm_fires(), "once");
+    let fired = RTC_ALARM_ENABLE | RTC_ALARM_FIRED | 1;
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![fired]);
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![fired]);
+    pmic.bus_write(RTC_ALARM_CTRL, &[fired]);
+    assert_eq!(
+        pmic.bus_read(RTC_ALARM_CTRL, 1),
+        vec![RTC_ALARM_ENABLE | 1]
+    );
+    assert!(pmic.alarm_fires());
+}
+
 #[test]
 fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
     let (clock, _) = clock(NOW);

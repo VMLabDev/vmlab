@@ -3121,6 +3121,32 @@ fn a_key_wakes_the_machine_when_the_guest_left_the_source_of_its_port_on() {
     }
 }
 
+/// Card #3105: the alarm of the PMIC's clock wakes the sleeping machine when
+/// the guest left its source on.
+#[test]
+fn the_alarm_of_the_clock_wakes_the_machine_when_the_guest_left_its_source_on() {
+    let word = s2r::SOURCE_ALARM / 32;
+    let bit = 1u32 << (s2r::SOURCE_ALARM % 32);
+    for masked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = assemble(&description(dir.path())).unwrap();
+        let shared = &assembled.shared;
+        let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+        let mask = map::AOP_WAKE + s2r::MASK + 4 * word as u64;
+        let bus = shared.mmio_bus();
+        bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
+        bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
+        assert!(!apple.alarm_wakes(), "the alarm is off");
+        // The first second of the counter, which is long over.
+        let mut pmic = apple.pmic.lock();
+        pmic.bus_write(pmic::RTC_ALARM, &1u32.to_le_bytes());
+        pmic.bus_write(pmic::RTC_ALARM_CTRL, &[pmic::RTC_ALARM_ENABLE]);
+        drop(pmic);
+        assert_eq!(apple.alarm_wakes(), !masked);
+        assert_eq!(apple.sleep.lock().armed(), masked);
+    }
+}
+
 /// A reset of the machine starts its counter at 0 again (MC7d, Q46): the
 /// system counter of an M1 counts from the reset of the SoC, and a kernel
 /// that boots after a restart takes its time from it. The watchdog's sets

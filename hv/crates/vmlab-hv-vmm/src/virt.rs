@@ -1794,9 +1794,14 @@ impl Virt {
             && shared.status() == RunState::Suspended
         {
             // The chip is off (card #3095): only a wake is looked for.
-            if !shared.snapshot_busy() && apple.usb_wakes() {
-                log::info!("apple: a USB device wakes the machine");
-                shared.wake_guest();
+            if !shared.snapshot_busy() {
+                if apple.usb_wakes() {
+                    log::info!("apple: a USB device wakes the machine");
+                    shared.wake_guest();
+                } else if apple.alarm_wakes() {
+                    log::info!("apple: the alarm of the clock wakes the machine");
+                    shared.wake_guest();
+                }
             }
         } else if let Some(apple) = &self.apple
             && !shared.snapshot_busy()

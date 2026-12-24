@@ -60,9 +60,14 @@
 //!   command or byte by byte, gets one value. A write of the counter is
 //!   dropped: a guest sets its clock by the offset, which is kept.
 //! - The alarm's registers (the control, the 4 bytes of the alarm, the
-//!   event, the interrupt mask) keep what is written. The alarm never
-//!   fires: no text gives its unit or what the event register holds, and
-//!   no slave of the model triggers a line of the bus.
+//!   event, the interrupt mask) keep what is written, but for the event bit
+//!   of the control ([`RTC_ALARM_FIRED`]), which a write of 1 clears. The
+//!   alarm compares whole seconds of the counter, and wakes a machine that
+//!   sleeps ([`Pmic::alarm_fires`], card #3105): `rtc-macsmc.c` of
+//!   `aurora-silicon/linux` at `5c54ae5ad` has the unit and the three bits
+//!   of the control. It fires in a sleep only: no slave of the model
+//!   triggers a line of the bus, and what the event register holds is in no
+//!   text.
 //! - A register that no text and no property of the tree names
 //!   ([`described`]; the 32 registers of the bus's basic forms count as
 //!   named and keep what is written) reads 0 and drops a write, as a
@@ -110,6 +115,9 @@ pub const SCRPAD_SIZE: u16 = 0x1000;
 /// `info-rtc_alarm_ctrl_en_mask`.
 pub const RTC_ALARM_CTRL: u16 = 0xd000;
 pub const RTC_ALARM_ENABLE: u8 = 0x40;
+/// The event of the control (`RTC_CTRL_ALARM_EVENT` of `rtc-macsmc.c`): the
+/// alarm fired. A write of 1 clears it, and until then it fires no more.
+pub const RTC_ALARM_FIRED: u8 = 0x02;
 /// `info-rtc`: the first of the [`RTC_BYTES`] registers of the counter.
 pub const RTC_COUNTER: u16 = 0xd002;
 /// `info-rtc_alarm_offset`: the alarm, up to the event register.
@@ -297,6 +305,9 @@ impl Pmic {
                         self.id
                     );
                 }
+            } else if at == RTC_ALARM_CTRL {
+                let fired = self.register(at) & !byte & RTC_ALARM_FIRED;
+                self.write(at, &[byte & !RTC_ALARM_FIRED | fired]);
             } else if described(at) {
                 self.write(at, &[*byte]);
             } else {
@@ -311,6 +322,22 @@ impl Pmic {
         let mut alarm = [0; RTC_ALARM_BYTES];
         alarm.copy_from_slice(&self.read(RTC_ALARM, RTC_ALARM_BYTES));
         (self.register(RTC_ALARM_CTRL) & RTC_ALARM_ENABLE != 0, alarm)
+    }
+
+    /// Whether the alarm fires now, in a machine that sleeps (card #3105): it
+    /// is on, its second has come, and its last event is cleared. It then
+    /// has its event.
+    pub fn alarm_fires(&mut self) -> bool {
+        let (enabled, alarm) = self.rtc_alarm();
+        let control = self.register(RTC_ALARM_CTRL);
+        let seconds = self.rtc_counter() >> RTC_SEC_SHIFT;
+        let fires = enabled
+            && control & RTC_ALARM_FIRED == 0
+            && seconds >= u64::from(u32::from_le_bytes(alarm));
+        if fires {
+            self.write(RTC_ALARM_CTRL, &[control | RTC_ALARM_FIRED]);
+        }
+        fires
     }
 
     /// The boot stage of vmlab-hv starts the machine.

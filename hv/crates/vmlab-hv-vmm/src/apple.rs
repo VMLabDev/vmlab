@@ -1572,6 +1572,8 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The timer that powers the chip down, and what wakes it (card #3095).
     sleep: Arc<Mutex<SystemSleep>>,
+    /// The PMIC, whose alarm wakes a sleeping machine (card #3105).
+    pmic: Arc<Mutex<Pmic>>,
     /// The reset address that the boot stage gives every CPU, locked (B5,
     /// card #2755).
     boot_rvbar: u64,
@@ -1732,6 +1734,12 @@ impl Peripherals {
             .any(|(port, xhci)| {
                 xhci.lock().wakes_machine() && self.sleep.lock().wake(s2r::SOURCE_USB + port)
             })
+    }
+
+    /// Whether the alarm of the PMIC's clock wakes the sleeping machine (card
+    /// #3105), and the guest left that source on.
+    pub(crate) fn alarm_wakes(&self) -> bool {
+        self.pmic.lock().alarm_fires() && self.sleep.lock().wake(s2r::SOURCE_ALARM)
     }
 
     /// Wake the sleeping machine for the host (card #3095), as its power
@@ -5051,7 +5059,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     };
     let mut smc = Asc::smc(
         format!("apple/smc@{:x}", map::SMC),
-        Smc::new(sram, map::SMC_SRAM, pmic),
+        Smc::new(sram, map::SMC_SRAM, pmic.clone()),
         smc_dma,
     );
     smc.mailbox().set_irqs(std::array::from_fn(|n| {
@@ -5401,6 +5409,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             typec,
             cores: cores.clone(),
             sleep,
+            pmic,
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,
