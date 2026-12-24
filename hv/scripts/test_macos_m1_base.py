@@ -67,8 +67,16 @@ while True:
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
-            if end == "off": print("the SMC powers the machine off", flush=True)
+            if end in ("off", "no window"): print("the SMC powers the machine off", flush=True)
             sys.exit(0)
+        if "KeyboardSetupAssistant" in m["argv"][-1]:
+            # The window takes its keys after the first page is there, so the first round of them is lost.
+            through = typed.count("slash") >= 2 and typed[-4:] == ["ret", "z", "slash", "ret"]
+            if through: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
+            # Without -ww, ps of macOS cuts its lines at 79 columns, and the end of this path is not in them.
+            seen = "ps -axww" in m["argv"][-1] and end != "no window" and not through
+            code = int(not seen) if m["argv"][-1].startswith("ps") else int(not through)
+            send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         if "/dev/console" in m["argv"][-1] or "pgrep" in m["argv"][-1]:
             # The login window takes the second password: the first comes before it is there.
             done = end != "locked" and typed.count("ret") >= 2
@@ -158,7 +166,8 @@ class Boots(unittest.TestCase):
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain),
-                            ("LOGIN_FROM", 0.0), ("LOGIN_AGAIN", 0.3), ("LOGIN_POLL", 0.02), ("KEY", 0.0)]:
+                            ("LOGIN_FROM", 0.0), ("LOGIN_AGAIN", 0.3), ("LOGIN_POLL", 0.02), ("KEY", 0.0),
+                            ("SETUP_FROM", 5.0), ("SETUP_DRAWS", 0.3), ("SETUP_PAGE", 0.0)]:
             patch = mock.patch.object(BASE, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -343,11 +352,13 @@ class Boots(unittest.TestCase):
         self.assertEqual(made.read_bytes(), (work / "user.img").read_bytes() + b"booted")
         self.assertEqual(made.stat().st_mode & 0o777, 0o400)
         login = ["meta_l", "meta_l+a", "backspace", *password, "ret"]
-        self.assertEqual(json.loads(keys.read_text()), login * 2)
+        # The window for the type of the keyboard gets its keys until it is through.
+        self.assertEqual(json.loads(keys.read_text()), login * 2 + ["ret", "z", "slash", "ret"] * 2)
         facts = json.loads((work / "user-warm.json").read_text())
         self.assertLessEqual(facts["return"], facts["login"])
         self.assertLessEqual(facts["login"], facts["desktop"])
         self.assertLessEqual(facts["desktop"], facts["settled"])
+        self.assertIs(facts["keyboard_type"], True)
         self.assertNotIn(password, output)
         for path in work.rglob("*"):
             if path.is_file() and path.name != "user.pw":
@@ -356,6 +367,15 @@ class Boots(unittest.TestCase):
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
         self.assertIn("there already", self.make_warm("off")[0])
+
+    def test_a_login_without_the_window_for_the_keyboard_gets_no_keys_for_it(self):
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        self.args.limit = 90.0
+        why, _, keys = self.make_warm("no window")
+        self.assertIsNone(why)
+        self.assertIsNone(json.loads((self.root / "work/user-warm.json").read_text())["keyboard_type"])
+        self.assertNotIn("slash", json.loads(keys.read_text()))
 
     def test_a_login_that_never_comes_leaves_no_warm_disk(self):
         self.assertIsNone(self.make("off"))
