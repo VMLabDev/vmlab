@@ -114,7 +114,7 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); kind 9 is stored data behind one marker byte (card MC12d: 17,112 files of the real system volume); kinds 13 and 14 are LZBITMAP ([`super::super::super::lzbitmap`]) in the attribute and in the resource fork, with the table of kinds 8 and 12, a piece stored after its first byte when that byte's low four bits are set (card MC12e: every file of the dyld shared cache in the real OS cryptex is of kind 14; linux-apfs-rw `compress.c`, read for the framing); the composer reads the kinds 1, 3, 7, 8, 9, 11, 12, 13 and 14 and refuses the others by number",
     "FB15 the container says that it uses software cryptography (NX_CRYPTO_SW, page 37), with every volume unencrypted (APFS_FS_UNENCRYPTED, page 62) and zero as the crypto identifier of every file extent and the default of every data stream: page 37 says that the flag makes every extent's identifier CRYPTO_SW_ID, but on an unencrypted volume fsck_apfs refuses a data stream with that default, and the 13.5 driver writes zero in both (card #3020, measured); hardware encryption is the kind of the internal storage of a device that supports it, whose keys the SEP holds, and software cryptography the kind of every other storage (page 135); the composer writes no hardware-encrypted volume (BD5), so the container is of the second kind; the 13.5 driver refuses the unencrypted data volume of a container without the flag and mounts it with the flag (card MC12j, #2831, stop S23, measured by boots with the flag alone changed; MU15 is answered: yes, in a container of software cryptography); the iSC container is written without the flag, as before, and the guest mounts its volumes so",
     "FB16 the data volume starts as the data template of the user's system volume, the tree under `System/Library/Templates/Data`: every directory, file and symbolic link of it at the same path from the data volume's root, with its permission bits, owner, group, file flags (chflags(2)) and extended attributes, a compressed file as plain data (FB14), every timestamp the build's; this is the tree an installer of macOS fills a new data volume from (public descriptions of the data volume since macOS 10.15, *no text of Apple*; measured on the restore image by counts: it holds what the boot task of the time zone asked for, card MC12j, #2831, stop S25, where the guest ended the start because `/var/db/timezone` was missing); a system volume with no such tree gives a data volume of FB2 and FB4 alone",
-    "FB17 the OS and the App cryptex are on the Preboot volume in the form an install of macOS 13 gives them: `cryptex1/current` of the group's directory holds `os.dmg` and `app.dmg`, each with its `.root_hash` and `.trustcache` file, and the ticket of the board, `apticket.j274ap.im4m`, all unchanged from the restore image, and the volume's root has the folders `Cryptexes/OS` and `Cryptexes/App`, where the loader of the first process attaches them (cards #3043 and #3092, measured by boots; the names are in public texts); the boot stage says Reduced Security for a disk with the ticket (card #3100, V3af); without the ticket the loader ends the start again and again, so a restore image without one gets none of these files",
+    "FB17 the OS and the App cryptex are on the Preboot volume in the form an install of macOS 13 gives them: `cryptex1/current` of the group's directory holds `os.dmg` and `app.dmg`, each with its `.root_hash` and `.trustcache` file, a second copy of the OS image, `os.clone.dmg`, and the ticket of the board, `apticket.j274ap.im4m`, all unchanged from the restore image, and the volume's root has the folders `Cryptexes/OS` and `Cryptexes/App`, where the loader of the first process attaches the two, and `Cryptexes/Incoming/OS` for the copy, without which the loader ends with an error and dyld takes no cache from the cryptex (cards #3043, #3092 and #3100, measured by boots; the names are in public texts); the boot stage says Reduced Security for a disk with the ticket (card #3100, V3af); without the ticket the loader ends the start again and again, so a restore image without one gets none of these files",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -141,8 +141,21 @@ pub const CRYPTEX_DIR: &str = "cryptex1/current";
 pub const BOARD_TICKET: &str = "cryptex1/current/apticket.j274ap.im4m";
 
 /// The folders of the Preboot volume where the loader of the first process
-/// attaches the two cryptexes.
-pub const ATTACH_DIRS: [&str; 3] = ["Cryptexes", "Cryptexes/OS", "Cryptexes/App"];
+/// attaches the two cryptexes, and those under `Incoming`, where it attaches
+/// the second copy of the OS cryptex ([`OS_COPY`]; card #3100, G642).
+pub const ATTACH_DIRS: [&str; 6] = [
+    "Cryptexes",
+    "Cryptexes/OS",
+    "Cryptexes/App",
+    "Cryptexes/Incoming",
+    "Cryptexes/Incoming/OS",
+    "Cryptexes/Incoming/App",
+];
+
+/// The second copy of the OS image that an install of macOS 13 has beside
+/// `os.dmg`: the same bytes, with no root hash file and no trust cache of
+/// its own (card #3100, names on an install).
+pub const OS_COPY: &str = "os.clone.dmg";
 
 /// One cryptex of the user's restore image: its image, its root hash file
 /// and its trust cache, each unchanged.
@@ -188,6 +201,12 @@ pub fn cryptex_files<'a>(
         }
         images.push((path, cryptex.image));
     }
+    let copy = format!("{dir}/{OS_COPY}");
+    files.push(FileSpec {
+        outside: cryptexes.os.image.size(),
+        ..FileSpec::file(&copy)
+    });
+    images.push((copy, cryptexes.os.image));
     files.push(FileSpec::with_data(
         &format!("{top}/{BOARD_TICKET}"),
         &cryptexes.ticket,

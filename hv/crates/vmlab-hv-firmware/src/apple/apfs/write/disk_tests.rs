@@ -671,9 +671,10 @@ fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
         let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
         let dir = format!("{}/cryptex1/current", group_dir(d.group));
         let at = pre.lookup(&c, &dir).unwrap();
-        assert_eq!(pre.entries(&c, at).unwrap().len(), 7);
+        assert_eq!(pre.entries(&c, at).unwrap().len(), 8);
         for (name, body) in [
             ("os.dmg", &os),
+            ("os.clone.dmg", &os),
             ("os.dmg.root_hash", &bytes("os root", 300)),
             ("os.dmg.trustcache", &bytes("os trust", 5000)),
             ("app.dmg", &app),
@@ -684,7 +685,12 @@ fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
             let id = pre.lookup(&c, &format!("{dir}/{name}")).unwrap();
             assert!(pre.read_file(&c, id).unwrap() == *body, "{name}");
         }
-        for dir in ["Cryptexes/OS", "Cryptexes/App"] {
+        for dir in [
+            "Cryptexes/OS",
+            "Cryptexes/App",
+            "Cryptexes/Incoming/OS",
+            "Cryptexes/Incoming/App",
+        ] {
             let id = pre.lookup(&c, dir).unwrap();
             assert!(pre.inode(&c, id).unwrap().is_dir());
             assert!(pre.entries(&c, id).unwrap().is_empty());
