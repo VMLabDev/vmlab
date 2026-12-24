@@ -67,11 +67,11 @@ while True:
         if m["argv"][0] == "/sbin/shutdown":
             if end == "panic": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
             if end == "hang": time.sleep(60)
-            if end in ("off", "no window"): print("the SMC powers the machine off", flush=True)
+            if end in ("off", "no window", "stuck window"): print("the SMC powers the machine off", flush=True)
             sys.exit(0)
         if "KeyboardSetupAssistant" in m["argv"][-1]:
             # The window takes its keys after the first page is there, so the first round of them is lost.
-            through = typed.count("slash") >= 2 and typed[-4:] == ["ret", "z", "slash", "ret"]
+            through = end != "stuck window" and typed.count("slash") >= 2 and typed[-4:] == ["ret", "z", "slash", "ret"]
             if through: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
             # Without -ww, ps of macOS cuts its lines at 79 columns, and the end of this path is not in them.
             seen = "ps -axww" in m["argv"][-1] and end != "no window" and not through
@@ -373,9 +373,18 @@ class Boots(unittest.TestCase):
         self.assertIsNone(self.make_user("off")[0])
         self.args.limit = 90.0
         why, _, keys = self.make_warm("no window")
-        self.assertIsNone(why)
-        self.assertIsNone(json.loads((self.root / "work/user-warm.json").read_text())["keyboard_type"])
+        self.assertIn("keyboard setup did not finish", why)
+        self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
         self.assertNotIn("slash", json.loads(keys.read_text()))
+
+    def test_a_keyboard_window_that_stays_open_leaves_no_warm_disk(self):
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        self.args.limit = 90.0
+        why, output, _ = self.make_warm("stuck window")
+        self.assertIn("keyboard setup did not finish", why)
+        self.assertIn("keyboard is through: False", output)
+        self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
 
     def test_a_login_that_never_comes_leaves_no_warm_disk(self):
         self.assertIsNone(self.make("off"))

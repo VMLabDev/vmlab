@@ -4,6 +4,7 @@
 # tests on RADV renderD129, through measure/gz6/run.sh, from a clone of the
 # branch in the work folder b1789 on helios, with the shared virgl cache.
 # Run as vmlab.
+# Pass the virglrenderer cache directory containing lib/ as the first argument.
 set -eu
 virgl=$(realpath -e -- "${1:?give the virglrenderer cache directory}")
 [ -d "$virgl/lib" ] || { echo "no virgl cache at $virgl" >&2; exit 1; }
