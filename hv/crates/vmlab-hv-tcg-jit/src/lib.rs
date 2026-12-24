@@ -27,7 +27,7 @@
 //! after its last operation, when the thunk also ran the instruction after
 //! it that the owner runs (`TERMINAL`, card T3-D2); and any other value that
 //! the thunk returned, with the words of the leave in the frame.
-//! `Context::block` names the block that left.
+//! `Context::block` names the block that left, for every value but `LOOKUP`.
 //!
 //! Chaining (H5): the exit of a block to a constant target in its page is a
 //! jump that starts at a stub, which leaves with `CHAIN` and the index of
@@ -86,6 +86,7 @@ pub const BUDGET: u64 = 1;
 /// linked yet.
 pub const CHAIN: u64 = 0x10;
 /// The block ran to its end, and the jump cache had no entry for the PC.
+/// `Context::block` does not name the block.
 pub const LOOKUP: u64 = 0x20;
 /// The block ran to its end and the jump cache had an entry for the PC,
 /// which it did not take (`Chain::verify`).
@@ -140,7 +141,9 @@ pub const WATCH_BITS: u8 = 3;
 pub const LOGGED: u64 = 4 << 32;
 /// A miss of the jump cache, in a block whose `Chain::serve` is set: the PC
 /// of the state is the target, and every output of the block is written.
-/// The low 32 bits are 0, not an operation. The thunk returns the address
+/// The low 32 bits are the key of the block that asks (`Chain::key`), not an
+/// operation, and `block` is null: one piece of code asks for all blocks
+/// (card #3133). The thunk returns the address
 /// of the code to go on to, or 0, and the block then leaves with `LOOKUP`.
 pub const JUMP: u64 = 8 << 32;
 /// The end of a block whose `Chain::terminal` is set, before the
@@ -256,7 +259,7 @@ impl JumpEntry {
 }
 
 /// A step of the generation of the jump cache. A key of a context uses the
-/// bits below 32 and the bit 63, and the address space the bits 32 to 48,
+/// bits below 32, and the address space the bits 32 to 48,
 /// so a generation never meets them.
 const JUMP_GENERATION_STEP: u64 = 1 << (JUMP_SPACE_SHIFT + JUMP_SPACE_BITS);
 /// The bits of an address space: an ASID of 16 bits and one more, which
@@ -600,7 +603,7 @@ type Enter = unsafe extern "sysv64" fn(*mut Context, u64, *mut u128, *mut u64) -
 pub struct Jit {
     region: Region,
     enter: Enter,
-    exit: u64,
+    common: emit::Common,
     features: Features,
     /// The linked jumps, by the part of the region that they lead into.
     links: Box<[LinkSet]>,
@@ -683,16 +686,36 @@ impl Jit {
         asm.mov(R15, Rm::Reg(RDX));
         asm.mov(R14, Rm::Reg(RCX));
         asm.jmp_reg(RSI);
-        let exit_offset = asm.len();
+        let exit = asm.label();
+        asm.bind(exit);
         asm.alu_imm(asm::Alu::Add, Rm::Reg(RSP), 8);
         for reg in saved.iter().rev() {
             asm.pop(*reg);
         }
         asm.ret();
+        // The lookups in the jump cache, by `emit::lookup_index`.
+        let lookups = [false, true].map(|counting| {
+            [false, true].map(|serve| {
+                let start = asm.label();
+                asm.bind(start);
+                emit::lookup(&mut asm, exit, serve, counting);
+                start
+            })
+        });
         let len = asm.len();
         let base = region
             .next(len)
             .ok_or_else(|| std::io::Error::other("the code region has no room"))?;
+        let at = |label| base + asm.position(label).unwrap_or(0) as u64;
+        let common = emit::Common {
+            exit: at(exit),
+            lookups: [
+                at(lookups[0][0]),
+                at(lookups[0][1]),
+                at(lookups[1][0]),
+                at(lookups[1][1]),
+            ],
+        };
         let code = asm
             .finish(base)
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
@@ -708,7 +731,7 @@ impl Jit {
         Ok(Self {
             region,
             enter,
-            exit: base + exit_offset as u64,
+            common,
             features,
             links: sets(),
             retired: sets(),
@@ -1236,7 +1259,7 @@ impl Jit {
     fn place(&mut self, shape: &Shape, scratch: &mut emit::Scratch) -> Result<Entry, Refused> {
         let (fused, lazy) = emit::emit(
             shape,
-            self.exit,
+            self.common,
             self.features,
             self.defect,
             self.host_flags,

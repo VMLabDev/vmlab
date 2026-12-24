@@ -135,7 +135,8 @@ pub struct Entered<B> {
     pub hits: u64,
     /// The loads and stores that its blocks made inline.
     pub accesses: u64,
-    /// The block that ran last, which its code stored as it left.
+    /// The block that ran last, which its code stored as it left. After
+    /// `Exit::Lookup` it is the first one (`jit::LOOKUP`).
     pub last: *mut B,
 }
 

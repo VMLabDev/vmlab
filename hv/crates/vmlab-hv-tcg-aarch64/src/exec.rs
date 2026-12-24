@@ -3737,10 +3737,10 @@ fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
 /// ends the run at the next block head for those (H10c).
 ///
 /// # Safety
-/// As for `thunk`, and `tag` is the block that left. The blocks of the
-/// lookup and the JIT live while the code runs, and nothing holds a
+/// As for `thunk`, and `left` is the key of the context that the block left
+/// in (`jit::Chain::key`). The blocks of the lookup and the JIT live while the code runs, and nothing holds a
 /// reference into them.
-unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) -> u64 {
+unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     let Some(lookup) = env.lookup else {
         return 0;
     };
@@ -3748,11 +3748,11 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
         return 0;
     }
     // SAFETY: the caller's promise.
-    let (from, state) = unsafe { (&*tag.cast::<Compiled>(), &*env.state) };
+    let state = unsafe { &*env.state };
     let pc = state.pc();
     let context = state.context;
     let key = context_key(context);
-    if key != context_key(from.onward) || pc & 3 != 0 || !mmu::canonical(pc) {
+    if key != left || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
     let need = mmu::needed(Kind::Execute, context.el == 0);
@@ -3791,9 +3791,9 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     // SAFETY: the caller's promise. Compiled code holds no reference into
     // the environment or the block while it calls.
     let env = unsafe { &mut *env.cast::<Env<M>>() };
-    if index == jit::JUMP {
+    if index & !u64::from(u32::MAX) == jit::JUMP {
         // SAFETY: as above.
-        return unsafe { serve_jump(env, tag) };
+        return unsafe { serve_jump(env, index & u64::from(u32::MAX)) };
     }
     if index == jit::TERMINAL {
         // SAFETY: as above.
@@ -4001,7 +4001,7 @@ unsafe extern "sysv64" fn replay_thunk<M: Memory>(
 ) -> u64 {
     // A replay checks one block, and serves no miss of the jump cache and
     // no last instruction (the loop runs it).
-    if index == jit::JUMP || index == jit::TERMINAL {
+    if index & !u64::from(u32::MAX) == jit::JUMP || index == jit::TERMINAL {
         return 0;
     }
     // SAFETY: the caller's promise. The references end before `thunk`
@@ -4547,9 +4547,9 @@ fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effe
 }
 
 /// The key of a context in the jump cache (3e DESIGN.md H6): every field,
-/// and a bit that no empty entry has.
+/// and a bit that no empty entry has. It has at most 32 bits (`jit::Chain::key`).
 fn context_key(context: Context) -> u64 {
-    1 << 63
+    1 << 15
         | u64::from(context.el)
         | u64::from(context.sp_sel) << 8
         | u64::from(context.fp) << 9

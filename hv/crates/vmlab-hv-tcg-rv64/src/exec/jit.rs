@@ -775,7 +775,7 @@ impl<M: Memory> Env<M> {
 unsafe extern "sysv64" fn thunk<M: Memory>(env: *mut c_void, index: u64, tag: *mut c_void) -> u64 {
     // SAFETY: the caller's promise.
     let env = unsafe { &mut *env.cast::<Env<M>>() };
-    if index == jit::JUMP {
+    if index & !u64::from(u32::MAX) == jit::JUMP {
         // SAFETY: as above.
         return unsafe { serve(env) };
     }

@@ -323,7 +323,7 @@ pub struct Chain {
     pub tag: u64,
     /// The key in the jump cache of the context that the end of the block
     /// leaves in: that of the block, where no instruction of it changes the
-    /// context. Not 0.
+    /// context. Not 0, and of at most 32 bits.
     pub key: u64,
     /// The offset of its first instruction in its 4 KiB page.
     pub page_offset: u32,
@@ -916,6 +916,69 @@ fn folds(
     }
 }
 
+/// The code that all blocks of a JIT share, by its addresses in the region.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Common {
+    /// The exit of the trampoline.
+    pub exit: u64,
+    /// The lookups in the jump cache (`lookup`), by `lookup_index`.
+    pub lookups: [u64; 4],
+}
+
+/// The place in `Common::lookups` of the lookup with `serve` and `counting`.
+pub fn lookup_index(serve: bool, counting: bool) -> usize {
+    usize::from(serve) + 2 * usize::from(counting)
+}
+
+/// Look the PC in RAX up in the jump cache with the key in RSI (H6): on a
+/// hit RDX is its entry, and a miss goes to `miss`. It keeps RAX and RSI and
+/// changes RCX.
+fn probe(asm: &mut Asm, miss: Label) {
+    asm.mov(RDX, Rm::Reg(RAX));
+    asm.shift_imm(Shift::Shr, RDX, 2);
+    asm.alu(Alu::Xor, RDX, Rm::Mem(R13, CONTEXT_JUMP_SALT));
+    asm.alu_imm(Alu::And, Rm::Reg(RDX), (JUMP_ENTRIES - 1) as i32);
+    asm.shift_imm(Shift::Shl, RDX, JUMP_SHIFT);
+    asm.alu(Alu::Add, RDX, Rm::Mem(R13, CONTEXT_JUMP));
+    asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, 0));
+    asm.jcc(Cond::Ne, miss);
+    asm.mov(RCX, Rm::Reg(RSI));
+    asm.alu(Alu::Add, RCX, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
+    asm.alu(Alu::Cmp, RCX, Rm::Mem(RDX, 8));
+    asm.jcc(Cond::Ne, miss);
+}
+
+/// The end of every block whose next PC no linked jump reaches (H6, card
+/// #3133): blocks jump here with the PC in RAX, the key of their context in
+/// RSI, and every output in the state. A hit goes on to its code. A miss
+/// with `serve` asks the thunk first (`JUMP`, card J10), and leaves with
+/// `LOOKUP` through `exit`. It does not know the block that came, so
+/// `Context::block` does not name it.
+pub fn lookup(asm: &mut Asm, exit: Label, serve: bool, counting: bool) {
+    let miss = asm.label();
+    probe(asm, miss);
+    if counting {
+        asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_HITS), 1);
+    }
+    asm.jmp_indirect(Rm::Mem(RDX, 16));
+    asm.bind(miss);
+    if serve {
+        // No host register but those of the context holds anything.
+        let leave = asm.label();
+        asm.mov(RDI, Rm::Mem(R13, CONTEXT_ENV));
+        asm.mov_imm(RAX, JUMP);
+        asm.alu(Alu::Or, RSI, Rm::Reg(RAX));
+        asm.xor32(RDX, RDX);
+        asm.call_indirect(Rm::Mem(R13, CONTEXT_THUNK));
+        asm.test(RAX, RAX);
+        asm.jcc(Cond::E, leave);
+        asm.jmp_reg(RAX);
+        asm.bind(leave);
+    }
+    asm.mov_imm(RAX, LOOKUP);
+    asm.jmp(exit);
+}
+
 struct Emitter<'a> {
     asm: Asm,
     /// Where each word is at the head of the block.
@@ -926,7 +989,9 @@ struct Emitter<'a> {
     uses: Vec<Vec<u32>>,
     cursor: Vec<usize>,
     pinned: u16,
-    exit: u64,
+    common: Common,
+    /// Why the block gets no code, when its end finds it out.
+    refused: Option<Refused>,
     /// The code of the block that names it and leaves, for one that chains.
     leave: Option<Label>,
     features: Features,
@@ -1632,7 +1697,7 @@ impl Emitter<'_> {
     fn leave(&mut self) {
         match self.leave {
             Some(label) => self.asm.jmp(label),
-            None => self.asm.jmp_absolute(self.exit),
+            None => self.asm.jmp_absolute(self.common.exit),
         }
     }
 
@@ -1640,7 +1705,7 @@ impl Emitter<'_> {
     fn leave_if(&mut self, cond: Cond) {
         match self.leave {
             Some(label) => self.asm.jcc(cond, label),
-            None => self.asm.jcc_absolute(cond, self.exit),
+            None => self.asm.jcc_absolute(cond, self.common.exit),
         }
     }
 
@@ -1652,7 +1717,7 @@ impl Emitter<'_> {
             self.asm.bind(label);
             self.asm.mov_imm(RCX, chain.tag);
             self.asm.store(Rm::Mem(R13, CONTEXT_BLOCK), RCX);
-            self.asm.jmp_absolute(self.exit);
+            self.asm.jmp_absolute(self.common.exit);
             self.asm.cold(false);
         }
     }
@@ -2892,45 +2957,27 @@ impl Emitter<'_> {
             return;
         }
         self.part(Part::NextPc);
-        // H6: the jump cache, by the PC in RAX.
-        let miss = self.asm.label();
-        self.asm.mov(RDX, Rm::Reg(RAX));
-        self.asm.shift_imm(Shift::Shr, RDX, 2);
-        self.asm.alu(Alu::Xor, RDX, Rm::Mem(R13, CONTEXT_JUMP_SALT));
-        self.asm
-            .alu_imm(Alu::And, Rm::Reg(RDX), (JUMP_ENTRIES - 1) as i32);
-        self.asm.shift_imm(Shift::Shl, RDX, JUMP_SHIFT);
-        self.asm.alu(Alu::Add, RDX, Rm::Mem(R13, CONTEXT_JUMP));
-        self.asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, 0));
-        self.asm.jcc(Cond::Ne, miss);
-        self.asm.mov_imm(RCX, chain.key);
-        self.asm
-            .alu(Alu::Add, RCX, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
-        self.asm.alu(Alu::Cmp, RCX, Rm::Mem(RDX, 8));
-        self.asm.jcc(Cond::Ne, miss);
-        self.count(CONTEXT_HITS);
+        // H6: the jump cache, by the PC in RAX and the key in RSI: one piece
+        // of code for all blocks (`lookup`, card #3133).
+        let Ok(key) = u32::try_from(chain.key) else {
+            self.refused = Some(Refused::Malformed);
+            return;
+        };
+        self.asm.mov_imm(RSI, key.into());
         if chain.verify {
+            let (exit, miss) = (self.asm.label(), self.asm.label());
+            probe(&mut self.asm, miss);
+            self.count(CONTEXT_HITS);
             self.asm.mov_imm(RAX, VERIFY);
+            self.asm.jmp(exit);
+            self.asm.bind(miss);
+            self.asm.mov_imm(RAX, LOOKUP);
+            self.asm.bind(exit);
             self.leave();
         } else {
-            self.asm.jmp_indirect(Rm::Mem(RDX, 16));
+            let lookup = self.common.lookups[lookup_index(chain.serve, self.counting)];
+            self.asm.jmp_absolute(lookup);
         }
-        self.asm.cold(true);
-        self.asm.bind(miss);
-        if chain.serve && !chain.verify {
-            // Card J10: the owner looks the target up without leaving. Every
-            // output is written, and no host register but those of the
-            // context holds anything, so the call keeps none.
-            let leave = self.asm.label();
-            self.call_thunk(JUMP, &[]);
-            self.asm.test(RAX, RAX);
-            self.asm.jcc(Cond::E, leave);
-            self.asm.jmp_reg(RAX);
-            self.asm.bind(leave);
-        }
-        self.asm.mov_imm(RAX, LOOKUP);
-        self.leave();
-        self.asm.cold(false);
         self.part(Part::JumpCache);
     }
 
@@ -2938,12 +2985,7 @@ impl Emitter<'_> {
     /// the block: a constant, or a `Select` of two constants (a
     /// conditional branch), and whether it has no other. `slots` and `spans`
     /// are the words that each operation reads and writes.
-    fn candidates(
-        &self,
-        slot: Slot,
-        slots: &[Slot],
-        spans: &[Span],
-    ) -> ([Option<u64>; 2], bool) {
+    fn candidates(&self, slot: Slot, slots: &[Slot], spans: &[Span]) -> ([Option<u64>; 2], bool) {
         let constant = |word: Slot| match self.initial.get(usize::from(word)) {
             Some(Home::Const(value)) => Some(*value),
             _ => None,
@@ -3236,14 +3278,13 @@ fn analyse(shape: &Shape, scratch: &mut Scratch) -> Result<(), Refused> {
 
 /// Emit the code of `shape` into `scratch.asm`, with the labels of the
 /// jumps that chain and of their stubs in `scratch.sites`, in the order of
-/// their exit indices. `exit` is the address of the common exit of the
-/// trampoline. `host_flags` turns on the forms of H8. The count of
+/// their exit indices. `common`: the code that all blocks share. `host_flags` turns on the forms of H8. The count of
 /// comparisons that became host flags, and the count of lazy conditions
 /// that are inline. `counting`: the code counts (`Jit::counting`).
 #[allow(clippy::too_many_arguments)]
 pub fn emit(
     shape: &Shape,
-    exit: u64,
+    common: Common,
     features: Features,
     defect: Defect,
     host_flags: bool,
@@ -3301,7 +3342,8 @@ pub fn emit(
         uses: std::mem::take(&mut scratch.uses),
         cursor,
         pinned: 0,
-        exit,
+        common,
+        refused: None,
         leave,
         features,
         defect,
@@ -3422,6 +3464,9 @@ impl Emitter<'_> {
             self.part(Part::OneWord);
         }
         self.outputs(slots, spans);
+        if let Some(refused) = self.refused {
+            return Err(refused);
+        }
         self.part(Part::NextPc);
         self.name_and_leave();
         self.asm.align_cold();

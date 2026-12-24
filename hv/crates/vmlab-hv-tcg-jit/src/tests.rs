@@ -210,6 +210,8 @@ struct Env {
     /// or 0. And the count of those calls.
     serve: u64,
     jumps: u64,
+    /// The key that the last of them came with.
+    asked: u32,
 }
 
 impl Env {
@@ -233,6 +235,7 @@ impl Env {
             logged: Vec::new(),
             serve: 0,
             jumps: 0,
+            asked: 0,
         }
     }
 }
@@ -266,8 +269,9 @@ unsafe extern "sysv64" fn thunk(env: *mut c_void, index: u64, _block: *mut c_voi
     // SAFETY: the test passes its `Env`.
     let env = unsafe { &mut *env.cast::<Env>() };
     env.thunk_calls += 1;
-    if index == JUMP {
+    if index & !0xffff_ffff == JUMP {
         env.jumps += 1;
+        env.asked = index as u32;
         return env.serve;
     }
     // SAFETY: the frame of the test, as long as its `words`.
@@ -1708,6 +1712,8 @@ struct Looping {
     outputs: Vec<(u32, Place)>,
     /// A miss of the jump cache asks the thunk (`Chain::serve`).
     serve: bool,
+    /// The key that it was compiled with last.
+    key: u64,
 }
 
 fn word(slot: Slot) -> Place {
@@ -1733,6 +1739,7 @@ impl Looping {
             inputs: vec![(word(1), 0), (word(5), 2)],
             outputs: vec![(0, word(2))],
             serve: false,
+            key: 0,
         }
     }
 
@@ -1742,6 +1749,7 @@ impl Looping {
 
     /// `compile`, for a block that names itself `tag`.
     fn compile_as(&mut self, jit: &mut Jit, kind: NextPc, key: u64, tag: u64) -> Entry {
+        self.key = key;
         let frame = self.frame.as_mut_ptr() as u64;
         let shape = Shape {
             ops: &self.ops,
@@ -1814,6 +1822,8 @@ impl Looping {
                 self.frame.as_mut_ptr(),
             )
         };
+        // The shared lookup names the key of the block that came to it.
+        assert!(env.jumps == 0 || u64::from(env.asked) == self.key);
         (code, context, env.jumps)
     }
 }
@@ -1906,7 +1916,11 @@ fn a_block_names_itself_where_it_leaves() {
     assert!(jit.link(&a, 0, &b));
     // The first block at its spent budget, the second one at its own, and
     // the second one at its jump that is not linked.
-    for (budget, code, tag) in [(0, BUDGET, tags[0]), (1, BUDGET, tags[1]), (9, CHAIN, tags[1])] {
+    for (budget, code, tag) in [
+        (0, BUDGET, tags[0]),
+        (1, BUDGET, tags[1]),
+        (9, CHAIN, tags[1]),
+    ] {
         slots[1] = u128::from(pc);
         let (left, context) = first.run(&jit, &a, &mut slots, budget);
         assert_eq!((left, context.block as u64), (code, tag));
@@ -1936,7 +1950,8 @@ fn a_block_with_only_linked_targets_has_no_lookup() {
         });
         let entry = block.compile(&mut jit, NextPc::Relative(word(8)), 9);
         assert_eq!(usize::from(entry.site_count), if far { 1 } else { 2 });
-        assert_eq!(jit.stats.hot[lookup] == 0, !far);
+        // The key in at most five bytes, and a jump to the shared lookup.
+        assert!(jit.stats.hot[lookup] <= if far { 10 } else { 0 });
         let pc = 0x4000_0100u64;
         for (pick, distance) in [(3, 8), (0, back)] {
             slots[1] = u128::from(pc);
