@@ -619,14 +619,29 @@ fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
             });
             files.insert("ticket".to_string(), ticket);
         }
-        let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
-        boot_volume(&d).unwrap().ticket
+        compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap()
     };
     let ticket = bytes("ticket", 9000);
     let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
-    assert_eq!(of(Some(ticket)), Some(Ok(hash)));
-    assert_eq!(of(None), None);
-    assert!(of(Some(Vec::new())).unwrap().unwrap_err().contains("empty"));
+    let mut disk = of(Some(ticket));
+    assert_eq!(boot_volume(&disk).unwrap().ticket, Some(Ok(hash)));
+    assert_eq!(boot_volume(&of(None)).unwrap().ticket, None);
+    let empty = boot_volume(&of(Some(Vec::new()))).unwrap();
+    assert!(empty.ticket.unwrap().unwrap_err().contains("empty"));
+
+    // Destroy the Preboot directory tree. Boot still gets the system
+    // volume and an error safe to log, even though the search failed.
+    let part = partition(&disk, disk.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    let (addr, _) = pre.fs_root(&c).unwrap();
+    let offset = addr * u64::from(c.block_size);
+    disk.container.image.piece_mut(offset).unwrap().fill(0);
+    assert_eq!(
+        boot_volume(&disk).unwrap().ticket,
+        Some(Err("cannot read a Preboot directory".into()))
+    );
 }
 
 /// Card #3100 (FB17): the disk has the two cryptexes with their root hash

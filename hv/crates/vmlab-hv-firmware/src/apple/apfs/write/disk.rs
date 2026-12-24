@@ -262,8 +262,8 @@ pub struct BootVolume {
     /// none.
     pub auth: Result<RootAuth, String>,
     /// The SHA-384 of the board's cryptex ticket ([`BOARD_TICKET`]) in the
-    /// group's directory of the Preboot volume, or why a ticket that is
-    /// there gives none; `None` for a disk without the ticket (card #3100).
+    /// group's directory of the Preboot volume, or why the search or read
+    /// failed. `None` for a disk without the ticket (card #3100).
     pub ticket: Option<Result<[u8; TICKET_HASH], String>>,
 }
 
@@ -375,6 +375,21 @@ fn root_auth(c: &Container<'_>, system: &Volume, volumes: &[Volume]) -> Result<R
     })
 }
 
+/// A dangling directory entry would otherwise look like an empty folder.
+fn ticket_inode(c: &Container<'_>, pre: &Volume, path: &str) -> Result<Option<u64>, String> {
+    let mut dir = pre.root_dir(c);
+    for part in path.split('/') {
+        if !pre.inode(c, dir)?.is_dir() {
+            return Err("expected a directory".into());
+        }
+        let Some(id) = pre.find_child(c, dir, part)? else {
+            return Ok(None);
+        };
+        dir = id;
+    }
+    Ok(Some(dir))
+}
+
 /// [`BootVolume::ticket`]: the hash of the ticket file of the volume group
 /// `group`, computed from the file.
 fn board_ticket(
@@ -383,16 +398,23 @@ fn board_ticket(
     group: [u8; 16],
 ) -> Option<Result<[u8; TICKET_HASH], String>> {
     let path = format!("{}/{BOARD_TICKET}", group_dir(group));
-    let (pre, id) = volumes
-        .iter()
-        .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
-        .find_map(|pre| Some((pre, pre.lookup(c, &path).ok()?)))?;
-    Some(pre.read_file(c, id).and_then(|file| {
-        if file.is_empty() {
-            return Err("the ticket file is empty".into());
+    // Keep searching other Preboot volumes. The VMM logs the error once,
+    // so never pass through reader errors that can include the group name.
+    let mut failure = None;
+    for pre in volumes.iter().filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT) {
+        match ticket_inode(c, pre, &path) {
+            Ok(None) => continue,
+            Err(_) => failure = Some(Err("cannot read a Preboot directory".into())),
+            Ok(Some(id)) => {
+                return Some(match pre.read_file(c, id) {
+                    Err(_) => Err("cannot read the Preboot ticket file".into()),
+                    Ok(file) if file.is_empty() => Err("the ticket file is empty".into()),
+                    Ok(file) => Ok(Sha384::digest(&file).into()),
+                });
+            }
         }
-        Ok(Sha384::digest(&file).into())
-    }))
+    }
+    failure
 }
 
 /// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and

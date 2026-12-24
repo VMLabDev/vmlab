@@ -781,6 +781,17 @@ impl Volume {
     /// On a volume with hashed keys a name matches as the hash takes it:
     /// normalized, and folded on a case-insensitive volume (page 69).
     pub fn child(&self, c: &Container<'_>, dir: u64, name: &str) -> Result<u64, String> {
+        self.find_child(c, dir, name)?
+            .ok_or_else(|| format!("no entry {name} in directory {dir}"))
+    }
+
+    /// Only a successful search with no matching entry gives `None`.
+    pub(super) fn find_child(
+        &self,
+        c: &Container<'_>,
+        dir: u64,
+        name: &str,
+    ) -> Result<Option<u64>, String> {
         let mut want = name.as_bytes().to_vec();
         want.push(0);
         let hashed = self.sb.hashed_names();
@@ -798,11 +809,11 @@ impl Volume {
             if same {
                 let value = r.value.as_ref().filter(|v| v.len() >= DREC_VAL_LEN);
                 return value
-                    .map(|v| u64_at(v, 0))
+                    .map(|v| Some(u64_at(v, 0)))
                     .ok_or_else(|| format!("the entry {name} has no value"));
             }
         }
-        Err(format!("no entry {name} in directory {dir}"))
+        Ok(None)
     }
 
     /// The entries of the directory `dir`: each name, without its null
