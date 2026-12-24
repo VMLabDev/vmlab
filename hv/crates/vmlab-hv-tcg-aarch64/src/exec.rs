@@ -4793,6 +4793,7 @@ impl Compiled {
             frame: 0,
             tag: tag as u64,
             key: context_key(self.onward),
+            side_key: context_key(self.context),
             page_offset: (self.phys & 0xfff) as u32,
             sites,
             jumps,

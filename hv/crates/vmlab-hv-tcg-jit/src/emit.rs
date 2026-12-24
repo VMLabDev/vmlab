@@ -328,6 +328,8 @@ pub struct Chain {
     /// leaves in: that of the block, where no instruction of it changes the
     /// context. Not 0, and of at most 32 bits.
     pub key: u64,
+    /// The key of the context of the block, in which a side exit leaves.
+    pub side_key: u64,
     /// The offset of its first instruction in its 4 KiB page.
     pub page_offset: u32,
     /// Whether its exits look for the code of the next block: `sites`,
@@ -377,6 +379,7 @@ pub struct Next {
 /// (a target in the page of the block), counts the `skipped` instructions
 /// that the head took for the rest of the block in `Context::refund`, and
 /// leaves through a jump that its owner links, as an exit of the end does.
+/// In a block without `Chain::sites` it goes through the jump cache instead.
 /// The leave has no operations of its own: the block computes every word
 /// that the outputs read before the guard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1723,15 +1726,19 @@ impl Emitter<'_> {
     /// The side exit (J14) that the guard `op` leaves through, when its
     /// stub can leave to the next block itself: the block chains, its PC
     /// has a slot, the target is in its page, and a jump that can be
-    /// linked is left for it and for the two of the end.
+    /// linked is left for it and for the two of the end. A block with the
+    /// jump cache alone needs only the slot (macos-m1 card #3145).
     fn native_side(&self, op: &Op) -> Option<usize> {
         let shape = self.shape;
-        let chain = shape.chain.filter(|chain| chain.sites)?;
+        let chain = shape.chain.filter(|chain| chain.sites || chain.jumps)?;
         shape.next?;
         let index = shape
             .sides
             .iter()
             .position(|side| u64::from(side.leave) == op.imm)?;
+        if !chain.sites {
+            return Some(index);
+        }
         let target = i64::from(chain.page_offset) + shape.sides[index].distance as i64;
         ((0..4096).contains(&target) && self.sites.len() + 2 < SITES).then_some(index)
     }
@@ -1742,7 +1749,7 @@ impl Emitter<'_> {
     /// words are (`write_state`, card #1213): only an input that an output
     /// would write over goes through the frame.
     fn side_exit(&mut self, side: &Side, at: usize) {
-        let Some(next) = self.shape.next else {
+        let (Some(next), Some(chain)) = (self.shape.next, self.shape.chain) else {
             return;
         };
         // The head counted the inlined accesses of the whole block (H7).
@@ -1764,6 +1771,11 @@ impl Emitter<'_> {
         if side.skipped != 0 {
             self.asm
                 .alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_REFUND), side.skipped as i32);
+        }
+        if !chain.sites {
+            self.asm.mov(RAX, Rm::Mem(R15, pc));
+            self.look_up(chain, chain.side_key);
+            return;
         }
         let jump = self.asm.label();
         let stub = self.asm.label();
@@ -3035,9 +3047,14 @@ impl Emitter<'_> {
             return;
         }
         self.part(Part::NextPc);
-        // H6: the jump cache, by the PC in RAX and the key in RSI: one piece
-        // of code for all blocks (`lookup`, card #3133).
-        let Ok(key) = u32::try_from(chain.key) else {
+        self.look_up(chain, chain.key);
+        self.part(Part::JumpCache);
+    }
+
+    /// H6: go on through the jump cache, by the PC in RAX and the key `key`:
+    /// one piece of code for all blocks (`lookup`, card #3133).
+    fn look_up(&mut self, chain: Chain, key: u64) {
+        let Ok(key) = u32::try_from(key) else {
             self.refused = Some(Refused::Malformed);
             return;
         };
@@ -3056,7 +3073,6 @@ impl Emitter<'_> {
             let lookup = self.common.lookups[lookup_index(chain.serve, self.counting)];
             self.asm.jmp_absolute(lookup);
         }
-        self.part(Part::JumpCache);
     }
 
     /// The constant values that the word `slot` can have at the end of

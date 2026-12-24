@@ -499,3 +499,37 @@ fn cpus_of_two_classes_have_blocks_of_their_own() {
     assert_eq!(machine.records(), 5);
     assert_eq!(cpus[1].jit_counts().shared.published, 1);
 }
+
+/// A side exit of a superblock goes to the next block through the jump cache:
+/// no jump is linked, and a return to the loop would lift the block again
+/// each time. It leaves in the context of its block, and the end of this one
+/// in another.
+#[test]
+fn a_side_exit_goes_on_through_the_jump_cache() {
+    let machine = Machine::new(
+        1,
+        &[
+            0x9100_04a5, // add x5, x5, #1
+            0x3600_0085, // tbz w5, #0, +16: past the first msr
+            0xd500_40bf, // msr spsel, #0
+            0x9100_43ff, // add sp, sp, #16: SP_EL0
+            0xd500_41bf, // msr spsel, #1
+            0x9100_83ff, // add sp, sp, #32: SP_EL1
+            0xd538_4202, // mrs x2, spsel
+            0x17ff_fff9, // b -28
+        ],
+    );
+    let mut cpu = machine.cpu(0);
+    cpu.set_superblocks(true);
+    cpu.state.slots[slot::SP_EL0] = 0x1000;
+    cpu.state.slots[slot::SP_EL1] = 0x2_0000;
+    // A round of 8, and one of 5 that takes the side exit, 200 times.
+    assert_eq!(cpu.run(200 * 13), Stop::Budget);
+    assert_eq!(cpu.state.slots[slot::SP_EL0], 0x1000 + 16 * 200);
+    assert_eq!(cpu.state.slots[slot::SP_EL1], 0x2_0000 + 32 * 400);
+    assert_eq!((cpu.state.x(5), cpu.state.pc()), (400, BASE));
+    let counts = cpu.jit_counts();
+    assert!(counts.side_exits > 0, "no superblock");
+    assert_eq!(counts.lifted_again, 0);
+    assert!(counts.compiled_runs < 50, "{} runs", counts.compiled_runs);
+}
