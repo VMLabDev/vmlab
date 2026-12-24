@@ -698,6 +698,46 @@ fn a_page_that_loses_execute_faults_on_its_cpu_and_the_blocks_stay() {
     assert_eq!(cpu.jit_counts().shared.published, compiled + 1);
 }
 
+/// The region and the store are full, again and again, while eight CPUs run:
+/// one stops the others, empties both, and all go on with the right results.
+/// A ninth CPU is halted all the time. Nobody waits for it, and it holds
+/// nothing of before when it runs again.
+#[test]
+fn eight_cpus_go_on_when_the_region_is_full() {
+    const BLOCKS: usize = 4000;
+    const PASSES: u64 = 4;
+    let machine = Machine::with_region(1 << 20, 9, &chain(BLOCKS));
+    let mut halted = machine.cpu(8);
+    call(&mut halted, BASE + 8 * (BLOCKS as u64 - 2));
+    assert_eq!(halted.state.x(0), 2);
+    let start = Barrier::new(8);
+    let counts: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|id| {
+                let (machine, start) = (&machine, &start);
+                scope.spawn(move || {
+                    let mut cpu = machine.cpu(id);
+                    start.wait();
+                    for pass in 1..=PASSES {
+                        call(&mut cpu, BASE);
+                        assert_eq!(cpu.state.x(0), pass * BLOCKS as u64);
+                    }
+                    cpu.jit_counts()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let emptied = counts.iter().map(|c| c.shared.emptied).max().unwrap();
+    assert!(emptied >= 2, "{emptied} times emptied");
+    let stops: u64 = counts.iter().map(|c| c.shared.stops.count).sum();
+    assert!(stops >= emptied);
+    assert_eq!(counts.iter().map(|c| c.refused).sum::<u64>(), 0);
+    halted.state.set_x(0, 0);
+    call(&mut halted, BASE);
+    assert_eq!(halted.state.x(0), BLOCKS as u64);
+}
+
 /// CPUs whose blocks are compiled in another way do not run each other's.
 #[test]
 fn cpus_of_two_classes_have_blocks_of_their_own() {

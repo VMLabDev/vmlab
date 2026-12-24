@@ -8266,6 +8266,9 @@ impl<M: Memory> Cpu<M> {
         // refers to it. The blocks that compiled code chains to are alive:
         // one that is freed was unlinked just above.
         let ran = unsafe { self.run_record(block, None, budget, pending, alone) };
+        if self.shared.is_some() {
+            self.note_full();
+        }
         Ok(ran)
     }
 
@@ -8304,6 +8307,7 @@ impl<M: Memory> Cpu<M> {
                 // SAFETY: nothing else refers to the block, and nothing leads
                 // to it.
                 let ran = unsafe { self.run_record(&mut *block, None, budget, None, true) };
+                self.note_full();
                 Ok(ran)
             }
             Next::Again => Ok((0, None)),
@@ -8548,6 +8552,12 @@ impl<M: Memory> Cpu<M> {
             // into a page of translated code, and the blocks are looked at
             // again before one runs (H11a).
             self.take_mail();
+            // The blocks that the CPUs share are full (macos-m1 card #3145).
+            if let Some(member) = &self.shared
+                && member.stopping()
+            {
+                self.stop_shared();
+            }
             if self.side.code_written {
                 self.settle();
             }
