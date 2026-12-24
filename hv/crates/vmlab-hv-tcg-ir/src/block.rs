@@ -423,6 +423,9 @@ pub struct Lowering {
     pub frame: Vec<u64>,
     pub ops: Vec<Op>,
     pub generics: Vec<Generic>,
+    /// The words of `frame` that hold a constant: those that a block does
+    /// not write, for an owner whose blocks share a frame (card #3125).
+    pub constants: Vec<Slot>,
     /// The words that hold a literal for an operand of one word.
     literals: HashMap<u64, Slot>,
 }
@@ -472,6 +475,7 @@ impl Lowering {
         self.frame.resize(words, 0);
         self.ops.clear();
         self.generics.clear();
+        self.constants.clear();
         self.literals.clear();
         Some(())
     }
@@ -491,7 +495,12 @@ impl Lowering {
 
     /// Put a constant of the graph into its words.
     pub fn constant(&mut self, id: ScalarId, value: u128) {
-        self.place(id).write(&mut self.frame, value);
+        let place = self.place(id);
+        place.write(&mut self.frame, value);
+        self.constants.push(place.slot);
+        if place.wide {
+            self.constants.push(place.slot + 1);
+        }
     }
 
     /// A word that holds the whole value of `id`: the scalar has one word,
@@ -512,6 +521,7 @@ impl Lowering {
         }
         let slot = Slot::try_from(self.frame.len()).ok()?;
         self.frame.push(value);
+        self.constants.push(slot);
         self.literals.insert(value, slot);
         Some(slot)
     }

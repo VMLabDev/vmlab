@@ -95,6 +95,9 @@
 //! lockstep of the cards C6 and C8 and the probe of the system registers).
 //! This file holds no other instruction semantics.
 
+mod record;
+
+use self::record::{BlockBox, Body, Compiled, Numbers, Source, flag};
 use crate::exception::{self, Cause, Exception};
 use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
@@ -1418,16 +1421,16 @@ struct Leave {
     /// not computed when it leaves here. They run only when it does: the
     /// path on which every access succeeds computes nothing for an exit
     /// (card S4). Pure operations and helper calls. A range of
-    /// `Compiled::leave_ops`: the lists of the leaves of a block are lists
+    /// `Body::leave_ops`: the lists of the leaves of a block are lists
     /// of the block, so that a translation makes no heap call for each
     /// leave (card #1282).
     ops: std::ops::Range<u32>,
     /// Words of the frame, register slot: the inputs that only `ops` read,
     /// copied in from the state, which a block changes only at its end. A
-    /// range of `Compiled::leave_inputs`.
+    /// range of `Body::leave_inputs`.
     inputs: std::ops::Range<u32>,
     /// Register slot, words of the frame: copied out when the block leaves
-    /// here. A range of `Compiled::leave_outputs`.
+    /// here. A range of `Body::leave_outputs`.
     outputs: std::ops::Range<u32>,
     /// The distance in bytes from the entry of the block to the instruction
     /// that did not complete: the PC when the block leaves here.
@@ -1505,62 +1508,6 @@ fn ended(halt: Option<Halt>) -> (Option<Halt>, bool) {
     }
 }
 
-/// A block as the loop runs it: the pre-decoded form of `block`.
-struct Compiled {
-    /// The physical address of the first instruction. No block holds its
-    /// virtual address: it computes its addresses from the PC at its entry
-    /// (`Builder::code_address`).
-    phys: u64,
-    context: Context,
-    /// The stamp of the memory for the bytes of the code, and the epoch of
-    /// the CPU in which the stamp was last seen to hold.
-    stamp: Option<CodeStamp>,
-    epoch: u64,
-    instructions: u32,
-    /// The operations in the order in which they run: the pure ones, and
-    /// between them the loads, the stores, the guards and the helper calls.
-    ops: Vec<Op>,
-    generics: Vec<Generic>,
-    accesses: Vec<Access16>,
-    leaves: Vec<Leave>,
-    /// The operations, the inputs and the outputs of the leaves, each leave
-    /// a range of them (`Leave::ops`).
-    leave_ops: Vec<Op>,
-    leave_inputs: Vec<(Place, u32)>,
-    leave_outputs: Vec<(u32, Place)>,
-    /// The side exits of a superblock (3e DESIGN.md J14), by their leave.
-    sides: Vec<jit::Side>,
-    /// The words of the scalars. The constants are in place.
-    frame: Vec<u64>,
-    /// The helper calls (R10).
-    calls: Vec<Call>,
-    /// Words of the frame, register slot: copied in before the block runs.
-    inputs: Vec<(Place, u32)>,
-    /// Register slot, words of the frame: copied out after it.
-    outputs: Vec<(u32, Place)>,
-    /// The last instruction, when the loop runs it: its distance in bytes
-    /// from the first, and what it does.
-    terminal: Option<(u64, Trap)>,
-    /// The words of the next PC, and whether they hold its distance from
-    /// the PC at the entry (`A64Next::Relative`). The loop sets the PC from
-    /// them after the outputs.
-    next: Option<(Place, bool)>,
-    /// The compiled code of the block, when the JIT is on (3e DESIGN.md
-    /// J1). Code of an older generation of the region is none.
-    code: Option<jit::Entry>,
-    /// The emitter has no form for an operation of the block on this host:
-    /// it runs in the interpreter (H2b).
-    refused: bool,
-    /// While K3 checks the blocks: the words of the frame that the code
-    /// writes (`jit::emit::written`). Empty otherwise.
-    written: Vec<bool>,
-    /// The runs of the compiled code that K3 checked.
-    checks: u32,
-    /// Why the block was translated, for the count of the compiles by
-    /// cause (3e DESIGN.md J11).
-    origin: Origin,
-}
-
 /// Why a block was translated (3e DESIGN.md J11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Origin {
@@ -1629,6 +1576,7 @@ impl<T: Copy + Default, const N: usize> FromIterator<T> for Inline<T, N> {
 
 /// One helper call of a block. Its place among the operations is that of
 /// its `Code::Call`.
+#[derive(Clone, Copy)]
 struct Call {
     function: HelperFn,
     /// The call is `flags::CONDITION`, which the JIT can make inline (3e
@@ -1712,6 +1660,224 @@ struct Translator {
     seen: Vec<bool>,
     leave_of: Vec<Option<u32>>,
     roots: Vec<ScalarId>,
+    /// The block that was lifted last, and what its record keeps of it.
+    lifted: Body,
+    numbers: Numbers,
+    /// The instruction sets of the CPU, as the last translation found them.
+    /// The model of a CPU never changes.
+    features: Option<crate::Features>,
+    /// The blocks that were lifted again from the words of their records,
+    /// and the time that it took (card #3125).
+    again: u64,
+    again_ns: u64,
+}
+
+/// The joins of a superblock, and those of them with a side exit (3e
+/// DESIGN.md J14).
+struct Joined {
+    joins: u64,
+    sides: u64,
+}
+
+impl Translator {
+    /// Lift the block of `source`, which is entered at `pc`, into
+    /// `lifted`, with what its record keeps in `numbers`. `fetch` gives the
+    /// word at a distance from the entry, or none where the block ends
+    /// before it. What the lift makes is a function of `source`, of the
+    /// words and of `features`: of `pc` it reads the place in the page.
+    fn lift(
+        &mut self,
+        source: Source,
+        pc: u64,
+        mut fetch: impl FnMut(u64) -> Result<Option<u32>, Refused>,
+        mut counts: Option<&mut BlockCounts>,
+    ) -> Result<Joined, Refused> {
+        let features = self.features.unwrap_or(crate::Features::SET_3D);
+        let has = |bit: u8| source.flags & bit != 0;
+        let limit = if has(flag::SINGLE) {
+            1
+        } else {
+            BLOCK_INSTRUCTIONS
+        };
+        self.lifted.source = None;
+        self.lifted.words.clear();
+        // The lifter fills the block of the translation before, which the
+        // translator keeps (3e DESIGN.md J11).
+        let mut builder = Builder::with_block(
+            std::mem::take(&mut self.block),
+            std::mem::take(&mut self.spare),
+            source.context,
+            pc,
+        );
+        builder.set_features(features);
+        builder.set_bti(has(flag::BTI));
+        builder.set_inline_pac(has(flag::INLINE_PAC));
+        let mut at = pc;
+        let mut count = 0;
+        let mut ldp_x = 0;
+        let mut stp_x = 0;
+        let mut joins = 0u64;
+        let mut sides = 0usize;
+        loop {
+            let Some(word) = fetch(at.wrapping_sub(pc))? else {
+                break;
+            };
+            self.lifted.words.push(word);
+            builder.begin(at);
+            let lifted = match decode_for(word, features) {
+                Some(decoded) => {
+                    let lifted = lift(&mut builder, &decoded);
+                    if counts.is_some() && !matches!(lifted, Lifted::Unsupported) {
+                        match decoded.record {
+                            Record::LDPXi | Record::LDPXpost | Record::LDPXpre => ldp_x += 1,
+                            Record::STPXi | Record::STPXpost | Record::STPXpre => stp_x += 1,
+                            _ => {}
+                        }
+                    }
+                    lifted
+                }
+                // `SMC` needs EL3 in the LLVM tables, so no selected record
+                // matches it. The machine serves it as it serves `HVC`.
+                None if word & 0xffe0_001f == 0xd400_0003 => {
+                    builder.trap(Trap::Smc((word >> 5) as u16));
+                    Lifted::Branch
+                }
+                None => {
+                    builder.trap(Trap::Unknown(word));
+                    Lifted::Branch
+                }
+            };
+            match lifted {
+                Lifted::Next => {
+                    count += 1;
+                    at = at.wrapping_add(4);
+                }
+                Lifted::Branch => {
+                    count += 1;
+                    at = at.wrapping_add(4);
+                    // J14: a direct branch to a later place of the page goes
+                    // on in this block. Both targets stay inside the bytes
+                    // that the code stamp of the block covers, from its
+                    // entry to the end of its page.
+                    let room = 0x1000 - (pc & 0xfff);
+                    let joined = (has(flag::JOINS) && count < limit)
+                        .then(|| builder.join(|distance| distance < room, sides < SIDE_EXITS))
+                        .flatten();
+                    match joined {
+                        Some((target, side)) => {
+                            sides += usize::from(side);
+                            joins += 1;
+                            at = target;
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                Lifted::Unsupported if count == 0 => {
+                    let record = decode_for(word, features).map(|decoded| decoded.record);
+                    return Err(Refused::Stop(match record {
+                        Some(record) => Stop::Unimplemented { pc, record },
+                        None => host("a word without a record has no lifter"),
+                    }));
+                }
+                // The block ends before the instruction.
+                Lifted::Unsupported => {
+                    builder.unbegin();
+                    break;
+                }
+            }
+            // A block stays inside one page, so that the page of its code
+            // names it for a later invalidation.
+            if count >= limit || at & 0xfff == 0 {
+                break;
+            }
+        }
+        let (mut block, spare) = builder.finish_keeping(at);
+        self.spare = spare;
+        let done = compile_with(count, &mut block, self, counts.as_deref_mut());
+        self.spare.keep(&mut block);
+        block.clear();
+        self.block = block;
+        done.map_err(Refused::Stop)?;
+        if let Some(counts) = counts {
+            counts.ldp_x += ldp_x;
+            counts.stp_x += stp_x;
+        }
+        self.numbers.of(&self.lifted);
+        self.lifted.source = Some(source);
+        Ok(Joined {
+            joins,
+            sides: sides as u64,
+        })
+    }
+
+    /// Have the whole block of the record `block` in `lifted`: it is the
+    /// block that was lifted last, or is lifted again from the words of its
+    /// record. The memory of the guest is not read: its code there can have
+    /// changed since the compile (`record`).
+    fn lift_again(&mut self, block: &Compiled) -> Result<(), Stop> {
+        let source = block.source();
+        if self.lifted.source == Some(source) && self.lifted.words == block.words() {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let mut words = block.words().iter().copied();
+        // The block was entered at another address, at the same place in
+        // its page: the lift reads no more of it.
+        let lifted = self.lift(source, block.phys, |_| Ok(words.next()), None);
+        self.again += 1;
+        self.again_ns += started.elapsed().as_nanos() as u64;
+        match lifted {
+            Ok(_) if block.is_of(&self.lifted) => Ok(()),
+            Err(Refused::Stop(stop)) => Err(stop),
+            _ => {
+                self.lifted.source = None;
+                Err(host(
+                    "a block lifted again is not the block that was compiled",
+                ))
+            }
+        }
+    }
+
+    /// Leave `block`, whose compiled code left through `exit`, which
+    /// `failed` asked for (`Body::leave`).
+    #[cold]
+    fn leave(
+        &mut self,
+        block: &Compiled,
+        state: &mut State,
+        exit: u32,
+        failed: Failed,
+    ) -> (u32, Option<Halt>) {
+        if let Err(stop) = self.lift_again(block) {
+            return (0, Some(Halt::Stop(stop)));
+        }
+        // SAFETY: the code of the run left, and nothing holds the frame.
+        let frame = unsafe { block.frame_words() };
+        // The compiled code put every word of the leave there but the
+        // constants.
+        for slot in &self.lifted.constants {
+            frame[usize::from(*slot)] = self.lifted.frame[usize::from(*slot)];
+        }
+        self.lifted.leave(state, frame, exit, failed)
+    }
+
+    /// Run `block` in the interpreter.
+    fn interpret<M: Memory>(
+        &mut self,
+        block: &mut Compiled,
+        state: &mut State,
+        memory: &mut M,
+        side: &mut Side,
+    ) -> (u32, Option<Halt>) {
+        if let Some(kept) = &mut block.kept {
+            return kept.run(state, memory, side);
+        }
+        match self.lift_again(block) {
+            Ok(()) => self.lifted.run(state, memory, side),
+            Err(stop) => (0, Some(Halt::Stop(stop))),
+        }
+    }
 }
 
 impl Parts {
@@ -2009,28 +2175,26 @@ fn compile(
     instructions: u32,
     mut block: BlockOf<A64Exit>,
     counts: Option<&mut BlockCounts>,
-) -> Result<Compiled, Stop> {
-    compile_with(
+) -> Result<Body, Stop> {
+    let mut translator = Translator::default();
+    compile_with(instructions, &mut block, &mut translator, counts)?;
+    translator.lifted.source = Some(Source {
         phys,
         context,
-        instructions,
-        &mut block,
-        &mut Translator::default(),
-        counts,
-    )
+        flags: 0,
+    });
+    Ok(translator.lifted)
 }
 
-/// Lower `block`, which the lifter made, into the block that the loop runs,
-/// with the buffers of `translator` (3e DESIGN.md J11). `block` is pruned in
-/// place.
+/// Lower `block`, which the lifter made, into the form that the interpreter
+/// runs and the emitter reads, in `translator.lifted`, with the buffers of
+/// `translator` (3e DESIGN.md J11). `block` is pruned in place.
 fn compile_with(
-    phys: u64,
-    context: Context,
     instructions: u32,
     block: &mut BlockOf<A64Exit>,
     translator: &mut Translator,
     counts: Option<&mut BlockCounts>,
-) -> Result<Compiled, Stop> {
+) -> Result<(), Stop> {
     skip_truncations(&mut block.graph);
     dce::prune_scalars_with(block, &mut translator.prune);
     let block = &*block;
@@ -2041,8 +2205,10 @@ fn compile_with(
         seen,
         leave_of,
         roots,
+        lifted,
         ..
     } = translator;
+    lifted.source = None;
     lowering
         .reset(graph)
         .ok_or_else(|| host("a block with too many slots"))?;
@@ -2182,7 +2348,8 @@ fn compile_with(
             Ok(())
         };
         if is_end {
-            let mut outputs = Vec::with_capacity(payload.writeback.writes.len());
+            let mut outputs = std::mem::take(&mut lifted.outputs);
+            outputs.clear();
             outputs_into(&mut outputs)?;
             match payload.next {
                 A64Next::Pc(next) => next_pc = Some((lowering.place(next), false)),
@@ -2410,41 +2577,25 @@ fn compile_with(
             "an operation of a block names a word outside its frame",
         ));
     }
-    // The block takes lists of its own size, and the buffers keep theirs.
-    Ok(Compiled {
-        phys,
-        context,
-        stamp: None,
-        epoch: 0,
-        instructions,
-        ops: lowering.ops.clone(),
-        generics: lowering.generics.clone(),
-        accesses: parts.accesses.clone(),
-        leaves: moved(&mut parts.leaves),
-        leave_ops: parts.leave_ops.clone(),
-        leave_inputs: parts.leave_inputs.clone(),
-        leave_outputs: parts.leave_outputs.clone(),
-        sides: moved(&mut parts.sides),
-        frame: lowering.frame.clone(),
-        calls: moved(&mut parts.calls),
-        inputs: parts.inputs.clone(),
-        outputs,
-        terminal,
-        next: next_pc,
-        code: None,
-        refused: false,
-        written: Vec::new(),
-        checks: 0,
-        origin: Origin::First,
-    })
-}
-
-/// The items of `list` in a list of their own size: `list` is left empty
-/// with its memory, for the next block.
-fn moved<T>(list: &mut Vec<T>) -> Vec<T> {
-    let mut items = Vec::with_capacity(list.len());
-    items.append(list);
-    items
+    // The lists change places with those of the block before, whose memory
+    // the next one fills.
+    lifted.instructions = instructions;
+    std::mem::swap(&mut lifted.ops, &mut lowering.ops);
+    std::mem::swap(&mut lifted.generics, &mut lowering.generics);
+    std::mem::swap(&mut lifted.frame, &mut lowering.frame);
+    std::mem::swap(&mut lifted.constants, &mut lowering.constants);
+    std::mem::swap(&mut lifted.accesses, &mut parts.accesses);
+    std::mem::swap(&mut lifted.leaves, &mut parts.leaves);
+    std::mem::swap(&mut lifted.leave_ops, &mut parts.leave_ops);
+    std::mem::swap(&mut lifted.leave_inputs, &mut parts.leave_inputs);
+    std::mem::swap(&mut lifted.leave_outputs, &mut parts.leave_outputs);
+    std::mem::swap(&mut lifted.sides, &mut parts.sides);
+    std::mem::swap(&mut lifted.calls, &mut parts.calls);
+    std::mem::swap(&mut lifted.inputs, &mut parts.inputs);
+    lifted.outputs = outputs;
+    lifted.terminal = terminal;
+    lifted.next = next_pc;
+    Ok(())
 }
 
 fn bits_mask(bytes: u8) -> u128 {
@@ -2782,26 +2933,7 @@ fn store<M: Memory, const N: usize>(
     Ok(())
 }
 
-impl Compiled {
-    /// The bytes that the block holds, itself and on the heap, for the bound
-    /// of the store of its cache.
-    fn heap_bytes(&self) -> usize {
-        use std::mem::size_of;
-        size_of::<Self>()
-            + self.ops.capacity() * size_of::<Op>()
-            + self.generics.capacity() * size_of::<Generic>()
-            + self.accesses.capacity() * size_of::<Access16>()
-            + self.leaves.capacity() * size_of::<Leave>()
-            + self.leave_ops.capacity() * size_of::<Op>()
-            + self.leave_inputs.capacity() * size_of::<(Place, u32)>()
-            + self.leave_outputs.capacity() * size_of::<(u32, Place)>()
-            + self.frame.capacity() * size_of::<u64>()
-            + self.calls.capacity() * size_of::<Call>()
-            + self.inputs.capacity() * size_of::<(Place, u32)>()
-            + self.outputs.capacity() * size_of::<(u32, Place)>()
-            + self.written.capacity()
-    }
-
+impl Body {
     /// Make one effect. The error: the exit to leave through, and why.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -2820,7 +2952,9 @@ impl Compiled {
             Code::Guard => {
                 // SAFETY: `compile` checked the words of every operation.
                 if (unsafe { block::word(frame, usize::from(op.a)) } != 0) != (op.aux != 0) {
-                    return Self::guard(op.imm as u32, frame, leaves, memory, side);
+                    let leave = &leaves[op.imm as usize];
+                    let guarded = (leave.class, leave.address);
+                    return Self::guard(op.imm as u32, guarded, frame, memory, side);
                 }
                 Ok(())
             }
@@ -2845,26 +2979,26 @@ impl Compiled {
     }
 
     /// A guard whose condition does not hold. An alignment guard leaves the
-    /// block only where the access faults for its alignment.
+    /// block only where the access faults for its alignment. `class` and
+    /// `address`: those of the leave.
     #[cold]
     fn guard<M: Memory>(
         exit: u32,
+        (class, address): (ExceptionClass, Option<Slot>),
         frame: &[u64],
-        leaves: &[Leave],
         memory: &mut M,
         side: &mut Side,
     ) -> Result<(), (u32, Failed)> {
-        let leave = &leaves[exit as usize];
         let ExceptionClass::Alignment {
             write,
             always,
             device,
             unprivileged,
-        } = leave.class
+        } = class
         else {
             return Err((exit, Failed::Guard));
         };
-        let address = leave.address.map_or(0, |slot| frame[usize::from(slot)]);
+        let address = address.map_or(0, |slot| frame[usize::from(slot)]);
         let kind = if write { Kind::Write } else { Kind::Read };
         let user = side.user || unprivileged;
         if always || side.unaligned_faults(memory, address, kind, device, user) {
@@ -2988,12 +3122,18 @@ impl Compiled {
 
     /// Leave through `exit`, which `failed` asked for: the registers as they
     /// were before the instruction that could not complete.
+    /// `frame`: the frame that the block ran in, with its constants.
     #[cold]
-    fn leave(&mut self, state: &mut State, exit: u32, failed: Failed) -> (u32, Option<Halt>) {
+    fn leave(
+        &self,
+        state: &mut State,
+        frame: &mut [u64],
+        exit: u32,
+        failed: Failed,
+    ) -> (u32, Option<Halt>) {
         // No operation of a block writes the PC: it is the entry still.
         let entry = state.pc();
         let leave = &self.leaves[exit as usize];
-        let frame = &mut self.frame;
         for (place, register) in part(&self.leave_inputs, &leave.inputs) {
             place.write(frame, state.slots[*register as usize]);
         }
@@ -3076,7 +3216,12 @@ impl Compiled {
                 }
                 (self.instructions, None)
             }
-            Err(Some((exit, failed))) => self.leave(state, exit, failed),
+            Err(Some((exit, failed))) => {
+                let mut frame = std::mem::take(&mut self.frame);
+                let left = self.leave(state, &mut frame, exit, failed);
+                self.frame = frame;
+                left
+            }
             Err(None) => (
                 0,
                 Some(Halt::Stop(host(
@@ -3102,7 +3247,7 @@ impl Compiled {
         // A block of one instruction makes its stores also into a page of
         // translated code, and the loop starts a new epoch after it.
         let single = self.instructions == 1;
-        side.user = self.context.el == 0;
+        side.user = state.context.el == 0;
         let mut failed = None;
         for op in &self.ops {
             if (op.code as u8) < FIRST_EFFECT {
@@ -3692,10 +3837,14 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         return unsafe { serve_terminal(env, tag) };
     }
     // SAFETY: as above: the block is alive while its code runs.
-    let compiled = unsafe { &mut *tag.cast::<Compiled>() };
+    let compiled = unsafe { &*tag.cast::<Compiled>() };
     let request = index & !u64::from(u32::MAX);
-    let op = &compiled.ops[(index & u64::from(u32::MAX)) as usize];
-    let frame = compiled.frame.as_mut_slice();
+    let Some(op) = compiled.ops().get((index & u64::from(u32::MAX)) as usize) else {
+        env.stop = Some(host("compiled code asked for an operation that its record does not have"));
+        return THUNK_LEFT;
+    };
+    // SAFETY: as above, and the code holds no reference into its frame.
+    let frame = unsafe { compiled.frame_words() };
     let bytes = || match op.code {
         Code::Load1 | Code::Store1 => 1u8,
         Code::Load2 | Code::Store2 => 2,
@@ -3774,7 +3923,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     if (op.code as u8) < FIRST_EFFECT {
         // SAFETY: `compile` checked every operation against the frame and
         // the generic operations of the block.
-        if unsafe { block::step_unchecked(op, frame, &compiled.generics) } {
+        if unsafe { block::step_unchecked(op, frame, compiled.generics()) } {
             return 0;
         }
         env.stop = Some(host("an arithmetic operation outside its domain"));
@@ -3785,17 +3934,26 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     let state = unsafe { &mut *env.state };
     let written = env.side.code_written;
     let changes = env.side.mmu.changes();
-    let done = Compiled::effect(
-        op,
-        frame,
-        &compiled.accesses,
-        &compiled.calls,
-        &compiled.leaves,
-        state,
-        env.memory,
-        env.side,
-        compiled.instructions == 1,
-    );
+    let done = if op.code == Code::Guard {
+        if (frame[usize::from(op.a)] != 0) != (op.aux != 0) {
+            let guarded = record::unpacked_guard(op.imm);
+            Body::guard(op.imm as u32, guarded, frame, env.memory, env.side)
+        } else {
+            Ok(())
+        }
+    } else {
+        Body::effect(
+            op,
+            frame,
+            compiled.accesses(),
+            compiled.calls(),
+            &[],
+            state,
+            env.memory,
+            env.side,
+            compiled.instructions == 1,
+        )
+    };
     match done {
         Ok(()) => {
             // A block of one instruction made a store into a page of
@@ -3832,9 +3990,10 @@ unsafe extern "sysv64" fn pure_call(
     tag: *mut std::ffi::c_void,
 ) -> u64 {
     // SAFETY: the caller's promise: the block is alive while its code runs.
-    let compiled = unsafe { &mut *tag.cast::<Compiled>() };
-    let call = &compiled.calls[index as usize];
-    let frame = compiled.frame.as_mut_slice();
+    let compiled = unsafe { &*tag.cast::<Compiled>() };
+    let call = &compiled.calls()[index as usize];
+    // SAFETY: as above, and the code holds no reference into its frame.
+    let frame = unsafe { compiled.frame_words() };
     let HelperFn::Pure(function) = call.function else {
         // SAFETY: the caller's promise, which is that of `ordered_call`.
         return unsafe { ordered_call(env, index, tag) };
@@ -3849,7 +4008,7 @@ unsafe extern "sysv64" fn pure_call(
 }
 
 /// An ordered helper call of compiled code, as `pure_call`. The helper
-/// sees the state as the thunk shows it (`Compiled::call`).
+/// sees the state as the thunk shows it (`Body::call`).
 ///
 /// # Safety
 /// As for `pure_call`, and `env` is an `Env` of the run, whose first field
@@ -3863,12 +4022,11 @@ unsafe extern "sysv64" fn ordered_call(
     // first, and compiled code does not touch the state while it calls.
     let state = unsafe { &mut **env.cast::<*mut State>() };
     // SAFETY: as for `pure_call`.
-    let compiled = unsafe { &mut *tag.cast::<Compiled>() };
-    Compiled::call(
-        &compiled.calls[index as usize],
-        compiled.frame.as_mut_slice(),
-        state,
-    );
+    let (compiled, frame) = unsafe {
+        let compiled = &*tag.cast::<Compiled>();
+        (compiled, compiled.frame_words())
+    };
+    Body::call(&compiled.calls()[index as usize], frame, state);
     0
 }
 
@@ -3892,14 +4050,14 @@ unsafe extern "sysv64" fn replay_thunk<M: Memory>(
     // makes its own.
     let done = unsafe {
         let env = &mut *env.cast::<Env<M>>();
-        let compiled = &mut *tag.cast::<Compiled>();
+        let compiled = &*tag.cast::<Compiled>();
         // A replay runs on the empty tables of the fast TLB: every access
         // misses, and comes here with `MISS` beside its index.
-        let op = &compiled.ops[(index & u64::from(u32::MAX)) as usize];
-        let frame = compiled.frame.as_mut_slice();
-        match env.replay.as_deref_mut() {
-            Some(replay) => replay.access(op, frame, &compiled.accesses),
-            None => None,
+        let op = compiled.ops().get((index & u64::from(u32::MAX)) as usize);
+        let frame = compiled.frame_words();
+        match (env.replay.as_deref_mut(), op) {
+            (Some(replay), Some(op)) => replay.access(op, frame, compiled.accesses()),
+            _ => None,
         }
     };
     let Some(done) = done else {
@@ -4158,7 +4316,8 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
     let [(result, u128::MAX)] = call.results[..] else {
         return None;
     };
-    if !result.wide || !call.args.iter().all(|place| place.wide) {
+    // Six argument registers, which hold three values.
+    if !result.wide || call.args.len() > 3 || !call.args.iter().all(|place| place.wide) {
         return None;
     }
     Some(jit::Registers {
@@ -4168,23 +4327,25 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
     })
 }
 
-/// What K3 writes into the written words of the frame before a replay: a
-/// word that the compiled code reads before it writes it shows.
+/// What K3 writes into the words of the frame before a replay: a word that
+/// the compiled code reads before it writes it shows.
 const POISON: u64 = 0x6b33_dead_6b33_dead;
 
 impl Compiled {
     /// Compile the block, or mark it as one that the emitter refuses. `pc`
-    /// is the address that it is entered at now, for the perf map. With
-    /// `check`, the block keeps what K3 needs. With `sites` and `jumps`, its
+    /// is the address that it is entered at now, for the perf map. `lifted`
+    /// is the whole block and `numbers` what the record keeps of it, as they
+    /// were when the record was made. With `sites` and `jumps`, its
     /// exits look for the code of the next block (3e DESIGN.md H5, H6), and
     /// with `serve` a miss of the jump cache asks the thunk first (J10).
     #[allow(clippy::too_many_arguments)]
     fn compile_code(
         &mut self,
+        lifted: &Body,
+        numbers: &Numbers,
         jit: &mut jit::Jit,
         buffers: &mut ShapeBuffers,
         pc: u64,
-        check: bool,
         sites: bool,
         jumps: bool,
         verify: bool,
@@ -4196,15 +4357,15 @@ impl Compiled {
         // those operations compute first is in the list too, which costs a
         // store of a stale value that they then overwrite. The lists go
         // into the buffers of the CPU (3e DESIGN.md J11).
-        let generics = &self.generics;
-        let calls_of = &self.calls;
-        let leaves = refill(&mut buffers.leaves, self.leaves.len());
-        for (leave, words) in self.leaves.iter().zip(leaves.iter_mut()) {
-            for (_, place) in part(&self.leave_outputs, &leave.outputs) {
+        let generics = &lifted.generics;
+        let calls_of = &lifted.calls;
+        let leaves = refill(&mut buffers.leaves, lifted.leaves.len());
+        for (leave, words) in lifted.leaves.iter().zip(leaves.iter_mut()) {
+            for (_, place) in part(&lifted.leave_outputs, &leave.outputs) {
                 words.extend(place_words(*place));
             }
             words.extend(leave.address);
-            for op in part(&self.leave_ops, &leave.ops) {
+            for op in part(&lifted.leave_ops, &leave.ops) {
                 match op.code {
                     Code::Generic => {
                         for place in generics[op.imm as usize].args() {
@@ -4221,8 +4382,8 @@ impl Compiled {
                 }
             }
         }
-        let accesses = refill_effects(&mut buffers.accesses, self.accesses.len());
-        for (access, effect) in self.accesses.iter().zip(accesses.iter_mut()) {
+        let accesses = refill_effects(&mut buffers.accesses, lifted.accesses.len());
+        for (access, effect) in lifted.accesses.iter().zip(accesses.iter_mut()) {
             match *access {
                 Access16::Read {
                     address,
@@ -4261,8 +4422,8 @@ impl Compiled {
                 }
             }
         }
-        let calls = refill_effects(&mut buffers.calls, self.calls.len());
-        for (index, (call, effect)) in self.calls.iter().zip(calls.iter_mut()).enumerate() {
+        let calls = refill_effects(&mut buffers.calls, lifted.calls.len());
+        for (index, (call, effect)) in lifted.calls.iter().zip(calls.iter_mut()).enumerate() {
             for place in &call.args {
                 effect.reads.extend(place_words(*place));
             }
@@ -4275,15 +4436,15 @@ impl Compiled {
                     HelperFn::Pure(_) => pure_call as jit::Thunk as usize as u64,
                     HelperFn::Ordered(_) => ordered_call as jit::Thunk as usize as u64,
                 },
-                index as u64,
+                numbers.calls[index].into(),
             ));
-            effect.condition = self.lazy_condition(call);
+            effect.condition = lifted.lazy_condition(call);
             effect.registers = register_call(call);
         }
         let (leaves, accesses, calls) = (&*leaves, &*accesses, &*calls);
         // The compiled code sets the PC (3e DESIGN.md H5): the last
         // instruction that the loop runs, else the next PC of the block.
-        let next = match (self.terminal, self.next) {
+        let next = match (self.terminal, lifted.next) {
             (Some((distance, _)), _) => Some(jit::NextPc::Fixed(distance)),
             (None, Some((place, true))) => Some(jit::NextPc::Relative(place)),
             (None, Some((place, false))) => Some(jit::NextPc::Absolute(place)),
@@ -4291,7 +4452,7 @@ impl Compiled {
         };
         let tag: *mut Compiled = self;
         let chain = jit::Chain {
-            frame: self.frame.as_mut_ptr() as u64,
+            frame: self.frame as u64,
             tag: tag as u64,
             key: context_key(self.context),
             page_offset: (self.phys & 0xfff) as u32,
@@ -4302,14 +4463,14 @@ impl Compiled {
             terminal: terminal && self.terminal.is_some(),
         };
         let shape = jit::Shape {
-            ops: &self.ops,
-            generics: &self.generics,
-            frame: &self.frame,
+            ops: &lifted.ops,
+            generics: &lifted.generics,
+            frame: &lifted.frame,
             accesses,
             calls,
             leaves,
-            inputs: &self.inputs,
-            outputs: &self.outputs,
+            inputs: &lifted.inputs,
+            outputs: &lifted.outputs,
             instructions: self.instructions,
             chain: Some(chain),
             next: next.map(|kind| jit::Next {
@@ -4317,16 +4478,14 @@ impl Compiled {
                 kind,
             }),
             memory: jit.memory(),
-            sides: &self.sides,
+            sides: &lifted.sides,
             narrow: crate::state::slot::NARROW,
+            shared: Some(&numbers.ops),
         };
         match jit.compile(&shape) {
             Ok(entry) => {
                 self.code = Some(entry);
                 self.checks = 0;
-                if check {
-                    self.written = jit::emit::written(&shape).unwrap_or_default();
-                }
                 if jit.perf_map() {
                     let label = format!(
                         "a64 {pc:#x} pa {:#x} el{} {} insns",
@@ -4449,6 +4608,7 @@ unsafe fn run_chained<M: Memory>(
     first: *mut Compiled,
     entry: &jit::Entry,
     jit: &jit::Jit,
+    lifter: &mut Translator,
     state: &mut State,
     memory: &mut M,
     side: &mut Side,
@@ -4606,7 +4766,7 @@ unsafe fn run_chained<M: Memory>(
         }
         Exit::Left(_) => {
             let (completed, halt) = match (failed, stop) {
-                (Some((exit, failed)), _) => last.leave(state, exit, failed),
+                (Some((exit, failed)), _) => lifter.leave(last, state, exit, failed),
                 (None, stop) => (
                     0,
                     Some(Halt::Stop(stop.unwrap_or_else(|| {
@@ -4628,7 +4788,7 @@ unsafe fn run_chained<M: Memory>(
     Some(ran)
 }
 
-impl Compiled {
+impl Body {
     /// The inline forms of a call of `flags::CONDITION`: its arguments are
     /// the kind, the two operands and the condition of the record, each one
     /// word. The JIT takes the forms only where the word of the condition
@@ -4656,6 +4816,9 @@ impl Compiled {
         })
     }
 
+}
+
+impl Compiled {
     /// Run the compiled code of this block and of no other: the replay of
     /// K3 checks one block. Its head takes the whole budget, so the head of
     /// any block that its exit reaches leaves at once. `None`: the budget did
@@ -4666,6 +4829,7 @@ impl Compiled {
         &mut self,
         entry: &jit::Entry,
         jit: &jit::Jit,
+        lifter: &mut Translator,
         state: &mut State,
         memory: &mut M,
         side: &mut Side,
@@ -4681,6 +4845,7 @@ impl Compiled {
                 self,
                 entry,
                 jit,
+                lifter,
                 state,
                 memory,
                 side,
@@ -4709,11 +4874,32 @@ impl Compiled {
         &mut self,
         entry: &jit::Entry,
         jit: &jit::Jit,
+        lifter: &mut Translator,
         state: &mut State,
         memory: &mut M,
         side: &mut Side,
     ) -> (u32, Option<Halt>) {
-        let ordered = self
+        let Some(mut kept) = self.kept.take() else {
+            return (0, Some(Halt::Stop(host("K3: a block without its operations"))));
+        };
+        let done = self.compare(&mut kept, entry, jit, lifter, state, memory, side);
+        self.kept = Some(kept);
+        done
+    }
+
+    /// `check` with the whole block as the interpreter runs it.
+    #[allow(clippy::too_many_arguments)]
+    fn compare<M: Memory>(
+        &mut self,
+        kept: &mut Body,
+        entry: &jit::Entry,
+        jit: &jit::Jit,
+        lifter: &mut Translator,
+        state: &mut State,
+        memory: &mut M,
+        side: &mut Side,
+    ) -> (u32, Option<Halt>) {
+        let ordered = kept
             .calls
             .iter()
             .any(|call| matches!(call.function, HelperFn::Ordered(_)));
@@ -4725,12 +4911,12 @@ impl Compiled {
         let outer = side.log.replace(std::mem::take(&mut buffers.log));
         side.outcomes = Some(std::mem::take(&mut buffers.outcomes));
         side.user = self.context.el == 0;
-        let ended = self.run_ops(state, memory, side);
+        let ended = kept.run_ops(state, memory, side);
         let failed = match &ended {
             Err(Some((exit, failed))) => Some((*exit, failed.clone())),
             _ => None,
         };
-        let expected = self.end_run(state, ended);
+        let expected = kept.end_run(state, ended);
         let log = side.log.take().unwrap_or_default();
         let outcomes = side.outcomes.take().unwrap_or_default();
         // A caller that keeps the accesses gets those of the interpreter.
@@ -4739,12 +4925,9 @@ impl Compiled {
             outer
         });
         buffers.frame.clear();
-        buffers.frame.extend_from_slice(&self.frame);
-        for (word, written) in self.frame.iter_mut().zip(&self.written) {
-            if *written {
-                *word = POISON;
-            }
-        }
+        buffers.frame.extend_from_slice(&kept.frame);
+        // SAFETY: no code runs now, and nothing holds the frame.
+        unsafe { self.frame_words() }.fill(POISON);
         let exit = failed.as_ref().map(|(exit, _)| *exit);
         let mut replay = Replay {
             log,
@@ -4763,6 +4946,7 @@ impl Compiled {
                 self.run_code(
                     entry,
                     jit,
+                    lifter,
                     shadow,
                     memory,
                     side,
@@ -4772,7 +4956,16 @@ impl Compiled {
             }
             None => {
                 std::mem::swap(&mut state.slots, &mut slots);
-                self.run_code(entry, jit, state, memory, side, u64::MAX, Some(&mut replay))
+                self.run_code(
+                    entry,
+                    jit,
+                    lifter,
+                    state,
+                    memory,
+                    side,
+                    u64::MAX,
+                    Some(&mut replay),
+                )
             }
         };
         let interpreted_slots = &slots;
@@ -4855,7 +5048,8 @@ impl Compiled {
             compiled.slots = compiled_slots;
             compiled
         });
-        let report = self.report(
+        let report = kept.report(
+            self,
             &before,
             state,
             &compiled,
@@ -4866,10 +5060,15 @@ impl Compiled {
         (expected.0, Some(Halt::Stop(Stop::Host(report))))
     }
 
-    /// The report of a difference that K3 found.
+}
+
+impl Body {
+    /// The report of a difference that K3 found in the block `of`.
     #[cold]
+    #[allow(clippy::too_many_arguments)]
     fn report(
         &self,
+        of: &Compiled,
         before: &State,
         interpreted: &State,
         compiled: &State,
@@ -4881,8 +5080,8 @@ impl Compiled {
         let mut text = format!(
             "K3: the compiled block at pc {:#x} (pa {:#x}, el{}, {} instructions, {} operations) differs from the interpreter: {}",
             before.pc(),
-            self.phys,
-            self.context.el,
+            of.phys,
+            of.context.el,
             self.instructions,
             self.ops.len(),
             differences.join("; ")
@@ -4992,6 +5191,11 @@ pub struct JitCounts {
     /// size of a record.
     pub records: u64,
     pub record_bytes: u64,
+    /// The blocks that were lifted again from the words of their records,
+    /// for an exit or a compile that needs their operations (card #3125),
+    /// and the host time of those lifts. They are not in `translations`.
+    pub lifted_again: u64,
+    pub lift_again_ns: u64,
     /// Comparisons compiled as the host flags that the next operation
     /// reads, and lazy conditions compiled inline (3e DESIGN.md H8).
     pub fused: u64,
@@ -5132,6 +5336,8 @@ struct JitRun<'a> {
     blocks: *mut Cache,
     /// The lists that a compile hands to the emitter.
     buffers: &'a mut ShapeBuffers,
+    /// The block that was lifted last, and what lifts another again.
+    lifter: &'a mut Translator,
     /// What the thunk runs the last instruction of a block with (card
     /// T3-D2). Its `seen` is set here.
     terminal: Terminal,
@@ -5164,11 +5370,12 @@ unsafe fn execute<M: Memory>(
         seat,
         blocks,
         buffers,
+        lifter,
         terminal,
     } = run;
     let Some(jit) = jit.as_mut() else {
         // SAFETY: the caller's promise.
-        let (count, halt) = unsafe { (*block).run(state, memory, side) };
+        let (count, halt) = unsafe { lifter.interpret(&mut *block, state, memory, side) };
         let (halt, end) = ended(halt);
         // SAFETY: as above.
         let terminal = unsafe { (*block).terminal.map(|(_, trap)| trap) }.filter(|_| end);
@@ -5216,17 +5423,29 @@ unsafe fn execute<M: Memory>(
                     Origin::Evicted => counts.compiles_evicted += 1,
                 }
             }
+            if let Err(stop) = lifter.lift_again(compiled) {
+                return Ran {
+                    count: 0,
+                    halt: Some(Halt::Stop(stop)),
+                    terminal: None,
+                    pending: None,
+                };
+            }
             compiled.compile_code(
+                &lifter.lifted,
+                &lifter.numbers,
                 jit,
                 buffers,
                 state.pc(),
-                check > 0,
                 chaining.sites && !single,
                 chaining.jumps && !single,
                 chaining.verify,
                 chaining.serve,
                 chaining.terminal && chaining.serve && !chaining.verify && !single,
             );
+            if (check > 0 || compiled.refused) && compiled.kept.is_none() {
+                compiled.kept = Some(lifter.lifted.keep());
+            }
             if !again {
                 counts.records += 1;
                 counts.record_bytes += compiled.heap_bytes() as u64;
@@ -5254,7 +5473,7 @@ unsafe fn execute<M: Memory>(
             && jit.current(&entry)
             && run::check_due(compiled, check)
         {
-            let (count, halt) = compiled.check(&entry, jit, state, memory, side);
+            let (count, halt) = compiled.check(&entry, jit, lifter, state, memory, side);
             counts.checked_runs += 1;
             counts.checked_instructions += u64::from(count);
             counts.exit(&halt);
@@ -5282,6 +5501,7 @@ unsafe fn execute<M: Memory>(
                 block,
                 &entry,
                 jit,
+                lifter,
                 state,
                 memory,
                 side,
@@ -5313,7 +5533,7 @@ unsafe fn execute<M: Memory>(
     }
     // SAFETY: the caller's promise.
     let compiled = unsafe { &mut *block };
-    let (count, halt) = compiled.run(state, memory, side);
+    let (count, halt) = lifter.interpret(compiled, state, memory, side);
     counts.interpreted_runs += 1;
     counts.interpreted_instructions += u64::from(count);
     let (halt, end) = ended(halt);
@@ -5435,14 +5655,14 @@ const UNLINKS: usize = 64;
 /// link to a block before it frees it (`Cpu::unlink_dropped`), so the cache
 /// hands it the blocks that it drops (`left`, `replaced`).
 struct Cache {
-    entries: Vec<Option<Box<Compiled>>>,
-    young: SplitMap<BlockKey, Box<Compiled>>,
-    old: SplitMap<BlockKey, Box<Compiled>>,
+    entries: Vec<Option<BlockBox>>,
+    young: SplitMap<BlockKey, BlockBox>,
+    old: SplitMap<BlockKey, BlockBox>,
     /// The heap bytes of the blocks in `young`.
     young_bytes: usize,
     /// The generation that was dropped last, as far as it is not freed yet.
     /// No lookup finds a block of it.
-    retired: Option<SplitIter<BlockKey, Box<Compiled>>>,
+    retired: Option<SplitIter<BlockKey, BlockBox>>,
     /// The bound of `young_bytes`: `SPARE_BYTES`, or less in a test.
     spare_bytes: usize,
     /// The store turned since the CPU last looked.
@@ -5452,10 +5672,8 @@ struct Cache {
     /// place in the store another block of the same code took. They stay in
     /// their boxes: compiled code holds the address of its block, and may
     /// still be linked to until the CPU unlinks it.
-    #[allow(clippy::vec_box)]
-    left: Vec<Box<Compiled>>,
-    #[allow(clippy::vec_box)]
-    replaced: Vec<Box<Compiled>>,
+    left: Vec<BlockBox>,
+    replaced: Vec<BlockBox>,
 }
 
 /// A block of the store: the physical address of its code and the context
@@ -5494,13 +5712,13 @@ impl Cache {
 
     /// Put `block` in the entry at `index`, and keep the block that was
     /// there in the store.
-    fn put(&mut self, index: usize, block: Box<Compiled>) {
+    fn put(&mut self, index: usize, block: BlockBox) {
         if let Some(old) = self.entries[index].replace(block) {
             self.keep(old);
         }
     }
 
-    fn keep(&mut self, block: Box<Compiled>) {
+    fn keep(&mut self, block: BlockBox) {
         let bytes = block.heap_bytes();
         if self.young_bytes + bytes > self.spare_bytes {
             self.turned = true;
@@ -5574,7 +5792,7 @@ impl run::Block for Compiled {
 
     #[inline(always)]
     fn frame(&mut self) -> *mut u64 {
-        self.frame.as_mut_ptr()
+        self.frame
     }
 
     #[inline(always)]
@@ -5743,6 +5961,11 @@ pub struct Cpu<M> {
     shape_buffers: ShapeBuffers,
     /// The buffers of a translation (3e DESIGN.md J11).
     translator: Translator,
+    /// The frame of every compiled block of the CPU (card #3125), of
+    /// `FRAME_WORDS` words while the JIT is on, empty before. It never
+    /// moves: compiled code holds its address. No block reads a word that
+    /// it did not write, so it holds nothing from one block to the next.
+    frame: Vec<u64>,
     /// Superblocks (3e DESIGN.md J14): while the JIT is on, a block goes on
     /// at the target of a direct branch in its page. `VMLAB_HV_JIT_SUPER`
     /// `0`, `off` or `false` turns them off.
@@ -5758,6 +5981,10 @@ pub struct Cpu<M> {
     /// `superblocks`.
     traced: Option<[bool; 5]>,
 }
+
+/// The words of a frame: every one that a `Slot` names. The host gives
+/// memory for those that a block has used.
+const FRAME_WORDS: usize = 1 << Slot::BITS;
 
 /// The most side exits of a superblock: each is a jump that can be linked,
 /// beside the two of the end of the block (3e DESIGN.md J14).
@@ -5881,6 +6108,7 @@ impl<M: Memory> Cpu<M> {
             },
             shape_buffers: ShapeBuffers::default(),
             translator: Translator::default(),
+            frame: Vec::new(),
             superblocks: superblocks_from_environment(),
             trace: None,
             traced: None,
@@ -5905,6 +6133,16 @@ impl<M: Memory> Cpu<M> {
     pub fn set_jit(&mut self, on: bool) -> std::io::Result<()> {
         if on == self.jit.is_some() {
             return Ok(());
+        }
+        // The blocks made for the one have no use for the other: the
+        // interpreter keeps every operation, and compiled code what its
+        // record holds.
+        self.unlink_all();
+        self.blocks = Cache::new();
+        self.singles = Cache::new();
+        self.translator.lifted.source = None;
+        if on && self.frame.is_empty() {
+            self.frame = vec![0; FRAME_WORDS];
         }
         self.jit = if on {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
@@ -6108,6 +6346,8 @@ impl<M: Memory> Cpu<M> {
         counts.machine = self.side.machine;
         counts.translations = self.translations;
         counts.translation_ns = self.translation_ns;
+        counts.lifted_again = self.translator.again;
+        counts.lift_again_ns = self.translator.again_ns;
         counts.joins = self.joins;
         counts.side_exits = self.side_exits;
         (counts.pan_changes, counts.pan_drops) = self.side.mmu.pan_counts();
@@ -6347,6 +6587,7 @@ impl<M: Memory> Cpu<M> {
         self.side.mmu.set_fast(self.jit.is_some());
         // Compiled code chains to the blocks that go now (3e DESIGN.md K7).
         self.unlink_all();
+        self.translator.lifted.source = None;
         self.chaining.seen = self.side.mmu.jump_changes();
         if let Some(jit) = &mut self.jit {
             jit.clear_jumps();
@@ -7026,13 +7267,10 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Translate the block at the PC of the state, whose code is at the
-    /// physical address `phys`, of at most `limit` instructions.
-    fn translate(&mut self, phys: u64, limit: u32) -> Result<Compiled, Refused> {
-        let pc = self.state.pc();
+    /// physical address `phys`: one instruction with `single`, else at most
+    /// `BLOCK_INSTRUCTIONS`.
+    fn translate(&mut self, phys: u64, single: bool) -> Result<BlockBox, Refused> {
         let context = self.state.context;
-        // The sets that the decoder matches. The model of a CPU never
-        // changes, so a block needs no key for it (phase-aarch64-v8x, E5).
-        let features = self.state.system.model.features;
         // The page is watched before its stamp is taken, and the stamp is
         // taken before the code is read: a write that lands after the read
         // moves a stamp that is newer than the one of the block.
@@ -7045,135 +7283,55 @@ impl<M: Memory> Cpu<M> {
                 .broadcast(Some(Invalidation::CodePage(phys & !0xfff)));
         }
         let stamp = self.memory.code_stamp(phys, self.stamp_len(phys));
-        // The lifter fills the block of the translation before, which the
-        // translator keeps (3e DESIGN.md J11).
-        let mut builder = Builder::with_block(
-            std::mem::take(&mut self.translator.block),
-            std::mem::take(&mut self.translator.spare),
-            context,
-            pc,
-        );
-        builder.set_features(features);
-        builder.set_bti(self.state.system.model.extensions.contains(Extensions::BTI));
-        builder.set_inline_pac(crate::helpers::pauth::inline_keys(&self.state));
-        let mut at = pc;
-        let mut count = 0;
-        let mut ldp_x = 0;
-        let mut stp_x = 0;
-        // The joins of a superblock, and those of them with a side exit.
-        let mut joins = 0u64;
-        let mut sides = 0usize;
-        loop {
-            let mut bytes = [0u8; 4];
-            // A block stays inside one page, so one translation serves it.
-            match self
-                .memory
-                .read(phys.wrapping_add(at.wrapping_sub(pc)), &mut bytes)
-            {
-                Ok(()) => {}
-                Err(Error::Memory(_)) if count == 0 => {
-                    // The memory of the machine holds nothing there.
-                    return Err(Refused::Exception(Exception::InstructionAbort(
-                        exception::EXTERNAL,
-                    )));
-                }
-                // The block ends before the instruction. It is looked at
-                // again as the first of the next block.
-                Err(Error::Memory(_)) => break,
-                Err(error) => return Err(Refused::Stop(Stop::Host(error.to_string()))),
-            }
-            let word = u32::from_le_bytes(bytes);
-            builder.begin(at);
-            let lifted = match decode_for(word, features) {
-                Some(decoded) => {
-                    let lifted = lift(&mut builder, &decoded);
-                    if self.block_counts.is_some() && !matches!(lifted, Lifted::Unsupported) {
-                        match decoded.record {
-                            Record::LDPXi | Record::LDPXpost | Record::LDPXpre => ldp_x += 1,
-                            Record::STPXi | Record::STPXpost | Record::STPXpre => stp_x += 1,
-                            _ => {}
-                        }
-                    }
-                    lifted
-                }
-                // `SMC` needs EL3 in the LLVM tables, so no selected record
-                // matches it. The machine serves it as it serves `HVC`.
-                None if word & 0xffe0_001f == 0xd400_0003 => {
-                    builder.trap(Trap::Smc((word >> 5) as u16));
-                    Lifted::Branch
-                }
-                None => {
-                    builder.trap(Trap::Unknown(word));
-                    Lifted::Branch
-                }
-            };
-            match lifted {
-                Lifted::Next => {
-                    count += 1;
-                    at = at.wrapping_add(4);
-                }
-                Lifted::Branch => {
-                    count += 1;
-                    at = at.wrapping_add(4);
-                    // J14: a direct branch to a later place of the page goes
-                    // on in this block. Both targets stay inside the bytes
-                    // that the code stamp of the block covers, from its
-                    // entry to the end of its page.
-                    let room = 0x1000 - (pc & 0xfff);
-                    let joined = (self.superblocks && self.jit.is_some() && count < limit)
-                        .then(|| builder.join(|distance| distance < room, sides < SIDE_EXITS))
-                        .flatten();
-                    match joined {
-                        Some((target, side)) => {
-                            sides += usize::from(side);
-                            joins += 1;
-                            at = target;
-                            continue;
-                        }
-                        None => break,
-                    }
-                }
-                Lifted::Unsupported if count == 0 => {
-                    let record = decode_for(word, features).map(|decoded| decoded.record);
-                    return Err(Refused::Stop(match record {
-                        Some(record) => Stop::Unimplemented { pc, record },
-                        None => host("a word without a record has no lifter"),
-                    }));
-                }
-                // The block ends before the instruction.
-                Lifted::Unsupported => {
-                    builder.unbegin();
-                    break;
-                }
-            }
-            // A block stays inside one page, so that the page of its code
-            // names it for a later invalidation.
-            if count >= limit || at & 0xfff == 0 {
-                break;
-            }
-        }
-        self.translations += 1;
-        self.joins += joins;
-        self.side_exits += sides as u64;
-        self.side.mark_code(phys);
-        let (mut block, spare) = builder.finish_keeping(at);
-        self.translator.spare = spare;
-        let compiled = compile_with(
+        // What the lifter reads beside the words of the code. The model of
+        // a CPU never changes, so a block needs no key for its sets
+        // (phase-aarch64-v8x, E5).
+        self.translator.features = Some(self.state.system.model.features);
+        let bti = self.state.system.model.extensions.contains(Extensions::BTI);
+        let inline_pac = crate::helpers::pauth::inline_keys(&self.state);
+        let joins = self.superblocks && self.jit.is_some();
+        let source = Source {
             phys,
             context,
-            count,
-            &mut block,
-            &mut self.translator,
+            flags: [
+                (single, flag::SINGLE),
+                (joins, flag::JOINS),
+                (bti, flag::BTI),
+                (inline_pac, flag::INLINE_PAC),
+            ]
+            .into_iter()
+            .fold(0, |flags, (on, bit)| flags | if on { bit } else { 0 }),
+        };
+        let memory = &mut self.memory;
+        let joined = self.translator.lift(
+            source,
+            self.state.pc(),
+            |distance| {
+                let mut bytes = [0u8; 4];
+                // A block stays inside one page, so one translation serves
+                // it.
+                match memory.read(phys.wrapping_add(distance), &mut bytes) {
+                    Ok(()) => Ok(Some(u32::from_le_bytes(bytes))),
+                    // The memory of the machine holds nothing there.
+                    Err(Error::Memory(_)) if distance == 0 => Err(Refused::Exception(
+                        Exception::InstructionAbort(exception::EXTERNAL),
+                    )),
+                    // The block ends before the instruction. It is looked at
+                    // again as the first of the next block.
+                    Err(Error::Memory(_)) => Ok(None),
+                    Err(error) => Err(Refused::Stop(Stop::Host(error.to_string()))),
+                }
+            },
             self.block_counts.as_mut(),
-        );
-        self.translator.spare.keep(&mut block);
-        block.clear();
-        self.translator.block = block;
-        let mut compiled = compiled.map_err(Refused::Stop)?;
-        if let Some(counts) = &mut self.block_counts {
-            counts.ldp_x += ldp_x;
-            counts.stp_x += stp_x;
-        }
+        )?;
+        self.translations += 1;
+        self.joins += joined.joins;
+        self.side_exits += joined.sides;
+        self.side.mark_code(phys);
+        let lifter = &self.translator;
+        let compiled = (self.jit.is_some()).then(|| (&lifter.numbers, self.frame.as_mut_ptr()));
+        let mut compiled = BlockBox::new(&lifter.lifted, source, compiled)
+            .ok_or_else(|| Refused::Stop(host("a block with too many operations")))?;
         // A write that made the page unwatched while the code was read: the
         // block holds no stamp, and runs until the next epoch.
         let held = watch.is_none_or(|word| self.memory.watch_holds(phys, word));
@@ -7427,9 +7585,8 @@ impl<M: Memory> Cpu<M> {
             stale |= revived && !ready;
         }
         if !ready {
-            let limit = if single { 1 } else { BLOCK_INSTRUCTIONS };
             let started = std::time::Instant::now();
-            let translated = self.translate(phys, limit);
+            let translated = self.translate(phys, single);
             self.translation_ns += started.elapsed().as_nanos() as u64;
             let compiled = match translated {
                 Ok(mut compiled) => {
@@ -7441,7 +7598,7 @@ impl<M: Memory> Cpu<M> {
                     } else {
                         Origin::Evicted
                     };
-                    Box::new(compiled)
+                    compiled
                 }
                 Err(Refused::Stop(stop)) => return Err(stop),
                 Err(Refused::Exception(exception)) => {
@@ -7499,6 +7656,7 @@ impl<M: Memory> Cpu<M> {
                     },
                     blocks: &raw mut self.blocks,
                     buffers: &mut self.shape_buffers,
+                    lifter: &mut self.translator,
                     terminal,
                 },
                 pending,
@@ -7760,6 +7918,7 @@ impl<M: Memory> Cpu<M> {
                             },
                             blocks: &raw mut self.blocks,
                             buffers: &mut self.shape_buffers,
+                            lifter: &mut self.translator,
                             terminal,
                         },
                         pending,
@@ -8937,33 +9096,13 @@ mod tests {
     }
 
     /// A block with no code, for a test of the store.
-    fn stored(phys: u64) -> Box<Compiled> {
-        Box::new(Compiled {
+    fn stored(phys: u64) -> BlockBox {
+        let source = Source {
             phys,
             context: State::reset(BASE).context,
-            stamp: None,
-            epoch: 0,
-            instructions: 1,
-            ops: Vec::new(),
-            generics: Vec::new(),
-            accesses: Vec::new(),
-            leaves: Vec::new(),
-            leave_ops: Vec::new(),
-            leave_inputs: Vec::new(),
-            leave_outputs: Vec::new(),
-            sides: Vec::new(),
-            frame: vec![0; 32],
-            calls: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            terminal: None,
-            next: None,
-            code: None,
-            refused: false,
-            written: Vec::new(),
-            checks: 0,
-            origin: Origin::First,
-        })
+            flags: 0,
+        };
+        BlockBox::new(&Body::default(), source, None).unwrap()
     }
 
     /// Card #2923: a CPU that freed a whole generation of the store at once
@@ -9031,7 +9170,7 @@ mod tests {
         cpu.set_jit(true).unwrap();
         cpu.set_chaining(true).unwrap();
         cpu.set_superblocks(false);
-        fn code<'a>(blocks: impl Iterator<Item = &'a Box<Compiled>>) -> FastSet<u64> {
+        fn code<'a>(blocks: impl Iterator<Item = &'a BlockBox>) -> FastSet<u64> {
             blocks
                 .filter_map(|block| Some(block.code?.address))
                 .collect()
