@@ -1884,19 +1884,18 @@ fn the_hot_code_is_counted_by_its_parts() {
 fn a_block_counts_only_where_it_is_asked() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
     let pc = 0x4000_0100u64;
-    let mut bytes = [0; 2];
-    for (counting, bytes) in [false, true].into_iter().zip(&mut bytes) {
+    // The shared lookup has a form that counts and one that does not. The
+    // code of an access is in `an_access_at_a_register_and_a_displacement_is_short`.
+    for counting in [false, true] {
         jit.counting = counting;
         let mut block = Looping::new();
         let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
-        *bytes = entry.bytes;
         jit.fill(pc, 9, 12, &entry);
         let mut slots = [0u128, u128::from(pc), u128::from(pc)];
         let (code, context) = block.run(&jit, &entry, &mut slots, 10);
         assert_eq!((code, slots[0]), (BUDGET, 10));
         assert_eq!(context.hits, if counting { 10 } else { 0 });
     }
-    assert!(bytes[0] < bytes[1], "{bytes:?}");
 }
 
 /// Card #3133: the head of a block holds no tag, and the owner still finds
@@ -2719,8 +2718,13 @@ fn an_access_at_a_register_and_a_displacement_is_short() {
         assert_eq!(ram[..0xf8], before[..0xf8]);
         assert_eq!(ram[0xf8 + bytes..], before[0xf8 + bytes..]);
         // The load was 51 bytes and the store 65 before the card.
-        let [_, loads, stores, ..] = jit.stats.hot;
+        let [head, loads, stores, ..] = jit.stats.hot;
         assert!(loads <= 46 && stores <= 60, "{loads} {stores}");
+        // The head counts the accesses, and only where it is asked.
+        jit.counting = false;
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, reads, writes);
+        assert_eq!(ran, (DONE, 0, 0, 0));
+        assert!(jit.stats.hot[0] - head < head);
     }
 }
 
