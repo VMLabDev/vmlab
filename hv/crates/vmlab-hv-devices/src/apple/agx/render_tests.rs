@@ -6314,6 +6314,69 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
     }
 }
 
+/// G523 of macos-m1 (card #3046) on a device: a kernel that samples an array
+/// and a 3D picture with coordinates in texels copies the layer that it names,
+/// through a linear filter at the middle of each texel.
+#[test]
+fn a_kernel_copies_a_layer_that_it_samples_in_texels() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_job, blit_main_of, blit_shape};
+    use super::miptree::Miptree;
+    use super::texture::Dimension;
+    const SIZE: u32 = 16;
+    const LAYERS: u32 = 4;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    for (dim, dimension, third) in [
+        ("2d_array", Dimension::D2Array, 2),
+        ("3d", Dimension::D3, 2.5f32.to_bits()),
+    ] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let main = blit_main_of(dim, third);
+        let view = (dimension, LAYERS);
+        let job = blit_job(
+            &scene,
+            &main,
+            0x2f,
+            [32, 32, 1],
+            BLIT_IMAGES,
+            SIZE,
+            view,
+            true,
+        );
+        let texel = |x: u32, y: u32, z: u32| [16 * x + z, 15 * y + 2 * z, 60 * z, 255 - x * y];
+        let from = Miptree::new(blit_shape(SIZE, LAYERS)).unwrap();
+        let to = Miptree::new(blit_shape(SIZE, 1)).unwrap();
+        assert!(from.size <= uat::PAGE && to.size <= uat::PAGE);
+        let host: Vec<u8> = (0..LAYERS * SIZE * SIZE)
+            .flat_map(|i| texel(i % SIZE, i / SIZE % SIZE, i / (SIZE * SIZE)))
+            .map(|v| v as u8)
+            .collect();
+        let mut guest = vec![0u8; from.size as usize];
+        from.to_guest(&host, &mut guest);
+        scene.memory.write_slice(&guest, src).unwrap();
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&job, &mut users)
+            .unwrap_or_else(|e| panic!("{dim}: {e}"));
+        let mut guest = vec![0u8; to.size as usize];
+        scene.memory.read_slice(&mut guest, dst).unwrap();
+        let got = to.to_host(&guest);
+        for i in 0..SIZE * SIZE {
+            for (c, want) in texel(i % SIZE, i / SIZE, 2).into_iter().enumerate() {
+                let v = got[4 * i as usize + c];
+                assert!(
+                    v.abs_diff(want as u8) <= 1,
+                    "{dim}: texel {i} component {c} is {v}, want {want}"
+                );
+            }
+        }
+    }
+}
+
 /// GZ33e (C1 of GZ33d) on a device: one launch reads and writes one
 /// mutable-format image through views of two formats of one texel size,
 /// as dEQP's `image_sparse_residency.mutable.*` do. Mesa's `load_store`
