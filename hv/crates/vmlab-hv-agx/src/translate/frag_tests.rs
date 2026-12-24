@@ -1086,6 +1086,48 @@ fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
     );
 }
 
+/// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
+/// and whose high half a half float did, also after control flow, which counts
+/// its nesting in the low half.A
+/// high half that nothing or a constant wrote stays refused, and so does the
+/// counter of a program that wrote no constant (G43).
+#[test]
+fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
+    const OWN: &str = "4910000468fc8003";
+    const LDIMM_R0L: &str = "62000000";
+    const LDIMM_R0H: &str = "62020000";
+    const HADD_R0H: &str = "2682c4000c00";
+    // `if r0, 0, 1, ieq` and `pop_exec 1`.
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    let b = bindings(Vec::new());
+    let run = |main: &[&str]| {
+        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
+            .map(|t| t.spirv)
+            .map_err(|e| e.to_string())
+    };
+    for before in [
+        &[LDIMM_R0L, HADD_R0H][..],
+        &[LDIMM_R0L, IF_R0, HADD_R0H, POP_EXEC],
+    ] {
+        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+    }
+    for before in [
+        &[LDIMM_R0H][..],
+        &[LDIMM_R0L],
+        &[LDIMM_R0L, LDIMM_R0H],
+        &[HADD_R0H, LDIMM_R0L, LDIMM_R0H],
+        &[IF_R0, POP_EXEC],
+    ] {
+        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
+        assert!(
+            why.contains("ld_tile: at the pixel that register 0 names"),
+            "{before:?}: {why}"
+        );
+    }
+}
+
 /// G383 (card #3018, question 31 = yes), mark TR: so is the load at the pair
 /// whose two halves two `fcsel` wrote. A half that something else wrote after
 /// them stays refused. The words are that of G360 with the destinations r0l

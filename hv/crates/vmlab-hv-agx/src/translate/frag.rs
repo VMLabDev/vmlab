@@ -225,6 +225,11 @@ fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
 /// a selection by an integer. A Core Animation program has them there in the
 /// picture `ca_light` of `hv/scripts/macos-m1-pictures`, whose reference is a
 /// real M1's.
+///
+/// G512 (card #3046), mark TR: so is a constant low half beside a half float,
+/// whatever the control flow before the load, in programs that System Settings
+/// and the Font Book have draws of. The low half is the nesting counter of the
+/// control flow, which a program starts with a constant.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -265,10 +270,18 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
                     .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
             })
         };
+        let float = |i: &Instr| matches!(i.op, Op::Hmul | Op::Hadd | Op::Hfma);
+        let pair = [0, 1].map(last);
+        if let [Some(low), high] = pair
+            && low.op == Op::Ldimm16
+            && high.is_some_and(float)
+        {
+            return true;
+        }
         !code[..n].iter().any(|i| flow::is_flow(i.op))
-            && [0, 1].map(last).iter().all(|i| {
-                i.is_some_and(|i| matches!(i.op, Op::Hmul | Op::Hadd | Op::Hfma | Op::Icsel))
-            })
+            && pair
+                .iter()
+                .all(|i| i.is_some_and(|i| float(i) || i.op == Op::Icsel))
     };
     let first = code.iter().position(writes).unwrap_or(code.len());
     let looped = |at: usize| {
