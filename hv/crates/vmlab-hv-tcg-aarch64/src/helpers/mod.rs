@@ -9,12 +9,58 @@ pub mod sha3;
 pub mod simd;
 pub mod softfloat;
 
-/// The function that compiled code calls with the words of the arguments
-/// of `helper` in registers, for the helpers that have one (3e DESIGN.md
-/// J13): each operation of `crypto`, and signing and checking a pointer on
-/// `apple-m1` (`pauth`, card #3133).
+/// The function that compiled code calls for a call of a helper, in place
+/// of the function of the helper (3e DESIGN.md J13, G780).
+#[derive(Clone, Copy, Debug)]
+pub struct InRegisters {
+    pub function: vmlab_hv_tcg_jit::RegisterFn,
+    /// The arguments of the helper whose words go into the argument
+    /// registers, in that order.
+    pub args: &'static [u8],
+    /// How many of them, from the first, are values of 128 bits. The others
+    /// are one word each.
+    pub wide: usize,
+}
+
+/// The function for a call of `helper`, for the helpers that have one: each
+/// operation of `crypto`, the lane operations and table lookups of
+/// `simd::native`, and signing and checking a pointer on `apple-m1`
+/// (`pauth`, card #3133). `code` is the first argument where it is a constant,
+/// which names the operation of a lane helper.
 pub fn in_registers_of(
     helper: &vmlab_hv_tcg_ir::native::Helper,
-) -> Option<vmlab_hv_tcg_jit::RegisterFn> {
-    pauth::in_registers_of(helper).or_else(|| crypto::in_registers_of(helper))
+    code: Option<u128>,
+) -> Option<InRegisters> {
+    if let Some(function) = crypto::in_registers_of(helper) {
+        return Some(InRegisters {
+            function,
+            args: &[0, 1, 2],
+            wide: 3,
+        });
+    }
+    if let Some(function) = pauth::in_registers_of(helper) {
+        return Some(InRegisters {
+            function,
+            args: &[0, 1, 2, 3, 4, 5],
+            wide: 0,
+        });
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(code) = code.and_then(|code| u64::try_from(code).ok()) {
+        if std::ptr::eq(helper, &simd::SIMD) {
+            return Some(InRegisters {
+                function: simd::native::function_of(simd::Code::decode(code))?,
+                args: &[1, 2, 0],
+                wide: 2,
+            });
+        }
+        if std::ptr::eq(helper, &simd::SIMD_TABLE) {
+            return Some(InRegisters {
+                function: simd::native::table_of(code)?,
+                args: &[2, 3, 4],
+                wide: 3,
+            });
+        }
+    }
+    None
 }
