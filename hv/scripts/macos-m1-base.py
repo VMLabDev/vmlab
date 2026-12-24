@@ -21,7 +21,8 @@ or log.
 The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
 
 `warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
-of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one.
+of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one. In that login it
+goes through the window that asks for the type of the USB keyboard, so that no later login shows it.
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
@@ -143,6 +144,21 @@ LOGINS = 5
 KEY = 0.06
 LOGGED_IN = ["/bin/sh", "-c", '[ "$(stat -f %Su /dev/console)" = lab ]']
 DESKTOP = ["/bin/sh", "-c", "pgrep -u lab -x Dock && pgrep -u lab -x Finder"]
+# macOS does not know the model's USB keyboard and asks for its type in a window, in each login until it has an answer
+# (card #3032). The answers are keys: Return for its first page, the key right of the left Shift, the key left of the
+# right Shift, and Return for the type that macOS found. The window comes to the front before them. It is through when
+# its process ended and macOS has the type of a keyboard.
+# The window came 174 s after the desktop on a busy host, and its program can run long before it: both the wait for
+# the program and the rounds of keys have SETUP_FROM seconds. Without -ww, ps cuts the path of the program off.
+SETUP_FROM = 480.0
+SETUP_DRAWS = 20.0
+SETUP_PAGE = 5.0
+SETUP_KEYS = ("ret", "z", "slash", "ret")
+SETUP_RUNS = ["/bin/sh", "-c", "ps -axwwo comm | grep -q '/KeyboardSetupAssistant$'"]
+SETUP_FRONT = ["/bin/sh", "-c", "launchctl asuser 501 sudo -u lab open "
+               "/System/Library/CoreServices/KeyboardSetupAssistant.app"]
+SETUP_DONE = ["/bin/sh", "-c", "! ps -axwwo comm | grep -q '/KeyboardSetupAssistant$' && "
+              "defaults read /Library/Preferences/com.apple.keyboardtype keyboardtype"]
 
 
 def cpu_seconds(text):
@@ -470,6 +486,21 @@ def first_login(password, run, limit):
             time.sleep(0.1)
         if not going():
             return False
+        def keyboard_type():
+            """Go through the window for the type of the keyboard: whether it is through, or None when none came."""
+            if not wait(SETUP_RUNS, since() + SETUP_FROM):
+                return None
+            time.sleep(SETUP_DRAWS)
+            end = since() + SETUP_FROM
+            while going() and since() < end:
+                agent.run(SETUP_FRONT, 60)
+                for key in SETUP_KEYS:
+                    time.sleep(SETUP_PAGE)
+                    keyboard.press(key)
+                if wait(SETUP_DONE, since() + SETUP_DRAWS):
+                    return True
+            return False
+
         keyboard = Keyboard(run / "display.sock")
         try:
             for number in range(1, LOGINS + 1):
@@ -480,13 +511,16 @@ def first_login(password, run, limit):
                     break
             else:
                 return False
+            facts["login"] = since()
+            if not wait(DESKTOP, limit):
+                return False
+            facts["desktop"] = since()
+            print(f"the Dock and the Finder run at {since()} s", flush=True)
+            facts["keyboard_type"] = keyboard_type()
+            print(f"{since()} s: the window for the type of the keyboard is through: {facts['keyboard_type']}",
+                  flush=True)
         finally:
             keyboard.close()
-        facts["login"] = since()
-        if not wait(DESKTOP, limit):
-            return False
-        facts["desktop"] = since()
-        print(f"the Dock and the Finder run at {since()} s", flush=True)
         first_boot(agent, lambda: going() and since() < limit, since, facts)
         return going()
 
