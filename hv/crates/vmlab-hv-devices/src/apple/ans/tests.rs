@@ -1964,7 +1964,12 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
         assert_eq!(id[..8], (mib * 256u64).to_le_bytes(), "namespace {nsid}");
         let format = 0x80 + 4 * usize::from(id[26]);
         assert_eq!(id[format..format + 3], [0, 0, 12], "blocks of 4096 bytes");
+        assert_eq!(id[48..64], (u128::from(mib) << 20).to_le_bytes(), "NVMCAP");
     }
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(rig.complete(0, 2), Some((0, 0)));
+    let total = DISK_BYTES as u128 + (131 << 20);
+    assert_eq!(rig.get(DATA + 280, 16), total.to_le_bytes(), "TNVMCAP");
     // The list of the active namespaces after a number.
     for (after, list) in [(0, [1, 2, 3]), (1, [2, 3, 0]), (3, [0; 3])] {
         rig.submit(0, 0, 0x06, after, (DATA, 0), [2, 0, 0, 0, 0, 0]);

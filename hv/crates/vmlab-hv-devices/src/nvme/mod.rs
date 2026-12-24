@@ -1786,6 +1786,11 @@ impl Nvme {
                     let (blocks, read_only) = (self.blocks(), self.disk.read_only());
                     Self::identify_namespace(&mut data, blocks, self.lba_format, read_only);
                 }
+                if self.m1_store.is_some() {
+                    // NVMCAP, the bytes of the namespace.
+                    let bytes = self.namespace_bytes(nsid);
+                    data[48..64].copy_from_slice(&bytes.to_le_bytes());
+                }
             }),
             (0x01, _) => {
                 self.identify_controller(&mut data);
@@ -1847,6 +1852,15 @@ impl Nvme {
         }
     }
 
+    /// The size of an active namespace in bytes, as the capacity fields
+    /// of both identify structures give it.
+    fn namespace_bytes(&self, nsid: u32) -> u128 {
+        match m1_store::blocks(nsid) {
+            Some(blocks) => u128::from(blocks) * m1_store::BLOCK as u128,
+            None => u128::from(self.blocks() * self.block()),
+        }
+    }
+
     fn identify_controller(&self, d: &mut [u8]) {
         let (vid, model) = self.identity;
         d[0..2].copy_from_slice(&vid.to_le_bytes());
@@ -1869,6 +1883,13 @@ impl Nvme {
         d[261] = 7;
         d[266..268].copy_from_slice(&WCTEMP.to_le_bytes());
         d[268..270].copy_from_slice(&CCTEMP.to_le_bytes());
+        if self.m1_store.is_some() {
+            // TNVMCAP: Apple's driver of the ANS2 checks a capacity before
+            // it publishes namespaces 2 and 3 (card #3104, G660). None is
+            // unallocated, so UNVMCAP stays 0.
+            let total: u128 = (1..=self.namespaces).map(|n| self.namespace_bytes(n)).sum();
+            d[280..296].copy_from_slice(&total.to_le_bytes());
+        }
         d[512] = 0x66;
         d[513] = 0x44;
         d[516..520].copy_from_slice(&self.namespaces.to_le_bytes());
