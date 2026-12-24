@@ -9388,10 +9388,10 @@ mod tests {
             HVC_0,
         ];
         const REGISTERS: [usize; 12] = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 0];
-        /// What the threads share. SAFETY: they only read the record and
-        /// the JIT: the block has no link and no lookup, and no block is
-        /// compiled while they run.
+        /// What the threads share.
         struct Shared<'a>(&'a jit::Jit, *mut Compiled);
+        // SAFETY: the threads only read the record and the JIT: the block
+        // has no link and no lookup, and none is compiled while they run.
         unsafe impl Sync for Shared<'_> {}
         // The state at the entry of the run `round` of the CPU `id`.
         let enter = |cpu: &mut Cpu<FlatMemory>, id: u64, round: u64| {
