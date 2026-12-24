@@ -2158,10 +2158,7 @@ fn panicking_vcpu_child() {
     let start = |id: u8, data: u64| {
         let at = CODE + 0x1000 * u64::from(id);
         memory
-            .write_slice(
-                &asm::bytes(&programs[usize::from(id)]),
-                GuestAddress(at),
-            )
+            .write_slice(&asm::bytes(&programs[usize::from(id)]), GuestAddress(at))
             .unwrap();
         let mut state = State::reset(at);
         state.set_x(2, data);
@@ -2210,8 +2207,7 @@ fn a_panic_inside_the_run_loop_ends_the_process() {
         let output = panicking_vcpu(directory.path(), jit, true);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(3), "jit {jit}: {stderr}");
-        let last: serde_json::Value =
-            serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        let last: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
         assert_eq!(last["thread"], "vcpu-1", "jit {jit}");
         let report = std::fs::read_dir(directory.path())
             .unwrap()
