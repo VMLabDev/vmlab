@@ -1718,10 +1718,7 @@ impl Translator {
         let mut stp_x = 0;
         let mut joins = 0u64;
         let mut sides = 0usize;
-        loop {
-            let Some(word) = fetch(at.wrapping_sub(pc))? else {
-                break;
-            };
+        while let Some(word) = fetch(at.wrapping_sub(pc))? {
             self.lifted.words.push(word);
             builder.begin(at);
             let lifted = match decode_for(word, features) {
@@ -7329,7 +7326,10 @@ impl<M: Memory> Cpu<M> {
         self.side_exits += joined.sides;
         self.side.mark_code(phys);
         let lifter = &self.translator;
-        let compiled = (self.jit.is_some()).then(|| (&lifter.numbers, self.frame.as_mut_ptr()));
+        let compiled = match self.jit {
+            Some(_) => Some((&lifter.numbers, self.frame.as_mut_ptr())),
+            None => None,
+        };
         let mut compiled = BlockBox::new(&lifter.lifted, source, compiled)
             .ok_or_else(|| Refused::Stop(host("a block with too many operations")))?;
         // A write that made the page unwatched while the code was read: the
