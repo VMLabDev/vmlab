@@ -282,6 +282,15 @@ pub trait Memory {
     fn code_ends(&self) -> Option<u64> {
         None
     }
+    /// Put the page of each write that `code_ends` counted after `count` into
+    /// `pages`, as the physical address of its first byte, and return the
+    /// count that they reach (macos-m1 card #3131, I4). A page can come more
+    /// than once. `None`, the default: the memory does not know them, or not
+    /// all of them any more, and the CPU looks at every block again.
+    fn code_ended_since(&self, _count: u64, _pages: &mut Vec<u64>) -> Option<u64> {
+        None
+    }
+
     /// Write `new` at `address` when the memory holds `expected` there, as
     /// one host operation against the writes of every other CPU, also those
     /// that a CPU makes straight. Both are the same size and the range is

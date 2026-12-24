@@ -632,6 +632,48 @@ fn a_compiled_store_into_an_armed_page_is_logged() {
     assert_eq!(cpu.memory.code_ends(), Some(0));
 }
 
+/// macos-m1 card #3131, I4: the memory names the page of each write that
+/// ended code, of a device as of a CPU, in order, and one of a page without
+/// code not. It keeps a bounded count of them and says when a CPU asks for
+/// more.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_write_into_code_names_its_page() {
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let page = |n: u64| RAM + 0x2_0000 + n * 0x1000;
+    let since = |bus: &GuestBus, count| {
+        let mut pages = Vec::new();
+        bus.code_ended_since(count, &mut pages)
+            .map(|now| (now, pages))
+    };
+    for n in 0..4 {
+        bus.watch_code(page(n)).unwrap();
+    }
+    assert_eq!(since(&bus, 0), Some((0, vec![])));
+    // A device over two pages, a CPU, and a page without code.
+    memory
+        .write_slice(&[1; 16], GuestAddress(page(2) - 8))
+        .unwrap();
+    bus.write(page(3) + 0x100, &[2; 8]).unwrap();
+    bus.write(page(7), &[2; 8]).unwrap();
+    memory.write_slice(&[1; 16], GuestAddress(page(8))).unwrap();
+    let all = vec![page(1), page(2), page(3)];
+    assert_eq!(since(&bus, 0), Some((3, all)));
+    assert_eq!(since(&bus, 2), Some((3, vec![page(3)])));
+    // The code of a page ends once.
+    bus.write(page(3), &[3; 8]).unwrap();
+    assert_eq!(bus.code_ends(), Some(3));
+    for _ in 0..20_000 {
+        bus.watch_code(page(0)).unwrap();
+        memory.write_slice(&[1; 8], GuestAddress(page(0))).unwrap();
+    }
+    assert_eq!(since(&bus, 0), None);
+    assert_eq!(since(&bus, 20_001), Some((20_003, vec![page(0); 2])));
+    // The count of another memory.
+    assert_eq!(since(&bus, 20_004), None);
+}
+
 /// Phase asahi GZ10b, the proof of S2: the GPU model's texture cache on the
 /// watch of an emulated CPU's memory. A CPU store into a page of a cached
 /// texture drops its image, and the next lookup converts the new bytes; a
