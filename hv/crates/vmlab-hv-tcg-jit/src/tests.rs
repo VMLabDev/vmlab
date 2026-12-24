@@ -3163,7 +3163,7 @@ impl Runner {
 /// `Jit::drop_links` while other threads run them: the patches at each place
 /// of a displacement modulo 8.
 fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
-    let mut jit = Jit::with_capacity(4 << 20).expect("a code region");
+    let mut jit = Jit::with_capacity(16 << 20).expect("a code region");
     let mut random = Random(0x3130);
     // Operations of other lengths put the jumps at every place modulo 8. The
     // blocks read their frames, so those live until the end.
@@ -3194,11 +3194,23 @@ fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
         }
         blocks.push((block, at / WAYS + 1));
     }
-    let entries: Vec<Entry> = blocks
-        .iter_mut()
-        .map(|(block, tag)| block.compile_as(&mut jit, NextPc::Relative(word(4)), 9, *tag as u64))
-        .collect();
+    // The blocks of a place are far from each other, with other code between
+    // them, so that the ways of a jump differ in three of its four bytes: a
+    // half of an old and a half of a new displacement lead elsewhere.
+    let mut filler = Looping::new();
+    let mut entries = vec![None; blocks.len()];
+    for at in 0..blocks.len() {
+        let at = at * 101 % blocks.len();
+        let (block, tag) = &mut blocks[at];
+        entries[at] = Some(block.compile_as(&mut jit, NextPc::Relative(word(4)), 9, *tag as u64));
+        for _ in 0..8 {
+            filler.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+        }
+    }
+    let entries: Vec<Entry> = entries.into_iter().flatten().collect();
+    assert_eq!((entries.len(), jit.stats.resets), (blocks.len(), 0));
     let displacement = |entry: &Entry| entry.address + u64::from(entry.sites[0].0) + 1;
+    let lines = entries.iter().filter(|e| displacement(e) % 64 > 60).count();
     if jit.align_jumps {
         assert!(
             entries
@@ -3251,7 +3263,7 @@ fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
             .collect()
     });
     eprintln!(
-        "{runners} runners: {counts:?}; links at each place modulo 8: {patches:?}, unlinks: {}",
+        "{runners} runners: {counts:?}; {lines} jumps across two lines of the cache; links at each place modulo 8: {patches:?}, unlinks: {}",
         jit.stats.unlinks
     );
     assert!(jit.stats.unlinks > 0);
