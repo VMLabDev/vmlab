@@ -1562,8 +1562,17 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         );
     }
     for (op, name, opcode) in [(Op::Shl, "shl", "000"), (Op::Shr, "shr", "001")] {
+        let spec = Spec::new(op, name, (8, 8));
         t.push(
-            Spec::new(op, name, (8, 8))
+            // G980 (card #3153, TR, Q9 = O1): bit 62 of `shr`, the one after
+            // the destination as bit 46 of `mov` is (G39), on the first
+            // instruction that is no wait after a load of the pixel, in
+            // fragment shaders of our own with four samples.
+            if op == Op::Shr {
+                spec.unread("62")
+            } else {
+                spec
+            }
                 .exact("0:6", "0101110")
                 .exact("15 26:27", opcode)
                 .zero("16:25 58:59 38:39 50:51 63")
@@ -2902,6 +2911,20 @@ mod tests {
         // `st_tile`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("0990000460fc00030100"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 64, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_62_of_shr_is_taken_unread() {
+        // G980 (card #3153, the rule of Q9 = O1), mark TR: seen in fragment
+        // shaders of our own with four samples that load their pixel. The
+        // word is theirs, `shr r7l, ^r3, 8`, without that bit and with it.
+        // `shl`, in which no run showed the bit, does not take it.
+        taken_unread(
+            "ae9c006008080000",
+            "ae9c006008080040",
+            "2e9c006008080040",
+            62,
+        );
     }
 
     #[test]
