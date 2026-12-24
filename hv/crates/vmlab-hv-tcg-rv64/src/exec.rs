@@ -470,6 +470,8 @@ pub struct Cpu<M> {
     jit_check: bool,
     /// The defect of the JIT of the tests of O2 (`seed_jit_defect`).
     jit_defect: JitDefect,
+    /// `set_jit_counting`.
+    jit_counting: bool,
     /// The JIT of the hart, made at its first compile.
     forms: Option<Box<jit::Forms>>,
     /// Why the JIT could not start, when it could not: the blocks then run
@@ -521,6 +523,7 @@ impl<M: Memory> Cpu<M> {
             compile_at: 1,
             jit_check: check::on_from_environment(),
             jit_defect: JitDefect::None,
+            jit_counting: false,
             forms: None,
             jit_error: None,
             clock: 0,
@@ -577,6 +580,16 @@ impl<M: Memory> Cpu<M> {
         self.jit_defect = defect;
         if let Some(forms) = &mut self.forms {
             forms.seed_defect(defect);
+        }
+    }
+
+    /// Let the blocks compiled from now on count their inline accesses and
+    /// their exits to the next block, as `VMLAB_HV_JIT_COUNTS=1` does (card
+    /// #3133). For tests.
+    pub fn set_jit_counting(&mut self) {
+        self.jit_counting = true;
+        if let Some(forms) = &mut self.forms {
+            forms.count();
         }
     }
 

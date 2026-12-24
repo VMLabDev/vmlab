@@ -112,6 +112,7 @@ impl Machine {
         state.refresh();
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
         cpu.set_jit(jit).expect("a code region");
+        cpu.set_jit_counting(true);
         cpu.set_chaining(true).expect("a code region");
         let mut machine = Self {
             cpu,

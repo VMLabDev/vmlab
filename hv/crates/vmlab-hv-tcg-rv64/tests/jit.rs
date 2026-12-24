@@ -30,6 +30,7 @@ fn hart(words: &[u32], jit: bool) -> Cpu<FlatMemory> {
     }
     let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
     cpu.set_jit(jit);
+    cpu.set_jit_counting();
     cpu.state.pc = BASE;
     cpu.trap_exits = true;
     cpu
@@ -411,6 +412,7 @@ fn the_fast_tlb_follows_a_new_mapping_after_sfence_vma() {
         put(SECOND, 0x2222);
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
         cpu.set_jit(jit);
+        cpu.set_jit_counting();
         cpu.trap_exits = true;
         cpu.state.pc = BASE;
         cpu.state.privilege = Privilege::Supervisor;
@@ -667,6 +669,7 @@ mod shared_page {
         put(L0 + 7 * 8, (CODE >> 12) << 10 | LEAF_RX);
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data));
         cpu.set_jit(jit);
+        cpu.set_jit_counting();
         cpu.set_jit_check(check);
         cpu.trap_exits = true;
         cpu.state.privilege = Privilege::Supervisor;
