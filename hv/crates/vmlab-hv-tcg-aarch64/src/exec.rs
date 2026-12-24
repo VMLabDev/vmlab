@@ -6350,13 +6350,15 @@ impl<M: Memory> Cpu<M> {
     /// (its entries are tagged and survive a new table base, and a restore
     /// can bring other tables under the same base), the translated blocks,
     /// the code pages and the exclusive reservation. The next `run` builds
-    /// them again. The interrupt inputs, the counters and the log of
-    /// accesses stay.
+    /// them again. The interrupt inputs, the counters, the counts of
+    /// `count_registers` and the log of accesses stay.
     pub fn replace_state(&mut self, state: State) {
         self.state = state;
         let log = self.side.log.take();
+        let asked = self.side.asked.take();
         self.side = Side::new(&self.state);
         self.side.log = log;
+        self.side.asked = asked;
         // The event register is not in the state: a new state finds it
         // set, so that a `WFE` it waits in wakes once rather than an
         // event is lost (card #1607).
@@ -9769,6 +9771,9 @@ mod tests {
         }
         assert_eq!(*of("MRS S3_0_C15_C0_0"), ("MRS S3_0_C15_C0_0".into(), 1, 0, 100));
         assert_eq!(lines.len(), 4, "{lines:?}");
+        // A machine starts a CPU with a new state, and the counts go on.
+        cpu.replace_state(cpu.state.clone());
+        assert!(cpu.asked().is_some(), "a new state keeps the counts");
         cpu.count_registers(false);
         assert!(cpu.asked().is_none());
     }
