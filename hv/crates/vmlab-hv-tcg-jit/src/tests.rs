@@ -1737,6 +1737,11 @@ impl Looping {
     }
 
     fn compile(&mut self, jit: &mut Jit, kind: NextPc, key: u64) -> Entry {
+        self.compile_as(jit, kind, key, 0x7a6)
+    }
+
+    /// `compile`, for a block that names itself `tag`.
+    fn compile_as(&mut self, jit: &mut Jit, kind: NextPc, key: u64, tag: u64) -> Entry {
         let frame = self.frame.as_mut_ptr() as u64;
         let shape = Shape {
             ops: &self.ops,
@@ -1750,7 +1755,7 @@ impl Looping {
             instructions: 1,
             chain: Some(Chain {
                 frame,
-                tag: 0x7a6,
+                tag,
                 key,
                 page_offset: 0x100,
                 sites: true,
@@ -3247,4 +3252,213 @@ fn an_output_to_a_narrow_slot_makes_no_store_to_its_high_half() {
         let kept = if narrow & 1 != 0 { high } else { 0 };
         assert_eq!(slots, [kept | 5, 7 << 64 | 6, 5], "narrow {narrow:#b}");
     }
+}
+
+/// The ring of `patched_while_other_cpus_run`: `PLACES` places with `WAYS`
+/// blocks each. A block adds 1 to the register 0 and leaves through its one
+/// jump, which goes to its stub or to a block of the next place. The tag of
+/// a block is its place, from 1.
+const PLACES: usize = 64;
+const WAYS: usize = 4;
+
+/// A CPU of the ring, with nothing of the `Jit`, which another thread
+/// changes meanwhile.
+struct Runner {
+    enter: Enter,
+    context: Context,
+    /// The code of the first block of each place.
+    heads: Vec<u64>,
+}
+
+// SAFETY: the pointers of the context are the jump cache, which no block of
+// the ring reads, and the tables of the TLB, which nothing changes.
+unsafe impl Send for Runner {}
+
+/// What a runner did: blocks, and runs that ended at a stub and at the
+/// budget.
+#[derive(Clone, Copy, Debug, Default)]
+struct RunnerCounts {
+    blocks: u64,
+    stubs: u64,
+    budgets: u64,
+}
+
+impl Runner {
+    /// Run the ring until `stop`. Each run must have gone from place to
+    /// place, whatever block of a place it took.
+    fn run(mut self, stop: &std::sync::atomic::AtomicBool) -> RunnerCounts {
+        const BUDGET_OF_RUN: i64 = 500;
+        let mut counts = RunnerCounts::default();
+        let mut place = 0;
+        let mut slots = [0u128, 0x4000_0100, 0];
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let before = slots[0] as u64;
+            self.context.budget = BUDGET_OF_RUN;
+            self.context.chained = 0;
+            // SAFETY: the code is that of a block of the ring, which stays
+            // in the region while the runners run. A block loads its own
+            // frame and only reads it, and has the three slots.
+            let code = unsafe {
+                (self.enter)(
+                    &raw mut self.context,
+                    self.heads[place],
+                    slots.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            let ran = (BUDGET_OF_RUN - self.context.budget) as u64;
+            assert_eq!(slots[0] as u64 - before, ran, "each block adds 1");
+            assert_eq!(slots[1..], [0x4000_0100, 0]);
+            assert_eq!(self.context.chained, ran, "each block leaves by its jump");
+            // A block that finds the budget spent has named itself.
+            let last = match code {
+                CHAIN => {
+                    counts.stubs += 1;
+                    place + ran as usize - 1
+                }
+                BUDGET => {
+                    counts.budgets += 1;
+                    place + ran as usize
+                }
+                other => panic!("the code {other:#x}"),
+            };
+            assert_eq!(self.context.block as usize, last % PLACES + 1);
+            place = (place + ran as usize) % PLACES;
+            counts.blocks += ran;
+        }
+        counts
+    }
+}
+
+/// Link and unlink the jumps of a ring for `time` with `Jit::link` and
+/// `Jit::drop_links` while other threads run them: the patches at each place
+/// of a displacement modulo 8.
+fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
+    let mut jit = Jit::with_capacity(16 << 20).expect("a code region");
+    let mut random = Random(0x3130);
+    // Operations of other lengths put the jumps at every place modulo 8. The
+    // blocks read their frames, so those live until the end.
+    let mut blocks = Vec::new();
+    for at in 0..PLACES * WAYS {
+        let mut block = Looping::new();
+        for _ in 0..random.below(5) {
+            let dst = block.frame.len() as Slot;
+            block.frame.extend([0, 1 << random.below(14)]);
+            block.ops.push(Op {
+                code: Code::Add,
+                aux: 0,
+                dst,
+                a: 5,
+                b: dst + 1,
+                imm: u64::MAX,
+            });
+            // The register 2 is 0, and gets a word that is 0 again.
+            block.ops.push(Op {
+                code: Code::Sub,
+                aux: 0,
+                dst,
+                a: dst,
+                b: dst + 1,
+                imm: u64::MAX,
+            });
+            block.outputs = vec![(0, word(2)), (2, word(dst))];
+        }
+        blocks.push((block, at / WAYS + 1));
+    }
+    // The blocks of a place are far from each other, with other code between
+    // them, so that the ways of a jump differ in three of its four bytes: a
+    // half of an old and a half of a new displacement lead elsewhere.
+    let mut filler = Looping::new();
+    let mut entries = vec![None; blocks.len()];
+    for at in 0..blocks.len() {
+        let at = at * 101 % blocks.len();
+        let (block, tag) = &mut blocks[at];
+        entries[at] = Some(block.compile_as(&mut jit, NextPc::Relative(word(4)), 9, *tag as u64));
+        for _ in 0..8 {
+            filler.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+        }
+    }
+    let entries: Vec<Entry> = entries.into_iter().flatten().collect();
+    assert_eq!((entries.len(), jit.stats.resets), (blocks.len(), 0));
+    let displacement = |entry: &Entry| entry.address + u64::from(entry.sites[0].0) + 1;
+    let lines = entries.iter().filter(|e| displacement(e) % 64 > 60).count();
+    if jit.align_jumps {
+        assert!(
+            entries
+                .iter()
+                .all(|e| asm::inside_eight(displacement(e)) && e.site_count == 1)
+        );
+    }
+    let runners = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .clamp(3, 8)
+        - 1;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let ready = std::sync::Barrier::new(runners + 1);
+    let mut patches = [0u64; 8];
+    let counts: Vec<RunnerCounts> = std::thread::scope(|scope| {
+        let (stop, ready) = (&stop, &ready);
+        let running: Vec<_> = (0..runners)
+            .map(|_| {
+                let runner = Runner {
+                    enter: jit.enter,
+                    context: jit.context(0, thunk, std::ptr::null_mut()),
+                    heads: entries.iter().step_by(WAYS).map(|e| e.address).collect(),
+                };
+                scope.spawn(move || {
+                    ready.wait();
+                    runner.run(stop)
+                })
+            })
+            .collect();
+        ready.wait();
+        let start = std::time::Instant::now();
+        for round in 0u64.. {
+            if round % 1024 == 0 && start.elapsed() >= time {
+                break;
+            }
+            let from = random.below(entries.len() as u64) as usize;
+            let next = (from / WAYS + 1) % PLACES * WAYS;
+            let to = entries[next + random.below(WAYS as u64) as usize];
+            let links = jit.stats.links;
+            assert!(jit.link(&entries[from], 0, &to));
+            patches[(displacement(&entries[from]) % 8) as usize] += jit.stats.links - links;
+            if round % 64 == 0 {
+                jit.drop_links(entries[random.below(entries.len() as u64) as usize].address);
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        running
+            .into_iter()
+            .map(|runner| runner.join().expect("a runner"))
+            .collect()
+    });
+    eprintln!(
+        "{runners} runners: {counts:?}; {lines} jumps across two lines of the cache; links at each place modulo 8: {patches:?}, unlinks: {}",
+        jit.stats.unlinks
+    );
+    assert!(jit.stats.unlinks > 0);
+    for count in &counts {
+        assert!(count.blocks > 0 && count.stubs + count.budgets > 0);
+    }
+    assert!(counts.iter().any(|count| count.stubs > 0));
+    assert!(counts.iter().any(|count| count.budgets > 0));
+    patches
+}
+
+/// Card #3130, the second half of rule L1 of card #3124. The places 1 to 3
+/// modulo 8 are inside eight aligned bytes and at no multiple of 4. Without
+/// the alignment (`VMLAB_HV_JIT_ALIGN=0`) a runner can die: a store that
+/// crosses a line of the host's cache is seen in halves.
+#[test]
+fn a_link_is_patched_while_other_cpus_run_the_jump() {
+    let patches = patched_while_other_cpus_run(std::time::Duration::from_secs(2));
+    assert!(patches[..5].iter().all(|count| *count > 500), "{patches:?}");
+}
+
+/// The same for longer, by hand.
+#[test]
+#[ignore = "runs for 50 s: by hand"]
+fn a_link_is_patched_while_other_cpus_run_the_jump_for_long() {
+    patched_while_other_cpus_run(std::time::Duration::from_secs(50));
 }
