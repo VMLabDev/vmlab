@@ -825,6 +825,68 @@ impl Tx<'_> {
         self.loaded_texel(ins, texel, class)
     }
 
+    /// G621 (cards #3120 and #3153, question 45): the masks of the samples
+    /// that share a colour of the pixel, one byte for each colour.
+    ///
+    /// No public description of the instruction set names this instruction.
+    /// The Metal Shading Language Specification (section 6.14) describes the
+    /// value, and our own measurement on an M1 (card #3120) is the proof.
+    ///
+    /// The compiler writes it into a function of two or four samples that
+    /// loads its pixel and runs one time a pixel: a loop that loads, computes
+    /// and stores one time for each byte, and stops at a byte of 0. The module
+    /// runs such a function one time a sample, so the value is the mask of
+    /// the invocation's own sample, or 0 when the instruction's sample mask
+    /// leaves that sample out. On the M1, the masks 1, 2, 4, 8 in the register
+    /// gave the picture that the instruction gave.
+    ///
+    /// The known difference: a program that counts the colours of a pixel, or
+    /// writes memory one time for each colour, can get another result here
+    /// than on an M1, where samples of one colour share a mask.
+    ///
+    /// A tile function stays refused, as does each operand that the
+    /// measurement did not have.
+    pub(super) fn ld_color_masks(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("ld_color_masks outside a fragment function (G621)".into());
+        }
+        if ins.modifier("place").unwrap_or(0) != 0 {
+            return Err(
+                "ld_color_masks with bit 34, at the pixel that a register names, as in a tile function (G621)"
+                    .into(),
+            );
+        }
+        let (dest, coord) = (ins.dests[0], ins.srcs[0]);
+        if dest.size != 32 {
+            return Err("ld_color_masks into a 16-bit register, bit 8 clear (G621)".into());
+        }
+        if dest.count != 1 || ins.bytes[4] >> 4 != 1 {
+            return Err("ld_color_masks with bits 36 to 39 other than 1 (G621)".into());
+        }
+        if ins.bytes[7] & 0x30 != 0 {
+            return Err("ld_color_masks with bit 60 or 61 set (G621)".into());
+        }
+        if coord.kind != Kind::Reg {
+            return Err("ld_color_masks with bit 55 clear (G621)".into());
+        }
+        if coord.value != 0 {
+            return Err("ld_color_masks with one of bits 16 to 21, 58 and 59 set (G621)".into());
+        }
+        if !matches!(self.bindings.samples, 2 | 4) {
+            return Err(format!(
+                "ld_color_masks with {} samples a pixel (G621)",
+                self.bindings.samples
+            ));
+        }
+        let own = self.sample_bit();
+        let named = self
+            .m
+            .constant_u32(ins.immediate("samples").unwrap_or(0) as u32);
+        let masks = self.m.emit(op::BITWISE_AND, &u32_type(), &[own, named]);
+        self.write(&dest, 0, masks).ok_or("dest")?;
+        Ok(())
+    }
+
     /// Whether `ins`, an `ld_tile`, names its place in the tile (G86,
     /// [`TILE_PLACE`]). A render pass with a target at that tile offset
     /// means the offset.
@@ -1614,10 +1676,15 @@ impl Tx<'_> {
 ///   `agx_nir_lower_sample_mask.c`). A program with no `sample_mask` has
 ///   no discard, and a register there is the sample of a loop over every
 ///   sample (GZ9d, a multisampled background program), which leaves none
-///   out.
+///   out. The loop over the masks of an `ld_color_masks` (G621) leaves out
+///   the samples that the instruction does not name.
 fn some_samples_store(code: &[Instr], offset: u32, samples: u32) -> bool {
     let every = (1u32 << samples.clamp(1, 8)) - 1;
-    let discards = code.iter().any(|i| i.op == Op::SampleMask);
+    let discards = code.iter().any(|i| match i.op {
+        Op::SampleMask => true,
+        Op::LdColorMasks => i.immediate("samples").unwrap_or(0) as u32 & every != every,
+        _ => false,
+    });
     let mut named = 0;
     for i in code
         .iter()
