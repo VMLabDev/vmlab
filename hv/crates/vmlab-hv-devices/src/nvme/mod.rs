@@ -24,7 +24,7 @@
 //! then still waits for room in its queue goes into the owner's state
 //! ([`Nvme::ended`]).
 
-pub mod panic_log;
+pub mod m1_store;
 #[cfg(test)]
 mod tests;
 
@@ -40,7 +40,7 @@ use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
 };
-use panic_log::PanicLog;
+use m1_store::M1Store;
 
 /// CAP: MQES 2047, CQR, TO 7.5 s, the NVM and the I/O command sets, MPSMAX
 /// 64 KiB.
@@ -347,11 +347,11 @@ pub struct Nvme {
     /// Whether OAES offers the namespace attribute notices.
     event_notices: bool,
     /// NN of identify controller: namespace 1 is the disk, and the ones
-    /// after it to this number are inactive, but for `panic_log`.
+    /// after it to this number are inactive, but for `m1_store`.
     namespaces: u32,
-    /// Namespace 2, where the controller has the panic log of the M1
-    /// ([`Nvme::with_panic_log`]).
-    panic_log: Option<PanicLog>,
+    /// Namespaces 2 and 3, where the controller has those of the M1
+    /// ([`Nvme::with_m1_store`]).
+    m1_store: Option<M1Store>,
     /// Whether the vendor commands of Apple's driver complete
     /// ([`Nvme::with_apple_vendor_commands`]).
     apple_vendor: bool,
@@ -671,7 +671,7 @@ impl Nvme {
             identity: (0x1b36, "QEMU NVMe Ctrl"),
             event_notices: true,
             namespaces: NAMESPACES,
-            panic_log: None,
+            m1_store: None,
             apple_vendor: false,
             lba_format: 0,
             mdts: MDTS,
@@ -715,11 +715,11 @@ impl Nvme {
         self
     }
 
-    /// The same controller with the panic log of the M1 as namespace 2
-    /// (card #3104, [`panic_log`]).
-    pub fn with_panic_log(mut self) -> Self {
-        self.namespaces = self.namespaces.max(panic_log::NSID);
-        self.panic_log = Some(PanicLog::default());
+    /// The same controller with the two small namespaces of the M1 as 2
+    /// and 3 (card #3104, [`m1_store`]).
+    pub fn with_m1_store(mut self) -> Self {
+        self.namespaces = self.namespaces.max(m1_store::EAN);
+        self.m1_store = Some(M1Store::default());
         self
     }
 
@@ -1765,12 +1765,12 @@ impl Nvme {
         let csi = command.cdw[1] >> 24;
         let nsid = command.nsid;
         let namespaces = self.namespaces;
-        let has_log = self.panic_log.is_some();
+        let small = self.m1_store.as_ref().and_then(|_| m1_store::blocks(nsid));
         let mut data = vec![0; 4096];
         let namespace = |data: &mut Vec<u8>| -> Result<(), u16> {
             match nsid {
                 1 => Ok(()),
-                panic_log::NSID if has_log => Ok(()),
+                _ if small.is_some() => Ok(()),
                 n if n >= 2 && n <= namespaces => {
                     data.fill(0);
                     Err(status::SUCCESS)
@@ -1780,8 +1780,8 @@ impl Nvme {
         };
         let result = match (cns, csi) {
             (0x00, _) => namespace(&mut data).map(|()| {
-                if nsid == panic_log::NSID {
-                    Self::identify_namespace(&mut data, panic_log::BLOCKS, 4, false);
+                if let Some(blocks) = small {
+                    Self::identify_namespace(&mut data, blocks, 4, false);
                 } else {
                     let (blocks, read_only) = (self.blocks(), self.disk.read_only());
                     Self::identify_namespace(&mut data, blocks, self.lba_format, read_only);
@@ -1796,8 +1796,11 @@ impl Nvme {
                     Err(status::INVALID_NAMESPACE)
                 } else {
                     // The active namespaces after `nsid`.
-                    let active = [Some(1), has_log.then_some(panic_log::NSID)];
-                    let after = active.into_iter().flatten().filter(|&n| n > nsid);
+                    let active: &[u32] = match self.m1_store {
+                        Some(_) => &[1, m1_store::PANIC_LOG, m1_store::EAN],
+                        None => &[1],
+                    };
+                    let after = active.iter().filter(|&&n| n > nsid);
                     for (at, n) in after.enumerate() {
                         data[4 * at..4 * at + 4].copy_from_slice(&n.to_le_bytes());
                     }
@@ -2074,7 +2077,9 @@ impl Nvme {
         match command.nsid {
             1 => {}
             0xffff_ffff if command.opcode == 0x00 => {}
-            panic_log::NSID if self.panic_log.is_some() => return done(self.panic_log_io(command)),
+            n if self.m1_store.is_some() && m1_store::blocks(n).is_some() => {
+                return done(self.m1_store_io(command));
+            }
             n if n >= 2 && n <= self.namespaces => return done(status::INVALID_FIELD),
             _ => return done(status::INVALID_NAMESPACE),
         }
@@ -2105,13 +2110,13 @@ impl Nvme {
         done(status)
     }
 
-    /// A command of the NVM set on the panic log. Its writes are durable
-    /// at once, as far as this namespace is, so a flush has nothing to do.
-    fn panic_log_io(&mut self, command: &Command) -> u16 {
+    /// A command of the NVM set on namespace 2 or 3. Its writes are durable
+    /// at once, as far as these namespaces are, so a flush has nothing to do.
+    fn m1_store_io(&mut self, command: &Command) -> u16 {
         let slba = u64::from(command.cdw[0]) | u64::from(command.cdw[1]) << 32;
         let count = u64::from(command.cdw[2] & 0xffff) + 1;
-        let len = count * panic_log::BLOCK as u64;
-        let Some(mut log) = self.panic_log.take() else {
+        let len = count * m1_store::BLOCK as u64;
+        let Some(mut store) = self.m1_store.take() else {
             return status::INVALID_NAMESPACE;
         };
         let result = match command.opcode {
@@ -2119,16 +2124,16 @@ impl Nvme {
             0x01 => {
                 let mut data = vec![0; len as usize];
                 self.read_data(command, &mut data)
-                    .and_then(|()| log.write(slba, &data))
+                    .and_then(|()| store.write(command.nsid, slba, &data))
             }
-            0x02 => log
-                .read(slba, count)
+            0x02 => store
+                .read(command.nsid, slba, count)
                 .and_then(|data| self.write_data(command, &data)),
-            0x08 => log.zero(slba, count),
+            0x08 => store.zero(command.nsid, slba, count),
             // A flush, and dataset management, which is a hint.
             _ => Ok(()),
         };
-        self.panic_log = Some(log);
+        self.m1_store = Some(store);
         result.err().unwrap_or(status::SUCCESS)
     }
 
@@ -2393,8 +2398,8 @@ impl Nvme {
         for value in [c.blocks_read, c.blocks_written, c.reads, c.writes] {
             s.extend(value.to_le_bytes());
         }
-        if let Some(log) = &self.panic_log {
-            s.extend(log.save());
+        if let Some(store) = &self.m1_store {
+            s.extend(store.save());
         }
         s
     }
@@ -2406,12 +2411,12 @@ impl Nvme {
         if state.len() < length || &state[..4] != b"NVM1" {
             return Err(invalid());
         }
-        // The panic log is what comes after. A state from before card #3104
-        // ends here, as one of a log that nobody wrote does.
-        let (state, log) = state.split_at(length);
-        let log = match &self.panic_log {
-            Some(_) => Some(PanicLog::load(log).ok_or_else(invalid)?),
-            None if log.is_empty() => None,
+        // Namespaces 2 and 3 of the M1 are what comes after. A state from
+        // before card #3104 ends here, as one does where nobody wrote them.
+        let (state, store) = state.split_at(length);
+        let store = match &self.m1_store {
+            Some(_) => Some(M1Store::load(store).ok_or_else(invalid)?),
+            None if store.is_empty() => None,
             None => return Err(invalid()),
         };
         let mut at = 4;
@@ -2483,7 +2488,7 @@ impl Nvme {
         // and one in flight here is abandoned.
         self.flushing = None;
         self.to_sync.clear();
-        self.panic_log = log;
+        self.m1_store = store;
         self.config = config;
         [self.cc, self.csts, self.aqa, self.events] =
             [words[1], words[2], words[3], words[4].min(AER_LIMIT)];

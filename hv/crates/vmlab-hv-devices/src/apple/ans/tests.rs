@@ -1906,8 +1906,7 @@ fn cc_en_before_the_boot_is_dropped() {
 
 /// Card #2782, stop S5: what Apple's driver of the ANS2 asks before it
 /// reads the disk, in the order that it sent them to our model. The count
-/// of namespaces fits one byte, the namespaces after the second identify
-/// as zeros, and its vendor commands complete: the tunnel command 0xd8
+/// of namespaces fits one byte, each namespace has a size, and its vendor commands complete: the tunnel command 0xd8
 /// (with it the driver sends the time), 0xc2, and set features 0xc3.
 #[test]
 fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() {
@@ -1925,10 +1924,9 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
     assert!(count <= 0xff, "256 reads as no namespace");
     assert_eq!(admin(&mut rig, 0x06, 1, [0; 6]), Some(0));
     assert_ne!(rig.get(DATA, 8), [0; 8], "namespace 1 has a size");
-    // Namespace 2 is the panic log (card #3104).
-    for nsid in 3..=NAMESPACES {
+    for nsid in 2..=NAMESPACES {
         assert_eq!(admin(&mut rig, 0x06, nsid, [0; 6]), Some(0));
-        assert_eq!(rig.get(DATA, 4096), [0; 4096], "namespace {nsid}");
+        assert_ne!(rig.get(DATA, 8), [0; 8], "namespace {nsid} (card #3104)");
     }
     assert_ne!(admin(&mut rig, 0x06, NAMESPACES + 1, [0; 6]), Some(0));
     for opcode in crate::nvme::APPLE_ADMIN {
@@ -1943,15 +1941,15 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
 }
 
 /// Card #3104, stop G660: macOS waits for the service of namespace 2, the
-/// panic log, at each start, and gets it when identify gives the namespace a
-/// size. What the kernel writes there in a panic is there after the reset,
+/// panic log, at each start, and gets it when identify gives namespaces 2
+/// and 3 a size. What the kernel writes there in a panic is there after the reset,
 /// and it is not on the disk.
 #[test]
-fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapshot() {
-    use crate::nvme::panic_log::{BLOCKS, NSID};
-    fn io(rig: &mut Rig, opcode: u8, slba: u64, count: u32) -> u16 {
+fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
+    use crate::nvme::m1_store::{EAN, PANIC_LOG, blocks};
+    fn io(rig: &mut Rig, nsid: u32, opcode: u8, slba: u64, count: u32) -> u16 {
         let cdw = [slba as u32, 0, count - 1, 0, 0, 0];
-        rig.submit(1, 3, opcode, NSID, (DATA, DATA + 0x1000), cdw);
+        rig.submit(1, 3, opcode, nsid, (DATA, DATA + 0x1000), cdw);
         let (tag, status) = rig.complete(1, 64).expect("a completion at once");
         assert_eq!(tag, 3);
         status
@@ -1959,14 +1957,16 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     let mut rig = Rig::new();
     rig.boot_as_linux();
     rig.enable_as_linux();
-    rig.submit(0, 0, 0x06, NSID, (DATA, 0), [0; 6]);
-    assert_eq!(rig.complete(0, 2), Some((0, 0)));
-    let id = rig.get(DATA, 256);
-    assert_eq!(id[..8], BLOCKS.to_le_bytes());
-    let format = 0x80 + 4 * usize::from(id[26]);
-    assert_eq!(id[format..format + 3], [0, 0, 12], "blocks of 4096 bytes");
-    // The list of the active namespaces after 0 and after 1.
-    for (after, list) in [(0, [1, 2, 0]), (1, [2, 0, 0]), (2, [0; 3])] {
+    for (nsid, mib) in [(PANIC_LOG, 3), (EAN, 128)] {
+        rig.submit(0, 0, 0x06, nsid, (DATA, 0), [0; 6]);
+        assert_eq!(rig.complete(0, 2), Some((0, 0)));
+        let id = rig.get(DATA, 256);
+        assert_eq!(id[..8], (mib * 256u64).to_le_bytes(), "namespace {nsid}");
+        let format = 0x80 + 4 * usize::from(id[26]);
+        assert_eq!(id[format..format + 3], [0, 0, 12], "blocks of 4096 bytes");
+    }
+    // The list of the active namespaces after a number.
+    for (after, list) in [(0, [1, 2, 3]), (1, [2, 3, 0]), (3, [0; 3])] {
         rig.submit(0, 0, 0x06, after, (DATA, 0), [2, 0, 0, 0, 0, 0]);
         assert_eq!(rig.complete(0, 2), Some((0, 0)));
         let got = rig.get(DATA, 12);
@@ -1975,29 +1975,32 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     rig.io_queues(64);
     let disk = rig.disk.0.lock().unwrap().clone();
 
+    let end = blocks(PANIC_LOG).unwrap();
     // Zeros at first, then what was written, whatever a flush does.
     rig.put(DATA, &[0xa5; 0x2000]);
-    assert_eq!(io(&mut rig, 0x02, BLOCKS - 2, 2), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, end - 2, 2), 0);
     assert_eq!(rig.get(DATA, 0x2000), [0; 0x2000]);
     rig.put(DATA, &[0x5a; 0x2000]);
-    assert_eq!(io(&mut rig, 0x01, 1, 2), 0);
-    assert_eq!(io(&mut rig, 0x00, 0, 1), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x01, 1, 2), 0);
+    assert_eq!(io(&mut rig, EAN, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x2000), [0; 0x2000], "the other namespace");
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x00, 0, 1), 0);
     assert_eq!(
         *rig.disk.0.lock().unwrap(),
         disk,
         "namespace 1 is untouched"
     );
-    for (opcode, slba, count) in [(0x01, BLOCKS, 1), (0x02, BLOCKS - 1, 2), (0x08, BLOCKS, 1)] {
+    for (opcode, slba, count) in [(0x01, end, 1), (0x02, end - 1, 2), (0x08, end, 1)] {
         assert_ne!(
-            io(&mut rig, opcode, slba, count),
+            io(&mut rig, PANIC_LOG, opcode, slba, count),
             0,
             "{opcode:#x} past the end"
         );
     }
 
     let saved = rig.ans.save_state().unwrap();
-    assert_eq!(io(&mut rig, 0x08, 1, 1), 0);
-    assert_eq!(io(&mut rig, 0x02, 1, 2), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x08, 1, 1), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
     assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
     assert_eq!(rig.get(DATA + 0x1000, 0x1000), [0x5a; 0x1000]);
     rig.ans.nvme.reset().unwrap();
@@ -2006,7 +2009,7 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     rig.put(IOCQ, &[0; 0x400]);
     rig.enable_as_linux();
     rig.io_queues(64);
-    assert_eq!(io(&mut rig, 0x02, 1, 2), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
     assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
     assert_eq!(
         rig.get(DATA + 0x1000, 0x1000),
