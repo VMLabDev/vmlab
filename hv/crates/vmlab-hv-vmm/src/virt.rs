@@ -48,6 +48,7 @@ use vmlab_hv_proto::machine::{
     Machine, MachineDescription, NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::exec::{Sharing, sharing_from_environment};
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
@@ -1465,6 +1466,9 @@ pub fn assemble(
         let _ = lines[0].0.set(cpu_lines.irq);
         let _ = lines[1].0.set(cpu_lines.fiq);
         vcpus.push(Arc::new(Mutex::new(vcpu)));
+    }
+    if sharing_from_environment() == Sharing::All {
+        EmulatedVcpu::share_code(&vcpus, &bus);
     }
 
     let virt = Arc::new(Virt {

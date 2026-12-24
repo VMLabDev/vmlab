@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use vmlab_hv_devices::IrqLine;
-use vmlab_hv_tcg_aarch64::exec::{Lines, Unknown, machine_jit_from_environment};
+use vmlab_hv_tcg_aarch64::exec::{Lines, SharedCode, Unknown, machine_jit_from_environment};
 use vmlab_hv_tcg_aarch64::timer::Clock;
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
@@ -42,6 +42,9 @@ const DEBUG_SLICE: u64 = 64;
 const JIT_REPORT: u64 = 1_000_000_000;
 /// The registers that the line of `VMLAB_HV_REGISTER_COUNTS` names at most.
 const REGISTER_LINES: usize = 60;
+/// The code region that the vCPUs of a machine share (`share_code`): as far
+/// as a jump reaches. Host memory is taken only where code was written.
+const SHARED_CODE_BYTES: usize = 2 << 30;
 
 /// The longest sleep of a halted vCPU whose timer has no deadline. A wake
 /// ends the sleep at once, so this bounds only a wake that was lost.
@@ -316,6 +319,30 @@ impl EmulatedVcpu {
         }
     }
 
+    /// Give all of `vcpus`, the vCPUs of one machine on `memory`, one store
+    /// and one region of compiled code (macos-m1 card #3145). A vCPU that
+    /// cannot use it keeps its own.
+    pub fn share_code(vcpus: &[Arc<parking_lot::Mutex<Self>>], memory: &GuestBus) {
+        let Some(mapping) = vmlab_hv_tcg::Memory::host_mapping(memory) else {
+            log::warn!("the vCPUs share no compiled code: the host has no straight writes");
+            return;
+        };
+        let store = match SharedCode::new(SHARED_CODE_BYTES, vcpus.len(), mapping) {
+            Ok(store) => store,
+            Err(error) => {
+                log::warn!("the vCPUs share no compiled code: {error}");
+                return;
+            }
+        };
+        for (id, vcpu) in vcpus.iter().enumerate() {
+            match vcpu.lock().cpu.share_code(&store, id) {
+                Ok(true) => log::info!("vcpu {id}: VMLAB_HV_JIT_SHARED: shares its compiled code"),
+                Ok(false) => log::warn!("vcpu {id}: keeps compiled code of its own"),
+                Err(error) => log::warn!("vcpu {id}: keeps compiled code of its own: {error}"),
+            }
+        }
+    }
+
     /// Join the vCPU to the TLB mailboxes of its machine as CPU `id`, so
     /// that the Inner Shareable TLB maintenance of one vCPU reaches it.
     pub fn set_shootdown(&mut self, shootdown: Arc<vmlab_hv_tcg_aarch64::shootdown::Shootdown>) {
@@ -569,6 +596,20 @@ impl EmulatedVcpu {
                 "not counted (VMLAB_HV_JIT_COUNTS=1 counts them)"
             },
         );
+        if jit.shared.on {
+            let shared = &jit.shared;
+            log::info!(
+                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; stops to empty it: {}",
+                self.id,
+                shared.lookups,
+                shared.published,
+                shared.replaced,
+                shared.distinct,
+                shared.emptied,
+                shared.claims,
+                shared.stops,
+            );
+        }
         if self.wfe.waits > 0 {
             log::info!(
                 "vcpu {}: WFE: {} waits, {} with an exclusive mark, {} ended while it spun, {} ms",

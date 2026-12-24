@@ -5987,6 +5987,28 @@ pub fn pages_from_environment() -> bool {
     )
 }
 
+/// Which machines have one store and one region of compiled code for all of
+/// their CPUs (macos-m1 card #3145).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    /// None: each CPU has its own. The default.
+    Off,
+    /// Those with CPUs of the model `apple-m1`.
+    Apple,
+    /// The `virt` machine too: for the checks of the store on another guest.
+    All,
+}
+
+/// What `VMLAB_HV_JIT_SHARED` asks for: `1`, `on` or `true` for
+/// `Sharing::Apple`, `all` for `Sharing::All`.
+pub fn sharing_from_environment() -> Sharing {
+    match std::env::var("VMLAB_HV_JIT_SHARED").as_deref() {
+        Ok("1" | "on" | "true") => Sharing::Apple,
+        Ok("all") => Sharing::All,
+        _ => Sharing::Off,
+    }
+}
+
 pub fn jit_from_environment() -> bool {
     switch("VMLAB_HV_JIT") || jit_check_from_environment()
 }
