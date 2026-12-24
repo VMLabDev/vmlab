@@ -163,8 +163,6 @@ pub enum Source {
     RandomSeed,
     /// `iBoot-8422.141.2`, the version of `asahi:U5`, which names 13.5.
     FirmwareVersion,
-    /// Kept as the user's tree has it: V4 checks it.
-    Tree,
     /// The machine's chip, where the tree's value is all zeros: iBoot
     /// fills it, and the file of a restore image holds zeros there (MC2,
     /// D1). A value that is not zero stays, and V4 checks it.
@@ -2195,7 +2193,7 @@ fn value(
     boot: Option<&str>,
 ) -> Option<Vec<u8>> {
     Some(match source {
-        Source::Layout | Source::Tree | Source::Pending(_) => return None,
+        Source::Layout | Source::Pending(_) => return None,
         Source::RamBase => integer(existing, inputs.ram_base, 8),
         Source::RamSize => integer(existing, inputs.ram_size, 8),
         Source::RandomSeed => {
