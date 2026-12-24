@@ -9408,7 +9408,7 @@ mod tests {
             cpu.state.set_x(8, address);
             cpu.state.set_pc(BASE);
         };
-        let left = |cpu: &Cpu<FlatMemory>| {
+        let left = |cpu: &mut Cpu<FlatMemory>| {
             let mut stored = [0u8; 16];
             cpu.memory.read(BASE + 0x1010, &mut stored).unwrap();
             (REGISTERS.map(|n| cpu.state.x(n)), stored)
@@ -9461,7 +9461,7 @@ mod tests {
                         assert_eq!(ran.halt.is_some(), faulted, "{id} {round}");
                         assert_eq!(ran.count, if faulted { 10 } else { 13 });
                         let _ = other.run(ran.count.into());
-                        assert_eq!(left(&own), left(&other), "{id} {round}");
+                        assert_eq!(left(&mut own), left(&mut other), "{id} {round}");
                     }
                     assert_ne!(own.translator.run_frame[..64], [0; 64]);
                 });
