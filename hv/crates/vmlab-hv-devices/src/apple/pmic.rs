@@ -29,6 +29,9 @@
 //!   keeps, and the counter goes on with the host's time across a
 //!   restore. Where the real counter starts and what offset a new machine
 //!   has: mark D.
+//!   vmlab-hv keeps no register over its own stop: each start makes a new
+//!   PMIC, so a date that a guest set is gone then, and the clock is the
+//!   host's again.
 //!
 //! Card #2755 (phase macos-m1, MC6t) adds the PMU as the tree of macOS
 //! names it: `/arm-io/nub-spmi/spmi-pmu`, compatible `pmu,spmi` and
@@ -50,11 +53,14 @@
 //! through the SMC. So what they do here is mark D, and to be checked
 //! against a trace of the kernel's driver when it reaches them:
 //!
-//! - The registers of the counter read the RTC counter, the same 48 bits
-//!   at 32768 Hz that the SMC gives as `CLKM`, the lowest byte first: the
-//!   6 registers lie between `info-rtc` and `info-rtc_alarm_offset`, and
-//!   the sum with the 6 bytes of the offset is the time, as
-//!   `rtc-macsmc.c` has it. A read of the first register takes the
+//! - The registers of the counter read the RTC counter, the lowest byte
+//!   first: the 6 registers lie between `info-rtc` and
+//!   `info-rtc_alarm_offset`. They count in 1/65536 s
+//!   ([`Pmic::bus_counter`]), twice as fast as `CLKM`, while the 6 bytes of
+//!   the offset stay in the 1/32768 s of `rtc-macsmc.c`. That is measured
+//!   on our own guest (card #3109): with the counter of `CLKM` here, the
+//!   clock of macOS was the offset plus half of the counter, in each of its
+//!   starts. A read of the first register takes the
 //!   counter, and a read of another of the 6 gives a byte of the value
 //!   last taken, so a driver that reads them from the lowest on, in one
 //!   command or byte by byte, gets one value. A write of the counter is
@@ -159,6 +165,8 @@ pub const BOOT_STAGE_KERNEL_STARTED: u8 = 0x30;
 
 /// The RTC counts at 32768 Hz: a second is 1 << 15.
 pub const RTC_SEC_SHIFT: u32 = 15;
+/// The counter's registers on the bus count at 65536 Hz (card #3109).
+pub const BUS_SEC_SHIFT: u32 = 16;
 /// Where vmlab-hv's RTC counter starts, in seconds since 1970: 2020-09-13
 /// 12:26:40 UTC, a round number of the year of the machine (mark D).
 pub const RTC_EPOCH: u64 = 1_600_000_000;
@@ -269,7 +277,7 @@ impl Pmic {
                     // latched, takes the counter.
                     let counter = match self.latched {
                         Some(counter) if byte != 0 => counter,
-                        _ => self.rtc_counter(),
+                        _ => self.bus_counter(),
                     };
                     self.latched = Some(counter);
                     counter.to_le_bytes()[byte]
@@ -325,9 +333,20 @@ impl Pmic {
 
     /// The RTC counter, 48 bits at 32768 Hz: the SMC's `CLKM`.
     pub fn rtc_counter(&self) -> u64 {
+        self.ticks(RTC_SEC_SHIFT)
+    }
+
+    /// The RTC counter as the PMU's own registers have it, 48 bits at
+    /// 65536 Hz.
+    pub fn bus_counter(&self) -> u64 {
+        self.ticks(BUS_SEC_SHIFT)
+    }
+
+    /// The host's time since [`RTC_EPOCH`], a second being 1 << `shift`.
+    fn ticks(&self, shift: u32) -> u64 {
         let now = (self.clock)();
-        let ticks = (u128::from(now.as_secs().wrapping_sub(RTC_EPOCH)) << RTC_SEC_SHIFT)
-            + ((u128::from(now.subsec_nanos()) << RTC_SEC_SHIFT) / 1_000_000_000);
+        let ticks = (u128::from(now.as_secs().wrapping_sub(RTC_EPOCH)) << shift)
+            + ((u128::from(now.subsec_nanos()) << shift) / 1_000_000_000);
         ticks as u64 & RTC_MASK
     }
 
