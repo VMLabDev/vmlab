@@ -14,8 +14,7 @@
 //! AsahiLinux/asahi-installer).
 //!
 //! What Apple's driver takes from vendor areas, measured on this model
-//! (mark TR, card #3104: a boot of the 13.5 guest for each guess, with
-//! numbers of ours at the places in question):
+//! (mark TR, card #3104):
 //!
 //! - [`TYPE`] of identify namespace is the namespace's type, by the line
 //!   that the driver prints for each. The types that it wants are in the
@@ -26,7 +25,7 @@
 //!   units of 10^9 bytes, by the registry of the guest. With 0 the driver
 //!   publishes namespace 1 only.
 //!
-//! Both places may be a part of a wider field: small numbers were tried.
+//! Both places may be a part of a wider field.
 //!
 //! Ours (mark D): the content is zeros at first. It is in the memory of
 //! the machine, as its NOR flash is: a reset keeps it, so that the start
