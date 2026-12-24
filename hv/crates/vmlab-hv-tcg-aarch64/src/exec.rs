@@ -633,9 +633,11 @@ impl Side {
         }
     }
 
-    /// Apply what the other CPUs posted. Code mail starts a new epoch,
-    /// as a store of this CPU into its code does: compiled code leaves at
-    /// its next block head, and the loop looks at the blocks again.
+    /// Apply what the other CPUs posted. After code mail, as after a store
+    /// of this CPU into its code, compiled code leaves at its next block
+    /// head, and the loop settles before the next block: it ends the blocks
+    /// of the pages that were written, or starts a new epoch where the
+    /// memory does not name them (`Cpu::settle`).
     fn take_mail(&mut self) {
         let mail = match &self.shootdown {
             Some((shootdown, id)) => shootdown.take(*id),
