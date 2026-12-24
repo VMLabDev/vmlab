@@ -2151,6 +2151,67 @@ fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_the_machine() {
     }
 }
 
+/// Card #3105, stop G680: a guest that puts its machine to sleep stops the
+/// controller and saves its state. After the wake it writes the registers
+/// again, the event ring's table among them, restores the state and goes on
+/// (xHCI 4.23.2). The next event is then behind the last one, and not at the
+/// start of the ring, where the guest looks for none. A snapshot between the
+/// two keeps what was saved.
+#[test]
+fn a_restored_controller_goes_on_in_its_event_ring() {
+    for snapshot in [false, true] {
+        let mut driver = Driver::new();
+        driver.enumerate();
+        let place = driver.event;
+        assert!(place > 0x3000 + 16, "events came before the sleep");
+        driver.write(0x40, 0);
+        driver.write(0x40, 1 << 8);
+        assert_eq!(driver.read(0x40) & (3 << 8), 0, "the bit reads 0");
+        assert_eq!(driver.read(0x44) & 0x700, 0, "saved, with no error");
+        if snapshot {
+            let saved = driver.hc.save_state().unwrap();
+            driver.write(0x40, 2);
+            driver.hc.restore_state(&saved).unwrap();
+        }
+        driver.write(0x1028, 1);
+        driver.write(0x1030, 0x2000);
+        driver.write(0x1034, 0);
+        driver.write(0x1038, place as u32);
+        driver.write(0x103c, 0);
+        // The command ring goes on at a pointer of 64 bytes.
+        driver.command = driver.command.next_multiple_of(64);
+        driver.write(0x58, driver.command as u32 | 1);
+        driver.write(0x40, 1 << 9);
+        assert_eq!(driver.read(0x44) & 0x701, 1, "restored, with no error");
+        driver.write(0x40, 5);
+        // A no-op command: `event` looks for its answer at `place`.
+        assert_eq!(driver.command(23, 0, 0).status >> 24, 1);
+        assert_eq!(driver.event, place + 16);
+        // The device behind its slot still answers.
+        driver.configure();
+    }
+}
+
+/// Card #3105: with nothing saved, a restore is a restore error (xHCI
+/// 5.4.2), which the guest clears, and a reset of the controller drops what
+/// was saved.
+#[test]
+fn a_restore_with_nothing_saved_is_a_restore_error() {
+    let mut driver = Driver::new();
+    driver.start();
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 0, "not while it runs");
+    driver.write(0x40, 0);
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 1 << 10);
+    driver.write(0x44, 1 << 10);
+    assert_eq!(driver.read(0x44) & (1 << 10), 0);
+    driver.write(0x40, 1 << 8);
+    driver.write(0x40, 2);
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 1 << 10);
+}
+
 /// The CM4's xHCI behind an MMIO front end (phase raspi RG4, card RC7):
 /// no guest reaches its command register, so memory decoding and bus
 /// mastering are on, and stay on across a reset; without them the
