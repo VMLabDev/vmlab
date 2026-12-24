@@ -4987,6 +4987,11 @@ pub struct JitCounts {
     /// `Cpu::side_exits` (3e DESIGN.md J14).
     pub joins: u64,
     pub side_exits: u64,
+    /// The blocks that got code for the first time, and the bytes that
+    /// their records take (`Compiled::heap_bytes`, card #3125): the mean
+    /// size of a record.
+    pub records: u64,
+    pub record_bytes: u64,
     /// Comparisons compiled as the host flags that the next operation
     /// reads, and lazy conditions compiled inline (3e DESIGN.md H8).
     pub fused: u64,
@@ -5201,7 +5206,8 @@ unsafe fn execute<M: Memory>(
         // SAFETY: the caller's promise.
         let compiled = unsafe { &mut *block };
         if !compiled.refused && !compiled.code.is_some_and(|entry| jit.current(&entry)) {
-            if compiled.code.is_some() {
+            let again = compiled.code.is_some();
+            if again {
                 counts.compiles_region += 1;
             } else {
                 match compiled.origin {
@@ -5221,6 +5227,10 @@ unsafe fn execute<M: Memory>(
                 chaining.serve,
                 chaining.terminal && chaining.serve && !chaining.verify && !single,
             );
+            if !again {
+                counts.records += 1;
+                counts.record_bytes += compiled.heap_bytes() as u64;
+            }
         }
         if let Some(pending) = pending
             && !single
@@ -9116,6 +9126,28 @@ mod tests {
         // A reset drops every block.
         cpu.replace_state(State::reset(BASE));
         assert_eq!((cpu.jit_links(), dangling(&mut cpu)), (0, (0, 0)));
+    }
+
+    /// Card #3125: the count of the records is that of the blocks that got
+    /// code, each once, with the bytes that the store counts for them.
+    #[test]
+    fn the_records_of_the_compiled_blocks_are_counted_once() {
+        let mut cpu = cpu(&LOOP);
+        cpu.set_jit(true).unwrap();
+        cpu.state.set_x(1, 1000);
+        assert_eq!(cpu.run(300), Stop::Budget);
+        let held = |cpu: &Cpu<FlatMemory>| {
+            let blocks = [&cpu.blocks, &cpu.singles];
+            let held = blocks.iter().flat_map(|cache| cache.entries.iter().flatten());
+            held.fold((0, 0), |(count, bytes), block| {
+                (count + 1, bytes + block.heap_bytes() as u64)
+            })
+        };
+        let counts = cpu.jit_counts();
+        assert!(counts.records > 0);
+        assert_eq!((counts.records, counts.record_bytes), held(&cpu));
+        assert_eq!(cpu.run(300), Stop::Budget);
+        assert_eq!(cpu.jit_counts().records, counts.records);
     }
 
     #[test]
