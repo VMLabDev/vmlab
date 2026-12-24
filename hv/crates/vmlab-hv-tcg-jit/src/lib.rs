@@ -165,7 +165,7 @@ pub struct Context {
     /// The jump cache of the JIT that runs the code.
     pub jump: *const JumpEntry,
     /// Exits through a jump of `CHAIN`, linked or not, and hits of the jump
-    /// cache. Compiled code counts them.
+    /// cache. Compiled code counts them with `Jit::counting`.
     pub chained: u64,
     pub hits: u64,
     /// The generation of the jump cache and its address space, which every
@@ -180,8 +180,8 @@ pub struct Context {
     /// its level.
     pub reads: *const tlb::Entry,
     pub writes: *const tlb::Entry,
-    /// The loads and stores that the code makes inline (H7): the head of a
-    /// block adds those of its block, so a block that leaves before its end
+    /// The loads and stores that the code makes inline (H7), with
+    /// `Jit::counting`: the head of a block adds those of its block, so a block that leaves before its end
     /// counts all of them.
     pub accesses: u64,
     /// The instructions that the head of a superblock took from the budget
@@ -577,6 +577,16 @@ fn align_jumps_from_environment() -> bool {
     )
 }
 
+/// Whether `VMLAB_HV_JIT_COUNTS` asks compiled code to count
+/// (`Jit::counting`): `1`, `on` or `true`. The tests of this crate always ask.
+fn counting_from_environment() -> bool {
+    cfg!(test)
+        || matches!(
+            std::env::var("VMLAB_HV_JIT_COUNTS").as_deref(),
+            Ok("1" | "on" | "true")
+        )
+}
+
 /// The default size of the code region of one CPU (H13b). 256 MiB holds
 /// the code that a Debian boot compiles the first time, so it drops a part
 /// once at most (3e DESIGN.md T3-D3). The memfd keeps each page that it
@@ -631,6 +641,11 @@ pub struct Jit {
     /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
     /// off.
     pub align_jumps: bool,
+    /// The blocks compiled from now on count their inline accesses, their
+    /// jumps to the next block and their hits of the jump cache
+    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
+    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
+    pub counting: bool,
     pub stats: Stats,
     /// The buffers of the emitter, kept from one block to the next (3e
     /// DESIGN.md J11).
@@ -714,6 +729,7 @@ impl Jit {
             memory: Memory::Thunk,
             host_flags: true,
             align_jumps: align_jumps_from_environment(),
+            counting: counting_from_environment(),
             stats: Stats::default(),
             scratch: emit::Scratch::default(),
         })
@@ -1225,6 +1241,7 @@ impl Jit {
             self.defect,
             self.host_flags,
             self.align_jumps,
+            self.counting,
             scratch,
         )?;
         let asm = &scratch.asm;

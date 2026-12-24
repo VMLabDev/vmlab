@@ -1405,6 +1405,7 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
                 state.set_x(14, rounds);
                 let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
                 cpu.set_jit(true).unwrap();
+                cpu.set_jit_counting(true);
                 cpu.set_chaining(true).unwrap();
                 cpu.shootdown = Some((shootdown, id));
                 let stop = loop {
@@ -1513,6 +1514,7 @@ fn lse_stress(threads: usize, jit: bool) {
                 let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
                 if jit {
                     cpu.set_jit(true).unwrap();
+                    cpu.set_jit_counting(true);
                     cpu.set_chaining(true).unwrap();
                 }
                 cpu.shootdown = Some((shootdown, id));

@@ -57,6 +57,7 @@ impl Machine {
         state.refresh();
         let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
         cpu.set_jit(true).expect("the JIT starts");
+        cpu.set_jit_counting(true);
         let mut machine = Self {
             cpu,
             next_table: ROOT + 0x1000,
@@ -371,6 +372,7 @@ fn a_memory_without_host_pages_fills_nothing() {
     data[..12].copy_from_slice(&asm::bytes(&[ldr(1, 0), str(1, 2), HVC]));
     let mut cpu = Cpu::new(Calls(FlatMemory::new(RAM, data)), State::reset(RAM));
     cpu.set_jit(true).expect("the JIT starts");
+    cpu.set_jit_counting(true);
     cpu.state.set_x(0, RAM + 0x2000);
     cpu.state.set_x(2, RAM + 0x3000);
     assert!(matches!(cpu.run(100), Stop::Hypercall { .. }));
@@ -724,6 +726,7 @@ fn flat(words: &[u32]) -> Cpu<FlatMemory> {
     state.system.regs[sysreg::reg::VBAR_EL1] = RAM + 0x1000;
     let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
     cpu.set_jit(true).expect("the JIT starts");
+    cpu.set_jit_counting(true);
     cpu
 }
 
@@ -864,6 +867,7 @@ fn a_tlbi_of_a_16k_page_empties_its_four_entries_from_both_tlbs() {
         state.refresh();
         let mut cpu = Cpu::new(FlatMemory::new(RAM, data), state);
         cpu.set_jit(true).expect("the JIT starts");
+        cpu.set_jit_counting(true);
         for quarter in 0..4u64 {
             cpu.state
                 .set_x(quarter as usize, VA16 + quarter * 0x1000 + 8);

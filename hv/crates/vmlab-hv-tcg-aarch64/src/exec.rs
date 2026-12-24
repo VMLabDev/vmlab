@@ -5166,8 +5166,11 @@ pub struct JitCounts {
     /// hot code by part (`jit::HOT_PARTS`, card #3133).
     pub guest: u64,
     pub hot: [u64; jit::HOT_PARTS.len()],
+    /// Compiled code counts its accesses, its jumps to the next block and its
+    /// hits of the jump cache (`VMLAB_HV_JIT_COUNTS`, card #3133).
+    pub counting: bool,
     /// The exits of compiled blocks to the next block (H5, H6): through a
-    /// linked jump (`chained`), through a hit of the jump cache
+    /// linked jump (`chained`, 0 unless `counting`), through a hit of the jump cache
     /// (`jump_hits`), and to the loop through a jump that is not linked
     /// yet (`unlinked`) or a miss of the jump cache (`lookups`). An exit
     /// to the loop for another reason (the last instruction that the loop
@@ -5217,7 +5220,8 @@ pub struct JitCounts {
     /// head ran, those that missed, and the fills and the flushes of
     /// everything. The hit rate is one less the misses over the accesses.
     /// A block that leaves before its end counts all of its accesses, which
-    /// makes the rate a little higher than it is.
+    /// makes the rate a little higher than it is. The accesses are 0 unless
+    /// `counting`.
     pub tlb_accesses: u64,
     pub tlb_misses: u64,
     pub tlb_fills: u64,
@@ -6254,6 +6258,15 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// Whether the blocks compiled from now on count their inline accesses,
+    /// their jumps to the next block and their hits of the jump cache (card
+    /// #3133), whatever `VMLAB_HV_JIT_COUNTS` says. For tests.
+    pub fn set_jit_counting(&mut self, on: bool) {
+        if let Some(jit) = &mut self.jit {
+            jit.counting = on;
+        }
+    }
+
     /// What the JIT did since the CPU was made.
     pub fn jit_counts(&self) -> JitCounts {
         let mut counts = self.jit_counts;
@@ -6271,6 +6284,7 @@ impl<M: Memory> Cpu<M> {
             counts.padding = jit.stats.padding;
             counts.guest = jit.stats.guest;
             counts.hot = jit.stats.hot;
+            counts.counting = jit.counting;
             counts.links = jit.stats.links;
             counts.unlinks = jit.stats.unlinks;
             counts.fills = jit.stats.fills;

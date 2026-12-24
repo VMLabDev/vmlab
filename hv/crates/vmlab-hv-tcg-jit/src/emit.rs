@@ -928,6 +928,7 @@ struct Emitter<'a> {
     features: Features,
     defect: Defect,
     align_jumps: bool,
+    counting: bool,
     shape: &'a Shape<'a>,
     /// The lazy conditions emitted inline.
     lazy: u64,
@@ -1592,7 +1593,7 @@ impl Emitter<'_> {
             .iter()
             .filter(|op| inline_access(op, memory).is_some())
             .count();
-        if after != 0 {
+        if after != 0 && self.counting {
             self.asm
                 .alu_imm(Alu::Sub, Rm::Mem(R13, CONTEXT_ACCESSES), after as i32);
         }
@@ -1608,12 +1609,19 @@ impl Emitter<'_> {
         }
         let jump = self.asm.label();
         let stub = self.asm.label();
-        self.asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_CHAINED), 1);
+        self.count(CONTEXT_CHAINED);
         self.linkable_jump(jump, stub);
         self.asm.bind(stub);
         self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
         self.asm.jmp_absolute(self.exit);
         self.sites.push((jump, stub));
+    }
+
+    /// Add one to the count at `offset` of the context, with `Jit::counting`.
+    fn count(&mut self, offset: i32) {
+        if self.counting {
+            self.asm.alu_imm(Alu::Add, Rm::Mem(R13, offset), 1);
+        }
     }
 
     /// The jump `jump` to `stub`, which the owner of the block links. Its
@@ -2748,7 +2756,7 @@ impl Emitter<'_> {
                 let stub = self.asm.label();
                 self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), immediate);
                 self.asm.jcc(Cond::Ne, other);
-                self.asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_CHAINED), 1);
+                self.count(CONTEXT_CHAINED);
                 self.linkable_jump(jump, stub);
                 self.asm.bind(other);
                 self.asm.cold(true);
@@ -2781,7 +2789,7 @@ impl Emitter<'_> {
             .alu(Alu::Add, RCX, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
         self.asm.alu(Alu::Cmp, RCX, Rm::Mem(RDX, 8));
         self.asm.jcc(Cond::Ne, miss);
-        self.asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_HITS), 1);
+        self.count(CONTEXT_HITS);
         if chain.verify {
             self.asm.mov_imm(RAX, VERIFY);
             self.asm.jmp_absolute(self.exit);
@@ -3107,7 +3115,8 @@ fn analyse(shape: &Shape, scratch: &mut Scratch) -> Result<(), Refused> {
 /// their exit indices. `exit` is the address of the common exit of the
 /// trampoline. `host_flags` turns on the forms of H8. The count of
 /// comparisons that became host flags, and the count of lazy conditions
-/// that are inline.
+/// that are inline. `counting`: the code counts (`Jit::counting`).
+#[allow(clippy::too_many_arguments)]
 pub fn emit(
     shape: &Shape,
     exit: u64,
@@ -3115,6 +3124,7 @@ pub fn emit(
     defect: Defect,
     host_flags: bool,
     align_jumps: bool,
+    counting: bool,
     scratch: &mut Scratch,
 ) -> Result<(u64, u64), Refused> {
     analyse(shape, scratch)?;
@@ -3170,6 +3180,7 @@ pub fn emit(
         features,
         defect,
         align_jumps,
+        counting,
         shape,
         lazy: 0,
         all: std::mem::take(&mut scratch.all),
@@ -3242,7 +3253,7 @@ impl Emitter<'_> {
             .iter()
             .filter(|op| inline_access(op, shape.memory).is_some())
             .count();
-        if inlined != 0 {
+        if inlined != 0 && self.counting {
             let inlined = i32::try_from(inlined).map_err(|_| Refused::Size)?;
             self.asm
                 .alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_ACCESSES), inlined);

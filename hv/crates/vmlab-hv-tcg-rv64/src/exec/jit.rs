@@ -135,7 +135,8 @@ pub struct JitCounts {
     pub refused: u64,
     /// Runs of compiled code.
     pub runs: u64,
-    /// Exits through a linked jump or a stub, and hits of the jump cache.
+    /// Exits through a linked jump or a stub, and hits of the jump cache:
+    /// 0 unless the code counts (`Cpu::set_jit_counting`), as `inline`.
     pub chained: u64,
     pub hits: u64,
     /// Misses of the jump cache that the thunk served.
@@ -425,6 +426,11 @@ impl Forms {
             resets: stats.resets,
             ..self.counts
         }
+    }
+
+    /// The blocks compiled from now on count (`Cpu::set_jit_counting`).
+    pub(super) fn count(&mut self) {
+        self.jit.counting = true;
     }
 
     /// Seed the defect of the tests (`Cpu::seed_jit_defect`).
@@ -1134,6 +1140,9 @@ impl<M: Memory> Cpu<M> {
             match Forms::new(&self.memory) {
                 Ok(mut forms) => {
                     forms.seed_defect(self.jit_defect);
+                    if self.jit_counting {
+                        forms.count();
+                    }
                     self.forms = Some(Box::new(forms));
                 }
                 Err(error) => {
