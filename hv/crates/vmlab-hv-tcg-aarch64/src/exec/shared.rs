@@ -769,7 +769,10 @@ impl<M: Memory> Cpu<M> {
     /// and a memory that does not say which code a write ended, or another
     /// memory, has no blocks there.
     fn own_blocks(&self, store: &SharedCode) -> bool {
-        !self.side.by_page || self.memory.host_mapping() != Some(store.memory)
+        self.side.log.is_some()
+            || self.trace.is_some()
+            || !self.side.by_page
+            || self.memory.host_mapping() != Some(store.memory)
     }
 
     fn drop_blocks(&mut self) {

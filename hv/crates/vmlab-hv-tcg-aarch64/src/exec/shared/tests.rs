@@ -767,6 +767,39 @@ fn eight_cpus_go_on_when_the_region_is_full() {
     assert_eq!(halted.state.x(0), BLOCKS as u64);
 }
 
+/// Rule 6 of the card: a CPU that keeps its accesses, as one in lockstep
+/// does, has a cache of its own, from the start or from when it begins to.
+/// The others go on with the store.
+#[test]
+fn a_cpu_that_keeps_its_accesses_has_a_cache_of_its_own() {
+    let machine = Machine::new(3, &[STR_W8_X4, asm::add(0, 0, 1), HVC]);
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    for cpu in &mut cpus {
+        cpu.state.set_x(4, DATA);
+        call(cpu, BASE);
+    }
+    cpus[1].log_accesses(true);
+    call(&mut cpus[1], BASE);
+    assert!(cpus[0].shares_code() && !cpus[1].shares_code());
+    assert_eq!(cpus[1].take_accesses().len(), 1);
+    assert_eq!(cpus[1].state.x(0), 2);
+    assert!(cpus[1].blocks.entries.iter().flatten().count() > 0);
+    let mut late = machine.cpu(2);
+    late.set_jit(false).unwrap();
+    late.set_jit(true).unwrap();
+    late.log_accesses(true);
+    assert!(!late.share_code(&machine.store, 2).unwrap());
+    call(&mut cpus[0], BASE);
+    assert_eq!(cpus[0].state.x(0), 2);
+    assert_eq!(
+        (
+            machine.records(),
+            machine.store.generation.load(Ordering::SeqCst)
+        ),
+        (1, 1)
+    );
+}
+
 /// CPUs whose blocks are compiled in another way do not run each other's.
 #[test]
 fn cpus_of_two_classes_have_blocks_of_their_own() {
