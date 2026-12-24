@@ -54,9 +54,9 @@ use super::super::{Source, Window};
 use super::added::{Added, AddedData, CACHE_DIR, DRIVERKIT_CACHE_DIR, files_of};
 use super::content::{
     BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
-    read_firmlinks, read_template, read_tree, vm_volume,
+    read_firmlinks, read_template, vm_volume,
 };
-use super::files::{FileKind, FileSpec};
+use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
 use super::inplace::{Composed, Made};
 use super::{ContainerSpec, Image, VolumeSpec, reseal};
@@ -88,17 +88,6 @@ pub const ISC_SIZE: u64 = (1 << 30) + (1 << 20);
 /// T1, "Introduction to Apple Silicon": the firmware is kept on the iSC
 /// container).
 pub const SEP_FIRMWARE_PATH: &str = "SFR/current/sep-firmware.img4";
-
-/// Where the Preboot volume holds the files of the App cryptex, Safari
-/// among them (card #3043): the link `System/Cryptexes/App` of the system
-/// volume leads here. A Mac attaches the App image at this folder with a
-/// ticket that Apple signs for one machine, and the model has none. So the
-/// composer writes the files of the image as plain files (the answer of the
-/// operator to question 39, the way of [`super::added`]). It writes no
-/// `cryptex1` folder: with one, the loader of the first process asks for the
-/// ticket and the guest restarts. No check of the guest is turned off, and
-/// the kernel judges each program.
-pub const APP_DIR: &str = "Cryptexes/App";
 
 /// The identifiers of what the composer makes.
 #[derive(Clone, Copy, Debug)]
@@ -137,9 +126,6 @@ pub struct Inputs<'a> {
     /// cache the system volume gains ([`super::added`]; card MC12e, stop
     /// S13); `None` for a system volume that holds its own.
     pub cryptex: Option<&'a dyn Source>,
-    /// The container of the user's App cryptex image, whose files the
-    /// Preboot volume holds under [`APP_DIR`]; `None` writes no such folder.
-    pub app_cryptex: Option<&'a dyn Source>,
     /// The name of the SEP firmware member of the user's image, read
     /// through the caller's reader: the `iSCPreboot` volume holds it as
     /// [`SEP_FIRMWARE_PATH`] (card MC12g, stop S17). `None` leaves the
@@ -462,40 +448,6 @@ fn cache_of<'a, 's>(
     Ok((Added { c: cc, files, time }, left_out))
 }
 
-/// The files of the App cryptex in the container `source`, under
-/// [`APP_DIR`], with the directories above them. A container that has not
-/// one volume, or one with no file, is refused.
-fn app_files(source: &dyn Source) -> Result<Vec<FileSpec>, String> {
-    let c = Container::open(source)?;
-    let volumes = rvolume::volumes(&c)?
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    let [v] = volumes.as_slice() else {
-        return Err(format!(
-            "its container has {} volumes, and the composer reads the files of one",
-            volumes.len()
-        ));
-    };
-    let tree = read_tree(&c, v, v.root_dir(&c), "the image")?;
-    if tree.is_empty() {
-        return Err(format!("volume {} has no files", v.sb.volname));
-    }
-    let mut files = Vec::new();
-    for (at, _) in APP_DIR.match_indices('/') {
-        files.push(FileSpec::dir(&APP_DIR[..at]));
-    }
-    files.push(FileSpec::dir(APP_DIR));
-    files.extend(tree.into_iter().map(|mut f| {
-        f.path = format!("{APP_DIR}/{}", f.path);
-        // A hard link names its file by the path in the same tree.
-        if let FileKind::Link(first) = &mut f.kind {
-            *first = format!("{APP_DIR}/{first}");
-        }
-        f
-    }));
-    Ok(files)
-}
-
 /// The system volume of a composed disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -536,9 +488,6 @@ pub struct Disk<'s> {
     /// How many entries of the system volume's data template the data
     /// volume holds (FB16); zero for a system volume with none.
     pub template_entries: usize,
-    /// How many entries of the Preboot volume come from the App cryptex,
-    /// with the directories above them; zero without one.
-    pub app_entries: usize,
 }
 
 /// The iSC container ([`ISC_SIZE`] bytes in blocks of `block_size`) with
@@ -649,19 +598,13 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         inputs.agent,
         template,
     )?;
-    let mut preboot = preboot_volume(
+    let preboot = preboot_volume(
         PREBOOT_NAME,
         inputs.uuids.preboot,
         group,
         &inputs.boot_objects,
         &mut *read,
     )?;
-    let app = match inputs.app_cryptex {
-        Some(source) => app_files(source).map_err(|e| format!("the App cryptex: {e}"))?,
-        None => Vec::new(),
-    };
-    let app_entries = app.len();
-    preboot.files.extend(app);
     let vm = vm_volume(VM_NAME, inputs.uuids.vm);
 
     let system = System {
@@ -739,7 +682,6 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         group,
         firmlinks,
         template_entries,
-        app_entries,
     })
 }
 

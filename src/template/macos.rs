@@ -515,13 +515,6 @@ pub const OS_MEMBER: &str = "096-63007-081.dmg";
 /// #2793, stop S13; names and sizes in MC12e of `MC6-REPORT.md`).
 pub const OS_CRYPTEX_MEMBER: &str = "096-62994-081.dmg";
 
-/// The member of the restore image that holds the App cryptex, with Safari:
-/// the build identity's `Cryptex1,AppOS`, an APFS container with one sealed
-/// volume and no partition table (`MC2-REPORT.md`, "The boot set"). The
-/// composer writes its files as plain files into [`disk::APP_DIR`] of the
-/// Preboot volume (card #3043).
-pub const APP_CRYPTEX_MEMBER: &str = "096-63034-082.dmg";
-
 /// The size of a macOS template's disk when the definition names none.
 /// The system volume with the dyld shared cache of the OS cryptex on it
 /// does not fit a disk of 20 GiB (card MC12e, measured on the build).
@@ -772,8 +765,7 @@ impl InstallFolder {
 /// system role the composer takes, the OS cryptex's dyld shared cache from
 /// [`INSTALL_CRYPTEX`], the root hash file from [`INSTALL_ROOT_HASH`], and
 /// the boot set from `plan.boot_dir`. `plan.os_member` and
-/// `plan.cryptex_member` are not read: the folder names its files. It holds
-/// no App cryptex, so the disk has no Safari.
+/// `plan.cryptex_member` are not read: the folder names its files.
 pub fn compose_install(
     folder: &InstallFolder,
     plan: &DiskPlan<'_>,
@@ -792,7 +784,6 @@ pub fn compose_install(
         &container,
         &root_hash,
         Some((INSTALL_CRYPTEX, &cryptex)),
-        None,
         &DiskPlan {
             os_member: INSTALL_OS_MEMBER,
             ..*plan
@@ -836,7 +827,6 @@ pub fn prepare_install(
             boot_dir: &dest,
             os_member: INSTALL_OS_MEMBER,
             cryptex_member: None,
-            app_cryptex_member: None,
             agent,
             size,
             work,
@@ -870,8 +860,6 @@ pub struct Composed {
     /// The files of the cryptex's cache directory left out, each by its
     /// name and the reason.
     pub cache_left_out: Vec<String>,
-    /// How many entries the Preboot volume gained from the App cryptex.
-    pub app_entries: usize,
 }
 
 /// The inputs of [`compose_disk`] that are not the restore image.
@@ -885,9 +873,6 @@ pub struct DiskPlan<'a> {
     /// The member that holds the OS cryptex, whose dyld shared cache the
     /// system volume gains; `None` for an image without one.
     pub cryptex_member: Option<&'a str>,
-    /// The member that holds the App cryptex, whose files the Preboot
-    /// volume gains; `None` for an image without one.
-    pub app_cryptex_member: Option<&'a str>,
     /// The agent binary for `aarch64-apple-darwin` (MC13).
     pub agent: &'a [u8],
     /// The disk's size in bytes.
@@ -1032,36 +1017,15 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
             ))
         }
     };
-    // The App cryptex, taken out the same way.
-    let app_path = plan.work.join("app-cryptex.img");
-    let app_file = match plan.app_cryptex_member {
-        None => None,
-        Some(name) => {
-            let m = dir.iter().find(|m| m.name == name).with_context(|| {
-                format!("the restore image has no {name} (the App cryptex), which holds Safari")
-            })?;
-            let mut again = File::open(ipsw)
-                .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
-            extract(&mut again, m, &app_path)?;
-            Some((
-                name,
-                File::open(&app_path).with_context(|| format!("reading {}", app_path.display()))?,
-            ))
-        }
-    };
     let composed = compose_container(
         &container,
         &root_hash,
         cryptex_file.as_ref().map(|(name, file)| (*name, file)),
-        app_file.as_ref().map(|(name, file)| (*name, file)),
         plan,
         out,
     );
     if cryptex_file.is_some() {
         std::fs::remove_file(&cryptex_path).ok();
-    }
-    if app_file.is_some() {
-        std::fs::remove_file(&app_path).ok();
     }
     composed
 }
@@ -1069,14 +1033,12 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
 /// The common half of [`compose_disk`] and [`compose_install`]: the disk
 /// composed from the user's `container` (the one that holds the system
 /// volume), the root hash file `root_hash` (its path on the Preboot volume
-/// and its bytes), the OS cryptex `cryptex` and the App cryptex `app` (each
-/// its name for the words and the file), and the boot set of `plan`,
-/// written to `out`.
+/// and its bytes), the OS cryptex `cryptex` (its name for the words and
+/// the file), and the boot set of `plan`, written to `out`.
 fn compose_container(
     container: &dyn vmlab_hv_firmware::apple::apfs::Source,
     root_hash: &(String, Vec<u8>),
     cryptex: Option<(&str, &File)>,
-    app: Option<(&str, &File)>,
     plan: &DiskPlan<'_>,
     out: &Path,
 ) -> Result<Composed> {
@@ -1087,22 +1049,12 @@ fn compose_container(
                 .map_err(|e| anyhow::anyhow!("{name} (the OS cryptex): {e}"))?,
         ),
     };
-    let app = match app {
-        None => None,
-        Some((name, file)) => Some(
-            disk::user_container(file)
-                .map_err(|e| anyhow::anyhow!("{name} (the App cryptex): {e}"))?,
-        ),
-    };
     let inputs = disk::Inputs {
         container,
         firmlinks: None,
         boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
         cryptex: cryptex
-            .as_ref()
-            .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
-        app_cryptex: app
             .as_ref()
             .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
         // The SEP firmware of the boot set, which the guest loads from
@@ -1143,7 +1095,6 @@ fn compose_container(
         preboot_dir: content::group_dir(composed.group),
         cache: composed.system.cache.clone(),
         cache_left_out: composed.system.cache_left_out.clone(),
-        app_entries: composed.app_entries,
     })
 }
 
@@ -1157,7 +1108,6 @@ pub fn prepare_from(
     set: &[BootFile],
     os_member: &str,
     cryptex_member: Option<&str>,
-    app_cryptex_member: Option<&str>,
     agent: &[u8],
     size: u64,
     work: &Path,
@@ -1184,7 +1134,6 @@ pub fn prepare_from(
             boot_dir: &dest,
             os_member,
             cryptex_member,
-            app_cryptex_member,
             agent,
             size,
             work,
@@ -1207,13 +1156,6 @@ fn prepared(composed: Composed, boot_dir: &Path, disk: PathBuf, log: &dyn Fn(Str
         log(format!(
             "macos-m1: files of the OS cryptex's dyld shared cache directories left out: {}\n",
             composed.cache_left_out.join(", ")
-        ));
-    }
-    if composed.app_entries > 0 {
-        log(format!(
-            "macos-m1: the Preboot volume holds the files of the App cryptex: {} entries in {}\n",
-            composed.app_entries,
-            disk::APP_DIR
         ));
     }
     Prepared {
@@ -1271,7 +1213,6 @@ pub fn prepare(
         &BOOT_SET,
         OS_MEMBER,
         Some(OS_CRYPTEX_MEMBER),
-        Some(APP_CRYPTEX_MEMBER),
         &agent.bytes,
         def.disk.unwrap_or(DEFAULT_DISK),
         work,
@@ -1815,7 +1756,6 @@ pub(crate) mod tests {
             &set,
             OS_MEMBER,
             Some(CRYPTEX),
-            None,
             b"agent",
             3 << 30,
             &work,
@@ -1863,7 +1803,6 @@ pub(crate) mod tests {
             &set,
             OS_MEMBER,
             Some("no-such-cryptex.dmg"),
-            None,
             b"agent",
             3 << 30,
             &work,
@@ -1873,127 +1812,6 @@ pub(crate) mod tests {
         let err = format!("{err:#}");
         assert!(
             err.contains("no-such-cryptex.dmg") && err.contains("OS cryptex"),
-            "{err}"
-        );
-    }
-
-    /// Card #3043: with an App cryptex member the build writes the files of
-    /// that image as plain files into `Cryptexes/App` of the Preboot volume,
-    /// with their modes, links and attributes, and writes no `cryptex1`
-    /// folder. It leaves no copy of the member in the work directory, and
-    /// refuses an image without it by its name.
-    #[test]
-    fn the_build_puts_the_files_of_the_app_cryptex_on_the_preboot_volume() {
-        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
-        use vmlab_hv_firmware::apple::apfs::write::files::{FileSpec, XattrSpec};
-        use vmlab_hv_firmware::apple::apfs::write::{ContainerSpec, VolumeSpec, gpt, write};
-        use vmlab_hv_firmware::apple::apfs::{Source, check, container::Container};
-
-        const APP: &str = "made-up-app.dmg";
-        const PROGRAM: &str = "System/Applications/Made.app/Made";
-        let body: Vec<u8> = (0..70_000u32).map(|n| (n * 5 + 1) as u8).collect();
-        let mut program = FileSpec::with_data(PROGRAM, &body);
-        program.mode = 0o755;
-        program.xattrs = vec![XattrSpec::new("dev.vmlab.made-up", b"value")];
-        let image = write(&ContainerSpec {
-            block_size: 4096,
-            block_count: (8 << 20) / 4096,
-            uuid: [7; 16],
-            volumes: vec![VolumeSpec {
-                files: vec![
-                    FileSpec::dir("System"),
-                    FileSpec::dir("System/Applications"),
-                    FileSpec::dir("System/Applications/Made.app"),
-                    program,
-                    FileSpec::link("System/Applications/Made.app/Same", PROGRAM),
-                    FileSpec::symlink("System/Applications/Current.app", "Made.app"),
-                ],
-                ..VolumeSpec::new("made-up app", 0, [8; 16])
-            }],
-            time: 1_700_000_000_000_000_000,
-            crypto_sw: false,
-        })
-        .unwrap();
-        let mut app = vec![0; image.size() as usize];
-        image.read_at(0, &mut app).unwrap();
-
-        let bodies = bodies();
-        let set = made_up_set(&bodies);
-        let dir = tempfile::tempdir().unwrap();
-        let ipsw = dir.path().join("restore.ipsw");
-        std::fs::write(
-            &ipsw,
-            made_up_ipsw_with(&bodies, &set, &os_image(), true, &[(APP, &app)]),
-        )
-        .unwrap();
-        let work = dir.path().join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        let build = |member: &str, log: &dyn Fn(String)| {
-            prepare_from(
-                &ipsw,
-                &set,
-                OS_MEMBER,
-                None,
-                Some(member),
-                b"agent",
-                3 << 30,
-                &work,
-                log,
-            )
-        };
-        let lines = std::cell::RefCell::new(String::new());
-        let prepared = build(APP, &|line| lines.borrow_mut().push_str(&line)).unwrap();
-        // The six entries of the image and the two directories above them.
-        assert!(
-            lines.borrow().contains("8 entries in Cryptexes/App"),
-            "{}",
-            lines.borrow()
-        );
-        assert!(!work.join("app-cryptex.img").exists());
-
-        let file = File::open(&prepared.disk).unwrap();
-        let parts = gpt::partitions(&file, 4096).unwrap();
-        let part = Window {
-            inner: &file,
-            offset: parts[0].offset(4096),
-            len: parts[0].len(4096),
-        };
-        let report = check::check(&part);
-        assert!(report.accepted(), "{report}");
-        let c = Container::open(&part).unwrap();
-        let preboot = rvolume::volumes(&c)
-            .unwrap()
-            .into_iter()
-            .map(Result::unwrap)
-            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_PREBOOT)
-            .unwrap();
-        let at = |path: &str| {
-            preboot
-                .lookup(&c, &format!("{}/{path}", disk::APP_DIR))
-                .unwrap()
-        };
-        let id = at(PROGRAM);
-        assert!(preboot.read_file(&c, id).unwrap() == body);
-        assert_eq!(preboot.inode(&c, id).unwrap().mode & 0o7777, 0o755);
-        assert!(
-            preboot
-                .xattrs(&c, id)
-                .unwrap()
-                .iter()
-                .any(|(name, value)| name == b"dev.vmlab.made-up" && value == b"value")
-        );
-        assert_eq!(at("System/Applications/Made.app/Same"), id);
-        let link = preboot
-            .inode(&c, at("System/Applications/Current.app"))
-            .unwrap();
-        assert_eq!(link.mode & rvolume::S_IFMT, rvolume::S_IFLNK);
-        let group = &prepared.preboot_dir;
-        assert!(preboot.lookup(&c, &format!("{group}/restore")).is_ok());
-        assert!(preboot.lookup(&c, &format!("{group}/cryptex1")).is_err());
-
-        let err = format!("{:#}", build("no-such-app.dmg", &|_| {}).unwrap_err());
-        assert!(
-            err.contains("no-such-app.dmg") && err.contains("App cryptex"),
             "{err}"
         );
     }
@@ -2224,18 +2042,8 @@ pub(crate) mod tests {
             let work = dir.path().join("work");
             std::fs::create_dir_all(&work).unwrap();
             let size = (3 << 30) + (2 << 20);
-            let prepared = prepare_from(
-                &ipsw,
-                &set,
-                OS_MEMBER,
-                None,
-                None,
-                &agent,
-                size,
-                &work,
-                &|_| {},
-            )
-            .unwrap();
+            let prepared =
+                prepare_from(&ipsw, &set, OS_MEMBER, None, &agent, size, &work, &|_| {}).unwrap();
 
             // F4: the boot set is beside the disk, and the seal keeps it.
             let staging = work.join("staging");
@@ -2354,7 +2162,6 @@ pub(crate) mod tests {
             &set,
             OS_MEMBER,
             None,
-            None,
             b"agent",
             3 << 30,
             dir.path(),
@@ -2376,7 +2183,6 @@ pub(crate) mod tests {
             &ipsw,
             &set,
             "no-such.dmg",
-            None,
             None,
             b"agent",
             3 << 30,
@@ -2556,7 +2362,6 @@ pub(crate) mod tests {
             &BOOT_SET,
             OS_MEMBER,
             Some(OS_CRYPTEX_MEMBER),
-            Some(APP_CRYPTEX_MEMBER),
             &agent,
             DEFAULT_DISK,
             &work,

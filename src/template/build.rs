@@ -2940,7 +2940,6 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
                 &set,
                 OS_MEMBER,
                 None,
-                None,
                 &agent,
                 def.disk.unwrap(),
                 work,
