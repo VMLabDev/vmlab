@@ -1669,6 +1669,20 @@ impl Virt {
         }
     }
 
+    /// The guest sleeps with its RAM kept. The system counter of an Apple M1
+    /// goes on: XNU calls it a clock that ticks during sleep
+    /// (`HAS_CONTINUOUS_HWCLOCK` of `pexpert/arm64/H13.h`), and takes the
+    /// time asleep from it at the wake (`clock_wakeup_calendar_hwclock` of
+    /// `osfmk/kern/clock.c`; card #3118). Its watchdog stands still. Every
+    /// other machine stops its clock.
+    pub(crate) fn clock_sleeps(&self) {
+        let Some(apple) = &self.apple else {
+            return self.clock_running(false);
+        };
+        self.clock.set_running(true);
+        apple.watchdog_stopped(true);
+    }
+
     /// Start each secondary CPU of a spin table whose release address is
     /// no longer 0. It starts in the stub, which reads the address and goes
     /// there: the wait of the stub is done here, parked, and not as a loop
@@ -1741,6 +1755,7 @@ impl Virt {
     /// at its reset address, and starts the others itself.
     pub(crate) fn wake(&self, shared: &VmShared) {
         if let Some(apple) = &self.apple {
+            apple.watchdog_stopped(false);
             self.start_cpu(shared, 0, apple.wake());
         }
     }

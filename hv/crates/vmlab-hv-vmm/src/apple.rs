@@ -1724,6 +1724,12 @@ impl Peripherals {
         self.sleep.lock().armed() && on.contains(&true) && on.iter().enumerate().all(down)
     }
 
+    /// The counters of the watchdog stand still while the machine sleeps
+    /// (card #3118).
+    pub(crate) fn watchdog_stopped(&self, stopped: bool) {
+        self.wdt.lock().set_stopped(stopped);
+    }
+
     /// Whether a device behind a type C port wakes the sleeping machine
     /// (card #3095), and the guest left that source on.
     pub(crate) fn usb_wakes(&self) -> bool {
