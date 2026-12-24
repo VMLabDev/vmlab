@@ -175,11 +175,11 @@ impl Body {
         // The longest list of a block, so two go in one step: a place has
         // 17 bits, and a register slot takes fewer than 15.
         let output = |(register, from): &(u32, Place)| place(from) << 15 | u64::from(*register);
-        let mut pairs = self.leave_outputs.chunks_exact(2);
-        for pair in &mut pairs {
-            mix(output(&pair[0]) << 32 | output(&pair[1]));
+        let (pairs, last) = self.leave_outputs.as_chunks::<2>();
+        for [first, second] in pairs {
+            mix(output(first) << 32 | output(second));
         }
-        for last in pairs.remainder() {
+        for last in last {
             mix(output(last));
         }
         for slot in &self.constants {
