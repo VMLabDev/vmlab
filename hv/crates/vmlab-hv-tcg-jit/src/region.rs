@@ -295,24 +295,35 @@ impl Region {
         self.parts[self.current].end = offset + code.len();
     }
 
-    /// Write `bytes` over code of the region at `address`: a jump that is
-    /// linked or unlinked (DESIGN.md H5). Only the thread that runs the
-    /// code of the region writes it, and never while that code runs.
+    /// Write the displacement of a jump over the four bytes at `address`: a
+    /// jump that is linked or unlinked (DESIGN.md H5). It is one store. When
+    /// the bytes are inside eight aligned bytes (`asm::inside_eight`), a CPU
+    /// that runs the jump meanwhile takes the old way or the new one (card
+    /// #3130; AMD64 Architecture Programmer's Manual, volume 2, section
+    /// 7.6.1). Today only the thread that runs the code of the region
+    /// writes it, and never while that code runs.
     ///
     /// # Panics
     /// When the bytes are not inside the code in use of one part.
-    pub fn patch(&mut self, address: u64, bytes: &[u8]) {
+    pub fn patch(&mut self, address: u64, displacement: i32) {
         let start = self.exec as u64;
         let offset = address.wrapping_sub(start) as usize;
         let inside = self.part_at(offset).is_some_and(|index| {
             let part = &self.parts[index];
-            (part.start..=part.end).contains(&offset) && offset + bytes.len() <= part.end
+            (part.start..=part.end).contains(&offset) && offset + 4 <= part.end
         });
         assert!(inside, "a patch outside the code in use");
         // SAFETY: the bytes are inside the writable view (checked above),
-        // and no code of the region runs while the owner patches it.
+        // which only the owner writes. An `asm!`, because the place is not
+        // always at a multiple of 4, and Rust has no other store of four
+        // bytes there that is sure to be one instruction.
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.write.add(offset), bytes.len());
+            std::arch::asm!(
+                "mov dword ptr [{at}], {displacement:e}",
+                at = in(reg) self.write.add(offset),
+                displacement = in(reg) displacement,
+                options(nostack, preserves_flags),
+            );
         }
     }
 
@@ -437,7 +448,7 @@ mod tests {
         assert_eq!(region.next(1024), Some(first));
         for (at, generation) in &blocks[1..] {
             assert_eq!(region.generation_of(*at), Some(*generation));
-            region.patch(*at, &[0xcc]);
+            region.patch(*at, 0);
         }
         // The trampoline is of no part.
         assert_eq!(region.generation_of(at), None);
