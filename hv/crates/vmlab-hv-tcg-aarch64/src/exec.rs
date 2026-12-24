@@ -4224,8 +4224,15 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
 
 /// The access of the state that compiled code makes in place of a call of
 /// the ordered helper `helper`, whose first argument is the constant
-/// `argument` (card #3123): a load of the word that `READ_WORD` reads.
+/// `argument` (card #3123): a load of the word that `READ_WORD` reads, and
+/// the bits that `MASK_INTERRUPTS` sets.
 fn state_access(helper: &'static Helper, argument: Option<u128>) -> Option<jit::StateAccess> {
+    if std::ptr::eq(helper, &stored::MASK_INTERRUPTS) {
+        return Some(jit::StateAccess::SetBits {
+            offset: stored::DAIF,
+            bits: argument? as u8 & 15,
+        });
+    }
     if !std::ptr::eq(helper, &stored::READ_WORD) {
         return None;
     }
@@ -10159,6 +10166,68 @@ mod tests {
         assert!(inside > 100 && trapped > 20, "{inside} and {trapped}");
     }
 
+    /// Card #3123, G823: `MSR DAIFSet` with every immediate, at EL0, EL1 and
+    /// EL2, guarded and not, does in a block what the loop does: PSTATE.DAIF,
+    /// or at EL0 the trap that SCTLR.UMA asks. Above EL0 the block goes on,
+    /// in compiled code too, and the bits are set at the place of the
+    /// instruction: the `MRS DAIF` before it reads the old ones, the one
+    /// after it the new ones, and the syscall saves them.
+    #[test]
+    fn a_daifset_in_a_block_masks_and_traps_as_the_loop_does() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..16u32).map(move |round| (el, round))) {
+                let state = register_state(model, el, round.into(), &mut random);
+                let immediate = round as u8;
+                // msr daifset, #immediate.
+                let set = 0xd503_40df | round << 8;
+                let at = format!("{} at EL{el}, round {round}", model.name);
+                let mut block = cpu(&[set]);
+                let mut looped = cpu(&[set]);
+                block.replace_state(state.clone());
+                looped.replace_state(state.clone());
+                block.step().unwrap();
+                let field = PstateField::DaifSet;
+                looped
+                    .trap(BASE, Trap::MsrPstate { field, immediate })
+                    .unwrap();
+                block.state.retired = 0;
+                assert_eq!(block.taken, looped.taken, "{at}");
+                assert!(block.state == looped.state, "{at}: the states differ");
+                if el == 0 {
+                    continue;
+                }
+                assert_eq!(looped.taken, None, "{at}");
+                // mrs x0, daif ; msr daifset ; mrs x1, daif ; b .
+                let words = [mrs(0, "DAIF"), set, mrs(1, "DAIF"), 0x1400_0000];
+                for runner in [Runner::Jit, Runner::Checked] {
+                    let mut cpu = cpu(&words);
+                    runner.apply(&mut cpu);
+                    cpu.replace_state(state.clone());
+                    assert_eq!(cpu.run(100), Stop::Budget, "{at}, {runner:?}");
+                    let (old, new) = (u64::from(state.daif), u64::from(state.daif | immediate));
+                    assert_eq!(
+                        (cpu.state.x(0), cpu.state.x(1)),
+                        (old << 6, new << 6),
+                        "{at}"
+                    );
+                    assert_eq!(u64::from(cpu.state.daif), new, "{at}");
+                    assert_eq!(
+                        cpu.jit_counts().terminal_returns.iter().sum::<u64>(),
+                        0,
+                        "{at}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Card #3123, G822: `DC ZVA` in a loop is one block of compiled code,
     /// which asks the thunk for the first block of a page alone.
     #[test]
@@ -10292,7 +10361,7 @@ mod tests {
             let line = lines.iter().find(|line| line.0 == name);
             line.unwrap_or_else(|| panic!("{name} in {lines:?}"))
         };
-        for name in ["MRS CNTVCT_EL0", "MSR DAIF that unmasks", "MSR DaifSet #2"] {
+        for name in ["MRS CNTVCT_EL0", "MSR DAIF that unmasks"] {
             let &(_, el, thunk, by_loop) = of(name);
             assert_eq!((el, thunk + by_loop), (1, 100), "{lines:?}");
             assert!(thunk >= 98, "{lines:?}");
@@ -10301,7 +10370,8 @@ mod tests {
             *of("MRS S3_0_C15_C0_0"),
             ("MRS S3_0_C15_C0_0".into(), 1, 0, 100)
         );
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        // `MSR DAIFSet` ends no block above EL0 (G823).
+        assert_eq!(lines.len(), 3, "{lines:?}");
         // A machine starts a CPU with a new state, and the counts go on.
         cpu.replace_state(cpu.state.clone());
         assert!(cpu.asked().is_some(), "a new state keeps the counts");

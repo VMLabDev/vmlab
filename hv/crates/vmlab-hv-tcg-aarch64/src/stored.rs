@@ -164,6 +164,26 @@ fn read_word(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128
     results[0] = word.read(state).into();
 }
 
+fn mask_interrupts(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
+    let state = context
+        .downcast_mut::<State>()
+        .expect("the context of an aarch64 helper is the state");
+    state.daif |= args[0] as u8 & 15;
+    results.fill(0);
+}
+
+/// The ordered helper of `MSR DAIFSet, #imm` above EL0 (card #3123, G823):
+/// it sets the bits of its argument in PSTATE.DAIF. No interrupt becomes due
+/// by it, and no part of the context of a block changes. Its result is
+/// unused.
+pub static MASK_INTERRUPTS: Helper = Helper {
+    name: "pstate_daif_set",
+    args: 1,
+    results: 1,
+    effects: Effects::READS_STATE.union(Effects::WRITES_STATE),
+    function: HelperFn::Ordered(mask_interrupts),
+};
+
 /// The ordered helper that reads the word that its argument names. A
 /// register that a guest reads often, as TPIDR_EL1 for every per-CPU
 /// variable of a kernel, then does not end its block.

@@ -9,7 +9,7 @@
 //! slots: the hints, the barriers, and NZCV, FPCR and FPSR. An `MRS` of a
 //! register that is a stored word, such as TPIDR_EL1, stays in the block
 //! too, as an ordered helper call (R10) that compiled code makes a load of
-//! (`crate::stored`, card #3123).
+//! (`crate::stored`, card #3123), and so does `MSR DAIFSet` above EL0.
 //!
 //! Sources read (DESIGN.md "Sources"):
 //! - S1: the generated tables, for the records, their fields and the PSTATE
@@ -325,6 +325,13 @@ pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lif
         0b000_101 => PstateField::SpSel,
         0b011_001 => PstateField::Ssbs,
         0b011_010 => PstateField::Dit,
+        // Above EL0 nothing traps it, and it makes no interrupt due: the
+        // block goes on (card #3123). At EL0 it asks SCTLR.UMA.
+        0b011_110 if b.context().el != 0 => {
+            let bits = b.imm(64, u64::from(f.imm) & 15);
+            b.call_ordered(64, &stored::MASK_INTERRUPTS, &[bits]);
+            return Lifted::Next;
+        }
         0b011_110 => PstateField::DaifSet,
         0b011_111 => PstateField::DaifClr,
         _ => return undefined(b),

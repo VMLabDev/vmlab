@@ -123,6 +123,9 @@ pub enum StateAccess {
     /// Load `bytes` (1, 2, 4 or 8), zero-extended and shifted left by
     /// `shift`, into the one word that the effect writes.
     Load { offset: i32, bytes: u8, shift: u8 },
+    /// Set `bits` of the byte. The word that the effect writes, which
+    /// nothing reads, gets no value.
+    SetBits { offset: i32, bits: u8 },
 }
 
 /// A pure helper call whose words go to the function in the argument
@@ -1303,7 +1306,14 @@ impl Emitter<'_> {
                 self.define(*result, reads, at);
                 true
             }
-            (StateAccess::Load { .. }, _) => false,
+            (StateAccess::SetBits { offset, bits }, [result])
+                if self.next_use(*result, at).is_none() =>
+            {
+                self.asm.or_byte_imm(Rm::Mem(R15, offset), bits);
+                self.define(*result, reads, at);
+                true
+            }
+            _ => false,
         }
     }
 
