@@ -215,7 +215,7 @@ PS
 
   h2 "The machine is suspended"
   code text { source = <<'MSG'
-{machine} is suspended: the guest went to sleep (ACPI S3) and nothing in it answers until it is woken
+{machine} is suspended: the guest went to sleep and nothing in it answers until it is woken
 MSG
   }
   p <<DOC
@@ -231,6 +231,11 @@ MSG
     sleeping at all, set `prevent_sleep = true` on the `vm` block, or turn
     the guest's own sleep timer off. Template builds already run with
     `prevent_sleep` on.
+  DOC
+  p <<DOC
+    A macOS guest on the M1 machine sleeps in the same way. One key, one
+    move of the pointer or `vmlab vm start` wakes it and brings its picture
+    back.
   DOC
 
   h2 "A copy failed because the file channel went silent"

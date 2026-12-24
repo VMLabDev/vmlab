@@ -1159,22 +1159,30 @@ impl VmShared {
             SleepState::S4 | SleepState::S5 => {
                 self.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown))
             }
-            SleepState::S3 => self.suspend_guest(),
+            SleepState::S3 => {
+                self.suspend_guest_when(|| true);
+            }
         }
         Some(sleep)
     }
 
-    /// The guest went to sleep with its RAM kept; emits `suspend`.
-    pub(crate) fn suspend_guest(&self) {
+    /// The guest of a running machine went to sleep with its RAM kept, when
+    /// `down` says so; emits `suspend`. `down` takes off what the sleep
+    /// takes off, with the state locked: no pause comes between that and the
+    /// state, or a later resume would find a running machine with nothing
+    /// that runs or wakes (card #3105).
+    pub(crate) fn suspend_guest_when(&self, down: impl FnOnce() -> bool) -> bool {
         let mut state = self.state.lock();
-        if *state == RunState::Running {
-            *state = RunState::Suspended;
-            drop(state);
-            self.clock_running(false);
-            self.kick_all();
-            self.state_cv.notify_all();
-            self.emit(Event::Suspend);
+        if *state != RunState::Running || !down() {
+            return false;
         }
+        *state = RunState::Suspended;
+        drop(state);
+        self.clock_running(false);
+        self.kick_all();
+        self.state_cv.notify_all();
+        self.emit(Event::Suspend);
+        true
     }
 
     /// A device of the machine wakes the sleeping guest; emits `wakeup`.

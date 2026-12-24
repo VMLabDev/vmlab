@@ -1572,6 +1572,8 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The timer that powers the chip down, and what wakes it (card #3095).
     sleep: Arc<Mutex<SystemSleep>>,
+    /// The PMIC, whose alarm wakes a sleeping machine (card #3105).
+    pmic: Arc<Mutex<Pmic>>,
     /// The reset address that the boot stage gives every CPU, locked (B5,
     /// card #2755).
     boot_rvbar: u64,
@@ -1734,10 +1736,39 @@ impl Peripherals {
             })
     }
 
-    /// Wake the sleeping machine for the host (card #3095), as its power
-    /// button does through the SMC: whatever the guest masked. It gives the
-    /// reset address of the first CPU, which starts there.
+    /// Whether the alarm of the PMIC's clock wakes the sleeping machine (card
+    /// #3105), and the guest left that source on.
+    pub(crate) fn alarm_wakes(&self) -> bool {
+        self.pmic.lock().alarm_fires() && self.sleep.lock().wake(s2r::SOURCE_ALARM)
+    }
+
+    /// Press and release Shift on the USB keyboard, for a wake that a person
+    /// asked the host for (card #3105). The 13.5 guest turns its display on
+    /// after a wake only when an input report follows.
+    fn press_key(&self) {
+        for xhci in self.xhci.iter().take(self.typec.len()) {
+            let mut xhci = xhci.lock();
+            if xhci.has_keyboard() {
+                for down in [true, false] {
+                    if let Err(e) = xhci.inject_key("shift", down) {
+                        log::warn!("apple: the key of the wake: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The machine wakes. When no device woke it, the host did (card #3095):
+    /// with a key, or through the SMC, as the power button does, when there
+    /// is no keyboard or the guest left its wake off, and that works
+    /// whatever the guest masked. It gives the reset address of the first
+    /// CPU, which starts there.
     pub(crate) fn wake(&self) -> u64 {
+        let host = self.sleep.lock().armed();
+        if host {
+            self.press_key();
+            self.usb_wakes();
+        }
         let mut sleep = self.sleep.lock();
         if sleep.armed() && !sleep.wake(s2r::SOURCE_SMC) {
             log::warn!("apple: the guest masked the wake of the SMC");
@@ -5088,7 +5119,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     };
     let mut smc = Asc::smc(
         format!("apple/smc@{:x}", map::SMC),
-        Smc::new(sram, map::SMC_SRAM, pmic),
+        Smc::new(sram, map::SMC_SRAM, pmic.clone()),
         smc_dma,
     );
     smc.mailbox().set_irqs(std::array::from_fn(|n| {
@@ -5439,6 +5470,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             typec,
             cores: cores.clone(),
             sleep,
+            pmic,
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,
