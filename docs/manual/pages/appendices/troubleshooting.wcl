@@ -215,7 +215,7 @@ PS
 
   h2 "The machine is suspended"
   code text { source = <<'MSG'
-{machine} is suspended: the guest went to sleep (ACPI S3) and nothing in it answers until it is woken
+{machine} is suspended: the guest went to sleep and nothing in it answers until it is woken
 MSG
   }
   p <<DOC
