@@ -132,6 +132,12 @@ pub type ReadObject<'a> = &'a mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, Str
 /// file of the restore image (FB8, *from memory*).
 pub const RESTORE_DIR: &str = "restore";
 
+/// The directory of the cryptexes under the group's directory, and in it the
+/// ticket that covers them for the board of the machine (`j274ap`): the
+/// names an install of macOS 13 gives them (cards #3043 and #3092).
+pub const CRYPTEX_DIR: &str = "cryptex1/current";
+pub const BOARD_TICKET: &str = "cryptex1/current/apticket.j274ap.im4m";
+
 /// The boot objects of the files `members` of the restore image, each at
 /// its own path under [`RESTORE_DIR`] (FB8).
 pub fn restore_objects<'a>(members: impl IntoIterator<Item = &'a str>) -> Vec<BootObject> {

@@ -377,6 +377,7 @@ DP1 may start it for its breakpoints (MQ11).
   | V3ac | `pre-loaded`, `running`, `segment-names` and `segment-ranges` on `/arm-io/dcp/iop-dcp-nub` and `/arm-io/dcpext/iop-dcpext-nub`, the nubs of the two display coprocessors | Display YC7 (card #2804, stop D1): RTBuddy of the 13.5 kernel starts the DCP's driver and never its mailbox without them, and with `pre-loaded` alone it panics where it takes the firmware over | Ours, marked TR: the names are those of V3z, which rest on the J293's nub of the ANS2; T2 m1n1 reserves the DCP's firmware from `segment-ranges` of the nub. 1 as a 32-bit integer for the two flags; the segments are 1 and 2 pages of zeros for each DCP that the boot stage keeps in IbootMemory (`DCP_FIRMWARE_PAGES`) and maps from bus address 0 of stream 0 of the DCP's DART. No Apple firmware runs (KX2). |
   | V3ad | The GPU's operating points on `/arm-io/sgx`: `perf-states`, `perf-state-count`, `perf-state-table-count` and `gpu-num-perf-states` | GPU YC4 (card #2806, stop G2): a trace of the 13.5 kernel shows Apple's GPU driver asking `sgx` for `gpu-num-perf-states`, `perf-state-table-count`, `perf-states` and `perf-states-sram`, loading one entry of the table more than that count, and panicking in its firmware's setup where its base state is past the count. The file of the J274 holds a table of zeros and a count below the base state, which is 3 where the tree has no `gpu-perf-base-pstate` (T2, `proxyclient/m1n1/agx/initdata.py`) | Ours, in the form **read on the J293** (card #2806, counts and sizes only): `perf-states` of 8 bytes for each point (T2's `struct perf_state`, a frequency in Hz and a voltage in mV), `perf-state-count` the count of points, `gpu-num-perf-states` one less (the first point is the GPU off), `perf-state-table-count` 1, and neither `perf-states-sram` nor `gpu-perf-base-pstate`. The points are the seven of the m1n1 path (`apple::GPU_PERF_STATES`), measured on no chip. Written where the machine has the GPU (`macos_tree::gpu_perf_states`). |
   | V3ae | The nub of the GPU's coprocessor as iBoot leaves it: `pre-loaded`, `segment-names` and `segment-ranges` on `/arm-io/gfx-asc/iop-gfx-nub` | GPU YC4 (card #2806, stop G3): the 13.5 firmware kext of the GPU panics at its start because the firmware "was not loaded by iBoot"; with `pre-loaded` alone RTBuddy fails a check in its load of the firmware; with the three it resumes the coprocessor | Ours, in the form **read on the J293** (card #2806, names and sizes only): `pre-loaded` of 4 bytes with the value 1, the names and the 64 bytes of ranges that V3x writes on `gfx-asc`, and no `running`. Written where the machine has the GPU and the tree has the nub. No Apple firmware runs (KX2, ST6): the CPU that RTBuddy starts is the model's. **Every machine under a kernel collection has the GPU's `sgx` and coprocessor** (GPU YC4b, card #2829, stop G7), with or without `gpu = "agx"`: the fills of V3w, V3x, V3ad and V3ae never looked at the description, so without the device RTBuddy started a coprocessor that was not there, waited 20 s and panicked. Without `gpu = "agx"` the firmware model has the renderer that draws nothing and opens no host device. |
+  | V3af | Reduced Security with the board's cryptex ticket: `lp-smb0` and `lp-spih` in `/chosen/asmb` | Question 42 of card #3092, answered by the operator on 2026-12-24; T1 and the Apple Platform Security guide, pages 37 and 42 (a Mac in Reduced Security takes the ticket for a board, and the kernel compares the hash of the ticket); T3 (`bsd/kern/kern_csr.c`: a boolean of the node is a 32-bit integer) | Written only for a machine whose disk has the board's ticket of the user's 13.5 restore image (`macos_tree::Inputs::cryptex_ticket`): 1 as a 32-bit integer, and the SHA-384 of the ticket file, computed from the disk at each start. A disk without the ticket gets neither. See the decision below. |
 
 - **V3q, the decision (Q8 of `MC6-REPORT.md`, answered O2).** On
   2026-12-17 the operator answered Q8 with O2, in the narrowed form that
@@ -387,13 +388,31 @@ DP1 may start it for its breakpoints (MQ11).
   - The value is ours and is marked TR. It is not taken from any Apple
     file.
   - No policy property is written: not `lp-smb0` or `lp-smb1`, not
-    `lp-spih`. No other manifest property is written.
+    `lp-spih`. No other manifest property is written (V3af below
+    changed this for `lp-smb0` and `lp-spih` on 2026-12-24.)
   - ST3 and ST5 stay as they are. The decision allows this one value and
     no setting whose purpose is to turn a check of the guest off. The
     check of B4 is ahead and is untouched, and MQ7 stays open.
 
   The row is `macos_tree::FILLS` V3q, and two tests hold the table and a
   filled made-up tree to the constraints.
+- **V3af, the decision (question 42 of card #3092).** On 2026-12-24 the
+  operator answered: "Yes, Reduced Security with the ticket from the
+  restore image: nothing is asked of Apple and nothing leaves the host."
+  This changes the constraint of V3q on policy properties for two names:
+  - The boot stage writes `lp-smb0` and `lp-spih`, and only for a disk that
+    has the board's ticket. The ticket is the one of the restore image,
+    unchanged. `lp-spih` is the hash of the file on the disk.
+  - Everything else stays forbidden (ST5): any other property of the boot
+    policy, Permissive Security, authenticated root off, a changed or
+    made-up ticket, a trust cache that goes to the kernel around the
+    ticket, a patch of the guest, and a request to a server of Apple.
+  - What the setting gives up is the binding of the ticket to one machine
+    and one nonce. Apple's signature, the board, the digests, the seals and
+    the trust caches are checked by the kernel as before.
+
+  The rows are `macos_tree::FILLS` V3af (card #3100), and tests hold the
+  table to these two names.
 - **V4. The tree must agree with the model.** At boot the stage compares
   `reg` and the interrupts of every node whose device the model has with the
   model's map, which comes from `asahi:W4`. A difference refuses the boot
@@ -1005,6 +1024,8 @@ as one L, the sum to MS5 is about 66.
 - **ST5. A setting that turns a check off.** A value of the tree, a word of
   the command line or an NVRAM variable whose purpose is to disable a check
   of the guest is not used, and not proposed, without the operator (MQ5).
+  Answered for one setting: Reduced Security with the board's ticket
+  (V3af, 2026-12-24).
   Settings that only say what the machine is, or choose the console, are
   configuration and are used.
 - **ST6. The coprocessor firmware.** Not run (KX2).

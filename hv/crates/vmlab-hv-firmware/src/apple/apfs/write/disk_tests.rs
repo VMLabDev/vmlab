@@ -17,13 +17,13 @@ use super::super::volume::{
 };
 use super::super::{Source, Window, u64_at};
 use super::content::{
-    AGENT_PATH, BootObject, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
+    AGENT_PATH, BOARD_TICKET, BootObject, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
     ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR,
-    SEP_FIRMWARE_PATH, Uuids, VM_NAME, auth_blob, boot_volume, compose, root_hash_member,
+    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose, root_hash_member,
     user_container,
 };
 use super::files::{FileSpec, XattrSpec};
@@ -594,6 +594,35 @@ fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() 
     assert!(err.contains("fewer than a header and one slot"), "{err}");
     let err = auth_blob(&[0; BLOB_HEADER + BLOB_SLOT], &[1; 65]).unwrap_err();
     assert!(err.contains("does not fit a slot"), "{err}");
+}
+
+/// The hash of the board's cryptex ticket (card #3100) is computed from the
+/// file in the group's directory of the disk; a disk without the ticket
+/// gives none, and an empty ticket is refused. The ticket is made up.
+#[test]
+fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
+    let user = testing::container();
+    let user = user_container(&user).unwrap();
+    let agent = agent();
+    let of = |ticket: Option<Vec<u8>>| {
+        let mut files = files();
+        let mut i = inputs(&user, &agent);
+        i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+        if let Some(ticket) = ticket {
+            i.boot_objects.push(BootObject {
+                path: BOARD_TICKET.to_string(),
+                source: "ticket".to_string(),
+            });
+            files.insert("ticket".to_string(), ticket);
+        }
+        let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
+        boot_volume(&d).unwrap().ticket
+    };
+    let ticket = bytes("ticket", 9000);
+    let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
+    assert_eq!(of(Some(ticket)), Some(Ok(hash)));
+    assert_eq!(of(None), None);
+    assert!(of(Some(Vec::new())).unwrap().unwrap_err().contains("empty"));
 }
 
 /// A disk with no container, as a new empty disk, has no boot volume, and

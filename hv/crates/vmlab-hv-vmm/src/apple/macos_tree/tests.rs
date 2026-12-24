@@ -40,6 +40,7 @@ fn inputs() -> Inputs<'static> {
         dcp_firmware: None,
         boot_uuid: None,
         root_auth: None,
+        cryptex_ticket: None,
         // A machine with `gpu`, so that the rows of `When::NoGpu` leave the
         // GPU's nodes of the made-up tree to the tests of their fills.
         gpu: true,
@@ -959,10 +960,14 @@ fn the_lock_regs_of_the_memory_controller_are_filled_from_the_reading() {
     assert!(!bare.written.iter().any(|(_, _, code)| *code == "V3p"));
 }
 
-/// The names of the local policy that lower or state the security of the
-/// machine, and the other names that the 13.5 kext asks the manifest nodes
-/// for (MC6c S3, S4; T6): the fills write none of them (Q8 = O2).
-const NEVER_WRITTEN: [&str; 4] = ["lp-smb0", "lp-smb1", "lp-spih", "love"];
+/// A name of the local policy that lowers the security of the machine, and
+/// another that the 13.5 kext asks the manifest nodes for (MC6c S3, S4;
+/// T6): the fills write none of them (Q8 = O2).
+const NEVER_WRITTEN: [&str; 2] = ["lp-smb1", "love"];
+
+/// The only two properties of the local policy that the fills write, and
+/// only for a disk with the board's cryptex ticket (question 42 of #3092).
+const POLICY: [&str; 2] = [REDUCED_SECURITY_NAME, CRYPTEX_TICKET_NAME];
 
 /// Every node of `tree` with its path.
 fn nodes<'a>(node: &'a Node, path: &str, out: &mut Vec<(String, &'a Node)>) {
@@ -1087,10 +1092,11 @@ fn the_boot_nonce_hash_is_the_one_manifest_property_that_the_fills_write() {
 }
 
 #[test]
-fn the_table_names_no_policy_property_and_one_manifest_property() {
+fn the_table_names_two_policy_properties_and_one_manifest_property() {
     // By the table itself, whatever tree it meets: one row under a manifest
-    // node or the policy node, and it is `BNCH`. No row names a property of
-    // the local policy, and no row writes every property of such a node.
+    // node, and it is `BNCH`. Two rows under the policy node, `lp-smb0` and
+    // `lp-spih` (question 42 of #3092), and no other row names a property
+    // of the local policy.
     let manifest = |node: &str| {
         node.contains("manifest") || node.contains("secure-boot-hashes") || node.contains("asmb")
     };
@@ -1099,16 +1105,29 @@ fn the_table_names_no_policy_property_and_one_manifest_property() {
     // a manifest or of the policy.
     let mut rows: Vec<&Fill> = FILLS.iter().filter(|fill| manifest(fill.node)).collect();
     rows.sort_by_key(|fill| fill.node);
-    assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0].node, MANIFEST_PROPERTIES);
-    assert_eq!(rows[0].property, "BNCH");
-    assert_eq!(rows[0].code, "V3q");
-    assert_eq!(rows[0].source, Source::BootNonceHash);
-    assert_eq!(rows[1].node, SECURE_BOOT_HASHES);
-    assert_eq!(rows[1].property, ROOT_HASH_NAME);
-    assert_eq!(rows[1].source, Source::RootHash);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    for (row, name, source) in [
+        (rows[0], "lp-smb0", Source::ReducedSecurity),
+        (rows[1], "lp-spih", Source::CryptexTicket),
+    ] {
+        assert_eq!(row.node, LOCAL_POLICY);
+        assert_eq!(row.property, name);
+        assert_eq!(row.code, "V3af");
+        assert_eq!(row.source, source);
+    }
+    assert_eq!(rows[2].node, MANIFEST_PROPERTIES);
+    assert_eq!(rows[2].property, "BNCH");
+    assert_eq!(rows[2].code, "V3q");
+    assert_eq!(rows[2].source, Source::BootNonceHash);
+    assert_eq!(rows[3].node, SECURE_BOOT_HASHES);
+    assert_eq!(rows[3].property, ROOT_HASH_NAME);
+    assert_eq!(rows[3].source, Source::RootHash);
     for fill in FILLS {
-        assert!(!fill.property.starts_with("lp-"), "{fill:?}");
+        assert_eq!(
+            fill.property.starts_with("lp-"),
+            fill.node == LOCAL_POLICY && POLICY.contains(&fill.property),
+            "{fill:?}"
+        );
         assert!(!NEVER_WRITTEN.contains(&fill.property), "{fill:?}");
         // The value of ours has one row.
         assert_eq!(
@@ -2601,6 +2620,47 @@ fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
         .set("boot-uuid", vec![PLACEHOLDER; 16]);
     let filled = fill(&tree, &with).unwrap();
     assert_eq!(property(&filled.tree, "/chosen", "boot-uuid").len(), 37);
+}
+
+/// Card #3100: a machine whose disk has the board's cryptex ticket says
+/// Reduced Security and gives the hash of the ticket, and nothing else of
+/// the local policy. A disk without one gives neither. The hash is made up.
+#[test]
+fn the_local_policy_names_reduced_security_only_with_a_board_ticket() {
+    let mut tree = made_up_tree();
+    let chosen = tree.root.at_mut("/chosen").unwrap();
+    *chosen = chosen.clone().with(Node::new("asmb"));
+    let policy = |filled: &Filled| -> Vec<(String, Vec<u8>)> {
+        let mut all = Vec::new();
+        nodes(&filled.tree, "/", &mut all);
+        all.iter()
+            .flat_map(|(path, node)| node.properties.iter().map(move |p| (path, p)))
+            .filter(|(path, (name, _))| {
+                name.starts_with("lp-") || (*path == LOCAL_POLICY && name != "name")
+            })
+            .map(|(path, (name, _))| {
+                (name.clone(), property(&filled.tree, path, name).to_vec())
+            })
+            .collect()
+    };
+    assert!(policy(&fill(&tree, &inputs()).unwrap()).is_empty());
+
+    let with = Inputs {
+        cryptex_ticket: Some([0x5a; 48]),
+        ..inputs()
+    };
+    let mut found = policy(&fill(&tree, &with).unwrap());
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("lp-smb0".to_string(), 1u32.to_le_bytes().to_vec()),
+            ("lp-spih".to_string(), vec![0x5a; 48]),
+        ]
+    );
+    // A tree without the node gets neither: the fills make no node.
+    let none = fill(&made_up_tree(), &with).unwrap();
+    assert!(policy(&none).is_empty());
 }
 
 /// Card MC12d (#2787), stop S9: where the machine's disk gives what

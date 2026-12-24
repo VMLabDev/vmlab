@@ -78,6 +78,10 @@
 //! the tree differs from the count that it takes from the DART. The list
 //! of stream ids beside it, `sids`, becomes the node's own `sids-a0`, the
 //! form of the file for that count.
+//! The rows of V3af (card #3100) are `lp-smb0` and `lp-spih` in
+//! `/chosen/asmb`, Reduced Security and the hash of the board's cryptex
+//! ticket, only for a machine whose disk has that ticket: the only two
+//! properties of the local policy that the fills write.
 //! The rows of V3z (MC12c, card #2782) are what iBoot leaves on the nub of
 //! a coprocessor that it loaded, here the NVMe coprocessor's
 //! ([`ANS_NUB`]) where the machine has the ANS2: `pre-loaded` and
@@ -183,6 +187,12 @@ pub enum Source {
     /// form of the user's root hash file ([`RootAuth::blob`]); nothing
     /// where the disk gives none.
     RootHash,
+    /// Reduced Security, a 32-bit 1 ([`Inputs::cryptex_ticket`]); nothing
+    /// where the disk has no board ticket.
+    ReducedSecurity,
+    /// The hash of the board's cryptex ticket on the machine's disk
+    /// ([`Inputs::cryptex_ticket`]); nothing where the disk has none.
+    CryptexTicket,
     /// `running` for the boot CPU, `waiting` for the others.
     CpuState,
     /// The serial number of the m1n1 path, from the machine's identity.
@@ -461,7 +471,8 @@ pub const FILLS: &[Fill] = &[
     // fails on a volume that does not match its seal (ST5: no check is
     // turned off). It is the one row under `secure-boot-hashes`; no row
     // writes a property of the manifest or of the local policy but
-    // `BNCH` (Q8 = O2), and a test holds the table to that.
+    // `BNCH` (Q8 = O2) and the two of V3af (question 42 of #3092), and a
+    // test holds the table to that.
     row(
         "V3f",
         SECURE_BOOT_HASHES,
@@ -681,15 +692,38 @@ pub const FILLS: &[Fill] = &[
     // one property of the boot manifest that the start of the 13.5
     // kernel's AppleImage4 demands (MC6c, a trace). The value is
     // [`BOOT_NONCE_HASH`], ours, mark TR. It is the only row on that node
-    // and the only row of a manifest node: no policy property (`lp-smb0`,
-    // `lp-smb1`, `lp-spih`) and no other manifest property is written
-    // (ST3, ST5), and a test holds the table to that.
+    // and the only row of a manifest node: no other manifest property is
+    // written (ST3, ST5), and a test holds the table to that.
     row(
         "V3q",
         MANIFEST_PROPERTIES,
         BOOT_NONCE_HASH_NAME,
         Always,
         Source::BootNonceHash,
+    ),
+    // V3af: Reduced Security with the board's cryptex ticket (card #3100,
+    // the operator's answer to question 42 of #3092 on 2026-12-24). Both
+    // rows write only for a machine whose disk has the ticket of the
+    // user's restore image, and they are the only properties of the local
+    // policy that any row writes: not `lp-smb1`, no `lp-sip` (ST5).
+    // `lp-smb0` says that the owner chose Reduced Security, in which a Mac
+    // takes the ticket for a board (Apple Platform Security, pages 37 and
+    // 42). It is a 32-bit integer, as every boolean of the node is (T3,
+    // `bsd/kern/kern_csr.c`). `lp-spih` is the SHA-384 of the ticket file.
+    // The kernel judges Apple's signature and every digest as before.
+    row(
+        "V3af",
+        LOCAL_POLICY,
+        REDUCED_SECURITY_NAME,
+        Always,
+        Source::ReducedSecurity,
+    ),
+    row(
+        "V3af",
+        LOCAL_POLICY,
+        CRYPTEX_TICKET_NAME,
+        Always,
+        Source::CryptexTicket,
     ),
     // V3r: the fixed clock of the CPU that boots (card MC6j, MC6i Q16).
     // The 13.5 kernel reads six frequencies from the node of the running
@@ -1525,6 +1559,12 @@ pub const MANIFEST_PROPERTIES: &str = "/chosen/manifest-properties";
 /// `EXTERNAL_HEADERS/img4/nonce.h`).
 pub const BOOT_NONCE_HASH_NAME: &str = "BNCH";
 
+/// The node of the local boot policy, and the two properties of it that the
+/// fills write (V3af).
+pub const LOCAL_POLICY: &str = "/chosen/asmb";
+pub const REDUCED_SECURITY_NAME: &str = "lp-smb0";
+pub const CRYPTEX_TICKET_NAME: &str = "lp-spih";
+
 /// The node and the property that hand the 13.5 kernel the root hash of
 /// the system volume (card MC12d, stop S9: the names the driver asks the
 /// tree for, by a trace of names).
@@ -1622,6 +1662,9 @@ pub struct Inputs<'a> {
     /// start and kept nowhere; `None` where the disk has no sealed system
     /// volume with a snapshot or no root hash file on its Preboot volume.
     pub root_auth: Option<RootAuth<'a>>,
+    /// The SHA-384 of the board's cryptex ticket on the same disk, computed
+    /// from the file at each start; `None` where the disk has none.
+    pub cryptex_ticket: Option<[u8; 48]>,
     /// Whether the machine declares a `gpu` (`gpu = "agx"`). A machine
     /// without one is headless, and the rows of [`REMOVALS`] of
     /// [`When::NoGpu`] apply to it (card #2859).
@@ -2299,6 +2342,11 @@ fn value(
         Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
         Source::RootSnapshot => cstring(inputs.root_auth?.snapshot),
         Source::RootHash => inputs.root_auth?.blob.to_vec(),
+        Source::ReducedSecurity => {
+            inputs.cryptex_ticket?;
+            1u32.to_le_bytes().to_vec()
+        }
+        Source::CryptexTicket => inputs.cryptex_ticket?.to_vec(),
         Source::Loaded(iop) => {
             inputs.loaded(iop)?;
             1u32.to_le_bytes().to_vec()

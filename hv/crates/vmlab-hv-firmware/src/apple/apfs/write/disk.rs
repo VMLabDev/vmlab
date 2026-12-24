@@ -43,6 +43,8 @@
 //! [`super::content::FIRST_BOOT`]: FB11 to FB13 here, open until a boot
 //! answers MU14, MU17, MU20 and MU22.
 
+use sha2::{Digest, Sha384};
+
 use super::super::super::udif::{self, Udif};
 use super::super::super::{boot_set, im4p};
 use super::super::container::{Container, NX_MAGIC};
@@ -53,8 +55,8 @@ use super::super::volume::{
 use super::super::{Source, Window};
 use super::added::{Added, AddedData, CACHE_DIR, DRIVERKIT_CACHE_DIR, files_of};
 use super::content::{
-    BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
-    read_firmlinks, read_template, vm_volume,
+    BOARD_TICKET, BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, group_dir,
+    preboot_volume, read_firmlinks, read_template, vm_volume,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -254,7 +256,14 @@ pub struct BootVolume {
     /// What the kernel authenticates the root with, or why the disk gives
     /// none.
     pub auth: Result<RootAuth, String>,
+    /// The SHA-384 of the board's cryptex ticket ([`BOARD_TICKET`]) in the
+    /// group's directory of the Preboot volume, or why a ticket that is
+    /// there gives none; `None` for a disk without the ticket (card #3100).
+    pub ticket: Option<Result<[u8; TICKET_HASH], String>>,
 }
+
+/// The size of the hash of a cryptex ticket: a SHA-384 digest.
+pub const TICKET_HASH: usize = 48;
 
 /// What a boot stage hands the kernel so that it authenticates the root
 /// (card MC12d, #2787, stop S9; measured by boots of the 13.5 kernel, see
@@ -361,6 +370,26 @@ fn root_auth(c: &Container<'_>, system: &Volume, volumes: &[Volume]) -> Result<R
     })
 }
 
+/// [`BootVolume::ticket`]: the hash of the ticket file of the volume group
+/// `group`, computed from the file.
+fn board_ticket(
+    c: &Container<'_>,
+    volumes: &[Volume],
+    group: [u8; 16],
+) -> Option<Result<[u8; TICKET_HASH], String>> {
+    let path = format!("{}/{BOARD_TICKET}", group_dir(group));
+    let (pre, id) = volumes
+        .iter()
+        .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+        .find_map(|pre| Some((pre, pre.lookup(c, &path).ok()?)))?;
+    Some(pre.read_file(c, id).and_then(|file| {
+        if file.is_empty() {
+            return Err("the ticket file is empty".into());
+        }
+        Ok(Sha384::digest(&file).into())
+    }))
+}
+
 /// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and
 /// 52 of the reference).
 const VOL_UUID: std::ops::Range<usize> = 240..256;
@@ -397,10 +426,12 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .ok_or("the superblock of the system volume is short")?;
     let group = system.sb.volume_group_id;
+    let group = (group != [0; 16]).then_some(group);
     Ok(BootVolume {
         uuid,
-        group: (group != [0; 16]).then_some(group),
+        group,
         auth: root_auth(&c, system, &all),
+        ticket: board_ticket(&c, &all, group.unwrap_or(uuid)),
     })
 }
 
