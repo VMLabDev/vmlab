@@ -1944,6 +1944,14 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
     assert_ne!(admin(&mut rig, 0x09, 0, [0xc4, 0, 0, 0, 0, 0]), Some(0));
 }
 
+fn io(rig: &mut Rig, nsid: u32, opcode: u8, slba: u64, count: u32) -> u16 {
+    let cdw = [slba as u32, 0, count - 1, 0, 0, 0];
+    rig.submit(1, 3, opcode, nsid, (DATA, DATA + 0x1000), cdw);
+    let (tag, status) = rig.complete(1, 64).expect("a completion at once");
+    assert_eq!(tag, 3);
+    status
+}
+
 /// Card #3104, stop G660: macOS waits for the service of namespace 2, the
 /// panic log, at each start, and gets it when identify gives namespaces 2
 /// and 3 a size. What the kernel writes there in a panic is there after the reset,
@@ -1951,13 +1959,6 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
 #[test]
 fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
     use crate::nvme::m1_store::{EAN, NAND_GB, PANIC_LOG, TYPE, blocks};
-    fn io(rig: &mut Rig, nsid: u32, opcode: u8, slba: u64, count: u32) -> u16 {
-        let cdw = [slba as u32, 0, count - 1, 0, 0, 0];
-        rig.submit(1, 3, opcode, nsid, (DATA, DATA + 0x1000), cdw);
-        let (tag, status) = rig.complete(1, 64).expect("a completion at once");
-        assert_eq!(tag, 3);
-        status
-    }
     let mut rig = Rig::new();
     rig.boot_as_linux();
     rig.enable_as_linux();
@@ -2016,7 +2017,10 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
         );
     }
 
+    rig.put(DATA, &[0xe3; 0x1000]);
+    assert_eq!(io(&mut rig, EAN, 0x01, 1, 1), 0);
     let saved = rig.ans.save_state().unwrap();
+    let saved_cq = rig.cq;
     assert_eq!(io(&mut rig, PANIC_LOG, 0x08, 1, 1), 0);
     assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
     assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
@@ -2048,8 +2052,68 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
         assert_eq!(rig.get(DATA, 0x1000), [left; 0x1000]);
     }
 
+    rig.ans = Rig::ans(&rig.memory, &rig.line, &rig.disk, &rig.sart);
     rig.ans.restore_state(&saved).unwrap();
-    assert_eq!(rig.ans.save_state().unwrap(), saved);
+    rig.cq = saved_cq;
+    rig.put(DATA, &[0; 0x2000]);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x2000), [0x5a; 0x2000]);
+    assert_eq!(io(&mut rig, EAN, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x1000), [0xe3; 0x1000]);
+    assert_eq!(rig.get(DATA + 0x1000, 0x1000), [0; 0x1000]);
+}
+
+#[test]
+fn the_ans_snapshot_grows_by_the_raw_blocks_and_their_addresses() {
+    use crate::nvme::m1_store::{BLOCK, EAN, PANIC_LOG};
+
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    let empty = rig.ans.save_state().unwrap().len();
+    rig.put(DATA, &[0xff; 2 * BLOCK]);
+    for nsid in [PANIC_LOG, EAN] {
+        for slba in (0..16).step_by(2) {
+            assert_eq!(io(&mut rig, nsid, 0x01, slba, 2), 0);
+        }
+    }
+    let saved = rig.ans.save_state().unwrap();
+    let growth = saved.len() - empty;
+    assert!((32 * BLOCK..=32 * (BLOCK + 8) + 128).contains(&growth));
+    assert!(rig.ans.restore_state(&saved[..saved.len() - 1]).is_err());
+}
+
+#[test]
+fn a_legacy_json_snapshot_restores_written_namespace_blocks() {
+    use crate::nvme::m1_store::{BLOCK, EAN, PANIC_LOG};
+
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    // Build the old JSON section with two literal sparse records after NVM1.
+    let mut nvme = rig.ans.nvme.save_state().unwrap();
+    for (nsid, byte) in [(PANIC_LOG, 0x82), (EAN, 0x93)] {
+        nvme.extend(nsid.to_le_bytes());
+        nvme.extend(7u32.to_le_bytes());
+        nvme.extend([byte; BLOCK]);
+    }
+    let old = serde_json::json!({
+        "asc": rig.ans.asc.save_state().unwrap(),
+        "nvme": nvme,
+        "registers": rig.ans.registers,
+        "held": [],
+        "after_flush": [],
+        "ended": [],
+        "sync_lost": false,
+    });
+    let saved = serde_json::to_vec(&old).unwrap();
+    rig.ans.restore_state(&saved).unwrap();
+    for (nsid, byte) in [(PANIC_LOG, 0x82), (EAN, 0x93)] {
+        assert_eq!(io(&mut rig, nsid, 0x02, 7, 1), 0);
+        assert_eq!(rig.get(DATA, BLOCK), [byte; BLOCK]);
+    }
 }
 
 #[test]

@@ -2388,7 +2388,8 @@ impl Nvme {
         }
     }
 
-    fn save(&self) -> Vec<u8> {
+    /// ANS saves the controller in JSON and appends the sparse blocks raw.
+    pub(crate) fn save_parts(&self) -> (Vec<u8>, Option<&M1Store>) {
         let mut s = b"NVM1".to_vec();
         s.extend(self.config);
         let intms = self.cqs.lock().mask;
@@ -2444,13 +2445,14 @@ impl Nvme {
         for value in [c.blocks_read, c.blocks_written, c.reads, c.writes] {
             s.extend(value.to_le_bytes());
         }
-        if let Some(store) = &self.m1_store {
-            s.extend(store.save());
-        }
-        s
+        (s, self.m1_store.as_ref())
     }
 
-    fn restore(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+    pub(crate) fn restore_parts(
+        &mut self,
+        state: &[u8],
+        blocks: Option<&[u8]>,
+    ) -> Result<(), DeviceError> {
         let invalid = || DeviceError::State("NVMe snapshot version or disk mismatch".into());
         let queues = (IO_QUEUES + 1) * (25 + 26);
         let length = 4 + 256 + 20 + 24 + queues + VECTORS * 17 + 32 + 32;
@@ -2459,7 +2461,12 @@ impl Nvme {
         }
         // Namespaces 2 and 3 of the M1 are what comes after. A state from
         // before card #3104 ends here, as one does where nobody wrote them.
-        let (state, store) = state.split_at(length);
+        let (state, inline) = state.split_at(length);
+        let store = match blocks {
+            Some(raw) if inline.is_empty() && !raw.is_empty() => raw,
+            Some(_) => return Err(invalid()),
+            None => inline,
+        };
         let store = match &self.m1_store {
             Some(_) => Some(M1Store::load(store).ok_or_else(invalid)?),
             None if store.is_empty() => None,
@@ -2631,10 +2638,14 @@ impl Snapshot for Nvme {
         self.id.clone()
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        Ok(self.save())
+        let (mut state, store) = self.save_parts();
+        if let Some(store) = store {
+            store.save_into(&mut state);
+        }
+        Ok(state)
     }
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
-        self.restore(state)
+        self.restore_parts(state, None)
     }
 }
 
