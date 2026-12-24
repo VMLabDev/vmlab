@@ -119,6 +119,9 @@ struct State {
     /// What the DCP's last stop of its CPU kept (card #2838).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept: Option<KeptConversation>,
+    /// What the GPU's firmware keeps in the same place (card #3095).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_agx: Option<FirmwareState>,
     /// RTKit's count of starts that took back what a stop kept, that the
     /// function followed (card #2838).
     #[serde(default)]
@@ -165,6 +168,8 @@ pub struct Asc {
     /// RTKit's count of resumes that the function followed (card #2838).
     kept: Option<KeptConversation>,
     resumed: u64,
+    /// The same of the GPU's firmware, whose state is in RAM (card #3095).
+    kept_agx: Option<FirmwareState>,
     /// Whether the coprocessor runs when the boot hands over, parked as
     /// the SMC is, at the start of the machine and after every reset
     /// (card #2804: a DCP under a macOS kernel collection).
@@ -193,6 +198,7 @@ impl Asc {
             afk: Vec::new(),
             epoch: 0,
             kept: None,
+            kept_agx: None,
             resumed: 0,
             handover: false,
             id: id.into(),
@@ -213,6 +219,7 @@ impl Asc {
             afk: Vec::new(),
             epoch: 0,
             kept: None,
+            kept_agx: None,
             resumed: 0,
             handover: false,
             id,
@@ -252,6 +259,7 @@ impl Asc {
             afk: Vec::new(),
             epoch: 0,
             kept: None,
+            kept_agx: None,
             resumed: 0,
             handover: false,
             id,
@@ -390,7 +398,9 @@ impl Asc {
     /// The power domain of the coprocessor goes off or on (card GZ4: the
     /// GPU's `ps_gfx`). Off, the GPU's ASC loses its CPU, its queues and
     /// its firmware's state, so the driver that binds again starts it as
-    /// at the first probe. On changes nothing: the driver starts the CPU.
+    /// at the first probe. What a stop of the CPU kept before stays: it is
+    /// in RAM, and the driver takes it back after a system sleep (card
+    /// #3095, stop G604). On changes nothing: the driver starts the CPU.
     /// Only the GPU's ASC is wired to its domain.
     pub fn power(&mut self, on: bool) {
         let Function::Agx(firmware) = &mut self.function else {
@@ -400,10 +410,12 @@ impl Asc {
             firmware.power_on();
             return;
         }
-        self.cpu_ctrl = 0;
         firmware.power_off();
         // The mailbox is the AP's as well, and keeps its state.
-        self.rtkit.stop();
+        if self.running() {
+            self.cpu_ctrl = 0;
+            self.rtkit.stop();
+        }
     }
 
     /// The GPU's firmware looks at what waits for it: on the GPU, the
@@ -480,6 +492,11 @@ impl Asc {
             return;
         }
         self.resumed = resumed;
+        if let Function::Agx(firmware) = &mut self.function
+            && let Some(kept) = self.kept_agx.take()
+        {
+            firmware.resume(kept);
+        }
         let Some(kept) = self.kept.take() else {
             return;
         };
@@ -603,6 +620,8 @@ impl Asc {
                     (true, false) => {
                         log::info!("{}: the CPU stops", self.id);
                         if let Function::Agx(firmware) = &mut self.function {
+                            self.kept_agx =
+                                (self.rtkit.phase() == Phase::Running).then(|| firmware.save());
                             firmware.cpu_stopped();
                         }
                         self.kept = match &self.function {
@@ -655,6 +674,7 @@ impl Resettable for Asc {
         self.mailbox.clear();
         self.afk.iter_mut().for_each(Afk::reset);
         self.kept = None;
+        self.kept_agx = None;
         match &mut self.function {
             Function::Test => {
                 self.cpu_ctrl = 0;
@@ -723,6 +743,7 @@ impl Snapshot for Asc {
                     _ => None,
                 },
                 kept: self.kept.clone(),
+                kept_agx: self.kept_agx.clone(),
                 resumed: self.resumed,
             },
         )
@@ -769,6 +790,7 @@ impl Snapshot for Asc {
         self.rtkit.restore(state.rtkit);
         self.epoch = self.rtkit.epoch();
         self.kept = state.kept;
+        self.kept_agx = state.kept_agx;
         self.resumed = state.resumed;
         if let Function::Pmp(pmp) = &mut self.function {
             if state.smc.is_some() || state.agx.is_some() || state.iomfb.is_some() {

@@ -938,29 +938,30 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
     assert!(why.contains("only the invocation's own pixel"), "{why}");
 }
 
-/// G43 (card #2943, question 17 of the operator), mark TR: a tile load
-/// whose coordinate is the whole pair at register 0 (bit 55), which nothing
-/// wrote before it, is at the invocation's own pixel, as with the immediate
-/// 0. A pair of another register, one that an `ldimm` wrote in its high half
-/// (the low one: G516), one that the nesting counter wrote in part, and one that
-/// a later pass of a loop reads after a write are refused by the register's
-/// number. The words are Mesa's
-/// `LOAD_YZ` with bit 55 set, and Mesa's `ldimm`, `if`, `pop_exec` and
-/// `jmp_any`.
+/// G620 (card #3097), mark TR: a tile load with bit 34 clear is at the
+/// invocation's own pixel, as with the immediate 0, whatever register it names
+/// (bit 55) and whatever that holds. Each case was measured on an M1 with a
+/// shader of our own. With bit 34 set the load is at the place that the register
+/// names (G86). The words are Mesa's, of the corpus, with other destinations.
 #[test]
-fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
+fn a_tile_load_without_the_place_bit_is_at_its_own_pixel() {
+    use crate::isa::{Kind, Op};
     const OWN: &str = "4910000468fc8003";
-    // Bit 17: the pair at register 2.
-    const PAIR_2: &str = "4910020468fc8003";
-    // `ld_tile` of the pair at register 0 into that same pair.
-    const INTO_0: &str = "4900000468fc8003";
-    const LDIMM_R0L: &str = "62000000";
-    const LDIMM_R0H: &str = "62020000";
-    const LDIMM_R4L: &str = "62100000";
+    const PLACED: &str = "491000046cfc8003";
+    // `ldimm`, `hadd` and `fcsel` into each half of register 0, a `mov` of a
+    // uniform into the whole, and `smpf`.
+    const LDIMM: [&str; 2] = ["62000000", "62020000"];
+    const HADD: [&str; 2] = ["2680c4000c00", "2682c4000c00"];
+    const FCSEL: [&str; 2] = ["028084f10384f1333003", "028284f10384f1333003"];
+    const MOV_R0: &str = "7e0194098000";
+    const FADD_R0: &str = "2a81c4000c00";
+    const SMPF: &str = "3101400000620f01";
     // `if r0, 0, 1, ieq` and `pop_exec 1`.
     const IF_R0: &str = "520840020000";
     const POP_EXEC: &str = "520e00000000";
-    let b = bindings(Vec::new());
+    const WAIT: &str = "480c0000";
+    let mut b = bindings(vec![linear(0, VAR0, 4)]);
+    b.textures = vec![(0, Class::Float)];
     let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
     let run = |main: &[&str]| {
         translate(&program(main), Stage::Fragment, &b)
@@ -968,326 +969,50 @@ fn a_tile_load_at_the_unwritten_pair_of_register_0_is_at_its_own_pixel() {
             .map_err(|e| e.to_string())
     };
     let coord = program(&[OWN, "8800"]).main[0].srcs[0];
-    assert_eq!(
-        (coord.kind, coord.value, coord.size, coord.count),
-        (crate::isa::Kind::Reg, 0, 16, 2)
-    );
-    let half = |w: &str| program(&[w, "8800"]).main[0].dests[0];
-    assert_eq!((half(LDIMM_R0L).value, half(LDIMM_R0L).size), (0, 16));
-    assert_eq!((half(LDIMM_R0H).value, half(LDIMM_R0H).size), (1, 16));
-    assert_eq!(program(&[INTO_0, "8800"]).main[0].dests[0].value, 0);
-
-    // The same module as at the immediate 0, also after a write elsewhere.
-    for before in [&["480c0000"][..], &["480c0000", LDIMM_R4L]] {
-        let at = |load| run(&[before, &[load, "8800"]].concat()).unwrap();
-        assert_eq!(at(OWN), at(LOAD_YZ));
-    }
-    run(&["480c0000", INTO_0, "8800"]).unwrap();
-
-    let refused = |main: &[&str], register: u32| {
-        let why = run(main).unwrap_err();
-        let words = format!("ld_tile: at the pixel that register {register} names");
-        assert!(why.contains(&words), "{main:?}: {why}");
+    assert_eq!((coord.kind, coord.value), (Kind::Reg, 0));
+    assert_eq!((coord.size, coord.count), (16, 2));
+    let written = |word| {
+        let i = &program(&[word, "8800"]).main[0];
+        (i.op, i.dests[0].halves().collect::<Vec<_>>())
     };
-    refused(&["480c0000", PAIR_2, "8800"], 2);
-    refused(&["480c0000", LDIMM_R0H, OWN, "8800"], 0);
-    refused(&["480c0000", IF_R0, OWN, POP_EXEC, "8800"], 0);
-    // `jmp_any` back over the load and a write after it, 12 bytes.
-    refused(&["480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"], 0);
-}
+    assert_eq!(written(LDIMM[1]), (Op::Ldimm16, vec![1]));
+    assert_eq!(written(HADD[0]), (Op::Hadd, vec![0]));
+    assert_eq!(written(FCSEL[1]), (Op::Fcsel, vec![1]));
+    assert_eq!(written(MOV_R0), (Op::Mov, vec![0, 1]));
 
-/// G166 (card #2973), mark TR: the pair at register 0 that a texture sample
-/// wrote is a colour and no place, so the load is at the invocation's own
-/// pixel. A register that something else wrote after the sample, in part or
-/// whole, stays refused. The words are Mesa's `smpf`, `ldimm` and `if`.
-#[test]
-fn a_tile_load_at_a_pair_that_holds_a_sampled_colour_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    // `smpf r0_r1_r2_r3, ts0, ss1, ^r0, 0, 2d, xyzw, auto_lod, a`.
-    const SMPF: &str = "3101400000620f01";
-    const LDIMM_R0H: &str = "62020000";
-    const IF_R0: &str = "520840020000";
-    const POP_EXEC: &str = "520e00000000";
-    let mut b = bindings(Vec::new());
-    b.textures = vec![(0, Class::Float)];
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    let at = |load| run(&[SMPF, "480c0000", load, "8800"]).unwrap();
-    assert_eq!(at(OWN), at(LOAD_YZ));
-    for main in [
-        &[SMPF, LDIMM_R0H, "480c0000", OWN, "8800"][..],
-        &[SMPF, IF_R0, "480c0000", OWN, POP_EXEC, "8800"],
-        &[SMPF, "480c0000", OWN, LDIMM_R0H, "00c0f4ffffff", "8800"],
+    for before in [
+        &[][..],
+        &LDIMM,
+        &[MOV_R0],
+        &[SMPF],
+        &[ITER_CF0],
+        &HADD,
+        &FCSEL,
+        &[HADD[0], LDIMM[1]],
+        &[FADD_R0, HADD[0]],
+        &[IF_R0, LDIMM[1], POP_EXEC],
     ] {
-        let why = run(main).unwrap_err();
-        assert!(
-            why.contains("ld_tile: at the pixel that register 0 names"),
-            "{main:?}: {why}"
-        );
-    }
-}
-
-/// G367 (card #3002), mark TR: an iterator's float in the pair at register
-/// 0 is no place either, so the load after it is at the invocation's own
-/// pixel. A half that something else wrote after it stays refused.
-#[test]
-fn a_tile_load_at_a_pair_that_an_iterator_wrote_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    const LDIMM_R0H: &str = "62020000";
-    let b = bindings(vec![linear(0, VAR0, 4)]);
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    let at = |load| run(&[ITER_CF0, "480c0000", load, "8800"]).unwrap();
-    assert_eq!(at(OWN), at(LOAD_YZ));
-    let why = run(&[ITER_CF0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
-    assert!(
-        why.contains("ld_tile: at the pixel that register 0 names"),
-        "{why}"
-    );
-}
-
-/// G379 (card #3002), mark TR: so is the load after one instruction that
-/// wrote register 0 whole, which is a 32-bit value and no pair of
-/// coordinates. A half that something wrote after it stays refused. The
-/// words are Mesa's `mov r4, u10` with the destination r0, and `ldimm`.
-#[test]
-fn a_tile_load_at_a_register_written_whole_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    const MOV_R0: &str = "7e0194098000";
-    const LDIMM_R0H: &str = "62020000";
-    let b = bindings(Vec::new());
-    let mov = from_parts(&hex(&[MOV_R0, "8800"]), None).unwrap().main[0].dests[0];
-    assert_eq!((mov.value, mov.size), (0, 32));
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    let at = |load| run(&[MOV_R0, "480c0000", load, "8800"]).unwrap();
-    assert_eq!(at(OWN), at(LOAD_YZ));
-    let why = run(&[MOV_R0, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
-    assert!(
-        why.contains("ld_tile: at the pixel that register 0 names"),
-        "{why}"
-    );
-    // G462 (card #3027): the message names what wrote the two halves.
-    let op = |word| from_parts(&hex(&[word, "8800"]), None).unwrap().main[0].op;
-    let writers = format!(
-        "(its halves last written by {:?} and {:?})",
-        op(MOV_R0),
-        op(LDIMM_R0H)
-    );
-    assert!(why.contains(&writers), "{why}");
-}
-
-/// G462 (card #3027), mark TR: two half floats of the arithmetic at register
-/// 0 are no place, as the colour of a sample is none (G166). The words are
-/// Mesa's `hadd` with the destinations r0l and r0h, and `ldimm`.
-#[test]
-fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
-    use crate::isa::Op;
-    const OWN: &str = "4910000468fc8003";
-    const HADD_R0L: &str = "2680c4000c00";
-    const HADD_R0H: &str = "2682c4000c00";
-    const LDIMM_R0H: &str = "62020000";
-    let b = bindings(Vec::new());
-    let dest = |word| {
-        let i = from_parts(&hex(&[word, "8800"]), None).unwrap().main[0].clone();
-        (
-            i.op,
-            i.dests[0].size,
-            i.dests[0].halves().collect::<Vec<_>>(),
-        )
-    };
-    assert_eq!(dest(HADD_R0L), (Op::Hadd, 16, vec![0]));
-    assert_eq!(dest(HADD_R0H), (Op::Hadd, 16, vec![1]));
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    let at = |load| run(&[HADD_R0L, HADD_R0H, "480c0000", load, "8800"]).unwrap();
-    assert_eq!(at(OWN), at(LOAD_YZ));
-    let why = run(&[HADD_R0L, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
-    assert!(
-        why.contains("ld_tile: at the pixel that register 0 names"),
-        "{why}"
-    );
-}
-
-/// G520 (card #3046), mark TR: so is the load at a half float beside a half of a
-/// 32-bit float. The words are the `hadd` above and the same operation of 32
-/// bits into r0, whose high half then stays.
-#[test]
-fn a_tile_load_at_a_half_float_and_a_half_of_a_float_is_at_its_own_pixel() {
-    use crate::isa::Op;
-    const OWN: &str = "4910000468fc8003";
-    const HADD_R0L: &str = "2680c4000c00";
-    const FADD_R0: &str = "2a81c4000c00";
-    let b = bindings(Vec::new());
-    let fadd = &from_parts(&hex(&[FADD_R0, "8800"]), None).unwrap().main[0];
-    assert_eq!((fadd.op, fadd.dests[0].size), (Op::Fadd, 32));
-    assert!(fadd.dests[0].halves().eq([0, 1]));
-    let run = |load| {
-        let main = [FADD_R0, HADD_R0L, "480c0000", load];
-        let program = from_parts(&hex(&[&main[..], &["8800"]].concat()), None).unwrap();
-        translate(&program, Stage::Fragment, &b).unwrap().spirv
-    };
-    assert_eq!(run(OWN), run(LOAD_YZ));
-}
-
-/// G521 (card #3046), mark TR: so is the load whose low half an `fcsel` wrote
-/// after the last control flow, and whose high half nothing did. The counter of
-/// a later `if` in the low half stays refused, and so does a constant in the
-/// high one. The words are those of G383 and of G516 below.
-#[test]
-fn a_tile_load_at_an_fcsel_and_an_unwritten_half_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    const FCSEL_R0L: &str = "028084f10384f1333003";
-    const LDIMM_R0H: &str = "62020000";
-    const IF_R0: &str = "520840020000";
-    const POP_EXEC: &str = "520e00000000";
-    let b = bindings(Vec::new());
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    for before in [&[FCSEL_R0L][..], &[IF_R0, POP_EXEC, FCSEL_R0L]] {
-        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
+        let at = |load| run(&[before, &[WAIT, load, "8800"]].concat()).unwrap();
         assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
     }
-    for before in [&[FCSEL_R0L, IF_R0, POP_EXEC][..], &[LDIMM_R0H, FCSEL_R0L]] {
-        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
-        assert!(
-            why.contains("ld_tile: at the pixel that register 0 names"),
-            "{before:?}: {why}"
-        );
-    }
-}
-
-/// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
-/// and whose high half a half float did, also after control flow, which counts
-/// its nesting in the low half. G516 (card #3046), mark TR: so is the one whose
-/// high half nothing wrote. A constant high half stays refused, and so does the
-/// counter of a program that wrote no constant (G43).
-#[test]
-fn a_tile_load_at_the_nesting_counter_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    const LDIMM_R0L: &str = "62000000";
-    const LDIMM_R0H: &str = "62020000";
-    const HADD_R0H: &str = "2682c4000c00";
-    // `if r0, 0, 1, ieq` and `pop_exec 1`.
-    const IF_R0: &str = "520840020000";
-    const POP_EXEC: &str = "520e00000000";
-    let b = bindings(Vec::new());
-    let run = |main: &[&str]| {
-        translate(&from_parts(&hex(main), None).unwrap(), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    for before in [
-        &[LDIMM_R0L][..],
-        &[LDIMM_R0L, IF_R0, LDIMM_R0L, POP_EXEC],
-        &[LDIMM_R0L, IF_R0, POP_EXEC],
-        &[LDIMM_R0L, HADD_R0H],
-        &[LDIMM_R0L, IF_R0, HADD_R0H, POP_EXEC],
+    // Inside a selection, and in a loop that writes the register after it:
+    // `jmp_any` back over the load and the write, 12 bytes.
+    for (before, after) in [
+        (&[IF_R0][..], &[POP_EXEC][..]),
+        (&[], &[LDIMM[1], "00c0f4ffffff"]),
     ] {
-        let at = |load| run(&[before, &["480c0000", load, "8800"]].concat()).unwrap();
-        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
+        let at = |load| run(&[&[WAIT], before, &[load], after, &["8800"]].concat());
+        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?} {after:?}");
+        assert!(at(OWN).is_ok(), "{before:?} {after:?}");
     }
-    for before in [
-        &[LDIMM_R0H][..],
-        &[LDIMM_R0L, LDIMM_R0H],
-        &[HADD_R0H, LDIMM_R0L, LDIMM_R0H],
-        &[IF_R0, POP_EXEC],
-    ] {
-        let why = run(&[before, &["480c0000", OWN, "8800"]].concat()).unwrap_err();
-        assert!(
-            why.contains("ld_tile: at the pixel that register 0 names"),
-            "{before:?}: {why}"
-        );
+    // The coordinate at the halves 1, 2, 7 and 15 (bits 16 to 21).
+    for half in ["01", "02", "07", "0f"] {
+        let load = OWN.replacen("491000", &format!("4910{half}"), 1);
+        assert_ne!(program(&[&load, "8800"]).main[0].srcs[0].value, 0);
+        assert_eq!(run(&[WAIT, &load, "8800"]), run(&[WAIT, LOAD_YZ, "8800"]));
     }
-}
-
-/// G383 (card #3018, question 31 = yes), mark TR: so is the load at the pair
-/// whose two halves two `fcsel` wrote. A half that something else wrote after
-/// them stays refused. The words are that of G360 with the destinations r0l
-/// and r0h.
-#[test]
-fn a_tile_load_at_a_pair_that_two_fcsel_wrote_is_at_its_own_pixel() {
-    const OWN: &str = "4910000468fc8003";
-    const FCSEL_R0L: &str = "028084f10384f1333003";
-    const FCSEL_R0H: &str = "028284f10384f1333003";
-    const LDIMM_R0H: &str = "62020000";
-    let b = bindings(Vec::new());
-    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
-    let main = program(&[FCSEL_R0L, FCSEL_R0H, "8800"]).main;
-    for (i, half) in main.iter().zip([0, 1]) {
-        assert_eq!(i.op, crate::isa::Op::Fcsel);
-        assert!(i.dests[0].halves().eq([half]));
-    }
-    let run = |main: &[&str]| {
-        translate(&program(main), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    let at = |load| run(&[FCSEL_R0H, FCSEL_R0L, "480c0000", load, "8800"]).unwrap();
-    assert_eq!(at(OWN), at(LOAD_YZ));
-    let why = run(&[FCSEL_R0L, FCSEL_R0H, LDIMM_R0H, "480c0000", OWN, "8800"]).unwrap_err();
-    assert!(
-        why.contains("ld_tile: at the pixel that register 0 names"),
-        "{why}"
-    );
-}
-
-/// G440 (card #3018), mark TR: so is the load at the pair that an `ld_tile`
-/// wrote, a colour, and the one whose halves an `hmul` and an `fcsel` wrote. A
-/// half that an `ldimm` wrote after them stays refused. The words are
-/// [`LOAD_YZ`] with the destination r0, `hmul r0l, r0l, 0.0` of
-/// `encodings.jsonl`, and the `fcsel` of G383.
-#[test]
-fn a_tile_load_at_a_pair_that_a_tile_load_or_an_hmul_wrote_is_at_its_own_pixel() {
-    use crate::isa::Op;
-    const OWN: &str = "4910000468fc8003";
-    const HMUL_R0L: &str = "16004000";
-    const FCSEL_R0H: &str = "028284f10384f1333003";
-    const LDIMM_R0H: &str = "62020000";
-    let load_r0 = LOAD_YZ.replacen("4910", "4900", 1);
-    let load_r0 = ["480c0000", &load_r0];
-    let b = bindings(Vec::new());
-    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
-    let writes: Vec<(Op, Vec<u16>)> = program(&[&load_r0[..], &[HMUL_R0L, "8800"]].concat())
-        .main
-        .iter()
-        .filter(|i| !i.dests.is_empty())
-        .map(|i| (i.op, i.dests[0].halves().collect()))
-        .collect();
-    assert_eq!(writes, [(Op::LdTile, vec![0, 1]), (Op::Hmul, vec![0])]);
-    let run = |main: &[&str]| {
-        translate(&program(main), Stage::Fragment, &b)
-            .map(|t| t.spirv)
-            .map_err(|e| e.to_string())
-    };
-    for before in [
-        &load_r0[..],
-        &["480c0000", FCSEL_R0H, HMUL_R0L],
-        &[load_r0[0], load_r0[1], HMUL_R0L],
-    ] {
-        let at = |load| run(&[before, &[load, "8800"]].concat()).unwrap();
-        assert_eq!(at(OWN), at(LOAD_YZ), "{before:?}");
-        let why = run(&[before, &[LDIMM_R0H, OWN, "8800"]].concat()).unwrap_err();
-        assert!(
-            why.contains("ld_tile: at the pixel that register 0 names"),
-            "{why}"
-        );
-    }
+    let why = run(&[&LDIMM[..], &[WAIT, PLACED, "8800"]].concat()).unwrap_err();
+    assert!(why.contains("at a place of a tile"), "{why}");
 }
 
 /// G371 (card #3002): with one sample a pixel, the centroid is the centre,

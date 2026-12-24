@@ -315,9 +315,8 @@ pub const CONTROL_SLEEP: u8 = 0xc;
 /// has shown 3.
 pub const SLEEP_KINDS: [u8; 3] = [2, 3, 4];
 /// What the SEP says, unasked, when the first message after its sleep wakes
-/// it, in this order. That message only rings, and nothing answers it. No boot
-/// of ours has shown a wake: nothing in the model wakes a guest that sleeps
-/// (card #2962).
+/// it, in this order. That message only rings, and nothing answers it. The
+/// 13.5 kernel goes on after it (card #3095, boots c3095a2 and c3095a3).
 pub const WAKE: [u8; 2] = [CONTROL_ALIVE, CONTROL_FIRST_SET_UP];
 /// The control endpoint's message that comes once, unasked, between the
 /// last request of the first set-up and its answer, with tag, parameter

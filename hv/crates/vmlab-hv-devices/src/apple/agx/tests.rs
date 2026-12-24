@@ -2186,6 +2186,50 @@ fn ps_gfx_off_takes_the_gpu_state_and_the_next_run_starts_it_again() {
     assert_eq!(handoff.read_u64(handoff::MAGIC_FW), MAGIC);
 }
 
+/// Card #3095, stop G604: at a system sleep the AP stops the GPU's CPU and
+/// then `ps_gfx`. At the wake it starts the CPU and names in its replies to
+/// the map the endpoints that it keeps. RTKit is on again with the buffers
+/// that it had, and a job runs with no second init message.
+#[test]
+fn a_system_sleep_keeps_the_firmware_state_and_a_warm_start_takes_it_back() {
+    let (mut asc, scene, _) = gpu_with_job();
+    let before = asc.agx_function().unwrap().state().clone();
+    assert!(before.init.is_some() && before.initialized);
+    poll(&mut asc);
+    asc.write(asc::CPU_CTRL, &0u32.to_le_bytes());
+    asc.power(false);
+    assert!(asc.agx_function().unwrap().state().init.is_none());
+    let saved = asc.save_state().unwrap();
+    asc.restore_state(&saved).unwrap();
+    asc.power(true);
+    start_cpu(&mut asc);
+    send(
+        &mut asc,
+        EP_MGMT,
+        with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+    );
+    // Each group of the map, answered with its own bits.
+    for _ in 0..2 {
+        for (ep, msg) in poll(&mut asc) {
+            if (ep, kind(msg)) == (EP_MGMT, MGMT_EPMAP) {
+                let more = if msg & EPMAP_LAST != 0 { 0 } else { EPMAP_MORE };
+                send(&mut asc, EP_MGMT, msg | more);
+            }
+        }
+    }
+    assert_eq!(asc.rtkit().phase(), Phase::Running);
+    assert_eq!(asc.agx_function().unwrap().state().init, before.init);
+    assert!(asc.agx_function().unwrap().state().initialized);
+    doorbell(
+        &mut asc,
+        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+    );
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+}
+
 /// The power manager tells the GPU when `ps_gfx` is gated and when it is
 /// on again, once each.
 #[test]

@@ -117,6 +117,11 @@ pub struct FileSpec {
     pub dir_stats: bool,
     /// The content of a file; a file of none has no data stream (O45).
     pub data: Vec<u8>,
+    /// The size of a file whose content the writer does not hold: it gives
+    /// the file its size and its blocks, and the caller writes the bytes
+    /// ([`super::outside`]). Zero for every other file; `data` is empty
+    /// beside it.
+    pub outside: u64,
     /// The most blocks one file extent of the file's data covers; `None`
     /// for one extent per physically contiguous run.
     pub extent_blocks: Option<u64>,
@@ -163,7 +168,16 @@ impl XattrSpec {
 pub struct Stream {
     pub id: u64,
     pub data: Vec<u8>,
+    /// [`FileSpec::outside`].
+    pub outside: u64,
     pub extent_blocks: Option<u64>,
+}
+
+impl Stream {
+    /// The size of the stream in bytes.
+    pub fn size(&self) -> u64 {
+        self.outside.max(self.data.len() as u64)
+    }
 }
 
 /// The records of a volume's files and the streams that hold their data,
@@ -184,6 +198,7 @@ impl FileSpec {
             group: 0,
             dir_stats: false,
             data: Vec::new(),
+            outside: 0,
             extent_blocks: None,
             xattrs: Vec::new(),
             bsd_flags: 0,
@@ -338,6 +353,7 @@ struct Node {
     /// The identifier of the stats it keeps, and whether they start here.
     stats: Option<(u64, bool)>,
     data: Vec<u8>,
+    outside: u64,
     extent_blocks: Option<u64>,
     xattrs: Vec<XattrSpec>,
     bsd_flags: u32,
@@ -346,6 +362,11 @@ struct Node {
 }
 
 impl Node {
+    /// The size of the file's content.
+    fn size(&self) -> u64 {
+        self.outside.max(self.data.len() as u64)
+    }
+
     /// The file type of the inode's mode.
     fn file_type(&self) -> u16 {
         if self.dir {
@@ -432,6 +453,7 @@ pub fn layout(
             children: 0,
             stats: None,
             data: Vec::new(),
+            outside: 0,
             extent_blocks: None,
             xattrs: Vec::new(),
             bsd_flags: 0,
@@ -464,6 +486,12 @@ pub fn layout(
                     f.path, x.name
                 ));
             }
+        }
+        if f.outside != 0 && (f.kind != FileKind::File || !f.data.is_empty()) {
+            return Err(format!(
+                "{:?}: content from outside is for a regular file with no data of its own",
+                f.path
+            ));
         }
         if f.extent_blocks == Some(0) {
             return Err(format!("{:?}: file extents of no block", f.path));
@@ -573,6 +601,7 @@ pub fn layout(
                     children: 0,
                     stats,
                     data: f.data.clone(),
+                    outside: f.outside,
                     extent_blocks: f.extent_blocks,
                     xattrs: f.xattrs.clone(),
                     bsd_flags: f.bsd_flags,
@@ -609,7 +638,7 @@ pub fn layout(
         if !n.dir {
             for (dir, _) in &n.entries {
                 if let Some(s) = stats_of.get(dir) {
-                    stats.entry(*s).or_default().1 += n.data.len() as u64;
+                    stats.entry(*s).or_default().1 += n.size();
                 }
             }
         }
@@ -648,11 +677,11 @@ pub fn layout(
         put16(&mut v, 80, n.file_type() | n.mode);
         // The extended fields in the order of their types (O37).
         let mut fields = vec![(INO_EXT_TYPE_NAME, XF_DO_NOT_COPY, with_nul(name))];
-        if !n.data.is_empty() {
+        if n.size() != 0 {
             fields.push((
                 INO_EXT_TYPE_DSTREAM,
                 XF_SYSTEM_FIELD,
-                dstream(n.data.len() as u64, block_size),
+                dstream(n.size(), block_size),
             ));
             out.push((
                 jkey(n.id, APFS_TYPE_DSTREAM_ID),
@@ -661,6 +690,7 @@ pub fn layout(
             streams.push(Stream {
                 id: n.id,
                 data: n.data.clone(),
+                outside: n.outside,
                 extent_blocks: n.extent_blocks,
             });
         }
@@ -692,6 +722,7 @@ pub fn layout(
                 streams.push(Stream {
                     id,
                     data: x.value.clone(),
+                    outside: 0,
                     extent_blocks: None,
                 });
             } else {

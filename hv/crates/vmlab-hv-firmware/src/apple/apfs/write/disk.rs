@@ -43,6 +43,8 @@
 //! [`super::content::FIRST_BOOT`]: FB11 to FB13 here, open until a boot
 //! answers MU14, MU17, MU20 and MU22.
 
+use sha2::{Digest, Sha384};
+
 use super::super::super::udif::{self, Udif};
 use super::super::super::{boot_set, im4p};
 use super::super::container::{Container, NX_MAGIC};
@@ -53,12 +55,13 @@ use super::super::volume::{
 use super::super::{Source, Window};
 use super::added::{Added, AddedData, CACHE_DIR, DRIVERKIT_CACHE_DIR, files_of};
 use super::content::{
-    BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
-    read_firmlinks, read_template, vm_volume,
+    BOARD_TICKET, BootObject, Cryptexes, Firmlink, RESTORE_DIR, ReadObject, cryptex_files,
+    data_volume_from, group_dir, preboot_volume, read_firmlinks, read_template, vm_volume,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
 use super::inplace::{Composed, Made};
+use super::outside::Outside;
 use super::{ContainerSpec, Image, VolumeSpec, reseal};
 
 /// The sector of the composed disk: the ANS2's namespace has 4096 bytes
@@ -124,8 +127,12 @@ pub struct Inputs<'a> {
     pub agent: &'a [u8],
     /// The container of the user's OS cryptex image, whose dyld shared
     /// cache the system volume gains ([`super::added`]; card MC12e, stop
-    /// S13); `None` for a system volume that holds its own.
+    /// S13); `None` for a system volume that holds its own, and where the
+    /// guest attaches the cryptex ([`Self::cryptexes`]).
     pub cryptex: Option<&'a dyn Source>,
+    /// The two cryptexes with the ticket of the board, for the Preboot
+    /// volume (FB17); `None` for a user's image without the ticket.
+    pub cryptexes: Option<Cryptexes<'a>>,
     /// The name of the SEP firmware member of the user's image, read
     /// through the caller's reader: the `iSCPreboot` volume holds it as
     /// [`SEP_FIRMWARE_PATH`] (card MC12g, stop S17). `None` leaves the
@@ -254,7 +261,14 @@ pub struct BootVolume {
     /// What the kernel authenticates the root with, or why the disk gives
     /// none.
     pub auth: Result<RootAuth, String>,
+    /// The SHA-384 of the board's cryptex ticket ([`BOARD_TICKET`]) in the
+    /// group's directory of the Preboot volume, or why a ticket that is
+    /// there gives none; `None` for a disk without the ticket (card #3100).
+    pub ticket: Option<Result<[u8; TICKET_HASH], String>>,
 }
+
+/// The size of the hash of a cryptex ticket: a SHA-384 digest.
+pub const TICKET_HASH: usize = 48;
 
 /// What a boot stage hands the kernel so that it authenticates the root
 /// (card MC12d, #2787, stop S9; measured by boots of the 13.5 kernel, see
@@ -361,6 +375,26 @@ fn root_auth(c: &Container<'_>, system: &Volume, volumes: &[Volume]) -> Result<R
     })
 }
 
+/// [`BootVolume::ticket`]: the hash of the ticket file of the volume group
+/// `group`, computed from the file.
+fn board_ticket(
+    c: &Container<'_>,
+    volumes: &[Volume],
+    group: [u8; 16],
+) -> Option<Result<[u8; TICKET_HASH], String>> {
+    let path = format!("{}/{BOARD_TICKET}", group_dir(group));
+    let (pre, id) = volumes
+        .iter()
+        .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+        .find_map(|pre| Some((pre, pre.lookup(c, &path).ok()?)))?;
+    Some(pre.read_file(c, id).and_then(|file| {
+        if file.is_empty() {
+            return Err("the ticket file is empty".into());
+        }
+        Ok(Sha384::digest(&file).into())
+    }))
+}
+
 /// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and
 /// 52 of the reference).
 const VOL_UUID: std::ops::Range<usize> = 240..256;
@@ -397,10 +431,12 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
         .ok_or("the superblock of the system volume is short")?;
     let group = system.sb.volume_group_id;
+    let group = (group != [0; 16]).then_some(group);
     Ok(BootVolume {
         uuid,
-        group: (group != [0; 16]).then_some(group),
+        group,
         auth: root_auth(&c, system, &all),
+        ticket: board_ticket(&c, &all, group.unwrap_or(uuid)),
     })
 }
 
@@ -598,13 +634,21 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         inputs.agent,
         template,
     )?;
-    let preboot = preboot_volume(
+    let mut preboot = preboot_volume(
         PREBOOT_NAME,
         inputs.uuids.preboot,
         group,
         &inputs.boot_objects,
         &mut *read,
     )?;
+    let images = match &inputs.cryptexes {
+        Some(cryptexes) => {
+            let (files, images) = cryptex_files(group, cryptexes);
+            preboot.files.extend(files);
+            images
+        }
+        None => Vec::new(),
+    };
     let vm = vm_volume(VM_NAME, inputs.uuids.vm);
 
     let system = System {
@@ -634,14 +678,25 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     // The container, and the file data of the system volume read from the
     // user's container at the same addresses; the data of the files it
     // gained, from the OS cryptex.
-    let made = match (inputs.cryptex, &gains) {
-        (Some(source), Some(g)) => {
-            Some(Box::new(AddedData::new(source, &g.files, &remade.added)?) as Box<dyn Made + 's>)
+    let mut made: Vec<Box<dyn Made + 's>> = Vec::new();
+    if let (Some(source), Some(g)) = (inputs.cryptex, &gains) {
+        made.push(Box::new(AddedData::new(source, &g.files, &remade.added)?));
+    }
+    let image = super::write(&spec)?;
+    if !images.is_empty() {
+        let written = Container::open(&image)?;
+        let mut volumes = Vec::new();
+        for v in rvolume::volumes(&written)? {
+            volumes.push(v?);
         }
-        _ => None,
-    };
+        let preboot = volumes
+            .iter()
+            .find(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+            .ok_or("the composed container has no Preboot volume")?;
+        made.push(Box::new(Outside::new(&written, preboot, &images)?));
+    }
     let container = Composed {
-        image: super::write(&spec)?,
+        image,
         source: inputs.container,
         kept: system.kept.clone(),
         block_size: bs,

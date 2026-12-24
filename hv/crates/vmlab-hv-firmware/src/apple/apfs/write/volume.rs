@@ -483,14 +483,14 @@ pub fn extent_refs(
 }
 
 /// Place `stream` in blocks of the allocator: its data in them, and its
-/// file extents into `records`.
+/// file extents into `records`. Content from outside gets its blocks only.
 fn place(
     a: &mut Alloc,
     stream: &files::Stream,
     records: &mut files::Records,
 ) -> Result<(), String> {
     let bs = u64::from(a.block_size);
-    let blocks = (stream.data.len() as u64).div_ceil(bs);
+    let blocks = stream.size().div_ceil(bs);
     // The physically contiguous runs.
     let mut runs: Vec<(u64, u64)> = Vec::new();
     for _ in 0..blocks {
@@ -503,9 +503,11 @@ fn place(
     let cap = stream.extent_blocks.unwrap_or(u64::MAX);
     let mut logical = 0u64;
     for (first, count) in runs {
-        let from = (logical as usize).min(stream.data.len());
-        let to = ((logical + count * bs) as usize).min(stream.data.len());
-        a.image.put(first * bs, stream.data[from..to].to_vec());
+        if stream.outside == 0 {
+            let from = (logical as usize).min(stream.data.len());
+            let to = ((logical + count * bs) as usize).min(stream.data.len());
+            a.image.put(first * bs, stream.data[from..to].to_vec());
+        }
         let mut done = 0;
         while done < count {
             let n = cap.min(count - done);
@@ -548,6 +550,12 @@ pub(crate) fn write(
     for s in &streams {
         place(a, s, &mut records).map_err(|e| format!("volume {}: {e}", v.name))?;
         if let Some(seal) = v.seal {
+            if s.outside != 0 {
+                return Err(format!(
+                    "volume {}: a sealed volume hashes its files, and one has its content outside",
+                    v.name
+                ));
+            }
             records.extend(file_infos(s.id, &s.data, a.block_size, seal.hash));
         }
     }
