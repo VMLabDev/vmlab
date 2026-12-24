@@ -74,9 +74,10 @@ pub use emit::{
     Registers, Shape, Side, StateAccess, ZERO_BYTES, add_flags, sub_flags,
 };
 use links::{Link, LinkSet};
-use region::Region;
+use region::{Pool, Region};
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 /// The block ran to its end.
 pub const DONE: u64 = 0;
@@ -600,81 +601,18 @@ pub const REGION_BYTES: usize = 256 << 20;
 
 type Enter = unsafe extern "sysv64" fn(*mut Context, u64, *mut u128, *mut u64) -> u64;
 
-/// The JIT of one CPU: its code region, the trampoline at the front of it,
-/// the jumps linked to each block, the jump cache, and its counts.
-pub struct Jit {
-    region: Region,
+/// The code at the front of a region: the way in, and what all blocks share.
+#[derive(Clone, Copy)]
+struct Trampoline {
     enter: Enter,
     common: emit::Common,
-    features: Features,
-    /// The linked jumps, by the part of the region that they lead into.
-    links: Box<[LinkSet]>,
-    /// The links that `retire_links` found, as far as `unlink_some` has not
-    /// cut them yet, and the first part that may have any.
-    retired: Box<[LinkSet]>,
-    retired_part: usize,
-    /// The jump cache. Compiled code reads it, and the thunk of a run fills
-    /// it while the run holds the JIT shared (`fill_shared`).
-    jump: Box<[Cell<JumpEntry>]>,
-    /// Cells, so that the thunk of a run that serves the last instruction
-    /// of a block can change the translation (`clear_jumps_shared`,
-    /// `set_jump_space_shared`, card T3-D2).
-    jump_generation: Cell<u64>,
-    /// The address space of the entries that are filled and hit from now
-    /// on, in its place in the key.
-    jump_space: Cell<u64>,
-    jump_spaces: JumpSpaces,
-    /// The salt of the places of `jump_space`, 0 while `spread` is off.
-    jump_salt: Cell<u64>,
-    spread: bool,
-    /// What the jump cache may hold, and what was dropped from it a part at
-    /// a time.
-    jump_filter: JumpFilter,
-    jump_drops: Cell<JumpDrops>,
-    defect: Defect,
-    /// The address and the length of the trampoline.
-    trampoline: (u64, u64),
-    /// Each block is named in the perf map (H13e).
-    perf_map: bool,
-    /// How the code in the region reaches memory (H7, `set_memory`).
-    memory: Memory,
-    /// Compile comparisons as host flags and lazy conditions inline (H8).
-    /// Off: every comparison is a `setcc`, and every lazy condition a call,
-    /// as card J1 made them. For measurements before and after.
-    pub host_flags: bool,
-    /// Keep the displacement of each jump that can be linked inside eight
-    /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
-    /// off.
-    pub align_jumps: bool,
-    /// The blocks compiled from now on count their inline accesses, their
-    /// jumps to the next block and their hits of the jump cache
-    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
-    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
-    pub counting: bool,
-    pub stats: Stats,
-    /// The buffers of the emitter, kept from one block to the next (3e
-    /// DESIGN.md J11).
-    scratch: emit::Scratch,
+    /// Its address and its length.
+    place: (u64, u64),
 }
 
-impl Jit {
-    pub fn new() -> std::io::Result<Self> {
-        Self::with_capacity(REGION_BYTES)
-    }
-
-    /// The bytes of the code region.
-    pub fn capacity(&self) -> usize {
-        self.region.size()
-    }
-
-    pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
-        Self::with_features(bytes, Features::host())
-    }
-
-    /// A JIT that emits only what `features` allows, for the tests of the
-    /// forms that a host lacks.
-    pub fn with_features(bytes: usize, features: Features) -> std::io::Result<Self> {
-        let mut region = Region::new(bytes)?;
+impl Trampoline {
+    /// Write it into the empty `region`, and seal it there.
+    fn put(region: &mut Region) -> std::io::Result<Self> {
         // enter(context, code, slots, frame): RDI, RSI, RDX, RCX.
         let mut asm = Asm::new();
         let saved = [RBX, RBP, R12, R13, R14, R15];
@@ -723,17 +661,193 @@ impl Jit {
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
         region.put(base, &code);
         region.seal_floor();
-        let parts = region.parts();
-        let jump_spaces = JumpSpaces::new();
-        let sets = || (0..parts).map(|_| LinkSet::default()).collect();
         // SAFETY: `base` is the start of the code just written to the
         // executable view: a function of the System V ABI with the
         // signature of `Enter`, which returns through the common exit.
         let enter = unsafe { std::mem::transmute::<*const (), Enter>(base as *const ()) };
         Ok(Self {
-            region,
             enter,
             common,
+            place: (base, len as u64),
+        })
+    }
+}
+
+/// The code memory that the JITs of several CPUs share (macos-m1 card #3145):
+/// one region with one trampoline. Each JIT writes into parts of its own.
+pub struct Shared {
+    pool: Arc<Pool>,
+    entry: Trampoline,
+    features: Features,
+    memory: Memory,
+}
+
+impl Shared {
+    /// A region of `bytes` for `cpus` JITs, whose code reaches memory as
+    /// `memory` says. A jump reaches 2 GiB, so it is no larger.
+    pub fn new(bytes: usize, cpus: usize, memory: Memory) -> std::io::Result<Self> {
+        let bytes = bytes.min(1 << 31);
+        let mut region = Region::with_parts(bytes, 8 * cpus.max(1))?;
+        let entry = Trampoline::put(&mut region)?;
+        Ok(Self {
+            pool: region.share(),
+            entry,
+            features: Features::host(),
+            memory,
+        })
+    }
+
+    /// The bytes of the region.
+    pub fn capacity(&self) -> usize {
+        self.pool.size()
+    }
+
+    /// The parts of the region that were taken since it was emptied.
+    pub fn parts_taken(&self) -> usize {
+        self.pool.taken()
+    }
+
+    /// Drop all code.
+    ///
+    /// # Safety
+    /// No CPU runs code of the region or holds an address in it, and each JIT
+    /// of it is renewed (`Jit::renew`) before it is used again.
+    pub unsafe fn empty(&self) {
+        // SAFETY: the caller's promise.
+        unsafe { self.pool.empty() };
+    }
+}
+
+/// The JIT of one CPU: its code region, the trampoline at the front of it,
+/// the jumps linked to each block, the jump cache, and its counts.
+pub struct Jit {
+    region: Region,
+    enter: Enter,
+    common: emit::Common,
+    features: Features,
+    /// The linked jumps, by the part of the region that they lead into.
+    links: Box<[LinkSet]>,
+    /// The links that `retire_links` found, as far as `unlink_some` has not
+    /// cut them yet, and the first part that may have any.
+    retired: Box<[LinkSet]>,
+    retired_part: usize,
+    /// The jump cache. Compiled code reads it, and the thunk of a run fills
+    /// it while the run holds the JIT shared (`fill_shared`).
+    jump: Box<[Cell<JumpEntry>]>,
+    /// Cells, so that the thunk of a run that serves the last instruction
+    /// of a block can change the translation (`clear_jumps_shared`,
+    /// `set_jump_space_shared`, card T3-D2).
+    jump_generation: Cell<u64>,
+    /// The address space of the entries that are filled and hit from now
+    /// on, in its place in the key.
+    jump_space: Cell<u64>,
+    jump_spaces: JumpSpaces,
+    /// The salt of the places of `jump_space`, 0 while `spread` is off.
+    jump_salt: Cell<u64>,
+    spread: bool,
+    /// What the jump cache may hold, and what was dropped from it a part at
+    /// a time.
+    jump_filter: JumpFilter,
+    jump_drops: Cell<JumpDrops>,
+    defect: Defect,
+    /// The address and the length of the trampoline.
+    trampoline: (u64, u64),
+    /// Each block is named in the perf map (H13e).
+    perf_map: bool,
+    /// How the code in the region reaches memory (H7, `set_memory`).
+    memory: Memory,
+    /// `take_full`.
+    full: bool,
+    /// Compile comparisons as host flags and lazy conditions inline (H8).
+    /// Off: every comparison is a `setcc`, and every lazy condition a call,
+    /// as card J1 made them. For measurements before and after.
+    pub host_flags: bool,
+    /// Keep the displacement of each jump that can be linked inside eight
+    /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
+    /// off.
+    pub align_jumps: bool,
+    /// The blocks compiled from now on count their inline accesses, their
+    /// jumps to the next block and their hits of the jump cache
+    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
+    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
+    pub counting: bool,
+    pub stats: Stats,
+    /// The buffers of the emitter, kept from one block to the next (3e
+    /// DESIGN.md J11).
+    scratch: emit::Scratch,
+}
+
+impl Jit {
+    pub fn new() -> std::io::Result<Self> {
+        Self::with_capacity(REGION_BYTES)
+    }
+
+    /// What decides how a block is compiled beside its shape and the features
+    /// of the host, as bits: two JITs of a shared region whose bits are the
+    /// same make the same code.
+    pub fn form(&self) -> u8 {
+        u8::from(self.host_flags)
+            | u8::from(self.align_jumps) << 1
+            | u8::from(self.counting) << 2
+            | u8::from(self.defect != Defect::None) << 3
+    }
+
+    /// The bytes of the code region.
+    pub fn capacity(&self) -> usize {
+        self.region.size()
+    }
+
+    pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
+        Self::with_features(bytes, Features::host())
+    }
+
+    /// A JIT that emits only what `features` allows, for the tests of the
+    /// forms that a host lacks.
+    pub fn with_features(bytes: usize, features: Features) -> std::io::Result<Self> {
+        let mut region = Region::new(bytes)?;
+        let entry = Trampoline::put(&mut region)?;
+        Ok(Self::on(region, entry, features))
+    }
+
+    /// A JIT that writes its code into the region of `shared`, where every
+    /// other JIT of it can run it, and that runs theirs. It has a jump cache
+    /// and counts of its own. Its code reaches memory as `Shared::new` was
+    /// told, and it cannot change that (`set_memory`). When no part of the
+    /// region is free, `compile` refuses the block, and `take_full` says why.
+    pub fn of_shared(shared: &Shared) -> Self {
+        let mut jit = Self::on(shared.pool.view(), shared.entry, shared.features);
+        jit.memory = shared.memory;
+        jit
+    }
+
+    /// Start again after `Shared::empty`: no code of before is current, and
+    /// the jump cache is empty.
+    pub fn renew(&mut self) {
+        self.region.renew();
+        for links in self.links.iter_mut().chain(&mut self.retired) {
+            links.clear();
+        }
+        self.clear_jumps();
+        self.full = false;
+        // The bytes of the region are written anew, and this CPU may have
+        // read the old ones ahead (macos-m1 card #3124, D5).
+        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+    }
+
+    /// Whether the last `compile` refused its block because no part of the
+    /// shared region is free, and forget it.
+    pub fn take_full(&mut self) -> bool {
+        std::mem::take(&mut self.full)
+    }
+
+    fn on(region: Region, entry: Trampoline, features: Features) -> Self {
+        let parts = region.parts();
+        let jump_spaces = JumpSpaces::new();
+        let sets = || (0..parts).map(|_| LinkSet::default()).collect();
+        Self {
+            region,
+            enter: entry.enter,
+            common: entry.common,
             features,
             links: sets(),
             retired: sets(),
@@ -749,23 +863,31 @@ impl Jit {
             jump_filter: JumpFilter::new(),
             jump_drops: Cell::new(JumpDrops::default()),
             defect: Defect::None,
-            trampoline: (base, len as u64),
+            trampoline: entry.place,
             perf_map: false,
             memory: Memory::Thunk,
+            full: false,
             host_flags: true,
             align_jumps: align_jumps_from_environment(),
             counting: counting_from_environment(),
             stats: Stats::default(),
             scratch: emit::Scratch::default(),
-        })
+        }
     }
 
     /// How the blocks that are compiled from now on reach memory (H7). A
     /// change drops the code of the region, as a full region does (H13c),
     /// so that no block of the other kind runs or is chained to: a block
     /// that keeps its accesses never reaches one that does not.
+    ///
+    /// # Panics
+    /// When a JIT of a shared region asks for a change.
     pub fn set_memory(&mut self, memory: Memory) {
         if memory != self.memory {
+            assert!(
+                !self.region.is_shared(),
+                "a CPU of a shared region cannot change how its code reaches memory"
+            );
             self.region.reset();
             for links in self.links.iter_mut().chain(&mut self.retired) {
                 links.clear();
@@ -1242,6 +1364,8 @@ impl Jit {
                 self.stats.compiled += 1;
                 self.stats.bytes += u64::from(entry.bytes);
             }
+            // The block is compiled again when the region has room.
+            Err(_) if self.full => {}
             Err(_) => self.stats.refused += 1,
         }
         result
@@ -1283,6 +1407,21 @@ impl Jit {
         let len = asm.len();
         let base = match self.region.next(len) {
             Some(base) => base,
+            None if self.region.is_shared() => {
+                if !self.region.holds(len) {
+                    return Err(Refused::Size);
+                }
+                // The first part is smaller by the trampoline.
+                loop {
+                    if !self.region.take() {
+                        self.full = true;
+                        return Err(Refused::Size);
+                    }
+                    if let Some(base) = self.region.next(len) {
+                        break base;
+                    }
+                }
+            }
             None => {
                 // H13c: the code of the next part goes.
                 if let Some(part) = self.region.advance() {
