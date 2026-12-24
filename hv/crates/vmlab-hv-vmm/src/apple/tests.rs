@@ -3171,11 +3171,13 @@ fn the_alarm_of_the_clock_wakes_the_machine_when_the_guest_left_its_source_on() 
         bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
         bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
         assert!(!apple.alarm_wakes(), "the alarm is off");
-        // The first second of the counter, which is long over.
+        // The next second of the counter, which the host's clock drives.
         let mut pmic = apple.pmic.lock();
-        pmic.bus_write(pmic::RTC_ALARM, &1u32.to_le_bytes());
+        let next = (pmic.rtc_counter() >> pmic::RTC_SEC_SHIFT) as u32 + 1;
+        pmic.bus_write(pmic::RTC_ALARM, &next.to_le_bytes());
         pmic.bus_write(pmic::RTC_ALARM_CTRL, &[pmic::RTC_ALARM_ENABLE]);
         drop(pmic);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
         assert_eq!(apple.alarm_wakes(), !masked);
         assert_eq!(apple.sleep.lock().armed(), masked);
     }

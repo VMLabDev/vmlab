@@ -65,7 +65,9 @@
 //!   alarm compares whole seconds of the counter, and wakes a machine that
 //!   sleeps ([`Pmic::alarm_fires`], card #3105): `rtc-macsmc.c` of
 //!   `aurora-silicon/linux` at `5c54ae5ad` has the unit and the three bits
-//!   of the control. It fires in a sleep only: no slave of the model
+//!   of the control, and calls the compare a match. So an alarm that the
+//!   guest sets in the past does not fire (stop G681: the 13.5 kernel does
+//!   that when its clock is behind). It fires in a sleep only: no slave of the model
 //!   triggers a line of the bus, and what the event register holds is in no
 //!   text.
 //! - A register that no text and no property of the tree names
@@ -188,6 +190,10 @@ pub fn host_clock() -> Clock {
 struct State {
     /// The registers that are not 0.
     registers: BTreeMap<u16, u8>,
+    /// The second of the counter in which the guest last wrote the alarm or
+    /// its control: the alarm matches none before it (card #3105).
+    #[serde(default)]
+    alarm_set: u64,
 }
 
 /// The PMIC.
@@ -297,6 +303,9 @@ impl Pmic {
     pub fn bus_write(&mut self, address: u16, bytes: &[u8]) {
         for (n, byte) in bytes.iter().enumerate() {
             let at = address.wrapping_add(n as u16);
+            if at == RTC_ALARM_CTRL || (RTC_ALARM..RTC_ALARM_EVENT).contains(&at) {
+                self.state.alarm_set = self.rtc_counter() >> RTC_SEC_SHIFT;
+            }
             if counter_byte(at).is_some() {
                 if self.logged.insert((at, true)) {
                     log::info!(
@@ -325,15 +334,15 @@ impl Pmic {
     }
 
     /// Whether the alarm fires now, in a machine that sleeps (card #3105): it
-    /// is on, its second has come, and its last event is cleared. It then
-    /// has its event.
+    /// is on, its second has come since the guest set it, and its last event
+    /// is cleared. It then has its event.
     pub fn alarm_fires(&mut self) -> bool {
         let (enabled, alarm) = self.rtc_alarm();
         let control = self.register(RTC_ALARM_CTRL);
-        let seconds = self.rtc_counter() >> RTC_SEC_SHIFT;
+        let passed = self.state.alarm_set..=self.rtc_counter() >> RTC_SEC_SHIFT;
         let fires = enabled
             && control & RTC_ALARM_FIRED == 0
-            && seconds >= u64::from(u32::from_le_bytes(alarm));
+            && passed.contains(&u32::from_le_bytes(alarm).into());
         if fires {
             self.write(RTC_ALARM_CTRL, &[control | RTC_ALARM_FIRED]);
         }

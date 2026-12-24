@@ -156,6 +156,20 @@ fn the_alarm_fires_once_at_its_second() {
     assert!(pmic.alarm_fires());
 }
 
+/// Card #3105, stop G681: a guest whose clock is behind sets an alarm that is
+/// over by the counter. It matches no second that comes, so it never fires.
+#[test]
+fn an_alarm_that_is_set_in_the_past_does_not_fire() {
+    let (clock, time) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 - 1;
+    pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert!(!pmic.alarm_fires());
+    *time.lock().unwrap() = NOW + Duration::from_secs(3600);
+    assert!(!pmic.alarm_fires());
+}
+
 #[test]
 fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
     let (clock, _) = clock(NOW);
