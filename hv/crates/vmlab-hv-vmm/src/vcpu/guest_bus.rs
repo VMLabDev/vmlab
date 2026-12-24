@@ -87,6 +87,7 @@
 //! the arm sees its bytes. A stamped write loads the word after its bytes
 //! in the same way. So a write is either in the image or in the log.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering,
@@ -106,13 +107,51 @@ const PAGE: u64 = 4096;
 /// The widest access of the MMIO bus.
 const BUS_WIDTH: usize = 8;
 
+/// The most pages that `CodeEnds` keeps. A CPU that did not look for longer
+/// than this many looks at every block again.
+const ENDED_PAGES: usize = 1 << 14;
+
+/// The writes, of any CPU or device, that made a watch word even
+/// (`Memory::code_ends`, card #1284), and their pages (macos-m1 card #3131,
+/// I4).
+#[derive(Default)]
+struct CodeEnds {
+    /// One for each page that a write ended.
+    count: AtomicU64,
+    /// The last of those pages, `ENDED_PAGES` at most: the page of the
+    /// count `count` is at the back.
+    pages: parking_lot::Mutex<VecDeque<u64>>,
+}
+
+impl CodeEnds {
+    /// The code of `pages` ended.
+    fn add(&self, pages: &[u64]) {
+        let mut log = self.pages.lock();
+        for page in pages {
+            if log.len() == ENDED_PAGES {
+                log.pop_front();
+            }
+            log.push_back(*page);
+        }
+        self.count.fetch_add(pages.len() as u64, Ordering::SeqCst);
+    }
+
+    /// `Memory::code_ended_since`.
+    fn since(&self, count: u64, pages: &mut Vec<u64>) -> Option<u64> {
+        let log = self.pages.lock();
+        let now = self.count.load(Ordering::SeqCst);
+        let new = usize::try_from(now.checked_sub(count)?).ok()?;
+        pages.extend(log.range(log.len().checked_sub(new)?..));
+        Some(now)
+    }
+}
+
 /// The write generations of one region of RAM.
 struct Stamps {
     /// The generation of the whole memory: the count of its stamped writes.
     generation: Arc<AtomicU64>,
-    /// The count of the writes, of any CPU or device, that made a watch
-    /// word even (`Memory::code_ends`, card #1284).
-    ends: Arc<AtomicU64>,
+    /// The writes that ended translated code, which every region shares.
+    ends: Arc<CodeEnds>,
     /// For each page, the generation of its last stamped write.
     pages: Vec<AtomicU64>,
     /// For each page, its watch word: `WATCH_CODE` while a CPU holds code
@@ -137,7 +176,7 @@ impl Stamps {
             self.generation.fetch_add(1, Ordering::SeqCst);
             return false;
         }
-        let mut ended = false;
+        let mut ended = Vec::new();
         let first = offset / PAGE as usize;
         let last = ((offset + len - 1) / PAGE as usize).min(self.pages.len() - 1);
         let pages = first.min(last)..=last;
@@ -152,7 +191,9 @@ impl Stamps {
                 let next = (now | WATCHED).wrapping_add(1);
                 match word.compare_exchange(now, next, Ordering::SeqCst, Ordering::SeqCst) {
                     Ok(_) => {
-                        ended |= now & WATCH_CODE != 0;
+                        if now & WATCH_CODE != 0 {
+                            ended.push(self.base + page as u64 * PAGE);
+                        }
                         if now & WATCH_GPU != 0 {
                             self.gpu_log.lock().push(self.base + page as u64 * PAGE);
                         }
@@ -171,10 +212,10 @@ impl Stamps {
         // be the new one. Before them, a CPU between the two would keep the
         // old stamp for the new epoch, and no later move would come for
         // that write (card #1284).
-        if ended {
-            self.ends.fetch_add(1, Ordering::SeqCst);
+        if !ended.is_empty() {
+            self.ends.add(&ended);
         }
-        ended
+        !ended.is_empty()
     }
 
     /// Whether a page of the range holds code that a CPU translated or an
@@ -527,7 +568,7 @@ struct Shared {
     regions: Vec<Region>,
     generation: Arc<AtomicU64>,
     /// `Stamps::ends`, which every region shares.
-    ends: Arc<AtomicU64>,
+    ends: Arc<CodeEnds>,
     identity: u64,
     host: Arc<dyn VcpuHost>,
     transaction: Arc<ReentrantMutex<()>>,
@@ -807,7 +848,7 @@ impl GuestBus {
         roms: &[(u64, u64)],
     ) -> std::result::Result<Self, String> {
         let generation = Arc::new(AtomicU64::new(0));
-        let ends = Arc::new(AtomicU64::new(0));
+        let ends = Arc::new(CodeEnds::default());
         let gpu_log = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let mut regions = Vec::new();
         for region in memory.iter() {
@@ -1080,7 +1121,21 @@ impl Memory for GuestBus {
     fn code_ends(&self) -> Option<u64> {
         self.shared
             .direct
-            .then(|| self.shared.ends.load(Ordering::SeqCst))
+            .then(|| self.shared.ends.count.load(Ordering::SeqCst))
+    }
+
+    fn code_ended_since(&self, count: u64, pages: &mut Vec<u64>) -> Option<u64> {
+        if !self.shared.direct {
+            return None;
+        }
+        self.shared.ends.since(count, pages)
+    }
+
+    fn holds_code(&self, address: u64) -> Option<bool> {
+        self.shared.direct.then(|| {
+            self.ram(address, 1)
+                .is_some_and(|(region, offset)| region.stamps.holds_code(offset, 1))
+        })
     }
 
     fn compare_and_store(&mut self, address: u64, expected: &[u8], new: &[u8]) -> Result<bool> {
