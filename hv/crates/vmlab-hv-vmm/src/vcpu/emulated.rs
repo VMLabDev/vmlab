@@ -459,7 +459,7 @@ impl EmulatedVcpu {
         self.jit_report = self.cpu.instructions + JIT_REPORT;
         let jit = self.cpu.jit_counts();
         log::info!(
-            "vcpu {}: JIT: {} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; fallbacks: {} runs of refused blocks, {} at the budget; exits: {} at the end, {} exceptions, {} stores into code, {} stops; K3: {} blocks checked, {} instructions; chaining: {} chained, {} jump cache hits, {} unlinked, {} jump cache misses, {} runs entered; {} links, {} unlinks, {} fills, {} clears of the jump cache; fast TLB: {} accesses, {} misses, {} flushes, {} scans, {} ms flushing; machine: {} exclusive loads, {} exclusive stores, {} atomics, {} code mails, {} code pages, {} ms waiting; compiles: {} first, {} after a drop of the region, {} after an invalidation, {} after an eviction, {} drops for the memory; translations: {} blocks, {} ms; returns: {} jump cache misses served in code, {} at a block that the loop ends, {} with nothing to chain to, {} at the budget, {} kicked; {} changes of the address space kept the jump cache; superblocks: {} joins, {} side exits; terminals: {} served in code, {} served then left; epochs: {} after a store into code, {} after another write, {} unlinks for dropped blocks, {} terminals left to an epoch; code: {} links cut for writes into it, {} pages ended, {} blocks ended, {} whole epochs, {} blocks run once; by kind, returned/served: {}",
+            "vcpu {}: JIT: {} instructions, {} of them in the interpreter in {} blocks; {} blocks compiled, {} refused, {} bytes of code, {} resets of the region, {} ms of compiling; fallbacks: {} runs of refused blocks, {} at the budget; exits: {} at the end, {} exceptions, {} stores into code, {} stops; K3: {} blocks checked, {} instructions; chaining: {} chained, {} jump cache hits, {} unlinked, {} jump cache misses, {} runs entered; {} links, {} unlinks, {} fills, {} clears of the jump cache; fast TLB: {} accesses, {} misses, {} flushes, {} scans, {} ms flushing; machine: {} exclusive loads, {} exclusive stores, {} atomics, {} code mails, {} code pages, {} ms waiting; compiles: {} first, {} after a drop of the region, {} after an invalidation, {} after an eviction, {} drops for the memory; translations: {} blocks, {} ms; records: {}, {} bytes, {} lifted again, {} ms; returns: {} jump cache misses served in code, {} at a block that the loop ends, {} with nothing to chain to, {} at the budget, {} kicked; {} changes of the address space kept the jump cache; superblocks: {} joins, {} side exits; terminals: {} served in code, {} served then left; epochs: {} after a store into code, {} after another write, {} unlinks for dropped blocks, {} terminals left to an epoch; code: {} links cut for writes into it, {} pages ended, {} blocks ended, {} whole epochs, {} blocks run once; by kind, returned/served: {}",
             self.id,
             self.cpu.instructions,
             jit.interpreted_instructions,
@@ -504,6 +504,10 @@ impl EmulatedVcpu {
             jit.memory_resets,
             jit.translations,
             jit.translation_ns / 1_000_000,
+            jit.records,
+            jit.record_bytes,
+            jit.lifted_again,
+            jit.lift_again_ns / 1_000_000,
             jit.jump_served,
             jit.returns_terminal,
             jit.returns_done,
