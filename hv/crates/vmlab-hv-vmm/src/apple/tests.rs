@@ -4998,9 +4998,9 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
 /// ours.
 #[test]
 fn the_types_of_the_namespaces_come_from_the_tree() {
-    let words = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
     let tree = |ans: Node| Node::new("device-tree").with(Node::new("arm-io").with(ans));
-    let ans = Node::new("ans").bytes("namespaces", &words(&[1, 5, 0, 2, 6, 40]));
+    let words = [1u32, 5, 0, 2, 6, 40].map(u32::to_le_bytes).concat();
+    let ans = Node::new("ans").bytes("namespaces", &words);
     assert_eq!(namespace_types(&tree(ans)), [(1, 5), (2, 6)]);
     assert_eq!(namespace_types(&tree(Node::new("ans"))), []);
     assert_eq!(namespace_types(&Node::new("device-tree")), []);

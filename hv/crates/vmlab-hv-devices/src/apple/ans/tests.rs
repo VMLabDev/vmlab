@@ -2037,7 +2037,8 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
     range[8..16].copy_from_slice(&2u64.to_le_bytes());
     for (attributes, left) in [(0, 0x5a), (4, 0)] {
         rig.put(DATA, &range);
-        rig.submit(1, 3, 0x09, PANIC_LOG, (DATA, 0), [0, attributes, 0, 0, 0, 0]);
+        let cdw = [0, attributes, 0, 0, 0, 0];
+        rig.submit(1, 3, 0x09, PANIC_LOG, (DATA, 0), cdw);
         assert_eq!(rig.complete(1, 64), Some((3, 0)));
         assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 2, 1), 0);
         assert_eq!(rig.get(DATA, 0x1000), [left; 0x1000]);
