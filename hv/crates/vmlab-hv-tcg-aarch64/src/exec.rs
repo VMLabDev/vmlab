@@ -95,12 +95,14 @@
 //! lockstep of the cards C6 and C8 and the probe of the system registers).
 //! This file holds no other instruction semantics.
 
+use crate::asked::{Asked, What};
 use crate::exception::{self, Cause, Exception};
 use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
 use crate::mmu::{self, JumpDrop, Kind, Miss, Mmu, Regime};
 use crate::shootdown::Invalidation;
 use crate::state::{Context, State, slot};
+use crate::stored;
 use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
 use crate::timer::{self, Clock};
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
@@ -110,7 +112,7 @@ use vmlab_hv_tcg_ir::block::{self, Code, FIRST_EFFECT, Generic, Lowering, Op, Pl
 use vmlab_hv_tcg_ir::native::block::{BlockOf, Event};
 use vmlab_hv_tcg_ir::native::fasthash::{FastSet, SplitIter, SplitMap};
 use vmlab_hv_tcg_ir::native::{
-    Graph, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
+    Graph, Helper, HelperFn, Operation, ScalarId, ScalarType, dce, mask, schedule,
 };
 use vmlab_hv_tcg_jit as jit;
 /// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
@@ -278,6 +280,11 @@ pub type InstructionHook = fn(state: &mut State, word: u32) -> bool;
 pub struct Hooks {
     pub register: Option<RegisterHook>,
     pub instruction: Option<InstructionHook>,
+    /// The registers of `register` whose `MRS` asks nothing that only the
+    /// loop holds, as the count of the instructions that ran
+    /// (`State::retired`): the thunk of compiled code asks the hook for them,
+    /// and the run goes on (card #3123, G824).
+    pub thunk_reads: &'static [u16],
 }
 
 /// Why no block starts at the PC.
@@ -424,6 +431,9 @@ struct Side {
     /// The count of the system counter when the event register was last
     /// cleared: an event of the stream of the timer after it is pending.
     stream_seen: u64,
+    /// The accesses of registers that ended their block, while the owner
+    /// counts them (`Cpu::count_registers`).
+    asked: Option<Box<Asked>>,
 }
 
 /// What a CPU of a machine of more than one did that the others see (3e
@@ -563,6 +573,15 @@ impl Side {
             crossed_stage2_device: false,
             event: false,
             stream_seen: 0,
+            asked: None,
+        }
+    }
+
+    /// Count `what`, when the owner asked for it.
+    #[inline]
+    fn count(&mut self, what: Option<What>, el: u8, by_loop: bool) {
+        if let (Some(asked), Some(what)) = (&mut self.asked, what) {
+            asked.add(what, el, by_loop);
         }
     }
 
@@ -1223,8 +1242,14 @@ impl Side {
     }
 
     /// `DC ZVA`: zeros in the block of `ZERO_BLOCK` bytes that holds
-    /// `address`.
-    fn zero<M: Memory>(&mut self, memory: &mut M, address: u64, user: bool) -> Result<(), Fault> {
+    /// `address`. `single` as for `store`.
+    fn zero<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        address: u64,
+        user: bool,
+        single: bool,
+    ) -> Result<(), Unstored> {
         let base = address & !(ZERO_BLOCK as u64 - 1);
         // The block is aligned to its size, so it is in one page. A fault
         // names the address that the instruction gave, as QEMU's does.
@@ -1235,6 +1260,9 @@ impl Side {
                     host => host,
                 })?;
         let code = self.is_code(spot, 1);
+        if code && !single {
+            return Err(Unstored::Retry);
+        }
         // An external abort names the first byte of the block.
         memory
             .write(spot.first, &[0u8; ZERO_BLOCK])
@@ -1245,17 +1273,15 @@ impl Side {
             self.unmark_code(spot.first);
         }
         self.tell_code(memory);
-        if let Some(log) = &mut self.log {
-            for half in 0..ZERO_BLOCK / 16 {
-                log.push(Access {
-                    address: base + 16 * half as u64,
-                    bytes: 16,
-                    value: 0,
-                    write: true,
-                });
-            }
-        }
+        self.log_zero(address);
         Ok(())
+    }
+
+    /// The zeroed block of `address` in the log: four stores of 16 bytes.
+    fn log_zero(&mut self, address: u64) {
+        if let Some(log) = &mut self.log {
+            log.extend(zero_accesses(address));
+        }
     }
 
     /// Whether the store wrote, and whether it reports success. The two are
@@ -1512,6 +1538,8 @@ struct Compiled {
     /// (`Builder::code_address`).
     phys: u64,
     context: Context,
+    /// The context that its end leaves in (`Builder::onward`).
+    onward: Context,
     /// The stamp of the memory for the bytes of the code, and the epoch of
     /// the CPU in which the stamp was last seen to hold.
     stamp: Option<CodeStamp>,
@@ -1637,6 +1665,9 @@ struct Call {
     /// The function that compiled code calls with the words of the
     /// arguments in registers, for a helper that has one (3e DESIGN.md J13).
     registers: Option<jit::RegisterFn>,
+    /// The access of the state that compiled code makes in place of the call
+    /// (card #3123).
+    state: Option<jit::StateAccess>,
     /// The words of the arguments.
     args: Inline<Place, CALL_ARGUMENTS>,
     /// The words of each result, with the mask of its type.
@@ -1765,6 +1796,7 @@ impl Parts {
                         function: helper.0.function,
                         condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                         registers: crate::helpers::in_registers_of(helper.0),
+                        state: None,
                         args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                         results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                             .collect(),
@@ -1819,6 +1851,7 @@ impl Parts {
                             function: helper.0.function,
                             condition: std::ptr::eq(helper.0, &crate::flags::CONDITION),
                             registers: crate::helpers::in_registers_of(helper.0),
+                            state: None,
                             args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                             results: std::iter::once((lowering.place(id), result_mask(graph, id)))
                                 .collect(),
@@ -2111,6 +2144,11 @@ fn compile_with(
                     function: helper.0.function,
                     condition: false,
                     registers: None,
+                    state: state_access(
+                        helper.0,
+                        args.first().and_then(|arg| graph.literal(*arg)),
+                        args.get(1).map(|arg| lowering.place(*arg)),
+                    ),
                     args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                     results: results
                         .iter()
@@ -2339,6 +2377,7 @@ fn compile_with(
                     (4, false) => Code::Store4,
                     (8, false) => Code::Store8,
                     (16, false) => Code::StorePair,
+                    (jit::ZERO_BYTES, false) => Code::Zero,
                     _ => Code::Access,
                 };
                 let at = lowering.word(*address);
@@ -2360,6 +2399,8 @@ fn compile_with(
                         exit: leave,
                     });
                     lowering.effect(code, 0, 0, 0, 0, index.into());
+                } else if code == Code::Zero {
+                    lowering.effect(code, mode, 0, at, 0, leave.into());
                 } else if code == Code::StorePair {
                     // The low word in `b`, the high one in `dst`.
                     let (low, high) = pair.unwrap_or_else(|| {
@@ -2414,6 +2455,7 @@ fn compile_with(
     Ok(Compiled {
         phys,
         context,
+        onward: context,
         stamp: None,
         epoch: 0,
         instructions,
@@ -2705,6 +2747,39 @@ fn store_pair<M: Memory>(
     Ok(())
 }
 
+/// `DC ZVA` in a block (card #3123): the zeroed block of the address in
+/// `a`.
+#[inline(never)]
+fn zero_block<M: Memory>(
+    op: &Op,
+    frame: &[u64],
+    memory: &mut M,
+    side: &mut Side,
+    single: bool,
+) -> Result<(), (u32, Failed)> {
+    let at = frame[usize::from(op.a)];
+    let user = side.user;
+    side.zero(memory, at, user, single)
+        .map_err(|refused| (op.imm as u32, Failed::store(refused)))?;
+    // Compiled code clears the next block of the page inline.
+    side.fill_fast_after(at & !(ZERO_BLOCK as u64 - 1), 8, Kind::Write, user);
+    Ok(())
+}
+
+// The block of `Code::Zero` is that of `DC ZVA`.
+const _: () = assert!(jit::ZERO_BYTES as usize == ZERO_BLOCK);
+
+/// The accesses that the log keeps of a zeroed block, by its address.
+fn zero_accesses(address: u64) -> impl Iterator<Item = Access> {
+    let base = address & !(ZERO_BLOCK as u64 - 1);
+    (0..ZERO_BLOCK as u64 / 16).map(move |part| Access {
+        address: base + 16 * part,
+        bytes: 16,
+        value: 0,
+        write: true,
+    })
+}
+
 /// A store of the low `N` bytes, 1 to 8, of one word.
 #[inline(always)]
 fn store<M: Memory, const N: usize>(
@@ -2834,6 +2909,7 @@ impl Compiled {
             Code::Store8 => store::<M, 8>(op, frame, memory, side, single),
             Code::LoadPair => load_pair(op, frame, memory, side),
             Code::StorePair => store_pair(op, frame, memory, side, single),
+            Code::Zero => zero_block(op, frame, memory, side, single),
             Code::Access => Self::access(accesses[op.imm as usize], frame, memory, side, single),
             Code::Call => {
                 Self::call(&calls[op.imm as usize], frame, state);
@@ -3215,6 +3291,8 @@ struct Terminal {
     exceptions: *mut u64,
     taken: *mut Option<Taken>,
     seen: *mut u64,
+    /// `Cpu::hooks`, which nothing changes while the code runs.
+    hooks: *const Hooks,
 }
 
 /// The kinds of the last instruction of a block that the loop ends itself
@@ -3370,6 +3448,8 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     let next = pc.wrapping_add(4);
     let el0 = state.context.el == 0;
     let sctlr = state.sctlr();
+    let el = state.context.el;
+    let what = env.side.asked.as_ref().and_then(|_| What::of(&trap, state));
     let done = match trap {
         Trap::Exception(exception) => Err(exception),
         // `BR` and `BLR` with BTI (N16) read the page of the branch, and
@@ -3399,6 +3479,18 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Wfe if hyp_traps_wait(state, true) => Err(Exception::WaitTrapEl2(true)),
         // The event register and the wait are the loop's (card #1607).
         Trap::Wfe | Trap::Sev { .. } => return 0,
+        Trap::Mrs { encoding, rt } if sysreg::find(encoding).is_none() => {
+            // SAFETY: the hooks of the CPU live while it runs, and nothing
+            // changes them there.
+            let hooks = unsafe { &*terminal.hooks };
+            let Some(read) = hooked_read(hooks, state, encoding) else {
+                return 0;
+            };
+            if rt != 31 {
+                state.set_x(usize::from(rt), read);
+            }
+            Ok(Some(next))
+        }
         Trap::Mrs { encoding, rt } | Trap::Msr { encoding, rt } => {
             let write = matches!(trap, Trap::Msr { .. });
             let Some(row) = sysreg::find(encoding) else {
@@ -3463,6 +3555,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             }
         }
     }
+    env.side.count(what, el, false);
     let kind = terminal_kind(&trap);
     // SAFETY: the caller's promise.
     let code = unsafe { serve_next(env, lookup, terminal, irq, fiq) };
@@ -3473,6 +3566,21 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         env.terminals[kind] += 1;
         code
     }
+}
+
+/// What an `MRS` of `encoding`, which has no row, reads from the register
+/// hook of the machine, where the thunk may ask it (`Hooks::thunk_reads`).
+/// `None`: the loop runs the instruction, as it does for a register of SPRR
+/// and GXF, for one that a bit of EL2 traps, and where the hook has no
+/// answer.
+fn hooked_read(hooks: &Hooks, state: &mut State, encoding: u16) -> Option<u64> {
+    if !hooks.thunk_reads.contains(&encoding)
+        || (crate::gxf::present(state) && crate::gxf::owns(encoding))
+        || (state.context.guest && sysreg::hyp_traps(encoding, false, state))
+    {
+        return None;
+    }
+    hooks.register.as_ref()?(state, encoding, None)
 }
 
 /// The code of the block at the PC after the thunk ran the last
@@ -3644,7 +3752,7 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
     let pc = state.pc();
     let context = state.context;
     let key = context_key(context);
-    if key != context_key(from.context) || pc & 3 != 0 || !mmu::canonical(pc) {
+    if key != context_key(from.onward) || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
     let need = mmu::needed(Kind::Execute, context.el == 0);
@@ -3701,6 +3809,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         Code::Load2 | Code::Store2 => 2,
         Code::Load4 | Code::Store4 => 4,
         Code::LoadPair | Code::StorePair => 16,
+        Code::Zero => jit::ZERO_BYTES,
         _ => 8,
     };
     match request {
@@ -3709,8 +3818,11 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         jit::WATCHED => {
             // An inlined store into a page whose watch word it found odd
             // after its write: the stamps move, as `store` moves them.
-            let at = frame[usize::from(op.a)];
             let bytes = bytes();
+            let mut at = frame[usize::from(op.a)];
+            if op.code == Code::Zero {
+                at &= !(ZERO_BLOCK as u64 - 1);
+            }
             // An unprivileged store hit in the EL0 table (card #1221).
             let level = usize::from(!env.side.user && op.aux & UNPRIVILEGED == 0);
             // A pair hits as an access of 8 bytes in one page.
@@ -3738,6 +3850,10 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         }
         jit::LOGGED => {
             // A hit of a block compiled for a CPU that keeps its accesses.
+            if op.code == Code::Zero {
+                env.side.log_zero(frame[usize::from(op.a)]);
+                return 0;
+            }
             let bytes = bytes();
             let write = matches!(
                 op.code,
@@ -4048,6 +4164,8 @@ impl Replay {
                 16,
                 u128::from(frame[usize::from(op.b)]) | u128::from(frame[usize::from(op.dst)]) << 64,
             ),
+            Code::Zero => zero_accesses(frame[usize::from(op.a)])
+                .try_for_each(|part| self.store(exit, part.address, part.bytes, part.value)),
             Code::Access => match accesses[op.imm as usize] {
                 Access16::Read {
                     address,
@@ -4143,6 +4261,47 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
         Some(Halt::Branch) => "a side exit".to_string(),
     };
     format!("{} instructions, then {halt}", done.0)
+}
+
+/// The access of the state that compiled code makes in place of a call of
+/// the ordered helper `helper`, whose first argument is the constant
+/// `argument` (card #3123): a load of the word that `READ_WORD` reads, and
+/// the bits that `MASK_INTERRUPTS` sets, the byte of `SELECT_SP`, and a store of `value`, its second
+/// argument, that `WRITE_ROW` makes.
+fn state_access(
+    helper: &'static Helper,
+    argument: Option<u128>,
+    value: Option<Place>,
+) -> Option<jit::StateAccess> {
+    if std::ptr::eq(helper, &stored::MASK_INTERRUPTS) {
+        return Some(jit::StateAccess::SetBits {
+            offset: stored::DAIF,
+            bits: argument? as u8 & 15,
+        });
+    }
+    if std::ptr::eq(helper, &stored::SELECT_SP) {
+        return Some(jit::StateAccess::SetByte {
+            offset: stored::SP_SEL,
+            value: argument?.try_into().ok()?,
+        });
+    }
+    let writes = std::ptr::eq(helper, &stored::WRITE_ROW);
+    if !writes && !std::ptr::eq(helper, &stored::READ_WORD) {
+        return None;
+    }
+    let place = stored::Word::of_id(u64::try_from(argument?).ok()?)?.place();
+    if writes {
+        let value = value.filter(|value| !value.wide && place.bytes == 8)?;
+        return Some(jit::StateAccess::Store {
+            offset: place.offset,
+            value: value.slot,
+        });
+    }
+    Some(jit::StateAccess::Load {
+        offset: place.offset,
+        bytes: place.bytes,
+        shift: place.shift,
+    })
 }
 
 /// The words of a place.
@@ -4279,6 +4438,7 @@ impl Compiled {
             ));
             effect.condition = self.lazy_condition(call);
             effect.registers = register_call(call);
+            effect.state = call.state;
         }
         let (leaves, accesses, calls) = (&*leaves, &*accesses, &*calls);
         // The compiled code sets the PC (3e DESIGN.md H5): the last
@@ -4293,7 +4453,7 @@ impl Compiled {
         let chain = jit::Chain {
             frame: self.frame.as_mut_ptr() as u64,
             tag: tag as u64,
-            key: context_key(self.context),
+            key: context_key(self.onward),
             page_offset: (self.phys & 0xfff) as u32,
             sites,
             jumps,
@@ -4381,6 +4541,7 @@ fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effe
         effect.direct = None;
         effect.condition = None;
         effect.registers = None;
+        effect.state = None;
     }
     effects
 }
@@ -4398,6 +4559,10 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.naa) << 26
         | u64::from(context.lse2) << 27
         | u64::from(context.guest) << 28
+        | u64::from(context.sprr) << 29
+        | u64::from(context.gxf) << 30
+        | u64::from(context.zva) << 31
+        | u64::from(context.apctl) << 10
 }
 
 /// The chaining of a CPU: whether it is on, the link that the next block
@@ -4544,11 +4709,11 @@ unsafe fn run_chained<M: Memory>(
     counts.tlb_accesses += entered.accesses;
     counts.tlb_misses += env.misses;
     let pc = state.pc();
+    // The context of now: that of the last block, or what its end left
+    // (`Compiled::onward`).
+    let pending = entered.pending(jit, pc, context_key(state.context));
     // SAFETY: the head of the block that ran last stored it, and it is
     // alive (above). Nothing else refers to it now.
-    let key = context_key(unsafe { (*entered.last).context });
-    let pending = entered.pending(jit, pc, key);
-    // SAFETY: as above.
     let last = unsafe { &mut *entered.last };
     let ran = match entered.exit {
         Exit::Done => {
@@ -6221,6 +6386,17 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
+    /// Count the `MRS`, `MSR` and `DC ZVA` that end their block, by register,
+    /// from now on, or stop and forget them.
+    pub fn count_registers(&mut self, on: bool) {
+        self.side.asked = on.then(Default::default);
+    }
+
+    /// The counts of `count_registers`, while they are on.
+    pub fn asked(&self) -> Option<&Asked> {
+        self.side.asked.as_deref()
+    }
+
     /// The guest trace, while it is on.
     pub fn trace(&self) -> Option<&crate::trace::Trace> {
         self.trace.as_deref()
@@ -6341,13 +6517,15 @@ impl<M: Memory> Cpu<M> {
     /// (its entries are tagged and survive a new table base, and a restore
     /// can bring other tables under the same base), the translated blocks,
     /// the code pages and the exclusive reservation. The next `run` builds
-    /// them again. The interrupt inputs, the counters and the log of
-    /// accesses stay.
+    /// them again. The interrupt inputs, the counters, the counts of
+    /// `count_registers` and the log of accesses stay.
     pub fn replace_state(&mut self, state: State) {
         self.state = state;
         let log = self.side.log.take();
+        let asked = self.side.asked.take();
         self.side = Side::new(&self.state);
         self.side.log = log;
+        self.side.asked = asked;
         // The event register is not in the state: a new state finds it
         // set, so that a `WFE` it waits in wakes once rather than an
         // event is lost (card #1607).
@@ -6815,6 +6993,10 @@ impl<M: Memory> Cpu<M> {
         let next = pc.wrapping_add(4);
         // The SCTLR of the regime that EL0 runs in (E4 of phase asahi).
         let sctlr = self.state.sctlr();
+        if self.side.asked.is_some() {
+            let what = What::of(&trap, &self.state);
+            self.side.count(what, self.state.context.el, true);
+        }
         let done = match trap {
             Trap::Exception(exception) => Err(exception),
             Trap::Unknown(word) if crate::gxf::present(&self.state) && self.gxf(word, pc)? => {
@@ -7164,6 +7346,7 @@ impl<M: Memory> Cpu<M> {
         self.joins += joins;
         self.side_exits += sides as u64;
         self.side.mark_code(phys);
+        let onward = builder.onward();
         let (mut block, spare) = builder.finish_keeping(at);
         self.translator.spare = spare;
         let compiled = compile_with(
@@ -7178,6 +7361,7 @@ impl<M: Memory> Cpu<M> {
         block.clear();
         self.translator.block = block;
         let mut compiled = compiled.map_err(Refused::Stop)?;
+        compiled.onward = onward;
         if let Some(counts) = &mut self.block_counts {
             counts.ldp_x += ldp_x;
             counts.stp_x += stp_x;
@@ -7538,6 +7722,7 @@ impl<M: Memory> Cpu<M> {
                 .map_or(std::ptr::null(), |lines| lines as *const Lines),
             irq: self.irq,
             fiq: self.fiq,
+            hooks: &raw const self.hooks,
             exceptions: &raw mut self.exceptions,
             taken: &raw mut self.taken,
             seen: std::ptr::null_mut(),
@@ -8186,12 +8371,15 @@ fn operation<M: Memory>(
         (3, 7, 4, 1) => Some(if el0 && sctlr & sctlr::DZE == 0 {
             Err(trapped)
         } else {
-            match side.zero(memory, value, el0) {
-                Ok(()) => Ok(()),
-                Err(Fault::Abort(fault, address)) => {
-                    Err(Exception::of_data_fault(fault, true, false, address))
-                }
-                Err(Fault::Host(message)) => return Err(Stop::Host(message)),
+            // The instruction runs alone, so its store is made.
+            match side.zero(memory, value, el0, true) {
+                Ok(()) | Err(Unstored::Retry) => Ok(()),
+                Err(Unstored::Fault(fault) | Unstored::ReadFault(fault)) => match fault {
+                    Fault::Abort(fault, address) => {
+                        Err(Exception::of_data_fault(fault, true, false, address))
+                    }
+                    Fault::Host(message) => return Err(Stop::Host(message)),
+                },
             }
         }),
         // AT S1E1R, S1E1W, S1E0R and S1E0W: the result is in PAR_EL1. And
@@ -8949,6 +9137,7 @@ mod tests {
         Box::new(Compiled {
             phys,
             context: State::reset(BASE).context,
+            onward: State::reset(BASE).context,
             stamp: None,
             epoch: 0,
             instructions: 1,
@@ -9706,11 +9895,12 @@ mod tests {
         assert_eq!(cpu.translations, 2);
         // At EL0 only what EL0 may read without a control bit stays inside:
         // TPIDR_EL1 is undefined there, and CTR_EL0 asks SCTLR_EL1.
-        assert!(sysreg::reads_stored(sysreg::index("TPIDR_EL0"), 0));
-        assert!(!sysreg::reads_stored(sysreg::index("TPIDR_EL1"), 0));
-        assert!(!sysreg::reads_stored(sysreg::index("CTR_EL0"), 0));
-        assert!(sysreg::reads_stored(sysreg::index("CTR_EL0"), 1));
-        assert!(!sysreg::reads_stored(sysreg::index("OSLAR_EL1"), 1));
+        let stored = |name, el| sysreg::reads_stored(sysreg::index(name), el).is_some();
+        assert!(stored("TPIDR_EL0", 0));
+        assert!(!stored("TPIDR_EL1", 0));
+        assert!(!stored("CTR_EL0", 0));
+        assert!(stored("CTR_EL0", 1));
+        assert!(!stored("OSLAR_EL1", 1));
         let mut user = with_vectors(&[mrs(0, "TPIDR_EL1")]);
         assert!(user.state.set_cpsr(0x3c0));
         user.step().unwrap();
@@ -9718,6 +9908,867 @@ mod tests {
             user.taken,
             sync(Exception::Undefined, BASE, VECTORS + 0x400)
         );
+    }
+
+    /// The states that the tests of card #3123 (G821) read every register
+    /// in: each word a value of its own, at `el`, with the bits that trap or
+    /// gate a register clear in the round 0, set in the round 1 and random
+    /// after it, and SPRR and GXF on and off.
+    fn register_state(
+        model: &'static sysreg::CpuModel,
+        el: u8,
+        round: u64,
+        random: &mut impl FnMut() -> u64,
+    ) -> State {
+        let el2 = model.extensions.contains(Extensions::EL2);
+        let mut state = match el {
+            2 => State::reset_at_el2(BASE, model),
+            _ => State::reset_as(BASE, model),
+        };
+        for (row, word) in sysreg::ROWS.iter().zip(&mut state.system.regs) {
+            // Nothing writes a register that the model does not have.
+            let has = model.extensions.contains(row.needs);
+            if has && row.kind == sysreg::Kind::Stored && row.mask != 0 {
+                *word = random();
+            }
+        }
+        for slot in &mut state.slots[slot::X0..slot::X0 + 31] {
+            *slot = random().into();
+        }
+        state.slots[slot::SP_EL0] = random().into();
+        state.slots[slot::SP_EL1] = random().into();
+        let mut bits = |set: u64| match round {
+            0 => 0,
+            1 => set,
+            _ => random() & set,
+        };
+        let user = sctlr::UMA | sctlr::UCT | sctlr::DZE | sctlr::UCI;
+        // The MMU stays off, so the PC is an address of the memory.
+        let mut set = |name: &str, value: u64| {
+            state.system.regs[sysreg::index(name)] = value;
+        };
+        set("SCTLR_EL1", bits(user));
+        set("CPACR_EL1", bits(3 << 20));
+        set("CNTKCTL_EL1", bits(0x3ff));
+        set("MDSCR_EL1", bits(1 << 12));
+        if el2 {
+            // TGE is not set while EL1 runs.
+            let tge = if el == 1 { 0 } else { sysreg::HCR_TGE };
+            let traps = sysreg::HCR_TVM
+                | sysreg::HCR_TRVM
+                | sysreg::HCR_TID1
+                | sysreg::HCR_TID2
+                | sysreg::HCR_TID3
+                | sysreg::HCR_TACR
+                | sysreg::HCR_TIDCP
+                | sysreg::HCR_TLOR
+                | sysreg::HCR_TDZ
+                | tge;
+            set("HCR_EL2", sysreg::HCR_E2H | sysreg::HCR_RW | bits(traps));
+            set("SCTLR_EL2", bits(user));
+            set("MDCR_EL2", bits(3 << 9));
+            set("CPTR_EL2", bits(1 << 31 | 3 << 20));
+            set("CNTHCTL_EL2", bits(0xfff));
+        }
+        state.context.el = el;
+        state.context.sp_sel = round & 1 == 0;
+        state.daif = random() as u8 & 15;
+        if crate::gxf::present(&state) {
+            let mut words = state.gxf.words();
+            words.iter_mut().for_each(|word| *word = random());
+            words[0] = u64::from(el != 0 && round & 2 != 0);
+            words[1] = u64::from(round % 3 != 1);
+            words[2] = u64::from(round % 5 != 2);
+            state.gxf = crate::gxf::Gxf::of_words(&words).unwrap();
+        }
+        state.refresh();
+        state
+    }
+
+    fn register_random() -> impl FnMut() -> u64 {
+        let mut seed = 0x3123_9e37_79b9_7f4au64;
+        move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        }
+    }
+
+    /// Every register with a name, those of SPRR and GXF among them.
+    fn register_encodings() -> Vec<u16> {
+        sysreg::ROWS
+            .iter()
+            .map(|row| row.encoding)
+            .chain(crate::gxf::REGISTERS.iter().map(|(_, encoding)| *encoding))
+            .collect()
+    }
+
+    const REGISTER_MODELS: [&sysreg::CpuModel; 3] =
+        [&sysreg::V8_0, &sysreg::V8_5_EL2, &sysreg::APPLE_M1_ICESTORM];
+
+    /// Card #3123, G821: an `MRS` of every register, at EL0, EL1 and EL2,
+    /// guarded and not, under the bits that trap it clear, set and random,
+    /// gives as an instruction of a block what the loop gives: the value, or
+    /// the exception.
+    #[test]
+    fn an_mrs_in_a_block_reads_and_traps_as_the_loop_does() {
+        let mut random = register_random();
+        let mut inside = std::collections::BTreeMap::new();
+        for model in REGISTER_MODELS {
+            let levels = if model.extensions.contains(Extensions::EL2) {
+                0..3
+            } else {
+                0..2
+            };
+            for el in levels {
+                for round in 0..8 {
+                    let state = register_state(model, el, round, &mut random);
+                    let encodings = register_encodings();
+                    let words: Vec<u32> = encodings
+                        .iter()
+                        .map(|encoding| 0xd520_0000 | u32::from(*encoding) << 5 | 3)
+                        .collect();
+                    let mut block = cpu(&words);
+                    let mut looped = cpu(&words);
+                    for cpu in [&mut block, &mut looped] {
+                        cpu.clock = Clock::Manual(77);
+                        cpu.replace_state(state.clone());
+                    }
+                    for (pc, encoding) in (BASE..).step_by(4).zip(encodings) {
+                        for cpu in [&mut block, &mut looped] {
+                            cpu.state = state.clone();
+                            cpu.state.set_pc(pc);
+                            cpu.side.mmu.set_pan(state.pan);
+                            cpu.side.mmu.sync(&state);
+                            cpu.taken = None;
+                        }
+                        block.step().unwrap();
+                        looped.trap(pc, Trap::Mrs { encoding, rt: 3 }).unwrap();
+                        block.state.retired = 0;
+                        let at =
+                            format!("{encoding:#x} on {} at EL{el}, round {round}", model.name);
+                        assert_eq!(block.taken, looped.taken, "{at}");
+                        assert!(block.state == looped.state, "{at}: the states differ");
+                        if stored::source(encoding, state.context).is_some() {
+                            assert_eq!(looped.taken, None, "{at}: a trap");
+                            inside
+                                .entry((model.name, el))
+                                .or_insert_with(std::collections::BTreeSet::new)
+                                .insert(encoding);
+                        }
+                    }
+                }
+            }
+        }
+        // The registers that a login of macOS reads most (card #3111, F6)
+        // are read inside a block at EL2.
+        let names = [
+            "DAIF",
+            "CurrentEL",
+            "SPSel",
+            "ESR_EL1",
+            "FAR_EL1",
+            "ELR_EL1",
+            "SPSR_EL1",
+            "TPIDR_EL0",
+            "TPIDR_EL1",
+            "SP_EL0",
+        ];
+        use crate::gxf;
+        let apple = &inside[&(sysreg::APPLE_M1_ICESTORM.name, 2)];
+        for encoding in names
+            .iter()
+            .map(|name| sysreg::ROWS[sysreg::index(name)].encoding)
+            .chain([
+                gxf::GXF_STATUS_EL1,
+                gxf::SPSR_GL1,
+                gxf::ASPSR_GL1,
+                gxf::ESR_GL1,
+                gxf::ELR_GL1,
+                gxf::TPIDR_GL2,
+                gxf::SPRR_PERM_EL1,
+            ])
+        {
+            assert!(apple.contains(&encoding), "{encoding:#x}");
+        }
+        // Those that must stay outside, at every level.
+        for name in [
+            "ISR_EL1",
+            "CNTVCT_EL0",
+            "CNTPCT_EL0",
+            "CNTV_CTL_EL0",
+            "CNTP_TVAL_EL0",
+        ] {
+            let encoding = sysreg::ROWS[sysreg::index(name)].encoding;
+            assert!(
+                inside.values().all(|set| !set.contains(&encoding)),
+                "{name}"
+            );
+        }
+        // At EL0 only the names that no bit gates.
+        for ((_, el), set) in &inside {
+            if *el == 0 {
+                for encoding in set {
+                    let row = &sysreg::ROWS[sysreg::find(*encoding).unwrap()];
+                    assert_eq!(row.gate, sysreg::Gate::Open, "{}", row.name);
+                }
+            }
+        }
+    }
+
+    /// Card #3123, G821: compiled code loads each of those registers from
+    /// the state, in one block with what follows, and K3 agrees.
+    #[test]
+    fn compiled_code_reads_the_registers_of_a_block_from_the_state() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for el in 0..=top {
+                for round in 0..4 {
+                    let state = register_state(model, el, round, &mut random);
+                    let encodings: Vec<u16> = register_encodings()
+                        .into_iter()
+                        .filter(|encoding| stored::source(*encoding, state.context).is_some())
+                        .collect();
+                    for chunk in encodings.chunks(28) {
+                        // Each into a register of its own, and a branch to
+                        // itself.
+                        let words: Vec<u32> = chunk
+                            .iter()
+                            .enumerate()
+                            .map(|(rt, encoding)| {
+                                0xd520_0000 | u32::from(*encoding) << 5 | rt as u32
+                            })
+                            .chain([0x1400_0000])
+                            .collect();
+                        let expected: Vec<u64> = chunk
+                            .iter()
+                            .map(|encoding| {
+                                let mut looped = cpu(&words);
+                                looped.replace_state(state.clone());
+                                looped
+                                    .trap(
+                                        BASE,
+                                        Trap::Mrs {
+                                            encoding: *encoding,
+                                            rt: 3,
+                                        },
+                                    )
+                                    .unwrap();
+                                looped.state.x(3)
+                            })
+                            .collect();
+                        for runner in [Runner::Jit, Runner::Checked] {
+                            let mut cpu = cpu(&words);
+                            runner.apply(&mut cpu);
+                            cpu.replace_state(state.clone());
+                            assert_eq!(cpu.run(200), Stop::Budget, "{runner:?}");
+                            assert_eq!(cpu.taken, None);
+                            let got: Vec<u64> = (0..chunk.len()).map(|n| cpu.state.x(n)).collect();
+                            assert_eq!(
+                                got, expected,
+                                "{} EL{el} {runner:?} {chunk:x?}",
+                                model.name
+                            );
+                            // One block for all of them, and the branch, also
+                            // as what a budget leaves of it.
+                            assert!(cpu.translations <= 3, "{} in {chunk:x?}", cpu.translations);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `dc zva, x<rt>`.
+    const fn dc_zva(rt: u32) -> u32 {
+        0xd50b_7420 | rt
+    }
+
+    /// Card #3123, G822: `DC ZVA` at EL0, EL1 and EL2, guarded and not, under
+    /// the bits that trap it clear, set and random, does in a block what the
+    /// loop does: the same memory, or the same exception. Its address is
+    /// inside the memory, where it has no alignment, and outside.
+    #[test]
+    fn a_dc_zva_in_a_block_clears_and_traps_as_the_loop_does() {
+        let mut random = register_random();
+        let (mut inside, mut trapped) = (0, 0);
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for el in 0..=top {
+                for round in 0..16 {
+                    for address in [BASE + 0x1a73, 0x1234_5678] {
+                        let mut state = register_state(model, el, round, &mut random);
+                        state.set_x(1, address);
+                        inside += u32::from(state.context.zva);
+                        let mut block = cpu(&[dc_zva(1)]);
+                        let mut looped = cpu(&[dc_zva(1)]);
+                        for cpu in [&mut block, &mut looped] {
+                            cpu.memory.write(BASE + 0x1a00, &[0xa5; 0x100]).unwrap();
+                            cpu.replace_state(state.clone());
+                        }
+                        block.step().unwrap();
+                        let trap = Trap::Sys {
+                            encoding: crate::asked::DC_ZVA,
+                            rt: 1,
+                            read: false,
+                        };
+                        looped.trap(BASE, trap).unwrap();
+                        block.state.retired = 0;
+                        let at = format!("{} at EL{el}, round {round}", model.name);
+                        assert_eq!(block.taken, looped.taken, "{at}");
+                        assert!(block.state == looped.state, "{at}: the states differ");
+                        let mut bytes = [[0u8; 0x100]; 2];
+                        for (cpu, bytes) in [&mut block, &mut looped].into_iter().zip(&mut bytes) {
+                            cpu.memory.read(BASE + 0x1a00, bytes).unwrap();
+                        }
+                        assert_eq!(bytes[0], bytes[1], "{at}");
+                        if !state.context.zva {
+                            trapped += 1;
+                            assert!(looped.taken.is_some(), "{at}: a trap");
+                            assert_eq!(bytes[0], [0xa5; 0x100], "{at}");
+                        } else if address > BASE {
+                            assert_eq!(looped.taken, None, "{at}");
+                            assert_eq!(bytes[0][0x40..0x80], [0; 0x40], "{at}");
+                            assert_eq!(bytes[0].iter().filter(|b| **b == 0).count(), 0x40);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(inside > 100 && trapped > 20, "{inside} and {trapped}");
+    }
+
+    /// Card #3123, G823: `MSR DAIFSet` with every immediate, at EL0, EL1 and
+    /// EL2, guarded and not, does in a block what the loop does: PSTATE.DAIF,
+    /// or at EL0 the trap that SCTLR.UMA asks. Above EL0 the block goes on,
+    /// in compiled code too, and the bits are set at the place of the
+    /// instruction: the `MRS DAIF` before it reads the old ones, the one
+    /// after it the new ones, and the syscall saves them.
+    #[test]
+    fn a_daifset_in_a_block_masks_and_traps_as_the_loop_does() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..16u32).map(move |round| (el, round))) {
+                let state = register_state(model, el, round.into(), &mut random);
+                let immediate = round as u8;
+                // msr daifset, #immediate.
+                let set = 0xd503_40df | round << 8;
+                let at = format!("{} at EL{el}, round {round}", model.name);
+                let mut block = cpu(&[set]);
+                let mut looped = cpu(&[set]);
+                block.replace_state(state.clone());
+                looped.replace_state(state.clone());
+                block.step().unwrap();
+                let field = PstateField::DaifSet;
+                looped
+                    .trap(BASE, Trap::MsrPstate { field, immediate })
+                    .unwrap();
+                block.state.retired = 0;
+                assert_eq!(block.taken, looped.taken, "{at}");
+                assert!(block.state == looped.state, "{at}: the states differ");
+                if el == 0 {
+                    continue;
+                }
+                assert_eq!(looped.taken, None, "{at}");
+                // mrs x0, daif ; msr daifset ; mrs x1, daif ; b .
+                let words = [mrs(0, "DAIF"), set, mrs(1, "DAIF"), 0x1400_0000];
+                for runner in [Runner::Jit, Runner::Checked] {
+                    let mut cpu = cpu(&words);
+                    runner.apply(&mut cpu);
+                    cpu.replace_state(state.clone());
+                    assert_eq!(cpu.run(100), Stop::Budget, "{at}, {runner:?}");
+                    let (old, new) = (u64::from(state.daif), u64::from(state.daif | immediate));
+                    assert_eq!(
+                        (cpu.state.x(0), cpu.state.x(1)),
+                        (old << 6, new << 6),
+                        "{at}"
+                    );
+                    assert_eq!(u64::from(cpu.state.daif), new, "{at}");
+                    assert_eq!(
+                        cpu.jit_counts().terminal_returns.iter().sum::<u64>(),
+                        0,
+                        "{at}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Card #3123, G822: `DC ZVA` in a loop is one block of compiled code,
+    /// which asks the thunk for the first block of a page alone.
+    #[test]
+    fn compiled_code_clears_the_blocks_of_dc_zva_inline() {
+        use crate::oracle::jitdiff::Runner;
+        // dc zva, x1 ; add x1, x1, #64 ; subs x2, x2, #1 ; b.ne -12 ; b .
+        let words = [
+            dc_zva(1),
+            0x9101_0021,
+            0xf100_0442,
+            0x54ff_ffa1,
+            0x1400_0000,
+        ];
+        for runner in Runner::ALL {
+            let mut cpu = cpu(&words);
+            runner.apply(&mut cpu);
+            cpu.memory.write(BASE + 0x1000, &[0xa5; 0x1000]).unwrap();
+            cpu.state.set_x(1, BASE + 0x1047);
+            cpu.state.set_x(2, 60);
+            assert_eq!(cpu.run(400), Stop::Budget, "{runner:?}");
+            assert_eq!((cpu.state.x(1), cpu.state.x(2)), (BASE + 0x1f47, 0));
+            let mut page = [0u8; 0x1000];
+            cpu.memory.read(BASE + 0x1000, &mut page).unwrap();
+            for (at, byte) in page.iter().enumerate() {
+                let cleared = (0x40..0xf40).contains(&at);
+                assert_eq!(
+                    *byte,
+                    if cleared { 0 } else { 0xa5 },
+                    "{runner:?} at {at:#x}"
+                );
+            }
+            assert_eq!(cpu.taken, None);
+            let counts = cpu.jit_counts();
+            assert_eq!(counts.terminal_served.iter().sum::<u64>(), 0, "{runner:?}");
+            assert_eq!(counts.terminal_returns[8], 0, "{runner:?}");
+        }
+    }
+
+    /// Card #3123, G822: `DC ZVA` on a page that holds translated code still
+    /// drops that code, of another page and of the block that runs, also
+    /// where compiled code stored to the page before.
+    #[test]
+    fn a_dc_zva_over_translated_code_drops_it() {
+        use crate::oracle::jitdiff::Runner;
+        // dc zva, x7 ; mov x8, #20 ; blr x5 ; dc zva, x7 ; subs x8, x8, #1 ;
+        // b.ne -12 ; dc zva, x6 ; blr x5.
+        let words = [
+            dc_zva(7),
+            0xd280_0288,
+            0xd63f_00a0,
+            dc_zva(7),
+            0xf100_0508,
+            0x54ff_ffa1,
+            dc_zva(6),
+            0xd63f_00a0,
+        ];
+        for runner in Runner::ALL {
+            let mut cpu = with_vectors(&words);
+            runner.apply(&mut cpu);
+            // The handler: b .
+            handler(&mut cpu, &[0x1400_0000]);
+            // add x0, x0, #1 ; ret.
+            for (at, word) in [(0x1000, 0x9100_0400u32), (0x1004, 0xd65f_03c0)] {
+                cpu.memory.write(BASE + at, &word.to_le_bytes()).unwrap();
+            }
+            cpu.state.set_x(5, BASE + 0x1000);
+            cpu.state.set_x(6, BASE + 0x1020);
+            cpu.state.set_x(7, BASE + 0x1c00);
+            for _ in 0..200 {
+                cpu.run(1000);
+                if cpu.exceptions != 0 {
+                    break;
+                }
+            }
+            // The words are zero: undefined.
+            assert_eq!(cpu.state.x(0), 20, "{runner:?}");
+            assert_eq!(
+                cpu.state.system.regs[reg::ELR_EL1],
+                BASE + 0x1000,
+                "{runner:?}"
+            );
+            assert_eq!(cpu.state.system.regs[reg::ESR_EL1] >> 26, 0, "{runner:?}");
+        }
+        // The block that runs: its last words are zeroed by its first.
+        let mut words = vec![0xd503_201f; 20];
+        words[0] = dc_zva(6);
+        words[15] = 0x9100_0400;
+        words[16] = 0x9100_0400;
+        for runner in Runner::ALL {
+            let mut cpu = with_vectors(&words);
+            runner.apply(&mut cpu);
+            // The handler: b .
+            handler(&mut cpu, &[0x1400_0000]);
+            cpu.state.set_x(6, BASE + 0x40);
+            assert_eq!(cpu.run(60), Stop::Budget);
+            assert_eq!(cpu.state.x(0), 1, "{runner:?}");
+            assert_eq!(
+                cpu.state.system.regs[reg::ELR_EL1],
+                BASE + 0x40,
+                "{runner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_registers_that_end_a_block_are_counted_by_name_and_by_who_ran_them() {
+        // mrs x3, cntvct_el0 ; msr daif, x1 ; msr daifset, #2 ; mrs of a
+        // register of the machine ; b -16.
+        const MACHINE: u16 = sysreg::encoding(3, 0, 15, 0, 0);
+        let words = [
+            mrs(3, "CNTVCT_EL0"),
+            msr("DAIF", 1),
+            0xd503_42df,
+            0xd520_0000 | u32::from(MACHINE) << 5 | 5,
+            0x17ff_fffc,
+        ];
+        let mut cpu = terminal_cpu(&words, Some(true));
+        cpu.hooks.register = Some(std::sync::Arc::new(|_, _, _| Some(7)));
+        assert_eq!(cpu.run(500), Stop::Budget);
+        assert!(cpu.asked().is_none(), "off unless the owner asks");
+        cpu.count_registers(true);
+        assert_eq!(cpu.run(500), Stop::Budget);
+        let lines: Vec<(String, u8, u64, u64)> = cpu
+            .asked()
+            .unwrap()
+            .sorted()
+            .into_iter()
+            .map(|(what, el, thunk, by_loop)| (what.to_string(), el, thunk, by_loop))
+            .collect();
+        let of = |name: &str| {
+            let line = lines.iter().find(|line| line.0 == name);
+            line.unwrap_or_else(|| panic!("{name} in {lines:?}"))
+        };
+        for name in ["MRS CNTVCT_EL0", "MSR DAIF that unmasks"] {
+            let &(_, el, thunk, by_loop) = of(name);
+            assert_eq!((el, thunk + by_loop), (1, 100), "{lines:?}");
+            assert!(thunk >= 98, "{lines:?}");
+        }
+        assert_eq!(
+            *of("MRS S3_0_C15_C0_0"),
+            ("MRS S3_0_C15_C0_0".into(), 1, 0, 100)
+        );
+        // `MSR DAIFSet` ends no block above EL0 (G823).
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        // A machine starts a CPU with a new state, and the counts go on.
+        cpu.replace_state(cpu.state.clone());
+        assert!(cpu.asked().is_some(), "a new state keeps the counts");
+        cpu.count_registers(false);
+        assert!(cpu.asked().is_none());
+    }
+
+    /// Card #3123, G825: an `MSR` of every register, at EL0, EL1 and EL2,
+    /// guarded and not, under the bits that trap it clear, set and random,
+    /// does in a block what the loop does: the same state or the same
+    /// exception. In compiled code the `MSR` of a stored register is made at
+    /// its place: the `MRS` before it reads the old value and the one after
+    /// it the new one.
+    #[test]
+    fn an_msr_in_a_block_writes_and_traps_as_the_loop_does() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        let mut inside = std::collections::BTreeSet::new();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..6).map(move |round| (el, round))) {
+                let state = register_state(model, el, round, &mut random);
+                for encoding in register_encodings() {
+                    let write = 0xd500_0000 | u32::from(encoding) << 5 | 3;
+                    let at = format!("{encoding:#x} on {} at EL{el}, round {round}", model.name);
+                    if stored::target(encoding, state.context).is_none() {
+                        // One round of what the loop runs either way.
+                        if round > 0 {
+                            continue;
+                        }
+                    } else {
+                        inside.insert((el, encoding));
+                    }
+                    let mut block = cpu(&[write]);
+                    let mut looped = cpu(&[write]);
+                    for cpu in [&mut block, &mut looped] {
+                        cpu.clock = Clock::Manual(77);
+                        cpu.replace_state(state.clone());
+                    }
+                    block.step().unwrap();
+                    looped.trap(BASE, Trap::Msr { encoding, rt: 3 }).unwrap();
+                    block.state.retired = 0;
+                    assert_eq!(block.taken, looped.taken, "{at}");
+                    assert!(block.state == looped.state, "{at}: the states differ");
+                    if stored::target(encoding, state.context).is_none() {
+                        continue;
+                    }
+                    assert_eq!(looped.taken, None, "{at}: a trap");
+                    // mrs x0 ; msr of x3 ; mrs x1 ; msr of xzr ; mrs x2 ; b .
+                    let read = 0xd520_0000 | u32::from(encoding) << 5;
+                    // Two rounds in compiled code, which takes its time to make.
+                    if round > 1 || stored::source(encoding, state.context).is_none() {
+                        continue;
+                    }
+                    let words = [read, write, read | 1, write | 31, read | 2, 0x1400_0000];
+                    let mut ends = Vec::new();
+                    for runner in Runner::ALL {
+                        let mut cpu = cpu(&words);
+                        runner.apply(&mut cpu);
+                        cpu.replace_state(state.clone());
+                        assert_eq!(cpu.run(60), Stop::Budget, "{at}, {runner:?}");
+                        assert_eq!(cpu.taken, None, "{at}, {runner:?}");
+                        assert_eq!(cpu.jit_counts().terminal_returns.iter().sum::<u64>(), 0);
+                        ends.push(cpu.state.clone());
+                    }
+                    assert!(
+                        ends[0] == ends[1] && ends[1] == ends[2],
+                        "{at}: the ends differ"
+                    );
+                    let after = looped.trap(looped.state.pc(), Trap::Mrs { encoding, rt: 4 });
+                    after.unwrap();
+                    assert_eq!(ends[0].x(1), looped.state.x(4), "{at}");
+                }
+            }
+        }
+        let has = |el, name| inside.contains(&(el, sysreg::ROWS[sysreg::index(name)].encoding));
+        for name in [
+            "TPIDR_EL0",
+            "TPIDR_EL1",
+            "SP_EL0",
+            "ELR_EL1",
+            "SPSR_EL1",
+            "ESR_EL1",
+        ] {
+            assert!(has(2, name) && has(1, name), "{name}");
+        }
+        assert!(has(0, "TPIDR_EL0") && !has(0, "TPIDRRO_EL0"));
+        // What a translation, a context or an interrupt follows from.
+        for name in [
+            "TTBR0_EL1",
+            "SCTLR_EL1",
+            "TCR_EL1",
+            "DAIF",
+            "CPACR_EL1",
+            "VBAR_EL1",
+        ] {
+            assert!(!has(1, name) && !has(2, name), "{name}");
+        }
+    }
+
+    /// Card #3123, G826: `MSR SPSel, #imm` at EL0, EL1 and EL2, guarded and
+    /// not, does in a block what the loop does.
+    #[test]
+    fn an_msr_of_spsel_in_a_block_does_what_the_loop_does() {
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..6u32).map(move |round| (el, round))) {
+                let state = register_state(model, el, round.into(), &mut random);
+                let immediate = round as u8;
+                let word = 0xd500_40bf | round << 8;
+                let at = format!("{} at EL{el}, round {round}", model.name);
+                let mut block = cpu(&[word]);
+                let mut looped = cpu(&[word]);
+                block.replace_state(state.clone());
+                looped.replace_state(state);
+                block.step().unwrap();
+                let field = PstateField::SpSel;
+                looped
+                    .trap(BASE, Trap::MsrPstate { field, immediate })
+                    .unwrap();
+                block.state.retired = 0;
+                assert_eq!(block.taken, looped.taken, "{at}");
+                assert_eq!(block.taken.is_some(), el == 0, "{at}");
+                assert!(block.state == looped.state, "{at}: the states differ");
+            }
+        }
+    }
+
+    /// Card #3123, G826: compiled code goes on over the change of PSTATE.SP
+    /// into the block of the other context and names the right stack
+    /// pointer there. A conditional branch before the `MSR` in the same
+    /// block, a side exit of it, leaves in the context of before.
+    #[test]
+    fn compiled_code_goes_on_over_a_change_of_the_stack_pointer() {
+        use crate::oracle::jitdiff::Runner;
+        let words = [
+            0xf100_04a5, // subs x5, x5, #1
+            0x5400_0080, // b.eq +16: past the first msr, with SP of the level
+            0xd500_40bf, // msr spsel, #0
+            0x9100_43ff, // add sp, sp, #16: SP_EL0
+            0xd500_41bf, // msr spsel, #1
+            0x9100_83ff, // add sp, sp, #32: the SP of the level
+            0xd538_4202, // mrs x2, spsel
+            0x17ff_fff9, // b -28
+        ];
+        for el in [1, 2] {
+            let mut state = State::reset_as(BASE, &sysreg::V8_5_EL2);
+            state.context.el = el;
+            state.set_x(5, 300);
+            state.slots[slot::SP_EL0] = 0x1000;
+            state.slots[slot::SP_EL1] = 0x2_0000;
+            state.slots[slot::SP_EL2] = 0x4_0000;
+            state.refresh();
+            // 299 rounds of 8, the round that skips three, 100 rounds of 8.
+            let count = 299 * 8 + 5 + 800;
+            let mut ends = Vec::new();
+            for runner in Runner::ALL {
+                let mut cpu = cpu(&words);
+                runner.apply(&mut cpu);
+                cpu.replace_state(state.clone());
+                assert_eq!(cpu.run(count), Stop::Budget, "EL{el}, {runner:?}");
+                let slots = &cpu.state.slots;
+                let own = if el == 1 { slot::SP_EL1 } else { slot::SP_EL2 };
+                assert_eq!(slots[slot::SP_EL0], 0x1000 + 16 * 399, "EL{el}, {runner:?}");
+                assert_eq!(
+                    slots[own],
+                    state.slots[own] + 32 * 400,
+                    "EL{el}, {runner:?}"
+                );
+                assert_eq!(
+                    (cpu.state.x(2), cpu.state.pc()),
+                    (1, BASE),
+                    "EL{el}, {runner:?}"
+                );
+                let counts = cpu.jit_counts();
+                let left: u64 = counts.terminal_returns.iter().sum();
+                let served: u64 = counts.terminal_served.iter().sum();
+                assert_eq!((left, served), (0, 0), "EL{el}, {runner:?}");
+                ends.push(cpu.state.clone());
+            }
+            assert!(ends.windows(2).all(|two| two[0] == two[1]), "EL{el}");
+        }
+    }
+
+    /// Card #3123, G826: compiled code reads `APCTL_EL1` from the state once
+    /// the machine served it, takes the value of the last write, and asks
+    /// the machine again in a new state. EL0 and a guest under EL2 ask it
+    /// each time.
+    #[test]
+    fn compiled_code_reads_apctl_from_the_state_once_the_machine_served_it() {
+        use std::sync::atomic::AtomicU64;
+        let register = 0xd500_0000 | u32::from(stored::APCTL) << 5;
+        // mrs x3 ; b -4.
+        let read = [register | 1 << 21 | 3, 0x17ff_ffff];
+        for (el, own) in [(2, true), (1, false)] {
+            let value = std::sync::Arc::new(AtomicU64::new(12));
+            let asked = std::sync::Arc::new(AtomicU64::new(0));
+            let mut state = State::reset_at_el2(BASE, &sysreg::V8_5_EL2);
+            state.context.el = el;
+            state.system.regs[reg::HCR_EL2] = sysreg::HCR_E2H | sysreg::HCR_RW;
+            state.refresh();
+            let mut cpu = terminal_cpu(&read, Some(true));
+            cpu.replace_state(state.clone());
+            let (held, count) = (value.clone(), asked.clone());
+            cpu.hooks.register = Some(std::sync::Arc::new(move |state, encoding, write| {
+                assert_eq!(encoding, stored::APCTL);
+                count.fetch_add(1, Ordering::Relaxed);
+                if let Some(write) = write {
+                    held.store(write, Ordering::Relaxed);
+                }
+                state.set_apctl(held.load(Ordering::Relaxed));
+                Some(state.apctl)
+            }));
+            cpu.hooks.thunk_reads = &[stored::APCTL];
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 12);
+            let reads = asked.load(Ordering::Relaxed);
+            assert_eq!(reads, if own { 1 } else { 200 }, "EL{el}");
+            // A write goes to the machine, and the next read sees it.
+            cpu.state.set_x(4, 33);
+            cpu.trap(
+                BASE,
+                Trap::Msr {
+                    encoding: stored::APCTL,
+                    rt: 4,
+                },
+            )
+            .unwrap();
+            cpu.state.set_pc(BASE);
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 33, "EL{el}");
+            // A new state holds no value: the machine has another one now.
+            value.store(5, Ordering::Relaxed);
+            cpu.replace_state(state);
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 5, "EL{el}");
+        }
+    }
+
+    /// Card #3123, G824: the thunk asks the hook of the machine for a
+    /// register of `Hooks::thunk_reads`, and the loop for any other, with the
+    /// same values and the same exception: the hook that has no answer at
+    /// EL0, and HCR_EL2.TIDCP that traps the register of a guest at EL1.
+    #[test]
+    fn the_thunk_reads_the_registers_that_the_machine_names() {
+        const NAMED: u16 = sysreg::encoding(3, 0, 15, 0, 0);
+        const OTHER: u16 = sysreg::encoding(3, 0, 15, 0, 1);
+        let read = |encoding: u16, rt| 0xd520_0000 | u32::from(encoding) << 5 | rt;
+        // mrs x3, named ; mrs x4, other ; b -8 ; a handler of the same.
+        let words = [read(NAMED, 3), read(OTHER, 4), 0x17ff_fffe];
+        // The level, whether TIDCP is set, and whether the reads are made.
+        for (el, tidcp, made) in [
+            (2, true, true),
+            (1, false, true),
+            (1, true, false),
+            (0, false, false),
+        ] {
+            let mut ends = Vec::new();
+            for thunk_reads in [&[] as &'static [u16], &[NAMED]] {
+                let mut cpu = terminal_cpu(&words, Some(true));
+                let mut state = State::reset_at_el2(BASE, &sysreg::V8_5_EL2);
+                state.context.el = el;
+                state.system.regs[reg::HCR_EL2] =
+                    sysreg::HCR_E2H | sysreg::HCR_RW | if tidcp { sysreg::HCR_TIDCP } else { 0 };
+                for vbar in [reg::VBAR_EL1, reg::VBAR_EL2] {
+                    state.system.regs[vbar] = VECTORS;
+                }
+                state.refresh();
+                cpu.replace_state(state);
+                handler(&mut cpu, &[0x1400_0000]);
+                cpu.hooks.register = Some(std::sync::Arc::new(|state, encoding, write| {
+                    assert_eq!(write, None);
+                    (state.context.el != 0).then(|| u64::from(encoding) + 1)
+                }));
+                cpu.hooks.thunk_reads = thunk_reads;
+                cpu.count_registers(true);
+                assert_eq!(cpu.run(300), Stop::Budget);
+                let sum = |by_loop: bool, name: &str| {
+                    let lines = cpu.asked().unwrap().sorted();
+                    let lines = lines
+                        .iter()
+                        .filter(|line| line.0.to_string().contains(name));
+                    lines
+                        .map(|line| if by_loop { line.3 } else { line.2 })
+                        .sum::<u64>()
+                };
+                let named = (sum(false, "C15_C0_0"), sum(true, "C15_C0_0"));
+                let other = (sum(false, "C15_C0_1"), sum(true, "C15_C0_1"));
+                let at = format!("EL{el}, TIDCP {tidcp}, {thunk_reads:?}: {named:?} {other:?}");
+                if made {
+                    assert_eq!(other, (0, 100), "{at}");
+                    assert_eq!(named.0 + named.1, 100, "{at}");
+                    assert_eq!(named.0 >= 98, !thunk_reads.is_empty(), "{at}");
+                    assert_eq!(
+                        (cpu.state.x(3), cpu.state.x(4)),
+                        (u64::from(NAMED) + 1, u64::from(OTHER) + 1)
+                    );
+                } else {
+                    assert_eq!((named, cpu.exceptions), ((0, 1), 1), "{at}");
+                }
+                cpu.state.retired = 0;
+                ends.push((cpu.state.clone(), cpu.instructions, cpu.exceptions));
+            }
+            assert!(ends[0] == ends[1], "EL{el}, TIDCP {tidcp}: the ends differ");
+        }
     }
 
     #[test]

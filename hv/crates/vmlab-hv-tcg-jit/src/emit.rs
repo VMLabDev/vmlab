@@ -111,6 +111,26 @@ pub struct Effect {
     /// no thunk and no function (riscv64 3c H1b). It reads and writes no
     /// word and never leaves the block.
     pub fence: bool,
+    /// An access of the state of the CPU in place of the call (card #3123).
+    pub state: Option<StateAccess>,
+}
+
+/// An access of the state of the CPU that compiled code makes in place of a
+/// call, `offset` bytes from the register slots: no thunk and no function.
+/// It never leaves the block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateAccess {
+    /// Load `bytes` (1, 2, 4 or 8), zero-extended and shifted left by
+    /// `shift`, into the one word that the effect writes.
+    Load { offset: i32, bytes: u8, shift: u8 },
+    /// Set `bits` of the byte. The word that the effect writes, which
+    /// nothing reads, gets no value.
+    SetBits { offset: i32, bits: u8 },
+    /// Store the byte `value`, as `SetBits` changes one.
+    SetByte { offset: i32, value: u8 },
+    /// Store the word `value`, which the effect reads, as 8 bytes. The word
+    /// that the effect writes, which nothing reads, gets no value.
+    Store { offset: i32, value: Slot },
 }
 
 /// A pure helper call whose words go to the function in the argument
@@ -140,6 +160,10 @@ impl Registers {
             && self.results == writes
     }
 }
+
+/// The bytes that `Code::Zero` clears: an aligned block, which is in one
+/// page.
+pub const ZERO_BYTES: u8 = 64;
 
 /// The argument registers of the System V convention, in order.
 const ARGUMENT_REGISTERS: [Reg; 6] = [RDI, RSI, RDX, RCX, R8, R9];
@@ -295,7 +319,9 @@ pub struct Chain {
     pub frame: u64,
     /// What its head stores in `Context::block`.
     pub tag: u64,
-    /// The key of the context of the block in the jump cache. Not 0.
+    /// The key in the jump cache of the context that the end of the block
+    /// leaves in: that of the block, where no instruction of it changes the
+    /// context. Not 0.
     pub key: u64,
     /// The offset of its first instruction in its 4 KiB page.
     pub page_offset: u32,
@@ -548,6 +574,11 @@ fn uses_of(op: &Op, generics: &[Generic], shape: &Shape, out: &mut Vec<Slot>) ->
         }
         Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 => {
             out.extend_from_slice(&[op.a, op.b]);
+            leave(out, op.imm)?;
+            writes = out.len();
+        }
+        Code::Zero => {
+            out.push(op.a);
             leave(out, op.imm)?;
             writes = out.len();
         }
@@ -844,13 +875,16 @@ fn folds(
         // store, not its leave (whose stub would want it in the frame), and
         // not the result of a load.
         let leave = shape.leaves.get(access.imm as usize);
+        // `Code::Zero` reads its address alone, and has the word 0 as `b` and
+        // `dst`.
         let is_store = matches!(
             access.code,
             Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 | Code::StorePair
         );
+        let zero = access.code == Code::Zero;
         if access.a != word
             || (is_store && access.b == word)
-            || (!is_store && access.dst == word)
+            || (!is_store && !zero && access.dst == word)
             || (access.code == Code::StorePair && access.dst == word)
             || (access.code == Code::LoadPair && access.dst.wrapping_add(1) == word)
             || leave.is_none_or(|leave| leave.contains(&word))
@@ -1220,6 +1254,11 @@ impl Emitter<'_> {
             self.asm.mfence();
             return;
         }
+        if let Some(access) = call.and_then(|call| call.state)
+            && self.state_access(access, reads, writes, index as u32)
+        {
+            return;
+        }
         let direct = call.and_then(|call| call.direct);
         let registers = call
             .and_then(|call| call.registers.as_ref())
@@ -1246,6 +1285,60 @@ impl Emitter<'_> {
         }
         self.asm.test(RAX, RAX);
         self.asm.jcc_absolute(Cond::Ne, self.exit);
+    }
+
+    /// Make `access` in place of the call of the operation at `at`. `false`:
+    /// it does not fit what the call writes, and nothing is emitted.
+    fn state_access(
+        &mut self,
+        access: StateAccess,
+        reads: &[Slot],
+        writes: &[Slot],
+        at: u32,
+    ) -> bool {
+        match (access, writes) {
+            (
+                StateAccess::Load {
+                    offset,
+                    bytes,
+                    shift,
+                },
+                [result],
+            ) => {
+                if self.next_use(*result, at).is_some() {
+                    self.asm.load_sized(RAX, Rm::Mem(R15, offset), bytes);
+                    if shift != 0 {
+                        self.asm.shift_imm(Shift::Shl, RAX, shift);
+                    }
+                }
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::SetBits { offset, bits }, [result])
+                if self.next_use(*result, at).is_none() =>
+            {
+                self.asm.or_byte_imm(Rm::Mem(R15, offset), bits);
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::SetByte { offset, value }, [result])
+                if self.next_use(*result, at).is_none() =>
+            {
+                self.asm.store_byte_imm(Rm::Mem(R15, offset), value);
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::Store { offset, value }, [result])
+                if reads.contains(&value) && self.next_use(*result, at).is_none() =>
+            {
+                let value = self.value(value, at);
+                let value = self.reg(value, RAX);
+                self.asm.store(Rm::Mem(R15, offset), value);
+                self.define(*result, reads, at);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Whether `lazy` describes the call at `index` as the block holds it:
@@ -1746,7 +1839,9 @@ impl Emitter<'_> {
     /// result in `dst` and the word after it, the value in `b` (low) and
     /// `dst` (high). It hits where its 16 bytes are in one page, and it is
     /// two accesses of 8 bytes of the host. A load of one word that is read
-    /// later loads straight into the register of its word.
+    /// later loads straight into the register of its word. `Code::Zero`
+    /// clears the aligned block of its address, and its stub, its miss and
+    /// its log take the address as the block gave it (card #3123).
     fn access(
         &mut self,
         index: usize,
@@ -1771,7 +1866,9 @@ impl Emitter<'_> {
             }
             None => Address::Word(self.value(op.a, at)),
         };
-        let value = store.then(|| self.value(op.b, at));
+        // The zeroed block: no value, and the aligned block of the address.
+        let zero = op.code == Code::Zero;
+        let value = (store && !zero).then(|| self.value(op.b, at));
         let high = (store && pair).then(|| self.value(op.dst, at));
         // The register of the result of a load of one word.
         let result = if !store && !pair && self.next_use(op.dst, at).is_some() {
@@ -1802,7 +1899,8 @@ impl Emitter<'_> {
         // The entry is at the place of the page of the first byte, so a tag
         // that equals the page of the last byte is also the page of the
         // first: an access that crosses into the next page misses.
-        if bytes > 1 {
+        // The block of `Code::Zero` is inside the page of its address.
+        if bytes > 1 && !zero {
             self.asm.lea(RDX, RAX, i32::from(bytes) - 1);
         } else {
             self.asm.mov(RDX, Rm::Reg(RAX));
@@ -1810,9 +1908,19 @@ impl Emitter<'_> {
         self.asm.alu_imm(Alu::And, Rm::Reg(RDX), !0xfff);
         self.asm.alu(Alu::Cmp, RDX, Rm::Mem(RCX, TAG));
         self.asm.jcc(Cond::Ne, miss);
+        if zero {
+            self.asm
+                .alu_imm(Alu::And, Rm::Reg(RAX), -i32::from(ZERO_BYTES));
+        }
         self.asm.alu(Alu::Add, RAX, Rm::Mem(RCX, ADDEND));
-        if let Some(value) = value {
-            let parts = [Some((0, value)), high.map(|high| (8, high))];
+        if zero {
+            self.asm.xor32(RDX, RDX);
+            for offset in (0..i32::from(ZERO_BYTES)).step_by(8) {
+                self.asm.store_sized(Rm::Mem(RAX, offset), RDX, 8);
+            }
+        }
+        if store {
+            let parts = [value.map(|value| (0, value)), high.map(|high| (8, high))];
             for (offset, part) in parts.into_iter().flatten() {
                 let source = match part {
                     Val::Reg(reg) => reg,
@@ -1839,6 +1947,8 @@ impl Emitter<'_> {
             if logged {
                 if pair {
                     self.home_all(&[op.a, op.b, op.dst]);
+                } else if zero {
+                    self.home_all(&[op.a]);
                 } else {
                     self.home_all(&[op.a, op.b]);
                 }
@@ -2803,6 +2913,7 @@ fn inline_access(op: &Op, memory: Memory) -> Option<(u8, bool)> {
         Code::Store8 => (8, true),
         Code::LoadPair => (16, false),
         Code::StorePair => (16, true),
+        Code::Zero => (ZERO_BYTES, true),
         _ => return None,
     };
     Some((bytes, store))

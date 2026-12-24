@@ -1,0 +1,17 @@
+# The prototype of card #3124: what the locks of one code cache for all vCPUs
+# cost. Not a member of the hv workspace and not built by `just ci::check`:
+# run it by hand, `cargo run --release` in this directory (README.md).
+[package]
+name = "sharedcache"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
