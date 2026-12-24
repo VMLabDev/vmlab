@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Run cargo test with raw libtest JSON evidence, preserving its exit status."""
 
+import contextlib
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 SLOW_HV_BINARIES = {
@@ -18,6 +21,20 @@ SLOW_HV_BINARIES = {
 }
 
 HV_BINARY_PREFIX = "ci_test hv-gate binary: "
+
+
+def build_hv_binaries(directory):
+    # Ask Cargo on every run, even with a warm target directory. Both builds
+    # and cargo test publish to the same path, so snapshot each result first.
+    binaries = {}
+    for key, features in (("VMLAB_HV_BIN", []), ("VMLAB_HV_TESTING_BIN", ["--features", "testing"])):
+        artifacts = subprocess.check_output(
+            ["cargo", "build", "-p", "vmlab-hv", *features, "--message-format=json-render-diagnostics"],
+            text=True)
+        executable, = (item["executable"] for item in map(json.loads, artifacts.splitlines())
+                       if item.get("executable") and item["target"]["name"] == "vmlab-hv")
+        binaries[key] = shutil.copy(executable, str(Path(directory) / key))
+    return binaries
 
 
 def main():
@@ -80,7 +97,10 @@ def main():
     counts = []
     render_skips = 0
     binary = None
-    with result.open("w") as output:
+    with result.open("w") as output, contextlib.ExitStack() as stack:
+        if name == "hv" and partition != "slow" and "--workspace" in args and "--no-run" not in args:
+            directory = stack.enter_context(tempfile.TemporaryDirectory(dir=result.parent))
+            env.update(build_hv_binaries(directory))
         with subprocess.Popen([*cargo_test, *targets, *harness], env=env, stdout=subprocess.PIPE,
                               text=True) as process:
             for line in process.stdout:
