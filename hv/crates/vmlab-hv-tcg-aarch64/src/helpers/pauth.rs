@@ -47,9 +47,8 @@ impl PacFunction {
     }
 }
 
-/// The three constants of [`folded_multiply`], which the inline form of
-/// the hint instructions computes with too (card 1528).
-pub const FOLDED_MULTIPLY_CONSTANTS: [u64; 3] = [
+/// The three constants of [`folded_multiply`].
+const FOLDED_MULTIPLY_CONSTANTS: [u64; 3] = [
     0xa076_1d64_78bd_642f,
     0xe703_7ed1_a0b4_28db,
     0x8ebc_6af0_9c88_c6e3,
@@ -675,6 +674,81 @@ pub static PAUTH: Helper = Helper {
     effects: Effects::READS_STATE,
     function: HelperFn::Ordered(helper),
 };
+
+// --- the pure functions of the inline forms (card 1528, #3133) ---------------
+
+/// `Controls::add` on a model that [`inline_keys`] names, from the pointer,
+/// the modifier and four words of the state: the key, and `lower` and `upper` are the code field for a pointer with the
+/// bit 55 clear and set, in that order of the arguments. A key that SCTLR does not enable has the field
+/// zero, which leaves the pointer as it is.
+fn sign(args: &[u128]) -> u128 {
+    let [pointer, modifier, key_lo, key_hi, lower, upper] = words(args);
+    let field = if pointer >> 55 & 1 != 0 { upper } else { lower };
+    // The top bit of the field: 55 with a tag, else 63. It is extended.
+    let top = field & !(field >> 1);
+    let sign = pointer & top != 0;
+    let kept = pointer & !field;
+    let extended = kept | if sign { field } else { 0 };
+    let mut code = folded_multiply(extended, modifier, key_hi, key_lo);
+    // FEAT_PAuth: a field that is not an extension gets a code that cannot
+    // check, its bit below the top flipped.
+    let bits = pointer & field;
+    if bits != 0 && bits != field {
+        code ^= top >> 1;
+    }
+    let select = u64::from(sign) << 55;
+    (kept | code & field & !(1 << 55) | select).into()
+}
+
+/// `Controls::auth` on such a model, as [`sign`]. A check that fails puts
+/// the error code in the two bits below the top of the field: 2 for a key B
+/// (`KEY_B`), else 1.
+fn check<const KEY_B: bool>(args: &[u128]) -> u128 {
+    let [pointer, modifier, key_lo, key_hi, lower, upper] = words(args);
+    let half = pointer >> 55 & 1 != 0;
+    let field = if half { upper } else { lower };
+    let extended = pointer & !field | if half { field } else { 0 };
+    let code = folded_multiply(extended, modifier, key_hi, key_lo);
+    if (code ^ pointer) & field & !(1 << 55) == 0 {
+        return extended.into();
+    }
+    let top = field & !(field >> 1);
+    let (two, one) = (top >> 1, top >> 2);
+    (extended & !(two | one) | if KEY_B { two } else { one }).into()
+}
+
+/// The six arguments of [`sign`] and [`check`], each a value of 64 bits.
+fn words(args: &[u128]) -> [u64; 6] {
+    std::array::from_fn(|n| args[n] as u64)
+}
+
+/// The pure helpers in the order of `in_words`: the arguments are those of
+/// [`sign`].
+static IN_WORDS: [Helper; 3] = [
+    in_words_of("pauth-sign", sign),
+    in_words_of("pauth-check-a", check::<false>),
+    in_words_of("pauth-check-b", check::<true>),
+];
+
+const fn in_words_of(name: &'static str, function: fn(&[u128]) -> u128) -> Helper {
+    Helper {
+        name,
+        args: 6,
+        results: 1,
+        effects: Effects::NONE,
+        function: HelperFn::Pure(function),
+    }
+}
+
+/// The pure helper of `Operation::Add`, or of a check, with `key` on a model
+/// that [`inline_keys`] names.
+pub fn in_words(operation: Operation, key: Key) -> &'static Helper {
+    let index = match operation {
+        Operation::Add => 0,
+        _ => 1 + usize::from(key.b()),
+    };
+    &IN_WORDS[index]
+}
 
 #[cfg(test)]
 mod reference {
