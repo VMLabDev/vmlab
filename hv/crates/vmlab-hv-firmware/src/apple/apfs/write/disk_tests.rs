@@ -604,8 +604,9 @@ fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() 
 /// gives none, and an empty ticket is refused. The ticket is made up.
 #[test]
 fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
-    let user = testing::container();
-    let user = user_container(&user).unwrap();
+    let mut src = testing::container();
+    src.edit(testing::SYS_SB, |b| b[240..256].copy_from_slice(&[1; 16]));
+    let user = user_container(&src).unwrap();
     let agent = agent();
     let of = |ticket: Option<Vec<u8>>| {
         let mut files = files();
@@ -635,8 +636,9 @@ fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
 /// image is longer than the piece the composer reads at once.
 #[test]
 fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
-    let user = testing::container();
-    let user = user_container(&user).unwrap();
+    let mut src = testing::container();
+    src.edit(testing::SYS_SB, |b| b[240..256].copy_from_slice(&[1; 16]));
+    let user = user_container(&src).unwrap();
     let agent = agent();
     let os = bytes(
         "os",

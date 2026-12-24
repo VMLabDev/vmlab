@@ -1156,7 +1156,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
-        "V3ac", "V3ad", "V3ae",
+        "V3ac", "V3ad", "V3ae", "V3af",
     ]
     .into_iter()
     .collect();
