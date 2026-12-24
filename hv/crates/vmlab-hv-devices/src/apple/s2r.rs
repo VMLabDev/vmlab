@@ -146,8 +146,8 @@ impl BusDevice for Region {
     /// The registers take whole words, as the guests write them.
     fn write(&mut self, offset: u64, data: &[u8]) {
         let mut sleep = self.sleep.lock();
-        for (n, bytes) in data.chunks_exact(4).enumerate() {
-            let value = u32::from_le_bytes(bytes.try_into().expect("four bytes"));
+        for (n, bytes) in data.as_chunks().0.iter().enumerate() {
+            let value = u32::from_le_bytes(*bytes);
             sleep.write_word(self.block, offset + 4 * n as u64, value);
         }
     }
