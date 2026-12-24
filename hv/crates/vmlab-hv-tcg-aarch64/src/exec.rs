@@ -95,6 +95,7 @@
 //! lockstep of the cards C6 and C8 and the probe of the system registers).
 //! This file holds no other instruction semantics.
 
+use crate::asked::{Asked, What};
 use crate::exception::{self, Cause, Exception};
 use crate::generated::decode::{Record, decode_for};
 use crate::lift::{A64Exit, A64Next, Builder, ExceptionClass, Lifted, PstateField, Trap, lift};
@@ -424,6 +425,9 @@ struct Side {
     /// The count of the system counter when the event register was last
     /// cleared: an event of the stream of the timer after it is pending.
     stream_seen: u64,
+    /// The accesses of registers that ended their block, while the owner
+    /// counts them (`Cpu::count_registers`).
+    asked: Option<Box<Asked>>,
 }
 
 /// What a CPU of a machine of more than one did that the others see (3e
@@ -563,6 +567,15 @@ impl Side {
             crossed_stage2_device: false,
             event: false,
             stream_seen: 0,
+            asked: None,
+        }
+    }
+
+    /// Count `what`, when the owner asked for it.
+    #[inline]
+    fn count(&mut self, what: Option<What>, el: u8, by_loop: bool) {
+        if let (Some(asked), Some(what)) = (&mut self.asked, what) {
+            asked.add(what, el, by_loop);
         }
     }
 
@@ -3370,6 +3383,8 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     let next = pc.wrapping_add(4);
     let el0 = state.context.el == 0;
     let sctlr = state.sctlr();
+    let el = state.context.el;
+    let what = env.side.asked.as_ref().and_then(|_| What::of(&trap, state));
     let done = match trap {
         Trap::Exception(exception) => Err(exception),
         // `BR` and `BLR` with BTI (N16) read the page of the branch, and
@@ -3463,6 +3478,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
             }
         }
     }
+    env.side.count(what, el, false);
     let kind = terminal_kind(&trap);
     // SAFETY: the caller's promise.
     let code = unsafe { serve_next(env, lookup, terminal, irq, fiq) };
@@ -6203,6 +6219,17 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
+    /// Count the `MRS`, `MSR` and `DC ZVA` that end their block, by register,
+    /// from now on, or stop and forget them.
+    pub fn count_registers(&mut self, on: bool) {
+        self.side.asked = on.then(Default::default);
+    }
+
+    /// The counts of `count_registers`, while they are on.
+    pub fn asked(&self) -> Option<&Asked> {
+        self.side.asked.as_deref()
+    }
+
     /// The guest trace, while it is on.
     pub fn trace(&self) -> Option<&crate::trace::Trace> {
         self.trace.as_deref()
@@ -6797,6 +6824,10 @@ impl<M: Memory> Cpu<M> {
         let next = pc.wrapping_add(4);
         // The SCTLR of the regime that EL0 runs in (E4 of phase asahi).
         let sctlr = self.state.sctlr();
+        if self.side.asked.is_some() {
+            let what = What::of(&trap, &self.state);
+            self.side.count(what, self.state.context.el, true);
+        }
         let done = match trap {
             Trap::Exception(exception) => Err(exception),
             Trap::Unknown(word) if crate::gxf::present(&self.state) && self.gxf(word, pc)? => {
@@ -9700,6 +9731,46 @@ mod tests {
             user.taken,
             sync(Exception::Undefined, BASE, VECTORS + 0x400)
         );
+    }
+
+    #[test]
+    fn the_registers_that_end_a_block_are_counted_by_name_and_by_who_ran_them() {
+        // mrs x3, cntvct_el0 ; msr daif, x1 ; msr daifset, #2 ; mrs of a
+        // register of the machine ; b -16.
+        const MACHINE: u16 = sysreg::encoding(3, 0, 15, 0, 0);
+        let words = [
+            mrs(3, "CNTVCT_EL0"),
+            msr("DAIF", 1),
+            0xd503_42df,
+            0xd520_0000 | u32::from(MACHINE) << 5 | 5,
+            0x17ff_fffc,
+        ];
+        let mut cpu = terminal_cpu(&words, Some(true));
+        cpu.hooks.register = Some(std::sync::Arc::new(|_, _, _| Some(7)));
+        assert_eq!(cpu.run(500), Stop::Budget);
+        assert!(cpu.asked().is_none(), "off unless the owner asks");
+        cpu.count_registers(true);
+        assert_eq!(cpu.run(500), Stop::Budget);
+        let lines: Vec<(String, u8, u64, u64)> = cpu
+            .asked()
+            .unwrap()
+            .sorted()
+            .into_iter()
+            .map(|(what, el, thunk, by_loop)| (what.to_string(), el, thunk, by_loop))
+            .collect();
+        let of = |name: &str| {
+            let line = lines.iter().find(|line| line.0 == name);
+            line.unwrap_or_else(|| panic!("{name} in {lines:?}"))
+        };
+        for name in ["MRS CNTVCT_EL0", "MSR DAIF that unmasks", "MSR DaifSet #2"] {
+            let &(_, el, thunk, by_loop) = of(name);
+            assert_eq!((el, thunk + by_loop), (1, 100), "{lines:?}");
+            assert!(thunk >= 98, "{lines:?}");
+        }
+        assert_eq!(*of("MRS S3_0_C15_C0_0"), ("MRS S3_0_C15_C0_0".into(), 1, 0, 100));
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        cpu.count_registers(false);
+        assert!(cpu.asked().is_none());
     }
 
     #[test]

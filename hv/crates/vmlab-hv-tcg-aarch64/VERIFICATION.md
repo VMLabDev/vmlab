@@ -1850,6 +1850,14 @@ outlined mutex samples belong to it. The dirty callback with its SeqCst
 generation updates and the identified lock together account for 16.21%.
 The rest of the RAM store path accounts for 3.67%.
 
+### Registers that end a block
+
+Set `VMLAB_HV_REGISTER_COUNTS=1` with the JIT log on
+(`VMLAB_HV_LOG=vmlab_hv_vmm::vcpu::emulated=info`) to get, after each line of
+the JIT, the `MRS`, `MSR` and `DC ZVA` that ended a block of the vCPU: the
+register, the exception level, and how many the thunk of compiled code ran
+and how many the loop (card #3123).
+
 ### Counts per translated block
 
 Set `VMLAB_HV_BOOT_BLOCK_COUNTS=1` for the boot command to collect these
