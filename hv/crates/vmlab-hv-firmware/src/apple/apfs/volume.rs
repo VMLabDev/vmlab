@@ -737,8 +737,22 @@ impl Volume {
     ) -> Result<Vec<Record>, String> {
         let (addr, root) = self.fs_root(c)?;
         let load = self.fs_loader(c, &root);
+        // A zeroed leaf parses as an empty directory. Check Preboot nodes
+        // before trusting a negative lookup, including the root itself.
+        let check = |bytes: &[u8]| {
+            if self.sb.role == APFS_VOL_ROLE_PREBOOT && !object::checksum_ok(bytes) {
+                return Err("invalid Preboot file-system node checksum".to_string());
+            }
+            Ok(())
+        };
+        check(&root)?;
+        let checked_load = |oid| {
+            let (addr, bytes) = load(oid)?;
+            check(&bytes)?;
+            Ok((addr, bytes))
+        };
         let mut out = Vec::new();
-        btree::range(addr, root, &*load, cmp, &mut |e| {
+        btree::range(addr, root, &checked_load, cmp, &mut |e| {
             out.push(Record {
                 key: e.key.clone(),
                 value: e.value.clone(),
@@ -781,6 +795,17 @@ impl Volume {
     /// On a volume with hashed keys a name matches as the hash takes it:
     /// normalized, and folded on a case-insensitive volume (page 69).
     pub fn child(&self, c: &Container<'_>, dir: u64, name: &str) -> Result<u64, String> {
+        self.find_child(c, dir, name)?
+            .ok_or_else(|| format!("no entry {name} in directory {dir}"))
+    }
+
+    /// Only a successful search with no matching entry gives `None`.
+    pub(super) fn find_child(
+        &self,
+        c: &Container<'_>,
+        dir: u64,
+        name: &str,
+    ) -> Result<Option<u64>, String> {
         let mut want = name.as_bytes().to_vec();
         want.push(0);
         let hashed = self.sb.hashed_names();
@@ -798,11 +823,11 @@ impl Volume {
             if same {
                 let value = r.value.as_ref().filter(|v| v.len() >= DREC_VAL_LEN);
                 return value
-                    .map(|v| u64_at(v, 0))
+                    .map(|v| Some(u64_at(v, 0)))
                     .ok_or_else(|| format!("the entry {name} has no value"));
             }
         }
-        Err(format!("no entry {name} in directory {dir}"))
+        Ok(None)
     }
 
     /// The entries of the directory `dir`: each name, without its null

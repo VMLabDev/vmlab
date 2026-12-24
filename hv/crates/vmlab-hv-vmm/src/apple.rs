@@ -3402,6 +3402,8 @@ impl vmlab_hv_firmware::apple::apfs::Source for ImageSource {
 fn boot_volume(
     desc: &MachineDescription,
 ) -> Option<vmlab_hv_firmware::apple::apfs::write::disk::BootVolume> {
+    use vmlab_hv_firmware::apple::apfs::write::disk::BootVolumeError;
+
     let disk = desc
         .disks
         .iter()
@@ -3409,7 +3411,7 @@ fn boot_volume(
     let mut reader = disk.clone();
     reader.read_only = true;
     let found = crate::factory::open_image(&reader)
-        .map_err(|e| e.reason)
+        .map_err(|e| BootVolumeError::NoRoot(e.reason))
         .and_then(|image| {
             vmlab_hv_firmware::apple::apfs::write::disk::boot_volume(&ImageSource(image))
         });
@@ -3421,7 +3423,11 @@ fn boot_volume(
             );
             Some(volume)
         }
-        Err(e) => {
+        Err(e @ BootVolumeError::UnreadableVolume) => {
+            log::warn!("apple: `/chosen` names no root volume: {e}");
+            None
+        }
+        Err(BootVolumeError::NoRoot(e)) => {
             log::info!(
                 "apple: `/chosen` names no root volume: the disk `{}` has no system volume of APFS ({e})",
                 disk.id
