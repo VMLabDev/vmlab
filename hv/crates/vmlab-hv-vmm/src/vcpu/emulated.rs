@@ -530,6 +530,13 @@ impl EmulatedVcpu {
                 .collect::<Vec<_>>()
                 .join(", "),
         );
+        log::info!(
+            "vcpu {}: links: {} jumps compiled that can be linked, {} of them not inside eight aligned bytes, {} bytes of alignment",
+            self.id,
+            jit.linkable,
+            jit.crossing,
+            jit.padding
+        );
         if self.wfe.waits > 0 {
             log::info!(
                 "vcpu {}: WFE: {} waits, {} with an exclusive mark, {} ended while it spun, {} ms",

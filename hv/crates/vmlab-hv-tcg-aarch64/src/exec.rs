@@ -5186,6 +5186,12 @@ pub struct JitCounts {
     /// reads, and lazy conditions compiled inline (3e DESIGN.md H8).
     pub fused: u64,
     pub lazy: u64,
+    /// Jumps compiled that can be linked, those whose displacement is not
+    /// inside eight aligned bytes, and the bytes that the alignment added to
+    /// the code (card #3130).
+    pub linkable: u64,
+    pub crossing: u64,
+    pub padding: u64,
     /// The exits of compiled blocks to the next block (H5, H6): through a
     /// linked jump (`chained`), through a hit of the jump cache
     /// (`jump_hits`), and to the loop through a jump that is not linked
@@ -6363,6 +6369,15 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// Whether the jumps of the blocks compiled from now on that can be linked
+    /// are inside eight aligned bytes (card #3130), whatever
+    /// `VMLAB_HV_JIT_ALIGN` says. For tests.
+    pub fn set_jit_align(&mut self, on: bool) {
+        if let Some(jit) = &mut self.jit {
+            jit.align_jumps = on;
+        }
+    }
+
     /// What the JIT did since the CPU was made.
     pub fn jit_counts(&self) -> JitCounts {
         let mut counts = self.jit_counts;
@@ -6375,6 +6390,9 @@ impl<M: Memory> Cpu<M> {
             counts.memory_resets = jit.stats.memory_resets;
             counts.fused = jit.stats.fused;
             counts.lazy = jit.stats.lazy;
+            counts.linkable = jit.stats.linkable;
+            counts.crossing = jit.stats.crossing;
+            counts.padding = jit.stats.padding;
             counts.links = jit.stats.links;
             counts.unlinks = jit.stats.unlinks;
             counts.fills = jit.stats.fills;

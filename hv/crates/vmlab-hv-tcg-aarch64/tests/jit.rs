@@ -91,6 +91,7 @@ fn the_replay_check_catches_a_seeded_defect() {
     let options = Options {
         check: true,
         defect: JitDefect::AddSubtracts,
+        ..Options::default()
     };
     let difference =
         jitdiff::run_with(SEED, 1_000, options).expect_err("K3 does not see an ADD that subtracts");
@@ -119,6 +120,32 @@ fn superblocks_leave_what_the_interpreter_leaves() {
             );
         }
         Err(difference) => panic!("{difference}"),
+    }
+}
+
+/// Rule L1 of card #3124: a link is one store that a CPU which runs the jump
+/// sees whole. The plain rounds of K2 have the jumps at the end of a block,
+/// and those with joins the side exits too, which are in the cold section.
+/// Without the alignment some of the same jumps cross, so the count sees them.
+#[test]
+fn every_jump_that_links_is_inside_eight_aligned_bytes() {
+    for (seed, joins) in [(SEED, false), (0x3e_0014, true)] {
+        for unaligned in [false, true] {
+            let options = Options {
+                unaligned,
+                ..Options::default()
+            };
+            let report = if joins {
+                jitdiff::run_joins(seed, 1_000, options)
+            } else {
+                jitdiff::run_with(seed, 1_000, options)
+            };
+            let report = report.unwrap_or_else(|difference| panic!("{difference}"));
+            eprintln!("K2 links: seed {seed:#x}, unaligned {unaligned}: {report:?}");
+            assert!(report.linkable > 500, "{report:?}");
+            assert!(!joins || report.side_exits > 100, "{report:?}");
+            assert_eq!(report.crossing > 0, unaligned, "{report:?}");
+        }
     }
 }
 
