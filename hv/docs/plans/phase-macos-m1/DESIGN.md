@@ -1534,6 +1534,10 @@ memory, entry 648.
   operator allowed that setting, with the hash of the ticket on the disk
   (V3af), so MQ7 is not needed for the cryptexes. BD7 and BD9 describe Full
   Security.
+  The loader also asks for the second copy of the OS image that an install
+  has, `os.clone.dmg`, attached at `Cryptexes/Incoming/OS`. Without it the
+  loader ends with an error and dyld takes no cache from the OS cryptex
+  (G642).
 
 ### B6 on paper: the routes
 
