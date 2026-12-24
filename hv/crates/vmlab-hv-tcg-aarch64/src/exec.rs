@@ -3837,7 +3837,9 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     let compiled = unsafe { &*tag.cast::<Compiled>() };
     let request = index & !u64::from(u32::MAX);
     let Some(op) = compiled.ops().get((index & u64::from(u32::MAX)) as usize) else {
-        env.stop = Some(host("compiled code asked for an operation that its record does not have"));
+        env.stop = Some(host(
+            "compiled code asked for an operation that its record does not have",
+        ));
         return THUNK_LEFT;
     };
     // SAFETY: as above, and the code holds no reference into its frame.
@@ -4812,7 +4814,6 @@ impl Body {
             cases: std::borrow::Cow::Borrowed(crate::flags::host_forms_of(condition)),
         })
     }
-
 }
 
 impl Compiled {
@@ -4877,7 +4878,10 @@ impl Compiled {
         side: &mut Side,
     ) -> (u32, Option<Halt>) {
         let Some(mut kept) = self.kept.take() else {
-            return (0, Some(Halt::Stop(host("K3: a block without its operations"))));
+            return (
+                0,
+                Some(Halt::Stop(host("K3: a block without its operations"))),
+            );
         };
         let done = self.compare(&mut kept, entry, jit, lifter, state, memory, side);
         self.kept = Some(kept);
@@ -5056,7 +5060,6 @@ impl Compiled {
         );
         (expected.0, Some(Halt::Stop(Stop::Host(report))))
     }
-
 }
 
 impl Body {
@@ -9362,10 +9365,7 @@ mod tests {
             matches!(&stop, Stop::Host(message) if message.contains("lifted again")),
             "{stop:?}"
         );
-        assert_eq!(
-            [0, 2, 3, 4, 5].map(|n| cpu.state.x(n)),
-            [100, 7, 0, 9, 1]
-        );
+        assert_eq!([0, 2, 3, 4, 5].map(|n| cpu.state.x(n)), [100, 7, 0, 9, 1]);
     }
 
     /// Card #3125: a record takes under a third of the bytes of the block
@@ -9377,8 +9377,15 @@ mod tests {
         // subs x4, x6, #5 ; csel x5, x6, x7, lt ; ldrb w8, [x1, #1] ;
         // udiv x9, x6, x7 ; str x9, [x1, #32] ; hvc.
         let mut cpu = cpu(&[
-            0xa940_1c26, 0x8b07_00c6, 0xa901_1c26, 0xf100_14c4, 0x9a87_b0c5, 0x3940_0428,
-            0x9ac7_08c9, 0xf900_1029, HVC_0,
+            0xa940_1c26,
+            0x8b07_00c6,
+            0xa901_1c26,
+            0xf100_14c4,
+            0x9a87_b0c5,
+            0x3940_0428,
+            0x9ac7_08c9,
+            0xf900_1029,
+            HVC_0,
         ]);
         cpu.set_jit(true).unwrap();
         cpu.state.set_x(1, BASE + 0x1000);
@@ -9401,7 +9408,9 @@ mod tests {
         assert_eq!(cpu.run(300), Stop::Budget);
         let held = |cpu: &Cpu<FlatMemory>| {
             let blocks = [&cpu.blocks, &cpu.singles];
-            let held = blocks.iter().flat_map(|cache| cache.entries.iter().flatten());
+            let held = blocks
+                .iter()
+                .flat_map(|cache| cache.entries.iter().flatten());
             held.fold((0, 0), |(count, bytes), block| {
                 (count + 1, bytes + block.heap_bytes() as u64)
             })

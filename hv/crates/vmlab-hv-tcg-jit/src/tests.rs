@@ -476,8 +476,14 @@ fn compiled_on(
     });
     let ran = run_in(jit, block, slots, budget, ram, tlb, false);
     assert_eq!((shared.code, &shared.words), (ran.code, &ran.words));
-    assert_eq!(shared_slots, slots, "the slots after a run in a shared frame");
-    assert!(shared_ram == ram, "the memory after a run in a shared frame");
+    assert_eq!(
+        shared_slots, slots,
+        "the slots after a run in a shared frame"
+    );
+    assert!(
+        shared_ram == ram,
+        "the memory after a run in a shared frame"
+    );
     ran
 }
 
