@@ -85,7 +85,7 @@ LIMITS = [
     ("load_bgra8", 0, 1 / 255 + 1 / 2048, "one blend, whose last step each GPU rounds its own way, read as a half float"),
     ("solid_|sample_|read_|upload_|surface_|text_", 1, 1 / 1024,
      "one conversion of a constant: the last step of the format, or of a half float near 1. Smaller formats read back exactly"),
-    ("fetch_|keep_|other_|varying_|view_of_|blend_|over_|load_|save_|layer_|kernel_|gradient|wide_|gamut_|vary_|attribute_|constant_|quad_swap|samples4", 2, 1 / 512,
+    ("fetch_|keep_|other_|own_|varying_|view_of_|blend_|over_|load_|save_|layer_|kernel_|gradient|wide_|gamut_|vary_|attribute_|constant_|quad_swap|samples4", 2, 1 / 512,
      "two roundings: the arithmetic in half floats and the conversion"),
     ("slope", 0, 1 / 64, "a difference of neighbours, times 16, so an error of the interpolation counts 16 times"),
     ("curve", 0, 1 / 256, "pow() is not exact in either GPU"),
