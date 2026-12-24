@@ -356,8 +356,32 @@ const BLIT_F16: &str = "f2051004 f2091104 0e05c28658000000 0e09c4a658000000 be8d
 /// image past the grid's place gets the sample at its place.
 #[test]
 fn an_i16_imgwblk_of_a_block_filled_as_f16_writes_its_floats() {
-    let program = from_parts(&hex(BLIT_F16), None).unwrap();
-    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+    writes_the_floats_of_its_block(BLIT_F16);
+}
+
+/// G622 (card #3097): the block of Metal's compiler, stored and written as
+/// raw `i16`. The `st_tile` of our own `kernel_block_*`
+/// (`hv/scripts/macos-m1-pictures`) names that format, and its halves are
+/// the floats of the image, as a real M1 shows.
+#[test]
+fn an_i16_block_of_a_kernel_with_only_float_images_holds_half_floats() {
+    writes_the_floats_of_its_block(&BLIT_F16.replace("09100e03f8048000", "09100e01f8048000"));
+    // With an integer image the same halves stay integers.
+    let code = BLIT_F16.replace("09100e03f8048000", "09100e01f8048000");
+    let program = from_parts(&hex(&code), None).unwrap();
+    let bindings = Bindings {
+        images: vec![(2, Class::Uint)],
+        ..bindings(true)
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut device = Device::default();
+    run_blit(&t.spirv, &mut device);
+    let half = u32::from(0x3400u16); // 0.25
+    assert!(device.writes.values().all(|w| w[2] == half));
+}
+
+/// The blit `code`, of two groups of 32 by 32 threads, at [`AT`].
+fn run_blit(spirv: &[u32], device: &mut Device) {
     let mut uniforms = vec![0u32; 10];
     uniforms[2] = AT[0];
     uniforms[3] = AT[1];
@@ -374,8 +398,14 @@ fn an_i16_imgwblk_of_a_block_filled_as_f16_writes_its_floats() {
         local: [32, 32, 1],
         limit: None,
     };
+    exec::dispatch(spirv, &grid, &uniforms, &push, device).unwrap();
+}
+
+fn writes_the_floats_of_its_block(code: &str) {
+    let program = from_parts(&hex(code), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
     let mut device = Device::default();
-    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    run_blit(&t.spirv, &mut device);
     assert_eq!(device.twice, 0, "no texel written twice");
     assert_eq!(device.writes.len(), 24 * 22, "every write inside the image");
     for y in AT[1]..EXTENT[1] {

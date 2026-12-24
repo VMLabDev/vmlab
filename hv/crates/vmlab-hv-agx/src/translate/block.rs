@@ -60,7 +60,12 @@ impl Tx<'_> {
     /// so the register holds the value's low 16 bits, which the block
     /// widens with their sign, as a fragment program's signed tile does
     /// (GZ28e).
-    fn block_class(&self, format: u32) -> Class {
+    ///
+    /// G622 (card #3097), mark TR: the raw `i16` halves of a kernel whose
+    /// images are all of floats are half floats, as those of a render target
+    /// are (G45). Metal's compiler stores and writes the block of our own
+    /// `kernel_block_*` so, and a real M1 has the floats in the image.
+    fn block_class(&self, format: u32, size: u8) -> Class {
         let class = format_class(format);
         if class != Class::Uint {
             return class;
@@ -68,14 +73,24 @@ impl Tx<'_> {
         let Some(block) = &self.bindings.imageblock else {
             return class;
         };
-        let signed = block
+        let mut images = block
             .extents
             .iter()
-            .any(|(slot, _)| match self.address_image(*slot) {
-                Some(img) => img.format.class() == Class::Sint,
-                None => self.image_class(*slot) == Ok(Class::Sint),
-            });
-        if signed { Class::Sint } else { class }
+            .map(|(slot, _)| match self.address_image(*slot) {
+                Some(img) => img.format.class(),
+                None => self.image_class(*slot).unwrap_or(class),
+            })
+            .peekable();
+        let halves = enum_name(crate::isa::FORMAT, format) == Some("i16") && size == 16;
+        if images.peek().is_none() {
+            class
+        } else if halves && images.clone().all(|c| c == Class::Float) {
+            Class::Float
+        } else if images.any(|c| c == Class::Sint) {
+            Class::Sint
+        } else {
+            class
+        }
     }
 
     /// `st_tile` with explicit coordinates in a kernel with an imageblock:
@@ -97,7 +112,7 @@ impl Tx<'_> {
             return Err("st_tile into a block for no sample or a computed one".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
-        let class = self.block_class(ins.modifier("format").unwrap_or(0));
+        let class = self.block_class(ins.modifier("format").unwrap_or(0), value.size);
         let var = self.block(offset, class)?;
         let u = u32_type();
         let b = Type::Bool;
