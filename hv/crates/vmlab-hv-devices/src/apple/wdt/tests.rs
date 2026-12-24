@@ -125,3 +125,28 @@ fn the_counter_wraps_at_32_bits() {
     f.advance(3);
     assert_eq!(f.wdt.read_register(WD1 + COUNT), 1);
 }
+
+/// Card #3118: the watchdog that a guest arms for its sleep does not bite
+/// after a sleep that is longer than its time, and it goes on from where it
+/// stood. A snapshot of the sleeping machine keeps that.
+#[test]
+fn the_counters_stand_still_while_the_machine_sleeps() {
+    let mut f = Fixture::new();
+    f.wdt.write_register(WD1 + ALARM, 60 * FREQUENCY as u32);
+    f.wdt.write_register(WD1 + COUNT, 0);
+    f.wdt.write_register(WD1 + CTRL, CTRL_RESET_EN);
+    f.advance(FREQUENCY);
+    f.wdt.set_stopped(true);
+    let asleep = f.wdt.save_state().unwrap();
+    f.wdt.set_stopped(false);
+    f.wdt.restore_state(&asleep).unwrap();
+    f.advance(1200 * FREQUENCY);
+    assert!(!f.wdt.poll());
+    f.wdt.set_stopped(false);
+    assert!(!f.wdt.poll());
+    assert_eq!(f.wdt.read_register(WD1 + COUNT), FREQUENCY as u32);
+    f.advance(59 * FREQUENCY - 1);
+    assert!(!f.wdt.poll());
+    f.advance(1);
+    assert!(f.wdt.poll());
+}
