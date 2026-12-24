@@ -464,7 +464,11 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         shape.page_aligned_layers = s.flag("Page-aligned layers");
         shape.layers = match dimension {
             Dimension::Cube | Dimension::CubeArray => depth * 6,
-            Dimension::D1 | Dimension::D2 if depth != 1 => {
+            // G513 (card #3046), mark TR: Metal of macOS 13 leaves the count
+            // of the layers of an array in the depth of a 2D view of one of
+            // them, whose address is that of the layer.
+            Dimension::D2 => 1,
+            Dimension::D1 if depth != 1 => {
                 return Err(name(format!("a single image of depth {depth}")));
             }
             _ => depth,

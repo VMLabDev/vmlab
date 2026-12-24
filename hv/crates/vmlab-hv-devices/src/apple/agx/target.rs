@@ -137,6 +137,25 @@ pub const SHARED_LAYOUT_COMPUTE: u8 = 0x24;
 /// (`agx_usc_shared`, GZ18c).
 pub const SHARED_LAYOUT_32X32: u8 = 0x2f;
 
+/// The width and height of the imageblock that a layout of a `USC Shared`
+/// word names. Mesa's `cmdbuf.xml` has 32x32, 32x16 and 16x16. The others are
+/// G511 (card #3046), mark TR: the guest's Metal gives each of our own kernels
+/// `kernel_block_*` of `hv/scripts/macos-m1-pictures` the layout of its size,
+/// and the three that Mesa names agree.
+pub fn block_size(layout: u8) -> Option<(u32, u32)> {
+    match layout {
+        SHARED_LAYOUT_32X32 => Some((32, 32)),
+        0x3f => Some((32, 16)),
+        0x3e => Some((16, 32)),
+        0x36 => Some((16, 16)),
+        0x16 => Some((16, 8)),
+        0x12 => Some((8, 16)),
+        0x1a => Some((8, 8)),
+        0x03 => Some((4, 4)),
+        _ => None,
+    }
+}
+
 /// The words of a USC word list, up to its end (`Preshader` or `No
 /// preshader`).
 pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
