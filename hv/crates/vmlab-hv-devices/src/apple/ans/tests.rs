@@ -146,12 +146,13 @@ impl DiskImage for GatedFlushDisk {
         unreachable!("the ANS2 behind its worker flushes in steps")
     }
     fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
-        self.started.fetch_add(1, Ordering::SeqCst);
+        let started = self.started.clone();
         let gate = self.gate.clone();
         let syncs = self.syncs.clone();
         let fails_once = self.fails_once.clone();
         Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
             move || {
+                started.fetch_add(1, Ordering::SeqCst);
                 let mut passes = gate.0.lock().unwrap();
                 while *passes == 0 {
                     passes = gate.1.wait(passes).unwrap();
@@ -1652,6 +1653,9 @@ fn the_recorder_names_a_command_that_is_open_for_20_s_once() {
     }
     wait_posted(&rig.memory, 0);
     nvme.drain();
+    // The sync thread tells the recorder just before entering the job.
+    // Draining the controller alone does not wait for that thread to run.
+    disk.wait_syncing(1);
     let second = std::time::Duration::from_secs(1);
     assert_eq!(recorder.stuck(19 * second), None);
     let line = recorder.stuck(25 * second).expect("both are open");
@@ -1906,8 +1910,7 @@ fn cc_en_before_the_boot_is_dropped() {
 
 /// Card #2782, stop S5: what Apple's driver of the ANS2 asks before it
 /// reads the disk, in the order that it sent them to our model. The count
-/// of namespaces fits one byte, the namespaces after the first identify
-/// as zeros, and its vendor commands complete: the tunnel command 0xd8
+/// of namespaces fits one byte, each namespace has a size, and its vendor commands complete: the tunnel command 0xd8
 /// (with it the driver sends the time), 0xc2, and set features 0xc3.
 #[test]
 fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() {
@@ -1927,7 +1930,7 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
     assert_ne!(rig.get(DATA, 8), [0; 8], "namespace 1 has a size");
     for nsid in 2..=NAMESPACES {
         assert_eq!(admin(&mut rig, 0x06, nsid, [0; 6]), Some(0));
-        assert_eq!(rig.get(DATA, 4096), [0; 4096], "namespace {nsid}");
+        assert_ne!(rig.get(DATA, 8), [0; 8], "namespace {nsid} (card #3104)");
     }
     assert_ne!(admin(&mut rig, 0x06, NAMESPACES + 1, [0; 6]), Some(0));
     for opcode in crate::nvme::APPLE_ADMIN {
@@ -1939,6 +1942,114 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
     // Another vendor opcode and another vendor feature stay refused.
     assert_ne!(admin(&mut rig, 0xc3, 0, [0; 6]), Some(0));
     assert_ne!(admin(&mut rig, 0x09, 0, [0xc4, 0, 0, 0, 0, 0]), Some(0));
+}
+
+/// Card #3104, stop G660: macOS waits for the service of namespace 2, the
+/// panic log, at each start, and gets it when identify gives namespaces 2
+/// and 3 a size. What the kernel writes there in a panic is there after the reset,
+/// and it is not on the disk.
+#[test]
+fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
+    use crate::nvme::m1_store::{EAN, NAND_GB, PANIC_LOG, TYPE, blocks};
+    fn io(rig: &mut Rig, nsid: u32, opcode: u8, slba: u64, count: u32) -> u16 {
+        let cdw = [slba as u32, 0, count - 1, 0, 0, 0];
+        rig.submit(1, 3, opcode, nsid, (DATA, DATA + 0x1000), cdw);
+        let (tag, status) = rig.complete(1, 64).expect("a completion at once");
+        assert_eq!(tag, 3);
+        status
+    }
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    for (nsid, mib) in [(PANIC_LOG, 3), (EAN, 128)] {
+        rig.submit(0, 0, 0x06, nsid, (DATA, 0), [0; 6]);
+        assert_eq!(rig.complete(0, 2), Some((0, 0)));
+        let id = rig.get(DATA, 256);
+        assert_eq!(id[..8], (mib * 256u64).to_le_bytes(), "namespace {nsid}");
+        let format = 0x80 + 4 * usize::from(id[26]);
+        assert_eq!(id[format..format + 3], [0, 0, 12], "blocks of 4096 bytes");
+        assert_eq!(id[48..64], (u128::from(mib) << 20).to_le_bytes(), "NVMCAP");
+    }
+    rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+    assert_eq!(rig.complete(0, 2), Some((0, 0)));
+    let total = DISK_BYTES as u128 + (131 << 20);
+    assert_eq!(rig.get(DATA + 280, 16), total.to_le_bytes(), "TNVMCAP");
+    // The vendor fields that the driver wants (measured, G660): 0.13 GB
+    // count as 1, and the types are those that the machine was given.
+    assert_eq!(rig.get(DATA + NAND_GB as u64, 2), [1, 0]);
+    rig.ans = rig.ans.with_namespace_types(vec![(1, 7), (EAN, 9)]);
+    for (nsid, kind) in [(1, 7), (PANIC_LOG, 0), (EAN, 9u32)] {
+        rig.submit(0, 0, 0x06, nsid, (DATA, 0), [0; 6]);
+        assert_eq!(rig.complete(0, 2), Some((0, 0)));
+        assert_eq!(rig.get(DATA + TYPE as u64, 4), kind.to_le_bytes());
+    }
+    // The list of the active namespaces after a number.
+    for (after, list) in [(0, [1, 2, 3]), (1, [2, 3, 0]), (3, [0; 3])] {
+        rig.submit(0, 0, 0x06, after, (DATA, 0), [2, 0, 0, 0, 0, 0]);
+        assert_eq!(rig.complete(0, 2), Some((0, 0)));
+        let got = rig.get(DATA, 12);
+        assert_eq!(got, list.map(u32::to_le_bytes).concat(), "after {after}");
+    }
+    rig.io_queues(64);
+    let disk = rig.disk.0.lock().unwrap().clone();
+
+    let end = blocks(PANIC_LOG).unwrap();
+    // Zeros at first, then what was written, whatever a flush does.
+    rig.put(DATA, &[0xa5; 0x2000]);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, end - 2, 2), 0);
+    assert_eq!(rig.get(DATA, 0x2000), [0; 0x2000]);
+    rig.put(DATA, &[0x5a; 0x2000]);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x01, 1, 2), 0);
+    assert_eq!(io(&mut rig, EAN, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x2000), [0; 0x2000], "the other namespace");
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x00, 0, 1), 0);
+    assert_eq!(
+        *rig.disk.0.lock().unwrap(),
+        disk,
+        "namespace 1 is untouched"
+    );
+    for (opcode, slba, count) in [(0x01, end, 1), (0x02, end - 1, 2), (0x08, end, 1)] {
+        assert_ne!(
+            io(&mut rig, PANIC_LOG, opcode, slba, count),
+            0,
+            "{opcode:#x} past the end"
+        );
+    }
+
+    let saved = rig.ans.save_state().unwrap();
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x08, 1, 1), 0);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
+    assert_eq!(rig.get(DATA + 0x1000, 0x1000), [0x5a; 0x1000]);
+    rig.ans.nvme.reset().unwrap();
+    rig.cq = [(0, true); 2];
+    rig.put(ACQ, &[0; 0x20]);
+    rig.put(IOCQ, &[0; 0x400]);
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 1, 2), 0);
+    assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
+    assert_eq!(
+        rig.get(DATA + 0x1000, 0x1000),
+        [0x5a; 0x1000],
+        "after a reset"
+    );
+
+    // What the guest deallocates is gone. Without the attribute nothing is.
+    let mut range = [0; 16];
+    range[4..8].copy_from_slice(&1u32.to_le_bytes());
+    range[8..16].copy_from_slice(&2u64.to_le_bytes());
+    for (attributes, left) in [(0, 0x5a), (4, 0)] {
+        rig.put(DATA, &range);
+        let cdw = [0, attributes, 0, 0, 0, 0];
+        rig.submit(1, 3, 0x09, PANIC_LOG, (DATA, 0), cdw);
+        assert_eq!(rig.complete(1, 64), Some((3, 0)));
+        assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 2, 1), 0);
+        assert_eq!(rig.get(DATA, 0x1000), [left; 0x1000]);
+    }
+
+    rig.ans.restore_state(&saved).unwrap();
+    assert_eq!(rig.ans.save_state().unwrap(), saved);
 }
 
 #[test]

@@ -1669,6 +1669,16 @@ impl Virt {
         }
     }
 
+    /// The guest sleeps with its RAM kept. The system counter of an Apple M1
+    /// goes on: XNU calls it a clock that ticks during sleep
+    /// (`HAS_CONTINUOUS_HWCLOCK` of `pexpert/arm64/H13.h`), and takes the
+    /// time asleep from it at the wake (`clock_wakeup_calendar_hwclock` of
+    /// `osfmk/kern/clock.c`; card #3118). Every other machine stops its
+    /// clock.
+    pub(crate) fn clock_sleeps(&self) {
+        self.clock_running(self.apple.is_some());
+    }
+
     /// Start each secondary CPU of a spin table whose release address is
     /// no longer 0. It starts in the stub, which reads the address and goes
     /// there: the wait of the stub is done here, parked, and not as a loop
@@ -1728,11 +1738,14 @@ impl Virt {
     /// each that is on is on its way down. A wake on another thread takes
     /// the timer back before it powers the first CPU, so this never puts a
     /// machine that wakes to sleep again.
-    fn power_down(&self, apple: &crate::apple::Peripherals) -> bool {
+    pub(crate) fn power_down(&self, apple: &crate::apple::Peripherals) -> bool {
         let mut powered = self.powered.lock();
         let down = apple.sleeps(&powered);
         if down {
             powered.fill(false);
+            // With the state still locked: a wake that comes next finds the
+            // watchdog stopped, and lets it go on (card #3118).
+            apple.watchdog_stopped(true);
         }
         down
     }
@@ -1741,6 +1754,7 @@ impl Virt {
     /// at its reset address, and starts the others itself.
     pub(crate) fn wake(&self, shared: &VmShared) {
         if let Some(apple) = &self.apple {
+            apple.watchdog_stopped(false);
             self.start_cpu(shared, 0, apple.wake());
         }
     }
@@ -1794,9 +1808,14 @@ impl Virt {
             && shared.status() == RunState::Suspended
         {
             // The chip is off (card #3095): only a wake is looked for.
-            if !shared.snapshot_busy() && apple.usb_wakes() {
-                log::info!("apple: a USB device wakes the machine");
-                shared.wake_guest();
+            if !shared.snapshot_busy() {
+                if apple.usb_wakes() {
+                    log::info!("apple: a USB device wakes the machine");
+                    shared.wake_guest();
+                } else if apple.alarm_wakes() {
+                    log::info!("apple: the alarm of the clock wakes the machine");
+                    shared.wake_guest();
+                }
             }
         } else if let Some(apple) = &self.apple
             && !shared.snapshot_busy()
@@ -1809,10 +1828,8 @@ impl Virt {
                 shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown));
             } else if events.reset {
                 shared.request_reset();
-            } else if events.sleep && shared.status() == RunState::Running && self.power_down(apple)
-            {
-                log::info!("apple: the chip powers down, and RAM stays on");
-                shared.suspend_guest();
+            } else if events.sleep && shared.suspend_guest_when(|| self.power_down(apple)) {
+                log::info!("apple: the chip is powered down, and RAM stays on");
             }
         }
         if let (Some(console), Some(uart)) = (&self.console, &self.uart) {

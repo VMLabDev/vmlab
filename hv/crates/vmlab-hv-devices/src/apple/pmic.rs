@@ -29,6 +29,9 @@
 //!   keeps, and the counter goes on with the host's time across a
 //!   restore. Where the real counter starts and what offset a new machine
 //!   has: mark D.
+//!   vmlab-hv keeps no register over its own stop: each start makes a new
+//!   PMIC, so a date that a guest set is gone then, and the clock is the
+//!   host's again.
 //!
 //! Card #2755 (phase macos-m1, MC6t) adds the PMU as the tree of macOS
 //! names it: `/arm-io/nub-spmi/spmi-pmu`, compatible `pmu,spmi` and
@@ -50,19 +53,33 @@
 //! through the SMC. So what they do here is mark D, and to be checked
 //! against a trace of the kernel's driver when it reaches them:
 //!
-//! - The registers of the counter read the RTC counter, the same 48 bits
-//!   at 32768 Hz that the SMC gives as `CLKM`, the lowest byte first: the
-//!   6 registers lie between `info-rtc` and `info-rtc_alarm_offset`, and
-//!   the sum with the 6 bytes of the offset is the time, as
-//!   `rtc-macsmc.c` has it. A read of the first register takes the
+//! - The registers of the counter read the RTC counter, the lowest byte
+//!   first: the 6 registers lie between `info-rtc` and
+//!   `info-rtc_alarm_offset`. They count in 1/65536 s
+//!   ([`Pmic::bus_counter`]), twice as fast as `CLKM`, while the 6 bytes of
+//!   the offset stay in the 1/32768 s of `rtc-macsmc.c`. That is measured
+//!   on our own guest (card #3109): with the counter of `CLKM` here, the
+//!   clock of macOS was the offset plus half of the counter, in each of its
+//!   starts. A read of the first register takes the
 //!   counter, and a read of another of the 6 gives a byte of the value
 //!   last taken, so a driver that reads them from the lowest on, in one
 //!   command or byte by byte, gets one value. A write of the counter is
 //!   dropped: a guest sets its clock by the offset, which is kept.
 //! - The alarm's registers (the control, the 4 bytes of the alarm, the
-//!   event, the interrupt mask) keep what is written. The alarm never
-//!   fires: no text gives its unit or what the event register holds, and
-//!   no slave of the model triggers a line of the bus.
+//!   event, the interrupt mask) keep what is written, but for the event bit
+//!   of the control ([`RTC_ALARM_FIRED`]), which a write of 1 clears. The
+//!   alarm compares whole seconds of the counter, and wakes a machine that
+//!   sleeps ([`Pmic::alarm_fires`], card #3105): `rtc-macsmc.c` of
+//!   `aurora-silicon/linux` at `5c54ae5ad` has the unit and the three bits
+//!   of the control, and calls the compare a match. So an alarm that the
+//!   guest sets in the past does not fire (stop G681: the 13.5 kernel sets
+//!   each alarm there while it reads the counter at half its rate, which
+//!   card #3109 corrects). In a machine that is awake it sets its event and
+//!   is over ([`Pmic::alarm_passes`], card #3118): no slave of the model
+//!   triggers a line of the bus, so the guest hears nothing. The driver
+//!   writes 1 to the interrupt mask to keep the alarm quiet and 0 to let it
+//!   out ([`RTC_IRQ_MASKED`]), so a masked alarm sets its event and wakes
+//!   nothing. What the event register holds is in no text.
 //! - A register that no text and no property of the tree names
 //!   ([`described`]; the 32 registers of the bus's basic forms count as
 //!   named and keep what is written) reads 0 and drops a write, as a
@@ -110,6 +127,9 @@ pub const SCRPAD_SIZE: u16 = 0x1000;
 /// `info-rtc_alarm_ctrl_en_mask`.
 pub const RTC_ALARM_CTRL: u16 = 0xd000;
 pub const RTC_ALARM_ENABLE: u8 = 0x40;
+/// The event of the control (`RTC_CTRL_ALARM_EVENT` of `rtc-macsmc.c`): the
+/// alarm fired. A write of 1 clears it.
+pub const RTC_ALARM_FIRED: u8 = 0x02;
 /// `info-rtc`: the first of the [`RTC_BYTES`] registers of the counter.
 pub const RTC_COUNTER: u16 = 0xd002;
 /// `info-rtc_alarm_offset`: the alarm, up to the event register.
@@ -119,6 +139,14 @@ pub const RTC_ALARM_BYTES: usize = 4;
 pub const RTC_ALARM_EVENT: u16 = 0xd00c;
 /// `info-rtc_irq_mask_offset`.
 pub const RTC_IRQ_MASK: u16 = 0xd00e;
+/// The bit of the interrupt mask that keeps the alarm from waking the
+/// machine: `rtc-macsmc.c` writes 1 and 0.
+pub const RTC_IRQ_MASKED: u8 = 0x01;
+/// How long an alarm still wakes a machine that goes to sleep after its
+/// second (mark D). The 13.5 kernel sets the alarm in the last tenth of a
+/// second before the chip goes down (card #3118, a trace), and on an M1 an
+/// alarm of that moment is a wake that waits.
+pub const ALARM_KEPT_SECONDS: u64 = 2;
 /// `info-fault_log`, with its size.
 pub const FAULT_LOG: u16 = 0xd200;
 pub const FAULT_LOG_SIZE: u16 = 4;
@@ -159,6 +187,8 @@ pub const BOOT_STAGE_KERNEL_STARTED: u8 = 0x30;
 
 /// The RTC counts at 32768 Hz: a second is 1 << 15.
 pub const RTC_SEC_SHIFT: u32 = 15;
+/// The counter's registers on the bus count at 65536 Hz (card #3109).
+pub const BUS_SEC_SHIFT: u32 = 16;
 /// Where vmlab-hv's RTC counter starts, in seconds since 1970: 2020-09-13
 /// 12:26:40 UTC, a round number of the year of the machine (mark D).
 pub const RTC_EPOCH: u64 = 1_600_000_000;
@@ -180,6 +210,11 @@ pub fn host_clock() -> Clock {
 struct State {
     /// The registers that are not 0.
     registers: BTreeMap<u16, u8>,
+    /// The first second of the counter that the alarm can match (card
+    /// #3105): the one in which the guest last wrote the alarm or turned it
+    /// on, and after a match the one behind it.
+    #[serde(default)]
+    alarm_set: u64,
 }
 
 /// The PMIC.
@@ -269,7 +304,7 @@ impl Pmic {
                     // latched, takes the counter.
                     let counter = match self.latched {
                         Some(counter) if byte != 0 => counter,
-                        _ => self.rtc_counter(),
+                        _ => self.bus_counter(),
                     };
                     self.latched = Some(counter);
                     counter.to_le_bytes()[byte]
@@ -289,6 +324,11 @@ impl Pmic {
     pub fn bus_write(&mut self, address: u16, bytes: &[u8]) {
         for (n, byte) in bytes.iter().enumerate() {
             let at = address.wrapping_add(n as u16);
+            let turned_on =
+                at == RTC_ALARM_CTRL && byte & !self.register(at) & RTC_ALARM_ENABLE != 0;
+            if turned_on || (RTC_ALARM..RTC_ALARM_EVENT).contains(&at) {
+                self.state.alarm_set = self.rtc_counter() >> RTC_SEC_SHIFT;
+            }
             if counter_byte(at).is_some() {
                 if self.logged.insert((at, true)) {
                     log::info!(
@@ -297,6 +337,9 @@ impl Pmic {
                         self.id
                     );
                 }
+            } else if at == RTC_ALARM_CTRL {
+                let fired = self.register(at) & !byte & RTC_ALARM_FIRED;
+                self.write(at, &[byte & !RTC_ALARM_FIRED | fired]);
             } else if described(at) {
                 self.write(at, &[*byte]);
             } else {
@@ -313,6 +356,40 @@ impl Pmic {
         (self.register(RTC_ALARM_CTRL) & RTC_ALARM_ENABLE != 0, alarm)
     }
 
+    /// Whether the alarm fires now, in a machine that sleeps (card #3105): it
+    /// is on and its second has come since the guest set it, and the guest
+    /// did not mask it.
+    pub fn alarm_fires(&mut self) -> bool {
+        self.alarm_comes(0) && self.register(RTC_IRQ_MASK) & RTC_IRQ_MASKED == 0
+    }
+
+    /// The machine is awake: an alarm whose second is over by
+    /// [`ALARM_KEPT_SECONDS`] wakes no later sleep (card #3118).
+    pub fn alarm_passes(&mut self) {
+        self.alarm_comes(ALARM_KEPT_SECONDS);
+    }
+
+    /// Whether the alarm is on and its second came since the guest set it,
+    /// `late` seconds ago or longer. It then has its event, and comes no more
+    /// until the guest sets it again. An event that is not cleared holds no
+    /// later alarm back: the 13.5 kernel sets the next one without a write of
+    /// 1 to its bit.
+    fn alarm_comes(&mut self, late: u64) -> bool {
+        let (enabled, alarm) = self.rtc_alarm();
+        if !enabled {
+            return false;
+        }
+        let alarm = u64::from(u32::from_le_bytes(alarm));
+        let now = self.rtc_counter() >> RTC_SEC_SHIFT;
+        let comes = self.state.alarm_set <= alarm && alarm + late <= now;
+        if comes {
+            self.state.alarm_set = alarm + 1;
+            let control = self.register(RTC_ALARM_CTRL);
+            self.write(RTC_ALARM_CTRL, &[control | RTC_ALARM_FIRED]);
+        }
+        comes
+    }
+
     /// The boot stage of vmlab-hv starts the machine.
     fn boot(&mut self) {
         self.write(BOOT_STAGE, &[BOOT_STAGE_IBOOT_DONE]);
@@ -325,9 +402,20 @@ impl Pmic {
 
     /// The RTC counter, 48 bits at 32768 Hz: the SMC's `CLKM`.
     pub fn rtc_counter(&self) -> u64 {
+        self.ticks(RTC_SEC_SHIFT)
+    }
+
+    /// The RTC counter as the PMU's own registers have it, 48 bits at
+    /// 65536 Hz.
+    pub fn bus_counter(&self) -> u64 {
+        self.ticks(BUS_SEC_SHIFT)
+    }
+
+    /// The host's time since [`RTC_EPOCH`], a second being 1 << `shift`.
+    fn ticks(&self, shift: u32) -> u64 {
         let now = (self.clock)();
-        let ticks = (u128::from(now.as_secs().wrapping_sub(RTC_EPOCH)) << RTC_SEC_SHIFT)
-            + ((u128::from(now.subsec_nanos()) << RTC_SEC_SHIFT) / 1_000_000_000);
+        let ticks = (u128::from(now.as_secs().wrapping_sub(RTC_EPOCH)) << shift)
+            + ((u128::from(now.subsec_nanos()) << shift) / 1_000_000_000);
         ticks as u64 & RTC_MASK
     }
 

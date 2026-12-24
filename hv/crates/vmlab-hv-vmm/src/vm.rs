@@ -1051,6 +1051,13 @@ impl VmShared {
         }
         self.wait_quiesced(timeout)
             .map_err(|e| format!("pausing for a snapshot: {e}"))?;
+        // The system counter of a sleeping Apple M1 goes on (card #3118):
+        // it stands still for the snapshot.
+        if was == RunState::Suspended
+            && let Some(virt) = self.virt.get()
+        {
+            virt.clock_running(false);
+        }
         Ok(was)
     }
 
@@ -1083,6 +1090,11 @@ impl VmShared {
                 }
             }
             _ => {}
+        }
+        if self.status() == RunState::Suspended
+            && let Some(virt) = self.virt.get()
+        {
+            virt.clock_sleeps();
         }
     }
 
@@ -1159,22 +1171,30 @@ impl VmShared {
             SleepState::S4 | SleepState::S5 => {
                 self.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown))
             }
-            SleepState::S3 => self.suspend_guest(),
+            SleepState::S3 => {
+                self.suspend_guest_when(|| true);
+            }
         }
         Some(sleep)
     }
 
-    /// The guest went to sleep with its RAM kept; emits `suspend`.
-    pub(crate) fn suspend_guest(&self) {
+    /// The guest of a running machine went to sleep with its RAM kept, when
+    /// `down` says so; emits `suspend`. `down` takes off what the sleep
+    /// takes off, with the state locked: no pause comes between that and the
+    /// state, or a later resume would find a running machine with nothing
+    /// that runs or wakes (card #3105).
+    pub(crate) fn suspend_guest_when(&self, down: impl FnOnce() -> bool) -> bool {
         let mut state = self.state.lock();
-        if *state == RunState::Running {
-            *state = RunState::Suspended;
-            drop(state);
-            self.clock_running(false);
-            self.kick_all();
-            self.state_cv.notify_all();
-            self.emit(Event::Suspend);
+        if *state != RunState::Running || !down() {
+            return false;
         }
+        *state = RunState::Suspended;
+        drop(state);
+        self.clock_sleeps();
+        self.kick_all();
+        self.state_cv.notify_all();
+        self.emit(Event::Suspend);
+        true
     }
 
     /// A device of the machine wakes the sleeping guest; emits `wakeup`.
@@ -1578,9 +1598,19 @@ impl VmShared {
         matches!(id, 0x1000_1af4 | 0x1001_1af4 | 0x1003_1af4)
     }
 
+    /// The guest sleeps: every clock of the machine stops, but what the
+    /// sleep of an Apple M1 keeps on.
+    fn clock_sleeps(&self) {
+        self.clock_running_with(false, crate::virt::Virt::clock_sleeps);
+    }
+
     fn clock_running(&self, running: bool) {
+        self.clock_running_with(running, |virt| virt.clock_running(running));
+    }
+
+    fn clock_running_with(&self, running: bool, virt_clock: impl FnOnce(&crate::virt::Virt)) {
         if let Some(virt) = self.virt.get() {
-            virt.clock_running(running);
+            virt_clock(virt);
         }
         if let Some(riscv) = self.riscv.get() {
             riscv.clock_running(running);

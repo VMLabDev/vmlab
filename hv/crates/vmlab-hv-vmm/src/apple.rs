@@ -1572,6 +1572,8 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The timer that powers the chip down, and what wakes it (card #3095).
     sleep: Arc<Mutex<SystemSleep>>,
+    /// The PMIC, whose alarm wakes a sleeping machine (card #3105).
+    pmic: Arc<Mutex<Pmic>>,
     /// The reset address that the boot stage gives every CPU, locked (B5,
     /// card #2755).
     boot_rvbar: u64,
@@ -1722,6 +1724,12 @@ impl Peripherals {
         self.sleep.lock().armed() && on.contains(&true) && on.iter().enumerate().all(down)
     }
 
+    /// The counters of the watchdog stand still while the machine sleeps
+    /// (card #3118).
+    pub(crate) fn watchdog_stopped(&self, stopped: bool) {
+        self.wdt.lock().set_stopped(stopped);
+    }
+
     /// Whether a device behind a type C port wakes the sleeping machine
     /// (card #3095), and the guest left that source on.
     pub(crate) fn usb_wakes(&self) -> bool {
@@ -1734,10 +1742,39 @@ impl Peripherals {
             })
     }
 
-    /// Wake the sleeping machine for the host (card #3095), as its power
-    /// button does through the SMC: whatever the guest masked. It gives the
-    /// reset address of the first CPU, which starts there.
+    /// Whether the alarm of the PMIC's clock wakes the sleeping machine (card
+    /// #3105), and the guest left that source on.
+    pub(crate) fn alarm_wakes(&self) -> bool {
+        self.pmic.lock().alarm_fires() && self.sleep.lock().wake(s2r::SOURCE_ALARM)
+    }
+
+    /// Press and release Shift on the USB keyboard, for a wake that a person
+    /// asked the host for (card #3105). The 13.5 guest turns its display on
+    /// after a wake only when an input report follows.
+    fn press_key(&self) {
+        for xhci in self.xhci.iter().take(self.typec.len()) {
+            let mut xhci = xhci.lock();
+            if xhci.has_keyboard() {
+                for down in [true, false] {
+                    if let Err(e) = xhci.inject_key("shift", down) {
+                        log::warn!("apple: the key of the wake: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The machine wakes. When no device woke it, the host did (card #3095):
+    /// with a key, or through the SMC, as the power button does, when there
+    /// is no keyboard or the guest left its wake off, and that works
+    /// whatever the guest masked. It gives the reset address of the first
+    /// CPU, which starts there.
     pub(crate) fn wake(&self) -> u64 {
+        let host = self.sleep.lock().armed();
+        if host {
+            self.press_key();
+            self.usb_wakes();
+        }
         let mut sleep = self.sleep.lock();
         if sleep.armed() && !sleep.wake(s2r::SOURCE_SMC) {
             log::warn!("apple: the guest masked the wake of the SMC");
@@ -1804,6 +1841,10 @@ impl Peripherals {
             Asc::poll_unless_busy(gpu);
         }
         events.sleep = self.sleep.lock().armed();
+        // Once the sleep is armed the alarm is the sleep's (card #3118).
+        if !events.sleep {
+            self.pmic.lock().alarm_passes();
+        }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
@@ -2872,16 +2913,34 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
 /// The images, the address names of the tree, the dock channel's
-/// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]) and
+/// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]),
 /// the PMP's device information from the tree's perf domains (card #2871,
-/// [`pmp_device_information`]).
+/// [`pmp_device_information`]) and the types of the ANS2's namespaces
+/// ([`namespace_types`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
     Option<usize>,
     Vec<(u64, usize)>,
     Vec<u8>,
+    Vec<(u32, u32)>,
 );
+
+/// The types of the ANS2's namespaces, each the number of a namespace and
+/// its type (card #3104, G660): the first two of the three numbers that the
+/// property `namespaces` of the user's `/arm-io/ans` has for each. Empty for
+/// a tree without it, as ours for m1n1.
+fn namespace_types(adt: &Node) -> Vec<(u32, u32)> {
+    adt.at("/arm-io/ans")
+        .and_then(|node| node.property("namespaces"))
+        .map(|bytes| {
+            let words = bytes.as_chunks::<4>().0.iter();
+            let words: Vec<u32> = words.map(|word| u32::from_le_bytes(*word)).collect();
+            let entries = words.as_chunks::<3>().0.iter();
+            entries.map(|&[number, kind, _]| (number, kind)).collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The device information that the PMP's firmware writes at
 /// `Configure` (card #2871): from the property `perf-domains` of the
@@ -2948,6 +3007,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 },
                 Vec::new(),
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ))
@@ -3268,6 +3328,7 @@ fn kernel_collection_images(
         .transpose()?;
     let remaps = dart_remaps(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
+    let namespaces = namespace_types(&adt);
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -3311,6 +3372,7 @@ fn kernel_collection_images(
         dock_irq,
         remaps,
         device_info,
+        namespaces,
     ))
 }
 
@@ -4342,7 +4404,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps, pmp_device_info) = images(desc)?;
+    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -5067,7 +5129,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     };
     let mut smc = Asc::smc(
         format!("apple/smc@{:x}", map::SMC),
-        Smc::new(sram, map::SMC_SRAM, pmic),
+        Smc::new(sram, map::SMC_SRAM, pmic.clone()),
         smc_dma,
     );
     smc.mailbox().set_irqs(std::array::from_fn(|n| {
@@ -5139,7 +5201,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             sart.clone(),
         )
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
-        .with_recorder(Some(ans::recorder::Recorder::from_env()));
+        .with_recorder(Some(ans::recorder::Recorder::from_env()))
+        .with_namespace_types(namespace_types);
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));
@@ -5417,6 +5480,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             typec,
             cores: cores.clone(),
             sleep,
+            pmic,
             boot_rvbar,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,

@@ -3074,6 +3074,115 @@ fn a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port() {
     assert!(typec_occupied(&input, 0) && !typec_occupied(&input, 1));
 }
 
+/// A machine that armed its sleep (card #3105), with a keyboard that may
+/// wake it in a suspended port behind the first type C port, and the wake
+/// source of that port masked or left on.
+fn asleep_with_keyboard(dir: &Path, masked: bool) -> crate::virt::Assembled {
+    use vmlab_hv_devices::usb::{Keyboard, SetupPacket, UsbDevice};
+    let assembled = assemble(&with_display(dir)).unwrap();
+    let shared = &assembled.shared;
+    let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+    let mut keyboard = Keyboard::new("kbd");
+    let remote_wakeup = SetupPacket {
+        request_type: 0,
+        request: 3,
+        value: 1,
+        index: 0,
+        length: 0,
+    };
+    keyboard.control(remote_wakeup, &[]);
+    let port = RootPorts::of(false).hub;
+    {
+        let mut xhci = apple.xhci[0].lock();
+        let _ = xhci.detach(port);
+        xhci.attach(port, Box::new(keyboard)).unwrap();
+        // The port enters U3 (a write of its link state with the strobe),
+        // and the controller stands still.
+        let portsc = 0x440 + (u64::from(port) - 1) * 16;
+        xhci.write(portsc, &(0x200u32 | (1 << 16) | (3 << 5)).to_le_bytes());
+    }
+    let bit = 1u32 << (s2r::SOURCE_USB % 32);
+    let mask = map::AOP_WAKE + s2r::MASK + 4 * (s2r::SOURCE_USB / 32) as u64;
+    let bus = shared.mmio_bus();
+    bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
+    bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
+    assembled
+}
+
+/// Whether the wake status of `source` is set.
+fn woken_by(assembled: &crate::virt::Assembled, source: usize) -> bool {
+    let mut word = [0u8; 4];
+    let status = map::AOP_WAKE + s2r::STATUS + 4 * (source / 32) as u64;
+    assembled.shared.mmio_bus().read(status, &mut word);
+    u32::from_le_bytes(word) & (1 << (source % 32)) != 0
+}
+
+/// Card #3105: a key of a suspended keyboard behind the first type C port
+/// wakes the sleeping machine when the guest left the source of that port
+/// on, and the status word then names the port.
+#[test]
+fn a_key_wakes_the_machine_when_the_guest_left_the_source_of_its_port_on() {
+    for masked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = asleep_with_keyboard(dir.path(), masked);
+        let virt = assembled.shared.virt.get().unwrap();
+        let apple = virt.apple.as_ref().unwrap();
+        assert!(!apple.usb_wakes(), "no key yet");
+        apple.xhci[0].lock().inject_key("a", true).unwrap();
+        assert_eq!(apple.usb_wakes(), !masked);
+        assert_eq!(apple.sleep.lock().armed(), masked);
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_USB), !masked);
+    }
+}
+
+/// Card #3105: the wake that the host asks for presses a key, so that the
+/// guest finds an input report and turns its display on. When the guest
+/// masked the source of the keyboard's port, the SMC wakes it.
+#[test]
+fn the_wake_of_the_host_presses_a_key() {
+    for masked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = asleep_with_keyboard(dir.path(), masked);
+        let virt = assembled.shared.virt.get().unwrap();
+        let apple = virt.apple.as_ref().unwrap();
+        apple.wake();
+        assert!(!apple.sleep.lock().armed());
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_USB), !masked);
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_SMC), masked);
+        let mut keyboard = apple.xhci[0].lock();
+        let keyboard = keyboard.detach(RootPorts::of(false).hub).unwrap();
+        assert!(keyboard.remote_wakeup(), "its reports wait for the guest");
+    }
+}
+
+/// Card #3105: the alarm of the PMIC's clock wakes the sleeping machine when
+/// the guest left its source on.
+#[test]
+fn the_alarm_of_the_clock_wakes_the_machine_when_the_guest_left_its_source_on() {
+    let word = s2r::SOURCE_ALARM / 32;
+    let bit = 1u32 << (s2r::SOURCE_ALARM % 32);
+    for masked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = assemble(&description(dir.path())).unwrap();
+        let shared = &assembled.shared;
+        let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+        let mask = map::AOP_WAKE + s2r::MASK + 4 * word as u64;
+        let bus = shared.mmio_bus();
+        bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
+        bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
+        assert!(!apple.alarm_wakes(), "the alarm is off");
+        // The next second of the counter, which the host's clock drives.
+        let mut pmic = apple.pmic.lock();
+        let next = (pmic.rtc_counter() >> pmic::RTC_SEC_SHIFT) as u32 + 1;
+        pmic.bus_write(pmic::RTC_ALARM, &next.to_le_bytes());
+        pmic.bus_write(pmic::RTC_ALARM_CTRL, &[pmic::RTC_ALARM_ENABLE]);
+        drop(pmic);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(apple.alarm_wakes(), !masked);
+        assert_eq!(apple.sleep.lock().armed(), masked);
+    }
+}
+
 /// A reset of the machine starts its counter at 0 again (MC7d, Q46): the
 /// system counter of an M1 counts from the reset of the SoC, and a kernel
 /// that boots after a restart takes its time from it. The watchdog's sets
@@ -4002,6 +4111,104 @@ mod p2_z22 {
             assert_eq!(handle.resume().unwrap(), RunState::Running);
             assert!(virt.powered(0));
         }
+    }
+
+    /// Card #3118: the system counter goes on in the sleep, as XNU takes
+    /// the time asleep from it, and the watchdog stands still. A pause and a
+    /// snapshot operation stop both, and leave a machine that sleeps as it
+    /// was.
+    #[test]
+    fn the_counter_goes_on_in_the_sleep_and_stands_still_in_a_pause() {
+        use vmlab_hv_proto::control::RunState;
+        const PART: std::time::Duration = std::time::Duration::from_millis(60);
+        let mut program = load(0, map::PMGR_MINI + s2r::TIMER);
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(true));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let handle = crate::vm::VmHandle::from_shared(shared.clone());
+        let bus = shared.mmio_bus();
+        let watchdog = || {
+            let mut count = [0u8; 4];
+            bus.read(map::WDT + 0x10, &mut count);
+            u32::from_le_bytes(count)
+        };
+        // How far the system counter goes in `PART` of host time.
+        let goes = || {
+            let before = virt.clock.now_ns();
+            std::thread::sleep(PART);
+            u128::from(virt.clock.now_ns() - before)
+        };
+        let part = PART.as_nanos();
+        handle.resume().unwrap();
+        assert!(goes() >= part);
+        handle.pause().unwrap();
+        let (count, dog) = (virt.clock.count(), watchdog());
+        assert_eq!(goes(), 0, "a pause stops the counter");
+        assert_eq!((virt.clock.count(), watchdog()), (count, dog));
+        handle.resume().unwrap();
+        run_to_wfi(&assembled, 64);
+        virt.poll(shared).unwrap();
+        assert_eq!(shared.status(), RunState::Suspended);
+        let dog = watchdog();
+        assert!(goes() >= part, "the sleep does not");
+        assert_eq!(watchdog(), dog);
+        assert_eq!(handle.pause(), Ok(RunState::Suspended));
+        assert!(goes() >= part, "a machine that sleeps is not paused");
+        // The thread of the CPU, which is off.
+        let cpu = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.park(0))
+        };
+        let seconds = std::time::Duration::from_secs(10);
+        let was = shared.stop_for_snapshot(seconds).unwrap();
+        assert_eq!(was, RunState::Suspended);
+        assert_eq!(goes(), 0, "a snapshot has one count");
+        shared.finish_snapshot(crate::snapshot::format::RUN_SUSPENDED);
+        assert!(goes() >= part);
+        assert_eq!(watchdog(), dog);
+        assert_eq!(handle.resume().unwrap(), RunState::Running);
+        assert!(goes() >= part);
+        assert!(watchdog() > dog, "the watchdog goes on after the wake");
+        cpu.join().unwrap();
+    }
+
+    /// Card #3105: a pause at the moment of the sleep waits until the
+    /// machine is suspended. Between the two the machine would be paused
+    /// with every CPU off, and nothing would start one again.
+    #[test]
+    fn a_pause_at_the_moment_of_the_sleep_leaves_a_machine_that_wakes() {
+        use vmlab_hv_proto::control::RunState;
+        let mut program = load(0, map::PMGR_MINI + s2r::TIMER);
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(true));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let handle = crate::vm::VmHandle::from_shared(shared.clone());
+        handle.resume().unwrap();
+        run_to_wfi(&assembled, 64);
+        let mut pause = None;
+        assert!(shared.suspend_guest_when(|| {
+            let down = virt.power_down(virt.apple.as_ref().unwrap());
+            let handle = crate::vm::VmHandle::from_shared(shared.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            pause = Some(std::thread::spawn(move || {
+                tx.send(()).unwrap();
+                handle.pause()
+            }));
+            rx.recv().unwrap();
+            // Time for a pause that does not wait.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            down
+        }));
+        assert_eq!(pause.unwrap().join().unwrap(), Ok(RunState::Suspended));
+        assert!(!virt.powered(0));
+        assert_eq!(handle.resume().unwrap(), RunState::Running);
+        assert!(virt.powered(0), "the wake starts the first CPU");
     }
 
     /// Card #3095: an armed timer waits for a core that still runs.
@@ -5063,4 +5270,18 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
             "{error}"
         );
     }
+}
+
+/// Card #3104, stop G660: the storage driver of macOS publishes the
+/// namespace of the panic log only when identify has its type, which the
+/// property `namespaces` of the user's tree gives. The numbers here are
+/// ours.
+#[test]
+fn the_types_of_the_namespaces_come_from_the_tree() {
+    let tree = |ans: Node| Node::new("device-tree").with(Node::new("arm-io").with(ans));
+    let words = [1u32, 5, 0, 2, 6, 40].map(u32::to_le_bytes).concat();
+    let ans = Node::new("ans").bytes("namespaces", &words);
+    assert_eq!(namespace_types(&tree(ans)), [(1, 5), (2, 6)]);
+    assert_eq!(namespace_types(&tree(Node::new("ans"))), []);
+    assert_eq!(namespace_types(&Node::new("device-tree")), []);
 }

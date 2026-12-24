@@ -1145,7 +1145,8 @@ where
 }
 
 /// What an operation that needs the guest says when the guest is asleep
-/// (ACPI S3): the state by name, how to wake it, and how to stop it sleeping.
+/// (ACPI S3, or the system sleep of the Apple M1): the state by name, how to
+/// wake it, and how to stop it sleeping.
 ///
 /// A [`Conflict`](crate::proto::ErrorCode::Conflict) — the machine exists and
 /// its state forbids the request — carried as a `CommandError` so a plain `?`
@@ -1154,7 +1155,7 @@ where
 /// [`Machine::wait_agent`] treats what it cannot classify as permanent.
 pub fn suspended_error(machine: &str) -> anyhow::Error {
     crate::proto::CommandError::conflict(format!(
-        "{machine} is suspended: the guest went to sleep (ACPI S3) and nothing in it answers \
+        "{machine} is suspended: the guest went to sleep and nothing in it answers \
          until it is woken — wake it with `vmlab vm start {machine}`, or set \
          `prevent_sleep = true` on the VM to keep it awake"
     ))
