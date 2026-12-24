@@ -3,13 +3,14 @@
 //! copy at another address, so that every block of the second run is
 //! translated, and compiled, with the buffers that the first run grew. The
 //! heap calls of the second run are counted on this thread, once with the
-//! JIT off and once with it on: their difference is what the compiles
-//! make, and it is none. What a translation makes is the lists that the
-//! block it makes keeps, and the box of the block: 13.5 a block of this
-//! program when card J11 measured it, 71.2 before, and 5.5 after card #1282
-//! made the lists of the leaves lists of the block, put the arguments of a
-//! helper call in place, made the outputs of an exit only where a list
-//! takes them, and kept the lifter's list of aligned addresses.
+//! JIT off and once with it on. With the JIT a block takes one, for its
+//! record (card #3125), and the compile takes none. In the interpreter a
+//! block keeps its operations too: the lists that it keeps took 13.5 heap
+//! calls a block of this program when card J11 measured it, 71.2 before,
+//! and 5.5 after card #1282 made the lists of the leaves lists of the
+//! block, put the arguments of a helper call in place, made the outputs of
+//! an exit only where a list takes them, and kept the lifter's list of
+//! aligned addresses.
 //!
 //! Linking and unlinking (card #1282): a run that links the blocks again
 //! after every link was undone makes no heap call, and frees nothing,
@@ -140,7 +141,7 @@ fn second_run(jit: bool) -> (u64, u64, u64) {
 }
 
 #[test]
-fn a_compile_makes_no_heap_call_once_the_buffers_have_grown() {
+fn a_block_with_code_makes_one_heap_call_once_the_buffers_have_grown() {
     let (interpreted, translations, none) = second_run(false);
     let (compiled, again, blocks) = second_run(true);
     assert_eq!(none, 0);
@@ -157,8 +158,8 @@ fn a_compile_makes_no_heap_call_once_the_buffers_have_grown() {
         compiled as f64 / translations as f64,
     );
     assert_eq!(
-        compiled, interpreted,
-        "the compiles of {blocks} blocks made heap calls"
+        compiled, blocks,
+        "a block with code makes one heap call, for its record"
     );
     assert!(
         interpreted < translations * 8,

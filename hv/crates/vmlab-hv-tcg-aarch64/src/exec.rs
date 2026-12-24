@@ -9267,6 +9267,130 @@ mod tests {
         assert_eq!((cpu.jit_links(), dangling(&mut cpu)), (0, (0, 0)));
     }
 
+    /// The code of the tests of an exit by a fault: a constant and a sum
+    /// that only the exit needs in a register, and a load of `x1`.
+    const FAULTS: [u32; 6] = [
+        0xd280_00e2, // movz x2, #7
+        0x9100_0400, // add x0, x0, #1
+        0x8b02_0004, // add x4, x0, x2
+        0xf940_0023, // ldr x3, [x1]
+        0x9100_04a5, // add x5, x5, #1
+        HVC_0,
+    ];
+
+    /// A CPU that ran `FAULTS` once with no fault, and then a block at
+    /// another place, so that the block of `FAULTS` is not the one that was
+    /// lifted last. Its vector table is `HVC`.
+    fn cpu_past_faults(jit: bool) -> Cpu<FlatMemory> {
+        let mut cpu = cpu(&FAULTS);
+        for at in [BASE + 0x800, BASE + 0x1200] {
+            cpu.memory.write(at, &HVC_0.to_le_bytes()).unwrap();
+        }
+        cpu.set_jit(jit).unwrap();
+        cpu.state.system.regs[reg::VBAR_EL1] = BASE + 0x1000;
+        cpu.state.set_x(1, BASE + 0x1800);
+        cpu.state.set_x(0, 1);
+        assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+        assert_eq!([0, 2, 4, 5].map(|n| cpu.state.x(n)), [2, 7, 9, 1]);
+        cpu.state.set_pc(BASE + 0x800);
+        assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+        cpu.state.set_pc(BASE);
+        cpu.state.set_x(0, 100);
+        // Below the RAM: an external abort.
+        cpu.state.set_x(1, 0);
+        cpu
+    }
+
+    /// Card #3125, the first point of failure: the code in the memory of
+    /// the guest changes between the compile and the fault, as by a store
+    /// of another CPU whose code mail is not here yet. The registers after
+    /// the fault are those of the code that ran, not of the bytes that are
+    /// in memory by then.
+    #[test]
+    fn a_fault_after_the_code_changed_leaves_the_registers_of_the_code_that_ran() {
+        for jit in [false, true] {
+            let mut cpu = cpu_past_faults(jit);
+            let host = cpu.memory.host_page(BASE).unwrap().base as *mut u32;
+            // movz x2, #9 ; add x0, x0, #2 ; add x4, x0, x0 ; nop, with no
+            // word to the memory of a write.
+            let other = [0xd280_0122u32, 0x9100_0800, 0x8b00_0004, 0xd503_201f];
+            for (n, word) in other.iter().enumerate() {
+                // SAFETY: the page of the memory of the test, which nothing
+                // else uses now.
+                unsafe { host.add(n).write_volatile(word.to_le()) };
+            }
+            let before = (cpu.translations, cpu.jit_counts().lifted_again);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            let taken = cpu.taken.unwrap();
+            assert!(matches!(
+                taken.cause,
+                Cause::Exception(Exception::DataAbort { .. })
+            ));
+            assert_eq!(taken.from, BASE + 12, "jit {jit}");
+            assert_eq!(
+                [0, 2, 3, 4, 5].map(|n| cpu.state.x(n)),
+                [101, 7, 0, 108, 1],
+                "jit {jit}"
+            );
+            // The block of the vector is new, and the other one was lifted
+            // again for its exit, where the JIT is on.
+            let after = (cpu.translations, cpu.jit_counts().lifted_again);
+            assert_eq!(after, (before.0 + 1, before.1 + u64::from(jit)));
+            // The memory hears of the write now: the new code runs.
+            let bytes = other.map(u32::to_le_bytes).concat();
+            cpu.memory.write(BASE, &bytes).unwrap();
+            cpu.state.set_pc(BASE);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            assert_eq!(
+                [0, 2, 3, 4, 5].map(|n| cpu.state.x(n)),
+                [103, 9, 0, 206, 2],
+                "jit {jit}"
+            );
+        }
+    }
+
+    /// Card #3125: a block lifted again that is not the block that was
+    /// compiled stops the CPU before it writes a register.
+    #[test]
+    fn a_block_that_lifts_to_another_block_stops_the_cpu() {
+        let mut cpu = cpu_past_faults(true);
+        let index = Cache::index(BASE);
+        // As if the record had forgotten how the block was lifted.
+        cpu.blocks.entries[index].as_mut().unwrap().flags |= flag::SINGLE;
+        let stop = cpu.run(1000);
+        assert!(
+            matches!(&stop, Stop::Host(message) if message.contains("lifted again")),
+            "{stop:?}"
+        );
+        assert_eq!(
+            [0, 2, 3, 4, 5].map(|n| cpu.state.x(n)),
+            [100, 7, 0, 9, 1]
+        );
+    }
+
+    /// Card #3125: a record takes under a third of the bytes of the block
+    /// with all of its operations, and it is one allocation.
+    #[test]
+    fn a_record_is_a_third_of_its_block_at_most() {
+        // A load and a store of a pair, a flag, a select and a helper call:
+        // ldp x6, x7, [x1] ; add x6, x6, x7 ; stp x6, x7, [x1, #16] ;
+        // subs x4, x6, #5 ; csel x5, x6, x7, lt ; ldrb w8, [x1, #1] ;
+        // udiv x9, x6, x7 ; str x9, [x1, #32] ; hvc.
+        let mut cpu = cpu(&[
+            0xa940_1c26, 0x8b07_00c6, 0xa901_1c26, 0xf100_14c4, 0x9a87_b0c5, 0x3940_0428,
+            0x9ac7_08c9, 0xf900_1029, HVC_0,
+        ]);
+        cpu.set_jit(true).unwrap();
+        cpu.state.set_x(1, BASE + 0x1000);
+        assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+        let record = cpu.blocks.entries[Cache::index(BASE)].as_ref().unwrap();
+        cpu.translator.lift_again(record).unwrap();
+        let bytes = record.heap_bytes();
+        let whole = cpu.translator.lifted.keep().heap_bytes();
+        eprintln!("{bytes} bytes, {whole} with every operation");
+        assert!(bytes * 3 < whole, "{bytes} of {whole}");
+    }
+
     /// Card #3125: the count of the records is that of the blocks that got
     /// code, each once, with the bytes that the store counts for them.
     #[test]

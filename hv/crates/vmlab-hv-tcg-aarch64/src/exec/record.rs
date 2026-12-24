@@ -125,7 +125,7 @@ impl Body {
     }
 
     /// The bytes of the block, itself and on the heap.
-    fn heap_bytes(&self) -> usize {
+    pub fn heap_bytes(&self) -> usize {
         fn of<T>(list: &Vec<T>) -> usize {
             list.capacity() * std::mem::size_of::<T>()
         }
