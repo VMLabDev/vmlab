@@ -122,6 +122,18 @@ kernel void k_copy(texture2d<half> t [[texture(0)]], texture2d<half, access::wri
 kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
     uint l [[thread_index_in_threadgroup]]) {
   g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
+}
+// A kernel whose group fills a block of pixels in tile memory, and one thread writes the whole block into the picture
+struct Cell { half4 c; };
+kernel void k_block(texture2d<half, access::write> o [[texture(0)]], imageblock<Cell> b, uint2 p [[thread_position_in_grid]],
+    ushort2 l [[thread_position_in_threadgroup]]) {
+  threadgroup_imageblock Cell *d = b.data(l); d->c = wave(p) * 0.913h;
+  threadgroup_barrier(mem_flags::mem_threadgroup_imageblock); if (all(l == 0)) o.write(b.slice(d->c), p);
+}
+// A group of 9 by 18 threads in a block of 16 by 32: each thread reads what the one across the group wrote
+kernel void k_block_part(texture2d<half, access::write> o [[texture(0)]], imageblock<Cell> b, uint2 p [[thread_position_in_grid]],
+    ushort2 l [[thread_position_in_threadgroup]]) {
+  b.data(l)->c = wave(p) * 0.913h; threadgroup_barrier(mem_flags::mem_threadgroup_imageblock); o.write(b.data(ushort2(8, 17) - l)->c, p);
 }`;
 
 // --- the bridge: a struct goes to Metal as the bytes of an NSInvocation argument, since the bridge knows no Metal struct
@@ -220,7 +232,8 @@ function compute(c, name, textures, o = {}) {
   const e = c.computeCommandEncoder; e.setComputePipelineState(p); textures.forEach((t, i) => e.setTextureAtIndex(t, i));
   if (o.buffer) send(e, "setBuffer:offset:atIndex:", [object(o.buffer), u64(0), u64(0)]);
   if (o.group) e.setThreadgroupMemoryLengthAtIndex(o.group, 0);
-  send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [u64(o.groups || 8, o.groups || 8, 1), u64(8, 8, 1)]); e.endEncoding;
+  if (o.block) send(e, "setImageblockWidth:height:", [u64(o.block[0]), u64(o.block[1])]);
+  const g = o.threads || o.block || [8, 8]; send(e, "dispatchThreadgroups:threadsPerThreadgroup:", [o.block ? u64(64 / g[0] | 0, 64 / g[1] | 0, 1) : u64(o.groups || 8, o.groups || 8, 1), u64(...g, 1)]); e.endEncoding;
 }
 function read(t, f, w, h) {
   const out = $.NSMutableData.dataWithLength(w * h * bpp(f));
@@ -319,6 +332,8 @@ S.kernel_blur = () => {
   commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
 };
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
+  S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
 // A kernel fills a picture that the GPU keeps in a layout of its own, and a draw reads it: the whole picture, a corner of one
 // that a pass drew, a part of a drawn picture copied into a new one, and the same with each step in a command buffer of its own
 for (const f of ["bgra8", "rgba16f"]) {

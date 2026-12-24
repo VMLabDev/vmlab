@@ -944,12 +944,11 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,
 /// GZ15): none without the word or its flag. A kernel's layout is
-/// `Vertex/compute`, or the 32x32 imageblock of Mesa's compute blit
-/// (GZ18c, [`imageblock`]), which holds no local memory of its own; any
-/// other imageblock layout is a fragment program's, and is refused by name.
+/// `Vertex/compute`, or that of an imageblock ([`imageblock`]), which holds
+/// no local memory of its own; any other layout is refused by name.
 pub fn local_bytes(list: &UscList) -> Result<u32, String> {
     match list.shared {
-        Some(w) if w.uses && w.layout == target::SHARED_LAYOUT_32X32 => Ok(0),
+        Some(w) if w.uses && target::block_size(w.layout).is_some() => Ok(0),
         Some(w) if w.uses => {
             if w.layout != target::SHARED_LAYOUT_COMPUTE {
                 return Err(format!(
@@ -965,7 +964,12 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
 
 /// Whether a kernel has an imageblock (GZ18c): its `st_tile` and `imgwblk`
 /// reach a block of the host's work group memory (`translate/block.rs` of
-/// `vmlab-hv-agx`). The 32x32 layout of its `USC Shared` word names one.
+/// `vmlab-hv-agx`). The layout of its `USC Shared` word names the size of the
+/// block ([`target::block_size`]). The block of the model is the group, whose
+/// threads fill its part of the block: Metal takes a group that is smaller
+/// than its block, and a kernel of the window server has 9 by 18 threads in
+/// 16 by 32 (G511). A larger group is refused by name, but for the 32x32
+/// layout, which Mesa's blit has with its own group.
 ///
 /// G70 of macos-m1 (card #2944): so does the Vertex/compute layout when the
 /// kernel has an `st_tile`, which accesses shared memory by the pixel
@@ -976,7 +980,13 @@ pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
     let Some(shared) = kernel.list.shared.filter(|w| w.uses) else {
         return Ok(false);
     };
-    if shared.layout == target::SHARED_LAYOUT_32X32 {
+    if let Some((w, h)) = target::block_size(shared.layout) {
+        let [x, y, z] = kernel.grid.local;
+        if shared.layout != target::SHARED_LAYOUT_32X32 && (x > w || y > h || z != 1) {
+            return Err(format!(
+                "a block of {w} by {h} in a group of {x} by {y} by {z} (G511)"
+            ));
+        }
         return Ok(true);
     }
     let program = &kernel.program;

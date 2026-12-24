@@ -3845,6 +3845,38 @@ fn run_blit(
     compute::run(&job, &mut users, &mut r, &mut Default::default()).map(|()| r.dispatches)
 }
 
+/// G511 of macos-m1 (card #3046), mark TR: each layout of an imageblock has a
+/// block of its size, which is the group, and is taken as the 32x32 layout of
+/// Mesa's blit is, also when the group is smaller than the block. A larger
+/// group is refused by name. The layouts are
+/// those that the guest's Metal gives our own kernels `kernel_block_*` of
+/// `hv/scripts/macos-m1-pictures`.
+#[test]
+fn a_block_of_each_imageblock_layout_is_its_group() {
+    let main = blit_main();
+    let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
+    for (layout, w, h) in [
+        (0x3f, 32, 16),
+        (0x3e, 16, 32),
+        (0x36, 16, 16),
+        (0x16, 16, 8),
+        (0x12, 8, 16),
+        (0x1a, 8, 8),
+        (0x03, 4, 4),
+    ] {
+        let one = run(layout, [w, h, 1]).unwrap();
+        let same = run(0x2f, [w, h, 1]).unwrap();
+        assert_eq!((one.len(), same.len()), (1, 1));
+        assert_eq!(one[0].spirv, same[0].spirv, "{layout:#x}");
+        assert_eq!(one[0].local_bytes, w * h * 16);
+        let part = [w / 2 + 1, h / 2 + 2, 1];
+        let same = run(0x2f, part).unwrap();
+        assert_eq!(run(layout, part).unwrap()[0].spirv, same[0].spirv);
+        let why = run(layout, [h, w + 1, 1]).unwrap_err();
+        assert!(why.contains("(G511)"), "{layout:#x}: {why}");
+    }
+}
+
 /// G71 of macos-m1 (card #2944): `rw` on a kernel's sample is Mesa's
 /// "Read/write image (affects caching)", so the launch is one that samples
 /// the texture, after a wait. The renderer samples a copy taken before the
