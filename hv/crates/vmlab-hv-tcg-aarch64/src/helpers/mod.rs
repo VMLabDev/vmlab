@@ -23,9 +23,8 @@ pub struct InRegisters {
 }
 
 /// The function for a call of `helper`, for the helpers that have one: each
-/// operation of `crypto`, the lane operations and table lookups of
-/// `simd::native`, and signing and checking a pointer on `apple-m1`
-/// (`pauth`, card #3133). `code` is the first argument where it is a constant,
+/// operation of `crypto`, and the lane operations and table lookups of
+/// `simd::native`. `code` is the first argument where it is a constant,
 /// which names the operation of a lane helper.
 pub fn in_registers_of(
     helper: &vmlab_hv_tcg_ir::native::Helper,
@@ -36,13 +35,6 @@ pub fn in_registers_of(
             function,
             args: &[0, 1, 2],
             wide: 3,
-        });
-    }
-    if let Some(function) = pauth::in_registers_of(helper) {
-        return Some(InRegisters {
-            function,
-            args: &[0, 1, 2, 3, 4, 5],
-            wide: 0,
         });
     }
     #[cfg(target_arch = "x86_64")]
