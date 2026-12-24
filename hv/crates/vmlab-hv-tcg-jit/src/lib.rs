@@ -103,8 +103,8 @@ pub const SITES: usize = 10;
 /// The function that runs an operation of a block for its code: `env` is
 /// what the context holds, `index` the operation in the low 32 bits and
 /// what is asked of it in the high ones (`MISS`, `WATCHED`, `LOGGED`; none:
-/// run the operation), `block` what the head of the block that runs stored
-/// in `Context::block`. 0: go on. Anything else: the block leaves with that
+/// run the operation), `block` the `Chain::tag` of the block that runs, or
+/// `Context::block` for a block that does not chain. 0: go on. Anything else: the block leaves with that
 /// value.
 pub type Thunk = unsafe extern "sysv64" fn(env: *mut c_void, index: u64, block: *mut c_void) -> u64;
 
@@ -159,8 +159,8 @@ pub struct Context {
     pub budget: i64,
     pub thunk: Thunk,
     pub env: *mut c_void,
-    /// The block that runs: the head of a block that chains stores its
-    /// `Chain::tag` here.
+    /// The block that left: a block that chains stores its `Chain::tag` here
+    /// as it leaves.
     pub block: *mut c_void,
     /// The jump cache of the JIT that runs the code.
     pub jump: *const JumpEntry,

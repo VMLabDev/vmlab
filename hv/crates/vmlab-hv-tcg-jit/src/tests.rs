@@ -1889,6 +1889,30 @@ fn a_block_counts_only_where_it_is_asked() {
     assert!(bytes[0] < bytes[1], "{bytes:?}");
 }
 
+/// Card #3133: the head of a block holds no tag, and the owner still finds
+/// the block that left, whatever it leaves by.
+#[test]
+fn a_block_names_itself_where_it_leaves() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    jit.counting = false;
+    let pc = 0x4000_0100u64;
+    let mut slots = [0u128, u128::from(pc), 0];
+    let (mut first, mut second) = (Looping::new(), Looping::new());
+    let tags = [0x7f00_1234_5670, 0x7f00_1234_5680];
+    let a = first.compile_as(&mut jit, NextPc::Relative(word(4)), 9, tags[0]);
+    // The frame in ten bytes, the budget in five and its jump in six.
+    assert!(jit.stats.hot[0] <= 21, "{:?}", jit.stats.hot);
+    let b = second.compile_as(&mut jit, NextPc::Relative(word(4)), 9, tags[1]);
+    assert!(jit.link(&a, 0, &b));
+    // The first block at its spent budget, the second one at its own, and
+    // the second one at its jump that is not linked.
+    for (budget, code, tag) in [(0, BUDGET, tags[0]), (1, BUDGET, tags[1]), (9, CHAIN, tags[1])] {
+        slots[1] = u128::from(pc);
+        let (left, context) = first.run(&jit, &a, &mut slots, budget);
+        assert_eq!((left, context.block as u64), (code, tag));
+    }
+}
+
 #[test]
 fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");

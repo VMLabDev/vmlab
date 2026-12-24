@@ -135,7 +135,7 @@ pub struct Entered<B> {
     pub hits: u64,
     /// The loads and stores that its blocks made inline.
     pub accesses: u64,
-    /// The block that ran last, which a head stored.
+    /// The block that ran last, which its code stored as it left.
     pub last: *mut B,
 }
 

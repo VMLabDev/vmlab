@@ -810,7 +810,9 @@ mod tests {
                 a.shift_imm32(Shift::Shr, d, 7)
             });
             add(format!("lea {name}, [rbx + 8]"), &|a| a.lea32(d, RBX, 8));
-            add(format!("lea {name}, [r13 - 300]"), &|a| a.lea32(d, R13, -300));
+            add(format!("lea {name}, [r13 - 300]"), &|a| {
+                a.lea32(d, R13, -300)
+            });
         }
         let alus = [
             (Alu::Add, "add"),

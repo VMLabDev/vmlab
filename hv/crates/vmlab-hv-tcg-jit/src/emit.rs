@@ -79,8 +79,8 @@ use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_JUMP_SALT, CONTEXT_READS,
     CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES,
-    Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL,
-    VERIFY, WATCH_BITS, WATCHED,
+    Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES,
+    TERMINAL, VERIFY, WATCH_BITS, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::{Binary, ScalarType, Unary};
@@ -317,7 +317,9 @@ pub struct Chain {
     /// The address of the frame of the block: its head loads it, because
     /// a block reached by a jump finds the frame of another one in R14.
     pub frame: u64,
-    /// What its head stores in `Context::block`.
+    /// What names the block: its code stores it in `Context::block` where
+    /// it leaves, and gives it to the thunk and to the functions that it
+    /// calls (card #3133).
     pub tag: u64,
     /// The key in the jump cache of the context that the end of the block
     /// leaves in: that of the block, where no instruction of it changes the
@@ -925,6 +927,8 @@ struct Emitter<'a> {
     cursor: Vec<usize>,
     pinned: u16,
     exit: u64,
+    /// The code of the block that names it and leaves, for one that chains.
+    leave: Option<Label>,
     features: Features,
     defect: Defect,
     align_jumps: bool,
@@ -1199,13 +1203,15 @@ impl Emitter<'_> {
 
     /// Call the thunk for the operation `index`, keeping `saved`. RAX holds
     /// what it returns.
-    fn call_thunk(asm: &mut Asm, index: u64, saved: &[Reg]) {
-        Self::call_function(asm, None, index, saved);
+    fn call_thunk(&mut self, index: u64, saved: &[Reg]) {
+        self.call_function(None, index, saved);
     }
 
     /// Call `function`, or the thunk of the context, with `argument`,
     /// keeping `saved`. RAX holds what it returns.
-    fn call_function(asm: &mut Asm, function: Option<u64>, argument: u64, saved: &[Reg]) {
+    fn call_function(&mut self, function: Option<u64>, argument: u64, saved: &[Reg]) {
+        let tag = self.shape.chain.map(|chain| chain.tag);
+        let asm = &mut self.asm;
         for reg in saved {
             asm.push(*reg);
         }
@@ -1216,7 +1222,10 @@ impl Emitter<'_> {
         }
         asm.mov(RDI, Rm::Mem(R13, CONTEXT_ENV));
         asm.mov_imm(RSI, argument);
-        asm.mov(RDX, Rm::Mem(R13, CONTEXT_BLOCK));
+        match tag {
+            Some(tag) => asm.mov_imm(RDX, tag),
+            None => asm.mov(RDX, Rm::Mem(R13, CONTEXT_BLOCK)),
+        }
         match function {
             Some(function) => {
                 asm.mov_imm(RAX, function);
@@ -1302,12 +1311,12 @@ impl Emitter<'_> {
         }
         match direct {
             Some((function, argument)) => {
-                Self::call_function(&mut self.asm, Some(function), argument, saved.as_slice());
+                self.call_function(Some(function), argument, saved.as_slice());
             }
-            None => Self::call_thunk(&mut self.asm, index as u64, saved.as_slice()),
+            None => self.call_thunk(index as u64, saved.as_slice()),
         }
         self.asm.test(RAX, RAX);
-        self.asm.jcc_absolute(Cond::Ne, self.exit);
+        self.leave_if(Cond::Ne);
     }
 
     /// Make `access` in place of the call of the operation at `at`. `false`:
@@ -1489,9 +1498,9 @@ impl Emitter<'_> {
             Self::home_code(&mut self.asm, *word, w);
         }
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64, saved.as_slice());
+        self.call_thunk(index as u64, saved.as_slice());
         self.asm.test(RAX, RAX);
-        self.asm.jcc_absolute(Cond::Ne, self.exit);
+        self.leave_if(Cond::Ne);
         self.asm.mov(RAX, Self::frame(lazy.result));
         self.asm.jmp(done);
         self.asm.cold(false);
@@ -1553,9 +1562,9 @@ impl Emitter<'_> {
                 .store_imm(Self::frame(op.a), i32::from(op.aux == 0));
         }
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64, saved.as_slice());
+        self.call_thunk(index as u64, saved.as_slice());
         self.asm.test(RAX, RAX);
-        self.asm.jcc_absolute(Cond::Ne, self.exit);
+        self.leave_if(Cond::Ne);
         self.asm.jmp(back);
         self.asm.cold(false);
         self.release(&all, at);
@@ -1613,8 +1622,39 @@ impl Emitter<'_> {
         self.linkable_jump(jump, stub);
         self.asm.bind(stub);
         self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
-        self.asm.jmp_absolute(self.exit);
+        self.leave();
         self.sites.push((jump, stub));
+    }
+
+    /// Leave the block with the exit code in RAX. A block that chains goes
+    /// through its one piece of cold code that names it to the owner
+    /// (`name_and_leave`, card #3133): RCX is lost.
+    fn leave(&mut self) {
+        match self.leave {
+            Some(label) => self.asm.jmp(label),
+            None => self.asm.jmp_absolute(self.exit),
+        }
+    }
+
+    /// `leave` where `cond` holds.
+    fn leave_if(&mut self, cond: Cond) {
+        match self.leave {
+            Some(label) => self.asm.jcc(cond, label),
+            None => self.asm.jcc_absolute(cond, self.exit),
+        }
+    }
+
+    /// The code that `leave` goes to: `Context::block` gets the tag of the
+    /// block, and the block leaves.
+    fn name_and_leave(&mut self) {
+        if let (Some(label), Some(chain)) = (self.leave, self.shape.chain) {
+            self.asm.cold(true);
+            self.asm.bind(label);
+            self.asm.mov_imm(RCX, chain.tag);
+            self.asm.store(Rm::Mem(R13, CONTEXT_BLOCK), RCX);
+            self.asm.jmp_absolute(self.exit);
+            self.asm.cold(false);
+        }
     }
 
     /// Add one to the count at `offset` of the context, with `Jit::counting`.
@@ -1813,10 +1853,10 @@ impl Emitter<'_> {
     /// the block.
     fn thunk(&mut self, index: usize, request: u64, leaves: bool) {
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64 | request, saved.as_slice());
+        self.call_thunk(index as u64 | request, saved.as_slice());
         if leaves {
             self.asm.test(RAX, RAX);
-            self.asm.jcc_absolute(Cond::Ne, self.exit);
+            self.leave_if(Cond::Ne);
         }
     }
 
@@ -1943,11 +1983,8 @@ impl Emitter<'_> {
         }
         self.asm
             .shift_imm32(Shift::Shr, RCX, (12 - ENTRY_BITS) as u8);
-        self.asm.alu_imm32(
-            Alu::And,
-            Rm::Reg(RCX),
-            ((ENTRIES - 1) << ENTRY_BITS) as u32,
-        );
+        self.asm
+            .alu_imm32(Alu::And, Rm::Reg(RCX), ((ENTRIES - 1) << ENTRY_BITS) as u32);
         let table = match (store, op.aux & USER_ACCESS != 0) {
             (false, false) => CONTEXT_READS,
             (true, false) => CONTEXT_WRITES,
@@ -1960,7 +1997,11 @@ impl Emitter<'_> {
         // that equals the page of the last byte is also the page of the
         // first: an access that crosses into the next page misses.
         // The block of `Code::Zero` is inside the page of its address.
-        let last = if zero { 0 } else { offset + i32::from(bytes) - 1 };
+        let last = if zero {
+            0
+        } else {
+            offset + i32::from(bytes) - 1
+        };
         if last != 0 {
             self.asm.lea(RDX, base, last);
         } else {
@@ -2007,8 +2048,7 @@ impl Emitter<'_> {
                         RDX
                     }
                 };
-                self.asm
-                    .store_sized(host(at), source, bytes.min(8));
+                self.asm.store_sized(host(at), source, bytes.min(8));
             }
             // The watch word of the page: watched while a CPU holds code of
             // it or the GPU model keeps an image of it.
@@ -2733,7 +2773,7 @@ impl Emitter<'_> {
         self.part(Part::WriteBack);
         let Some(next) = next else {
             self.asm.xor32(RAX, RAX);
-            self.asm.jmp_absolute(self.exit);
+            self.leave();
             return;
         };
         let pc = i32::try_from(u64::from(next.pc) * 16).unwrap_or(i32::MAX);
@@ -2764,9 +2804,9 @@ impl Emitter<'_> {
             // and no host register but those of the context holds
             // anything, so the call keeps none. 0 and the exit codes leave
             // as they are, and anything else is the code of the next block.
-            Self::call_thunk(&mut self.asm, TERMINAL, &[]);
+            self.call_thunk(TERMINAL, &[]);
             self.asm.alu_imm(Alu::Cmp, Rm::Reg(RAX), LOWEST_CODE as i32);
-            self.asm.jcc_absolute(Cond::B, self.exit);
+            self.leave_if(Cond::B);
             self.asm.jmp_reg(RAX);
             return;
         }
@@ -2778,7 +2818,7 @@ impl Emitter<'_> {
             }
             _ => {
                 self.asm.xor32(RAX, RAX);
-                self.asm.jmp_absolute(self.exit);
+                self.leave();
                 return;
             }
         };
@@ -2810,14 +2850,14 @@ impl Emitter<'_> {
                 self.asm.cold(true);
                 self.asm.bind(stub);
                 self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
-                self.asm.jmp_absolute(self.exit);
+                self.leave();
                 self.asm.cold(false);
                 self.sites.push((jump, stub));
             }
         }
         if !chain.jumps {
             self.asm.xor32(RAX, RAX);
-            self.asm.jmp_absolute(self.exit);
+            self.leave();
             return;
         }
         self.part(Part::NextPc);
@@ -2840,7 +2880,7 @@ impl Emitter<'_> {
         self.count(CONTEXT_HITS);
         if chain.verify {
             self.asm.mov_imm(RAX, VERIFY);
-            self.asm.jmp_absolute(self.exit);
+            self.leave();
         } else {
             self.asm.jmp_indirect(Rm::Mem(RDX, 16));
         }
@@ -2851,14 +2891,14 @@ impl Emitter<'_> {
             // output is written, and no host register but those of the
             // context holds anything, so the call keeps none.
             let leave = self.asm.label();
-            Self::call_thunk(&mut self.asm, JUMP, &[]);
+            self.call_thunk(JUMP, &[]);
             self.asm.test(RAX, RAX);
             self.asm.jcc(Cond::E, leave);
             self.asm.jmp_reg(RAX);
             self.asm.bind(leave);
         }
         self.asm.mov_imm(RAX, LOOKUP);
-        self.asm.jmp_absolute(self.exit);
+        self.leave();
         self.asm.cold(false);
         self.part(Part::JumpCache);
     }
@@ -3216,6 +3256,7 @@ pub fn emit(
     let mut cursor = std::mem::take(&mut scratch.cursor);
     cursor.clear();
     cursor.resize(words, 0);
+    let leave = shape.chain.map(|_| asm.label());
     let mut emitter = Emitter {
         asm,
         initial,
@@ -3225,6 +3266,7 @@ pub fn emit(
         cursor,
         pinned: 0,
         exit,
+        leave,
         features,
         defect,
         align_jumps,
@@ -3273,13 +3315,11 @@ impl Emitter<'_> {
         skip: &[bool],
     ) -> Result<(), Refused> {
         let shape = self.shape;
-        let exit = self.exit;
-        // H5: the head of a block that chains loads its own frame and names
-        // itself, because a jump from another block reaches it.
+        // H5: the head of a block that chains loads its own frame, because a
+        // jump from another block reaches it. It names itself where it
+        // leaves (`leave`) and to what it calls.
         if let Some(chain) = shape.chain {
             self.asm.mov_imm(R14, chain.frame);
-            self.asm.mov_imm(RAX, chain.tag);
-            self.asm.store(Rm::Mem(R13, CONTEXT_BLOCK), RAX);
         }
         // H10: the head of the block takes its instructions from the budget,
         // and leaves when the budget is spent.
@@ -3293,7 +3333,7 @@ impl Emitter<'_> {
         self.asm
             .alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_BUDGET), count);
         self.asm.mov_imm(RAX, BUDGET);
-        self.asm.jmp_absolute(exit);
+        self.leave();
         self.asm.cold(false);
         // H7: the block counts its inlined loads and stores, for the hit rate.
         let inlined = shape
@@ -3347,6 +3387,7 @@ impl Emitter<'_> {
         }
         self.outputs(slots, spans);
         self.part(Part::NextPc);
+        self.name_and_leave();
         self.asm.align_cold();
         Ok(())
     }

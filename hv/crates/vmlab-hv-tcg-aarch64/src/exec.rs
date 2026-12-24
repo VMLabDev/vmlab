@@ -4712,7 +4712,7 @@ unsafe fn run_chained<M: Memory>(
     // The context of now: that of the last block, or what its end left
     // (`Compiled::onward`).
     let pending = entered.pending(jit, pc, context_key(state.context));
-    // SAFETY: the head of the block that ran last stored it, and it is
+    // SAFETY: the block that ran last stored it as it left, and it is
     // alive (above). Nothing else refers to it now.
     let last = unsafe { &mut *entered.last };
     let ran = match entered.exit {
