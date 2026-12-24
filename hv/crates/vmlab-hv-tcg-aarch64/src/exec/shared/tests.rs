@@ -1,0 +1,501 @@
+//! The rules of the store that the CPUs share, each with its test (macos-m1
+//! cards #3124 and #3145).
+
+use super::*;
+use crate::oracle::asm;
+use crate::shootdown::Shootdown;
+use std::collections::BTreeSet;
+use std::sync::Barrier;
+use std::time::{Duration, Instant};
+use vmlab_hv_tcg::FlatMemory;
+
+const BASE: u64 = 0x4000_0000;
+const SIZE: usize = 0x4_0000;
+/// A page for data.
+const DATA: u64 = BASE + 0x3_1000;
+/// `b .+4`.
+const ONWARD: u32 = 0x1400_0001;
+const HVC: u32 = 0xd400_0002;
+
+struct Ram {
+    flat: FlatMemory,
+    /// The pages that hold code, and those that a write ended, in order.
+    code: BTreeSet<u64>,
+    ended: Vec<u64>,
+    /// Once, after the word at the first address is read: another CPU writes
+    /// the word at the second.
+    strike: Option<(u64, u64, u32)>,
+}
+
+/// The RAM of a machine as one of its CPUs reaches it. It names the pages
+/// whose code a write ended.
+struct Common {
+    ram: Arc<Mutex<Ram>>,
+    /// The writes of this CPU that ended code.
+    own: u64,
+}
+
+impl Common {
+    fn new(words: &[u32]) -> Self {
+        let mut data = vec![0u8; SIZE];
+        data[..words.len() * 4].copy_from_slice(&asm::bytes(words));
+        Self {
+            ram: Arc::new(Mutex::new(Ram {
+                flat: FlatMemory::new(BASE, data),
+                code: BTreeSet::new(),
+                ended: Vec::new(),
+                strike: None,
+            })),
+            own: 0,
+        }
+    }
+
+    fn handle(&self) -> Self {
+        Self {
+            ram: self.ram.clone(),
+            own: 0,
+        }
+    }
+
+    /// A write of a device, or of another CPU.
+    fn put(&self, address: u64, words: &[u32]) {
+        self.handle().write(address, &asm::bytes(words)).unwrap();
+    }
+}
+
+impl Memory for Common {
+    fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+        let strike = {
+            let mut ram = lock(&self.ram);
+            ram.flat.read(address, bytes)?;
+            ram.strike.take_if(|strike| strike.0 == address)
+        };
+        if let Some((_, to, word)) = strike {
+            self.put(to, &[word]);
+        }
+        Ok(())
+    }
+    fn write(&mut self, address: u64, bytes: &[u8]) -> vmlab_hv_tcg::Result<()> {
+        let mut ram = lock(&self.ram);
+        ram.flat.write(address, bytes)?;
+        if ram.code.remove(&(address & !0xfff)) {
+            ram.ended.push(address & !0xfff);
+            self.own += 1;
+        }
+        Ok(())
+    }
+    fn generation(&self) -> u64 {
+        lock(&self.ram).flat.generation()
+    }
+    fn code_stamp(&self, address: u64, len: usize) -> Option<CodeStamp> {
+        lock(&self.ram).flat.code_stamp(address, len)
+    }
+    fn ram_bounds(&self, address: u64) -> Option<(u64, u64)> {
+        lock(&self.ram).flat.ram_bounds(address)
+    }
+    fn load_reserved(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<u64> {
+        lock(&self.ram).flat.load_reserved(address, bytes)
+    }
+    fn store_conditional(
+        &mut self,
+        address: u64,
+        bytes: &[u8],
+        generation: u64,
+    ) -> vmlab_hv_tcg::Result<bool> {
+        lock(&self.ram)
+            .flat
+            .store_conditional(address, bytes, generation)
+    }
+    fn transaction_lock(&self) -> Option<Arc<parking_lot::ReentrantMutex<()>>> {
+        lock(&self.ram).flat.transaction_lock()
+    }
+    fn host_mapping(&self) -> Option<(u64, u64)> {
+        lock(&self.ram).flat.host_mapping()
+    }
+    fn watch_code(&mut self, address: u64) -> Option<u32> {
+        let mut ram = lock(&self.ram);
+        let word = ram.flat.watch_code(address)?;
+        ram.code.insert(address & !0xfff);
+        Some(word)
+    }
+    fn watch_holds(&self, address: u64, word: u32) -> bool {
+        lock(&self.ram).flat.watch_holds(address, word)
+    }
+    fn ended_code(&self) -> u64 {
+        self.own
+    }
+    fn code_ends(&self) -> Option<u64> {
+        Some(lock(&self.ram).ended.len() as u64)
+    }
+    fn code_ended_since(&self, count: u64, pages: &mut Vec<u64>) -> Option<u64> {
+        let ram = lock(&self.ram);
+        pages.extend(&ram.ended[count as usize..]);
+        Some(ram.ended.len() as u64)
+    }
+    fn holds_code(&self, address: u64) -> Option<bool> {
+        Some(lock(&self.ram).code.contains(&(address & !0xfff)))
+    }
+}
+
+struct Machine {
+    memory: Common,
+    store: Arc<SharedCode>,
+    shootdown: Arc<Shootdown>,
+}
+
+impl Machine {
+    fn new(cpus: usize, words: &[u32]) -> Self {
+        Self::with_region(16 << 20, cpus, words)
+    }
+
+    fn with_region(bytes: usize, cpus: usize, words: &[u32]) -> Self {
+        let memory = Common::new(words);
+        let mapping = memory.host_mapping().unwrap();
+        Self {
+            memory,
+            store: SharedCode::new(bytes, cpus, mapping).unwrap(),
+            shootdown: Arc::new(Shootdown::new(cpus)),
+        }
+    }
+
+    /// The CPU `id`, which starts at `BASE`.
+    fn cpu(&self, id: usize) -> Cpu<Common> {
+        let mut cpu = Cpu::new(self.memory.handle(), State::reset(BASE));
+        cpu.set_jit(true).unwrap();
+        cpu.set_jit_counting(true);
+        cpu.set_superblocks(false);
+        cpu.set_code_pages(true);
+        cpu.shootdown = Some((self.shootdown.clone(), id));
+        assert!(cpu.share_code(&self.store, id).unwrap());
+        cpu
+    }
+
+    fn records(&self) -> usize {
+        self.store.entries.load(Ordering::SeqCst)
+    }
+
+    /// The slots that are not empty.
+    fn slots(&self) -> usize {
+        let used = |slot: &&AtomicU64| slot.load(Ordering::SeqCst) != 0;
+        let buckets = self.store.buckets().iter();
+        buckets
+            .flat_map(|bucket| &bucket.slots)
+            .filter(used)
+            .count()
+    }
+}
+
+/// Run from `pc` to the next `HVC`.
+fn call(cpu: &mut Cpu<Common>, pc: u64) {
+    cpu.state.set_pc(pc);
+    let stop = cpu.run(1 << 32);
+    assert!(matches!(stop, Stop::Hypercall { .. }), "{stop:?}");
+}
+
+/// `add x0, x0, #1 ; b .+4`, `blocks` times, and `hvc`.
+fn chain(blocks: usize) -> Vec<u32> {
+    let mut words = [asm::add(0, 0, 1), ONWARD].repeat(blocks);
+    words.push(HVC);
+    words
+}
+
+/// Wait until `done`, at most 20 s.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::yield_now();
+    }
+}
+
+/// W1: eight threads want the same blocks at the same time, and each block is
+/// compiled once.
+#[test]
+fn cpus_that_want_one_block_compile_it_once() {
+    const BLOCKS: usize = 300;
+    let machine = Machine::new(8, &chain(BLOCKS));
+    let start = Barrier::new(8);
+    let counts: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|id| {
+                let (machine, start) = (&machine, &start);
+                scope.spawn(move || {
+                    let mut cpu = machine.cpu(id);
+                    start.wait();
+                    call(&mut cpu, BASE);
+                    assert_eq!(cpu.state.x(0), BLOCKS as u64);
+                    cpu.jit_counts()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let published: u64 = counts.iter().map(|c| c.shared.published).sum();
+    let compiled: u64 = counts.iter().map(|c| c.compiled).sum();
+    // The last block is `hvc` alone.
+    assert_eq!(published, BLOCKS as u64 + 1);
+    assert_eq!(compiled, published);
+    assert_eq!(machine.store.distinct.load(Ordering::SeqCst), published);
+    assert_eq!(machine.records() as u64, published);
+}
+
+/// W2: a CPU that waits for the claim of another takes its mail, so that the
+/// one that holds the claim can wait for that. After the claim it goes on.
+#[test]
+fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
+    let machine = Machine::new(2, &chain(2));
+    let mut holder = machine.cpu(0);
+    holder.join_machine();
+    holder.enter_shared();
+    let key = holder
+        .shared
+        .as_ref()
+        .unwrap()
+        .key(BASE, holder.state.context);
+    let Claimed::Mine(claim) = machine.store.claim(0, &key, |_| false) else {
+        panic!("the claim of the first CPU");
+    };
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let mut cpu = machine.cpu(1);
+            call(&mut cpu, BASE);
+            (cpu.state.x(0), cpu.jit_counts())
+        });
+        let busy = &machine.store.cpus[1].busy;
+        until("the waiter runs", || busy.load(Ordering::SeqCst));
+        for _ in 0..100 {
+            machine.shootdown.post(0, Invalidation::CodePage(BASE));
+            until("the waiter takes its mail", || {
+                !machine.shootdown.outstanding(0)
+            });
+        }
+        assert!(!waiter.is_finished());
+        assert_eq!(machine.records(), 0);
+        // W3: the claim is given back, and the waiter compiles the block.
+        drop(claim);
+        let (sum, counts) = waiter.join().unwrap();
+        assert_eq!(sum, 2);
+        assert_eq!(counts.shared.published, 3);
+        assert_eq!(counts.shared.claims.count, 1, "{counts:?}");
+        assert!(counts.shared.claims.ns > 0);
+    });
+    holder.exit_shared();
+}
+
+/// W3: a compile that ends in a fault of the fetch gives its claim back, and
+/// the next CPU gets its own exception.
+#[test]
+fn a_claim_that_ends_in_a_fault_is_free_again() {
+    let machine = Machine::new(2, &[]);
+    for id in 0..2 {
+        let mut cpu = machine.cpu(id);
+        cpu.state.system.regs[reg::VBAR_EL1] = BASE + 0x1000;
+        machine.memory.put(BASE + 0x1200, &[HVC]);
+        call(&mut cpu, 0x1000);
+        assert_eq!(cpu.exceptions, 1, "cpu {id}");
+        assert_eq!(cpu.state.system.regs[reg::FAR_EL1], 0x1000, "cpu {id}");
+        // The block of the vector alone.
+        assert_eq!((machine.records(), machine.slots()), (1, 1), "cpu {id}");
+    }
+}
+
+/// W3: a block that the emitter refused is in the store without code, and
+/// each CPU runs it in the interpreter.
+#[test]
+fn a_block_without_code_runs_in_the_interpreter_of_each_cpu() {
+    let machine = Machine::new(2, &chain(0));
+    machine.memory.put(BASE, &[asm::movz(1, 7, 0), HVC]);
+    let mut first = machine.cpu(0);
+    first.enter_shared();
+    let key = first
+        .shared
+        .as_ref()
+        .unwrap()
+        .key(BASE, first.state.context);
+    let Claimed::Mine(claim) = machine.store.claim(0, &key, |_| false) else {
+        panic!("the claim of the first CPU");
+    };
+    let mut block = first.translate(BASE, false).ok().unwrap();
+    block.class = key.class;
+    block.refused = true;
+    claim.publish(block);
+    first.exit_shared();
+    for id in 0..2 {
+        let mut cpu = machine.cpu(id);
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(1), 7);
+        let counts = cpu.jit_counts();
+        assert_eq!((counts.refused_runs, counts.compiled), (1, 0));
+        assert_eq!(counts.interpreted_instructions, 2);
+    }
+    assert_eq!(machine.records(), 1);
+}
+
+/// F1: while CPUs put blocks into the store and a writer ends them again, a
+/// lookup finds a whole record of the key that it asked for, or none.
+#[test]
+fn a_lookup_never_sees_half_a_block() {
+    // `movz x1, #n ; movz x2, #n ; b .+4`, with one `n` for a block.
+    const BLOCKS: u64 = 64;
+    let block = |n: u16| [asm::movz(1, n, 0), asm::movz(2, n, 0)];
+    let mut words = Vec::new();
+    for _ in 0..BLOCKS {
+        words.extend(block(0));
+        words.extend([ONWARD, asm::NOP]);
+    }
+    // Each block goes over its `nop`.
+    for word in words.iter_mut().filter(|word| **word == ONWARD) {
+        *word = 0x1400_0002;
+    }
+    words.push(HVC);
+    let machine = Machine::new(6, &words);
+    let done = AtomicBool::new(false);
+    let key = {
+        let mut cpu = machine.cpu(0);
+        cpu.enter_shared();
+        let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+        cpu.exit_shared();
+        key
+    };
+    let found: u64 = std::thread::scope(|scope| {
+        for id in 0..3 {
+            let (machine, done) = (&machine, &done);
+            scope.spawn(move || {
+                let mut cpu = machine.cpu(id);
+                while !done.load(Ordering::SeqCst) {
+                    call(&mut cpu, BASE);
+                    assert_eq!(cpu.state.x(1), cpu.state.x(2));
+                }
+            });
+        }
+        let readers: Vec<_> = (3..6)
+            .map(|id| {
+                let (machine, done) = (&machine, &done);
+                scope.spawn(move || {
+                    // Nothing empties the store here: the place says only
+                    // that the thread reads it.
+                    machine.store.cpus[id].busy.store(true, Ordering::SeqCst);
+                    let mut found = 0u64;
+                    let mut n = id as u64;
+                    while !done.load(Ordering::SeqCst) {
+                        n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                        let at = (n >> 33) % BLOCKS;
+                        let key = Key {
+                            phys: BASE + 16 * at,
+                            ..key
+                        };
+                        let Some(block) = machine.store.find(&key) else {
+                            continue;
+                        };
+                        assert_eq!(Key::of(block), key);
+                        let words = block.words();
+                        assert_eq!(words.len(), 3, "{words:x?}");
+                        assert_eq!(words[0] + 1, words[1], "{words:x?}");
+                        assert!(block.code.is_some_and(|code| code.bytes > 0));
+                        assert_eq!(block.instructions, 3);
+                        found += 1;
+                    }
+                    machine.store.cpus[id].busy.store(false, Ordering::SeqCst);
+                    found
+                })
+            })
+            .collect();
+        let started = Instant::now();
+        let mut n = 0u16;
+        while started.elapsed() < Duration::from_secs(2) {
+            n = n.wrapping_add(1);
+            let at = u64::from(n) % BLOCKS;
+            // Both words of a block in one write.
+            machine.memory.put(BASE + 16 * at, &block(n));
+            machine.shootdown.post_code(5);
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        done.store(true, Ordering::SeqCst);
+        readers.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert!(found > 1000, "{found} records found");
+    let distinct = machine.store.distinct.load(Ordering::SeqCst);
+    assert!(distinct > 2 * BLOCKS, "{distinct} blocks");
+}
+
+/// The parts of a record that a CPU with its own cache changes stay as they
+/// are in the store: K3 checks a block on two CPUs, each run by run, and
+/// plain runs, a fault and a run that the budget stops follow.
+#[test]
+fn no_run_changes_a_record_of_the_store() {
+    // ldr x3, [x5] ; add x0, x0, #1 ; hvc
+    let machine = Machine::new(2, &[0xf940_00a3, asm::add(0, 0, 1), HVC]);
+    let marks = |block: &Compiled| {
+        assert!(block.kept.is_none());
+        (
+            (block.epoch, block.checks, block.refused),
+            (
+                block.watch,
+                block.class,
+                block.code.map(|code| code.address),
+            ),
+        )
+    };
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    let mut before = None;
+    for (id, cpu) in cpus.iter_mut().enumerate() {
+        cpu.set_jit_check(true).unwrap();
+        cpu.set_jit_check_runs(3);
+        cpu.state.set_x(5, DATA);
+        cpu.state.system.regs[reg::VBAR_EL1] = BASE + 0x1000;
+        machine.memory.put(BASE + 0x1200, &[HVC]);
+        for run in 1..=5 {
+            call(cpu, BASE);
+            assert_eq!(cpu.state.x(0), run);
+            let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+            let now = marks(machine.store.find(&key).unwrap());
+            assert_eq!(*before.get_or_insert(now), now, "cpu {id}, run {run}");
+        }
+        let counts = cpu.jit_counts();
+        assert_eq!((counts.checked_runs, counts.compiled_runs), (3, 2));
+        // The load leaves the block through a fault.
+        cpu.state.set_x(5, 0x1000);
+        call(cpu, BASE);
+        assert_eq!((cpu.exceptions, cpu.state.x(0)), (1, 5));
+        let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+        assert_eq!(marks(machine.store.find(&key).unwrap()), before.unwrap());
+    }
+}
+
+/// I2: another CPU writes into the page of a block while this one reads its
+/// code. The block runs once, and never goes into the store.
+#[test]
+fn a_block_whose_page_was_written_during_its_compile_is_never_published() {
+    // movz x1, #1 ; add x0, x0, #1 ; hvc
+    let machine = Machine::new(2, &[asm::movz(1, 1, 0), asm::add(0, 0, 1), HVC]);
+    let mut cpu = machine.cpu(0);
+    lock(&machine.memory.ram).strike = Some((BASE + 4, BASE, asm::movz(1, 2, 0)));
+    call(&mut cpu, BASE);
+    assert!(lock(&machine.memory.ram).strike.is_none());
+    assert_eq!(cpu.state.x(1), 1, "the block of the old code");
+    assert_eq!(cpu.jit_counts().unpublished, 1);
+    assert_eq!((machine.records(), machine.slots()), (0, 0));
+    // The new code runs on both, compiled once.
+    let mut other = machine.cpu(1);
+    for cpu in [&mut cpu, &mut other] {
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(1), 2);
+    }
+    assert_eq!(machine.records(), 1);
+    assert_eq!(other.jit_counts().shared.published, 0);
+}
+
+/// CPUs whose blocks are compiled in another way do not run each other's.
+#[test]
+fn cpus_of_two_classes_have_blocks_of_their_own() {
+    let machine = Machine::new(2, &chain(3));
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    cpus[1].set_superblocks(true);
+    for cpu in &mut cpus {
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(0), 3);
+    }
+    // Four blocks, and one that joins all of them.
+    assert_eq!(machine.records(), 5);
+    assert_eq!(cpus[1].jit_counts().shared.published, 1);
+}
