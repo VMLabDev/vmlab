@@ -276,17 +276,32 @@ pub fn job_samples(targets: &[Target]) -> Result<u32, String> {
     let mut samples = None;
     for t in targets {
         match samples {
-            None => samples = Some(t.view.samples),
-            Some(s) if s == t.view.samples => {}
+            None => samples = Some(t.tile_samples()),
+            Some(s) if s == t.tile_samples() => {}
             Some(s) => {
                 return Err(format!(
                     "render target {} has {} samples and another {s}: one render pass of two sample counts",
-                    t.index, t.view.samples
+                    t.index,
+                    t.tile_samples()
                 ));
             }
         }
     }
     Ok(samples.unwrap_or(1))
+}
+
+/// The render target that texture slot `slot` of an end-of-tile program is
+/// stored for, in a render pass of `samples` samples (G445, card #3028,
+/// mark TR): slot `n` is render target `n`, and in a pass of several samples
+/// slot [`MAX_TARGETS`]` + n` is what render target `n` is resolved into.
+/// The first end-of-tile program of a process names them so, its slot `n`
+/// then being the target of all the samples, bound and not stored.
+pub fn target_of_slot(slot: u32, samples: u32) -> Option<u32> {
+    match slot {
+        _ if slot < MAX_TARGETS => Some(slot),
+        _ if samples > 1 && slot < 2 * MAX_TARGETS => Some(slot - MAX_TARGETS),
+        _ => None,
+    }
 }
 
 /// The sample locations both of Mesa's drivers write when the program sets
@@ -407,8 +422,9 @@ fn tile_layout_checked(targets: &[Target], samples: u32) -> Result<Vec<(u32, u32
 /// pass the bytes of a sample or of a tile.
 pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebuffer, String> {
     let samples = job_samples(targets)?;
+    let slot = |s: &TileStore| target_of_slot(s.slot, samples);
     for s in stores {
-        if !targets.iter().any(|t| t.index == s.slot) {
+        if !targets.iter().any(|t| Some(t.index) == slot(s)) {
             return Err(format!(
                 "the end-of-tile program stores tile offset {} into texture slot {}, which names no stored render target",
                 s.offset, s.slot
@@ -419,14 +435,15 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
     let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
     for t in targets.iter_mut() {
         let name = |what: String| format!("render target {}: {what}", t.index);
-        let mut mine = stores.iter().filter(|s| s.slot == t.index);
+        let mut mine = stores.iter().filter(|s| slot(s) == Some(t.index));
         let Some(s) = mine.next() else {
             return Err(name("the end-of-tile program does not store it".into()));
         };
         if mine.next().is_some() {
             return Err(name("the end-of-tile program stores it twice".into()));
         }
-        if s.ms != (samples > 1) {
+        // G445: a store of one sample in a pass of several is a resolve.
+        if s.ms != (t.view.samples > 1) {
             return Err(name(format!(
                 "stored with the dimension {} in a job of {samples} sample(s)",
                 if s.ms { "2d_ms" } else { "2d" }
@@ -612,6 +629,9 @@ impl Format {
     /// The wide extended range format of [`super::xr`] (G281), whose texel
     /// on the host is four half floats.
     pub const Bgra10XrWide: Format = Format::of(pbe::R16G16B16A16, pbe::XR, false, true);
+    /// The 32-bit extended range format of [`super::xr`] (G461), whose texel
+    /// on the host is four half floats ([`Format::host_bytes`]).
+    pub const Bgr10Xr: Format = Format::of(pbe::R10G10B10A2, pbe::XR, false, true);
     pub const Rgba32Float: Format = Format::of(pbe::R32G32B32A32, pbe::FLOAT, false, false);
 
     pub const fn of(channels: u32, kind: u32, srgb: bool, bgra: bool) -> Format {
@@ -657,9 +677,14 @@ impl Format {
         self.channels == pbe::R5G5B5A1 && !self.bgra
     }
 
-    /// Turn texels of the format from the guest's bytes to the host's, in
-    /// place.
-    pub fn to_host(self, texels: &mut [u8]) {
+    /// Turn texels of the format from the guest's bytes to the host's
+    /// ([`Format::host_bytes`]).
+    pub fn to_host(self, texels: &mut Vec<u8>) {
+        if self.is_narrow() {
+            let tables = super::xr::Tables::get();
+            let words = texels.as_chunks::<4>().0.iter();
+            *texels = words.flat_map(|w| tables.halves(*w, u8::MAX)).collect();
+        }
         if self.is_wide() {
             let tables = super::xr::Tables::get();
             for t in texels.as_chunks_mut::<8>().0 {
@@ -669,9 +694,14 @@ impl Format {
         self.swap_host(texels);
     }
 
-    /// Turn texels of the format from the host's bytes to the guest's, in
-    /// place: the inverse of [`Format::to_host`].
-    pub fn to_guest(self, texels: &mut [u8]) {
+    /// Turn texels of the format from the host's bytes to the guest's: the
+    /// inverse of [`Format::to_host`].
+    pub fn to_guest(self, texels: &mut Vec<u8>) {
+        if self.is_narrow() {
+            let tables = super::xr::Tables::get();
+            let halves = texels.as_chunks::<8>().0.iter();
+            *texels = halves.flat_map(|h| tables.narrow(*h)).collect();
+        }
         if self.is_wide() {
             let tables = super::xr::Tables::get();
             for t in texels.as_chunks_mut::<8>().0 {
@@ -771,7 +801,7 @@ impl Format {
             (R10G10B10A2, UNORM, _) => (4, true),
             (R10G10B10A2, UINT, _) => (2, false),
             (R11G11B10 | R9G9B9E5, FLOAT, _) => (4, true),
-            (PLANES_XR10A8 | R16G16B16A16, XR, _) => (2, false),
+            (PLANES_XR10A8 | R16G16B16A16 | R10G10B10A2, XR, _) => (2, false),
             _ => return None,
         })
     }
@@ -780,11 +810,13 @@ impl Format {
     /// `r16g16` and `r16g16b16a16` of the type float, whose renderable
     /// format is `F16` in Mesa's table, and the two planes of G162, which a
     /// clear stores as raw halves too (stop G164, card #2973, mark TR), and
-    /// the wide extended range format as they do (G281, mark D).
+    /// the wide and the 32-bit extended range formats as they do (G281 and
+    /// G461, mark D).
     pub fn is_half_float(self) -> bool {
         use pbe::*;
         self.is_planes()
             || self.is_wide()
+            || self.is_narrow()
             || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
     }
 
@@ -796,6 +828,11 @@ impl Format {
     /// The wide extended range format ([`Self::Bgra10XrWide`]).
     fn is_wide(self) -> bool {
         (self.channels, self.kind) == (pbe::R16G16B16A16, pbe::XR)
+    }
+
+    /// The 32-bit extended range format ([`Self::Bgr10Xr`]).
+    fn is_narrow(self) -> bool {
+        (self.channels, self.kind) == (pbe::R10G10B10A2, pbe::XR)
     }
 
     /// Whether the memory and the tile both hold each component as a
@@ -829,6 +866,12 @@ impl Format {
             R32G32B32A32 => 16,
             _ => 4,
         }
+    }
+
+    /// Bytes per pixel of the packed form on the host: those in memory, but
+    /// for [`Self::Bgr10Xr`], whose 32 bits are four half floats there.
+    pub fn host_bytes(self) -> usize {
+        if self.is_narrow() { 8 } else { self.bytes() }
     }
 
     /// The alignment of the target in a sample of the tilebuffer: the
@@ -882,6 +925,9 @@ pub struct View {
     pub meta: Option<u64>,
     /// The second plane of [`Format::Bgr10A8Planes`] (G162).
     pub alpha_plane: Option<u64>,
+    /// G445 (card #3028): the samples of the render pass, where the image of
+    /// one sample takes their mean ([`Target::resolved`]).
+    pub resolve: Option<u32>,
 }
 
 impl View {
@@ -897,6 +943,7 @@ impl View {
         linear_layer_stride: 0,
         meta: None,
         alpha_plane: None,
+        resolve: None,
     };
 }
 
@@ -904,6 +951,95 @@ impl Default for View {
     fn default() -> Self {
         View::PLAIN
     }
+}
+
+/// How the mean of some texels of a format is made, in the host's packed form
+/// (G445).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mean {
+    /// 8-bit unorm channels. With `true` the first three are sRGB.
+    Bytes(bool),
+    /// `R10G10B10A2`.
+    Ten,
+    /// Half floats.
+    Halves,
+    /// Floats.
+    Words,
+}
+
+impl Mean {
+    fn of(format: Format) -> Option<Mean> {
+        use pbe::*;
+        match (format.channels, format.kind) {
+            _ if format.is_planes() => None,
+            _ if format.is_half_float() => Some(Mean::Halves),
+            (R8 | R8G8 | R8G8B8A8, UNORM) => Some(Mean::Bytes(format.srgb)),
+            (R10G10B10A2, UNORM) => Some(Mean::Ten),
+            (R32 | R32G32 | R32G32B32A32, FLOAT) => Some(Mean::Words),
+            _ => None,
+        }
+    }
+
+    /// The mean of the texels of `bytes` bytes in `pixel`, behind `out`.
+    fn push(self, pixel: &[u8], bytes: usize, out: &mut Vec<u8>) {
+        use vmlab_hv_agx::exec::{f16_to_f32, f32_to_f16};
+        let n = (pixel.len() / bytes) as u32;
+        let texels = || pixel.chunks_exact(bytes);
+        let whole = |sum: u32| (sum + n / 2) / n;
+        match self {
+            Mean::Bytes(srgb) => out.extend((0..bytes).map(|c| {
+                if srgb && c < 3 {
+                    let light: f32 = texels().map(|t| srgb_to_light(t[c])).sum();
+                    light_to_srgb(light / n as f32)
+                } else {
+                    whole(texels().map(|t| u32::from(t[c])).sum()) as u8
+                }
+            })),
+            Mean::Ten => {
+                let word = |t: &[u8]| u32::from_le_bytes([t[0], t[1], t[2], t[3]]);
+                let field =
+                    |at: u32, mask: u32| whole(texels().map(|t| word(t) >> at & mask).sum()) << at;
+                let v = field(0, 0x3ff) | field(10, 0x3ff) | field(20, 0x3ff) | field(30, 3);
+                out.extend(v.to_le_bytes());
+            }
+            Mean::Halves => {
+                for c in (0..bytes).step_by(2) {
+                    let sum: f32 = texels()
+                        .map(|t| f16_to_f32(u16::from_le_bytes([t[c], t[c + 1]])))
+                        .sum();
+                    out.extend(f32_to_f16(sum / n as f32).to_le_bytes());
+                }
+            }
+            Mean::Words => {
+                for c in (0..bytes).step_by(4) {
+                    let sum: f32 = texels()
+                        .map(|t| f32::from_le_bytes([t[c], t[c + 1], t[c + 2], t[c + 3]]))
+                        .sum();
+                    out.extend((sum / n as f32).to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// The light of an 8-bit sRGB value (IEC 61966-2-1).
+fn srgb_to_light(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The 8-bit sRGB value of a light, the inverse of [`srgb_to_light`].
+fn light_to_srgb(v: f32) -> u8 {
+    let v = if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round() as u8
 }
 
 /// A render target as its PBE describes it.
@@ -1138,6 +1274,7 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         linear_layer_stride,
         meta,
         alpha_plane,
+        resolve: None,
     };
     let mut target = Target {
         index,
@@ -1167,15 +1304,24 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
     }
     target.check_size().map_err(name)?;
     if layout_field == pbe::INTERCHANGE {
+        // The end of the last plane: the span of the target is that of its
+        // texels of four half floats, which reaches past the two planes of
+        // G162 into the memory behind them (G447).
+        let end = target
+            .planes()
+            .iter()
+            .map(|p| p.address + p.span() as u64)
+            .max()
+            .unwrap_or(address);
         let surface = super::interchange::Surface {
             address,
-            bytes: target.span() as u64,
+            bytes: end - address,
             sides: (image_width, image_height),
             rows: planes || target.layout != Layout::GpuTiled,
         };
         super::interchange::surface(surface, "a render target");
     } else {
-        super::interchange::reader(address, layout_field.into(), "a render target");
+        super::interchange::writer(address, layout_field.into(), "a render target");
     }
     Ok(target)
 }
@@ -1252,6 +1398,78 @@ impl Target {
         }
     }
 
+    /// The samples of a pixel of the target in the tile.
+    pub fn tile_samples(&self) -> u32 {
+        self.view.resolve.unwrap_or(self.view.samples)
+    }
+
+    /// The target, an image of one sample, as what the `samples` samples of
+    /// the render pass are resolved into (G445), or why it is none.
+    pub fn resolving(mut self, samples: u32) -> Result<Target, String> {
+        let name = |what: &str| format!("render target {}: {what} (G445)", self.index);
+        if self.view.samples != 1 {
+            return Err(name("a resolve into an image of several samples"));
+        }
+        if Mean::of(self.format).is_none() {
+            return Err(name(&format!(
+                "a resolve of {:?}, whose mean no run showed",
+                self.format
+            )));
+        }
+        self.view.resolve = Some(samples);
+        if self.attachment().packed_size() > MAX_TARGET_BYTES {
+            return Err(name("its samples pass the bytes of one target (GR8)"));
+        }
+        Ok(self)
+    }
+
+    /// What the render pass draws into: the target, or for one that takes a
+    /// resolve an image of all the samples, which guest memory does not hold.
+    pub fn attachment(&self) -> Target {
+        let Some(samples) = self.view.resolve else {
+            return *self;
+        };
+        Target {
+            view: View {
+                samples,
+                layers: self.view.layers,
+                resolve: self.view.resolve,
+                ..View::PLAIN
+            },
+            ..*self
+        }
+    }
+
+    /// The packed form of the target from that of its [`Target::attachment`]:
+    /// the mean of each pixel's samples (G445, mark TR). An sRGB colour is
+    /// averaged as light, not as its encoding, which is how Vulkan resolves
+    /// one. The rounding of the chip is not known.
+    pub fn resolved(&self, packed: &[u8]) -> Vec<u8> {
+        let (Some(samples), Some(mean)) = (self.view.resolve, Mean::of(self.format)) else {
+            return packed.to_vec();
+        };
+        let bytes = self.format.host_bytes();
+        let mut out = Vec::with_capacity(packed.len() / samples as usize);
+        for pixel in packed.chunks_exact(bytes * samples as usize) {
+            mean.push(pixel, bytes, &mut out);
+        }
+        out
+    }
+
+    /// Copy the pixels of the first `layers` layers inside `extent` from one
+    /// packed form of the target into another.
+    pub fn copy_area(&self, from: &[u8], extent: (u32, u32), layers: u32, to: &mut [u8]) {
+        let element = self.host_element();
+        let row = self.width as usize * element;
+        let run = extent.0.min(self.width) as usize * element;
+        for z in 0..layers.min(self.view.layers) as usize {
+            for y in 0..extent.1.min(self.height) as usize {
+                let at = (z * self.height as usize + y) * row;
+                to[at..at + run].copy_from_slice(&from[at..at + run]);
+            }
+        }
+    }
+
     /// Whether the target is the one level, layer and sample of GZ5, in
     /// the layout GZ5 computes ([`tile`]).
     fn is_plain(&self) -> bool {
@@ -1314,6 +1532,11 @@ impl Target {
     /// side (`ail_get_block_size_B`).
     fn element(&self) -> usize {
         self.format.bytes() * self.view.samples as usize
+    }
+
+    /// The bytes of a pixel's samples in the packed form on the host.
+    fn host_element(&self) -> usize {
+        self.format.host_bytes() * self.view.samples as usize
     }
 
     /// The image's layout from the view's first layer (GZ10's
@@ -1414,7 +1637,7 @@ impl Target {
     /// of the view, the rows of the level, each pixel its samples side by
     /// side. What the render pass reads back.
     pub fn packed_size(&self) -> usize {
-        self.width as usize * self.height as usize * self.view.layers as usize * self.element()
+        self.width as usize * self.height as usize * self.view.layers as usize * self.host_element()
     }
 
     /// The bytes of the image in guest memory, from its address.
@@ -1499,7 +1722,7 @@ impl Target {
     /// once (card #2989).
     fn each_row(&self, mut f: impl FnMut(usize, usize, &[usize])) {
         let element = self.element();
-        let row = self.width as usize * element;
+        let row = self.width as usize * self.host_element();
         let tree = (!self.is_plain()).then(|| self.tree().expect("checked by decode_pbe"));
         // The tile, the elements that a row of tiles covers, and where the
         // level is in its layer.
@@ -1544,10 +1767,11 @@ impl Target {
     /// every other level stay as they were (GD6).
     pub fn store(&self, packed: &[u8], guest: &mut [u8]) {
         let element = self.element();
-        let bytes = self.width as usize * element;
-        let mut row = vec![0u8; bytes];
+        let bytes = self.width as usize * self.host_element();
+        let mut row = Vec::with_capacity(bytes);
         self.each_row(|p, g, columns| {
-            row.copy_from_slice(&packed[p..p + bytes]);
+            row.clear();
+            row.extend_from_slice(&packed[p..p + bytes]);
             self.format.to_guest(&mut row);
             miptree::scatter_row(element as u32, &row, columns, &mut guest[g..]);
         });
@@ -1558,11 +1782,12 @@ impl Target {
     pub fn load(&self, guest: &[u8], packed: &mut [u8]) {
         let element = self.element();
         let bytes = self.width as usize * element;
-        let mut row = vec![0u8; bytes];
+        let mut row = Vec::with_capacity(bytes);
         self.each_row(|p, g, columns| {
+            row.resize(bytes, 0);
             miptree::gather_row(element as u32, &guest[g..], columns, &mut row);
             self.format.to_host(&mut row);
-            packed[p..p + bytes].copy_from_slice(&row);
+            packed[p..p + row.len()].copy_from_slice(&row);
         });
     }
 
@@ -1593,10 +1818,11 @@ impl Target {
     /// a tile of the rendered level marked uncompressed, or zero as fresh
     /// metadata is, holds its texels plainly; a tile whose every subtile is
     /// solid holds one colour, eight copies of it at its start, which fill
-    /// the tile. GZ28l (F10, the rule of GZ28j): a tile in any other mode
-    /// is memory the image never wrote, as the model writes only those
-    /// two, whose texels Vulkan leaves undefined, so it is loaded as a
-    /// plain one and counted, for the caller to log. GZ33j (C7 of GZ33c):
+    /// the tile. G449: a packed tile's subtiles are put to their places
+    /// ([`miptree::unpack_tile`]). GZ28l (F10, the rule of GZ28j): a tile in
+    /// any other mode is memory the image never wrote, whose texels Vulkan
+    /// leaves undefined, so it is loaded as a plain one and counted, for the
+    /// caller to log. GZ33j (C7 of GZ33c):
     /// so is a solid tile whose copies differ, which neither Mesa's clear
     /// nor the model writes: a buffer the guest's allocator gave again,
     /// whose old metadata calls the tile solid over values written since.
@@ -1619,7 +1845,7 @@ impl Target {
         let plain = miptree::uncompressed_tile_word(bytes as u32).expect("checked by Miptree::new");
         let solid = solid_tile_word(bytes as u32).expect("checked by Miptree::new");
         let tree = self.tree()?;
-        let element = self.element();
+        let (element, out) = (self.element(), self.host_element());
         let (sx, sy) = self.sample_stretch();
         let (pw, ph) = (16 / sx, 16 / sy);
         for z in 0..self.view.layers {
@@ -1637,12 +1863,34 @@ impl Target {
                     if word == 0 || word == plain {
                         continue;
                     }
-                    if word != solid {
-                        found.undefined += 1;
-                        continue;
-                    }
                     let (x0, y0) = (tx * pw, ty * ph);
                     let from = tree.offset(self.view.level, z, x0, y0) as usize;
+                    if word != solid {
+                        // G449: a packed tile, its subtiles to their places.
+                        let mut tile = guest
+                            .get(from..from + miptree::tile_bytes(bytes as u32))
+                            .filter(|_| self.view.samples == 1)
+                            .map(<[u8]>::to_vec)
+                            .unwrap_or_default();
+                        if tile.is_empty() || !miptree::unpack_tile(&mut tile, word, bytes as u32) {
+                            found.undefined += 1;
+                            continue;
+                        }
+                        // The host's texel can be wider than the guest's (G461).
+                        let mut pixel = Vec::with_capacity(out);
+                        for y in y0..(y0 + ph).min(self.height) {
+                            for x in x0..(x0 + pw).min(self.width) {
+                                let to = ((z * self.height + y) * self.width + x) as usize * out;
+                                let own = tree.offset(self.view.level, z, x, y) as usize - from;
+                                pixel.clear();
+                                pixel.extend_from_slice(&tile[own..own + bytes]);
+                                self.format.to_host(&mut pixel);
+                                packed[to..to + out].copy_from_slice(&pixel);
+                            }
+                        }
+                        found.solid += 1;
+                        continue;
+                    }
                     let copies = guest.get(from..from + 8 * element).ok_or_else(|| {
                         format!("render target {}: a solid tile past the image", self.index)
                     })?;
@@ -1654,8 +1902,8 @@ impl Target {
                     self.format.to_host(&mut colour);
                     for y in y0..(y0 + ph).min(self.height) {
                         for x in x0..(x0 + pw).min(self.width) {
-                            let at = ((z * self.height + y) * self.width + x) as usize * element;
-                            for s in packed[at..at + element].chunks_exact_mut(bytes) {
+                            let at = ((z * self.height + y) * self.width + x) as usize * out;
+                            for s in packed[at..at + out].chunks_exact_mut(colour.len()) {
                                 s.copy_from_slice(&colour);
                             }
                         }

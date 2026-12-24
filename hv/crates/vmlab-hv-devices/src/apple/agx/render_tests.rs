@@ -1383,6 +1383,33 @@ fn a_clear_of_a_target_of_the_wide_extended_range_format_arrives_as_its_numbers(
     }
 }
 
+/// G461 (card #3036), mark D for the raw halves of the clear: the same clear
+/// into a target of the 32-bit extended range format. The alpha has no place
+/// in it, and the padding is ones.
+#[test]
+fn a_clear_of_a_target_of_the_32_bit_extended_range_format_arrives_as_its_numbers() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 4 };
+    let (channels, bgra) = (values::R10G10B10A2, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // The numbers of the wide format's test, blue in the low bits.
+    let expected = (554 | 894 << 20 | 3u32 << 30).to_le_bytes();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = LINEAR + u64::from((y * WIDTH + x) * 4);
+            assert_eq!(read(&scene, at, 4), expected, "({x}, {y})");
+        }
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:
@@ -1876,6 +1903,7 @@ fn an_end_of_tile_program_that_is_not_the_store_is_refused() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let linear = Target {
         index: 0,
@@ -2029,6 +2057,7 @@ fn the_generic_end_of_tile_program_stores_both_targets_from_offsets_it_loads() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     let linear = Target {
         index: 0,
@@ -2116,6 +2145,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             multisamplectl: 0,
             oclqry_base: 0,
             tile_size: None,
+            samples: 1,
         };
         // Render target 1 is stored at offset 8; render target 0, which
         // the program clears or loads at offset 0, is not stored.
@@ -2231,6 +2261,7 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         multisamplectl: 0,
         oclqry_base: 0,
         tile_size: None,
+        samples: 1,
     };
     // Render target 2 is the one stored, at offset 8.
     let stored = Target {
@@ -2633,6 +2664,88 @@ fn a_multisampled_render_pass_clears_and_loads_every_sample() {
     }
 }
 
+/// The scene of one triangle in a render pass of 4 samples (G445): render
+/// target 0 is [`ms_target`] of `samples` samples, and the end-of-tile
+/// program is Mesa's store of as many. With 1 the target takes the resolve.
+fn resolve_scene(samples: u32) -> Scene {
+    let triangle = [[-1.0, -1.0], [-0.3, -1.0], [-1.0, 0.2]];
+    let scene = triangle_scene(&triangle, false, [0, 0, 32, 32]);
+    ms_programs(&scene, "clear", samples, 4);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::WIDTH, 32);
+    scene.kwrite32(params + layout::fragment::HEIGHT, 32);
+    // The log2 of the samples, as the kernel driver writes them.
+    scene.kwrite32(params + layout::fragment::UTILE_CONFIG, 2);
+    scene.kwrite64(
+        params + layout::fragment::PPP_MULTISAMPLECTL,
+        target::default_sample_locations(4).unwrap(),
+    );
+    scene
+}
+
+/// G445 (card #3028) on the host: a render pass of 4 samples stored into an
+/// image of one sample leaves there the mean of each pixel's samples. The
+/// same draw into a target of 4 samples gives the samples, and pixels on the
+/// triangle's edge have samples of both colours.
+#[test]
+fn a_pass_of_several_samples_is_resolved_into_a_target_of_one() {
+    let (all, one) = (resolve_scene(4), resolve_scene(1));
+    let (Some(notes), Some(resolved)) = (run_ms(&all, 4), run_ms(&one, 4)) else {
+        return;
+    };
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(resolved.is_empty(), "{resolved:?}");
+    let (samples, _) = layered_pixels(&all, &ms_target(4));
+    let (pixels, _) = layered_pixels(&one, &ms_target(1));
+    assert_eq!(samples.len(), 4 * pixels.len());
+    let mut edges = 0;
+    for (n, (four, got)) in samples.as_chunks::<4>().0.iter().zip(&pixels).enumerate() {
+        edges += u32::from(four.iter().any(|s| s != &four[0]));
+        for c in 0..4 {
+            let sum: u32 = four.iter().map(|s| u32::from(s[c])).sum();
+            assert_eq!(
+                u32::from(got[c]),
+                (sum + 2) / 4,
+                "pixel {n}: {four:?} {got:?}"
+            );
+        }
+    }
+    assert!(edges > 4, "{edges} pixels on the edge");
+}
+
+/// G445 on the host: a render pass smaller than its resolve target changes
+/// only the pixels it covers. The others keep the bytes that guest memory
+/// held, and the covered ones are those of the full pass.
+#[test]
+fn a_resolve_keeps_the_pixels_outside_the_render_pass() {
+    let (full, part) = (resolve_scene(1), resolve_scene(1));
+    let (width, height) = (20u32, 12u32);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    part.kwrite32(params + layout::fragment::WIDTH, width);
+    part.kwrite32(params + layout::fragment::HEIGHT, height);
+    let image = ms_target(1);
+    let mut span = read(&part, image.address, image.span());
+    let held: Vec<u8> = (0..image.height)
+        .flat_map(|y| (0..image.width).flat_map(move |x| sample_pattern(x, y, 0)))
+        .collect();
+    image.store(&held, &mut span);
+    write_pages(&part, image.address, &span);
+    let (Some(a), Some(b)) = (run_ms(&full, 4), run_ms(&part, 4)) else {
+        return;
+    };
+    assert!(a.is_empty() && b.is_empty(), "{a:?} {b:?}");
+    let (whole, _) = layered_pixels(&full, &image);
+    let (pixels, _) = layered_pixels(&part, &image);
+    for (n, got) in pixels.iter().enumerate() {
+        let (x, y) = (n as u32 % image.width, n as u32 / image.width);
+        if x < width && y < height {
+            assert_eq!(got, &whole[n], "pixel {x},{y} inside the pass");
+        } else {
+            assert_eq!(got, &held[n * 4..n * 4 + 4], "pixel {x},{y} outside it");
+        }
+    }
+}
+
 /// The layered multisampled render target of GZ26b2d: [`layered_target`]
 /// of 3 layers, of `samples` samples.
 fn layered_ms_target(samples: u32) -> Target {
@@ -2779,6 +2892,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
             multisamplectl: 0,
             oclqry_base: 0,
             tile_size: None,
+            samples: 1,
         }),
         sampler_heap: 0,
         sampler_count: 0,
@@ -7633,6 +7747,20 @@ fn a_read_of_a_place_written_in_another_layout_is_refused_by_name() {
     assert_eq!(read(&scene, LINEAR, 4), before);
 }
 
+/// N1 of the review of card #3028: a draw's fragment shader whose tile store
+/// a register places (bit 23 of `st_tile`, G473) is refused by name, with
+/// nothing written.
+#[test]
+fn a_draw_whose_tile_store_a_register_places_is_refused_by_name() {
+    let scene = layer_scene(&["480c0000", "49100084f8fc0003", "09108004f0fc0003", "8800"]);
+    let before = read(&scene, LINEAR, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let notes = run_job_to(&scene, &mut renderer, false);
+    let why = "a tile store placed by a register in a draw's fragment shader (G473)";
+    assert!(notes.iter().any(|n| n.contains(why)), "{notes:?}");
+    assert_eq!(read(&scene, LINEAR, 4), before);
+}
+
 /// G376: the places of a pass keep one render target number each, whatever
 /// program names them first, and a read is right only of bytes last written
 /// in its layout and at its offset, outside every stored target.
@@ -7659,6 +7787,7 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
         bytes,
         reads,
         writes: !reads,
+        mixed: false,
     };
     let mut places = Vec::new();
     let mut map = |accesses: &[TileAccess]| {
@@ -7688,6 +7817,52 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
     follow(small(12, true)).unwrap();
     let e = follow(small(2, true)).unwrap_err();
     assert!(e.contains("inside render target 1"), "{e}");
+}
+
+/// N2 of the review of #3018 (card #3028): one program writes an offset that
+/// is not stored in two layouts and does not read it. It is taken, but
+/// neither it nor a later draw may read the offset, in either layout. The
+/// programs are the words of [`layer_scene`]'s tests: `st_tile` at offset 8
+/// as `u8norm` and as `f16`, then `ld_tile` there.
+#[test]
+fn a_place_that_one_program_wrote_in_two_layouts_is_not_read() {
+    use background::{Contents, TileKind, unstored_accesses};
+    let (small, half) = ("09100084f0fc0003", "09100083f0fc0003");
+    let (read_small, read_half) = ("49100084f8fc0003", "49100083f8fc0003");
+    let tile = target::Tilebuffer::default();
+    let accesses = |words: &[&str]| {
+        let hex = [words.concat().as_str(), "8800"].concat();
+        let code: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        unstored_accesses(&program, &tile)
+    };
+    let both = accesses(&[small, half]).unwrap();
+    assert_eq!(both.len(), 1);
+    assert!(both[0].mixed && both[0].writes && !both[0].reads);
+    assert_eq!((both[0].kind, both[0].bytes), (TileKind::Unorm8, 8));
+    for (read, kind) in [(read_small, "Unorm8"), (read_half, "Half")] {
+        let mut contents = Contents::default();
+        contents.follow(&both, &[], &tile).unwrap();
+        let why = contents
+            .follow(&accesses(&[read]).unwrap(), &[], &tile)
+            .unwrap_err();
+        let want = format!("offset 8 as {kind}, whose bytes");
+        assert!(why.contains(&want), "{why}");
+        assert!(why.contains("and in another layout"), "{why}");
+        // A later write in one layout makes the place whole again.
+        let again = if kind == "Half" { half } else { small };
+        contents
+            .follow(&accesses(&[again]).unwrap(), &[], &tile)
+            .unwrap();
+        contents
+            .follow(&accesses(&[read]).unwrap(), &[], &tile)
+            .unwrap();
+        // Its own read after both writes.
+        assert!(accesses(&[small, half, read]).is_err());
+    }
 }
 
 /// The triangle scene's stream with the PPP record of its state written
@@ -7990,6 +8165,8 @@ fn a_draw_that_a_kernel_writes_is_read_after_the_kernel_and_never_kept_by_its_ad
 const SPILLED: u64 = TILED;
 const SPILLED_STRIDE: u32 = 4 * WIDTH;
 const SPILL_TABLE: u64 = USC_PAGE + 0x2c00;
+/// The words of each draw's fragment program, 0x40 bytes apart.
+const SPILL_WORDS: u64 = USC_PAGE + 0x2e00;
 const SPILL_PBE_AT: u64 = (2 * 7 + 1) * 24;
 
 /// A fragment program that writes only the spilled attachment 7, its
@@ -8148,7 +8325,7 @@ fn spill_scene_of(draws: &[SpillDraw], fs_code: &[u8], pbe: &[u8]) -> Scene {
             u[at..at + 4].copy_from_slice(&c.to_le_bytes());
         }
         write(uniforms, &u);
-        let words = FS_WORDS + 0x40 * n as u64;
+        let words = SPILL_WORDS + 0x40 * n as u64;
         write(
             words,
             &program_words(
@@ -8291,6 +8468,95 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
                 );
             }
         }
+    }
+}
+
+/// G448 (card #3028): a draw samples an image that an earlier draw of its
+/// pass stored by address, and sees that store and no later one, as on the
+/// M1, where the texture is the memory. In one pass a triangle stores red,
+/// two triangles over the framebuffer copy the image to the target, the
+/// whole image is stored blue, and the left half is copied again. The
+/// right half of the target is red in the triangle and what memory held
+/// before the pass outside it, the left half is blue. The same with guest
+/// RAM imported and with GD4's fallback.
+#[test]
+fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
+    use super::miptree::Tiling;
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const SET: u64 = MS_TEXELS;
+    let quad = |right: f32| {
+        vec![
+            [-1.0, -1.0],
+            [right, -1.0],
+            [-1.0, 1.0],
+            [right, -1.0],
+            [right, 1.0],
+            [-1.0, 1.0],
+        ]
+    };
+    let triangle = vec![[-0.9, -0.9], [0.9, -0.9], [0.0, 0.9]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let scene = spill_scene_of(
+            &[
+                (triangle.clone(), RED, None),
+                (quad(1.0), RED, None),
+                (quad(1.0), BLUE, None),
+                (quad(0.0), RED, None),
+            ],
+            &spill_fs_code(),
+            &spill_pbe(),
+        );
+        let write = |va: u64, bytes: &[u8]| {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(more_phys(va)))
+                .unwrap();
+        };
+        // The stored image as a texture, and the program that copies it.
+        let mut t = ms_texture(1);
+        t.address = SPILLED;
+        t.shape.tiling = Tiling::Linear;
+        t.shape.width = WIDTH;
+        t.shape.height = HEIGHT;
+        t.shape.linear_stride = SPILLED_STRIDE;
+        write(SET, &super::texture::encode_texture(&t));
+        let mut u = [0u8; 64];
+        u[32..40].copy_from_slice(&SET.to_le_bytes());
+        write(PICK_UNIFORMS, &u);
+        let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+        main.extend(FETCH_2D);
+        write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+        for n in [1, 3] {
+            write(
+                SPILL_WORDS + 0x40 * n,
+                &program_words(
+                    &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+                    PICK_CODE,
+                    0x100,
+                    Some(0),
+                ),
+            );
+        }
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+        for (x, y, want) in [(0.3, -0.5, RED), (-0.3, -0.5, BLUE), (-0.9, 0.8, BLUE)] {
+            let (x, y) = at(x, y);
+            let got = pixel_at(&scene, x, y);
+            assert!(near(got, want), "{mode:?}, ({x}, {y}): {got:?}");
+        }
+        let (x, y) = at(0.9, 0.8);
+        assert_eq!(pixel_at(&scene, x, y), [0xee; 4], "{mode:?}, ({x}, {y})");
     }
 }
 

@@ -334,6 +334,11 @@ pub mod map {
     /// STREAMS_ENABLE, as for `dart-sio` (stop Y2 of MC6y).
     pub const PMP_DART: &str = "dart-pmp";
     pub const PMP_STREAM: usize = 0;
+    /// The DART of the SEP and the stream of the buffers that the control
+    /// endpoint sets up (card #3037, TR). It is enabled from power-on as that
+    /// of `dart-pmp` is.
+    pub const SEP_DART: &str = "dart-sep";
+    pub const SEP_STREAM: usize = 0;
     /// The frequency control of the E and the P cluster, from the base that
     /// m1n1 uses (`src/cpufreq.c`); Linux's nodes are 0x20000 above.
     pub const CPUFREQ: [u64; 2] = [0x2_10e0_0000, 0x2_11e0_0000];
@@ -4698,6 +4703,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             if name == map::PMP_DART {
                 dart.set_streams_enabled_at_power_on(1 << map::PMP_STREAM);
             }
+            if name == map::SEP_DART {
+                dart.set_streams_enabled_at_power_on(1 << map::SEP_STREAM);
+            }
             if map::IDLE_DART_PROTECTED.contains(&name) {
                 dart.set_access_region_protection();
             }
@@ -4722,6 +4730,19 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             }
             if name == map::PMP_DART {
                 pmp_dart = Some(dart.clone());
+            }
+            // The buffers of the SEP's key store (card #3044), through the
+            // tables as they are at each access.
+            if name == map::SEP_DART {
+                let (from, to) = (dart.clone(), dart.clone());
+                sep.lock().set_memory(
+                    Arc::new(move |iova, bytes: &mut [u8]| {
+                        from.lock().dma_read(map::SEP_STREAM, iova, bytes)
+                    }),
+                    Arc::new(move |iova, bytes: &[u8]| {
+                        to.lock().dma_write(map::SEP_STREAM, iova, bytes)
+                    }),
+                );
             }
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
@@ -5045,7 +5066,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             sart.clone(),
         )
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
-        .with_recorder(ans::recorder::Recorder::from_env());
+        .with_recorder(Some(ans::recorder::Recorder::from_env()));
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));

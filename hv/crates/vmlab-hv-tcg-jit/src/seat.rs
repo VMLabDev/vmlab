@@ -134,6 +134,7 @@ impl Seat {
                 refund: 0,
                 user_reads: crate::tlb::EMPTY_TABLE.as_ptr(),
                 user_writes: crate::tlb::EMPTY_TABLE.as_ptr(),
+                jump_salt: 0,
             }),
         }
     }
@@ -169,6 +170,7 @@ impl Seat {
                 refund,
                 user_reads,
                 user_writes,
+                jump_salt,
             } = fresh;
             addr_of_mut!((*context).thunk).write(thunk);
             addr_of_mut!((*context).env).write(env);
@@ -183,6 +185,7 @@ impl Seat {
             addr_of_mut!((*context).refund).write(refund);
             addr_of_mut!((*context).user_reads).write(user_reads);
             addr_of_mut!((*context).user_writes).write(user_writes);
+            addr_of_mut!((*context).jump_salt).write(jump_salt);
             budget(context).store(fresh_budget, Ordering::Release);
         }
     }
@@ -272,6 +275,7 @@ mod tests {
             refund: 0,
             user_reads: crate::tlb::EMPTY_TABLE.as_ptr(),
             user_writes: crate::tlb::EMPTY_TABLE.as_ptr(),
+            jump_salt: 0,
         }
     }
 }

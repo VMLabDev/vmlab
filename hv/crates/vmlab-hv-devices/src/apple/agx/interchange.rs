@@ -16,6 +16,15 @@
 //! kept as rows, and two of layout 3 of the same address and sides of which
 //! one is rows and the other GPU-tiled. Their pictures are wrong.
 //!
+//! A render target or a written image of another layout in a surface is no
+//! reader: the guest gave the memory to another surface, and what the GPU
+//! writes there replaces the bytes of the first ([`writer`], G447, card
+//! #3028). The surface is forgotten, so what reads the memory after that is
+//! no reader of it either. A pass that first loads such a surface into the
+//! tile is taken for reuse too, and the count of these says so in the log.
+//! A reader can be such reuse too, when the write was not seen: in c3028g1
+//! the icons of the Dock lay in the memory of an older image of 1024 by 768.
+//!
 //! The spans are VAs of GPU contexts, kept without their context (the
 //! decoders do not know it): a reader of another context at the same VA
 //! is counted too, which errs toward showing.
@@ -37,6 +46,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         rows: 0,
         readers: 0,
         split: 0,
+        reused: 0,
     },
     surfaces: VecDeque::new(),
 });
@@ -62,14 +72,16 @@ impl Surface {
 }
 
 /// The counts so far: the descriptors of layout 3 decoded, those of them
-/// kept as rows, the readers of another layout in one of their spans, and
-/// the descriptors of layout 3 that do not agree with an earlier one.
+/// kept as rows, the readers of another layout in one of their spans, the
+/// descriptors of layout 3 that do not agree with an earlier one, and the
+/// writers of another layout that took the memory of one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub surfaces: u64,
     pub rows: u64,
     pub readers: u64,
     pub split: u64,
+    pub reused: u64,
 }
 
 fn logged(n: u64) -> bool {
@@ -160,8 +172,30 @@ pub fn reader(address: u64, layout: u64, what: &str) -> bool {
     drop(s);
     if logged(n) {
         log::warn!(
-            "agx: {what} of layout {layout} at {address:#x} reads a surface of layout 3 that the model keeps as {}: its picture is wrong (TR, G22): {n} so far",
+            "agx: {what} of layout {layout} at {address:#x} lies in a surface of layout 3 that the model keeps as {}: its picture is wrong if the memory still holds that surface, and right if the guest gave it to another image since (TR, G22, G447): {n} so far",
             form(rows)
+        );
+    }
+    true
+}
+
+/// A descriptor of `layout`, not 3, that the GPU writes through, whose
+/// first layer is at `address`, as `what` names it: the surfaces of layout 3
+/// that hold the address are forgotten, as their memory has another use now
+/// (G447). Whether one was forgotten.
+pub fn writer(address: u64, layout: u64, what: &str) -> bool {
+    let mut s = state();
+    let before = s.surfaces.len();
+    s.surfaces.retain(|k| !k.holds(address));
+    if s.surfaces.len() == before {
+        return false;
+    }
+    s.counts.reused += 1;
+    let n = s.counts.reused;
+    drop(s);
+    if logged(n) {
+        log::info!(
+            "agx: {what} of layout {layout} at {address:#x} takes the memory of a surface of layout 3, which the model forgets (G447): {n} so far"
         );
     }
     true
