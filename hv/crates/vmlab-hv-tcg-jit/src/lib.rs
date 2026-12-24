@@ -35,7 +35,8 @@
 //! (`link`). The JIT keeps the jumps that were linked to each block
 //! (`links`), and `unlink_to` and `unlink_all` set them back to their
 //! stubs. Each of these is one store of four bytes inside eight aligned
-//! bytes (`Jit::align_jumps`, card #3130). `retire_links` and `unlink_some` do the work of `unlink_all` a
+//! bytes (`Jit::align_jumps`, card #3130).
+//! `retire_links` and `unlink_some` do the work of `unlink_all` a
 //! few links at a time, for an owner whose blocks stay whole until each is
 //! unlinked by itself (`drop_links`, card #2967). Every other
 //! exit looks its target up in the jump cache of the CPU (H6): an entry is

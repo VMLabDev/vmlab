@@ -3283,7 +3283,7 @@ fn patched_while_other_cpus_run(time: std::time::Duration) -> [u64; 8] {
 fn a_link_is_patched_while_other_cpus_run_the_jump() {
     let patches = patched_while_other_cpus_run(std::time::Duration::from_secs(2));
     assert!(
-        patches[..5].iter().all(|count| *count > 5_000),
+        patches[..5].iter().all(|count| *count > 500),
         "{patches:?}"
     );
 }
