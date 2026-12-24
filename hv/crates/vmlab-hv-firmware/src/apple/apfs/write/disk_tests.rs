@@ -26,8 +26,7 @@ use super::content::{
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, BootVolumeError, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME,
     ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME,
-    SECTOR,
-    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
+    SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
     root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
