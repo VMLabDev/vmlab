@@ -1357,6 +1357,68 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
     }
 }
 
+/// G523 (card #3046): a sample of unnormalised coordinates in an array or a 3D
+/// image is one at the coordinates over the size of the base level, the layer
+/// as it is, and the interface says so of the sampler. In a 2D image, and
+/// through another sampler, the coordinates stay. One sampler for both kinds of
+/// view is refused, and so is the sparse form. The word is the one above with
+/// its `dim` (bits 40 to 42) made another.
+#[test]
+fn a_sample_of_unnormalised_coordinates_in_an_array_or_3d_is_over_the_size() {
+    // `ldimm r0, 4.0`, `r1, 6.0` and `r2`, which is 2.0 or the layer 1.
+    const AT: [&str; 2] = ["620100008040", "62050000c040"];
+    let run = |main: &[&str], pixel: bool| {
+        let program = from_parts(&hex(&[main, &["8800"]].concat()), None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, Class::Float), (1, Class::Float)],
+            samples: 1,
+            pixel_samplers: if pixel { vec![1] } else { Vec::new() },
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    for (smpf, r2, pixel, want) in [
+        ("3101400000630f01", "620901000000", true, [0.25, 0.5, 1.0]),
+        ("3101400000650f01", "620900000040", true, [0.25, 0.5, 0.25]),
+        ("3101400000650f01", "620900000040", false, [4.0, 6.0, 2.0]),
+    ] {
+        let t = run(&[AT[0], AT[1], r2, smpf], pixel).unwrap();
+        let s = t.interface.samplers[0];
+        assert_eq!((s.divided, s.plain_2d), (pixel, false));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let sample = |s: &exec::Sample| {
+            if s.kind == exec::SampleKind::Size {
+                assert_eq!(s.level, Some(0));
+                return [16, 12, 8, 0];
+            }
+            asked.borrow_mut().push(s.coord.clone());
+            [0; 4]
+        };
+        let env = exec::Env {
+            frag_coord: [0.5, 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0; 64],
+            fetch: &|_, _, _, _| [0; 4],
+            read: &|_, _, _, _| [0; 4],
+            inputs: &exec::no_inputs,
+            sample: &sample,
+            vertex: [0; 2],
+            push: &[0; 16],
+            memory: &exec::no_memory,
+        };
+        exec::run(&t.spirv, &env).unwrap();
+        assert_eq!(asked.into_inner(), [want.to_vec()], "{smpf}");
+    }
+    let flat = run(&["3101400000620f01"], true).unwrap();
+    assert!(!flat.interface.samplers[0].divided);
+    // The second word samples ts1, in 2D.
+    let why = run(&["3101400000630f01", "3101400001620f01"], true).unwrap_err();
+    assert!(why.contains("views of two kinds"), "{why}");
+    let why = run(&["3181400000630f0140000000"], true).unwrap_err();
+    assert!(why.contains("divided coordinates"), "{why}");
+}
+
 /// Card #2929 (GPU YC15): the draw of G41 has one sample at `auto_lod`
 /// through a sampler of unnormalised coordinates and no jump. A program of
 /// our own of that shape ends on the executor, under its budget of steps:

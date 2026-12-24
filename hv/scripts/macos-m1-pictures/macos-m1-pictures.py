@@ -89,7 +89,7 @@ LIMITS = [
      "two roundings: the arithmetic in half floats and the conversion"),
     ("slope", 0, 1 / 64, "a difference of neighbours, times 16, so an error of the interpolation counts 16 times"),
     ("curve", 0, 1 / 256, "pow() is not exact in either GPU"),
-    ("blur_|mips|yuv_|colour_matrix|rounded|shadow", 3, 1 / 256,
+    ("blur_|texels_|mips|yuv_|colour_matrix|rounded|shadow", 3, 1 / 256,
      "filter weights have 8 bits in both GPUs and are rounded each in its own way, and a blur has five passes"),
     ("ca_", 3, 1 / 128, "passes of Core Animation: a blend, an edge that is smoothed, or a blur, as above"),
 ]

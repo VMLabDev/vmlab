@@ -130,6 +130,14 @@ fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4
 fragment half4 f_keep_mix(V v [[stage_in]], half4 d [[color(0)]], texture2d<half> t [[texture(0)]]) { half4 s = t.sample(lin, v.uv) * 0.5h; return half4(0.125h, s.g, s.b, s.a) + d * (1 - s.a); }
 fragment half4 f_keep_alpha(V v [[stage_in]], half4 d [[color(0)]], constant half4 &c [[buffer(0)]]) { half a = half(v.uv.y) * c.a; return half4(0, 0, a, a) + d * (1 - a); }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
+// Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
+constexpr sampler texels(coord::pixel, filter::linear, address::clamp_to_edge);
+kernel void k_texels_array(texture2d<half, access::write> o [[texture(0)]], texture2d_array<half> t [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(t.sample(texels, float2(p) * float2(0.28125, 0.21875) - 0.5, p.x / 16 + p.y / 32), p);
+}
+kernel void k_texels_3d(texture2d<half, access::write> o [[texture(0)]], texture3d<half> t [[texture(1)]], uint2 p [[thread_position_in_grid]]) {
+  o.write(t.sample(texels, float3(float2(p) * float2(0.28125, 0.21875) - 0.5, (p.x + p.y) * 0.0703125 - 0.25)), p);
+}
 kernel void k_float(texture2d<float, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
   o.write(float4(p.x * 0.01571 + 0.0003, p.y * 0.01571 + 0.0003, (p.x + p.y * 64) * 0.000243, 1 - p.x * 0.0123) * 0.913, p);
 }
@@ -371,6 +379,19 @@ for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba1
   return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);
 };
 S.kernel_block_part = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_block_part", [t], { block: [16, 32], threads: [9, 18] })); return read(t, "rgba16f", 64, 64); };
+// Eight pictures of 16 by 12, as an array and as one 3D picture, with another value in each channel of each texel
+for (const [k, type] of [["array", 3], ["3d", 7]]) S["texels_" + k] = () => {
+  const [w, h, n] = [16, 12, 8], d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F.rgba8, w, h, false);
+  d.textureType = type; d.storageMode = 0; d.usage = 1; if (type == 7) d.depth = n; else d.arrayLength = n;
+  const t = dev.newTextureWithDescriptor(d), b = new Uint8Array(w * h * n * 4), o = shared("rgba16f", 64);
+  for (let i = 0; i < b.length; i += 4) { const j = i >> 2, x = j % w, y = (j / w | 0) % h, z = j / (w * h) | 0; b.set([x * 16 + z, y * 20 + z * 4, z * 32 + (x ^ y), 255 - ((x * 7 + y * 5 + z * 3) & 127)], i); }
+  const all = type == 7 ? [[0, n]] : Array.from({ length: n }, (_, i) => [i, 1]);
+  for (const [z, deep] of all) {
+    const part = data(b.slice(z * w * h * 4, (z + deep) * w * h * 4));
+    send(t, "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", [u64(0, 0, 0, w, h, deep), u64(0), u64(z), pointer(part.bytes), u64(w * 4), u64(w * h * 4)]);
+  }
+  commands(c => compute(c, "k_texels_" + k, [o, t])); return read(o, "rgba16f", 64, 64);
+};
 // One picture of an array of 64, read through a view of a single picture. Each picture of the array has another colour
 for (const f of ["bgra8", "rgba16f"]) S["view_of_array_" + f] = () => {
   const t = texture(f, 64, 64, { layers: 64, usage: 21 }), out = shared("rgba16f", 64);

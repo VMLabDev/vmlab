@@ -9950,7 +9950,11 @@ fn unnormalised_coordinates_at_an_implicit_level_read_the_texel_they_name() {
 /// whole framebuffer. The program is [`lod_main`]'s with its scale 1 for
 /// 0.5 and Mesa's `smpf` at `auto_lod`; the texture is R8, linear, of
 /// `size`, each texel another value than its neighbours.
-fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(u32, u32) -> u8) {
+fn pixel_strip_scene(
+    size: (u32, u32),
+    compare: Option<u64>,
+    layered: bool,
+) -> (Scene, impl Fn(u32, u32) -> u8) {
     use super::cmdbuf::by_name;
     use super::miptree::{Element, Shape, Tiling};
     use super::texture::encode_texture;
@@ -9960,9 +9964,20 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
     code[smpf - 12 + 4] = 0x03;
     code[smpf - 6 + 4] = 0x03;
     code[smpf..smpf + 8].copy_from_slice(&[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01]);
+    if layered {
+        // `2d_array`, and `ldimm r4, 1` before it: the layer.
+        code[smpf + 5] = 0x63;
+        code.splice(smpf..smpf, [0x62, 0x11, 0x01, 0x00, 0x00, 0x00]);
+    }
     let stride = size.0.next_multiple_of(16);
-    assert!(u64::from(stride * size.1) <= uat::PAGE);
-    let mut t = lod_texture(2);
+    // The sample is of the layer 1, and the layer 0 is 0.
+    let first = if layered {
+        (stride * size.1).next_multiple_of(128)
+    } else {
+        0
+    };
+    assert!(u64::from(first + stride * size.1) <= uat::PAGE);
+    let mut t = lod_texture(if layered { 3 } else { 2 });
     t.last_level = 0;
     t.shape = Shape {
         tiling: Tiling::Linear,
@@ -9971,13 +9986,14 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
         height: size.1,
         mipmapped: false,
         linear_stride: stride,
+        linear_layer_stride: first.into(),
         ..t.shape
     };
     let texel = |x: u32, y: u32| (17 * x + 59 * y) as u8;
-    let mut texels = vec![0u8; (stride * size.1) as usize];
+    let mut texels = vec![0u8; (first + stride * size.1) as usize];
     for y in 0..size.1 {
         for x in 0..size.0 {
-            texels[(stride * y + x) as usize] = texel(x, y);
+            texels[(first + stride * y + x) as usize] = texel(x, y);
         }
     }
     let sampler = by_name("Sampler").pack(&[
@@ -10016,8 +10032,14 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
 
 #[test]
 fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
-    for (size, compare) in [((100, 70), None), ((1024, 15), None), ((1024, 15), Some(7))] {
-        let (scene, texel) = pixel_strip_scene(size, compare);
+    // G523 (card #3046): the last one samples a layer of an array.
+    for (size, compare, layered) in [
+        ((100, 70), None, false),
+        ((1024, 15), None, false),
+        ((1024, 15), Some(7), false),
+        ((100, 70), None, true),
+    ] {
+        let (scene, texel) = pixel_strip_scene(size, compare, layered);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {
             return;
