@@ -90,6 +90,10 @@ pub struct Report {
     /// Comparisons compiled as host flags, and lazy conditions inline.
     pub fused: u64,
     pub lazy: u64,
+    /// Jumps that can be linked, and those whose displacement is not inside
+    /// eight aligned bytes (card #3130).
+    pub linkable: u64,
+    pub crossing: u64,
     /// The joins of the superblocks that the compiled side made, and those
     /// with a side exit (J14).
     pub joins: u64,
@@ -169,6 +173,9 @@ pub struct Options {
     pub check: bool,
     /// A defect in the emitter.
     pub defect: JitDefect,
+    /// The jumps that can be linked stay where they fall, as
+    /// `VMLAB_HV_JIT_ALIGN=0` leaves them (card #3130).
+    pub unaligned: bool,
 }
 
 fn cpu(memory: FlatMemory, state: State, jit: Option<Options>) -> Result<Cpu<FlatMemory>, String> {
@@ -181,6 +188,7 @@ fn cpu(memory: FlatMemory, state: State, jit: Option<Options>) -> Result<Cpu<Fla
     started.map_err(|error| format!("the JIT does not start: {error}"))?;
     if let Some(options) = jit {
         cpu.seed_jit_defect(options.defect);
+        cpu.set_jit_align(!options.unaligned);
     }
     Ok(cpu)
 }
@@ -484,6 +492,8 @@ fn run_rounds(
         report.tlb_misses += jit.tlb_misses;
         report.fused += jit.fused;
         report.lazy += jit.lazy;
+        report.linkable += jit.linkable;
+        report.crossing += jit.crossing;
         report.joins += compiled.joins;
         report.side_exits += compiled.side_exits;
     }
