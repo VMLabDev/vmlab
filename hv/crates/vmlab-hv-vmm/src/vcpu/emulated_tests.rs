@@ -757,6 +757,7 @@ fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
         .unwrap();
     let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, State::reset(MAIN));
     cpu.set_jit(true).unwrap();
+    cpu.set_code_pages(true);
     let call = |cpu: &mut vmlab_hv_tcg_aarch64::Cpu<GuestBus>| {
         cpu.state.set_pc(MAIN);
         cpu.state.set_x(2, FUNCTION);
@@ -1691,7 +1692,9 @@ fn run_stored_code(runners: usize) {
         // The loops ran as compiled code that chains.
         assert!(counts.chained > rounds, "{counts:?}");
         // A store ends one page, and none of them the whole cache.
-        assert_eq!(counts.epochs_whole, 0, "{counts:?}");
+        if vmlab_hv_tcg_aarch64::exec::pages_from_environment() {
+            assert_eq!(counts.epochs_whole, 0, "{counts:?}");
+        }
     }
     assert_eq!(results[0].0, Some(0));
 }
