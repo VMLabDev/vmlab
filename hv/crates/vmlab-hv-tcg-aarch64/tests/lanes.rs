@@ -109,3 +109,43 @@ fn the_time_of_an_unpacking_loop() {
     times.sort_by(f64::total_cmp);
     eprintln!("{:.2} ns for a byte (median of {times:.2?})", times[2]);
 }
+
+/// `EXT` at every amount and width, in the interpreter and in compiled code:
+/// the bytes of `Rm:Rn` from the byte that it names, and Rd may be a source.
+#[test]
+fn ext_takes_the_bytes_of_two_registers() {
+    let n: [u8; 16] = std::array::from_fn(|at| at as u8 + 0x81);
+    let m: [u8; 16] = std::array::from_fn(|at| at as u8 + 0x21);
+    for (base, bytes) in [(0x2e00_0000, 8usize), (0x6e00_0000, 16)] {
+        for amount in 0..bytes {
+            let mut expected = [0u8; 16];
+            for (at, byte) in expected.iter_mut().enumerate().take(bytes) {
+                let from = at + amount;
+                *byte = if from < bytes {
+                    n[from]
+                } else {
+                    m[from - bytes]
+                };
+            }
+            for rd in [0, 1, 2] {
+                for jit in [false, true] {
+                    let words = [op(base | (amount as u32) << 11, rd, 1, 2), HVC];
+                    let mut data = vec![0u8; 0x1000];
+                    data[..8].copy_from_slice(&asm::bytes(&words));
+                    let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
+                    cpu.set_jit(jit).expect("a code region");
+                    cpu.state.enable_fp();
+                    cpu.state.set_v(0, u128::MAX);
+                    cpu.state.set_v(1, u128::from_le_bytes(n));
+                    cpu.state.set_v(2, u128::from_le_bytes(m));
+                    assert!(matches!(cpu.run(10), Stop::Hypercall { .. }));
+                    assert_eq!(
+                        cpu.state.v(rd as usize).to_le_bytes(),
+                        expected,
+                        "{bytes} bytes from {amount} into v{rd}, jit {jit}"
+                    );
+                }
+            }
+        }
+    }
+}

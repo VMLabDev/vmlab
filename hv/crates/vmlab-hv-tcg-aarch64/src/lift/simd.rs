@@ -10,8 +10,8 @@
 //!
 //! Bitwise operations, moves of lanes between registers and immediates are
 //! scalar operations of the graph, and so are the integer `ADD`, `SUB`,
-//! `CMEQ`, `CMTST` and `REV` of whole vectors (3e DESIGN.md J13), as
-//! operations on words of 64 bits. Everything else is one call of the lane
+//! `CMEQ`, `CMTST` and `REV` of whole vectors (3e DESIGN.md J13) and `EXT`
+//! (G781), as operations on words of 64 bits. Everything else is one call of the lane
 //! helper `helpers::simd::eval` (DESIGN.md G3d): a code that names the
 //! operation, the lane size and the lane count, three 128-bit operands and
 //! FPCR. An operation that accumulates into its destination is two calls.
@@ -1332,12 +1332,39 @@ fn zip(b: &mut Builder, word: Word) -> Lifted {
 }
 
 /// `EXT`: the bytes of `Rm:Rn` from the byte that the bits 14 to 11 name.
+/// Each word of the result is a part of two neighbouring words of the
+/// operands, so compiled code runs it with shifts of words (card #3119,
+/// G781).
 fn extract(b: &mut Builder, word: Word) -> Lifted {
+    let amount = bits(word.word, 11, 4) as usize;
+    let count = usize::from(word.width() / 64);
+    if amount >= 8 * count {
+        return Lifted::Unsupported;
+    }
+    let (skip, shift) = (amount / 8, 8 * (amount as u32 % 8));
     let n = b.v(word.rn, 128);
     let m = b.v(word.rm, 128);
-    let bytes = (word.width() / 8) as u8;
-    let code = Code::new(Op::Ext, 0, bytes).imm(bits(word.word, 11, 4) as u16);
-    let result = binary(b, code, n, m);
+    let mut results = [None; 2];
+    for (index, result) in results.iter_mut().enumerate().take(count) {
+        let mut source = |b: &mut Builder, at: usize| {
+            let register = if at < count { n } else { m };
+            b.slice(register, 64 * (at % count) as u16, 64)
+        };
+        let low = source(b, skip + index);
+        *result = Some(if shift == 0 {
+            low
+        } else {
+            let high = source(b, skip + index + 1);
+            let low = b.lsr(64, low, shift);
+            let high = b.shl(64, high, 64 - shift);
+            b.binary(64, Binary::Or, low, high)
+        });
+    }
+    let result = match results {
+        [Some(low), Some(high)] => b.concat(high, low, 64, 128),
+        [Some(low), None] => b.zero_extend(low, 128),
+        _ => return Lifted::Unsupported,
+    };
     b.set_v(word.rd, 128, result);
     Lifted::Next
 }
