@@ -169,6 +169,9 @@ pub enum Source {
     /// fills it, and the file of a restore image holds zeros there (MC2,
     /// D1). A value that is not zero stays, and V4 checks it.
     ChipId,
+    /// The machine's board ([`super::BOARD_ID`]), only where the tree holds
+    /// zeros, as for [`Source::ChipId`]. A value that is not zero stays.
+    BoardId,
     /// The machine's identity in the lab (`asahi:V5`).
     UniqueChipId,
     /// The value of a production machine at full security (MU5). Never a
@@ -387,9 +390,11 @@ pub const FILLS: &[Fill] = &[
         Source::FirmwareVersion,
     ),
     // V3d: the chip and the board from the tree, the unique number from the
-    // machine (`asahi:V4`, T1). A chip of zeros is unfilled: the machine's.
+    // machine (`asahi:V4`, T1). A chip or a board of zeros is unfilled: the
+    // machine's. The kernel compares the board with the one that the
+    // cryptex ticket is for (card #3100, G640).
     row("V3d", "/chosen", "chip-id", IfPresent, Source::ChipId),
-    row("V3d", "/chosen", "board-id", IfPresent, Source::Tree),
+    row("V3d", "/chosen", "board-id", IfPresent, Source::BoardId),
     row(
         "V3d",
         "/chosen",
@@ -2206,6 +2211,12 @@ fn value(
         Source::ChipId => match existing {
             Some(value) if value.iter().all(|byte| *byte == 0) => {
                 integer(existing, u64::from(inputs.chip_id), 4)
+            }
+            _ => return None,
+        },
+        Source::BoardId => match existing {
+            Some(value) if value.iter().all(|byte| *byte == 0) => {
+                integer(existing, u64::from(super::BOARD_ID), 4)
             }
             _ => return None,
         },

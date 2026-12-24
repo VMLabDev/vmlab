@@ -2622,6 +2622,35 @@ fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
     assert_eq!(property(&filled.tree, "/chosen", "boot-uuid").len(), 37);
 }
 
+/// Card #3100 (G640): a tree with a board of zeros, as the file of a restore
+/// image has it, gets the machine's board, and the power manager's node the
+/// same one (V3s). A tree with a board of its own keeps it.
+#[test]
+fn a_board_of_zeros_becomes_the_board_of_the_machine() {
+    let mut tree = made_up_tree();
+    let kept = fill(&tree, &inputs()).unwrap();
+    assert_eq!(
+        property(&kept.tree, "/chosen", "board-id"),
+        BOARD_ID.to_le_bytes()
+    );
+    tree.root
+        .at_mut("/chosen")
+        .unwrap()
+        .set("board-id", vec![0; 4]);
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    if arm_io.at("pmgr").is_none() {
+        arm_io.children.push(Node::new("pmgr"));
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let board = crate::apple::BOARD_ID.to_le_bytes();
+    assert_ne!(crate::apple::BOARD_ID, BOARD_ID);
+    assert_eq!(property(&filled.tree, "/chosen", "board-id"), board);
+    assert_eq!(
+        property(&filled.tree, "/arm-io/pmgr", TUNABLE_BOARD_NAME),
+        board
+    );
+}
+
 /// Card #3100: a machine whose disk has the board's cryptex ticket says
 /// Reduced Security and gives the hash of the ticket, and nothing else of
 /// the local policy. A disk without one gives neither. The hash is made up.
