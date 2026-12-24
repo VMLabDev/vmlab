@@ -64,6 +64,9 @@ pub(super) struct Source {
 pub(super) struct Body {
     /// `None`: the buffers hold no whole block.
     pub source: Option<Source>,
+    /// The context that its end leaves in (`Builder::onward`), of a whole
+    /// block.
+    pub onward: Option<Context>,
     /// The words that the lifter read, in their order, with that of an
     /// instruction that it did not take and that ended the block.
     pub words: Vec<u32>,
@@ -105,6 +108,7 @@ impl Body {
     pub fn keep(&self) -> Box<Self> {
         Box::new(Self {
             source: self.source,
+            onward: self.onward,
             words: Vec::new(),
             instructions: self.instructions,
             ops: self.ops.clone(),
@@ -311,6 +315,8 @@ pub(super) struct Compiled {
     /// (`Builder::code_address`).
     pub phys: u64,
     pub context: Context,
+    /// The context that its end leaves in (`Builder::onward`).
+    pub onward: Context,
     /// What it was lifted from (`flag`).
     pub flags: u8,
     /// Why the block was translated, for the count of the compiles by
@@ -470,6 +476,7 @@ impl Compiled {
         self.digest == lifted.digest()
             && self.instructions == lifted.instructions
             && self.terminal == lifted.terminal
+            && Some(self.onward) == lifted.onward
             && self.frame_words as usize == lifted.frame.len()
             && self.calls().len() == numbers.kept_calls.len()
             && self.generics().len() == numbers.kept_generics.len()
@@ -519,6 +526,7 @@ impl BlockBox {
         let head = Compiled {
             phys: source.phys,
             context: source.context,
+            onward: lifted.onward.unwrap_or(source.context),
             flags: source.flags,
             origin: Origin::First,
             refused: false,

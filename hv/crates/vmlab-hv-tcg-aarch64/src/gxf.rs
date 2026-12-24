@@ -170,7 +170,8 @@
 //! access from EL0. Read for facts, nothing copied. No Arm text and no QEMU
 //! source (X1, X2): QEMU has no GXF.
 
-use crate::state::{State, slot};
+use crate::state::{Context, State, slot};
+use crate::stored::{self, Source};
 use crate::sysreg::{Extensions, encoding};
 
 /// The bits of `SPRR_CONFIG_EL1`.
@@ -589,6 +590,138 @@ fn name(encoding: u16) -> Option<(Name, Reach)> {
     })
 }
 
+/// A register of SPRR and GXF that a block reads inside itself, as a word
+/// of `Gxf` (card #3123). `at` counts the words as `place_of` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Word {
+    at: u8,
+}
+
+/// The count of the words that `Word` names: both configurations, the four
+/// permission registers and their masks, `GXF_ENTER` and `GXF_ABORT` of each
+/// level, the seven registers of each bank, and the stack pointer of GL1.
+const STORED_WORDS: u8 = 2 + 4 + 4 + 2 + 2 + 2 * 7 + 1;
+
+impl Word {
+    const SPRR_CONFIG: Self = Self { at: 0 };
+    const GXF_CONFIG: Self = Self { at: 1 };
+    const PERM: u8 = 2;
+    const MASK: u8 = 6;
+    const ENTER: u8 = 10;
+    const ABORT: u8 = 12;
+    const BANKS: u8 = 14;
+    const SP_GL1: Self = Self { at: 28 };
+
+    fn new(first: u8, index: usize) -> Self {
+        Self {
+            at: first + index as u8,
+        }
+    }
+
+    /// The number of the word, from 0.
+    pub fn index(self) -> usize {
+        self.at.into()
+    }
+
+    /// The word of the number `index`.
+    pub fn of_index(index: usize) -> Option<Self> {
+        let at = u8::try_from(index).ok()?;
+        (at < STORED_WORDS).then_some(Self { at })
+    }
+
+    /// The offset of the word in `Gxf`.
+    pub fn offset(self) -> usize {
+        use std::mem::offset_of;
+        let word = |field: usize, first: u8| field + 8 * usize::from(self.at - first);
+        match self.at {
+            0 => offset_of!(Gxf, sprr_config),
+            1 => offset_of!(Gxf, gxf_config),
+            2..6 => word(offset_of!(Gxf, perm), Self::PERM),
+            6..10 => word(offset_of!(Gxf, mask), Self::MASK),
+            10..12 => word(offset_of!(Gxf, enter), Self::ENTER),
+            12..14 => word(offset_of!(Gxf, abort), Self::ABORT),
+            14..28 => {
+                let at = usize::from(self.at - Self::BANKS);
+                offset_of!(Gxf, banks)
+                    + at / 7 * size_of::<Bank>()
+                    + [
+                        offset_of!(Bank, tpidr),
+                        offset_of!(Bank, vbar),
+                        offset_of!(Bank, spsr),
+                        offset_of!(Bank, aspsr),
+                        offset_of!(Bank, esr),
+                        offset_of!(Bank, elr),
+                        offset_of!(Bank, far),
+                    ][at % 7]
+            }
+            _ => offset_of!(Gxf, sp_aside),
+        }
+    }
+}
+
+impl Gxf {
+    /// The value of a word that a block reads.
+    pub fn word(&self, word: Word) -> u64 {
+        let index = |first: u8| usize::from(word.at - first);
+        match word.at {
+            0 => self.sprr_config,
+            1 => self.gxf_config,
+            2..6 => self.perm[index(Word::PERM)],
+            6..10 => self.mask[index(Word::MASK)],
+            10..12 => self.enter[index(Word::ENTER)],
+            12..14 => self.abort[index(Word::ABORT)],
+            14..28 => {
+                let bank = &self.banks[index(Word::BANKS) / 7];
+                [
+                    bank.tpidr, bank.vbar, bank.spsr, bank.aspsr, bank.esr, bank.elr, bank.far,
+                ][index(Word::BANKS) % 7]
+            }
+            _ => self.sp_aside[0],
+        }
+    }
+}
+
+/// Where a block of `context` reads the register `encoding` of SPRR and GXF
+/// from: what `access` gives an `MRS` there, by the same rules. `None`: the
+/// loop answers, as it does for EL0, for a name that the level does not
+/// have, and for every one while SPRR (the permissions) or GXF (the rest)
+/// is off, where some names still read.
+pub fn source(encoding: u16, context: Context) -> Option<Source> {
+    let (name, reach) = name(encoding)?;
+    let level = match (context.el, reach) {
+        (0, _) | (1, Reach::Lower | Reach::El2) => return None,
+        (1, Reach::Current) | (_, Reach::Lower) => 0,
+        _ => 1,
+    };
+    let word = match name {
+        Name::Perm { el0 } if context.sprr => Word::new(Word::PERM, place(el0, level)),
+        Name::Mask { el0 } if context.sprr => Word::new(Word::MASK, place(el0, level)),
+        Name::SprrConfig if context.sprr => Word::SPRR_CONFIG,
+        _ if !context.gxf => return None,
+        Name::Status => return Some(Source::Word(stored::Word::Guarded)),
+        Name::GxfConfig => Word::GXF_CONFIG,
+        Name::Enter => Word::new(Word::ENTER, level),
+        Name::Abort => Word::new(Word::ABORT, level),
+        Name::Bank(Field::Sp) => Word::SP_GL1,
+        Name::Bank(field) => Word::new(
+            Word::BANKS,
+            7 * level
+                + match field {
+                    Field::Tpidr => 0,
+                    Field::Vbar => 1,
+                    Field::Spsr => 2,
+                    Field::Aspsr => 3,
+                    Field::Esr => 4,
+                    Field::Elr => 5,
+                    Field::Far => 6,
+                    Field::Sp => unreachable!("taken above"),
+                },
+        ),
+        Name::Perm { .. } | Name::Mask { .. } | Name::SprrConfig => return None,
+    };
+    Some(Source::Word(stored::Word::Gxf(word)))
+}
+
 /// An `MRS` (`write` `None`) or `MSR` of `encoding`. `None`: not a register
 /// of SPRR and GXF, or a model without them. `Some(None)`: the access is
 /// undefined. `Some(Some(value))`: what an `MRS` reads. A write can change
@@ -597,6 +730,16 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
     if !present(state) {
         return None;
     }
+    let done = access_word(state, encoding, write);
+    // A block names in its context whether SPRR and GXF are on.
+    if write.is_some() && matches!(encoding, SPRR_CONFIG_EL1 | GXF_CONFIG_EL1) {
+        state.refresh();
+    }
+    done
+}
+
+/// What `access` does on a model with SPRR and GXF.
+fn access_word(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Option<u64>> {
     let (name, reach) = name(encoding)?;
     let el = state.context.el;
     // The place of the level that the name reaches. EL1 has no name for a
