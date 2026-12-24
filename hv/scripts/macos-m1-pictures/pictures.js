@@ -110,6 +110,13 @@ fragment half4 f_float4_flat(FF v [[stage_in]]) { return half4(v.c); }
 fragment half4 f_half4_screen(HN v [[stage_in]]) { return v.c; }
 fragment half4 f_half4_uv(HT v [[stage_in]]) { return v.c * half(0.5 + 0.25 * v.uv.x + 0.125 * v.more.y); }
 fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { return c; }
+// A varying of each interpolation, on a quad whose corners are at different distances
+#define VARYING(name, how) struct D_##name { float4 at [[position]]; float2 c [[how]]; half e [[how]]; }; \\
+  vertex D_##name v_##name(uint i [[vertex_id]]) { const float w[4] = { 1, 2.5, 3.5, 1.5 }; V v = corner(i, 0.75); return { v.at * w[i], v.uv, half(v.uv.x * v.uv.y) }; } \\
+  fragment half4 f_##name(D_##name v [[stage_in]]) { return half4(half2(v.c), v.e, 1); }
+VARYING(center_perspective, center_perspective) VARYING(center_no_perspective, center_no_perspective)
+VARYING(centroid_perspective, centroid_perspective) VARYING(centroid_no_perspective, centroid_no_perspective)
+VARYING(sample_perspective, sample_perspective) VARYING(sample_no_perspective, sample_no_perspective) VARYING(flat, flat)
 // Programs that make a colour with a constant or a computed channel beside the colour that the pixel holds
 fragment half4 f_keep_one(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, d.gba); }
 fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, half(v.uv.x) * 0.5h, d.b, 1); }
@@ -342,6 +349,12 @@ S.kernel_blur = () => {
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
 for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
   S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
+for (const k of ["center", "centroid", "sample"].flatMap(p => [p + "_perspective", p + "_no_perspective"]).concat("flat")) for (const n of [1, 4])
+  S["varying_" + k + "_" + n] = () => {
+    if (n === 1) return draw("rgba16f", [{ v: "v_" + k, f: "f_" + k }]);
+    const t = texture("rgba16f", 64, 64, { samples: 4, storage: 2 }), out = shared("rgba16f", 64);
+    commands(c => pass(c, [[t, "rgba16f"]], [{ v: "v_" + k, f: "f_" + k }], { samples: 4, resolve: out })); return read(out, "rgba16f", 64, 64);
+  };
 for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba16f"]) S["keep_" + k + "_" + f] = () => {
   const s = texture(f, 64); commands(c => pass(c, [[s, f]], [{ v: "v_inset", f: "f_quads" }]));
   return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);

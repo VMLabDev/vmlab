@@ -239,6 +239,23 @@ fn slots_after_the_32_bit_ones_are_16_bit_varyings() {
     assert!(e.contains("across the first 16-bit varying at 5"), "{e}");
 }
 
+/// G515 of macos-m1 (card #3046), mark TR: the shade model 5, which the
+/// animation of a window into the Dock has, is taken as the perspective one.
+#[test]
+fn the_shade_model_5_is_perspective() {
+    use super::draw::cf_bindings_of;
+    let of = |shade| {
+        let mut raw = vec![0u8; 4];
+        raw.extend(cf_entry(0, 1, 0, 2, shade));
+        cf_bindings_of(&raw)
+    };
+    let five = of(0x5).unwrap();
+    assert!(five.0[0].smooth && five.0[0].perspective && !five.1);
+    assert_eq!(five, of(0x7).unwrap());
+    assert_ne!(five, of(0x3).unwrap());
+    assert!(of(0x4).unwrap_err().contains("which has no name"));
+}
+
 /// GZ30e (N2 of #1976): a flat point coordinate or primitive ID names no
 /// provoking vertex, so it counts toward neither the first vertex nor the
 /// last, and a shade model of another vertex is no refusal for it. Flat

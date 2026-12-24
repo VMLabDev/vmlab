@@ -1707,7 +1707,11 @@ pub fn cf_bindings_of(raw: &[u8]) -> Result<(Vec<translate::CfBinding>, bool), S
         // provoking vertex the host must take.
         let of_a_vertex = source == 0;
         let (smooth, perspective) = match shade {
-            0x7 => (true, true),
+            // G515 (card #3046), mark TR: the animation of a window into the
+            // Dock has 5, the perspective model without the bit that the
+            // linear one has too. No public source names that bit, so it is
+            // taken as unread.
+            0x7 | 0x5 => (true, true),
             0x3 => (true, false),
             0x0 => {
                 first |= of_a_vertex;
