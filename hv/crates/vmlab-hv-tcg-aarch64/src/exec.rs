@@ -1675,6 +1675,43 @@ struct Translator {
     /// and the time that it took (card #3125).
     again: u64,
     again_ns: u64,
+    /// Blocks that were lifted again (`Again`), and whether `lifted` is one
+    /// that goes there when another block takes its place.
+    kept_again: Again,
+    from_again: bool,
+}
+
+/// The entries of `Again`.
+const AGAIN: usize = 1 << 8;
+
+/// The blocks that a CPU lifted again last, each at the place of its
+/// address (card #3125): a guest leaves the same blocks by a fault again
+/// and again, those that copy to and from the memory of a process first of
+/// all. An entry is taken only for a record with the same source and the
+/// same words, so none has to go when code changes.
+#[derive(Default)]
+struct Again(Vec<Body>);
+
+impl Again {
+    /// Change `lifted` with the entry at the place of `source`.
+    fn swap(&mut self, source: &Source, lifted: &mut Body) {
+        if self.0.is_empty() {
+            self.0.resize_with(AGAIN, Body::default);
+        }
+        std::mem::swap(&mut self.0[Self::index(source)], lifted);
+    }
+
+    /// Whether the entry at the place of `source` is the block of `words`.
+    fn has(&self, source: &Source, words: &[u32]) -> bool {
+        self.0
+            .get(Self::index(source))
+            .is_some_and(|body| body.source == Some(*source) && body.words == words)
+    }
+
+    fn index(source: &Source) -> usize {
+        let word = source.phys >> 2;
+        (word ^ word >> 10) as usize % AGAIN
+    }
 }
 
 /// The joins of a superblock, and those of them with a side exit (3e
@@ -1704,6 +1741,12 @@ impl Translator {
         } else {
             BLOCK_INSTRUCTIONS
         };
+        // A block that was lifted again stays for its next exit.
+        if std::mem::take(&mut self.from_again)
+            && let Some(last) = self.lifted.source
+        {
+            self.kept_again.swap(&last, &mut self.lifted);
+        }
         self.lifted.source = None;
         self.lifted.words.clear();
         // The lifter fills the block of the translation before, which the
@@ -1813,6 +1856,13 @@ impl Translator {
         })
     }
 
+    /// Drop every whole block.
+    fn forget(&mut self) {
+        self.lifted.source = None;
+        self.kept_again = Again::default();
+        self.from_again = false;
+    }
+
     /// Have the whole block of the record `block` in `lifted`: it is the
     /// block that was lifted last, or is lifted again from the words of its
     /// record. The memory of the guest is not read: its code there can have
@@ -1820,6 +1870,20 @@ impl Translator {
     fn lift_again(&mut self, block: &Compiled) -> Result<(), Stop> {
         let source = block.source();
         if self.lifted.source == Some(source) && self.lifted.words == block.words() {
+            return Ok(());
+        }
+        if self.kept_again.has(&source, block.words()) {
+            // The block in `lifted` goes to its own place, where it was
+            // lifted again too, or is lost: its buffers stay.
+            let place = Again::index(&source);
+            if std::mem::replace(&mut self.from_again, true)
+                && let Some(last) = self.lifted.source
+                && Again::index(&last) != place
+            {
+                self.kept_again.swap(&last, &mut self.lifted);
+            }
+            self.kept_again.swap(&source, &mut self.lifted);
+            self.numbers.of(&self.lifted);
             return Ok(());
         }
         let started = std::time::Instant::now();
@@ -1830,7 +1894,10 @@ impl Translator {
         self.again += 1;
         self.again_ns += started.elapsed().as_nanos() as u64;
         match lifted {
-            Ok(_) if block.is_of(&self.lifted) => Ok(()),
+            Ok(_) if block.is_of(&self.lifted) => {
+                self.from_again = true;
+                Ok(())
+            }
             Err(Refused::Stop(stop)) => Err(stop),
             _ => {
                 self.lifted.source = None;
@@ -6152,7 +6219,7 @@ impl<M: Memory> Cpu<M> {
         self.unlink_all();
         self.blocks = Cache::new();
         self.singles = Cache::new();
-        self.translator.lifted.source = None;
+        self.translator.forget();
         if on && self.translator.run_frame.is_empty() {
             self.translator.run_frame = vec![0; FRAME_WORDS];
         }
@@ -6599,7 +6666,7 @@ impl<M: Memory> Cpu<M> {
         self.side.mmu.set_fast(self.jit.is_some());
         // Compiled code chains to the blocks that go now (3e DESIGN.md K7).
         self.unlink_all();
-        self.translator.lifted.source = None;
+        self.translator.forget();
         self.chaining.seen = self.side.mmu.jump_changes();
         if let Some(jit) = &mut self.jit {
             jit.clear_jumps();
@@ -9358,6 +9425,39 @@ mod tests {
                 [103, 9, 0, 206, 2],
                 "jit {jit}"
             );
+        }
+    }
+
+    /// Card #3125: a block that leaves by a fault again is not lifted for
+    /// each exit, also when other blocks were lifted between, and another
+    /// block at its address does not take its place.
+    #[test]
+    fn a_block_that_faults_again_is_lifted_once() {
+        let mut cpu = cpu_past_faults(true);
+        for (round, wrote) in [(0, 101), (1, 201)] {
+            cpu.state.set_pc(BASE);
+            cpu.state.set_x(0, wrote - 1);
+            cpu.state.set_x(1, 0);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            assert_eq!([0, 2, 4].map(|n| cpu.state.x(n)), [wrote, 7, wrote + 7]);
+            assert_eq!(cpu.jit_counts().lifted_again, 1, "round {round}");
+            // A block that was not lifted yet.
+            let at = BASE + 0x900 + round * 0x40;
+            cpu.memory.write(at, &HVC_0.to_le_bytes()).unwrap();
+            cpu.state.set_pc(at);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+        }
+        // movz x2, #9 in place of #7, and a run without a fault, which
+        // translates the block, before the one with the fault.
+        cpu.memory
+            .write(BASE, &0xd280_0122u32.to_le_bytes())
+            .unwrap();
+        for address in [BASE + 0x1800, 0] {
+            cpu.state.set_pc(BASE);
+            cpu.state.set_x(0, 300);
+            cpu.state.set_x(1, address);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            assert_eq!([0, 2, 4].map(|n| cpu.state.x(n)), [301, 9, 310]);
         }
     }
 
