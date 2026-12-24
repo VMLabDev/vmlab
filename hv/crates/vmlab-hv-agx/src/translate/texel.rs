@@ -120,11 +120,10 @@ pub struct TexelFormat {
     /// the `round` field of an image write, bit 53, as applegpu's table
     /// gives it (`rte`, `rtz`). It is of the instruction, not of the
     /// image, and [`Self::check_toward_zero`] says which formats take it.
-    /// G490 (card #3036): it rounds the floating point channels alone. A
-    /// normalised one takes the nearest number with either value, as an M1
-    /// stores our kernels' pictures, and the rounding mode of a texture
-    /// write in the Metal specification is that of the floating point
-    /// pixel formats.
+    /// G490 (card #3036) applies this mode only to floating point channels.
+    /// Normalised channels round to nearest in either mode. The Mac runs
+    /// compared only rgba8, bgra8 and bgra10xr. For signed and 16-bit
+    /// normalised formats this follows from the Metal specification.
     pub toward_zero: bool,
 }
 

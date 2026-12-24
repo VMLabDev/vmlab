@@ -6,6 +6,8 @@
 # path, where the tests read the corpus. No host GPU is used (MD15). Run as
 # vmlab.
 set -eu
+virgl=$(realpath -e -- "${1:?give the virglrenderer cache directory}")
+[ -d "$virgl/lib" ] || { echo "no virgl cache at $virgl" >&2; exit 1; }
 export PATH=$HOME/.cargo/bin:$HOME/.local/bin:$PATH
 b=/home/vmlab/src/stc/b1783
 mkdir -p $b
@@ -18,8 +20,6 @@ git log --oneline -1
 work=$b/host
 [ -n "$work" ] && [ "$work" != / ] || exit 1
 mkdir -p "$work"
-virgl=/var/build/cache/vmlab/stc/.ci-cache/virglrenderer-1.3.0-065bc56e89e6f631f96101cd62eba0748e48eb888b434edc86e89d05395e76f3-99a61941a00c13b83182f46ac8301a8dfacf67830b30b19ad141580c1fe288a0-1b35079a6801e501
-[ -d "$virgl/lib" ] || { echo "no virgl cache at $virgl" >&2; exit 1; }
 CARGO_BUILD_JOBS=8 CARGO_TARGET_DIR=$b/vt/hv PKG_CONFIG_PATH=$virgl/lib/pkgconfig \
     RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" \
     cargo test -p vmlab-hv-devices --lib --no-run --message-format=json > "$work/build.json"

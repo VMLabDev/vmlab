@@ -4969,8 +4969,10 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   (granules of 4K, 16K and 64K, by page and by range), a block split into
   pages, a page that loses the right to execute, an ASID used again, a
   chained jump into the page, and a `TLBI` from another vCPU, also into a
-  loop that runs in compiled code. With the drop taken out all 8 tests fail:
-  the call runs the old code. With every mapping recorded as 4 KiB the test
+  loop that runs in compiled code. Without the drop a call can reach stale
+  code. The test of a page without code keeps the same mapping, so only
+  its JIT counters can detect a missing invalidation request.
+  With every mapping recorded as 4 KiB the test
   of the split block fails. In `vmlab-hv-tcg-jit` a model test of 3,000
   rounds compares the cache with a list of what must go. A boot and the load
   with `VMLAB_HV_JIT_CHAIN=verify`, which compares each hit with the lookup
@@ -5051,3 +5053,45 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
 - **Sources.** The TLB of this crate, the rustdoc of the JIT, and the module
   text of `gxf.rs` for SPRR. No QEMU source, no Arm ASL, XML or pseudocode, no
   Unicorn.
+
+## Card #3062 (2026-12-24): a vCPU that panics inside its run loop
+
+- **The question.** `Cpu::run` marks the CPU as running, calls `run_inner`,
+  and clears the mark after it. A panic in `run_inner` leaves the mark, and
+  another CPU that posts mail then waits in `Side::broadcast` without end
+  (card #1580 met this in a test process).
+- **The answer.** In `vmlab-hv` the wait ends with the process, so the core
+  is unchanged. `main` calls `diagnostics::report::configure` before it
+  builds the machine, and that sets a panic hook for the whole process. The
+  hook runs on the thread that panics, before anything unwinds: it sends the
+  event `exiting` with the reason `panic`, writes the crash report, and ends
+  the process with exit code 3. A CPU that spins does not hold up the exit.
+- **What the hook can wait for.** It reads the state of the machine with
+  `try_lock`, the control socket has a write timeout of 1 s, and the last
+  lines of the log have 5 s and the output files 10 s. No code of `vmlab-hv`
+  replaces the hook or raises a panic that passes it by (`resume_unwind` is
+  in tests only). A panic inside the hook aborts the process.
+- **Compiled code.** A helper that compiled code calls is `extern "sysv64"`,
+  and a panic cannot unwind out of it. The hook runs before that, so the
+  process ends in the same way. Without the hook it aborts.
+- **Devices.** A plain device access takes the CPU out of its loop
+  (`Quiesce`), so a panic in the device leaves no mark. The device read of
+  an exclusive load does not, and the test panics there.
+- **The other cores.** A riscv64 hart has no mailbox and waits for no other
+  hart: `sfence.vma` is local, and the guest sends its own interrupts. No
+  machine runs the x86 core of `vmlab-hv-tcg` on a vCPU thread. KVM vCPUs do
+  not wait for each other in the process. The hook covers the threads of all
+  of them.
+- **The tests**, in `vmlab-hv-vmm`, `vcpu::emulated_tests`:
+  `a_panic_inside_the_run_loop_ends_the_process` starts a process with the
+  hook and two vCPUs, one of which sends `TLBI VMALLE1IS` again and again
+  while the other panics with its mark set. It asks for exit code 3, the
+  thread `vcpu-1` and the crash report, in the interpreter and with the JIT.
+  The ignored control `without_the_panic_hook_the_other_vcpu_waits` runs the
+  same process without the hook: the thread of the panic ends, and the other
+  vCPU makes no round for a second. The process of both has a time limit of
+  60 s of its own.
+- **What stays.** A process that runs `Cpu` on threads and has no such hook,
+  as the tests and examples of this crate, can still wait without end after
+  a panic. Its author has to end the loop of the CPU that is gone, as the
+  test of card #1580 does.

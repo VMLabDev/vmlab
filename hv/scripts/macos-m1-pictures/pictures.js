@@ -47,6 +47,8 @@ fragment half4 f_save(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, ac
 fragment half4 f_put(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0), raster_order_group(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
 fragment half4 f_save_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0)]]) { o.write(d, uint2(v.at.xy)); return d; }
 fragment half4 f_put_apart(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::read> t [[texture(0)]]) { return t.read(uint2(v.at.xy)) * 0.75h + d * 0.25h; }
+fragment half4 f_save_vary(V v [[stage_in]], texture2d<float, access::write> o [[texture(0)]]) { o.write(float4(v.uv, 0.25, 1), uint2(v.at.xy)); return 1; }
+fragment half4 f_save_part(V v [[stage_in]], half4 d [[color(0)]], texture2d<half, access::write> o [[texture(0)]]) { o.write(half4(d.bgr, d.a * 0.5h), uint2(v.at.xy)); return d; }
 struct Two { half4 a [[color(0)]]; half4 b [[color(1)]]; };
 struct Second { half4 b [[color(1)]]; };
 fragment Second f_layer(V v [[stage_in]]) { Second o; o.b = half4(0.8h, 0.35h, 0.15h, 1) * half(0.25 + 0.5 * v.uv.x); return o; }
@@ -445,6 +447,13 @@ for (const f of ["bgra8", "rgba16f"]) for (const apart of ["", "_apart"])
     const first = [{ f: "f_quads" }, { v: "v_inset", f: "f_save" + apart, textures: [kept] }, { v: "v_inset", f: "f_ramp" }], last = [{ v: "v_half", f: "f_put" + apart, textures: [kept] }];
     commands(c => { if (apart) { pass(c, [[t, f]], first); pass(c, [[t, f]], last, { load: true }); } else pass(c, [[t, f]], [...first, ...last]); });
     return read(t, f, 64, 64);
+  };
+// The texture that a draw saved is the picture itself: of a varying, and of a colour of the tile of which one channel is computed (G550 of card #3058)
+for (const f of ["bgra8", "rgba16f"]) for (const from of ["vary", "part"])
+  S["save_" + from + "_" + f] = () => {
+    const kept = shared(f, 64), t = texture("rgba16f", 64);
+    commands(c => { pass(c, [[kept, f]], []); pass(c, [[t, "rgba16f"]], [{ f: "f_quads" }, { v: "v_inset", f: "f_save_" + from, textures: [kept] }]); });
+    return read(kept, f, 64, 64);
   };
 S.upload_bgra8 = () => draw("bgra8", [{ f: "f_near", textures: [upload("bgra8", 64, 64, (x, y, k) => [x * 4, y * 4, 255 - x * 4, 255][k])] }]);
 S.text_r8 = () => draw("bgra8", [{ f: "f_mask", blend: "over", constants: f32(0.9, 0.9, 0.1, 1), textures: [upload("r8", 64, 64, glyph)] }]);
