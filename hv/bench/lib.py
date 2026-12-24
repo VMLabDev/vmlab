@@ -1346,7 +1346,8 @@ JIT_REPORT = re.compile(
     r"terminals left to an epoch)?"
     # What a write into code ended (macos-m1 card #3131), when the line has it.
     r"(?:; code: (?P<code_unlinks>\d+) links cut for writes into it, (?P<pages_ended>\d+) pages "
-    r"ended, (?P<blocks_ended>\d+) blocks ended, (?P<epochs_whole>\d+) whole epochs)?")
+    r"ended, (?P<blocks_ended>\d+) blocks ended, (?P<epochs_whole>\d+) whole epochs, "
+    r"(?P<unpublished>\d+) blocks run once)?")
 
 
 def last_jit_report(run_dir):
