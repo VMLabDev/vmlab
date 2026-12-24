@@ -930,21 +930,25 @@ pub fn lookup_index(serve: bool, counting: bool) -> usize {
     usize::from(serve) + 2 * usize::from(counting)
 }
 
-/// Look the PC in RAX up in the jump cache with the key in RSI (H6): on a
-/// hit RDX is its entry, and a miss goes to `miss`. It keeps RAX and RSI and
-/// changes RCX.
+/// Look the PC in RAX up in the jump cache with the key in the low half of
+/// RSI (H6): on a hit RDX is its entry, and a miss goes to `miss`. It keeps
+/// RAX and the low half of RSI: a generation has no bit there.
 fn probe(asm: &mut Asm, miss: Label) {
+    // The place `jump_index` of the PC, in bytes: the bits 0 and 1 of a PC
+    // are not of it.
     asm.mov(RDX, Rm::Reg(RAX));
-    asm.shift_imm(Shift::Shr, RDX, 2);
+    asm.shift_imm(Shift::Shl, RDX, JUMP_SHIFT - 2);
     asm.alu(Alu::Xor, RDX, Rm::Mem(R13, CONTEXT_JUMP_SALT));
-    asm.alu_imm(Alu::And, Rm::Reg(RDX), (JUMP_ENTRIES - 1) as i32);
-    asm.shift_imm(Shift::Shl, RDX, JUMP_SHIFT);
+    asm.alu_imm32(
+        Alu::And,
+        Rm::Reg(RDX),
+        ((JUMP_ENTRIES - 1) << JUMP_SHIFT) as u32,
+    );
     asm.alu(Alu::Add, RDX, Rm::Mem(R13, CONTEXT_JUMP));
     asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, 0));
     asm.jcc(Cond::Ne, miss);
-    asm.mov(RCX, Rm::Reg(RSI));
-    asm.alu(Alu::Add, RCX, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
-    asm.alu(Alu::Cmp, RCX, Rm::Mem(RDX, 8));
+    asm.alu(Alu::Add, RSI, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
+    asm.alu(Alu::Cmp, RSI, Rm::Mem(RDX, 8));
     asm.jcc(Cond::Ne, miss);
 }
 
@@ -966,6 +970,8 @@ pub fn lookup(asm: &mut Asm, exit: Label, serve: bool, counting: bool) {
         // No host register but those of the context holds anything.
         let leave = asm.label();
         asm.mov(RDI, Rm::Mem(R13, CONTEXT_ENV));
+        // The key without the generation that `probe` may have added.
+        asm.mov32(RSI, RSI);
         asm.mov_imm(RAX, JUMP);
         asm.alu(Alu::Or, RSI, Rm::Reg(RAX));
         asm.xor32(RDX, RDX);

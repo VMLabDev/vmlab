@@ -1898,6 +1898,33 @@ fn a_block_counts_only_where_it_is_asked() {
     }
 }
 
+/// Card #3133: the lookup that all blocks share runs no more instructions,
+/// with the constant and the jump that lead to it, than the one that each
+/// block had.
+#[test]
+fn the_shared_lookup_is_short() {
+    let mut asm = Asm::new();
+    let exit = asm.label();
+    asm.bind(exit);
+    emit::lookup(&mut asm, exit, false, false);
+    // Eleven instructions to the hit, then the exit code and its jump. Each
+    // block held thirteen, and has a constant and a jump in their place.
+    assert!(asm.len() <= 57, "{}", asm.len());
+    // The place that the code computes is `jump_index`, in bytes.
+    for (pc, number) in [
+        (0x4000_0100u64, 0u32),
+        (u64::MAX - 7, 3),
+        (0x1_0000_2f3e, 77),
+    ] {
+        let mask = ((JUMP_ENTRIES - 1) << JUMP_SHIFT) as u64;
+        let place = ((pc << (JUMP_SHIFT - 2)) ^ jump_salt(number)) & mask;
+        assert_eq!(
+            place as usize,
+            jump_index(pc, jump_salt(number)) << JUMP_SHIFT
+        );
+    }
+}
+
 /// Card #3133: the head of a block holds no tag, and the owner still finds
 /// the block that left, whatever it leaves by.
 #[test]

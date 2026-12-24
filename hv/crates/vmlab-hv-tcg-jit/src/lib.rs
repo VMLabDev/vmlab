@@ -288,14 +288,16 @@ pub(crate) const JUMP_SHIFT: u8 = 5;
 /// (`Context::jump_salt`).
 #[inline]
 pub fn jump_index(pc: u64, salt: u64) -> usize {
-    ((pc >> 2) ^ salt) as usize & (JUMP_ENTRIES - 1)
+    ((pc >> 2) ^ (salt >> JUMP_SHIFT)) as usize & (JUMP_ENTRIES - 1)
 }
 
 /// The salt of the address space with the number `number`: spread over all
-/// places, so that the spaces that run after each other share few of them.
+/// places, so that the spaces that run after each other share few of them. It
+/// is in bytes of the jump cache, as compiled code computes the place.
 #[inline]
 fn jump_salt(number: u32) -> u64 {
-    u64::from(number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros()))
+    let place = number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros());
+    u64::from(place) << JUMP_SHIFT
 }
 
 /// The span of an entry whose mapping the owner does not know: every
