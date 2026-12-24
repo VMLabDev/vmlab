@@ -737,8 +737,22 @@ impl Volume {
     ) -> Result<Vec<Record>, String> {
         let (addr, root) = self.fs_root(c)?;
         let load = self.fs_loader(c, &root);
+        // A zeroed leaf parses as an empty directory. Check Preboot nodes
+        // before trusting a negative lookup, including the root itself.
+        let check = |bytes: &[u8]| {
+            if self.sb.role == APFS_VOL_ROLE_PREBOOT && !object::checksum_ok(bytes) {
+                return Err("invalid Preboot file-system node checksum".to_string());
+            }
+            Ok(())
+        };
+        check(&root)?;
+        let checked_load = |oid| {
+            let (addr, bytes) = load(oid)?;
+            check(&bytes)?;
+            Ok((addr, bytes))
+        };
         let mut out = Vec::new();
-        btree::range(addr, root, &*load, cmp, &mut |e| {
+        btree::range(addr, root, &checked_load, cmp, &mut |e| {
             out.push(Record {
                 key: e.key.clone(),
                 value: e.value.clone(),

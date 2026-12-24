@@ -424,37 +424,49 @@ fn board_ticket(
 /// 52 of the reference).
 const VOL_UUID: std::ops::Range<usize> = 240..256;
 
+/// An empty disk is routine. A volume that cannot be opened needs a
+/// warning, without passing on any identifiers from the reader.
+#[derive(Debug, thiserror::Error)]
+pub enum BootVolumeError {
+    #[error("{0}")]
+    NoRoot(String),
+    #[error("cannot read an APFS volume")]
+    UnreadableVolume,
+}
+
 /// The system volume of the disk in `src`, a raw container or a disk with
 /// one APFS partition: the one volume of the system role, as the composer
 /// keeps one. A disk with no container, or with none or several volumes
 /// of that role, is refused by name.
-pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
-    let (offset, len) = locate(src)?;
+pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, BootVolumeError> {
+    use BootVolumeError::{NoRoot, UnreadableVolume};
+
+    let (offset, len) = locate(src).map_err(NoRoot)?;
     let part = Window {
         inner: src,
         offset,
         len,
     };
-    let c = Container::open(&part)?;
+    let c = Container::open(&part).map_err(|_| UnreadableVolume)?;
     let mut all = Vec::new();
-    for v in rvolume::volumes(&c)? {
-        all.push(v?);
+    for v in rvolume::volumes(&c).map_err(|_| UnreadableVolume)? {
+        all.push(v.map_err(|_| UnreadableVolume)?);
     }
     let systems: Vec<&Volume> = all
         .iter()
         .filter(|v| v.sb.role == APFS_VOL_ROLE_SYSTEM)
         .collect();
     let [system] = systems.as_slice() else {
-        return Err(format!(
+        return Err(NoRoot(format!(
             "the container has {} volumes of the system role, and a boot names one",
             systems.len()
-        ));
+        )));
     };
-    let block = c.block(system.addr)?;
+    let block = c.block(system.addr).map_err(|_| UnreadableVolume)?;
     let uuid = block
         .get(VOL_UUID)
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-        .ok_or("the superblock of the system volume is short")?;
+        .ok_or(UnreadableVolume)?;
     let group = system.sb.volume_group_id;
     let group = (group != [0; 16]).then_some(group);
     Ok(BootVolume {
