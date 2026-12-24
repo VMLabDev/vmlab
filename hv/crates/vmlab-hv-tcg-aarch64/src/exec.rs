@@ -9387,7 +9387,7 @@ mod tests {
             0x8b03_012d,
             HVC_0,
         ];
-        const REGISTERS: [u8; 12] = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 0];
+        const REGISTERS: [usize; 12] = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 0];
         /// What the threads share. SAFETY: they only read the record and
         /// the JIT: the block has no link and no lookup, and no block is
         /// compiled while they run.
