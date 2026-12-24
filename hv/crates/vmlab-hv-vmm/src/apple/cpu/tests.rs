@@ -737,6 +737,9 @@ mod p2 {
             assert_ne!(with[0], POINTER, "core {id}: signed");
             assert_eq!(with[1], POINTER, "core {id}: checked with EnDA clear");
             assert_eq!(f.value(id, APCTL), Some(0x21), "the other bits are stored");
+            // The copy that compiled code reads (card #3123).
+            assert!(cpu.state.context.apctl, "core {id}");
+            assert_eq!(cpu.state.apctl, 0x21, "core {id}");
         }
         // Another core of the same machine never set the mode.
         for id in [1, 5] {
@@ -757,6 +760,20 @@ mod p2 {
         let (cleared, cpu) = run(&f, 2, &words);
         assert!(!cpu.state.pac_el0_enables);
         assert_eq!(cleared[2], cleared[0], "the key is off again");
+    }
+
+    /// The thunk of compiled code knows no count of the instructions, which
+    /// a register of the PMU needs (card #3123).
+    #[test]
+    fn the_thunk_reads_no_register_of_the_pmu() {
+        let f = m1_cores();
+        for encoding in THUNK_READS {
+            assert!(
+                !crate::apple::pmu::REGISTERS.contains(&encoding),
+                "{encoding:#x}"
+            );
+            assert!(encoding == CNTVCT_ALIAS || f.value(0, encoding).is_some());
+        }
     }
 
     /// Card #2836, task 2: the keys and the mode are a core's own. Core 4

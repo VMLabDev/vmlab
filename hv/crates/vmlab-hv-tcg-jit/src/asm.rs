@@ -396,6 +396,18 @@ impl Asm {
         self.byte(value);
     }
 
+    /// `or byte dst, value`.
+    pub fn or_byte_imm(&mut self, dst: Rm, value: u8) {
+        self.op(None, false, &[0x80], 1, dst);
+        self.byte(value);
+    }
+
+    /// `mov byte dst, value`.
+    pub fn store_byte_imm(&mut self, dst: Rm, value: u8) {
+        self.op(None, false, &[0xc6], 0, dst);
+        self.byte(value);
+    }
+
     /// `mov qword dst, value`, the value sign-extended from 32 bits.
     pub fn store_imm(&mut self, dst: Rm, value: i32) {
         self.op(None, true, &[0xc7], 0, dst);
@@ -915,6 +927,10 @@ mod tests {
             add(
                 format!("test {}, 1", text.replacen("qword", "byte", 1)),
                 &|a| a.test_byte_imm(*mem, 1),
+            );
+            add(
+                format!("or {}, 7", text.replacen("qword", "byte", 1)),
+                &|a| a.or_byte_imm(*mem, 7),
             );
             add(format!("jmp {text}"), &|a| a.jmp_indirect(*mem));
         }

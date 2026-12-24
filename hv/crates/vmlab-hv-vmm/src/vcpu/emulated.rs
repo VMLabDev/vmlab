@@ -40,6 +40,8 @@ const SLICE: u64 = 1 << 20;
 const DEBUG_SLICE: u64 = 64;
 /// With the JIT on, a line of its counts after this many instructions.
 const JIT_REPORT: u64 = 1_000_000_000;
+/// The registers that the line of `VMLAB_HV_REGISTER_COUNTS` names at most.
+const REGISTER_LINES: usize = 60;
 
 /// The longest sleep of a halted vCPU whose timer has no deadline. A wake
 /// ends the sleep at once, so this bounds only a wake that was lost.
@@ -288,6 +290,11 @@ impl EmulatedVcpu {
         if std::env::var_os("VMLAB_HV_BOOT_BLOCK_COUNTS").is_some() {
             cpu.block_counts = Some(Default::default());
         }
+        // The registers whose access ends a block, by name, in the log of the
+        // JIT (card #3123).
+        if std::env::var_os("VMLAB_HV_REGISTER_COUNTS").is_some() {
+            cpu.count_registers(true);
+        }
         Self {
             id,
             cpu,
@@ -526,6 +533,19 @@ impl EmulatedVcpu {
                 self.wfe.marked,
                 self.wfe.spun,
                 self.wfe.ns / 1_000_000
+            );
+        }
+        if let Some(asked) = self.cpu.asked() {
+            let lines = asked.sorted();
+            log::info!(
+                "vcpu {}: registers, thunk/loop: {}",
+                self.id,
+                lines
+                    .iter()
+                    .take(REGISTER_LINES)
+                    .map(|(what, el, thunk, by_loop)| format!("{what} EL{el} {thunk}/{by_loop}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
         if jit.pan_changes > 0 {

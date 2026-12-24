@@ -8,7 +8,8 @@
 //! the graph is what a guest runs often and what touches only register
 //! slots: the hints, the barriers, and NZCV, FPCR and FPSR. An `MRS` of a
 //! register that is a stored word, such as TPIDR_EL1, stays in the block
-//! too, as an ordered helper call (R10).
+//! too, as an ordered helper call (R10) that compiled code makes a load of
+//! (`crate::stored`, card #3123), and so does `MSR DAIFSet` above EL0.
 //!
 //! Sources read (DESIGN.md "Sources"):
 //! - S1: the generated tables, for the records, their fields and the PSTATE
@@ -21,11 +22,13 @@
 
 use super::Lifted;
 use super::builder::{Builder, Flags, PstateField, Trap};
+use crate::asked::DC_ZVA;
 use crate::exception::Exception;
 use crate::generated::decode::{
     CRmSystemI, ExceptionGeneration, HintI, MRSI, MSRI, MSRpstateImm0_15, Record, UDFType,
 };
 use crate::state::slot;
+use crate::stored::{self, Source};
 use crate::sysreg::{self, FPSR_MASK};
 use vmlab_hv_tcg_ir::native::Binary;
 
@@ -186,15 +189,19 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
             Lifted::Next
         }
         encoding => {
-            // A stored word that this level may read without a condition is
-            // read inside the block. Every write of a system register ends
-            // its block, so the word is current.
-            if let Some(row) = sysreg::find(encoding as u16)
-                && sysreg::reads_stored(row, b.context().el)
-                && !(b.context().guest && sysreg::hyp_trappable(encoding as u16))
-            {
-                let row = b.imm(64, row as u64);
-                let value = b.call_ordered(64, &sysreg::READ_STORED, &[row]);
+            // A word of the state that this level may read without a
+            // condition outside the context is read inside the block. A write
+            // of a system register ends its block, or is made at its place of
+            // the block, so the word is current.
+            if let Some(source) = stored::source(encoding as u16, b.context()) {
+                let value = match source {
+                    Source::Word(word) => {
+                        let word = b.imm(64, word.id());
+                        b.call_ordered(64, &stored::READ_WORD, &[word])
+                    }
+                    Source::Slot(slot) => b.read(slot),
+                    Source::Constant(value) => b.imm(64, value),
+                };
                 b.set_x(f.rt, 64, value);
                 return Lifted::Next;
             }
@@ -278,6 +285,28 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
             // the block can go on.
             Lifted::Next
         }
+        encoding if let Some((target, mask)) = stored::target(encoding as u16, b.context()) => {
+            let value = b.x(f.rt, 64);
+            match target {
+                Source::Slot(slot) => b.write(slot, value),
+                Source::Word(word) => {
+                    let id = b.imm(64, word.id());
+                    // The bits that no write changes stay.
+                    let value = if mask == u64::MAX {
+                        value
+                    } else {
+                        let old = b.call_ordered(64, &stored::READ_WORD, &[id]);
+                        let (keep, mask) = (b.imm(64, !mask), b.imm(64, mask));
+                        let old = b.binary(64, Binary::And, old, keep);
+                        let value = b.binary(64, Binary::And, value, mask);
+                        b.binary(64, Binary::Or, old, value)
+                    };
+                    b.call_ordered(64, &stored::WRITE_ROW, &[id, value]);
+                }
+                Source::Constant(_) => return undefined(b),
+            }
+            Lifted::Next
+        }
         _ => trap(
             b,
             Trap::Msr {
@@ -290,12 +319,19 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
 
 /// `SYS` and `SYSL`: the cache, TLB and address translation operations
 /// (card C8). The loop runs each: it can fault, trap, write memory or drop
-/// translations.
+/// translations. But `DC ZVA` is a store of the block where the context
+/// lets it run (`Context::zva`, card #3123).
 pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read: bool) -> Lifted {
+    let encoding = (op1 << 11 | cn << 7 | cm << 3 | op2) as u16;
+    if encoding == DC_ZVA && !read && b.context().zva {
+        let address = b.x(rt, 64);
+        b.zero_block(address);
+        return Lifted::Next;
+    }
     trap(
         b,
         Trap::Sys {
-            encoding: (op1 << 11 | cn << 7 | cm << 3 | op2) as u16,
+            encoding,
             rt: rt as u8,
             read,
         },
@@ -308,9 +344,22 @@ pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read:
 /// op1:op2.
 pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lifted {
     let field = match f.pstatefield {
+        // Above EL0 nothing traps it. The block ends, and its end goes on
+        // to the block of the other context (card #3123).
+        0b000_101 if b.context().el != 0 => {
+            b.select_sp(f.imm & 1 != 0);
+            return Lifted::Branch;
+        }
         0b000_101 => PstateField::SpSel,
         0b011_001 => PstateField::Ssbs,
         0b011_010 => PstateField::Dit,
+        // Above EL0 nothing traps it, and it makes no interrupt due: the
+        // block goes on (card #3123). At EL0 it asks SCTLR.UMA.
+        0b011_110 if b.context().el != 0 => {
+            let bits = b.imm(64, u64::from(f.imm) & 15);
+            b.call_ordered(64, &stored::MASK_INTERRUPTS, &[bits]);
+            return Lifted::Next;
+        }
         0b011_110 => PstateField::DaifSet,
         0b011_111 => PstateField::DaifClr,
         _ => return undefined(b),
