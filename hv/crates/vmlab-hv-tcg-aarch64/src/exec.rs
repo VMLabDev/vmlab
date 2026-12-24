@@ -1663,6 +1663,11 @@ struct Translator {
     /// The block that was lifted last, and what its record keeps of it.
     lifted: Body,
     numbers: Numbers,
+    /// The frame that every compiled block of the CPU works in (card #3125),
+    /// of `FRAME_WORDS` words while the JIT is on, empty before. It does not
+    /// move while code runs. No block reads a word that it did not write,
+    /// so it holds nothing from one block to the next.
+    run_frame: Vec<u64>,
     /// The instruction sets of the CPU, as the last translation found them.
     /// The model of a CPU never changes.
     features: Option<crate::Features>,
@@ -1849,8 +1854,9 @@ impl Translator {
         if let Err(stop) = self.lift_again(block) {
             return (0, Some(Halt::Stop(stop)));
         }
-        // SAFETY: the code of the run left, and nothing holds the frame.
-        let frame = unsafe { block.frame_words() };
+        // SAFETY: the code of the run left, and nothing else holds the
+        // frame of the CPU.
+        let frame = unsafe { block.frame_words(self.run_frame.as_mut_ptr()) };
         // The compiled code put every word of the leave there but the
         // constants.
         for slot in &self.lifted.constants {
@@ -3282,11 +3288,13 @@ impl Body {
 /// What the thunk of compiled code reaches: the CPU around the blocks that
 /// run. The block of an operation is the one that its head named in the
 /// context (3e DESIGN.md H5): a chained run passes through many. Its
-/// layout is that of C with the state first, so that `ordered_call`, which
-/// is not generic over the memory, reads the state (H12).
+/// layout is that of C with the fields of `EnvHead` first, for the functions
+/// that are not generic over the memory (H12).
 #[repr(C)]
 struct Env<'a, M> {
     state: *mut State,
+    /// The frame of the CPU, which every block of the run works in.
+    frame: *mut u64,
     memory: &'a mut M,
     side: &'a mut Side,
     /// The context of the run, whose budget the thunk spends.
@@ -3315,6 +3323,18 @@ struct Env<'a, M> {
     /// `JitCounts::terminal_epoch` of this run.
     epoch_left: u64,
 }
+
+/// The first fields of every `Env`, for `pure_call` and `ordered_call`.
+#[repr(C)]
+struct EnvHead {
+    state: *mut State,
+    frame: *mut u64,
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(Env<'static, ()>, state) == std::mem::offset_of!(EnvHead, state));
+    assert!(std::mem::offset_of!(Env<'static, ()>, frame) == std::mem::offset_of!(EnvHead, frame));
+};
 
 /// What a run of compiled code serves a miss of the jump cache from (card
 /// J10): the blocks of the CPU, the epoch and the count of changes of the
@@ -3843,7 +3863,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         return THUNK_LEFT;
     };
     // SAFETY: as above, and the code holds no reference into its frame.
-    let frame = unsafe { compiled.frame_words() };
+    let frame = unsafe { compiled.frame_words(env.frame) };
     let bytes = || match op.code {
         Code::Load1 | Code::Store1 => 1u8,
         Code::Load2 | Code::Store2 => 2,
@@ -3991,8 +4011,9 @@ unsafe extern "sysv64" fn pure_call(
     // SAFETY: the caller's promise: the block is alive while its code runs.
     let compiled = unsafe { &*tag.cast::<Compiled>() };
     let call = &compiled.calls()[index as usize];
-    // SAFETY: as above, and the code holds no reference into its frame.
-    let frame = unsafe { compiled.frame_words() };
+    // SAFETY: as above, and the code holds no reference into its frame. The
+    // head of an `Env` is an `EnvHead`.
+    let frame = unsafe { compiled.frame_words((*env.cast::<EnvHead>()).frame) };
     let HelperFn::Pure(function) = call.function else {
         // SAFETY: the caller's promise, which is that of `ordered_call`.
         return unsafe { ordered_call(env, index, tag) };
@@ -4010,20 +4031,18 @@ unsafe extern "sysv64" fn pure_call(
 /// sees the state as the thunk shows it (`Body::call`).
 ///
 /// # Safety
-/// As for `pure_call`, and `env` is an `Env` of the run, whose first field
-/// is the state.
+/// As for `pure_call`.
 unsafe extern "sysv64" fn ordered_call(
     env: *mut std::ffi::c_void,
     index: u64,
     tag: *mut std::ffi::c_void,
 ) -> u64 {
-    // SAFETY: the caller's promise: `Env` is `repr(C)` with the state
-    // first, and compiled code does not touch the state while it calls.
-    let state = unsafe { &mut **env.cast::<*mut State>() };
-    // SAFETY: as for `pure_call`.
-    let (compiled, frame) = unsafe {
+    // SAFETY: as for `pure_call`, and compiled code does not touch the
+    // state while it calls.
+    let (compiled, frame, state) = unsafe {
+        let env = &*env.cast::<EnvHead>();
         let compiled = &*tag.cast::<Compiled>();
-        (compiled, compiled.frame_words())
+        (compiled, compiled.frame_words(env.frame), &mut *env.state)
     };
     Body::call(&compiled.calls()[index as usize], frame, state);
     0
@@ -4053,7 +4072,7 @@ unsafe extern "sysv64" fn replay_thunk<M: Memory>(
         // A replay runs on the empty tables of the fast TLB: every access
         // misses, and comes here with `MISS` beside its index.
         let op = compiled.ops().get((index & u64::from(u32::MAX)) as usize);
-        let frame = compiled.frame_words();
+        let frame = compiled.frame_words(env.frame);
         match (env.replay.as_deref_mut(), op) {
             (Some(replay), Some(op)) => replay.access(op, frame, compiled.accesses()),
             _ => None,
@@ -4451,7 +4470,8 @@ impl Compiled {
         };
         let tag: *mut Compiled = self;
         let chain = jit::Chain {
-            frame: self.frame as u64,
+            // Every block works in the frame of the run.
+            frame: 0,
             tag: tag as u64,
             key: context_key(self.context),
             page_offset: (self.phys & 0xfff) as u32,
@@ -4621,12 +4641,14 @@ unsafe fn run_chained<M: Memory>(
     let context_el = unsafe { (*first).context.el };
     side.user = context_el == 0;
     let state_pointer: *mut State = state;
+    let frame = lifter.run_frame.as_mut_ptr();
     // The count of a run is a `u32`: a run of more instructions counted
     // `u32::MAX` for them, so a flat image of more than 2^32 instructions
     // on one run lost the rest from its count (found by card J14).
     let budget = run::budget(budget);
     let mut env = Env {
         state: state_pointer,
+        frame,
         memory,
         side,
         context: std::ptr::null_mut(),
@@ -4678,6 +4700,7 @@ unsafe fn run_chained<M: Memory>(
             first,
             entry,
             (&raw mut (*state_pointer).slots).cast(),
+            frame,
             fresh,
             seat,
             bind,
@@ -4707,8 +4730,8 @@ unsafe fn run_chained<M: Memory>(
     // alive (above). Nothing else refers to it now.
     let key = context_key(unsafe { (*entered.last).context });
     let pending = entered.pending(jit, pc, key);
-    // SAFETY: as above.
-    let last = unsafe { &mut *entered.last };
+    // SAFETY: as above. Another CPU can run the same record: it is read only.
+    let last = unsafe { &*entered.last };
     let ran = match entered.exit {
         Exit::Done => {
             // The exit of a block that the loop ends itself (H5c), else of
@@ -4928,7 +4951,7 @@ impl Compiled {
         buffers.frame.clear();
         buffers.frame.extend_from_slice(&kept.frame);
         // SAFETY: no code runs now, and nothing holds the frame.
-        unsafe { self.frame_words() }.fill(POISON);
+        unsafe { self.frame_words(lifter.run_frame.as_mut_ptr()) }.fill(POISON);
         let exit = failed.as_ref().map(|(exit, _)| *exit);
         let mut replay = Replay {
             log,
@@ -5791,11 +5814,6 @@ impl run::Block for Compiled {
     }
 
     #[inline(always)]
-    fn frame(&mut self) -> *mut u64 {
-        self.frame
-    }
-
-    #[inline(always)]
     fn checks(&mut self) -> &mut u32 {
         &mut self.checks
     }
@@ -5961,11 +5979,6 @@ pub struct Cpu<M> {
     shape_buffers: ShapeBuffers,
     /// The buffers of a translation (3e DESIGN.md J11).
     translator: Translator,
-    /// The frame of every compiled block of the CPU (card #3125), of
-    /// `FRAME_WORDS` words while the JIT is on, empty before. It never
-    /// moves: compiled code holds its address. No block reads a word that
-    /// it did not write, so it holds nothing from one block to the next.
-    frame: Vec<u64>,
     /// Superblocks (3e DESIGN.md J14): while the JIT is on, a block goes on
     /// at the target of a direct branch in its page. `VMLAB_HV_JIT_SUPER`
     /// `0`, `off` or `false` turns them off.
@@ -6108,7 +6121,6 @@ impl<M: Memory> Cpu<M> {
             },
             shape_buffers: ShapeBuffers::default(),
             translator: Translator::default(),
-            frame: Vec::new(),
             superblocks: superblocks_from_environment(),
             trace: None,
             traced: None,
@@ -6141,8 +6153,8 @@ impl<M: Memory> Cpu<M> {
         self.blocks = Cache::new();
         self.singles = Cache::new();
         self.translator.lifted.source = None;
-        if on && self.frame.is_empty() {
-            self.frame = vec![0; FRAME_WORDS];
+        if on && self.translator.run_frame.is_empty() {
+            self.translator.run_frame = vec![0; FRAME_WORDS];
         }
         self.jit = if on {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
@@ -7329,11 +7341,8 @@ impl<M: Memory> Cpu<M> {
         self.side_exits += joined.sides;
         self.side.mark_code(phys);
         let lifter = &self.translator;
-        let compiled = match self.jit {
-            Some(_) => Some((&lifter.numbers, self.frame.as_mut_ptr())),
-            None => None,
-        };
-        let mut compiled = BlockBox::new(&lifter.lifted, source, compiled)
+        let numbers = self.jit.is_some().then_some(&lifter.numbers);
+        let mut compiled = BlockBox::new(&lifter.lifted, source, numbers)
             .ok_or_else(|| Refused::Stop(host("a block with too many operations")))?;
         // A write that made the page unwatched while the code was read: the
         // block holds no stamp, and runs until the next epoch.
@@ -9350,6 +9359,114 @@ mod tests {
                 "jit {jit}"
             );
         }
+    }
+
+    /// Card #3125, for the code cache that all CPUs will share (card #3124,
+    /// B1): the compiled code of one record runs on two threads at the same
+    /// time, each with the frame, the registers and the memory of a CPU of
+    /// its own. The block takes words through its frame to helper calls,
+    /// and every fourth run leaves by a fault, which lifts it again.
+    #[test]
+    fn two_cpus_run_one_record_with_their_own_frames() {
+        // ldp x6, x7, [x1] ; mul x10, x6, x0 ; add x6, x6, x7 ;
+        // stp x6, x10, [x1, #16] ; subs x4, x6, #5 ; csel x5, x6, x7, lt ;
+        // udiv x9, x6, x0 ; crc32x w11, w0, x6 ; movz x2, #7 ;
+        // add x12, x0, x2 ; ldr x3, [x8] ; add x13, x9, x3 ; hvc.
+        let words = [
+            0xa940_1c26,
+            0x9b00_7cca,
+            0x8b07_00c6,
+            0xa901_2826,
+            0xf100_14c4,
+            0x9a87_b0c5,
+            0x9ac0_08c9,
+            0x9ac6_4c0b,
+            0xd280_00e2,
+            0x8b02_000c,
+            0xf940_0103,
+            0x8b03_012d,
+            HVC_0,
+        ];
+        const REGISTERS: [u8; 12] = [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 0];
+        /// What the threads share. SAFETY: they only read the record and
+        /// the JIT: the block has no link and no lookup, and no block is
+        /// compiled while they run.
+        struct Shared<'a>(&'a jit::Jit, *mut Compiled);
+        unsafe impl Sync for Shared<'_> {}
+        // The state at the entry of the run `round` of the CPU `id`.
+        let enter = |cpu: &mut Cpu<FlatMemory>, id: u64, round: u64| {
+            for register in REGISTERS {
+                cpu.state.set_x(register, 0);
+            }
+            let value = (id << 40 | round).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let bytes = [value.to_le_bytes(), (value ^ id).to_le_bytes()].concat();
+            cpu.memory.write(BASE + 0x1000, &bytes).unwrap();
+            cpu.state.set_x(0, value >> 32 | 1);
+            cpu.state.set_x(1, BASE + 0x1000);
+            // Every fourth run loads from below the RAM.
+            let address = if round % 4 == 3 { 0 } else { BASE + 0x1010 };
+            cpu.state.set_x(8, address);
+            cpu.state.set_pc(BASE);
+        };
+        let left = |cpu: &Cpu<FlatMemory>| {
+            let mut stored = [0u8; 16];
+            cpu.memory.read(BASE + 0x1010, &mut stored).unwrap();
+            (REGISTERS.map(|n| cpu.state.x(n)), stored)
+        };
+        let mut owner = cpu(&words);
+        owner.set_jit(true).unwrap();
+        enter(&mut owner, 0, 0);
+        assert!(matches!(owner.run(1000), Stop::Hypercall { .. }));
+        let index = Cache::index(BASE);
+        let record: *mut Compiled = &mut **owner.blocks.entries[index].as_mut().unwrap();
+        let shared = Shared(owner.jit.as_ref().unwrap(), record);
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for id in [1, 2] {
+                let (shared, start) = (&shared, &start);
+                scope.spawn(move || {
+                    let mut own = cpu(&words);
+                    own.set_jit(true).unwrap();
+                    // The interpreter says what each run leaves.
+                    let mut other = cpu(&words);
+                    other.set_jit(false).unwrap();
+                    // For the features of its lifter.
+                    enter(&mut own, id, 0);
+                    assert!(matches!(own.run(1000), Stop::Hypercall { .. }));
+                    start.wait();
+                    for round in 0..4000 {
+                        enter(&mut own, id, round);
+                        enter(&mut other, id, round);
+                        // SAFETY: the record is alive, and its code is
+                        // current while the threads run (`Shared`).
+                        let ran = unsafe {
+                            let entry = (*shared.1).code.unwrap();
+                            run_chained(
+                                shared.1,
+                                &entry,
+                                shared.0,
+                                &mut own.translator,
+                                &mut own.state,
+                                &mut own.memory,
+                                &mut own.side,
+                                1000,
+                                &mut own.jit_counts,
+                                None,
+                                None,
+                                None,
+                            )
+                        }
+                        .unwrap();
+                        let faulted = round % 4 == 3;
+                        assert_eq!(ran.halt.is_some(), faulted, "{id} {round}");
+                        assert_eq!(ran.count, if faulted { 10 } else { 13 });
+                        let _ = other.run(ran.count.into());
+                        assert_eq!(left(&own), left(&other), "{id} {round}");
+                    }
+                    assert_ne!(own.translator.run_frame[..64], [0; 64]);
+                });
+            }
+        });
     }
 
     /// Card #3125: a block lifted again that is not the block that was

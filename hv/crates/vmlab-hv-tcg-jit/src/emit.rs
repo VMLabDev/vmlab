@@ -292,7 +292,9 @@ pub const OWNER: u8 = 0x3f;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chain {
     /// The address of the frame of the block: its head loads it, because
-    /// a block reached by a jump finds the frame of another one in R14.
+    /// a block reached by a jump finds the frame of another one in R14. Not
+    /// read with `Shape::shared`: every block works in the frame that the
+    /// run was entered with (`Jit::enter`).
     pub frame: u64,
     /// What its head stores in `Context::block`.
     pub tag: u64,
@@ -3136,10 +3138,13 @@ impl Emitter<'_> {
     ) -> Result<(), Refused> {
         let shape = self.shape;
         let exit = self.exit;
-        // H5: the head of a block that chains loads its own frame and names
-        // itself, because a jump from another block reaches it.
+        // H5: the head of a block that chains loads its own frame, when it
+        // has one, and names itself, because a jump from another block
+        // reaches it.
         if let Some(chain) = shape.chain {
-            self.asm.mov_imm(R14, chain.frame);
+            if shape.shared.is_none() {
+                self.asm.mov_imm(R14, chain.frame);
+            }
             self.asm.mov_imm(RAX, chain.tag);
             self.asm.store(Rm::Mem(R13, CONTEXT_BLOCK), RAX);
         }

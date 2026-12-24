@@ -325,9 +325,9 @@ pub(super) struct Compiled {
     /// The block with all of its operations, where the interpreter runs it
     /// again and again.
     pub kept: Option<Box<Body>>,
-    /// The frame that the compiled code works in, which all blocks of the
-    /// CPU share, and the words of it that the block uses.
-    pub frame: *mut u64,
+    /// The words that the block uses of the frame that its CPU runs it in
+    /// (`Translator::run_frame`). The record does not name the frame, so
+    /// that more than one CPU can run it.
     frame_words: u32,
     /// `Body::digest` of the block.
     digest: u32,
@@ -426,16 +426,17 @@ impl Compiled {
         unsafe { self.table(self.tables.offsets()[4], self.tables.words) }
     }
 
-    /// The words of the shared frame that the block uses.
+    /// The words that the block uses of `frame`, that of the CPU which runs
+    /// it.
     ///
     /// # Safety
-    /// The CPU of the block is alive, no other reference into its frame is,
-    /// and no compiled code runs beside it.
+    /// `frame` has `FRAME_WORDS` words, every one that a `Slot` names, and
+    /// lives as long as the result. No other reference into it does, and
+    /// the compiled code of its CPU does not run meanwhile.
     #[inline(always)]
-    pub unsafe fn frame_words<'a>(&self) -> &'a mut [u64] {
-        // SAFETY: the caller's promise. A frame has every word that a
-        // `Slot` names (`FRAME_WORDS`).
-        unsafe { std::slice::from_raw_parts_mut(self.frame, self.frame_words as usize) }
+    pub unsafe fn frame_words<'a>(&self, frame: *mut u64) -> &'a mut [u64] {
+        // SAFETY: the caller's promise.
+        unsafe { std::slice::from_raw_parts_mut(frame, self.frame_words as usize) }
     }
 
     /// The bytes that the block holds, for the bound of the store of its
@@ -465,22 +466,18 @@ impl Compiled {
 /// address.
 pub(super) struct BlockBox(NonNull<Compiled>);
 
-// SAFETY: the record owns its allocation, and its frame is that of the CPU
-// that owns the record: both go to another thread together.
+// SAFETY: the record owns its allocation, and holds no pointer to anything
+// else.
 unsafe impl Send for BlockBox {}
 
 impl BlockBox {
     /// The record of the block `lifted`, of `source`. With `compiled`, what
-    /// its compiled code needs: the numbers of its operations and the frame
-    /// that it works in. Without, it runs in the interpreter and keeps the
-    /// whole block. `None`: a list is too long for the record.
-    pub fn new(
-        lifted: &Body,
-        source: Source,
-        compiled: Option<(&Numbers, *mut u64)>,
-    ) -> Option<Self> {
+    /// its compiled code needs: the numbers of its operations. Without, it
+    /// runs in the interpreter and keeps the whole block. `None`: a list is
+    /// too long for the record.
+    pub fn new(lifted: &Body, source: Source, compiled: Option<&Numbers>) -> Option<Self> {
         let none = Numbers::default();
-        let (numbers, frame) = compiled.unwrap_or((&none, std::ptr::null_mut()));
+        let numbers = compiled.unwrap_or(&none);
         let accesses: &[Access16] = if compiled.is_some() {
             &lifted.accesses
         } else {
@@ -512,7 +509,6 @@ impl BlockBox {
             terminal: lifted.terminal,
             code: None,
             kept: compiled.is_none().then(|| lifted.keep()),
-            frame,
             frame_words: lifted.frame.len() as u32,
             digest: lifted.digest(),
             tables,

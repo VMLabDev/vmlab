@@ -339,10 +339,6 @@ impl run::Block for Compiled {
         self.entry
     }
 
-    fn frame(&mut self) -> *mut u64 {
-        self.frame
-    }
-
     fn checks(&mut self) -> &mut u32 {
         &mut self.checks
     }
@@ -1263,6 +1259,7 @@ impl<M: Memory> Cpu<M> {
                 compiled,
                 &entry,
                 forms.slots.as_mut_ptr(),
+                (*compiled).frame,
                 context,
                 None,
                 bind,
