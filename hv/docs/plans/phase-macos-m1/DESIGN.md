@@ -387,9 +387,9 @@ DP1 may start it for its breakpoints (MQ11).
     of the tree that it hands the kernel, with 48 bytes.
   - The value is ours and is marked TR. It is not taken from any Apple
     file.
-  - No policy property is written: not `lp-smb0` or `lp-smb1`, not
-    `lp-spih`. No other manifest property is written (V3af below
-    changed this for `lp-smb0` and `lp-spih` on 2026-12-24.)
+  - No other manifest property is written. No policy property was allowed
+    by this decision. Since 2026-12-24, V3af below allows `lp-smb0` and
+    `lp-spih`, and no other.
   - ST3 and ST5 stay as they are. The decision allows this one value and
     no setting whose purpose is to turn a check of the guest off. The
     check of B4 is ahead and is untouched, and MQ7 stays open.
