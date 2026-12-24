@@ -1070,7 +1070,8 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
 /// composed from the user's `container` (the one that holds the system
 /// volume), the root hash file `root_hash` (its path on the Preboot volume
 /// and its bytes), the OS cryptex `cryptex` and the App cryptex `app` (each
-/// its name for the words and the file), and the boot set of `plan`, written to `out`.
+/// its name for the words and the file), and the boot set of `plan`,
+/// written to `out`.
 fn compose_container(
     container: &dyn vmlab_hv_firmware::apple::apfs::Source,
     root_hash: &(String, Vec<u8>),
@@ -1878,9 +1879,9 @@ pub(crate) mod tests {
 
     /// Card #3043: with an App cryptex member the build writes the files of
     /// that image as plain files into `Cryptexes/App` of the Preboot volume,
-    /// with their modes, links and attributes, and
-    /// writes no `cryptex1` folder. It leaves no copy of the member in the
-    /// work directory, and refuses an image without it by its name.
+    /// with their modes, links and attributes, and writes no `cryptex1`
+    /// folder. It leaves no copy of the member in the work directory, and
+    /// refuses an image without it by its name.
     #[test]
     fn the_build_puts_the_files_of_the_app_cryptex_on_the_preboot_volume() {
         use vmlab_hv_firmware::apple::apfs::volume as rvolume;
