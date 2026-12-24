@@ -1841,6 +1841,10 @@ impl Peripherals {
             Asc::poll_unless_busy(gpu);
         }
         events.sleep = self.sleep.lock().armed();
+        // Once the sleep is armed the alarm is the sleep's (card #3118).
+        if !events.sleep {
+            self.pmic.lock().alarm_passes();
+        }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;
