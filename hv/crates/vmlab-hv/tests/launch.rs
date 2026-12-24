@@ -753,6 +753,49 @@ fn virtio_devices_are_enumerated_through_the_pci_root() {
 }
 
 #[test]
+fn missing_kernel_is_a_clear_launch_error() {
+    let dir = Dir::new("missing-kernel");
+    let machine = dir.path.join("machine.json");
+    let kernel = dir.path.join("no-such-vmlinuz").display().to_string();
+    let json = format!(
+        r#"{{
+            "name": "s1-missing-kernel",
+            "arch": "x86_64",
+            "accel": "kvm",
+            "vcpus": 1,
+            "memory_mib": 128,
+            "boot": {{ "kind": "kernel", "kernel": "{kernel}", "initrd": null,
+                      "cmdline": "console=ttyS0" }},
+            "disks": [],
+            "nics": [],
+            "serial_log": "{}",
+            "ports": [],
+            "shares": []
+        }}"#,
+        dir.serial_log().display()
+    );
+    std::fs::write(&machine, json).unwrap();
+    let control = dir.control();
+
+    // Use Cargo's integration-test binary so this case can run without a nested build.
+    let output = Command::new(env!("CARGO_BIN_EXE_vmlab-hv"))
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(&control)
+        .output()
+        .expect("spawn vmlab-hv");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&kernel),
+        "the error must name the kernel: {stderr}"
+    );
+    assert!(!control.exists(), "no control socket may be left behind");
+}
+
+#[test]
 fn bad_machine_file_is_a_clear_launch_error() {
     let dir = Dir::new("badjson");
     let machine = dir.path.join("machine.json");
