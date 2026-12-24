@@ -25,6 +25,11 @@
 //!   both. Linux enables neither on the way to its shell.
 //! - At power-on and after a reset the second set runs with 120 seconds,
 //!   as the boot hands it over: m1n1 disables it (W1).
+//! - In the system sleep the counters stand still, while the counter of the
+//!   CPUs goes on (card #3118): `drivers/soc/apple/sleep-t8103.h` of
+//!   `aurora-silicon/linux` at `5c54ae5ad` sets the second set to 60 seconds
+//!   right before the chip goes down, as its guard from there to the wake,
+//!   and the alarm of the clock may wake the machine later than that.
 //!
 //! The counter is read from the machine's clock when the guest reads it
 //! and when the machine polls the device each millisecond, so a reset
@@ -62,10 +67,16 @@ struct Set {
     since: u64,
     alarm: u32,
     ctrl: u32,
+    /// The machine sleeps: the counter stands at `count`.
+    #[serde(default)]
+    stopped: bool,
 }
 
 impl Set {
     fn count(&self, now: u64) -> u32 {
+        if self.stopped {
+            return self.count;
+        }
         self.count.wrapping_add(now.wrapping_sub(self.since) as u32)
     }
 
@@ -110,6 +121,17 @@ impl Watchdog {
         self.irq = Some(irq);
         self.level = false;
         self.update(false);
+    }
+
+    /// The machine goes to sleep or wakes: the counters stand still in
+    /// between.
+    pub fn set_stopped(&mut self, stopped: bool) {
+        let now = (self.counter)();
+        for set in &mut self.sets {
+            set.count = set.count(now);
+            set.since = now;
+            set.stopped = stopped;
+        }
     }
 
     /// Check the counters now. `true`: a watchdog bit, and the machine

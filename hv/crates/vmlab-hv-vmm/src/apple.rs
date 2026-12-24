@@ -1724,6 +1724,12 @@ impl Peripherals {
         self.sleep.lock().armed() && on.contains(&true) && on.iter().enumerate().all(down)
     }
 
+    /// The counters of the watchdog stand still while the machine sleeps
+    /// (card #3118).
+    pub(crate) fn watchdog_stopped(&self, stopped: bool) {
+        self.wdt.lock().set_stopped(stopped);
+    }
+
     /// Whether a device behind a type C port wakes the sleeping machine
     /// (card #3095), and the guest left that source on.
     pub(crate) fn usb_wakes(&self) -> bool {
@@ -1835,6 +1841,10 @@ impl Peripherals {
             Asc::poll_unless_busy(gpu);
         }
         events.sleep = self.sleep.lock().armed();
+        // Once the sleep is armed the alarm is the sleep's (card #3118).
+        if !events.sleep {
+            self.pmic.lock().alarm_passes();
+        }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
             let entry = self.cpu_impl[id].lock().read_u64(0) & RVBAR_ADDRESS;

@@ -4113,6 +4113,68 @@ mod p2_z22 {
         }
     }
 
+    /// Card #3118: the system counter goes on in the sleep, as XNU takes
+    /// the time asleep from it, and the watchdog stands still. A pause and a
+    /// snapshot operation stop both, and leave a machine that sleeps as it
+    /// was.
+    #[test]
+    fn the_counter_goes_on_in_the_sleep_and_stands_still_in_a_pause() {
+        use vmlab_hv_proto::control::RunState;
+        const PART: std::time::Duration = std::time::Duration::from_millis(60);
+        let mut program = load(0, map::PMGR_MINI + s2r::TIMER);
+        program.extend([movz(1, 1, 0), 0xb900_0001]); // str w1, [x0]
+        program.extend(deep_wfi(true));
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = machine(dir.path(), &program, &[]);
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let handle = crate::vm::VmHandle::from_shared(shared.clone());
+        let bus = shared.mmio_bus();
+        let watchdog = || {
+            let mut count = [0u8; 4];
+            bus.read(map::WDT + 0x10, &mut count);
+            u32::from_le_bytes(count)
+        };
+        // How far the system counter goes in `PART` of host time.
+        let goes = || {
+            let before = virt.clock.now_ns();
+            std::thread::sleep(PART);
+            u128::from(virt.clock.now_ns() - before)
+        };
+        let part = PART.as_nanos();
+        handle.resume().unwrap();
+        assert!(goes() >= part);
+        handle.pause().unwrap();
+        let (count, dog) = (virt.clock.count(), watchdog());
+        assert_eq!(goes(), 0, "a pause stops the counter");
+        assert_eq!((virt.clock.count(), watchdog()), (count, dog));
+        handle.resume().unwrap();
+        run_to_wfi(&assembled, 64);
+        virt.poll(shared).unwrap();
+        assert_eq!(shared.status(), RunState::Suspended);
+        let dog = watchdog();
+        assert!(goes() >= part, "the sleep does not");
+        assert_eq!(watchdog(), dog);
+        assert_eq!(handle.pause(), Ok(RunState::Suspended));
+        assert!(goes() >= part, "a machine that sleeps is not paused");
+        // The thread of the CPU, which is off.
+        let cpu = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.park(0))
+        };
+        let seconds = std::time::Duration::from_secs(10);
+        let was = shared.stop_for_snapshot(seconds).unwrap();
+        assert_eq!(was, RunState::Suspended);
+        assert_eq!(goes(), 0, "a snapshot has one count");
+        shared.finish_snapshot(crate::snapshot::format::RUN_SUSPENDED);
+        assert!(goes() >= part);
+        assert_eq!(watchdog(), dog);
+        assert_eq!(handle.resume().unwrap(), RunState::Running);
+        assert!(goes() >= part);
+        assert!(watchdog() > dog, "the watchdog goes on after the wake");
+        cpu.join().unwrap();
+    }
+
     /// Card #3105: a pause at the moment of the sleep waits until the
     /// machine is suspended. Between the two the machine would be paused
     /// with every CPU off, and nothing would start one again.

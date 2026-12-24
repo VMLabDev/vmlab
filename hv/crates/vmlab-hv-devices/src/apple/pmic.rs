@@ -74,9 +74,12 @@
 //!   of the control, and calls the compare a match. So an alarm that the
 //!   guest sets in the past does not fire (stop G681: the 13.5 kernel sets
 //!   each alarm there while it reads the counter at half its rate, which
-//!   card #3109 corrects). It fires in a sleep only: no slave of the model
-//!   triggers a line of the bus, and what the event register holds is in no
-//!   text.
+//!   card #3109 corrects). In a machine that is awake it sets its event and
+//!   is over ([`Pmic::alarm_passes`], card #3118): no slave of the model
+//!   triggers a line of the bus, so the guest hears nothing. The driver
+//!   writes 1 to the interrupt mask to keep the alarm quiet and 0 to let it
+//!   out ([`RTC_IRQ_MASKED`]), so a masked alarm sets its event and wakes
+//!   nothing. What the event register holds is in no text.
 //! - A register that no text and no property of the tree names
 //!   ([`described`]; the 32 registers of the bus's basic forms count as
 //!   named and keep what is written) reads 0 and drops a write, as a
@@ -136,6 +139,14 @@ pub const RTC_ALARM_BYTES: usize = 4;
 pub const RTC_ALARM_EVENT: u16 = 0xd00c;
 /// `info-rtc_irq_mask_offset`.
 pub const RTC_IRQ_MASK: u16 = 0xd00e;
+/// The bit of the interrupt mask that keeps the alarm from waking the
+/// machine: `rtc-macsmc.c` writes 1 and 0.
+pub const RTC_IRQ_MASKED: u8 = 0x01;
+/// How long an alarm still wakes a machine that goes to sleep after its
+/// second (mark D). The 13.5 kernel sets the alarm in the last tenth of a
+/// second before the chip goes down (card #3118, a trace), and on an M1 an
+/// alarm of that moment is a wake that waits.
+pub const ALARM_KEPT_SECONDS: u64 = 2;
 /// `info-fault_log`, with its size.
 pub const FAULT_LOG: u16 = 0xd200;
 pub const FAULT_LOG_SIZE: u16 = 4;
@@ -346,21 +357,37 @@ impl Pmic {
     }
 
     /// Whether the alarm fires now, in a machine that sleeps (card #3105): it
-    /// is on and its second has come since the guest set it. It then has its
-    /// event, and fires no more until the guest sets it again. An event that
-    /// is not cleared holds no later alarm back: the 13.5 kernel sets the
-    /// next one without a write of 1 to its bit.
+    /// is on and its second has come since the guest set it, and the guest
+    /// did not mask it.
     pub fn alarm_fires(&mut self) -> bool {
+        self.alarm_comes(0) && self.register(RTC_IRQ_MASK) & RTC_IRQ_MASKED == 0
+    }
+
+    /// The machine is awake: an alarm whose second is over by
+    /// [`ALARM_KEPT_SECONDS`] wakes no later sleep (card #3118).
+    pub fn alarm_passes(&mut self) {
+        self.alarm_comes(ALARM_KEPT_SECONDS);
+    }
+
+    /// Whether the alarm is on and its second came since the guest set it,
+    /// `late` seconds ago or longer. It then has its event, and comes no more
+    /// until the guest sets it again. An event that is not cleared holds no
+    /// later alarm back: the 13.5 kernel sets the next one without a write of
+    /// 1 to its bit.
+    fn alarm_comes(&mut self, late: u64) -> bool {
         let (enabled, alarm) = self.rtc_alarm();
-        let control = self.register(RTC_ALARM_CTRL);
-        let passed = self.state.alarm_set..=self.rtc_counter() >> RTC_SEC_SHIFT;
+        if !enabled {
+            return false;
+        }
         let alarm = u64::from(u32::from_le_bytes(alarm));
-        let fires = enabled && passed.contains(&alarm);
-        if fires {
+        let now = self.rtc_counter() >> RTC_SEC_SHIFT;
+        let comes = self.state.alarm_set <= alarm && alarm + late <= now;
+        if comes {
             self.state.alarm_set = alarm + 1;
+            let control = self.register(RTC_ALARM_CTRL);
             self.write(RTC_ALARM_CTRL, &[control | RTC_ALARM_FIRED]);
         }
-        fires
+        comes
     }
 
     /// The boot stage of vmlab-hv starts the machine.
