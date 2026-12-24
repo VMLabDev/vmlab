@@ -4969,8 +4969,10 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   (granules of 4K, 16K and 64K, by page and by range), a block split into
   pages, a page that loses the right to execute, an ASID used again, a
   chained jump into the page, and a `TLBI` from another vCPU, also into a
-  loop that runs in compiled code. With the drop taken out all 8 tests fail:
-  the call runs the old code. With every mapping recorded as 4 KiB the test
+  loop that runs in compiled code. Without the drop a call can reach stale
+  code. The test of a page without code keeps the same mapping, so only
+  its JIT counters can detect a missing invalidation request.
+  With every mapping recorded as 4 KiB the test
   of the split block fails. In `vmlab-hv-tcg-jit` a model test of 3,000
   rounds compares the cache with a list of what must go. A boot and the load
   with `VMLAB_HV_JIT_CHAIN=verify`, which compares each hit with the lookup
