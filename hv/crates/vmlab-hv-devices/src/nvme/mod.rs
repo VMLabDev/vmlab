@@ -36,11 +36,11 @@ use vm_memory::{Bytes, GuestAddress};
 use vmlab_disk::DiskImage;
 
 use crate::sync_errors::SyncErrors;
-use panic_log::PanicLog;
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
 };
+use panic_log::PanicLog;
 
 /// CAP: MQES 2047, CQR, TO 7.5 s, the NVM and the I/O command sets, MPSMAX
 /// 64 KiB.

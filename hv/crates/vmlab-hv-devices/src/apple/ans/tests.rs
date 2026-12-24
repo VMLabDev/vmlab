@@ -1982,9 +1982,17 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     rig.put(DATA, &[0x5a; 0x2000]);
     assert_eq!(io(&mut rig, 0x01, 1, 2), 0);
     assert_eq!(io(&mut rig, 0x00, 0, 1), 0);
-    assert_eq!(*rig.disk.0.lock().unwrap(), disk, "namespace 1 is untouched");
+    assert_eq!(
+        *rig.disk.0.lock().unwrap(),
+        disk,
+        "namespace 1 is untouched"
+    );
     for (opcode, slba, count) in [(0x01, BLOCKS, 1), (0x02, BLOCKS - 1, 2), (0x08, BLOCKS, 1)] {
-        assert_ne!(io(&mut rig, opcode, slba, count), 0, "{opcode:#x} past the end");
+        assert_ne!(
+            io(&mut rig, opcode, slba, count),
+            0,
+            "{opcode:#x} past the end"
+        );
     }
 
     let saved = rig.ans.save_state().unwrap();
@@ -2001,7 +2009,11 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     rig.io_queues(64);
     assert_eq!(io(&mut rig, 0x02, 1, 2), 0);
     assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
-    assert_eq!(rig.get(DATA + 0x1000, 0x1000), [0x5a; 0x1000], "after a reset");
+    assert_eq!(
+        rig.get(DATA + 0x1000, 0x1000),
+        [0x5a; 0x1000],
+        "after a reset"
+    );
 
     rig.ans.restore_state(&saved).unwrap();
     assert_eq!(rig.ans.save_state().unwrap(), saved);
