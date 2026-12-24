@@ -176,6 +176,16 @@ pub struct Asm {
     in_cold: bool,
     labels: Vec<Option<(bool, usize)>>,
     fixups: Vec<Fixup>,
+    /// The cold section holds a jump that `align_jump` placed.
+    cold_aligned: bool,
+    /// The bytes that `align_jump` and `align_cold` added.
+    padding: usize,
+}
+
+/// Whether the four bytes at `address` are inside eight aligned bytes, so
+/// that one store can change them while another CPU runs them (card #3130).
+pub fn inside_eight(address: u64) -> bool {
+    address % 8 <= 4
 }
 
 fn fits_i8(value: i64) -> bool {
@@ -255,6 +265,38 @@ impl Asm {
         self.in_cold = false;
         self.labels.clear();
         self.fixups.clear();
+        self.cold_aligned = false;
+        self.padding = 0;
+    }
+
+    /// Put a `nop` here where the displacement of a `jmp` that comes next
+    /// would not be inside eight aligned bytes (`inside_eight`). It holds in
+    /// the finished code when that starts at a multiple of 8 and
+    /// `align_cold` ran.
+    pub fn align_jump(&mut self) {
+        let displacement = self.code().len() + 1;
+        if !inside_eight(displacement as u64) {
+            let bytes = 8 - displacement % 8;
+            self.nop(bytes);
+            self.padding += bytes;
+        }
+        self.cold_aligned |= self.in_cold;
+    }
+
+    /// Let the cold section start at a multiple of 8 when `align_jump`
+    /// placed a jump in it. The hot section is complete, and no path runs
+    /// past its end: what is added is `int3`.
+    pub fn align_cold(&mut self) {
+        if self.cold_aligned {
+            let len = self.hot.len().next_multiple_of(8);
+            self.padding += len - self.hot.len();
+            self.hot.resize(len, 0xcc);
+        }
+    }
+
+    /// The bytes that the alignment of the jumps added.
+    pub fn padding(&self) -> usize {
+        self.padding
     }
 
     /// `finish` into `code`, which is cleared first and keeps its memory.
@@ -597,6 +639,16 @@ impl Asm {
         self.byte(0xc3);
     }
 
+    /// One `nop` of `bytes` bytes, 1 to 3.
+    pub fn nop(&mut self, bytes: usize) {
+        self.bytes(match bytes {
+            1 => &[0x90],
+            2 => &[0x66, 0x90],
+            3 => &[0x0f, 0x1f, 0x00],
+            _ => unreachable!("a nop of {bytes} bytes"),
+        });
+    }
+
     /// `mfence`: every load and store before it is globally visible before
     /// any after it.
     pub fn mfence(&mut self) {
@@ -703,6 +755,9 @@ mod tests {
             (Alu::Xor, "xor"),
             (Alu::Cmp, "cmp"),
         ];
+        for (bytes, text) in [(1, "nop"), (2, "xchg ax, ax"), (3, "nop dword ptr [rax]")] {
+            add(text.to_string(), &|a| a.nop(bytes));
+        }
         for d in 0..16 {
             let dst = reg(d);
             let name = NAMES[d];
@@ -1127,6 +1182,33 @@ mod tests {
                 assert_eq!(Cond::B.holds(cf, zf, sf, of), a < b);
                 assert_eq!(Cond::L.holds(cf, zf, sf, of), (a as i64) < (b as i64));
                 assert_eq!(Cond::Le.holds(cf, zf, sf, of), (a as i64) <= (b as i64));
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_after_align_jump_is_inside_eight_aligned_bytes_in_both_sections() {
+        for hot in 0..16 {
+            for cold in 0..16 {
+                let mut asm = Asm::new();
+                let mut jumps = Vec::new();
+                for (section, before) in [(false, hot), (true, cold)] {
+                    asm.cold(section);
+                    (0..before).for_each(|_| asm.ret());
+                    asm.align_jump();
+                    let jump = asm.label();
+                    asm.bind(jump);
+                    asm.jmp(jump);
+                    jumps.push(jump);
+                }
+                asm.align_cold();
+                // At most 3 bytes for each jump and 7 for the section.
+                assert_eq!(asm.len(), hot + cold + 10 + asm.padding());
+                assert!(asm.padding() <= 13);
+                for jump in jumps {
+                    let at = asm.position(jump).expect("bound") as u64;
+                    assert!(inside_eight(at + 1), "{hot} {cold} {at}");
+                }
             }
         }
     }

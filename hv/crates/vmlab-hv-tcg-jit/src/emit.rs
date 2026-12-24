@@ -893,6 +893,7 @@ struct Emitter<'a> {
     exit: u64,
     features: Features,
     defect: Defect,
+    align_jumps: bool,
     shape: &'a Shape<'a>,
     /// The lazy conditions emitted inline.
     lazy: u64,
@@ -1493,12 +1494,23 @@ impl Emitter<'_> {
         let jump = self.asm.label();
         let stub = self.asm.label();
         self.asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_CHAINED), 1);
-        self.asm.bind(jump);
-        self.asm.jmp(stub);
+        self.linkable_jump(jump, stub);
         self.asm.bind(stub);
         self.asm.mov_imm(RAX, CHAIN + self.sites.len() as u64);
         self.asm.jmp_absolute(self.exit);
         self.sites.push((jump, stub));
+    }
+
+    /// The jump `jump` to `stub`, which the owner of the block links. Its
+    /// displacement is inside eight aligned bytes, so that a link and an
+    /// unlink are one store that a CPU which runs the jump sees whole (card
+    /// #3130, rule L1 of card #3124).
+    fn linkable_jump(&mut self, jump: crate::asm::Label, stub: crate::asm::Label) {
+        if self.align_jumps {
+            self.asm.align_jump();
+        }
+        self.asm.bind(jump);
+        self.asm.jmp(stub);
     }
 
     /// The test of a guard on the word of its condition.
@@ -2604,8 +2616,7 @@ impl Emitter<'_> {
                 self.asm.alu_imm(Alu::Cmp, Rm::Reg(RCX), immediate);
                 self.asm.jcc(Cond::Ne, other);
                 self.asm.alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_CHAINED), 1);
-                self.asm.bind(jump);
-                self.asm.jmp(stub);
+                self.linkable_jump(jump, stub);
                 self.asm.bind(other);
                 self.asm.cold(true);
                 self.asm.bind(stub);
@@ -2965,6 +2976,7 @@ pub fn emit(
     features: Features,
     defect: Defect,
     host_flags: bool,
+    align_jumps: bool,
     scratch: &mut Scratch,
 ) -> Result<(u64, u64), Refused> {
     analyse(shape, scratch)?;
@@ -3019,6 +3031,7 @@ pub fn emit(
         exit,
         features,
         defect,
+        align_jumps,
         shape,
         lazy: 0,
         all: std::mem::take(&mut scratch.all),
@@ -3127,6 +3140,7 @@ impl Emitter<'_> {
             }
         }
         self.outputs(slots, spans);
+        self.asm.align_cold();
         Ok(())
     }
 }

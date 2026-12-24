@@ -34,7 +34,8 @@
 //! the exit. The owner finds the target and links the jump to its code
 //! (`link`). The JIT keeps the jumps that were linked to each block
 //! (`links`), and `unlink_to` and `unlink_all` set them back to their
-//! stubs. `retire_links` and `unlink_some` do the work of `unlink_all` a
+//! stubs. Each of these is one store of four bytes inside eight aligned
+//! bytes (`Jit::align_jumps`, card #3130). `retire_links` and `unlink_some` do the work of `unlink_all` a
 //! few links at a time, for an owner whose blocks stay whole until each is
 //! unlinked by itself (`drop_links`, card #2967). Every other
 //! exit looks its target up in the jump cache of the CPU (H6): an entry is
@@ -536,6 +537,22 @@ pub struct Stats {
     /// (H8a), and lazy conditions compiled inline (H8c).
     pub fused: u64,
     pub lazy: u64,
+    /// Jumps compiled that can be linked, those whose displacement is not
+    /// inside eight aligned bytes (`asm::inside_eight`), and the bytes that
+    /// the alignment added to the code (`Jit::align_jumps`).
+    pub linkable: u64,
+    pub crossing: u64,
+    pub padding: u64,
+}
+
+/// Whether `VMLAB_HV_JIT_ALIGN` leaves the alignment of the jumps that can
+/// be linked on: `0`, `off` and `false` give the code as it was before card
+/// #3130, for a measurement before and after.
+fn align_jumps_from_environment() -> bool {
+    !matches!(
+        std::env::var("VMLAB_HV_JIT_ALIGN").as_deref(),
+        Ok("0" | "off" | "false")
+    )
 }
 
 /// The default size of the code region of one CPU (H13b). 256 MiB holds
@@ -588,6 +605,10 @@ pub struct Jit {
     /// Off: every comparison is a `setcc`, and every lazy condition a call,
     /// as card J1 made them. For measurements before and after.
     pub host_flags: bool,
+    /// Keep the displacement of each jump that can be linked inside eight
+    /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
+    /// off.
+    pub align_jumps: bool,
     pub stats: Stats,
     /// The buffers of the emitter, kept from one block to the next (3e
     /// DESIGN.md J11).
@@ -670,6 +691,7 @@ impl Jit {
             perf_map: false,
             memory: Memory::Thunk,
             host_flags: true,
+            align_jumps: align_jumps_from_environment(),
             stats: Stats::default(),
             scratch: emit::Scratch::default(),
         })
@@ -793,7 +815,7 @@ impl Jit {
     fn point(region: &mut Region, jump: u64, target: u64) {
         let displacement = target.wrapping_sub(jump + 5) as i64;
         let displacement = i32::try_from(displacement).expect("a jump inside the region");
-        region.patch(jump + 1, &displacement.to_le_bytes());
+        region.patch(jump + 1, displacement);
     }
 
     /// Forget the code of the part `part`, which the region dropped: a jump
@@ -1180,6 +1202,7 @@ impl Jit {
             self.features,
             self.defect,
             self.host_flags,
+            self.align_jumps,
             scratch,
         )?;
         let asm = &scratch.asm;
@@ -1209,6 +1232,13 @@ impl Jit {
             .ok_or(Refused::Size)?;
         let code = &scratch.code;
         self.region.put(base, code);
+        for (jump, _) in &sites[..labels.len()] {
+            debug_assert_eq!(code[*jump as usize], 0xe9, "a `jmp rel32`");
+            let displacement = base + u64::from(*jump) + 1;
+            self.stats.crossing += u64::from(!asm::inside_eight(displacement));
+        }
+        self.stats.linkable += labels.len() as u64;
+        self.stats.padding += scratch.asm.padding() as u64;
         self.stats.fused += fused;
         self.stats.lazy += lazy;
         Ok(Entry {
