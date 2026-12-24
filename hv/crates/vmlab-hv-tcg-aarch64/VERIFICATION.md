@@ -1902,7 +1902,7 @@ count of the instructions that ran.
 `ISR_EL1`, the counters, the timers and the registers that the machine
 answers stay outside, and so does every write of PSTATE that can make an
 interrupt due (`DAIFClr`, `MSR DAIF`) or that changes the context of a block
-or the TLB (`SPSel`, PAN, UAO).
+in another way or the TLB (`MSR SPSel, Xt`, PAN, UAO).
 
 The tests are in `exec.rs`. `an_mrs_in_a_block_reads_and_traps_as_the_loop_does`
 runs an `MRS` of every register with a name on three CPU models, at EL0, EL1
