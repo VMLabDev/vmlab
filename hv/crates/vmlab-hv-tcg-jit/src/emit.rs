@@ -126,6 +126,9 @@ pub enum StateAccess {
     /// Set `bits` of the byte. The word that the effect writes, which
     /// nothing reads, gets no value.
     SetBits { offset: i32, bits: u8 },
+    /// Store the word `value`, which the effect reads, as 8 bytes. The word
+    /// that the effect writes, which nothing reads, gets no value.
+    Store { offset: i32, value: Slot },
 }
 
 /// A pure helper call whose words go to the function in the argument
@@ -1310,6 +1313,15 @@ impl Emitter<'_> {
                 if self.next_use(*result, at).is_none() =>
             {
                 self.asm.or_byte_imm(Rm::Mem(R15, offset), bits);
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::Store { offset, value }, [result])
+                if reads.contains(&value) && self.next_use(*result, at).is_none() =>
+            {
+                let value = self.value(value, at);
+                let value = self.reg(value, RAX);
+                self.asm.store(Rm::Mem(R15, offset), value);
                 self.define(*result, reads, at);
                 true
             }

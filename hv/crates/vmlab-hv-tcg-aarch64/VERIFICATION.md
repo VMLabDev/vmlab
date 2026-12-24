@@ -1861,7 +1861,7 @@ and how many the loop (card #3123).
 
 ### System registers, `DC ZVA` and `DAIFSet` in compiled code
 
-Card #3123 (G821 to G824). Three kinds of instruction no longer end a block:
+Card #3123 (G821 to G825). Four kinds of instruction no longer end a block:
 
 - **An `MRS` whose value is a word of the state or follows from the context**
   (`stored::source`). Compiled code loads the word in place
@@ -1877,6 +1877,11 @@ Card #3123 (G821 to G824). Three kinds of instruction no longer end a block:
   code of this CPU leaves the block and runs alone, as any other store does.
 - **`MSR DAIFSet` above EL0** (`stored::MASK_INTERRUPTS`), an `or` of one
   byte. It can make no interrupt due.
+- **`MSR` of a stored register from which nothing else follows**
+  (`stored::target`): TPIDR, ELR, SPSR, ESR and FAR of EL1 and EL2, TPIDR_EL0
+  and TPIDRRO_EL0, and SP_EL0 while SP is another register. No translation,
+  no context of a block and no interrupt depends on one of them. It is one
+  store of the state (`jit::StateAccess::Store`, `stored::WRITE_ROW`).
 
 A read of a register that the machine answers ends its block still. The
 thunk asks the hook of the machine for those that `Hooks::thunk_reads` names,

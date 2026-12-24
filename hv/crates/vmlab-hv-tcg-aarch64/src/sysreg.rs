@@ -1947,6 +1947,17 @@ pub fn write(row: usize, state: &mut State, environment: &Environment, value: u6
 /// model and the trap checks it. The names of EL2 are, at EL2, which only a
 /// model with them reaches.
 pub fn reads_stored(row: usize, el: u8) -> Option<usize> {
+    stored_row(row, el, false)
+}
+
+/// The row whose stored word an `MSR` of the name `row` changes at the level
+/// `el`, under the rule of `reads_stored`. What else follows from the write,
+/// the caller knows (`stored::target`).
+pub fn writes_stored(row: usize, el: u8) -> Option<usize> {
+    stored_row(row, el, true)
+}
+
+fn stored_row(row: usize, el: u8, write: bool) -> Option<usize> {
     let info = &ROWS[row];
     let access = match el {
         0 => info.el0,
@@ -1961,7 +1972,7 @@ pub fn reads_stored(row: usize, el: u8) -> Option<usize> {
         && row != reg::RVBAR_EL1
         && known
         && info.requires.is_none()
-        && access.allows(false)
+        && access.allows(write)
         && (el != 0 || info.gate == Gate::Open))
         .then_some(target)
 }

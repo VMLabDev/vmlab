@@ -2142,7 +2142,11 @@ fn compile_with(
                     function: helper.0.function,
                     condition: false,
                     registers: None,
-                    state: state_access(helper.0, args.first().and_then(|arg| graph.literal(*arg))),
+                    state: state_access(
+                        helper.0,
+                        args.first().and_then(|arg| graph.literal(*arg)),
+                        args.get(1).map(|arg| lowering.place(*arg)),
+                    ),
                     args: args.iter().map(|arg| lowering.place(*arg)).collect(),
                     results: results
                         .iter()
@@ -4259,18 +4263,31 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
 /// The access of the state that compiled code makes in place of a call of
 /// the ordered helper `helper`, whose first argument is the constant
 /// `argument` (card #3123): a load of the word that `READ_WORD` reads, and
-/// the bits that `MASK_INTERRUPTS` sets.
-fn state_access(helper: &'static Helper, argument: Option<u128>) -> Option<jit::StateAccess> {
+/// the bits that `MASK_INTERRUPTS` sets, and a store of `value`, its second
+/// argument, that `WRITE_ROW` makes.
+fn state_access(
+    helper: &'static Helper,
+    argument: Option<u128>,
+    value: Option<Place>,
+) -> Option<jit::StateAccess> {
     if std::ptr::eq(helper, &stored::MASK_INTERRUPTS) {
         return Some(jit::StateAccess::SetBits {
             offset: stored::DAIF,
             bits: argument? as u8 & 15,
         });
     }
-    if !std::ptr::eq(helper, &stored::READ_WORD) {
+    let writes = std::ptr::eq(helper, &stored::WRITE_ROW);
+    if !writes && !std::ptr::eq(helper, &stored::READ_WORD) {
         return None;
     }
     let place = stored::Word::of_id(u64::try_from(argument?).ok()?)?.place();
+    if writes {
+        let value = value.filter(|value| !value.wide && place.bytes == 8)?;
+        return Some(jit::StateAccess::Store {
+            offset: place.offset,
+            value: value.slot,
+        });
+    }
     Some(jit::StateAccess::Load {
         offset: place.offset,
         bytes: place.bytes,
@@ -10412,6 +10429,103 @@ mod tests {
         assert!(cpu.asked().is_some(), "a new state keeps the counts");
         cpu.count_registers(false);
         assert!(cpu.asked().is_none());
+    }
+
+    /// Card #3123, G825: an `MSR` of every register, at EL0, EL1 and EL2,
+    /// guarded and not, under the bits that trap it clear, set and random,
+    /// does in a block what the loop does: the same state or the same
+    /// exception. In compiled code the `MSR` of a stored register is made at
+    /// its place: the `MRS` before it reads the old value and the one after
+    /// it the new one.
+    #[test]
+    fn an_msr_in_a_block_writes_and_traps_as_the_loop_does() {
+        use crate::oracle::jitdiff::Runner;
+        let mut random = register_random();
+        let mut inside = std::collections::BTreeSet::new();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..6).map(move |round| (el, round))) {
+                let state = register_state(model, el, round, &mut random);
+                for encoding in register_encodings() {
+                    let write = 0xd500_0000 | u32::from(encoding) << 5 | 3;
+                    let at = format!("{encoding:#x} on {} at EL{el}, round {round}", model.name);
+                    if stored::target(encoding, state.context).is_none() {
+                        // Few rounds of what the loop runs either way.
+                        if round > 1 {
+                            continue;
+                        }
+                    } else {
+                        inside.insert((el, encoding));
+                    }
+                    let mut block = cpu(&[write]);
+                    let mut looped = cpu(&[write]);
+                    for cpu in [&mut block, &mut looped] {
+                        cpu.clock = Clock::Manual(77);
+                        cpu.replace_state(state.clone());
+                    }
+                    block.step().unwrap();
+                    looped.trap(BASE, Trap::Msr { encoding, rt: 3 }).unwrap();
+                    block.state.retired = 0;
+                    assert_eq!(block.taken, looped.taken, "{at}");
+                    assert!(block.state == looped.state, "{at}: the states differ");
+                    if stored::target(encoding, state.context).is_none() {
+                        continue;
+                    }
+                    assert_eq!(looped.taken, None, "{at}: a trap");
+                    // mrs x0 ; msr of x3 ; mrs x1 ; msr of xzr ; mrs x2 ; b .
+                    let read = 0xd520_0000 | u32::from(encoding) << 5;
+                    // Two rounds in compiled code, which takes its time to make.
+                    if round > 1 || stored::source(encoding, state.context).is_none() {
+                        continue;
+                    }
+                    let words = [read, write, read | 1, write | 31, read | 2, 0x1400_0000];
+                    let mut ends = Vec::new();
+                    for runner in Runner::ALL {
+                        let mut cpu = cpu(&words);
+                        runner.apply(&mut cpu);
+                        cpu.replace_state(state.clone());
+                        assert_eq!(cpu.run(60), Stop::Budget, "{at}, {runner:?}");
+                        assert_eq!(cpu.taken, None, "{at}, {runner:?}");
+                        assert_eq!(cpu.jit_counts().terminal_returns.iter().sum::<u64>(), 0);
+                        ends.push(cpu.state.clone());
+                    }
+                    assert!(
+                        ends[0] == ends[1] && ends[1] == ends[2],
+                        "{at}: the ends differ"
+                    );
+                    let after = looped.trap(looped.state.pc(), Trap::Mrs { encoding, rt: 4 });
+                    after.unwrap();
+                    assert_eq!(ends[0].x(1), looped.state.x(4), "{at}");
+                }
+            }
+        }
+        let has = |el, name| inside.contains(&(el, sysreg::ROWS[sysreg::index(name)].encoding));
+        for name in [
+            "TPIDR_EL0",
+            "TPIDR_EL1",
+            "SP_EL0",
+            "ELR_EL1",
+            "SPSR_EL1",
+            "ESR_EL1",
+        ] {
+            assert!(has(2, name) && has(1, name), "{name}");
+        }
+        assert!(has(0, "TPIDR_EL0") && !has(0, "TPIDRRO_EL0"));
+        // What a translation, a context or an interrupt follows from.
+        for name in [
+            "TTBR0_EL1",
+            "SCTLR_EL1",
+            "TCR_EL1",
+            "DAIF",
+            "CPACR_EL1",
+            "VBAR_EL1",
+        ] {
+            assert!(!has(1, name) && !has(2, name), "{name}");
+        }
     }
 
     /// Card #3123, G824: the thunk asks the hook of the machine for a

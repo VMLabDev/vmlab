@@ -3016,6 +3016,54 @@ fn a_state_load_is_inline_and_calls_nothing() {
     }
 }
 
+/// An effect with `StateAccess::Store` stores its word in place and calls
+/// nothing (card #3123, G825), with the word in a register or in its slot.
+/// One whose word the call does not read calls as before.
+#[test]
+fn a_state_store_is_inline_and_calls_nothing() {
+    for (value, stored, calls) in [(1, 0x1234, 0), (2, 0x5678_9abc_def0, 0), (3, 7, 1)] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let store = Effect {
+            reads: vec![1, 2],
+            writes: vec![4],
+            direct: Some((direct as Thunk as usize as u64, 0)),
+            state: Some(StateAccess::Store {
+                // The slot 3.
+                offset: 48,
+                value,
+            }),
+            ..Effect::default()
+        };
+        let op = |code, dst, a, b| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm: if code == Code::Call { 0 } else { u64::MAX },
+        };
+        let block = Block {
+            ops: vec![op(Code::Call, 0, 0, 0), op(Code::Add, 5, 1, 2)],
+            generics: Vec::new(),
+            frame: vec![0; 6],
+            calls: vec![store],
+            leaves: Vec::new(),
+            inputs: vec![(word(1), 1), (word(2), 2)],
+            outputs: vec![(0, word(5))],
+            memory: Memory::Thunk,
+            narrow: 0,
+        };
+        let mut got = [0, 0x1234, 0x5678_9abc_def0, 7];
+        let mut ram = vec![0u8; PAGES * 4096];
+        let ran = compiled_on(&mut jit, &block, &mut got, 10, &mut ram, None);
+        assert_eq!(ran.code, DONE);
+        assert_eq!((ran.thunk_calls, ran.direct_calls), (0, calls));
+        if calls == 0 {
+            assert_eq!((got[3], got[0]), (stored, 0x1234 + 0x5678_9abc_def0));
+        }
+    }
+}
+
 /// A helper call with `Effect::registers` takes six words in the argument
 /// registers and gives two in RAX and RDX, with no thunk and no direct
 /// call (3e DESIGN.md J13), while other words stay live in the registers

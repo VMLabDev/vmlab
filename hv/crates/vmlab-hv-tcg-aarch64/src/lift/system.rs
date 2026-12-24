@@ -190,9 +190,9 @@ pub fn mrs(b: &mut Builder, _record: Record, f: &MRSI) -> Lifted {
         }
         encoding => {
             // A word of the state that this level may read without a
-            // condition outside the context is read inside the block. Every
-            // write of a system register ends its block, so the word is
-            // current.
+            // condition outside the context is read inside the block. A write
+            // of a system register ends its block, or is made at its place of
+            // the block, so the word is current.
             if let Some(source) = stored::source(encoding as u16, b.context()) {
                 let value = match source {
                     Source::Word(word) => {
@@ -283,6 +283,28 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
             b.write(slot, value);
             // The helpers of later instructions take FPCR from the slot, so
             // the block can go on.
+            Lifted::Next
+        }
+        encoding if let Some((target, mask)) = stored::target(encoding as u16, b.context()) => {
+            let value = b.x(f.rt, 64);
+            match target {
+                Source::Slot(slot) => b.write(slot, value),
+                Source::Word(word) => {
+                    let id = b.imm(64, word.id());
+                    // The bits that no write changes stay.
+                    let value = if mask == u64::MAX {
+                        value
+                    } else {
+                        let old = b.call_ordered(64, &stored::READ_WORD, &[id]);
+                        let (keep, mask) = (b.imm(64, !mask), b.imm(64, mask));
+                        let old = b.binary(64, Binary::And, old, keep);
+                        let value = b.binary(64, Binary::And, value, mask);
+                        b.binary(64, Binary::Or, old, value)
+                    };
+                    b.call_ordered(64, &stored::WRITE_ROW, &[id, value]);
+                }
+                Source::Constant(_) => return undefined(b),
+            }
             Lifted::Next
         }
         _ => trap(

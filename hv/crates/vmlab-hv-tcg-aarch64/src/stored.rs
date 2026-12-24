@@ -9,8 +9,9 @@
 //! from, or that the loop answers. The context names every condition that
 //! it uses: the level, PSTATE.SP, a guest under EL2, and SPRR and GXF being
 //! on. A write of such a condition ends its block and refreshes the
-//! context. So does every write of a register here but the `MSR` of
-//! PSTATE.DAIF that stays in a block, which runs at its place of the block.
+//! context. So does every write of a register here but the two that stay in
+//! a block, `MSR DAIFSet` and the `MSR` of a register of [`target`], which
+//! run at their place of the block.
 //!
 //! What stays with the loop and the thunk: `ISR_EL1`, the counters and the
 //! timers, each register that a control bit gates at EL0, each one that a
@@ -155,6 +156,74 @@ pub fn source(encoding: u16, context: Context) -> Option<Source> {
         _ => None,
     }
 }
+
+/// The registers whose `MSR` is a store of the word and nothing else (card
+/// #3123, G825): the thread pointers, and what an exception saves. No
+/// translation, no context of a block and no interrupt follows from one.
+const PLAIN: [&str; 12] = [
+    "TPIDR_EL0",
+    "TPIDRRO_EL0",
+    "TPIDR_EL1",
+    "TPIDR_EL2",
+    "ELR_EL1",
+    "ELR_EL2",
+    "SPSR_EL1",
+    "SPSR_EL2",
+    "ESR_EL1",
+    "ESR_EL2",
+    "FAR_EL1",
+    "FAR_EL2",
+];
+
+/// The rows of `PLAIN`, as the bits of their indexes.
+const PLAIN_ROWS: [u64; sysreg::COUNT.div_ceil(64)] = {
+    let mut rows = [0; sysreg::COUNT.div_ceil(64)];
+    let mut at = 0;
+    while at < PLAIN.len() {
+        let row = sysreg::index(PLAIN[at]);
+        rows[row / 64] |= 1 << (row % 64);
+        at += 1;
+    }
+    rows
+};
+
+/// Where an `MSR` of `encoding` in a block of `context` stores its value,
+/// and the bits of the word that it changes: a register slot or the word of
+/// a row. `None`: the loop or the thunk runs it, and gives it its trap where
+/// it has one.
+pub fn target(encoding: u16, context: Context) -> Option<(Source, u64)> {
+    if context.guest && sysreg::hyp_trappable(encoding) {
+        return None;
+    }
+    let name = sysreg::find(encoding)?;
+    // SP_EL0 is no register of its own while it is the stack pointer.
+    if matches!(sysreg::ROWS[name].kind, Kind::Special(Special::SpEl0)) {
+        return (context.el != 0 && context.sp_sel)
+            .then_some((Source::Slot(slot::SP_EL0), u64::MAX));
+    }
+    let row = sysreg::writes_stored(name, context.el)?;
+    let plain = PLAIN_ROWS[row / 64] >> (row % 64) & 1 != 0;
+    let info = &sysreg::ROWS[row];
+    (plain && info.hook.is_none()).then_some((Source::Word(Word::Row(row)), info.mask))
+}
+
+fn write_word(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
+    let state = context
+        .downcast_mut::<State>()
+        .expect("the context of an aarch64 helper is the state");
+    state.system.regs[args[0] as usize] = args[1] as u64;
+    results.fill(0);
+}
+
+/// The ordered helper that stores its second argument in the row that the
+/// first one names (`Word::id`). Its result is unused.
+pub static WRITE_ROW: Helper = Helper {
+    name: "sysreg_write_row",
+    args: 2,
+    results: 1,
+    effects: Effects::WRITES_STATE,
+    function: HelperFn::Ordered(write_word),
+};
 
 fn read_word(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
     let state = context
