@@ -74,7 +74,6 @@
 //! written blocks only.
 
 pub mod added;
-pub mod outside;
 pub mod btree;
 pub mod content;
 pub mod decmpfs_fuzzing;
@@ -82,6 +81,7 @@ pub mod disk;
 pub mod files;
 pub mod gpt;
 pub mod inplace;
+pub mod outside;
 pub mod reseal;
 pub mod spaceman;
 pub mod volume;

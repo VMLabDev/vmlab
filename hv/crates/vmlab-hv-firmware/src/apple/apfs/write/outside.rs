@@ -7,9 +7,9 @@
 
 use std::rc::Rc;
 
+use super::super::Source;
 use super::super::container::Container;
 use super::super::volume::Volume;
-use super::super::Source;
 use super::inplace::Made;
 
 /// The most bytes read in one piece.
@@ -37,7 +37,9 @@ impl<'s> Outside<'s> {
             let inode = v.inode(c, v.lookup(c, path)?)?;
             let size = source.size();
             if inode.dstream.map(|(size, _)| size) != Some(size) {
-                return Err(format!("{path}: the file does not have the size of its source"));
+                return Err(format!(
+                    "{path}: the file does not have the size of its source"
+                ));
             }
             for (logical, len, block) in v.extents(c, inode.private_id)? {
                 let mut done = 0;

@@ -17,14 +17,14 @@ use super::super::volume::{
 };
 use super::super::{Source, Window, u64_at};
 use super::content::{
-    AGENT_PATH, BOARD_TICKET, BootObject, Cryptex, Cryptexes, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
-    parse_firmlinks, restore_objects,
+    AGENT_PATH, BOARD_TICKET, BootObject, Cryptex, Cryptexes, FIRMLINKS_PATH, LAUNCH_DESCRIPTION,
+    LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
     ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR,
-    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose, root_hash_member,
-    user_container,
+    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
+    root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -636,7 +636,10 @@ fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
     let user = testing::container();
     let user = user_container(&user).unwrap();
     let agent = agent();
-    let os = bytes("os", (super::outside::PIECE + 5 * u64::from(BS) + 7) as usize);
+    let os = bytes(
+        "os",
+        (super::outside::PIECE + 5 * u64::from(BS) + 7) as usize,
+    );
     let app = bytes("app", 3 * BS as usize + 1);
     let ticket = bytes("ticket", 9000);
     let cryptex = |image, name: &str| Cryptex {

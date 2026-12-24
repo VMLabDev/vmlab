@@ -2638,9 +2638,7 @@ fn the_local_policy_names_reduced_security_only_with_a_board_ticket() {
             .filter(|(path, (name, _))| {
                 name.starts_with("lp-") || (*path == LOCAL_POLICY && name != "name")
             })
-            .map(|(path, (name, _))| {
-                (name.clone(), property(&filled.tree, path, name).to_vec())
-            })
+            .map(|(path, (name, _))| (name.clone(), property(&filled.tree, path, name).to_vec()))
             .collect()
     };
     assert!(policy(&fill(&tree, &inputs()).unwrap()).is_empty());

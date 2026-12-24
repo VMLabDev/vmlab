@@ -804,7 +804,9 @@ pub fn compose_install(
         &root_hash,
         Some(&TakenCryptexes {
             os: (INSTALL_CRYPTEX, cryptex),
-            rest: Err("an install folder has no cryptex ticket of the board, so Safari is missing".into()),
+            rest: Err(
+                "an install folder has no cryptex ticket of the board, so Safari is missing".into(),
+            ),
         }),
         &DiskPlan {
             os_member: INSTALL_OS_MEMBER,
@@ -1075,9 +1077,8 @@ fn take_cryptexes<'a>(
             .with_context(|| format!("the restore image has no {name} ({what})"))?;
         // The file has no name once it is open, so nothing of it stays.
         let to = work.join("cryptex.img");
-        let taken = extract(file, m, &to).and_then(|_| {
-            File::open(&to).with_context(|| format!("reading {}", to.display()))
-        });
+        let taken = extract(file, m, &to)
+            .and_then(|_| File::open(&to).with_context(|| format!("reading {}", to.display())));
         std::fs::remove_file(&to).ok();
         taken
     };
@@ -1896,7 +1897,12 @@ pub(crate) mod tests {
             "{:?}",
             lines.borrow()
         );
-        assert_eq!(disk::boot_volume(&File::open(&prepared.disk).unwrap()).unwrap().ticket, None);
+        assert_eq!(
+            disk::boot_volume(&File::open(&prepared.disk).unwrap())
+                .unwrap()
+                .ticket,
+            None
+        );
 
         let file = File::open(&prepared.disk).unwrap();
         let parts = gpt::partitions(&file, 4096).unwrap();

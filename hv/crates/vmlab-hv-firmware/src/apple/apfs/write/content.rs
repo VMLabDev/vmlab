@@ -42,6 +42,7 @@
 //! Each choice made here, and by the composer of [`super::disk`], is a
 //! line of [`FIRST_BOOT`], open until MC12d's boot answers it.
 
+use super::super::Source;
 use super::super::container::Container;
 use super::super::volume::{APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM, Volume};
 use super::files::{FileSpec, SYMLINK_EA_NAME, XattrSpec};
