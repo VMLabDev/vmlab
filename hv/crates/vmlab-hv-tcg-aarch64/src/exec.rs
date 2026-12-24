@@ -760,6 +760,14 @@ impl Side {
         }
     }
 
+    /// The CPU keeps no translated code of the page of the physical address
+    /// any more.
+    fn forget_code(&mut self, address: u64) {
+        let own = self.own_pages.len();
+        self.unmark_code(address);
+        self.own_pages.truncate(own);
+    }
+
     /// Whether the page of the physical address can hold translated code.
     /// `false` is exact, and `true` asks `code_set`.
     #[inline(always)]
@@ -7970,13 +7978,15 @@ impl<M: Memory> Cpu<M> {
         pages.clear();
         // The stores of this CPU, whether the memory named them yet or not.
         pages.append(&mut self.side.own_pages);
+        let own = pages.len();
         if !self.side.by_page || self.code_memory != self.memory.host_mapping() {
             return None;
         }
         let ends = self.memory.code_ended_since(count, &mut pages);
         if ends.is_some() {
             let mut first = true;
-            for page in &pages {
+            for (index, page) in pages.iter().enumerate() {
+                self.end_shared_page(*page, index < own, &mut first);
                 self.end_page(*page, &mut first);
             }
         }

@@ -23,7 +23,13 @@
 //! had when its code was read (`Memory::watch_code`). A write makes the word
 //! even, and the word never comes back, so each lookup compares the two and
 //! takes no record of old code: no list of the blocks of a page is needed
-//! here. The next compile of the key takes the slot of the old record.
+//! here. The next compile of the key takes the slot of the old record. What a
+//! vCPU has beside the table is its jump cache. It empties that when a write
+//! ended a page that it took a block of (`Side::code_set`). For that, a vCPU
+//! marks the page of a block when it **takes** the block, not only when it
+//! compiles one: its own store into the page then also ends the block where
+//! another vCPU's write has made the word even just before and has not named
+//! the page or posted its mail yet (review of #3131, D2).
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
@@ -765,6 +771,8 @@ impl<M: Memory> Cpu<M> {
         };
         if let Some(block) = member.current(&self.memory, phys, context) {
             let block = &raw const *block;
+            // The page of a block that the CPU runs (the header, D2).
+            self.side.mark_code(phys);
             return Ok(Next::Block(block));
         }
         let (cpu, key) = (member.cpu, member.key(phys, context));
@@ -850,6 +858,24 @@ impl<M: Memory> Cpu<M> {
                 ..member.counts
             })
     }
+
+    /// A page ended whose blocks this CPU can have in its jump cache: that
+    /// is emptied. `own`: a store of this CPU ended it.
+    pub(super) fn end_shared_page(&mut self, address: u64, own: bool, first: &mut bool) {
+        if self.shared.is_none() || !(own || self.side.holds_code(address)) {
+            return;
+        }
+        if std::mem::take(first) {
+            self.chaining.links.forget();
+            if let Some(jit) = &mut self.jit {
+                jit.clear_jumps();
+            }
+        }
+        // The CPU holds no block of the page any more, and marks it again
+        // when it takes one.
+        self.side.forget_code(address);
+        self.jit_counts.pages_ended += 1;
+    }
 }
 
 /// `serve_from` for a CPU that shares its blocks.
@@ -872,6 +898,8 @@ pub(super) unsafe fn serve_shared<M: Memory>(
     let Some(code) = block.code.filter(|_| !member.due(block, lookup.check)) else {
         return 0;
     };
+    // As in `Cpu::take_shared`.
+    env.side.mark_code(phys);
     if jit.fill_shared(pc, key, span, &code) {
         code.address
     } else {

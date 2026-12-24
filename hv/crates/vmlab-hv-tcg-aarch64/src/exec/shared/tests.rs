@@ -11,10 +11,13 @@ use vmlab_hv_tcg::FlatMemory;
 
 const BASE: u64 = 0x4000_0000;
 const SIZE: usize = 0x4_0000;
-/// A page for data.
+/// Pages for a function that changes, for data, and for tables.
+const FUNCTION: u64 = BASE + 0x3_0000;
 const DATA: u64 = BASE + 0x3_1000;
-/// `b .+4`.
+const ROOT: u64 = BASE + 0x3_2000;
+/// `b .+4` and `str w8, [x4]`.
 const ONWARD: u32 = 0x1400_0001;
+const STR_W8_X4: u32 = 0xb900_0088;
 const HVC: u32 = 0xd400_0002;
 
 struct Ram {
@@ -60,6 +63,19 @@ impl Common {
     /// A write of a device, or of another CPU.
     fn put(&self, address: u64, words: &[u32]) {
         self.handle().write(address, &asm::bytes(words)).unwrap();
+    }
+
+    /// The first half of a write of another CPU into code: the watch word is
+    /// even, and the page is not named and no mail is posted yet. `name` is
+    /// the second half.
+    fn put_unnamed(&self, address: u64, words: &[u32]) {
+        let mut ram = lock(&self.ram);
+        ram.flat.write(address, &asm::bytes(words)).unwrap();
+        assert!(ram.code.remove(&(address & !0xfff)), "no code there");
+    }
+
+    fn name(&self, address: u64) {
+        lock(&self.ram).ended.push(address & !0xfff);
     }
 }
 
@@ -485,19 +501,140 @@ fn a_block_whose_page_was_written_during_its_compile_is_never_published() {
     assert_eq!(other.jit_counts().shared.published, 0);
 }
 
-/// CPUs whose blocks are compiled in another way do not run each other's.
+/// I1, I3: a CPU stores into the block that it runs, which another CPU
+/// compiled. The rest of the block is the new code, and the other CPU runs
+/// it too.
 #[test]
-fn cpus_of_two_classes_have_blocks_of_their_own() {
+fn a_store_into_the_block_that_runs_ends_it_when_another_cpu_compiled_it() {
+    // str w8, [x4] ; movz x1, #1 ; hvc
+    let machine = Machine::new(2, &[STR_W8_X4, asm::movz(1, 1, 0), HVC]);
+    let mut first = machine.cpu(0);
+    first.state.set_x(4, DATA);
+    call(&mut first, BASE);
+    assert_eq!(first.state.x(1), 1);
+    let mut second = machine.cpu(1);
+    second.state.set_x(4, DATA);
+    call(&mut second, BASE);
+    assert_eq!(second.jit_counts().shared.published, 0);
+    second.state.set_x(4, BASE + 4);
+    second.state.set_x(8, asm::movz(1, 2, 0).into());
+    call(&mut second, BASE);
+    assert_eq!(second.state.x(1), 2, "old code after the store");
+    assert!(second.jit_counts().machine.code_mails > 0);
+    call(&mut first, BASE);
+    assert_eq!(first.state.x(1), 2, "old code on the other CPU");
+}
+
+/// The program of the two tests below: `str w8, [x4] ; b .+4 ; blr x2 ; hvc`,
+/// with `movz x1, #1 ; ret` in the function that it calls.
+fn caller(machine: &Machine, id: usize) -> Cpu<Common> {
+    let mut cpu = machine.cpu(id);
+    cpu.state.set_x(2, FUNCTION);
+    cpu.state.set_x(4, DATA);
+    for _ in 0..3 {
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(1), 1);
+    }
+    cpu
+}
+
+fn with_function() -> Machine {
+    let machine = Machine::new(2, &[STR_W8_X4, ONWARD, asm::blr(2), HVC]);
+    machine
+        .memory
+        .put(FUNCTION, &[asm::movz(1, 1, 0), asm::RET]);
+    machine
+}
+
+/// I4: a device writes into the code of a function that both CPUs have in
+/// their jump caches. Each runs the new code at its next run.
+#[test]
+fn a_device_write_ends_the_block_on_every_cpu() {
+    let machine = with_function();
+    let mut cpus = [caller(&machine, 0), caller(&machine, 1)];
+    let hits = cpus[1].jit_counts().jump_hits;
+    assert!(hits > 0, "the function is not in the jump cache");
+    machine.memory.put(FUNCTION, &[asm::movz(1, 2, 0)]);
+    for cpu in &mut cpus {
+        let whole = cpu.jit_counts().epochs_whole;
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(1), 2);
+        assert_eq!(cpu.jit_counts().epochs_whole, whole);
+    }
+    let replaced: u64 = cpus.iter().map(|c| c.jit_counts().shared.replaced).sum();
+    assert_eq!(replaced, 1, "the function is compiled once more");
+}
+
+/// D2 of card #3131: a write of another CPU has made the watch word of a page
+/// even, and has not named the page or posted its mail yet. A CPU that took a
+/// block of the page from the store, and compiled none there, stores into it
+/// and calls it. It must run its own store. The watch word says no more that
+/// the store hits code, and the block is in the jump cache.
+#[test]
+fn a_store_after_an_unnamed_write_ends_a_block_that_another_cpu_compiled() {
+    let machine = with_function();
+    drop(caller(&machine, 0));
+    let mut cpu = caller(&machine, 1);
+    assert_eq!(cpu.jit_counts().shared.published, 0);
+    machine.memory.put_unnamed(FUNCTION, &[asm::movz(1, 2, 0)]);
+    assert_eq!(machine.memory.holds_code(FUNCTION), Some(false));
+    cpu.state.set_x(4, FUNCTION);
+    cpu.state.set_x(8, asm::movz(1, 3, 0).into());
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.state.x(1), 3, "code from before its own store");
+    machine.memory.name(FUNCTION);
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.state.x(1), 3);
+}
+
+/// Two mappings of the RAM, a gigabyte each: at its own address and one
+/// gigabyte above.
+const ALIAS: u64 = 1 << 30;
+
+fn mapped(machine: &Machine, id: usize) -> Cpu<Common> {
+    const BLOCK: u64 = 1 | 1 << 10;
+    let mut memory = machine.memory.handle();
+    for (index, descriptor) in [(1, BASE | BLOCK), (2, BASE | BLOCK)] {
+        memory
+            .write(ROOT + index * 8, &descriptor.to_le_bytes())
+            .unwrap();
+    }
+    let mut cpu = machine.cpu(id);
+    let regs = &mut cpu.state.system.regs;
+    regs[reg::VBAR_EL1] = BASE + 0x1000;
+    regs[reg::TTBR0_EL1] = ROOT;
+    regs[reg::TTBR1_EL1] = ROOT;
+    regs[reg::TCR_EL1] = 25 | 25 << 16 | 2 << 30 | 2 << 32;
+    regs[reg::MAIR_EL1] = 0xff;
+    regs[reg::SCTLR_EL1] |= sctlr::M;
+    cpu.state.refresh();
+    cpu
+}
+
+/// I6: one block runs at two virtual addresses. A `TLBI` of one CPU leaves
+/// it in the store, and the other CPU goes on without a compile.
+#[test]
+fn one_block_runs_at_two_addresses_and_a_tlbi_of_one_cpu_leaves_the_other() {
     let machine = Machine::new(2, &chain(3));
-    let mut cpus = [machine.cpu(0), machine.cpu(1)];
-    cpus[1].set_superblocks(true);
+    let mut cpus = [mapped(&machine, 0), mapped(&machine, 1)];
+    call(&mut cpus[0], BASE);
+    let blocks = machine.records();
+    call(&mut cpus[0], BASE + ALIAS);
+    call(&mut cpus[1], BASE + ALIAS);
+    call(&mut cpus[1], BASE);
+    assert_eq!(machine.records(), blocks);
+    // tlbi vmalle1 ; hvc
+    machine.memory.put(DATA, &[asm::sys(0x0438, 31), HVC]);
+    call(&mut cpus[0], DATA);
+    let blocks = machine.records();
     for cpu in &mut cpus {
         call(cpu, BASE);
-        assert_eq!(cpu.state.x(0), 3);
+        call(cpu, BASE + ALIAS);
     }
-    // Four blocks, and one that joins all of them.
-    assert_eq!(machine.records(), 5);
-    assert_eq!(cpus[1].jit_counts().shared.published, 1);
+    assert_eq!(cpus.each_ref().map(|cpu| cpu.state.x(0)), [12, 12]);
+    assert_eq!(machine.records(), blocks);
+    let published = cpus.each_ref().map(|c| c.jit_counts().shared.published);
+    assert_eq!(published, [blocks as u64, 0]);
 }
 
 /// A side exit of a superblock goes to the next block through the jump cache:
@@ -532,4 +669,46 @@ fn a_side_exit_goes_on_through_the_jump_cache() {
     assert!(counts.side_exits > 0, "no superblock");
     assert_eq!(counts.lifted_again, 0);
     assert!(counts.compiled_runs < 50, "{} runs", counts.compiled_runs);
+}
+
+/// I7: a page loses its right to execute at one address. The CPU that sees
+/// it takes the fault, and the blocks stay for the address that has it.
+#[test]
+fn a_page_that_loses_execute_faults_on_its_cpu_and_the_blocks_stay() {
+    let machine = Machine::new(1, &chain(3));
+    machine.memory.put(BASE + 0x1200, &[HVC]);
+    machine.memory.put(DATA, &[asm::sys(0x0438, 31), HVC]);
+    let mut cpu = mapped(&machine, 0);
+    call(&mut cpu, BASE + ALIAS);
+    call(&mut cpu, BASE + ALIAS);
+    let descriptor = BASE | 1 | 1 << 10 | 1 << 53;
+    cpu.memory
+        .write(ROOT + 2 * 8, &descriptor.to_le_bytes())
+        .unwrap();
+    call(&mut cpu, DATA);
+    let compiled = cpu.jit_counts().shared.published;
+    assert_eq!(cpu.exceptions, 0);
+    call(&mut cpu, BASE + ALIAS);
+    assert_eq!(cpu.exceptions, 1, "it ran without the right");
+    assert_eq!(cpu.state.system.regs[reg::FAR_EL1], BASE + ALIAS);
+    cpu.state.system.regs[reg::ESR_EL1] = 0;
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.state.x(0), 9);
+    // The block of the vector is new, and no other.
+    assert_eq!(cpu.jit_counts().shared.published, compiled + 1);
+}
+
+/// CPUs whose blocks are compiled in another way do not run each other's.
+#[test]
+fn cpus_of_two_classes_have_blocks_of_their_own() {
+    let machine = Machine::new(2, &chain(3));
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    cpus[1].set_superblocks(true);
+    for cpu in &mut cpus {
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(0), 3);
+    }
+    // Four blocks, and one that joins all of them.
+    assert_eq!(machine.records(), 5);
+    assert_eq!(cpus[1].jit_counts().shared.published, 1);
 }
