@@ -438,7 +438,9 @@ SRC
     What does not work yet:
   DOC
   list {
-    li "The setup of a fresh system ends at its third screen, where it says that its data protection does not work: the machine's security coprocessor keeps no keys. For the same reason `sysadminctl` cannot set a password. A user is made through the agent, as a directory record with a password hash that `dsimport` reads."
+    li "The machine's security coprocessor keeps no keys, so the key store of macOS cannot do its work. A prepared disk whose account was made before the first start logs in and shows the desktop."
+    li "The setup of a fresh system ends at its third screen, where it says that its data protection does not work."
+    li "Setting or changing a password does not work properly, and neither does encrypted storage (FileVault, encrypted volumes, the keychain's protected items). `sysadminctl` cannot set a password. A user is made through the agent, as a directory record with a password hash that `dsimport` reads."
     li "The login takes about ten minutes, and the guest is slow after it."
     li "At the login window the wallpaper, the user's picture and name, and the letters typed into the password field are not drawn. The keys arrive all the same."
     li "There is no sound."
