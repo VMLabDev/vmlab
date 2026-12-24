@@ -632,6 +632,48 @@ fn a_compiled_store_into_an_armed_page_is_logged() {
     assert_eq!(cpu.memory.code_ends(), Some(0));
 }
 
+/// macos-m1 card #3131, I4: the memory names the page of each write that
+/// ended code, of a device as of a CPU, in order, and one of a page without
+/// code not. It keeps a bounded count of them and says when a CPU asks for
+/// more.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_write_into_code_names_its_page() {
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let page = |n: u64| RAM + 0x2_0000 + n * 0x1000;
+    let since = |bus: &GuestBus, count| {
+        let mut pages = Vec::new();
+        bus.code_ended_since(count, &mut pages)
+            .map(|now| (now, pages))
+    };
+    for n in 0..4 {
+        bus.watch_code(page(n)).unwrap();
+    }
+    assert_eq!(since(&bus, 0), Some((0, vec![])));
+    // A device over two pages, a CPU, and a page without code.
+    memory
+        .write_slice(&[1; 16], GuestAddress(page(2) - 8))
+        .unwrap();
+    bus.write(page(3) + 0x100, &[2; 8]).unwrap();
+    bus.write(page(7), &[2; 8]).unwrap();
+    memory.write_slice(&[1; 16], GuestAddress(page(8))).unwrap();
+    let all = vec![page(1), page(2), page(3)];
+    assert_eq!(since(&bus, 0), Some((3, all)));
+    assert_eq!(since(&bus, 2), Some((3, vec![page(3)])));
+    // The code of a page ends once.
+    bus.write(page(3), &[3; 8]).unwrap();
+    assert_eq!(bus.code_ends(), Some(3));
+    for _ in 0..20_000 {
+        bus.watch_code(page(0)).unwrap();
+        memory.write_slice(&[1; 8], GuestAddress(page(0))).unwrap();
+    }
+    assert_eq!(since(&bus, 0), None);
+    assert_eq!(since(&bus, 20_001), Some((20_003, vec![page(0); 2])));
+    // The count of another memory.
+    assert_eq!(since(&bus, 20_004), None);
+}
+
 /// Phase asahi GZ10b, the proof of S2: the GPU model's texture cache on the
 /// watch of an emulated CPU's memory. A CPU store into a page of a cached
 /// texture drops its image, and the next lookup converts the new bytes; a
@@ -687,8 +729,9 @@ fn a_cpu_store_into_a_texture_drops_its_cached_image() {
 /// page without code or of another CPU to a device, leaves the links of
 /// compiled code as they are. Before, it moved the generation of the
 /// memory, and the next exception, exception return or run of every CPU
-/// started a new epoch and unlinked every jump. A device write into the
-/// code still does, and the new code runs.
+/// started a new epoch and unlinked every jump. After a device write into
+/// the code the new code runs, and the links of other pages stay (macos-m1
+/// card #3131).
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
@@ -714,6 +757,7 @@ fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
         .unwrap();
     let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, State::reset(MAIN));
     cpu.set_jit(true).unwrap();
+    cpu.set_code_pages(true);
     let call = |cpu: &mut vmlab_hv_tcg_aarch64::Cpu<GuestBus>| {
         cpu.state.set_pc(MAIN);
         cpu.state.set_x(2, FUNCTION);
@@ -745,16 +789,206 @@ fn a_write_that_ends_no_code_keeps_the_links_of_compiled_code() {
         "{after:?}"
     );
     assert!(cpu.jit_links() > 0);
-    // The device writes the function anew: a new epoch, every jump
-    // unlinked, and the new code runs.
+    // The device writes the function anew: its blocks end, the links of the
+    // caller stay, and the new code runs.
     memory
         .write_slice(&function(2), GuestAddress(FUNCTION))
         .unwrap();
     call(&mut cpu);
     let last = cpu.jit_counts();
     assert_eq!(last.epochs_moved, before.epochs_moved + 1, "{last:?}");
-    assert!(last.unlinks > before.unlinks, "{last:?}");
+    assert_eq!(last.pages_ended, before.pages_ended + 1, "{last:?}");
+    assert_eq!(last.unlinks, before.unlinks, "{last:?}");
     assert_eq!(cpu.state.x(1), 2);
+}
+
+/// A machine of two CPUs that run on the thread of the test, each with the
+/// JIT, for the invalidation by page (macos-m1 card #3131). The code at
+/// `MAIN` calls the function in X2 `CALLS` times. Each of the two
+/// functions is a loop in a page of its own, so that it has links.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod by_page {
+    use super::*;
+    use vmlab_hv_tcg_aarch64::{Cpu, Stop};
+
+    const MAIN: u64 = RAM + 0x10_0000;
+    const FIRST: u64 = RAM + 0x11_0000;
+    const SECOND: u64 = RAM + 0x12_0000;
+    /// Code that stores W8 at X4 and calls X2 once.
+    const PATCH: u64 = RAM + 0x13_0000;
+    const CALLS: u64 = 200;
+
+    /// `X1 = value`, after a loop of a few rounds.
+    fn function(value: u16) -> Vec<u8> {
+        asm::bytes(&[
+            asm::movz(1, value, 0), // 0
+            asm::movz(5, 3, 0),     // 1
+            sub64(5, 5, 1),         // 2
+            asm::cbnz(5, -1),       // 3
+            asm::RET,               // 4
+        ])
+    }
+
+    fn machine(by_page: bool) -> (GuestMemory, Vec<Cpu<GuestBus>>) {
+        let memory = ram();
+        let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+        assert!(bus.writes_straight());
+        let main = [asm::blr(2), sub64(3, 3, 1), asm::cbnz(3, -2), asm::hvc(0)];
+        let patch = [str32(8, 4, 0), asm::blr(2), asm::hvc(0)];
+        for (at, code) in [
+            (MAIN, asm::bytes(&main)),
+            (FIRST, function(1)),
+            (SECOND, function(2)),
+            (PATCH, asm::bytes(&patch)),
+        ] {
+            memory.write_slice(&code, GuestAddress(at)).unwrap();
+        }
+        let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+        let cpus = (0..2)
+            .map(|id| {
+                let mut cpu = Cpu::new(bus.clone(), State::reset(MAIN));
+                cpu.set_jit(true).unwrap();
+                cpu.set_chaining(true).unwrap();
+                // The loop of a function is blocks with links between them.
+                cpu.set_superblocks(false);
+                cpu.set_code_pages(by_page);
+                cpu.shootdown = Some((shootdown.clone(), id));
+                cpu
+            })
+            .collect();
+        (memory, cpus)
+    }
+
+    fn go(cpu: &mut Cpu<GuestBus>, at: u64, function: u64) -> u64 {
+        cpu.state.set_pc(at);
+        cpu.state.set_x(2, function);
+        cpu.state.set_x(3, CALLS);
+        match cpu.run(1 << 20) {
+            Stop::Hypercall { immediate: 0, .. } => cpu.state.x(1),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// I1: a store of a CPU into the page of one function cuts the links to
+    /// that page, on the CPU that stores and on the other one, and leaves
+    /// those of the other function. Without the invalidation by page it cuts
+    /// every link.
+    #[test]
+    fn a_store_into_code_leaves_the_links_of_other_pages() {
+        for by_page in [true, false] {
+            let (_, mut cpus) = machine(by_page);
+            let mut links = Vec::new();
+            for cpu in &mut cpus {
+                go(cpu, MAIN, SECOND);
+                go(cpu, MAIN, SECOND);
+                let others = cpu.jit_links();
+                assert!(others > 0);
+                assert_eq!(go(cpu, MAIN, FIRST), 1);
+                assert_eq!(go(cpu, MAIN, FIRST), 1);
+                assert!(cpu.jit_links() > others);
+                links.push((others, cpu.jit_links()));
+            }
+            // CPU 0 patches the first instruction of FIRST, and calls it.
+            cpus[0].state.set_x(4, FIRST);
+            cpus[0].state.set_x(8, u64::from(asm::movz(1, 7, 0)));
+            let before = cpus[0].jit_counts();
+            assert_eq!(go(&mut cpus[0], PATCH, SECOND), 2);
+            // CPU 1 takes the mail when it runs next: an `HVC` alone.
+            assert_eq!(go(&mut cpus[1], PATCH + 8, SECOND), 1);
+            for (cpu, (others, all)) in cpus.iter_mut().zip(links) {
+                let counts = cpu.jit_counts();
+                assert_eq!(counts.epochs_whole > 1, !by_page, "{counts:?}");
+                if by_page {
+                    assert_eq!(counts.pages_ended, 1, "{counts:?}");
+                    assert_eq!(counts.code_unlinks, (all - others) as u64, "{counts:?}");
+                    assert!(cpu.jit_links() >= others, "{counts:?}");
+                } else {
+                    assert_eq!(counts.code_unlinks, all as u64, "{counts:?}");
+                }
+                // The code of now.
+                assert_eq!(go(cpu, MAIN, FIRST), 7);
+                assert_eq!(go(cpu, MAIN, SECOND), 2);
+            }
+            let after = cpus[0].jit_counts();
+            assert_eq!(after.machine.code_mails, before.machine.code_mails + 1);
+        }
+    }
+
+    /// I3: CPU 0 compiled the code, and CPU 1, which holds none of it,
+    /// stores there. The watch word tells CPU 1 that its store hits code: the
+    /// store ends its run. Then CPU 1 stores into the block that it runs,
+    /// which CPU 0 compiled first, and the rest of that block is the new one.
+    #[test]
+    fn a_store_into_the_block_that_runs_ends_it_when_another_cpu_compiled_it() {
+        let (memory, mut cpus) = machine(true);
+        assert_eq!(go(&mut cpus[0], MAIN, FIRST), 1);
+        // An `HVC` alone: CPU 1 is up to date, with no block of FIRST.
+        go(&mut cpus[1], PATCH + 8, SECOND);
+        let before = cpus[1].jit_counts();
+        cpus[1].state.set_x(4, FIRST);
+        cpus[1].state.set_x(8, u64::from(asm::movz(1, 7, 0)));
+        assert_eq!(go(&mut cpus[1], PATCH, SECOND), 2);
+        let after = cpus[1].jit_counts();
+        assert_eq!(after.exits_retry, before.exits_retry + 1, "{after:?}");
+        assert_eq!(after.machine.code_mails, 1, "{after:?}");
+        assert_eq!(after.epochs_written, before.epochs_written + 1, "{after:?}");
+        assert_eq!(go(&mut cpus[0], MAIN, FIRST), 7);
+
+        // str w8, [x4] ; movz x1, #1 ; hvc: the store writes over the `movz`.
+        let block = RAM + 0x14_0000;
+        memory
+            .write_slice(
+                &asm::bytes(&[str32(8, 4, 0), asm::movz(1, 1, 0), asm::hvc(0)]),
+                GuestAddress(block),
+            )
+            .unwrap();
+        for (id, value) in [(0usize, 1u16), (1, 9), (0, 5)] {
+            let cpu = &mut cpus[id];
+            cpu.state.set_x(4, block + 4);
+            cpu.state.set_x(8, u64::from(asm::movz(1, value, 0)));
+            assert_eq!(go(cpu, block, SECOND), u64::from(value), "cpu {id}");
+        }
+    }
+
+    /// I4: a write of a device into code ends the blocks of its pages on
+    /// every CPU and leaves the rest. A CPU that missed more pages than the
+    /// memory keeps looks at every block again, and is right too.
+    #[test]
+    fn a_device_write_ends_the_block_on_every_cpu() {
+        let (memory, mut cpus) = machine(true);
+        for cpu in &mut cpus {
+            go(cpu, MAIN, SECOND);
+            go(cpu, MAIN, FIRST);
+        }
+        memory
+            .write_slice(&function(3), GuestAddress(FIRST))
+            .unwrap();
+        for cpu in &mut cpus {
+            let (before, links) = (cpu.jit_counts(), cpu.jit_links());
+            assert_eq!(go(cpu, MAIN, SECOND), 2);
+            let after = cpu.jit_counts();
+            let cut = after.code_unlinks - before.code_unlinks;
+            assert!(cut > 0 && cut < links as u64, "{after:?}");
+            assert_eq!(after.compiled, before.compiled, "{after:?}");
+            assert_eq!(after.pages_ended, before.pages_ended + 1, "{after:?}");
+            assert_eq!(after.epochs_whole, before.epochs_whole, "{after:?}");
+            assert_eq!(go(cpu, MAIN, FIRST), 3);
+        }
+        // A page of code that ends more often than the memory keeps.
+        let mut bus = cpus[0].memory.clone();
+        for value in 0..20_000u16 {
+            bus.watch_code(FIRST).unwrap();
+            memory
+                .write_slice(&function(value), GuestAddress(FIRST))
+                .unwrap();
+        }
+        for cpu in &mut cpus {
+            let whole = cpu.jit_counts().epochs_whole;
+            assert_eq!(go(cpu, MAIN, FIRST), 19_999);
+            assert_eq!(go(cpu, MAIN, SECOND), 2);
+            assert_eq!(cpu.jit_counts().epochs_whole, whole + 1);
+        }
+    }
 }
 
 /// `Memory::atomic` of the bus (phase-aarch64-v8x Y4): the host's own
@@ -1336,6 +1570,18 @@ fn orr64(rd: u32, rn: u32, rm: u32, shift: u32) -> u32 {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
+    run_stored_code(1);
+}
+
+/// The same with seven runners, the eight CPUs of macos-m1 (card #3131, I1).
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn seven_cpus_in_chained_code_run_the_code_that_another_cpu_stored() {
+    run_stored_code(7);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn run_stored_code(runners: usize) {
     const WRITER: u64 = RAM + 0x10_0000;
     const RUNNER: u64 = RAM + 0x11_0000;
     const FUNCTION: u64 = RAM + 0x12_0000;
@@ -1345,21 +1591,23 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
         .and_then(|rounds| rounds.parse().ok())
         .unwrap_or(20_000);
     let memory = ram();
-    let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), runners + 1).unwrap();
     assert!(bus.writes_straight());
-    let writer = [
-        asm::add(3, 3, 1), // 0 the next round
-        and_low16(7, 3),   // 1
-        orr64(8, 6, 7, 5), // 2 movz x1, #round
-        str32(8, 4, 0),    // 3 into the function
-        str64(3, 10),      // 4 publish the round
-        ldr64(9, 11),      // 5 wait for its acknowledgement
-        cmp64(9, 3),       // 6
-        b_cond(true, -2),  // 7
-        cmp64(3, 14),      // 8
-        b_cond(true, -9),  // 9
-        asm::hvc(0),       // 10
+    let mut writer = vec![
+        asm::add(3, 3, 1), // the next round
+        and_low16(7, 3),
+        orr64(8, 6, 7, 5), // movz x1, #round
+        str32(8, 4, 0),    // into the function
+        str64(3, 10),      // publish the round
     ];
+    for runner in 0..runners as u32 {
+        // Wait for its acknowledgement, 64 bytes from the one before.
+        writer.extend([ldr64(9, 11) | (runner * 8) << 10, cmp64(9, 3)]);
+        writer.push(b_cond(true, -2));
+    }
+    writer.push(cmp64(3, 14));
+    writer.push(b_cond(true, -(writer.len() as i32)));
+    writer.push(asm::hvc(0));
     let runner = [
         ldr64(5, 10),        // 0 wait for a round
         cmp64(5, 12),        // 1
@@ -1384,14 +1632,13 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
             .write_slice(&asm::bytes(words), GuestAddress(at))
             .unwrap();
     }
-    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(runners + 1));
     // A CPU that stops ends the other: the writer waits for an
     // acknowledgement that a runner that stopped does not give.
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let threads: Vec<_> = [WRITER, RUNNER]
-        .into_iter()
-        .enumerate()
-        .map(|(id, start)| {
+    let threads: Vec<_> = (0..=runners)
+        .map(|id| {
+            let start = if id == 0 { WRITER } else { RUNNER };
             let bus = bus.clone();
             let shootdown = shootdown.clone();
             let stopped = stopped.clone();
@@ -1401,7 +1648,7 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
                 state.set_x(4, FUNCTION);
                 state.set_x(6, u64::from(asm::movz(1, 0, 0)));
                 state.set_x(10, DATA);
-                state.set_x(11, DATA + 0x40);
+                state.set_x(11, DATA + 0x40 * id.max(1) as u64);
                 state.set_x(14, rounds);
                 let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
                 cpu.set_jit(true).unwrap();
@@ -1422,22 +1669,34 @@ fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
                         }
                     }
                 };
-                stopped.store(true, Ordering::SeqCst);
+                // A CPU that came to its last round leaves the others to
+                // come to theirs.
+                if stop != Some(0) {
+                    stopped.store(true, Ordering::SeqCst);
+                }
                 (stop, cpu.state.x(5), cpu.state.x(1), cpu.jit_counts())
             })
         })
         .collect();
     let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-    let (stop, round, value, counts) = &results[1];
-    assert_eq!(
-        *stop,
-        Some(0),
-        "the runner ran old code in round {round}: x1 {value:#x}, {counts:?}"
-    );
-    assert_eq!(*round, rounds);
+    for (id, (stop, round, value, counts)) in results.iter().enumerate().skip(1) {
+        // A runner that another one ended has no stop of its own.
+        assert_ne!(
+            *stop,
+            Some(1),
+            "runner {id} ran old code in round {round}: x1 {value:#x}, {counts:?}"
+        );
+    }
+    for (stop, round, _, counts) in &results[1..] {
+        assert_eq!((*stop, *round), (Some(0), rounds), "{counts:?}");
+        // The loops ran as compiled code that chains.
+        assert!(counts.chained > rounds, "{counts:?}");
+        // A store ends one page, and none of them the whole cache.
+        if vmlab_hv_tcg_aarch64::exec::pages_from_environment() {
+            assert_eq!(counts.epochs_whole, 0, "{counts:?}");
+        }
+    }
     assert_eq!(results[0].0, Some(0));
-    // The loops ran as compiled code that chains.
-    assert!(counts.chained > rounds, "{counts:?}");
 }
 
 /// `LDADD Xs, Xt, [Xn]`.
