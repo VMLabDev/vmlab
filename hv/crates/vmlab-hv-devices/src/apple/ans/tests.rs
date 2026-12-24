@@ -2000,11 +2000,10 @@ fn namespace_2_is_the_panic_log_and_keeps_its_content_over_a_reset_and_a_snapsho
     assert_eq!(io(&mut rig, 0x02, 1, 2), 0);
     assert_eq!(rig.get(DATA, 0x1000), [0; 0x1000]);
     assert_eq!(rig.get(DATA + 0x1000, 0x1000), [0x5a; 0x1000]);
-    rig.ans.reset().unwrap();
+    rig.ans.nvme.reset().unwrap();
     rig.cq = [(0, true); 2];
     rig.put(ACQ, &[0; 0x20]);
     rig.put(IOCQ, &[0; 0x400]);
-    rig.boot_as_linux();
     rig.enable_as_linux();
     rig.io_queues(64);
     assert_eq!(io(&mut rig, 0x02, 1, 2), 0);
