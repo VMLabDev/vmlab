@@ -28,9 +28,10 @@
 //! the record has the words of its instructions, in the order in which the
 //! lifter read them, and everything else that the lifter reads
 //! (`Compiled::flags`, the context, the place in the page). A lift is a
-//! function of those. The record also has a digest of what the lift made,
-//! which is compared each time: a difference is a defect, and stops the CPU
-//! before a wrong register is written.
+//! function of those. The record also has a digest of what an exit reads,
+//! and the operations of the thunk. Both are compared after each lift
+//! (`Compiled::is_of`): a difference is a defect, and stops the CPU before
+//! a wrong register is written.
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
@@ -144,15 +145,17 @@ impl Body {
     }
 
     /// A digest of what an exit reads of the block and of where the
-    /// compiled code left it: the operations and the leaves with the words
-    /// of the frame that they name, and the constants.
+    /// compiled code left it: the leaves, their operations, inputs and
+    /// outputs with the words of the frame that they name, and the
+    /// constants. Every translation makes one, so the operations that no
+    /// exit reads are not in it: a record compares its own (`is_of`).
     pub fn digest(&self) -> u32 {
         let mut hash = self.frame.len() as u64;
         let mut mix = |value: u64| {
             hash = (hash.rotate_left(5) ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         };
         let place = |place: &Place| u64::from(place.slot) << 1 | u64::from(place.wide);
-        for op in self.ops.iter().chain(&self.leave_ops) {
+        for op in &self.leave_ops {
             mix(u64::from(op.code as u8)
                 | u64::from(op.aux) << 8
                 | u64::from(op.dst) << 16
@@ -169,8 +172,15 @@ impl Body {
         for (from, register) in &self.leave_inputs {
             mix(place(from) << 32 | u64::from(*register));
         }
-        for (register, from) in &self.leave_outputs {
-            mix(place(from) << 32 | u64::from(*register));
+        // The longest list of a block, so two go in one step: a place has
+        // 17 bits, and a register slot takes fewer than 15.
+        let output = |(register, from): &(u32, Place)| place(from) << 15 | u64::from(*register);
+        let mut pairs = self.leave_outputs.chunks_exact(2);
+        for pair in &mut pairs {
+            mix(output(&pair[0]) << 32 | output(&pair[1]));
+        }
+        for last in pairs.remainder() {
+            mix(output(last));
         }
         for slot in &self.constants {
             mix(self.frame[usize::from(*slot)]);
@@ -454,11 +464,21 @@ impl Compiled {
     }
 
     /// Whether `lifted`, which was made from the words of the record, is
-    /// the block that the record was made of.
-    pub fn is_of(&self, lifted: &Body) -> bool {
+    /// the block that the record was made of, and `numbers` what it kept.
+    pub fn is_of(&self, lifted: &Body, numbers: &Numbers) -> bool {
+        let fields = |op: &Op| (op.code as u8, op.aux, op.dst, op.a, op.b, op.imm);
         self.digest == lifted.digest()
             && self.instructions == lifted.instructions
             && self.terminal == lifted.terminal
+            && self.frame_words as usize == lifted.frame.len()
+            && self.calls().len() == numbers.kept_calls.len()
+            && self.generics().len() == numbers.kept_generics.len()
+            && self.accesses().len() == lifted.accesses.len()
+            && self
+                .ops()
+                .iter()
+                .map(fields)
+                .eq(numbers.kept_ops.iter().map(fields))
     }
 }
 

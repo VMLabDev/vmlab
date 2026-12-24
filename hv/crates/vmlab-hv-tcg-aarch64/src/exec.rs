@@ -1894,7 +1894,7 @@ impl Translator {
         self.again += 1;
         self.again_ns += started.elapsed().as_nanos() as u64;
         match lifted {
-            Ok(_) if block.is_of(&self.lifted) => {
+            Ok(_) if block.is_of(&self.lifted, &self.numbers) => {
                 self.from_again = true;
                 Ok(())
             }
