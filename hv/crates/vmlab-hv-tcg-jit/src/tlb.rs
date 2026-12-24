@@ -44,11 +44,13 @@
 //! (card J12: a sweep of the whole tables each time took 2.9 s of a boot at
 //! 4,096 entries and 55 s at 65,536).
 
-/// The entries of one table: 1 MiB of guest pages, the four tables 32 KiB.
-/// From the curve of card J12 (3e DESIGN.md J12a, J12d): more entries miss
-/// less in a boot (2.6 % of its inlined accesses at 1,024 against 3.1 %)
-/// but not in `xz`, which ran 1 to 3 % slower at 1,024.
-pub const ENTRIES: usize = 256;
+/// The entries of one table: 4 MiB of guest pages, the four tables 128 KiB.
+/// With 256 a boot of macOS and a Linux guest that runs many processes found
+/// another page in the place in nine of ten misses that the main TLB held,
+/// and 1,024 miss half as often (card #3048). The curve of card J12 (3e
+/// DESIGN.md J12a, J12d) is of one process at a time, which gains little:
+/// there `xz` ran 1 to 3 % slower.
+pub const ENTRIES: usize = 1024;
 /// Log2 of the bytes of one entry.
 pub const ENTRY_BITS: u32 = 5;
 /// The tag of an empty entry. A masked address has no bit set below the
@@ -827,6 +829,23 @@ mod tests {
         assert_eq!(entry, tlb.table(1, true) as usize + size - 32);
     }
 
+    /// Card #3048: the pages of 4 MiB next to each other hit together, at both
+    /// levels and for reads and writes at once.
+    #[test]
+    fn a_table_reaches_four_mebibytes() {
+        let mut tlb = FastTlb::new();
+        let pages = || (0x7f_1234_5000u64..).step_by(1 << 12).take(1024);
+        let tables = [(0, false), (0, true), (1, false), (1, true)];
+        for (level, write) in tables {
+            for va in pages() {
+                tlb.fill(level, write, va, 0x1000_0000, 0x55, 0x9000, 12, false);
+            }
+        }
+        for (level, write) in tables {
+            assert!(pages().all(|va| tlb.lookup(level, write, va, 8).is_some()));
+        }
+    }
+
     #[test]
     fn flushes_and_searches_find_every_entry_with_few_or_many_filled() {
         // Few: the places are remembered. Many: past `TRACKED`, the tables
@@ -877,10 +896,10 @@ mod tests {
     #[test]
     fn an_invalidation_of_a_16k_page_drops_its_four_entries_and_no_other() {
         let mut tlb = FastTlb::new();
-        // 100 pages of 16K from 0x40_0000: each fills its four 4K pages
-        // for both levels, reads and writes. The last 64 pages hold every
-        // place of the tables.
-        let pages = 100u64;
+        // Pages of 16K from 0x40_0000: each fills its four 4K pages for both
+        // levels, reads and writes. The last quarter of `ENTRIES` pages hold
+        // every place of the tables.
+        let pages = ENTRIES as u64 / 4 + 36;
         let fill_page = |tlb: &mut FastTlb, page: u64| {
             for quarter in 0..4 {
                 let va = 0x40_0000 + page * 0x4000 + quarter * 0x1000;
@@ -896,7 +915,7 @@ mod tests {
         }
         assert_eq!(tlb.len(), 4 * ENTRIES);
         // A TLBI names one 4K page of the mapping, here its third.
-        let gone = 90u64;
+        let gone = pages - 10;
         let named = (0x40_0000 + gone * 0x4000 + 0x2000) >> 12;
         tlb.flush_page(named, u64::MAX);
         assert_eq!(tlb.len(), 4 * ENTRIES - 16);

@@ -1861,6 +1861,69 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     assert_eq!(jit.jump_target(pc, 8), None);
 }
 
+/// Card #3048: with the places spread, one PC keeps an entry in each of the
+/// spaces that ran it, compiled code looks at the place of its own space, and
+/// a drop of the space of now takes its entry alone. Without, the last fill
+/// is the one that stays.
+#[test]
+fn one_pc_keeps_an_entry_in_each_address_space_where_the_places_are_spread() {
+    for spread in [false, true] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        if spread {
+            jit.spread_jump_spaces();
+        }
+        let mut block = Looping::new();
+        let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+        let pc = 0x4000_0100u64;
+        let mut slots = [0u128, u128::from(pc), u128::from(pc)];
+        let spaces = [1u32, 2, 3, 1 << 16 | 1];
+        for space in spaces {
+            jit.set_jump_space(space);
+            jit.fill(pc, 9, 12, &entry);
+        }
+        let mut hits = |jit: &mut Jit, space: u32| {
+            jit.set_jump_space(space);
+            let (code, context) = block.run(jit, &entry, &mut slots, 10);
+            let hit = jit.jump_target(pc, 9).is_some();
+            assert_eq!(context.hits, if hit { 10 } else { 0 });
+            assert_eq!(code, if hit { BUDGET } else { LOOKUP });
+            hit
+        };
+        for space in spaces {
+            assert_eq!(hits(&mut jit, space), spread || space == spaces[3]);
+        }
+        // The space of now, then one that does not run.
+        jit.set_jump_space(2);
+        jit.drop_jump_space(2);
+        assert!(!hits(&mut jit, 2));
+        jit.drop_jump_space(3);
+        assert!(!hits(&mut jit, 3));
+        assert_eq!(hits(&mut jit, 1), spread);
+        // The page, in every space.
+        jit.drop_jump_pages(pc >> 12, 1);
+        for space in spaces {
+            assert!(!hits(&mut jit, space));
+        }
+    }
+}
+
+/// Card #3048: a run that goes on after its thunk changed the space looks at
+/// the places of the new space (`tag_context`).
+#[test]
+fn a_context_is_tagged_with_the_places_of_the_space_of_now() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    jit.spread_jump_spaces();
+    jit.set_jump_space(1);
+    let mut context = jit.context(10, thunk, std::ptr::null_mut());
+    let before = (context.jump_generation, context.jump_salt);
+    assert!(jit.set_jump_space_shared(2));
+    // SAFETY: nothing runs with the context.
+    unsafe { jit.tag_context(&raw mut context) };
+    let now = (context.jump_generation, context.jump_salt);
+    assert_eq!(now, (jit.jump_tag(), jit.jump_salt.get()));
+    assert!(now.0 != before.0 && now.1 != before.1);
+}
+
 #[test]
 fn the_numbers_of_the_address_spaces_start_again_on_an_empty_jump_cache() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
@@ -1891,6 +1954,16 @@ fn the_numbers_of_the_address_spaces_start_again_on_an_empty_jump_cache() {
 /// the others stay. Against a list of what was filled, entry by entry.
 #[test]
 fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
+    drops_take_what_they_name(false);
+}
+
+/// Card #3048: the same drops where each space has places of its own.
+#[test]
+fn a_drop_finds_the_entries_of_every_space_where_their_places_are_spread() {
+    drops_take_what_they_name(true);
+}
+
+fn drops_take_what_they_name(spread: bool) {
     #[derive(Clone, Copy)]
     struct Filled {
         pc: u64,
@@ -1915,6 +1988,9 @@ fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
         })
     }
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    if spread {
+        jit.spread_jump_spaces();
+    }
     let mut block = Looping::new();
     let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
     let mut seed = 0x2990u64;
@@ -1941,13 +2017,13 @@ fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
             let space = below(4) as u32 | (below(2) as u32) << 16;
             jit.set_jump_space(space);
             jit.fill(pc, 9, span, &entry);
-            model[jump_index(pc)] = Some(Filled { pc, space, span });
+            model[jump_index(pc, jit.jump_salt.get())] = Some(Filled { pc, space, span });
         }
         let base = bases[below(3) as usize];
         // Two drops of three name pages, with bits above the number set.
         let (page, count) = (
             (base + below(1 << 22)) >> 12 | below(16) << 48,
-            [1, 1, 2, 16, 512][below(5) as usize],
+            [1, 1, 2, 16, 512, 1 << 22][below(6) as usize],
         );
         let space = below(4) as u32 | (below(2) as u32) << 16;
         let pages = below(3) != 0;
@@ -1985,6 +2061,11 @@ fn a_drop_of_pages_or_of_a_space_takes_what_it_names_and_no_more() {
     assert!(gone > 1000 && stayed > 1000, "{gone} {stayed}");
     // Some drops named nothing that the cache holds, and looked at nothing.
     assert!(drops.looks < drops.asked, "{drops:?}");
+    // The counts are those of the entries, and none is left at the end.
+    jit.drop_jump_pages(0, 1 << 44);
+    let generation = jit.jump_generation.get();
+    let mut counts = jit.jump_filter.counts.iter().map(Cell::get);
+    assert!(counts.all(|count| count & JUMP_GENERATIONS != generation));
 }
 
 #[test]
@@ -1993,9 +2074,10 @@ fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
     let mut block = Looping::new();
     let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
     // Two PCs of the page, one of each space; the page after it; and a
-    // page 16 KiB away, whose PCs share the places of the first page.
+    // page whose PCs share the places of the first page.
     let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
-    let (next, alias) = (0x4000_1000u64, 0x4000_4000u64);
+    let (next, alias) = (0x4000_1000u64, first + 4 * JUMP_ENTRIES as u64);
+    assert_eq!(jump_index(first, 0), jump_index(alias, 0));
     jit.set_jump_space(1);
     jit.fill(first, 9, 12, &entry);
     jit.fill(next, 9, 12, &entry);

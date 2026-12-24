@@ -389,9 +389,9 @@ is right (card #2967). Changed code still cuts every link at once.
 ### H6. Indirect branches
 
 `BR`, `BLR`, `RET`, and a direct branch into another page, look up the target
-in a jump cache of the vCPU: 4,096 entries of (virtual PC, context, host
-address), direct-mapped by PC, inlined: an index, two compares and an indirect
-jump. A miss leaves to the Rust loop, which fills the entry. The cache is
+in a jump cache of the vCPU: 16,384 entries of (virtual PC, context, host
+address), direct-mapped by PC and address space, inlined: an index, two
+compares and an indirect jump. A miss leaves to the Rust loop, which fills the entry. The cache is
 cleared when the TLB is flushed for more than one page, when the `Context`
 key cannot tell two address spaces apart (a change of ASID), and when a block
 is invalidated. A return stack that predicts `RET` is not in the first cards.
@@ -401,16 +401,21 @@ entries fetched through a mapping of what it names. A `TLBI` of everything, of
 a whole regime, of stage 2, or one whose reach is not clear still clears the
 cache. The numbers are in `VERIFICATION.md` of `vmlab-hv-tcg-aarch64`.
 
+Card #3048 raised the cache from 4,096 to 16,384 entries and gave each address
+space of aarch64 places of its own. A new table base under the ASID of now, a
+range of any length, and a write of the permission registers of SPRR that moves
+no right to execute no longer clear it.
+
 ### H7. The softmmu fast path
 
 Today a load is: `Mmu::hit` (the architectural TLB with ASID and permissions),
 then `Memory::read` through `GuestBus` (16 % to 21 % of the time, W1c).
 
 The JIT adds a **fast TLB** per vCPU beside the architectural one: two tables
-(reads and writes) for each of EL0 and EL1, 256 entries (J12a, J12d), direct-mapped
-by the 4 KiB page of the virtual address. An entry is (tag, addend): the tag
-is the page address, and host address is virtual address plus addend. The
-inlined lookup masks the address so that an access that is not aligned to its
+(reads and writes) for each of EL0 and EL1, 1,024 entries (card #3048, before it
+256: J12a, J12d), direct-mapped by the 4 KiB page of the virtual address. An
+entry is (tag, addend): the tag is the page address, and host address is
+virtual address plus addend. The inlined lookup masks the address so that an access that is not aligned to its
 size, or crosses its page, misses.
 
 - **H7a.** An entry exists only for a RAM page with the permission, with no
