@@ -2103,10 +2103,9 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
     }
 }
 
-/// Card #3095: a machine that sleeps stopped its controller, and a key of a
-/// suspended keyboard asks for the wake, once. The port is then in Resume.
-#[test]
-fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
+/// A keyboard with remote wakeup in its suspended root port, and the
+/// controller running or stopped; the driver and the port's register.
+fn suspended_keyboard(running: bool) -> (Driver, u64) {
     use super::{KEYBOARD_PORT, Keyboard, SetupPacket, UsbDevice};
     let mut driver = Driver::new();
     let mut keyboard = Keyboard::new("kbd");
@@ -2128,17 +2127,89 @@ fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
     driver.write(portsc, 0x200 | (1 << 17));
     driver.write(portsc, 0x200 | (1 << 16) | (3 << 5));
     driver.write(portsc, 0x200 | (1 << 22));
+    driver.write(0x40, u32::from(running));
+    (driver, portsc)
+}
+
+/// Card #3095: a machine that sleeps stopped its controller, and a key of a
+/// suspended keyboard asks for the wake. The port is then in Resume. Card
+/// #3105: a controller that still runs puts the port there at the key, and
+/// the key asks for the wake all the same, until the guest takes the port
+/// back to U0.
+#[test]
+fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_the_machine() {
+    for running in [false, true] {
+        let (mut driver, portsc) = suspended_keyboard(running);
+        assert!(!driver.hc.wakes_machine());
+        driver.hc.inject_key("a", true).unwrap();
+        let state = if running { 15 } else { 3 };
+        assert_eq!(driver.read(portsc) >> 5 & 15, state, "running: {running}");
+        assert!(driver.hc.wakes_machine(), "running: {running}");
+        assert_eq!(driver.read(portsc) >> 5 & 15, 15);
+        driver.write(portsc, 0x200 | (1 << 16));
+        assert!(!driver.hc.wakes_machine(), "the port is in U0");
+    }
+}
+
+/// Card #3105, stop G680: a guest that puts its machine to sleep stops the
+/// controller and saves its state. After the wake it writes the registers
+/// again, the event ring's table among them, restores the state and goes on
+/// (xHCI 4.23.2). The next event is then behind the last one, and not at the
+/// start of the ring, where the guest looks for none. A snapshot between the
+/// two keeps what was saved.
+#[test]
+fn a_restored_controller_goes_on_in_its_event_ring() {
+    for snapshot in [false, true] {
+        let mut driver = Driver::new();
+        driver.enumerate();
+        let place = driver.event;
+        assert!(place > 0x3000 + 16, "events came before the sleep");
+        driver.write(0x40, 0);
+        driver.write(0x40, 1 << 8);
+        assert_eq!(driver.read(0x40) & (3 << 8), 0, "the bit reads 0");
+        assert_eq!(driver.read(0x44) & 0x700, 0, "saved, with no error");
+        if snapshot {
+            let saved = driver.hc.save_state().unwrap();
+            driver.write(0x40, 2);
+            driver.hc.restore_state(&saved).unwrap();
+        }
+        driver.write(0x1028, 1);
+        driver.write(0x1030, 0x2000);
+        driver.write(0x1034, 0);
+        driver.write(0x1038, place as u32);
+        driver.write(0x103c, 0);
+        // The command ring goes on at a pointer of 64 bytes.
+        driver.command = driver.command.next_multiple_of(64);
+        driver.write(0x58, driver.command as u32 | 1);
+        driver.write(0x40, 1 << 9);
+        assert_eq!(driver.read(0x44) & 0x701, 1, "restored, with no error");
+        driver.write(0x40, 5);
+        // A no-op command: `event` looks for its answer at `place`.
+        assert_eq!(driver.command(23, 0, 0).status >> 24, 1);
+        assert_eq!(driver.event, place + 16);
+        // The device behind its slot still answers.
+        driver.configure();
+    }
+}
+
+/// Card #3105: with nothing saved, a restore is a restore error (xHCI
+/// 5.4.2), which the guest clears, and a reset of the controller drops what
+/// was saved.
+#[test]
+fn a_restore_with_nothing_saved_is_a_restore_error() {
+    let mut driver = Driver::new();
+    driver.start();
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 0, "not while it runs");
     driver.write(0x40, 0);
-    assert!(!driver.hc.wakes_machine());
-    driver.hc.inject_key("a", true).unwrap();
-    assert_eq!(
-        driver.read(portsc) >> 5 & 15,
-        3,
-        "the controller is stopped"
-    );
-    assert!(driver.hc.wakes_machine());
-    assert_eq!(driver.read(portsc) >> 5 & 15, 15);
-    assert!(!driver.hc.wakes_machine());
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 1 << 10);
+    driver.write(0x44, 1 << 10);
+    assert_eq!(driver.read(0x44) & (1 << 10), 0);
+    driver.write(0x40, 1 << 8);
+    driver.write(0x40, 2);
+    driver.write(0x40, 1 << 9);
+    assert_eq!(driver.read(0x44) & (1 << 10), 1 << 10);
 }
 
 /// The CM4's xHCI behind an MMIO front end (phase raspi RG4, card RC7):

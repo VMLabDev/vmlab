@@ -146,12 +146,13 @@ impl DiskImage for GatedFlushDisk {
         unreachable!("the ANS2 behind its worker flushes in steps")
     }
     fn flush_start(&mut self) -> vmlab_disk::Result<vmlab_disk::FlushStep> {
-        self.started.fetch_add(1, Ordering::SeqCst);
+        let started = self.started.clone();
         let gate = self.gate.clone();
         let syncs = self.syncs.clone();
         let fails_once = self.fails_once.clone();
         Ok(vmlab_disk::FlushStep::Sync(vmlab_disk::SyncJob::new(
             move || {
+                started.fetch_add(1, Ordering::SeqCst);
                 let mut passes = gate.0.lock().unwrap();
                 while *passes == 0 {
                     passes = gate.1.wait(passes).unwrap();
@@ -1652,6 +1653,9 @@ fn the_recorder_names_a_command_that_is_open_for_20_s_once() {
     }
     wait_posted(&rig.memory, 0);
     nvme.drain();
+    // The sync thread tells the recorder just before entering the job.
+    // Draining the controller alone does not wait for that thread to run.
+    disk.wait_syncing(1);
     let second = std::time::Duration::from_secs(1);
     assert_eq!(recorder.stuck(19 * second), None);
     let line = recorder.stuck(25 * second).expect("both are open");
