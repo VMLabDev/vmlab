@@ -19,7 +19,7 @@
 //! bytes of the tile format, rounds where the image's format rounds, once.
 
 use super::{Class, Tx, format_class, vec4};
-use crate::isa::{Instr, Kind, enum_name};
+use crate::isa::{Instr, Kind, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 const SC_WORKGROUP: u32 = 4;
@@ -100,19 +100,65 @@ impl Tx<'_> {
         if self.bindings.imageblock.is_none() {
             return Err("st_tile in a kernel with no imageblock".into());
         }
-        let (value, coord, samples) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
         if ins.modifier("explicit_coords") != Some(1) {
             return Err("st_tile in a kernel without explicit coordinates".into());
         }
+        let value = ins.srcs[0];
+        let (ptr, inside, class) = self.block_texel(ins, value.size, [ins.srcs[1], ins.srcs[2]])?;
+        let t = vec4(class);
+        let old = self.m.emit(op::LOAD, &t, &[ptr]);
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let new = self.tile_texel(&value, mask, class, old)?;
+        let b4 = Type::Vector(Box::new(Type::Bool), 4);
+        let keep = self.m.emit(
+            op::COMPOSITE_CONSTRUCT,
+            &b4,
+            &[inside, inside, inside, inside],
+        );
+        let new = self.m.emit(op::SELECT, &t, &[keep, new, old]);
+        self.m.emit_void(op::STORE, &[ptr, new]);
+        Ok(())
+    }
+
+    /// G624 (card #3097), mark TR: `ld_tile` in a kernel with an imageblock,
+    /// at the place that its register names (bit 34, G620): the texel of the
+    /// block there. Our own `kernel_block_part` reads so what another thread
+    /// of the group stored. A place outside the group, which no thread
+    /// stores, reads the first texel (D).
+    pub(super) fn ld_tile_block(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.bindings.imageblock.is_none() {
+            return Err("ld_tile in a kernel with no imageblock".into());
+        }
+        if ins.immediate("offset").unwrap_or(0) as u32 & super::TILE_PLACE == 0 {
+            return Err("ld_tile in a kernel without a place in its block".into());
+        }
+        if ["x1", "y1"].iter().any(|b| ins.modifier(b) == Some(1)) {
+            return Err("ld_tile in a kernel at a place with one added (G86)".into());
+        }
+        let size = ins.dests[0].size;
+        let (ptr, _, class) = self.block_texel(ins, size, [ins.srcs[0], ins.srcs[1]])?;
+        let texel = self.m.emit(op::LOAD, &vec4(class), &[ptr]);
+        self.loaded_texel(ins, texel, class)
+    }
+
+    /// The texel of the block that `ins` names by `coord` and `samples`: its
+    /// pointer (of the first texel for a place outside the group), whether
+    /// the place is inside, and the class of the block.
+    fn block_texel(
+        &mut self,
+        ins: &Instr,
+        size: u8,
+        [coord, samples]: [Operand; 2],
+    ) -> Result<(Id, Id, Class), String> {
         if coord.kind != Kind::Reg || coord.size != 16 {
             return Err("the coordinate of a block is not in 16-bit registers".into());
         }
         // The block holds one sample: a mask naming sample 0.
         if samples.kind != Kind::Imm || samples.value & 1 == 0 {
-            return Err("st_tile into a block for no sample or a computed one".into());
+            return Err("a block for no sample or a computed one".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
-        let class = self.block_class(ins.modifier("format").unwrap_or(0), value.size);
+        let class = self.block_class(ins.modifier("format").unwrap_or(0), size);
         let var = self.block(offset, class)?;
         let u = u32_type();
         let b = Type::Bool;
@@ -128,24 +174,12 @@ impl Tx<'_> {
         let at = self.m.emit(op::I_ADD, &u, &[row, x]);
         let zero = self.m.constant_u32(0);
         let at = self.m.emit(op::SELECT, &u, &[inside, at, zero]);
-        let t = vec4(class);
         let ptr = self.m.emit(
             op::ACCESS_CHAIN,
-            &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
+            &Type::Pointer(SC_WORKGROUP, Box::new(vec4(class))),
             &[var, at],
         );
-        let old = self.m.emit(op::LOAD, &t, &[ptr]);
-        let mask = ins.modifier("mask").unwrap_or(0);
-        let new = self.tile_texel(&value, mask, class, old)?;
-        let b4 = Type::Vector(Box::new(Type::Bool), 4);
-        let keep = self.m.emit(
-            op::COMPOSITE_CONSTRUCT,
-            &b4,
-            &[inside, inside, inside, inside],
-        );
-        let new = self.m.emit(op::SELECT, &t, &[keep, new, old]);
-        self.m.emit_void(op::STORE, &[ptr, new]);
-        Ok(())
+        Ok((ptr, inside, class))
     }
 
     /// The tile offset whose block an `imgwblk` of tile offset `offset`

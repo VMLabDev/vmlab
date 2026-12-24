@@ -776,6 +776,9 @@ impl Tx<'_> {
     }
 
     pub(super) fn ld_tile(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage == Stage::Kernel {
+            return self.ld_tile_block(ins);
+        }
         if self.stage != Stage::Fragment {
             return Err("ld_tile outside a fragment program".into());
         }
@@ -964,7 +967,12 @@ impl Tx<'_> {
 
     /// The components of `texel` that the mask of `ins`, an `ld_tile`,
     /// names, into its registers.
-    fn loaded_texel(&mut self, ins: &Instr, texel: Id, class: Class) -> Result<(), String> {
+    pub(super) fn loaded_texel(
+        &mut self,
+        ins: &Instr,
+        texel: Id,
+        class: Class,
+    ) -> Result<(), String> {
         let dest = ins.dests[0];
         let mask = ins.modifier("mask").unwrap_or(0);
         let mut element = 0;

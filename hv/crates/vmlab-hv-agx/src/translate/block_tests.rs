@@ -422,6 +422,82 @@ fn writes_the_floats_of_its_block(code: &str) {
     }
 }
 
+/// The main part of our own `kernel_block_part`
+/// (`hv/scripts/macos-m1-pictures`), as Metal compiled our source: a group of
+/// 9 by 18 threads, each storing its colour into the block at its place
+/// (`st_tile`, bit 34 set), a barrier, and each loading the colour of the
+/// thread across the group (`ld_tile`, bit 34 set) and writing it into the
+/// image of ts0 at its place in the grid, at most `u1`. `u0` scales the
+/// first three components. Bit 53 of the `imgw`, its rounding toward zero
+/// (G101), is cleared here: the image of the test is a host storage image.
+const PART: &str = "f2091004 f2051104 be9a0a442800 8e00844088000000 f2143000 be980a242800 \
+                    f2163100 0e1008a804000000 8e02822008001000 0e1211b804000000 \
+                    8e00c1000c000000 1209c42218c42038 fe01c0f28300 120dc22218c22038 \
+                    be840a042c00 1680cd001000 1682cc001000 1684c2001000 62064e3b \
+                    09000a01fc048000 6800 49000801fc048000 f1808480000a0000 8800";
+
+fn part_bindings() -> Bindings {
+    Bindings {
+        local_size: [9, 18, 1],
+        images: vec![(0, Class::Float)],
+        imageblock: Some(Imageblock {
+            extents: vec![(0, [18, 18])],
+        }),
+        ..Bindings::default()
+    }
+}
+
+/// G624 (card #3097): a kernel loads from its block what another thread of
+/// its group stored there.
+#[test]
+fn a_kernel_loads_from_its_block_what_another_thread_stored() {
+    let program = from_parts(&hex(PART), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &part_bindings()).unwrap();
+    // A scale of 1 (a half float), and no place cut.
+    let uniforms = [0x3c00, 1000];
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [9, 18, 1],
+        limit: None,
+    };
+    let push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.twice, 0, "no texel written twice");
+    assert_eq!(device.writes.len(), 18 * 18);
+    for y in 0..18u32 {
+        for x in 0..18u32 {
+            let (mx, my) = (x / 9 * 9 + 8 - x % 9, 17 - y);
+            let sum = (3 * mx + 5 * my) & 63;
+            // 0x3b4e, the half of 0.913.
+            let w = (1.0 + 846.0 / 1024.0) * 0.5f32;
+            let want = [mx as f32, my as f32, sum as f32, w].map(f32::to_bits);
+            assert_eq!(device.writes.get(&(x, y)), Some(&want), "({x}, {y})");
+        }
+    }
+}
+
+/// What the measured kernel does not have stays refused by name: a load
+/// with bit 34 clear, which names no place, and a kernel with no block.
+#[test]
+fn a_tile_load_of_a_kernel_needs_its_place_and_its_block() {
+    let refused = |code: &str, bindings: &Bindings| {
+        let program = from_parts(&hex(code), None).unwrap();
+        let e = translate(&program, Stage::Kernel, bindings).unwrap_err();
+        e.to_string()
+    };
+    let clear = PART.replace("49000801fc048000", "49000801f8048000");
+    let e = refused(&clear, &part_bindings());
+    assert!(e.contains("without a place in its block"), "{e}");
+    let alone = PART.replace("09000a01fc048000 6800", "6800");
+    let none = Bindings {
+        imageblock: None,
+        ..part_bindings()
+    };
+    let e = refused(&alone, &none);
+    assert!(e.contains("ld_tile in a kernel with no imageblock"), "{e}");
+}
+
 /// GZ28n: the blit into a signed image of 8 bits a channel, as Mesa writes
 /// it: the texels in 16-bit registers, their low 16 bits
 /// (`asahi_blit_compute_shader`'s `nir_u2u16`), stored by an `st_tile` of
