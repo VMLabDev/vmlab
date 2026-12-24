@@ -2131,7 +2131,11 @@ fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
     driver.write(0x40, 0);
     assert!(!driver.hc.wakes_machine());
     driver.hc.inject_key("a", true).unwrap();
-    assert_eq!(driver.read(portsc) >> 5 & 15, 3, "the controller is stopped");
+    assert_eq!(
+        driver.read(portsc) >> 5 & 15,
+        3,
+        "the controller is stopped"
+    );
     assert!(driver.hc.wakes_machine());
     assert_eq!(driver.read(portsc) >> 5 & 15, 15);
     assert!(!driver.hc.wakes_machine());

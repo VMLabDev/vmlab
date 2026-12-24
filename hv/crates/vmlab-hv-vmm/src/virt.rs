@@ -1809,9 +1809,7 @@ impl Virt {
                 shared.request_exit(ExitReason::Shutdown(ShutdownReason::GuestShutdown));
             } else if events.reset {
                 shared.request_reset();
-            } else if events.sleep
-                && shared.status() == RunState::Running
-                && self.power_down(apple)
+            } else if events.sleep && shared.status() == RunState::Running && self.power_down(apple)
             {
                 log::info!("apple: the chip powers down, and RAM stays on");
                 shared.suspend_guest();

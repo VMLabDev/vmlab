@@ -4014,7 +4014,9 @@ mod p2_z22 {
         let dir = tempfile::tempdir().unwrap();
         let assembled = machine(dir.path(), &program, &[]);
         let shared = &assembled.shared;
-        crate::vm::VmHandle::from_shared(shared.clone()).resume().unwrap();
+        crate::vm::VmHandle::from_shared(shared.clone())
+            .resume()
+            .unwrap();
         run_to_wfi(&assembled, 64);
         let virt = shared.virt.get().unwrap();
         virt.poll(shared).unwrap();
