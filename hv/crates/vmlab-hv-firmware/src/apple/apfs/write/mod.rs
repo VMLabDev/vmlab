@@ -74,6 +74,7 @@
 //! written blocks only.
 
 pub mod added;
+pub mod outside;
 pub mod btree;
 pub mod content;
 pub mod decmpfs_fuzzing;

@@ -55,12 +55,13 @@ use super::super::volume::{
 use super::super::{Source, Window};
 use super::added::{Added, AddedData, CACHE_DIR, DRIVERKIT_CACHE_DIR, files_of};
 use super::content::{
-    BOARD_TICKET, BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, group_dir,
-    preboot_volume, read_firmlinks, read_template, vm_volume,
+    BOARD_TICKET, BootObject, Cryptexes, Firmlink, RESTORE_DIR, ReadObject, cryptex_files,
+    data_volume_from, group_dir, preboot_volume, read_firmlinks, read_template, vm_volume,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
 use super::inplace::{Composed, Made};
+use super::outside::Outside;
 use super::{ContainerSpec, Image, VolumeSpec, reseal};
 
 /// The sector of the composed disk: the ANS2's namespace has 4096 bytes
@@ -128,6 +129,9 @@ pub struct Inputs<'a> {
     /// cache the system volume gains ([`super::added`]; card MC12e, stop
     /// S13); `None` for a system volume that holds its own.
     pub cryptex: Option<&'a dyn Source>,
+    /// The two cryptexes with the ticket of the board, for the Preboot
+    /// volume (FB17); `None` for a user's image without the ticket.
+    pub cryptexes: Option<Cryptexes<'a>>,
     /// The name of the SEP firmware member of the user's image, read
     /// through the caller's reader: the `iSCPreboot` volume holds it as
     /// [`SEP_FIRMWARE_PATH`] (card MC12g, stop S17). `None` leaves the
@@ -629,13 +633,21 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         inputs.agent,
         template,
     )?;
-    let preboot = preboot_volume(
+    let mut preboot = preboot_volume(
         PREBOOT_NAME,
         inputs.uuids.preboot,
         group,
         &inputs.boot_objects,
         &mut *read,
     )?;
+    let images = match &inputs.cryptexes {
+        Some(cryptexes) => {
+            let (files, images) = cryptex_files(group, cryptexes);
+            preboot.files.extend(files);
+            images
+        }
+        None => Vec::new(),
+    };
     let vm = vm_volume(VM_NAME, inputs.uuids.vm);
 
     let system = System {
@@ -665,14 +677,25 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     // The container, and the file data of the system volume read from the
     // user's container at the same addresses; the data of the files it
     // gained, from the OS cryptex.
-    let made = match (inputs.cryptex, &gains) {
-        (Some(source), Some(g)) => {
-            Some(Box::new(AddedData::new(source, &g.files, &remade.added)?) as Box<dyn Made + 's>)
+    let mut made: Vec<Box<dyn Made + 's>> = Vec::new();
+    if let (Some(source), Some(g)) = (inputs.cryptex, &gains) {
+        made.push(Box::new(AddedData::new(source, &g.files, &remade.added)?));
+    }
+    let image = super::write(&spec)?;
+    if !images.is_empty() {
+        let written = Container::open(&image)?;
+        let mut volumes = Vec::new();
+        for v in rvolume::volumes(&written)? {
+            volumes.push(v?);
         }
-        _ => None,
-    };
+        let preboot = volumes
+            .iter()
+            .find(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
+            .ok_or("the composed container has no Preboot volume")?;
+        made.push(Box::new(Outside::new(&written, preboot, &images)?));
+    }
     let container = Composed {
-        image: super::write(&spec)?,
+        image,
         source: inputs.container,
         kept: system.kept.clone(),
         block_size: bs,

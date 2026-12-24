@@ -17,7 +17,7 @@ use super::super::volume::{
 };
 use super::super::{Source, Window, u64_at};
 use super::content::{
-    AGENT_PATH, BOARD_TICKET, BootObject, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
+    AGENT_PATH, BOARD_TICKET, BootObject, Cryptex, Cryptexes, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
@@ -217,6 +217,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         boot_objects: objects(),
         agent,
         cryptex: None,
+        cryptexes: None,
         sep_firmware: None,
         size: DISK,
         uuids: uuids(),
@@ -623,6 +624,67 @@ fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
     assert_eq!(of(Some(ticket)), Some(Ok(hash)));
     assert_eq!(of(None), None);
     assert!(of(Some(Vec::new())).unwrap().unwrap_err().contains("empty"));
+}
+
+/// Card #3100 (FB17): the disk has the two cryptexes with their root hash
+/// files and trust caches, the ticket and the attach folders, each file as
+/// it was given; the checker accepts it, and it reads the same from the
+/// composer as from a file it was written to. Everything is made up; one
+/// image is longer than the piece the composer reads at once.
+#[test]
+fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
+    let user = testing::container();
+    let user = user_container(&user).unwrap();
+    let agent = agent();
+    let os = bytes("os", (super::outside::PIECE + 5 * u64::from(BS) + 7) as usize);
+    let app = bytes("app", 3 * BS as usize + 1);
+    let ticket = bytes("ticket", 9000);
+    let cryptex = |image, name: &str| Cryptex {
+        image,
+        root_hash: bytes(&format!("{name} root"), 300),
+        trust_cache: bytes(&format!("{name} trust"), 5000),
+    };
+    let mut i = inputs(&user, &agent);
+    i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+    i.cryptexes = Some(Cryptexes {
+        os: cryptex(&os, "os"),
+        app: cryptex(&app, "app"),
+        ticket: ticket.clone(),
+    });
+    let files = files();
+    let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    for disk in [&d as &dyn Source, &file] {
+        let part = partition(disk, d.offset);
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
+        let c = Container::open(&part).unwrap();
+        let vols = volumes(&c);
+        let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+        let dir = format!("{}/cryptex1/current", group_dir(d.group));
+        let at = pre.lookup(&c, &dir).unwrap();
+        assert_eq!(pre.entries(&c, at).unwrap().len(), 7);
+        for (name, body) in [
+            ("os.dmg", &os),
+            ("os.dmg.root_hash", &bytes("os root", 300)),
+            ("os.dmg.trustcache", &bytes("os trust", 5000)),
+            ("app.dmg", &app),
+            ("app.dmg.root_hash", &bytes("app root", 300)),
+            ("app.dmg.trustcache", &bytes("app trust", 5000)),
+            ("apticket.j274ap.im4m", &ticket),
+        ] {
+            let id = pre.lookup(&c, &format!("{dir}/{name}")).unwrap();
+            assert!(pre.read_file(&c, id).unwrap() == *body, "{name}");
+        }
+        for dir in ["Cryptexes/OS", "Cryptexes/App"] {
+            let id = pre.lookup(&c, dir).unwrap();
+            assert!(pre.inode(&c, id).unwrap().is_dir());
+            assert!(pre.entries(&c, id).unwrap().is_empty());
+        }
+        let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
+        assert_eq!(boot_volume(disk).unwrap().ticket, Some(Ok(hash)));
+    }
 }
 
 /// A disk with no container, as a new empty disk, has no boot volume, and

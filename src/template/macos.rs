@@ -515,6 +515,25 @@ pub const OS_MEMBER: &str = "096-63007-081.dmg";
 /// #2793, stop S13; names and sizes in MC12e of `MC6-REPORT.md`).
 pub const OS_CRYPTEX_MEMBER: &str = "096-62994-081.dmg";
 
+/// The members of the restore image that hold the two cryptexes, and the
+/// ticket that covers both for one board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CryptexMembers<'a> {
+    pub os: &'a str,
+    pub app: &'a str,
+    pub ticket: &'a str,
+}
+
+/// The cryptexes of the 13.5 restore image: the OS cryptex, the App
+/// cryptex with Safari (the build identity's `Cryptex1,AppOS`), and the
+/// ticket of the J274's board, which Apple signed for the board and not
+/// for one machine (card #3092).
+pub const CRYPTEXES: CryptexMembers<'static> = CryptexMembers {
+    os: OS_CRYPTEX_MEMBER,
+    app: "096-63034-082.dmg",
+    ticket: "Firmware/Manifests/restore/cryptex1/macOS Customer/apticket.j274ap.im4m",
+};
+
 /// The size of a macOS template's disk when the definition names none.
 /// The system volume with the dyld shared cache of the OS cryptex on it
 /// does not fit a disk of 20 GiB (card MC12e, measured on the build).
@@ -765,7 +784,7 @@ impl InstallFolder {
 /// system role the composer takes, the OS cryptex's dyld shared cache from
 /// [`INSTALL_CRYPTEX`], the root hash file from [`INSTALL_ROOT_HASH`], and
 /// the boot set from `plan.boot_dir`. `plan.os_member` and
-/// `plan.cryptex_member` are not read: the folder names its files.
+/// `plan.cryptexes` are not read: the folder names its files.
 pub fn compose_install(
     folder: &InstallFolder,
     plan: &DiskPlan<'_>,
@@ -783,7 +802,10 @@ pub fn compose_install(
     compose_container(
         &container,
         &root_hash,
-        Some((INSTALL_CRYPTEX, &cryptex)),
+        Some(&TakenCryptexes {
+            os: (INSTALL_CRYPTEX, cryptex),
+            rest: Err("an install folder has no cryptex ticket of the board, so Safari is missing".into()),
+        }),
         &DiskPlan {
             os_member: INSTALL_OS_MEMBER,
             ..*plan
@@ -826,7 +848,7 @@ pub fn prepare_install(
             set: &INSTALL_SET,
             boot_dir: &dest,
             os_member: INSTALL_OS_MEMBER,
-            cryptex_member: None,
+            cryptexes: None,
             agent,
             size,
             work,
@@ -860,6 +882,9 @@ pub struct Composed {
     /// The files of the cryptex's cache directory left out, each by its
     /// name and the reason.
     pub cache_left_out: Vec<String>,
+    /// What the disk has of the cryptexes, in words for the log; empty for
+    /// a disk made without them.
+    pub cryptexes: String,
 }
 
 /// The inputs of [`compose_disk`] that are not the restore image.
@@ -870,9 +895,9 @@ pub struct DiskPlan<'a> {
     pub boot_dir: &'a Path,
     /// The member of the image that holds the system volume.
     pub os_member: &'a str,
-    /// The member that holds the OS cryptex, whose dyld shared cache the
-    /// system volume gains; `None` for an image without one.
-    pub cryptex_member: Option<&'a str>,
+    /// The members that hold the cryptexes ([`compose_disk`]); `None` for
+    /// an image without them.
+    pub cryptexes: Option<CryptexMembers<'a>>,
     /// The agent binary for `aarch64-apple-darwin` (MC13).
     pub agent: &'a [u8],
     /// The disk's size in bytes.
@@ -899,29 +924,34 @@ pub fn boot_objects(set: &[BootFile], os_member: &str) -> Vec<content::BootObjec
 /// few hundred.
 const MAX_ROOT_HASH: u64 = 1 << 16;
 
-/// The root hash file of the image `os_member`, read from the restore
-/// image through the work directory; a restore image without it is refused
-/// by the file's name.
-fn root_hash_file(
+/// The most bytes the build reads of a root hash file, a trust cache or a
+/// ticket of the restore image.
+const MAX_SMALL_MEMBER: u64 = 1 << 24;
+
+/// The bytes of the member `name` of the restore image, `what` it is for
+/// the words, read through the work directory; a restore image without it
+/// is refused by its name.
+fn small_member(
     file: &mut File,
     dir: &[Member],
-    os_member: &str,
+    name: &str,
+    what: &str,
     work: &Path,
-) -> Result<(String, Vec<u8>)> {
-    let name = disk::root_hash_member(os_member);
-    let m = dir.iter().find(|m| m.name == name).with_context(|| {
-        format!("the restore image has no {name}, the root hash file of the system volume")
-    })?;
+) -> Result<Vec<u8>> {
+    let m = dir
+        .iter()
+        .find(|m| m.name == name)
+        .with_context(|| format!("the restore image has no {name}, {what}"))?;
     ensure!(
-        m.size <= MAX_ROOT_HASH,
-        "{name} has {} bytes, more than a root hash file ({MAX_ROOT_HASH})",
+        m.size <= MAX_SMALL_MEMBER,
+        "{name} has {} bytes, more than {what} ({MAX_SMALL_MEMBER})",
         m.size
     );
-    let to = work.join("root-hash.im4p");
+    let to = work.join("member.part");
     extract(file, m, &to)?;
     let bytes = std::fs::read(&to).with_context(|| format!("reading {}", to.display()))?;
     std::fs::remove_file(&to).ok();
-    Ok((name, bytes))
+    Ok(bytes)
 }
 
 /// Fresh identifiers for a composed disk.
@@ -949,8 +979,10 @@ fn fresh_uuids() -> disk::Uuids {
 /// the Preboot volume, the agent on the data volume. A stored member is
 /// read where it lies in the image; a deflated one is taken out into the
 /// work directory first. What the composer cannot read or refuses it names.
-/// With `plan.cryptex_member`, that member is taken out into the work
-/// directory and the system volume gains its dyld shared cache.
+/// With `plan.cryptexes`, the Preboot volume holds both cryptexes with the
+/// ticket of the board, as an install does (FB17). An image without the
+/// ticket is composed without them, and the words say so. The system
+/// volume gains the dyld shared cache of the OS cryptex in both cases.
 pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Composed> {
     let mut file = File::open(ipsw)
         .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
@@ -971,7 +1003,10 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
                 plan.os_member
             )
         })?;
-    let root_hash = root_hash_file(&mut file, &dir, plan.os_member, plan.work)?;
+    let name = disk::root_hash_member(plan.os_member);
+    let what = "the root hash file of the system volume";
+    let bytes = small_member(&mut file, &dir, &name, what, plan.work)?;
+    let root_hash = (name, bytes);
     let taken;
     let (source, offset, len): (&File, u64, u64) = if m.method == 0 {
         ensure!(
@@ -996,59 +1031,120 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
     };
     let container =
         disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", m.name))?;
-    // The OS cryptex, taken out into the work directory: the composer
-    // reads the dyld shared cache from it while it writes the disk.
-    let cryptex_path = plan.work.join("os-cryptex.img");
-    let cryptex_file = match plan.cryptex_member {
+    let taken = match &plan.cryptexes {
         None => None,
-        Some(name) => {
-            let m = dir.iter().find(|m| m.name == name).with_context(|| {
-                format!(
-                    "the restore image has no {name} (the OS cryptex), which holds the dyld shared cache"
-                )
-            })?;
+        Some(members) => {
             let mut again = File::open(ipsw)
                 .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
-            extract(&mut again, m, &cryptex_path)?;
-            Some((
-                name,
-                File::open(&cryptex_path)
-                    .with_context(|| format!("reading {}", cryptex_path.display()))?,
-            ))
+            Some(take_cryptexes(&mut again, &dir, members, plan.work)?)
         }
     };
-    let composed = compose_container(
-        &container,
-        &root_hash,
-        cryptex_file.as_ref().map(|(name, file)| (*name, file)),
-        plan,
-        out,
-    );
-    if cryptex_file.is_some() {
-        std::fs::remove_file(&cryptex_path).ok();
+    compose_container(&container, &root_hash, taken.as_ref(), plan, out)
+}
+
+/// The cryptexes as they come out of the user's files.
+struct TakenCryptexes<'a> {
+    /// The OS cryptex: its name for the words, and its image.
+    os: (&'a str, File),
+    /// What the form of an install needs beside it, or why it is not there.
+    rest: std::result::Result<InstalledForm, String>,
+}
+
+/// The parts of the cryptexes beside the OS image: the App image, the root
+/// hash file and the trust cache of each, and the ticket of the board.
+struct InstalledForm {
+    app: File,
+    os_parts: [Vec<u8>; 2],
+    app_parts: [Vec<u8>; 2],
+    ticket: Vec<u8>,
+}
+
+/// Take `members` out of the restore image, the two images through the work
+/// directory `work`. An image that the restore image lacks is refused by its name,
+/// and so is a part of an image whose ticket is there.
+fn take_cryptexes<'a>(
+    file: &mut File,
+    dir: &[Member],
+    members: &CryptexMembers<'a>,
+    work: &Path,
+) -> Result<TakenCryptexes<'a>> {
+    let mut image = |name: &str, what: &str| -> Result<File> {
+        let m = dir
+            .iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("the restore image has no {name} ({what})"))?;
+        // The file has no name once it is open, so nothing of it stays.
+        let to = work.join("cryptex.img");
+        let taken = extract(file, m, &to).and_then(|_| {
+            File::open(&to).with_context(|| format!("reading {}", to.display()))
+        });
+        std::fs::remove_file(&to).ok();
+        taken
+    };
+    let os = (members.os, image(members.os, "the OS cryptex")?);
+    if !dir.iter().any(|m| m.name == members.ticket) {
+        return Ok(TakenCryptexes {
+            os,
+            rest: Err(format!(
+                "the restore image has no {}, the cryptex ticket of the board, so the disk has \
+                 neither the OS nor the App cryptex, and Safari is missing",
+                members.ticket
+            )),
+        });
     }
-    composed
+    let app = image(members.app, "the App cryptex")?;
+    let mut part = |name: String| small_member(file, dir, &name, "a part of the cryptexes", work);
+    let mut parts = |name: &str| -> Result<[Vec<u8>; 2]> {
+        Ok([
+            part(disk::root_hash_member(name))?,
+            part(format!("{}/{name}.trustcache", disk::ROOT_HASH_DIR))?,
+        ])
+    };
+    let (os_parts, app_parts) = (parts(members.os)?, parts(members.app)?);
+    Ok(TakenCryptexes {
+        os,
+        rest: Ok(InstalledForm {
+            app,
+            os_parts,
+            app_parts,
+            ticket: part(members.ticket.to_string())?,
+        }),
+    })
 }
 
 /// The common half of [`compose_disk`] and [`compose_install`]: the disk
 /// composed from the user's `container` (the one that holds the system
 /// volume), the root hash file `root_hash` (its path on the Preboot volume
-/// and its bytes), the OS cryptex `cryptex` (its name for the words and
-/// the file), and the boot set of `plan`, written to `out`.
+/// and its bytes), the cryptexes `taken`, and the boot set of `plan`,
+/// written to `out`.
 fn compose_container(
     container: &dyn vmlab_hv_firmware::apple::apfs::Source,
     root_hash: &(String, Vec<u8>),
-    cryptex: Option<(&str, &File)>,
+    taken: Option<&TakenCryptexes<'_>>,
     plan: &DiskPlan<'_>,
     out: &Path,
 ) -> Result<Composed> {
-    let cryptex = match cryptex {
+    let cryptex = match taken.map(|t| &t.os) {
         None => None,
         Some((name, file)) => Some(
             disk::user_container(file)
                 .map_err(|e| anyhow::anyhow!("{name} (the OS cryptex): {e}"))?,
         ),
     };
+    // The form of an install, whose files the composer copies unchanged.
+    let parts = |image, [root_hash, trust_cache]: &[Vec<u8>; 2]| content::Cryptex {
+        image,
+        root_hash: root_hash.clone(),
+        trust_cache: trust_cache.clone(),
+    };
+    let cryptexes = taken.and_then(|t| {
+        let rest = t.rest.as_ref().ok()?;
+        Some(content::Cryptexes {
+            os: parts(&t.os.1, &rest.os_parts),
+            app: parts(&rest.app, &rest.app_parts),
+            ticket: rest.ticket.clone(),
+        })
+    });
     let inputs = disk::Inputs {
         container,
         firmlinks: None,
@@ -1057,6 +1153,7 @@ fn compose_container(
         cryptex: cryptex
             .as_ref()
             .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
+        cryptexes,
         // The SEP firmware of the boot set, which the guest loads from
         // the iSCPreboot volume (card MC12g, stop S17).
         sep_firmware: plan
@@ -1095,6 +1192,13 @@ fn compose_container(
         preboot_dir: content::group_dir(composed.group),
         cache: composed.system.cache.clone(),
         cache_left_out: composed.system.cache_left_out.clone(),
+        cryptexes: match taken.map(|t| &t.rest) {
+            None => String::new(),
+            Some(Ok(_)) => "the Preboot volume holds the OS and the App cryptex with the ticket \
+                            of the board"
+                .into(),
+            Some(Err(why)) => why.clone(),
+        },
     })
 }
 
@@ -1107,7 +1211,7 @@ pub fn prepare_from(
     image: &Path,
     set: &[BootFile],
     os_member: &str,
-    cryptex_member: Option<&str>,
+    cryptexes: Option<CryptexMembers<'_>>,
     agent: &[u8],
     size: u64,
     work: &Path,
@@ -1133,7 +1237,7 @@ pub fn prepare_from(
             set,
             boot_dir: &dest,
             os_member,
-            cryptex_member,
+            cryptexes,
             agent,
             size,
             work,
@@ -1145,6 +1249,9 @@ pub fn prepare_from(
 
 /// What a composer run made, said by counts and names, as [`Prepared`].
 fn prepared(composed: Composed, boot_dir: &Path, disk: PathBuf, log: &dyn Fn(String)) -> Prepared {
+    if !composed.cryptexes.is_empty() {
+        log(format!("macos-m1: {}\n", composed.cryptexes));
+    }
     if !composed.cache.is_empty() {
         log(format!(
             "macos-m1: the system volume holds the dyld shared cache of the OS cryptex: {} files, {} bytes\n",
@@ -1212,7 +1319,7 @@ pub fn prepare(
         &image,
         &BOOT_SET,
         OS_MEMBER,
-        Some(OS_CRYPTEX_MEMBER),
+        Some(CRYPTEXES),
         &agent.bytes,
         def.disk.unwrap_or(DEFAULT_DISK),
         work,
@@ -1737,6 +1844,11 @@ pub(crate) mod tests {
         use vmlab_hv_firmware::apple::apfs::{check, container::Container};
 
         const CRYPTEX: &str = "made-up-cryptex.dmg";
+        const MEMBERS: CryptexMembers<'static> = CryptexMembers {
+            os: CRYPTEX,
+            app: "made-up-app.dmg",
+            ticket: "made-up/ticket.im4m",
+        };
         let bodies = bodies();
         let set = made_up_set(&bodies);
         let cache: Vec<u8> = (0..70_000u32).map(|n| (n * 7 + 3) as u8).collect();
@@ -1755,7 +1867,7 @@ pub(crate) mod tests {
             &ipsw,
             &set,
             OS_MEMBER,
-            Some(CRYPTEX),
+            Some(MEMBERS),
             b"agent",
             3 << 30,
             &work,
@@ -1774,7 +1886,17 @@ pub(crate) mod tests {
             "{:?}",
             lines.borrow()
         );
-        assert!(!work.join("os-cryptex.img").exists());
+        assert!(!work.join("cryptex.img").exists());
+        // The image has no ticket: the words say what is missing.
+        assert!(
+            lines
+                .borrow()
+                .iter()
+                .any(|l| l.contains(MEMBERS.ticket) && l.contains("Safari")),
+            "{:?}",
+            lines.borrow()
+        );
+        assert_eq!(disk::boot_volume(&File::open(&prepared.disk).unwrap()).unwrap().ticket, None);
 
         let file = File::open(&prepared.disk).unwrap();
         let parts = gpt::partitions(&file, 4096).unwrap();
@@ -1802,7 +1924,10 @@ pub(crate) mod tests {
             &ipsw,
             &set,
             OS_MEMBER,
-            Some("no-such-cryptex.dmg"),
+            Some(CryptexMembers {
+                os: "no-such-cryptex.dmg",
+                ..MEMBERS
+            }),
             b"agent",
             3 << 30,
             &work,
@@ -1814,6 +1939,105 @@ pub(crate) mod tests {
             err.contains("no-such-cryptex.dmg") && err.contains("OS cryptex"),
             "{err}"
         );
+    }
+
+    /// Card #3100: from a restore image with the ticket of the board the
+    /// build puts both cryptexes, their root hash files and trust caches
+    /// and the ticket on the Preboot volume, unchanged, and leaves no copy
+    /// in the work directory. An image that has the ticket and lacks a part
+    /// is refused by the name of the part. Everything is made up.
+    #[test]
+    fn the_build_puts_the_cryptexes_and_the_ticket_on_the_preboot_volume() {
+        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
+
+        const MEMBERS: CryptexMembers<'static> = CryptexMembers {
+            os: "made-up-os.dmg",
+            app: "made-up-app.dmg",
+            ticket: "made-up/ticket.im4m",
+        };
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let os = cryptex_image(&[7; 70_000]);
+        let app = b"a made-up App image ".repeat(4000);
+        let extra: [(&str, &[u8]); 7] = [
+            (MEMBERS.os, &os),
+            ("Firmware/made-up-os.dmg.root_hash", b"made-up OS root"),
+            ("Firmware/made-up-os.dmg.trustcache", b"made-up OS trust"),
+            (MEMBERS.app, &app),
+            ("Firmware/made-up-app.dmg.root_hash", b"made-up App root"),
+            ("Firmware/made-up-app.dmg.trustcache", b"made-up App trust"),
+            (MEMBERS.ticket, b"a made-up ticket"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let build = |extra: &[(&str, &[u8])]| {
+            std::fs::write(
+                &ipsw,
+                made_up_ipsw_with(&bodies, &set, &os_image(), true, extra),
+            )
+            .unwrap();
+            prepare_from(
+                &ipsw,
+                &set,
+                OS_MEMBER,
+                Some(MEMBERS),
+                b"agent",
+                3 << 30,
+                &work,
+                &|_| {},
+            )
+        };
+        let prepared = build(&extra).unwrap();
+        for left in ["cryptex.img", "member.part"] {
+            assert!(!work.join(left).exists(), "{left}");
+        }
+        let file = File::open(&prepared.disk).unwrap();
+        let parts = gpt::partitions(&file, 4096).unwrap();
+        let part = Window {
+            inner: &file,
+            offset: parts[0].offset(4096),
+            len: parts[0].len(4096),
+        };
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
+        let c = Container::open(&part).unwrap();
+        let preboot = rvolume::volumes(&c)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_PREBOOT)
+            .unwrap();
+        for (name, (_, body)) in [
+            "os.dmg",
+            "os.dmg.root_hash",
+            "os.dmg.trustcache",
+            "app.dmg",
+            "app.dmg.root_hash",
+            "app.dmg.trustcache",
+            "apticket.j274ap.im4m",
+        ]
+        .into_iter()
+        .zip(&extra)
+        {
+            let path = format!("{}/cryptex1/current/{name}", prepared.preboot_dir);
+            let id = preboot.lookup(&c, &path).unwrap();
+            assert!(preboot.read_file(&c, id).unwrap() == *body, "{path}");
+        }
+        for dir in ["Cryptexes/OS", "Cryptexes/App"] {
+            preboot.lookup(&c, dir).unwrap();
+        }
+        assert!(disk::boot_volume(&file).unwrap().ticket.unwrap().is_ok());
+
+        for lacks in [3, 5] {
+            let mut some = extra.to_vec();
+            some.remove(lacks);
+            let err = format!("{:#}", build(&some).unwrap_err());
+            assert!(err.contains(extra[lacks].0), "{err}");
+        }
     }
 
     /// Card MC12r: the version selector takes 13.5, the default, and
@@ -2361,7 +2585,7 @@ pub(crate) mod tests {
             &image,
             &BOOT_SET,
             OS_MEMBER,
-            Some(OS_CRYPTEX_MEMBER),
+            Some(CRYPTEXES),
             &agent,
             DEFAULT_DISK,
             &work,
