@@ -430,11 +430,14 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::Production(1),
     ),
+    // The file of a restore image has no such name, and the kernel ends the
+    // check of a cryptex ticket with "not found" without it (card #3100,
+    // G641), so this row writes it always.
     row(
         "V3e",
         "/chosen",
         "security-domain",
-        IfPresent,
+        Always,
         Source::Production(1),
     ),
     // V3f: the boot volume, the manifest hash and the nonce (*from

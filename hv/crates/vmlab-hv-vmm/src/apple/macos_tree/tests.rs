@@ -166,12 +166,17 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
         property(out, "/chosen", "effective-production-status-ap"),
         1u32.to_le_bytes()
     );
-    // ... and a name of V3e that the tree lacks is not added.
+    // ... and a name of V3e that the tree lacks is not added, but for the
+    // security domain, which no file of a restore image has (card #3100).
     assert!(
         out.at("/chosen")
             .unwrap()
-            .property("security-domain")
+            .property("certificate-security-mode")
             .is_none()
+    );
+    assert_eq!(
+        property(out, "/chosen", "security-domain"),
+        1u32.to_le_bytes()
     );
     // V3f: pending, the placeholder stays, named by its card.
     assert!(
