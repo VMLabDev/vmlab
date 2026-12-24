@@ -506,10 +506,10 @@ fn the_pmu_gives_the_rtc_counter_and_keeps_the_offset_on_made_up_commands() {
     // One extended read of the 6 registers, with a parity bit for each.
     let (reply, counter) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_COUNTER, 6);
     assert_eq!(reply >> 16, 0b11_1111);
-    assert_eq!(word(&counter), pmic.lock().rtc_counter());
+    assert_eq!(word(&counter), pmic.lock().bus_counter());
     let (_, offset) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 6);
     let seconds = |counter: &[u8], offset: &[u8]| {
-        ((word(counter).wrapping_add(word(offset))) & mask) >> pmic::RTC_SEC_SHIFT
+        (((word(counter) >> 1).wrapping_add(word(offset))) & mask) >> pmic::RTC_SEC_SHIFT
     };
     assert_eq!(seconds(&counter, &offset), 1_800_000_000);
     // The same bytes one register at a time, by the extended read of one
