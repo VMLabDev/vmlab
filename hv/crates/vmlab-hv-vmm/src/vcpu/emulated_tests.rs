@@ -913,6 +913,42 @@ mod by_page {
         }
     }
 
+    /// I3: CPU 0 compiled the code, and CPU 1, which holds none of it,
+    /// stores there. The watch word tells CPU 1 that its store hits code: the
+    /// store ends its run. Then CPU 1 stores into the block that it runs,
+    /// which CPU 0 compiled first, and the rest of that block is the new one.
+    #[test]
+    fn a_store_into_the_block_that_runs_ends_it_when_another_cpu_compiled_it() {
+        let (memory, mut cpus) = machine(true);
+        assert_eq!(go(&mut cpus[0], MAIN, FIRST), 1);
+        // An `HVC` alone: CPU 1 is up to date, with no block of FIRST.
+        go(&mut cpus[1], PATCH + 8, SECOND);
+        let before = cpus[1].jit_counts();
+        cpus[1].state.set_x(4, FIRST);
+        cpus[1].state.set_x(8, u64::from(asm::movz(1, 7, 0)));
+        assert_eq!(go(&mut cpus[1], PATCH, SECOND), 2);
+        let after = cpus[1].jit_counts();
+        assert_eq!(after.exits_retry, before.exits_retry + 1, "{after:?}");
+        assert_eq!(after.machine.code_mails, 1, "{after:?}");
+        assert_eq!(after.epochs_written, before.epochs_written + 1, "{after:?}");
+        assert_eq!(go(&mut cpus[0], MAIN, FIRST), 7);
+
+        // str w8, [x4] ; movz x1, #1 ; hvc: the store writes over the `movz`.
+        let block = RAM + 0x14_0000;
+        memory
+            .write_slice(
+                &asm::bytes(&[str32(8, 4, 0), asm::movz(1, 1, 0), asm::hvc(0)]),
+                GuestAddress(block),
+            )
+            .unwrap();
+        for (id, value) in [(0usize, 1u16), (1, 9), (0, 5)] {
+            let cpu = &mut cpus[id];
+            cpu.state.set_x(4, block + 4);
+            cpu.state.set_x(8, u64::from(asm::movz(1, value, 0)));
+            assert_eq!(go(cpu, block, SECOND), u64::from(value), "cpu {id}");
+        }
+    }
+
     /// I4: a write of a device into code ends the blocks of its pages on
     /// every CPU and leaves the rest. A CPU that missed more pages than the
     /// memory keeps looks at every block again, and is right too.

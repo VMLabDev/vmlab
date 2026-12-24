@@ -291,6 +291,14 @@ pub trait Memory {
         None
     }
 
+    /// Whether the page of the physical address holds code that some CPU
+    /// translated, as its watch word says (macos-m1 card #3131, I3). `None`,
+    /// the default, for a memory without `code_ends`: the CPU asks the set
+    /// of its own pages.
+    fn holds_code(&self, _address: u64) -> Option<bool> {
+        None
+    }
+
     /// Write `new` at `address` when the memory holds `expected` there, as
     /// one host operation against the writes of every other CPU, also those
     /// that a CPU makes straight. Both are the same size and the range is

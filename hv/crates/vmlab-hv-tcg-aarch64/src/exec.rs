@@ -95,8 +95,9 @@
 //! (`Memory::code_ended_since`) needs no new epoch for them (macos-m1 card
 //! #3131): the CPU takes the blocks of those pages out of its caches, by a
 //! list of the blocks of each page (`Cache::pages`), and cuts the links to
-//! them alone (`Cpu::end_pages`). A block without a stamp runs once there and
-//! never goes into a cache. `VMLAB_HV_JIT_PAGES=0` gives the epochs back.
+//! them alone (`Cpu::end_pages`). There the watch word of a page says whether
+//! a store hits code, that of any CPU, and a block without a stamp runs once
+//! and never goes into a cache. `VMLAB_HV_JIT_PAGES=0` gives the epochs back.
 //!
 //! Sources read: S6 for what a system instruction does at each level (the
 //! lockstep of the cards C6 and C8 and the probe of the system registers).
@@ -710,6 +711,8 @@ impl Side {
         let ended = memory.ended_code();
         if ended != self.ended_code {
             self.ended_code = ended;
+            // The CPU does not ask whether the code was its own (I3).
+            self.code_written |= self.by_page;
             self.broadcast(None);
         }
     }
@@ -755,6 +758,16 @@ impl Side {
     fn maybe_code(&self, address: u64) -> bool {
         let (word, bit) = Self::page_bit(address);
         self.code_pages[word] & bit != 0
+    }
+
+    /// Whether a store into the page of the physical address hits translated
+    /// code. With `by_page` its watch word says so, for the code of every
+    /// CPU (macos-m1 card #3131, I3). The set of this CPU still counts for
+    /// its own code: another write can have made the word even just now and
+    /// not have named the page yet, and this store ends the blocks too.
+    #[inline(always)]
+    fn hits_code<M: Memory>(&self, memory: &M, address: u64) -> bool {
+        self.holds_code(address) || (self.by_page && memory.holds_code(address) == Some(true))
     }
 
     /// Whether the page of the physical address holds translated code of
@@ -844,10 +857,9 @@ impl Side {
     }
 
     /// Whether the bytes at `spot` are in a page that holds translated code.
-    fn is_code(&self, spot: Spot, bytes: u8) -> bool {
-        let holds =
-            |address: u64| self.maybe_code(address) && self.code_set.contains(&(address >> 12));
-        holds(spot.first) || (spot.in_first < usize::from(bytes) && holds(spot.second))
+    fn is_code<M: Memory>(&self, memory: &M, spot: Spot, bytes: u8) -> bool {
+        self.hits_code(memory, spot.first)
+            || (spot.in_first < usize::from(bytes) && self.hits_code(memory, spot.second))
     }
 
     /// A store of this CPU reached the memory, in `writes` parts. `code`: it
@@ -1169,7 +1181,7 @@ impl Side {
         single: bool,
     ) -> Result<(), Unstored> {
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1224,7 +1236,7 @@ impl Side {
     ) -> Result<u128, Unstored> {
         self.machine.atomics += 1;
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1277,7 +1289,7 @@ impl Side {
                     Fault::Abort(fault, _) => Fault::Abort(fault, address),
                     host => host,
                 })?;
-        let code = self.is_code(spot, 1);
+        let code = self.is_code(memory, spot, 1);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -1352,7 +1364,7 @@ impl Side {
         // The store is aligned, so it is in one page. It is an access that
         // writes, also when it then finds another value and writes nothing.
         let spot = self.resolve(memory, address, bytes, Kind::Write, user)?;
-        let code = self.is_code(spot, bytes);
+        let code = self.is_code(memory, spot, bytes);
         if code && !single {
             return Err(Unstored::Retry);
         }
@@ -2737,7 +2749,7 @@ fn store_pair<M: Memory>(
         && side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Write, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
-        && !side.maybe_code(phys)
+        && !side.hits_code(memory, phys)
         && memory.write(phys, &low.to_le_bytes()).is_ok()
     {
         // The first half is written, as a store of the 16 bytes writes it
@@ -2854,7 +2866,7 @@ fn store<M: Memory, const N: usize>(
         if side.exclusive.is_none()
             && let Some((phys, flags)) = side.mmu.hit(at, N as u64, need)
             && aligned(flags)
-            && !side.maybe_code(phys)
+            && !side.hits_code(memory, phys)
             && side
                 .write_phys(memory, phys, &value.to_le_bytes()[..N])
                 .is_ok()
@@ -9602,6 +9614,9 @@ mod tests {
         fn code_ended_since(&self, count: u64, pages: &mut Vec<u64>) -> Option<u64> {
             pages.extend(&self.ended[count as usize..]);
             self.code_ends()
+        }
+        fn holds_code(&self, address: u64) -> Option<bool> {
+            Some(self.code.contains(&(address & !0xfff)))
         }
     }
 

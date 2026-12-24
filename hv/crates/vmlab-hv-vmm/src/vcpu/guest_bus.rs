@@ -1131,6 +1131,13 @@ impl Memory for GuestBus {
         self.shared.ends.since(count, pages)
     }
 
+    fn holds_code(&self, address: u64) -> Option<bool> {
+        self.shared.direct.then(|| {
+            self.ram(address, 1)
+                .is_some_and(|(region, offset)| region.stamps.holds_code(offset, 1))
+        })
+    }
+
     fn compare_and_store(&mut self, address: u64, expected: &[u8], new: &[u8]) -> Result<bool> {
         let (shared, tally) = self.split();
         let len = new.len();
