@@ -29,8 +29,6 @@ use vmlab_hv_tcg_jit as jit;
 pub trait Block {
     /// Its code, when the emitter took it.
     fn code(&self) -> Option<jit::Entry>;
-    /// The frame that its code works in.
-    fn frame(&mut self) -> *mut u64;
     /// Its runs that the replay check compared.
     fn checks(&mut self) -> &mut u32;
 }
@@ -168,20 +166,25 @@ impl<B: Block> Entered<B> {
 /// of `jit.context`, which the core fills further (the tables of its fast
 /// TLB). A vCPU of a machine runs on its `seat`, where other threads kick
 /// it; another run has the context on the stack. `bind` gets the context
-/// before the code runs, for the environment of the core's thunk.
+/// before the code runs, for the environment of the core's thunk. `frame`
+/// is the frame of `first`, or the one that every block of the vCPU works in
+/// (`jit::Shape::shared`): no block then loads another.
 ///
 /// # Safety
 /// `entry` is current and was compiled from `first`, and `slots` are the
 /// register slots that its shape names. While the code runs only it and the
-/// thunk of `fresh` touch the frames and the slots. Every block that a
+/// thunk of `fresh` touch the frames and the slots. `frame` holds every word
+/// that the shapes of the blocks name. Every block that a
 /// linked jump or the jump cache reaches is alive: a core unlinks a block
 /// before it drops it.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn enter<B: Block>(
     jit: &jit::Jit,
     first: *mut B,
     entry: &jit::Entry,
     slots: *mut u128,
+    frame: *mut u64,
     mut fresh: jit::Context,
     seat: Option<&jit::seat::Seat>,
     bind: impl FnOnce(*mut jit::Context),
@@ -199,7 +202,7 @@ pub unsafe fn enter<B: Block>(
     bind(context);
     // SAFETY: the caller's promise, and the context lives to the end of
     // the function; other threads touch only its budget, atomically.
-    let code = unsafe { jit.enter(entry, context, slots, (*first).frame()) };
+    let code = unsafe { jit.enter(entry, context, slots, frame) };
     // SAFETY: as above, and no code runs on the context now.
     let (kicked, left) = unsafe { (jit::seat::kicked(context), jit::seat::left(context)) };
     // SAFETY: as above.

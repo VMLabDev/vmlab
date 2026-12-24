@@ -798,6 +798,9 @@ impl Resettable for Ans {
     }
 }
 
+// Same framing as CFI flash: magic, little-endian JSON length, JSON, raw blocks.
+const SNAPSHOT_MAGIC: &[u8] = b"ANS\x01";
+
 /// The coprocessor, the controller, the Apple registers and the slots that
 /// wait, in one section.
 impl Snapshot for Ans {
@@ -806,11 +809,12 @@ impl Snapshot for Ans {
     }
 
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        super::save_json(
+        let (nvme, store) = self.nvme.save_parts();
+        let header = super::save_json(
             &self.id,
             &State {
                 asc: self.asc.save_state()?,
-                nvme: self.nvme.save_state()?,
+                nvme,
                 registers: self.registers.clone(),
                 held: self.held.clone(),
                 after_flush: self.after_flush.clone(),
@@ -818,11 +822,30 @@ impl Snapshot for Ans {
                 ended: self.nvme.ended().clone(),
                 sync_lost: self.nvme.sync_lost(),
             },
-        )
+        )?;
+        let Some(store) = store.filter(|store| !store.is_empty()) else {
+            return Ok(header);
+        };
+        let mut bytes = SNAPSHOT_MAGIC.to_vec();
+        bytes.extend((header.len() as u32).to_le_bytes());
+        bytes.extend(header);
+        store.save_into(&mut bytes);
+        Ok(bytes)
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
-        let state: State = super::load_json(&self.id, state)?;
+        let (header, blocks) = if let Some(body) = state.strip_prefix(SNAPSHOT_MAGIC) {
+            let invalid = || DeviceError::State(format!("{}: truncated ANS state", self.id));
+            let (len, body) = body.split_first_chunk::<4>().ok_or_else(invalid)?;
+            let (header, blocks) = body
+                .split_at_checked(u32::from_le_bytes(*len) as usize)
+                .ok_or_else(invalid)?;
+            (header, Some(blocks))
+        } else {
+            // Older snapshots include any written blocks in the NVMe JSON array.
+            (state, None)
+        };
+        let state: State = super::load_json(&self.id, header)?;
         if state
             .held
             .iter()
@@ -835,7 +858,7 @@ impl Snapshot for Ans {
             return Err(DeviceError::State(format!("{}: a queue past 1", self.id)));
         }
         self.asc.restore_state(&state.asc)?;
-        self.nvme.restore_state(&state.nvme)?;
+        self.nvme.restore_parts(&state.nvme, blocks)?;
         self.nvme
             .restore_ended(state.ended_flush.into_iter().chain(state.ended).collect());
         self.nvme.restore_sync_lost(state.sync_lost);
