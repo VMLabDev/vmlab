@@ -80,13 +80,14 @@ fn a_snapshot_keeps_the_registers_and_the_counter_goes_on_with_the_host() {
 }
 
 /// Card #2755 (MC6t): the registers that `info-rtc` of the tree of macOS
-/// names read the counter that the SMC gives, the lowest byte first, and
-/// with the offset they are the host's time.
+/// names read the counter, the lowest byte first. Card #3109: they count
+/// twice as fast as the SMC's, and half of them with the offset is the
+/// host's time, as the clock of macOS has it.
 #[test]
 fn the_counter_registers_read_the_rtc_counter_and_drop_a_write() {
     let (clock, now) = clock(NOW);
     let mut pmic = Pmic::new("apple/pmic", clock);
-    let counter = pmic.rtc_counter();
+    let counter = pmic.bus_counter();
     let bytes = pmic.bus_read(RTC_COUNTER, RTC_BYTES);
     assert_eq!(bytes, counter.to_le_bytes()[..RTC_BYTES]);
     let mut sum = [0u8; 8];
@@ -94,14 +95,15 @@ fn the_counter_registers_read_the_rtc_counter_and_drop_a_write() {
     let offset = pmic.bus_read(RTC_OFFSET, RTC_BYTES);
     let mut wide = [0u8; 8];
     wide[..RTC_BYTES].copy_from_slice(&offset);
-    let time = u64::from_le_bytes(sum).wrapping_add(u64::from_le_bytes(wide)) & ((1 << 48) - 1);
+    let time = (u64::from_le_bytes(sum) >> 1).wrapping_add(u64::from_le_bytes(wide));
     assert_eq!(time >> RTC_SEC_SHIFT, NOW.as_secs());
+    assert_eq!(counter >> 1, pmic.rtc_counter());
     // A write of the counter is dropped: it goes on with the host.
     pmic.bus_write(RTC_COUNTER, &[0xff; RTC_BYTES]);
     *now.lock().unwrap() = NOW + Duration::from_secs(2);
     assert_eq!(
         pmic.bus_read(RTC_COUNTER, RTC_BYTES),
-        (counter + (2 << RTC_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
+        (counter + (2 << BUS_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
     );
     assert_eq!(pmic.read(RTC_COUNTER, RTC_BYTES), vec![0; RTC_BYTES]);
 }
@@ -112,11 +114,11 @@ fn the_counter_registers_read_the_rtc_counter_and_drop_a_write() {
 fn the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value() {
     let (clock, now) = clock(NOW);
     let mut pmic = Pmic::new("apple/pmic", clock);
-    let counter = pmic.rtc_counter();
+    let counter = pmic.bus_counter();
     let mut bytes = Vec::new();
     for n in 0..RTC_BYTES as u16 {
         bytes.extend(pmic.bus_read(RTC_COUNTER + n, 1));
-        // 3 seconds: the second byte of the counter changes by 0x80 each
+        // 3 seconds: the third byte of the counter changes by 1 each
         // second, so a byte taken now would differ.
         *now.lock().unwrap() += Duration::from_secs(3);
     }
@@ -126,7 +128,7 @@ fn the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value() {
     let block = pmic.bus_read(RTC_ALARM_CTRL, 8);
     assert_eq!(
         block[2..],
-        (counter + (18 << RTC_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
+        (counter + (18 << BUS_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
     );
 }
 
