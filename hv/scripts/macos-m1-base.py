@@ -73,7 +73,7 @@ SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
 SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
-# The guest sleeps by itself, in the setup within 221 s, and the model cannot wake it (cards #2962 and #3021). The
+# The guest sleeps by itself, in the setup within 221 s, and no script of ours wakes it (cards #2962, #3021, #3095). The
 # power settings stay on the disk, so a run from it does not sleep either. The code is 0 when the guest shows them.
 AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
     awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]
@@ -720,6 +720,8 @@ def warm(args):
         fact = keep_trying(args, args.render, source, disk, run, "warm", work, keyboard=True)
         if fact is None:
             return "no boot logged the user in"
+        if fact["keyboard_type"] is not True:
+            return "keyboard setup did not finish, so the warm disk was not kept"
         facts.write_text(json.dumps(fact) + "\n")
         os.chmod(disk, 0o400)
         disk.rename(made)

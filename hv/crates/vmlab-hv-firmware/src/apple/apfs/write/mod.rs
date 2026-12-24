@@ -81,6 +81,7 @@ pub mod disk;
 pub mod files;
 pub mod gpt;
 pub mod inplace;
+pub mod outside;
 pub mod reseal;
 pub mod spaceman;
 pub mod volume;
