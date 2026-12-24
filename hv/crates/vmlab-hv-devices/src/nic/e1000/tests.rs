@@ -629,17 +629,19 @@ fn receive_delay_and_absolute_timers_defer_rxt0() {
     nic.rx_ring(8, 0);
     nic.write(RDTR, 100); // ~102 us
     nic.write(RADV, 1000);
-    assert!(nic.dev.receive(&udp_frame(10)));
+    // One given time: a busy host can take longer than the delay between
+    // two reads of the clock.
+    let now = Instant::now();
+    assert!(nic.dev.receive_frame(&udp_frame(10), now));
     assert!(!nic.irq(), "delayed");
-    let deadline = nic
-        .dev
-        .poll_timers(Instant::now())
-        .expect("a timer is armed");
-    nic.dev.poll_timers(deadline + Duration::from_micros(1));
+    let deadline = nic.dev.poll_timers(now).expect("a timer is armed");
+    assert_eq!(deadline, now + units(100));
+    assert!(!nic.irq(), "still delayed");
+    nic.dev.poll_timers(deadline);
     assert!(nic.irq());
     nic.read(ICR);
     // A flush through RDTR.FPD fires a pending timer at once.
-    assert!(nic.dev.receive(&udp_frame(10)));
+    assert!(nic.dev.receive_frame(&udp_frame(10), now));
     assert!(!nic.irq());
     nic.write(RDTR, 100 | 1 << 31);
     assert!(nic.irq());
@@ -650,13 +652,18 @@ fn throttling_holds_a_new_assertion_for_the_itr_interval() {
     let mut nic = Nic::new();
     nic.write(IMS, ICR_TXDW);
     nic.write(ITR, 4000); // ~1 ms
-    nic.write(ICS, ICR_TXDW);
+    // The first assertion is an hour ahead of the clock that the ICS write
+    // below reads, so no busy host can pass the end of its interval.
+    let start = Instant::now() + Duration::from_secs(3600);
+    nic.dev.raise(ICR_TXDW, start);
     assert!(nic.irq());
     nic.read(ICR);
     nic.write(ICS, ICR_TXDW);
     assert!(!nic.irq(), "inside the interval");
-    let next = nic.dev.poll_timers(Instant::now()).unwrap();
-    nic.dev.poll_timers(next + Duration::from_micros(1));
+    let next = nic.dev.poll_timers(start).unwrap();
+    assert_eq!(next, start + Duration::from_nanos(4000 * 256));
+    assert!(!nic.irq(), "still inside the interval");
+    nic.dev.poll_timers(next);
     assert!(nic.irq());
 }
 
