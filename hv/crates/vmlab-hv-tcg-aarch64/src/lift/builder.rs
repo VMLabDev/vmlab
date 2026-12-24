@@ -15,7 +15,7 @@ use vmlab_hv_tcg_ir::native::regfile::Writeback;
 use vmlab_hv_tcg_ir::native::{Binary, Helper, HelperRef, Operation, ScalarId, ScalarType, Unary};
 
 /// A PSTATE field that `MSR` writes with an immediate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PstateField {
     SpSel,
     DaifSet,
