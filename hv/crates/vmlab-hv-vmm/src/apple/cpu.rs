@@ -633,6 +633,11 @@ pub type Leave = Arc<dyn Fn() + Send + Sync>;
 /// decides what SCTLR's EnIA, EnDA and EnDB enable (phase macos-m1, card
 /// #2836, S27): see [`Cores::hook`]. Its other bits are stored.
 pub const APCTL: u16 = row(4, 15, 0, 4);
+/// The registers that a login of macOS reads most of those that this file
+/// answers (card #3123): the counter alias and the stored `APCTL`. Neither
+/// needs the count of the instructions, as the counters of the PMU do, so
+/// the thunk of compiled code reads them (`Hooks::thunk_reads`).
+pub const THUNK_READS: [u16; 2] = [CNTVCT_ALIAS, APCTL];
 pub const APCTL_APPLE_MODE: u64 = 1 << 0;
 
 /// The registers of AMX (card #2974).

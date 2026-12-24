@@ -280,6 +280,11 @@ pub type InstructionHook = fn(state: &mut State, word: u32) -> bool;
 pub struct Hooks {
     pub register: Option<RegisterHook>,
     pub instruction: Option<InstructionHook>,
+    /// The registers of `register` whose `MRS` asks nothing that only the
+    /// loop holds, as the count of the instructions that ran
+    /// (`State::retired`): the thunk of compiled code asks the hook for them,
+    /// and the run goes on (card #3123, G824).
+    pub thunk_reads: &'static [u16],
 }
 
 /// Why no block starts at the PC.
@@ -3279,6 +3284,8 @@ struct Terminal {
     exceptions: *mut u64,
     taken: *mut Option<Taken>,
     seen: *mut u64,
+    /// `Cpu::hooks`, which nothing changes while the code runs.
+    hooks: *const Hooks,
 }
 
 /// The kinds of the last instruction of a block that the loop ends itself
@@ -3465,6 +3472,18 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Wfe if hyp_traps_wait(state, true) => Err(Exception::WaitTrapEl2(true)),
         // The event register and the wait are the loop's (card #1607).
         Trap::Wfe | Trap::Sev { .. } => return 0,
+        Trap::Mrs { encoding, rt } if sysreg::find(encoding).is_none() => {
+            // SAFETY: the hooks of the CPU live while it runs, and nothing
+            // changes them there.
+            let hooks = unsafe { &*terminal.hooks };
+            let Some(read) = hooked_read(hooks, state, encoding) else {
+                return 0;
+            };
+            if rt != 31 {
+                state.set_x(usize::from(rt), read);
+            }
+            Ok(Some(next))
+        }
         Trap::Mrs { encoding, rt } | Trap::Msr { encoding, rt } => {
             let write = matches!(trap, Trap::Msr { .. });
             let Some(row) = sysreg::find(encoding) else {
@@ -3540,6 +3559,21 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         env.terminals[kind] += 1;
         code
     }
+}
+
+/// What an `MRS` of `encoding`, which has no row, reads from the register
+/// hook of the machine, where the thunk may ask it (`Hooks::thunk_reads`).
+/// `None`: the loop runs the instruction, as it does for a register of SPRR
+/// and GXF, for one that a bit of EL2 traps, and where the hook has no
+/// answer.
+fn hooked_read(hooks: &Hooks, state: &mut State, encoding: u16) -> Option<u64> {
+    if !hooks.thunk_reads.contains(&encoding)
+        || (crate::gxf::present(state) && crate::gxf::owns(encoding))
+        || (state.context.guest && sysreg::hyp_traps(encoding, false, state))
+    {
+        return None;
+    }
+    hooks.register.as_ref()?(state, encoding, None)
 }
 
 /// The code of the block at the PC after the thunk ran the last
@@ -7641,6 +7675,7 @@ impl<M: Memory> Cpu<M> {
                 .map_or(std::ptr::null(), |lines| lines as *const Lines),
             irq: self.irq,
             fiq: self.fiq,
+            hooks: &raw const self.hooks,
             exceptions: &raw mut self.exceptions,
             taken: &raw mut self.taken,
             seen: std::ptr::null_mut(),
@@ -10377,6 +10412,74 @@ mod tests {
         assert!(cpu.asked().is_some(), "a new state keeps the counts");
         cpu.count_registers(false);
         assert!(cpu.asked().is_none());
+    }
+
+    /// Card #3123, G824: the thunk asks the hook of the machine for a
+    /// register of `Hooks::thunk_reads`, and the loop for any other, with the
+    /// same values and the same exception: the hook that has no answer at
+    /// EL0, and HCR_EL2.TIDCP that traps the register of a guest at EL1.
+    #[test]
+    fn the_thunk_reads_the_registers_that_the_machine_names() {
+        const NAMED: u16 = sysreg::encoding(3, 0, 15, 0, 0);
+        const OTHER: u16 = sysreg::encoding(3, 0, 15, 0, 1);
+        let read = |encoding: u16, rt| 0xd520_0000 | u32::from(encoding) << 5 | rt;
+        // mrs x3, named ; mrs x4, other ; b -8 ; a handler of the same.
+        let words = [read(NAMED, 3), read(OTHER, 4), 0x17ff_fffe];
+        // The level, whether TIDCP is set, and whether the reads are made.
+        for (el, tidcp, made) in [
+            (2, true, true),
+            (1, false, true),
+            (1, true, false),
+            (0, false, false),
+        ] {
+            let mut ends = Vec::new();
+            for thunk_reads in [&[] as &'static [u16], &[NAMED]] {
+                let mut cpu = terminal_cpu(&words, Some(true));
+                let mut state = State::reset_at_el2(BASE, &sysreg::V8_5_EL2);
+                state.context.el = el;
+                state.system.regs[reg::HCR_EL2] =
+                    sysreg::HCR_E2H | sysreg::HCR_RW | if tidcp { sysreg::HCR_TIDCP } else { 0 };
+                for vbar in [reg::VBAR_EL1, reg::VBAR_EL2] {
+                    state.system.regs[vbar] = VECTORS;
+                }
+                state.refresh();
+                cpu.replace_state(state);
+                handler(&mut cpu, &[0x1400_0000]);
+                cpu.hooks.register = Some(std::sync::Arc::new(|state, encoding, write| {
+                    assert_eq!(write, None);
+                    (state.context.el != 0).then(|| u64::from(encoding) + 1)
+                }));
+                cpu.hooks.thunk_reads = thunk_reads;
+                cpu.count_registers(true);
+                assert_eq!(cpu.run(300), Stop::Budget);
+                let sum = |by_loop: bool, name: &str| {
+                    let lines = cpu.asked().unwrap().sorted();
+                    let lines = lines
+                        .iter()
+                        .filter(|line| line.0.to_string().contains(name));
+                    lines
+                        .map(|line| if by_loop { line.3 } else { line.2 })
+                        .sum::<u64>()
+                };
+                let named = (sum(false, "C15_C0_0"), sum(true, "C15_C0_0"));
+                let other = (sum(false, "C15_C0_1"), sum(true, "C15_C0_1"));
+                let at = format!("EL{el}, TIDCP {tidcp}, {thunk_reads:?}: {named:?} {other:?}");
+                if made {
+                    assert_eq!(other, (0, 100), "{at}");
+                    assert_eq!(named.0 + named.1, 100, "{at}");
+                    assert_eq!(named.0 >= 98, !thunk_reads.is_empty(), "{at}");
+                    assert_eq!(
+                        (cpu.state.x(3), cpu.state.x(4)),
+                        (u64::from(NAMED) + 1, u64::from(OTHER) + 1)
+                    );
+                } else {
+                    assert_eq!((named, cpu.exceptions), ((0, 1), 1), "{at}");
+                }
+                cpu.state.retired = 0;
+                ends.push((cpu.state.clone(), cpu.instructions, cpu.exceptions));
+            }
+            assert!(ends[0] == ends[1], "EL{el}, TIDCP {tidcp}: the ends differ");
+        }
     }
 
     #[test]
