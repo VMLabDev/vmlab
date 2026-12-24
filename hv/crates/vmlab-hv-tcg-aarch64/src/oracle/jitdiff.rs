@@ -189,6 +189,7 @@ fn cpu(memory: FlatMemory, state: State, jit: Option<Options>) -> Result<Cpu<Fla
     if let Some(options) = jit {
         cpu.seed_jit_defect(options.defect);
         cpu.set_jit_align(!options.unaligned);
+        cpu.set_jit_counting(true);
     }
     Ok(cpu)
 }
