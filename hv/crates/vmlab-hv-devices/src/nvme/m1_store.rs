@@ -63,6 +63,10 @@ pub fn blocks(nsid: u32) -> Option<u64> {
 pub struct M1Store(BTreeMap<(u32, u32), Box<[u8]>>);
 
 impl M1Store {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The numbers of `count` blocks of `nsid` from `slba` on.
     fn range(nsid: u32, slba: u64, count: u64) -> Result<std::ops::Range<u32>, u16> {
         let blocks = blocks(nsid).ok_or(status::INVALID_NAMESPACE)?;
@@ -101,16 +105,21 @@ impl M1Store {
     /// The blocks that were written, each after its namespace and number:
     /// nothing when nobody wrote.
     pub fn save(&self) -> Vec<u8> {
-        let mut state = Vec::with_capacity(self.0.len() * (8 + BLOCK));
+        let mut state = Vec::new();
+        self.save_into(&mut state);
+        state
+    }
+
+    pub(crate) fn save_into(&self, state: &mut Vec<u8>) {
+        state.reserve(self.0.len() * (8 + BLOCK));
         for ((nsid, block), content) in &self.0 {
             state.extend(nsid.to_le_bytes());
             state.extend(block.to_le_bytes());
             state.extend(&content[..]);
         }
-        state
     }
 
-    /// What [`M1Store::save`] gave, or `None` when `state` is no such thing.
+    /// What [`M1Store::save_into`] appended, or `None` for invalid data.
     pub fn load(state: &[u8]) -> Option<Self> {
         let (entries, rest) = state.as_chunks::<{ 8 + BLOCK }>();
         let mut store = Self::default();
