@@ -632,12 +632,21 @@ pub type Leave = Arc<dyn Fn() + Send + Sync>;
 /// control of Apple's pointer authentication. Under `apple-m1` its bit 0
 /// decides what SCTLR's EnIA, EnDA and EnDB enable (phase macos-m1, card
 /// #2836, S27): see [`Cores::hook`]. Its other bits are stored.
-pub const APCTL: u16 = row(4, 15, 0, 4);
-/// The registers that a login of macOS reads most of those that this file
-/// answers (card #3123): the counter alias and the stored `APCTL`. Neither
-/// needs the count of the instructions, as the counters of the PMU do, so
-/// the thunk of compiled code reads them (`Hooks::thunk_reads`).
-pub const THUNK_READS: [u16; 2] = [CNTVCT_ALIAS, APCTL];
+pub const APCTL: u16 = vmlab_hv_tcg_aarch64::stored::APCTL;
+/// The registers of this file that the thunk of compiled code reads
+/// (`Hooks::thunk_reads`, card #3123), of those that a login of macOS reads
+/// most: the counter alias, `APCTL` (until compiled code has it, see
+/// [`Cores::hook`]), and five rows S3_7_C15_C<n>_3 that only store a value.
+/// None needs the count of the instructions, as the counters of the PMU do.
+pub const THUNK_READS: [u16; 7] = [
+    CNTVCT_ALIAS,
+    APCTL,
+    row(7, 15, 0, 3),
+    row(7, 15, 1, 3),
+    row(7, 15, 2, 3),
+    row(7, 15, 4, 3),
+    row(7, 15, 6, 3),
+];
 pub const APCTL_APPLE_MODE: u64 = 1 << 0;
 
 /// The registers of AMX (card #2974).
@@ -1035,9 +1044,14 @@ impl Cores {
         if self.model == Model::AppleM1 && AMX_REGISTERS.contains(&encoding) {
             return amx::access(state, encoding, write);
         }
-        if self.model == Model::AppleM1 && encoding == APCTL && write.is_some() {
-            state.pac_el0_enables = read & APCTL_APPLE_MODE != 0;
-            state.refresh_pac();
+        if self.model == Model::AppleM1 && encoding == APCTL {
+            // Compiled code reads the register from the state from now on
+            // (card #3123).
+            state.set_apctl(read);
+            if write.is_some() {
+                state.pac_el0_enables = read & APCTL_APPLE_MODE != 0;
+                state.refresh_pac();
+            }
         }
         Some(read)
     }

@@ -126,6 +126,8 @@ pub enum StateAccess {
     /// Set `bits` of the byte. The word that the effect writes, which
     /// nothing reads, gets no value.
     SetBits { offset: i32, bits: u8 },
+    /// Store the byte `value`, as `SetBits` changes one.
+    SetByte { offset: i32, value: u8 },
     /// Store the word `value`, which the effect reads, as 8 bytes. The word
     /// that the effect writes, which nothing reads, gets no value.
     Store { offset: i32, value: Slot },
@@ -317,7 +319,9 @@ pub struct Chain {
     pub frame: u64,
     /// What its head stores in `Context::block`.
     pub tag: u64,
-    /// The key of the context of the block in the jump cache. Not 0.
+    /// The key in the jump cache of the context that the end of the block
+    /// leaves in: that of the block, where no instruction of it changes the
+    /// context. Not 0.
     pub key: u64,
     /// The offset of its first instruction in its 4 KiB page.
     pub page_offset: u32,
@@ -1313,6 +1317,13 @@ impl Emitter<'_> {
                 if self.next_use(*result, at).is_none() =>
             {
                 self.asm.or_byte_imm(Rm::Mem(R15, offset), bits);
+                self.define(*result, reads, at);
+                true
+            }
+            (StateAccess::SetByte { offset, value }, [result])
+                if self.next_use(*result, at).is_none() =>
+            {
+                self.asm.store_byte_imm(Rm::Mem(R15, offset), value);
                 self.define(*result, reads, at);
                 true
             }

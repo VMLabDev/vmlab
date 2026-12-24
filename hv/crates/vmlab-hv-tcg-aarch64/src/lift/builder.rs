@@ -232,6 +232,8 @@ pub struct Builder {
     current: [Option<ScalarId>; slot::COUNT],
     written: [bool; slot::COUNT],
     context: Context,
+    /// The context after the block, when it ends at its last instruction.
+    onward: Context,
     /// The address of the instruction that is being lifted.
     pc: u64,
     /// The address of the first instruction of the block.
@@ -336,6 +338,7 @@ impl Builder {
             current: [None; slot::COUNT],
             written: [false; slot::COUNT],
             context,
+            onward: context,
             pc,
             entry: pc,
             branch: None,
@@ -481,6 +484,21 @@ impl Builder {
     /// is lifted for.
     pub fn context(&self) -> Context {
         self.context
+    }
+
+    /// The context that the end of the block leaves in: that of the block,
+    /// but for PSTATE.SP after `select_sp`.
+    pub fn onward(&self) -> Context {
+        self.onward
+    }
+
+    /// Give PSTATE.SP the value `sp_sel` (`MSR SPSel, #imm` above EL0). The
+    /// instruction that calls this ends the block: what follows is lifted
+    /// for another context.
+    pub fn select_sp(&mut self, sp_sel: bool) {
+        let value = self.imm(64, sp_sel.into());
+        self.call_ordered(64, &crate::stored::SELECT_SP, &[value]);
+        self.onward.sp_sel = sp_sel;
     }
 
     // --- slots -----------------------------------------------------------

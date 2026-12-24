@@ -215,6 +215,9 @@ pub struct Context {
     /// guest HCR_EL2.TDZ does not trap it. A block then clears the memory
     /// itself (card #3123).
     pub zva: bool,
+    /// `State::apctl` holds the register: a block then reads it inside
+    /// itself (card #3123).
+    pub apctl: bool,
 }
 
 impl Context {
@@ -300,6 +303,9 @@ pub struct State {
     /// `apple-m1` (phase macos-m1, card #2836, S27), and whoever sets it
     /// calls `refresh_pac`. Off after a reset, and on every other model.
     pub pac_el0_enables: bool,
+    /// What `APCTL_EL1` of `apple-m1` reads as, while `Context::apctl` is
+    /// set (`set_apctl`). The machine holds the register.
+    pub apctl: u64,
     /// The system registers.
     pub system: System,
 }
@@ -336,6 +342,7 @@ impl State {
                 sprr: false,
                 gxf: false,
                 zva: false,
+                apctl: false,
             },
             daif: 0xf,
             il: false,
@@ -351,6 +358,7 @@ impl State {
             amx: crate::amx::Amx::default(),
             serror: false,
             pac_el0_enables: false,
+            apctl: 0,
             system: System::reset(model),
         };
         state.set_pc(pc);
@@ -415,6 +423,16 @@ impl State {
         let allowed = self.context.el != 0 || sctlr & crate::sysreg::sctlr::DZE != 0;
         self.context.zva = allowed && !trapped;
         self.refresh_pac();
+    }
+
+    /// The machine read or wrote its `APCTL_EL1`, which holds `value`: from
+    /// now on compiled code reads it from here. Each access that the machine
+    /// serves calls this. The register belongs to one CPU and no other
+    /// writes it. A new state, after a reset or a restore, holds no value,
+    /// and its first read goes to the machine.
+    pub fn set_apctl(&mut self, value: u64) {
+        self.apctl = value;
+        self.context.apctl = true;
     }
 
     /// Bring the copies of the keys of pointer authentication and of their
@@ -625,6 +643,7 @@ impl PartialEq for State {
             && self.gxf == other.gxf
             && self.amx == other.amx
             && self.pac_el0_enables == other.pac_el0_enables
+            && self.apctl == other.apctl
             && self.system == other.system
     }
 }
@@ -744,6 +763,7 @@ mod tests {
             sprr: false,
             gxf: false,
             zva: false,
+            apctl: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);

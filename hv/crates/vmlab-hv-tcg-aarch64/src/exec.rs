@@ -1538,6 +1538,8 @@ struct Compiled {
     /// (`Builder::code_address`).
     phys: u64,
     context: Context,
+    /// The context that its end leaves in (`Builder::onward`).
+    onward: Context,
     /// The stamp of the memory for the bytes of the code, and the epoch of
     /// the CPU in which the stamp was last seen to hold.
     stamp: Option<CodeStamp>,
@@ -2453,6 +2455,7 @@ fn compile_with(
     Ok(Compiled {
         phys,
         context,
+        onward: context,
         stamp: None,
         epoch: 0,
         instructions,
@@ -3749,7 +3752,7 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void) ->
     let pc = state.pc();
     let context = state.context;
     let key = context_key(context);
-    if key != context_key(from.context) || pc & 3 != 0 || !mmu::canonical(pc) {
+    if key != context_key(from.onward) || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
     let need = mmu::needed(Kind::Execute, context.el == 0);
@@ -4263,7 +4266,7 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
 /// The access of the state that compiled code makes in place of a call of
 /// the ordered helper `helper`, whose first argument is the constant
 /// `argument` (card #3123): a load of the word that `READ_WORD` reads, and
-/// the bits that `MASK_INTERRUPTS` sets, and a store of `value`, its second
+/// the bits that `MASK_INTERRUPTS` sets, the byte of `SELECT_SP`, and a store of `value`, its second
 /// argument, that `WRITE_ROW` makes.
 fn state_access(
     helper: &'static Helper,
@@ -4274,6 +4277,12 @@ fn state_access(
         return Some(jit::StateAccess::SetBits {
             offset: stored::DAIF,
             bits: argument? as u8 & 15,
+        });
+    }
+    if std::ptr::eq(helper, &stored::SELECT_SP) {
+        return Some(jit::StateAccess::SetByte {
+            offset: stored::SP_SEL,
+            value: argument?.try_into().ok()?,
         });
     }
     let writes = std::ptr::eq(helper, &stored::WRITE_ROW);
@@ -4444,7 +4453,7 @@ impl Compiled {
         let chain = jit::Chain {
             frame: self.frame.as_mut_ptr() as u64,
             tag: tag as u64,
-            key: context_key(self.context),
+            key: context_key(self.onward),
             page_offset: (self.phys & 0xfff) as u32,
             sites,
             jumps,
@@ -4553,6 +4562,7 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.sprr) << 29
         | u64::from(context.gxf) << 30
         | u64::from(context.zva) << 31
+        | u64::from(context.apctl) << 10
 }
 
 /// The chaining of a CPU: whether it is on, the link that the next block
@@ -4699,11 +4709,11 @@ unsafe fn run_chained<M: Memory>(
     counts.tlb_accesses += entered.accesses;
     counts.tlb_misses += env.misses;
     let pc = state.pc();
+    // The context of now: that of the last block, or what its end left
+    // (`Compiled::onward`).
+    let pending = entered.pending(jit, pc, context_key(state.context));
     // SAFETY: the head of the block that ran last stored it, and it is
     // alive (above). Nothing else refers to it now.
-    let key = context_key(unsafe { (*entered.last).context });
-    let pending = entered.pending(jit, pc, key);
-    // SAFETY: as above.
     let last = unsafe { &mut *entered.last };
     let ran = match entered.exit {
         Exit::Done => {
@@ -7318,6 +7328,7 @@ impl<M: Memory> Cpu<M> {
         self.joins += joins;
         self.side_exits += sides as u64;
         self.side.mark_code(phys);
+        let onward = builder.onward();
         let (mut block, spare) = builder.finish_keeping(at);
         self.translator.spare = spare;
         let compiled = compile_with(
@@ -7332,6 +7343,7 @@ impl<M: Memory> Cpu<M> {
         block.clear();
         self.translator.block = block;
         let mut compiled = compiled.map_err(Refused::Stop)?;
+        compiled.onward = onward;
         if let Some(counts) = &mut self.block_counts {
             counts.ldp_x += ldp_x;
             counts.stp_x += stp_x;
@@ -9107,6 +9119,7 @@ mod tests {
         Box::new(Compiled {
             phys,
             context: State::reset(BASE).context,
+            onward: State::reset(BASE).context,
             stamp: None,
             epoch: 0,
             instructions: 1,
@@ -10454,8 +10467,8 @@ mod tests {
                     let write = 0xd500_0000 | u32::from(encoding) << 5 | 3;
                     let at = format!("{encoding:#x} on {} at EL{el}, round {round}", model.name);
                     if stored::target(encoding, state.context).is_none() {
-                        // Few rounds of what the loop runs either way.
-                        if round > 1 {
+                        // One round of what the loop runs either way.
+                        if round > 0 {
                             continue;
                         }
                     } else {
@@ -10525,6 +10538,150 @@ mod tests {
             "VBAR_EL1",
         ] {
             assert!(!has(1, name) && !has(2, name), "{name}");
+        }
+    }
+
+    /// Card #3123, G826: `MSR SPSel, #imm` at EL0, EL1 and EL2, guarded and
+    /// not, does in a block what the loop does.
+    #[test]
+    fn an_msr_of_spsel_in_a_block_does_what_the_loop_does() {
+        let mut random = register_random();
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for (el, round) in (0..=top).flat_map(|el| (0..6u32).map(move |round| (el, round))) {
+                let state = register_state(model, el, round.into(), &mut random);
+                let immediate = round as u8;
+                let word = 0xd500_40bf | round << 8;
+                let at = format!("{} at EL{el}, round {round}", model.name);
+                let mut block = cpu(&[word]);
+                let mut looped = cpu(&[word]);
+                block.replace_state(state.clone());
+                looped.replace_state(state);
+                block.step().unwrap();
+                let field = PstateField::SpSel;
+                looped
+                    .trap(BASE, Trap::MsrPstate { field, immediate })
+                    .unwrap();
+                block.state.retired = 0;
+                assert_eq!(block.taken, looped.taken, "{at}");
+                assert_eq!(block.taken.is_some(), el == 0, "{at}");
+                assert!(block.state == looped.state, "{at}: the states differ");
+            }
+        }
+    }
+
+    /// Card #3123, G826: compiled code goes on over the change of PSTATE.SP
+    /// into the block of the other context and names the right stack
+    /// pointer there. A conditional branch before the `MSR` in the same
+    /// block, a side exit of it, leaves in the context of before.
+    #[test]
+    fn compiled_code_goes_on_over_a_change_of_the_stack_pointer() {
+        use crate::oracle::jitdiff::Runner;
+        let words = [
+            0xf100_04a5, // subs x5, x5, #1
+            0x5400_0080, // b.eq +16: past the first msr, with SP of the level
+            0xd500_40bf, // msr spsel, #0
+            0x9100_43ff, // add sp, sp, #16: SP_EL0
+            0xd500_41bf, // msr spsel, #1
+            0x9100_83ff, // add sp, sp, #32: the SP of the level
+            0xd538_4202, // mrs x2, spsel
+            0x17ff_fff9, // b -28
+        ];
+        for el in [1, 2] {
+            let mut state = State::reset_as(BASE, &sysreg::V8_5_EL2);
+            state.context.el = el;
+            state.set_x(5, 300);
+            state.slots[slot::SP_EL0] = 0x1000;
+            state.slots[slot::SP_EL1] = 0x2_0000;
+            state.slots[slot::SP_EL2] = 0x4_0000;
+            state.refresh();
+            // 299 rounds of 8, the round that skips three, 100 rounds of 8.
+            let count = 299 * 8 + 5 + 800;
+            let mut ends = Vec::new();
+            for runner in Runner::ALL {
+                let mut cpu = cpu(&words);
+                runner.apply(&mut cpu);
+                cpu.replace_state(state.clone());
+                assert_eq!(cpu.run(count), Stop::Budget, "EL{el}, {runner:?}");
+                let slots = &cpu.state.slots;
+                let own = if el == 1 { slot::SP_EL1 } else { slot::SP_EL2 };
+                assert_eq!(slots[slot::SP_EL0], 0x1000 + 16 * 399, "EL{el}, {runner:?}");
+                assert_eq!(
+                    slots[own],
+                    state.slots[own] + 32 * 400,
+                    "EL{el}, {runner:?}"
+                );
+                assert_eq!(
+                    (cpu.state.x(2), cpu.state.pc()),
+                    (1, BASE),
+                    "EL{el}, {runner:?}"
+                );
+                let counts = cpu.jit_counts();
+                let left: u64 = counts.terminal_returns.iter().sum();
+                let served: u64 = counts.terminal_served.iter().sum();
+                assert_eq!((left, served), (0, 0), "EL{el}, {runner:?}");
+                ends.push(cpu.state.clone());
+            }
+            assert!(ends.windows(2).all(|two| two[0] == two[1]), "EL{el}");
+        }
+    }
+
+    /// Card #3123, G826: compiled code reads `APCTL_EL1` from the state once
+    /// the machine served it, takes the value of the last write, and asks
+    /// the machine again in a new state. EL0 and a guest under EL2 ask it
+    /// each time.
+    #[test]
+    fn compiled_code_reads_apctl_from_the_state_once_the_machine_served_it() {
+        use std::sync::atomic::AtomicU64;
+        let register = 0xd500_0000 | u32::from(stored::APCTL) << 5;
+        // mrs x3 ; b -4.
+        let read = [register | 1 << 21 | 3, 0x17ff_ffff];
+        for (el, own) in [(2, true), (1, false)] {
+            let value = std::sync::Arc::new(AtomicU64::new(12));
+            let asked = std::sync::Arc::new(AtomicU64::new(0));
+            let mut state = State::reset_at_el2(BASE, &sysreg::V8_5_EL2);
+            state.context.el = el;
+            state.system.regs[reg::HCR_EL2] = sysreg::HCR_E2H | sysreg::HCR_RW;
+            state.refresh();
+            let mut cpu = terminal_cpu(&read, Some(true));
+            cpu.replace_state(state.clone());
+            let (held, count) = (value.clone(), asked.clone());
+            cpu.hooks.register = Some(std::sync::Arc::new(move |state, encoding, write| {
+                assert_eq!(encoding, stored::APCTL);
+                count.fetch_add(1, Ordering::Relaxed);
+                if let Some(write) = write {
+                    held.store(write, Ordering::Relaxed);
+                }
+                state.set_apctl(held.load(Ordering::Relaxed));
+                Some(state.apctl)
+            }));
+            cpu.hooks.thunk_reads = &[stored::APCTL];
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 12);
+            let reads = asked.load(Ordering::Relaxed);
+            assert_eq!(reads, if own { 1 } else { 200 }, "EL{el}");
+            // A write goes to the machine, and the next read sees it.
+            cpu.state.set_x(4, 33);
+            cpu.trap(
+                BASE,
+                Trap::Msr {
+                    encoding: stored::APCTL,
+                    rt: 4,
+                },
+            )
+            .unwrap();
+            cpu.state.set_pc(BASE);
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 33, "EL{el}");
+            // A new state holds no value: the machine has another one now.
+            value.store(5, Ordering::Relaxed);
+            cpu.replace_state(state);
+            assert_eq!(cpu.run(400), Stop::Budget);
+            assert_eq!(cpu.state.x(3), 5, "EL{el}");
         }
     }
 

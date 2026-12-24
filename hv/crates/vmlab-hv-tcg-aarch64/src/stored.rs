@@ -11,13 +11,14 @@
 //! on. A write of such a condition ends its block and refreshes the
 //! context. So does every write of a register here but the two that stay in
 //! a block, `MSR DAIFSet` and the `MSR` of a register of [`target`], which
-//! run at their place of the block.
+//! run at their place of the block, and `MSR SPSel, #imm`, which is the last
+//! instruction of its block.
 //!
 //! What stays with the loop and the thunk: `ISR_EL1`, the counters and the
 //! timers, each register that a control bit gates at EL0, each one that a
 //! bit of EL2 can trap in a guest (`sysreg::hyp_trappable`), each one that
 //! only some models have, but for those of EL2 at EL2 and those of SPRR and
-//! GXF, and the registers of the machine.
+//! GXF, and the registers of the machine but `APCTL_EL1`.
 //!
 //! Sources read: none beside those of `sysreg` and `gxf`, whose rules this
 //! follows. No Arm text and no QEMU source (X1, X2).
@@ -50,6 +51,8 @@ pub enum Word {
     Guarded,
     /// A register of SPRR and GXF.
     Gxf(gxf::Word),
+    /// `State::apctl`.
+    Apctl,
 }
 
 /// Where compiled code finds a word: `offset` bytes from the register slots
@@ -66,6 +69,13 @@ const fn from_slots(offset: usize) -> i32 {
     offset as i32 - offset_of!(State, slots) as i32
 }
 
+/// `APCTL_EL1` of the Apple cores, a register of the machine: S3_4_C15_C0_4
+/// ("System Registers" of the Asahi Linux documentation).
+pub const APCTL: u16 = sysreg::encoding(3, 4, 15, 0, 4);
+
+/// The place of PSTATE.SP, a byte of the context.
+pub const SP_SEL: i32 = from_slots(offset_of!(State, context) + offset_of!(Context, sp_sel));
+
 /// The place of PSTATE.DAIF, a byte.
 pub const DAIF: i32 = from_slots(offset_of!(State, daif));
 
@@ -76,7 +86,8 @@ impl Word {
             Self::Row(row) => row as u64,
             Self::Daif => sysreg::COUNT as u64,
             Self::Guarded => sysreg::COUNT as u64 + 1,
-            Self::Gxf(word) => sysreg::COUNT as u64 + 2 + word.index() as u64,
+            Self::Apctl => sysreg::COUNT as u64 + 2,
+            Self::Gxf(word) => sysreg::COUNT as u64 + 3 + word.index() as u64,
         }
     }
 
@@ -87,7 +98,8 @@ impl Word {
             None => Self::Row(id),
             Some(0) => Self::Daif,
             Some(1) => Self::Guarded,
-            Some(n) => Self::Gxf(gxf::Word::of_index(n - 2)?),
+            Some(2) => Self::Apctl,
+            Some(n) => Self::Gxf(gxf::Word::of_index(n - 3)?),
         })
     }
 
@@ -98,6 +110,7 @@ impl Word {
             Self::Daif => u64::from(state.daif) << 6,
             Self::Guarded => state.gxf.guarded.into(),
             Self::Gxf(word) => state.gxf.word(word),
+            Self::Apctl => state.apctl,
         }
     }
 
@@ -120,6 +133,7 @@ impl Word {
                 bytes: 1,
                 shift: 0,
             },
+            Self::Apctl => word(offset_of!(State, apctl)),
             Self::Gxf(at) => word(offset_of!(State, gxf) + at.offset()),
         }
     }
@@ -136,6 +150,10 @@ pub fn source(encoding: u16, context: Context) -> Option<Source> {
     }
     if context.guest && sysreg::hyp_trappable(encoding) {
         return None;
+    }
+    if encoding == APCTL {
+        return (context.apctl && context.el != 0 && !context.guest)
+            .then_some(Source::Word(Word::Apctl));
     }
     let row = sysreg::find(encoding)?;
     if let Some(target) = sysreg::reads_stored(row, context.el) {
@@ -251,6 +269,27 @@ pub static MASK_INTERRUPTS: Helper = Helper {
     results: 1,
     effects: Effects::READS_STATE.union(Effects::WRITES_STATE),
     function: HelperFn::Ordered(mask_interrupts),
+};
+
+fn select_sp(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u128]) {
+    let state = context
+        .downcast_mut::<State>()
+        .expect("the context of an aarch64 helper is the state");
+    state.context.sp_sel = args[0] != 0;
+    results.fill(0);
+}
+
+/// The ordered helper of `MSR SPSel, #imm` above EL0 (card #3123, G826): it
+/// gives PSTATE.SP the value of its argument, 0 or 1. The context of a block
+/// changes by it, so its block ends after it (`Builder::select_sp`). The
+/// stack pointers have a slot each, and none of them moves. Its result is
+/// unused.
+pub static SELECT_SP: Helper = Helper {
+    name: "pstate_sp_sel",
+    args: 1,
+    results: 1,
+    effects: Effects::WRITES_STATE,
+    function: HelperFn::Ordered(select_sp),
 };
 
 /// The ordered helper that reads the word that its argument names. A

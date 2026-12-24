@@ -344,6 +344,12 @@ pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read:
 /// op1:op2.
 pub fn msr_pstate(b: &mut Builder, _record: Record, f: &MSRpstateImm0_15) -> Lifted {
     let field = match f.pstatefield {
+        // Above EL0 nothing traps it. The block ends, and its end goes on
+        // to the block of the other context (card #3123).
+        0b000_101 if b.context().el != 0 => {
+            b.select_sp(f.imm & 1 != 0);
+            return Lifted::Branch;
+        }
         0b000_101 => PstateField::SpSel,
         0b011_001 => PstateField::Ssbs,
         0b011_010 => PstateField::Dit,

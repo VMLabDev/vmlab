@@ -1861,7 +1861,8 @@ and how many the loop (card #3123).
 
 ### System registers, `DC ZVA` and `DAIFSet` in compiled code
 
-Card #3123 (G821 to G825). Four kinds of instruction no longer end a block:
+Card #3123 (G821 to G826). These instructions no longer go to the loop or
+the thunk:
 
 - **An `MRS` whose value is a word of the state or follows from the context**
   (`stored::source`). Compiled code loads the word in place
@@ -1882,10 +1883,19 @@ Card #3123 (G821 to G825). Four kinds of instruction no longer end a block:
   and TPIDRRO_EL0, and SP_EL0 while SP is another register. No translation,
   no context of a block and no interrupt depends on one of them. It is one
   store of the state (`jit::StateAccess::Store`, `stored::WRITE_ROW`).
+- **`MSR SPSel, #imm` above EL0** (`Builder::select_sp`). It stores one byte
+  and ends its block, because the context names PSTATE.SP. The end of the
+  block goes on to the block of the other context with the key of that
+  context (`Compiled::onward`).
+- **`APCTL_EL1` of the Apple cores**, above EL0 and outside a guest. The
+  machine holds the register. The state has a copy from the first access that
+  the machine serves (`State::set_apctl`, `Context::apctl`), and a new state
+  has none.
 
 A read of a register that the machine answers ends its block still. The
 thunk asks the hook of the machine for those that `Hooks::thunk_reads` names,
-the counter alias and `APCTL` of the Apple cores, and the run goes on. The
+the counter alias, `APCTL` without a copy and five rows of the Apple cores
+that only store a value, and the run goes on. The
 loop reads the others, among them the counters of the PMU, which need the
 count of the instructions that ran.
 
