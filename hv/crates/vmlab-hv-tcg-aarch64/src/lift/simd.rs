@@ -1346,7 +1346,7 @@ fn extract(b: &mut Builder, word: Word) -> Lifted {
     let m = b.v(word.rm, 128);
     let mut results = [None; 2];
     for (index, result) in results.iter_mut().enumerate().take(count) {
-        let mut source = |b: &mut Builder, at: usize| {
+        let source = |b: &mut Builder, at: usize| {
             let register = if at < count { n } else { m };
             b.slice(register, 64 * (at % count) as u16, 64)
         };
