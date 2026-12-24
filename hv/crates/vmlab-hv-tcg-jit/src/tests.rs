@@ -447,8 +447,16 @@ fn compiled(jit: &mut Jit, block: &Block, slots: &mut [u128], budget: i64) -> (u
     (ran.code, ran.words, ran.thunk_calls)
 }
 
+thread_local! {
+    /// The code region of the runs in a shared frame.
+    static SHARED: std::cell::RefCell<Jit> =
+        std::cell::RefCell::new(Jit::with_capacity(1 << 20).expect("a code region"));
+}
+
 /// Run `block` compiled on `ram`, with the fast TLB `tlb`, which a miss
-/// fills, or with an empty one that stays empty.
+/// fills, or with an empty one that stays empty. The block runs first in a
+/// frame that blocks share (card #3125), from the same state, and does the
+/// same there.
 fn compiled_on(
     jit: &mut Jit,
     block: &Block,
@@ -457,6 +465,35 @@ fn compiled_on(
     ram: &mut [u8],
     tlb: Option<Box<FastTlb>>,
 ) -> Ran {
+    let mut shared_slots = slots.to_vec();
+    let mut shared_ram = ram.to_vec();
+    let shared = SHARED.with_borrow_mut(|other| {
+        other.features = jit.features;
+        other.host_flags = jit.host_flags;
+        let tlb = tlb.is_some().then(FastTlb::new);
+        let (slots, ram) = (&mut shared_slots, &mut shared_ram);
+        run_in(other, block, slots, budget, ram, tlb, true)
+    });
+    let ran = run_in(jit, block, slots, budget, ram, tlb, false);
+    assert_eq!((shared.code, &shared.words), (ran.code, &ran.words));
+    assert_eq!(shared_slots, slots, "the slots after a run in a shared frame");
+    assert!(shared_ram == ram, "the memory after a run in a shared frame");
+    ran
+}
+
+/// `compiled_on` in a frame of the block, or with `shared` in one that
+/// holds a pattern in place of the constants, with the operations of the
+/// thunk under other numbers than their own.
+fn run_in(
+    jit: &mut Jit,
+    block: &Block,
+    slots: &mut [u128],
+    budget: i64,
+    ram: &mut [u8],
+    tlb: Option<Box<FastTlb>>,
+    shared: bool,
+) -> Ran {
+    let numbers: Vec<u32> = (0..block.ops.len() as u32).rev().collect();
     let shape = Shape {
         ops: &block.ops,
         generics: &block.generics,
@@ -472,12 +509,18 @@ fn compiled_on(
         memory: block.memory,
         sides: &[],
         narrow: block.narrow,
+        shared: shared.then_some(&numbers),
     };
     let entry = jit.compile(&shape).expect("a block that the emitter takes");
     let mut frame = block.frame.clone();
+    let mut ops = block.ops.clone();
+    if shared {
+        frame.fill(0x6b33_dead_6b33_dead);
+        ops.reverse();
+    }
     let fill = tlb.is_some();
     let mut env = Env {
-        ops: block.ops.clone(),
+        ops,
         generics: block.generics.clone(),
         frame: frame.as_mut_ptr(),
         words: frame.len(),
@@ -507,7 +550,14 @@ fn compiled_on(
     };
     let mut words = Vec::new();
     if code == LEFT {
-        let op = block.ops[env.left_at.expect("the guard that failed")];
+        let op = env.ops[env.left_at.expect("the guard that failed")];
+        if shared {
+            // The owner knows the constants that only a leave reads.
+            let written = crate::emit::written(&shape).expect("a block");
+            for (word, _) in written.iter().enumerate().filter(|(_, written)| !**written) {
+                frame[word] = block.frame[word];
+            }
+        }
         words = block.leaves[op.imm as usize]
             .iter()
             .map(|word| frame[usize::from(*word)])
@@ -1476,6 +1526,7 @@ fn a_form_that_the_host_lacks_is_refused() {
         memory: Memory::Thunk,
         sides: &[],
         narrow: 0,
+        shared: None,
     };
     assert_eq!(jit.compile(&shape), Err(Refused::Form(Code::PopCount)));
     let rbit = Op {
@@ -1512,6 +1563,7 @@ fn a_full_region_starts_a_new_generation() {
             memory: Memory::Thunk,
             sides: &[],
             narrow: 0,
+            shared: None,
         };
         let entry = jit.compile(&shape).expect("a block");
         let first = *first.get_or_insert(entry);
@@ -1547,6 +1599,7 @@ fn the_perf_map_names_the_trampoline_and_each_block() {
         memory: Memory::Thunk,
         sides: &[],
         narrow: 0,
+        shared: None,
     };
     // Off: nothing is written.
     let entry = jit.compile(&shape).expect("a block");
@@ -1589,6 +1642,7 @@ fn written_words_are_the_results_and_the_inputs_and_the_rest_are_constants() {
             memory: Memory::Thunk,
             sides: &[],
             narrow: 0,
+            shared: None,
         };
         let written = crate::emit::written(&shape).expect("a block");
         assert_eq!(written.len(), block.frame.len());
@@ -1653,6 +1707,7 @@ fn a_seeded_defect_makes_an_add_subtract() {
         memory: Memory::Thunk,
         sides: &[],
         narrow: 0,
+        shared: None,
     };
     for (defect, expected) in [(crate::Defect::None, 8), (crate::Defect::AddSubtracts, 2)] {
         let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
@@ -1747,6 +1802,7 @@ impl Looping {
             memory: Memory::Thunk,
             sides: &[],
             narrow: 0,
+            shared: None,
         };
         jit.compile(&shape).expect("a block that the emitter takes")
     }
@@ -2470,6 +2526,7 @@ fn run_on_all_tables(
         memory: block.memory,
         sides: &[],
         narrow: 0,
+        shared: None,
     };
     let entry = jit.compile(&shape).expect("a block");
     let mut frame = block.frame.clone();

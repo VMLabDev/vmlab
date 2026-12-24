@@ -38,7 +38,8 @@
 //! the words that it reads are in the frame. After it, the words that it
 //! wrote are read from the frame. The words that a leave of the block names
 //! are in the frame before every effect that can leave through it, so the
-//! frame is what the interpreter would have at that point.
+//! frame is what the interpreter would have at that point. In a frame that
+//! many blocks share (`Shape::shared`) the constants of the leave are not.
 //!
 //! Flags (DESIGN.md H8): a comparison that the next operation reads, as the
 //! condition of a `Select` or of a `Guard`, and nothing else reads, is a
@@ -391,6 +392,36 @@ pub struct Shape<'a> {
     /// writes its low half only (card #1213): the store of zero to the
     /// high half would be dead. Slots past 127 are never narrow.
     pub narrow: u128,
+    /// `None`: the block has a frame of its own, `frame`, with its
+    /// constants in place, and the thunk names an operation by its index in
+    /// `ops`. `Some`: many blocks work in one frame, which holds no
+    /// constant of any of them (card #3125). The code puts each constant
+    /// that an operation of the thunk or of a function reads into its word
+    /// before the call, but no constant that only a leave reads: the owner
+    /// knows those. The list has the number by which the thunk names each
+    /// operation of `ops`.
+    pub shared: Option<&'a [u32]>,
+}
+
+/// Whether the emitter has an inline form for `generic`, which then never
+/// comes to the thunk.
+pub fn inlines(generic: &Generic) -> bool {
+    let ty = generic.ty();
+    let dst = generic.dst();
+    let form = match generic.kind() {
+        GenericKind::Binary(
+            Binary::And | Binary::Or | Binary::Xor | Binary::Equal | Binary::NotEqual,
+        )
+        | GenericKind::Slice { .. }
+        | GenericKind::Concat { .. }
+        | GenericKind::Unary(Unary::BitNot | Unary::Truncate(_)) => true,
+        GenericKind::Binary(Binary::Add | Binary::Sub | Binary::Mul) => {
+            matches!(ty, ScalarType::Bits(_))
+        }
+        GenericKind::Select => !generic.args()[0].wide,
+        _ => false,
+    };
+    form && dst.slot != 0 && !(dst.wide && dst.slot == Slot::MAX)
 }
 
 /// A defect that the emitter puts into its code on purpose, for the tests
@@ -1123,6 +1154,35 @@ impl Emitter<'_> {
         }
     }
 
+    /// In a frame that blocks share, put those of `words` that are constants
+    /// into it, for the thunk or a function that reads them there. The code
+    /// changes no register but RDX.
+    fn home_constants(&mut self, words: &[Slot]) {
+        if self.shape.shared.is_none() {
+            return;
+        }
+        for word in words {
+            let Home::Const(value) = self.words[usize::from(*word)].home else {
+                continue;
+            };
+            match i32::try_from(value as i64) {
+                Ok(value) => self.asm.store_imm(Self::frame(*word), value),
+                Err(_) => {
+                    self.asm.mov_imm(RDX, value);
+                    self.asm.store(Self::frame(*word), RDX);
+                }
+            }
+        }
+    }
+
+    /// The number by which the thunk names the operation `index`.
+    fn number(&self, index: usize) -> u64 {
+        match self.shape.shared {
+            Some(numbers) => numbers.get(index).copied().unwrap_or(u32::MAX).into(),
+            None => index as u64,
+        }
+    }
+
     /// The registers of the pool that hold a word and that a call does not
     /// keep.
     fn live_caller_saved(&self) -> Saved {
@@ -1175,10 +1235,10 @@ impl Emitter<'_> {
     }
 
     /// Call the pure helper of `registers` with the words of its arguments,
-    /// which are in the frame, in the argument registers, keeping `saved`,
+    /// which are in the frame or constants, in the argument registers, keeping `saved`,
     /// and store what it gives in RAX and RDX into the words of its
     /// results (3e DESIGN.md J13).
-    fn call_registers(asm: &mut Asm, registers: &Registers, saved: &[Reg]) {
+    fn call_registers(asm: &mut Asm, words: &[Word], registers: &Registers, saved: &[Reg]) {
         for reg in saved {
             asm.push(*reg);
         }
@@ -1189,7 +1249,10 @@ impl Emitter<'_> {
         // R14, the frame, is no argument register: every load reads the
         // frame as it was before the first.
         for (word, reg) in registers.args.iter().zip(ARGUMENT_REGISTERS) {
-            asm.mov(reg, Self::frame(*word));
+            match words[usize::from(*word)].home {
+                Home::Const(value) => asm.mov_imm(reg, value),
+                _ => asm.mov(reg, Self::frame(*word)),
+            }
         }
         asm.mov_imm(RAX, registers.function);
         asm.call_indirect(Rm::Reg(RAX));
@@ -1234,14 +1297,26 @@ impl Emitter<'_> {
         }
         let saved = self.live_caller_saved();
         if let Some(registers) = registers {
-            Self::call_registers(&mut self.asm, registers, saved.as_slice());
+            Self::call_registers(&mut self.asm, &self.words, registers, saved.as_slice());
             return;
         }
+        let own: &[Slot] = match op.code {
+            Code::Access => &shape.accesses[op.imm as usize].reads,
+            Code::Call => &shape.calls[op.imm as usize].reads,
+            Code::Generic => reads,
+            Code::StorePair => &[op.a, op.b, op.dst],
+            Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 => &[op.a, op.b],
+            _ => &[op.a],
+        };
+        self.home_constants(own);
         match direct {
             Some((function, argument)) => {
                 Self::call_function(&mut self.asm, Some(function), argument, saved.as_slice());
             }
-            None => Self::call_thunk(&mut self.asm, index as u64, saved.as_slice()),
+            None => {
+                let number = self.number(index);
+                Self::call_thunk(&mut self.asm, number, saved.as_slice());
+            }
         }
         self.asm.test(RAX, RAX);
         self.asm.jcc_absolute(Cond::Ne, self.exit);
@@ -1371,8 +1446,10 @@ impl Emitter<'_> {
             let w = self.words[usize::from(*word)];
             Self::home_code(&mut self.asm, *word, w);
         }
+        self.home_constants(reads);
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64, saved.as_slice());
+        let number = self.number(index);
+        Self::call_thunk(&mut self.asm, number, saved.as_slice());
         self.asm.test(RAX, RAX);
         self.asm.jcc_absolute(Cond::Ne, self.exit);
         self.asm.mov(RAX, Self::frame(lazy.result));
@@ -1430,13 +1507,17 @@ impl Emitter<'_> {
             let w = self.words[usize::from(*word)];
             Self::home_code(&mut self.asm, *word, w);
         }
+        // Those of the leave too: the address of an alignment fault, which
+        // the thunk reads, is one of them.
+        self.home_constants(reads);
         if fusion.is_some() {
             // The thunk reads the condition: the value that fails.
             self.asm
                 .store_imm(Self::frame(op.a), i32::from(op.aux == 0));
         }
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64, saved.as_slice());
+        let number = self.number(index);
+        Self::call_thunk(&mut self.asm, number, saved.as_slice());
         self.asm.test(RAX, RAX);
         self.asm.jcc_absolute(Cond::Ne, self.exit);
         self.asm.jmp(back);
@@ -1678,7 +1759,8 @@ impl Emitter<'_> {
     /// the block.
     fn thunk(&mut self, index: usize, request: u64, leaves: bool) {
         let saved = self.live_caller_saved();
-        Self::call_thunk(&mut self.asm, index as u64 | request, saved.as_slice());
+        let number = self.number(index);
+        Self::call_thunk(&mut self.asm, number | request, saved.as_slice());
         if leaves {
             self.asm.test(RAX, RAX);
             self.asm.jcc_absolute(Cond::Ne, self.exit);
@@ -1825,17 +1907,17 @@ impl Emitter<'_> {
             self.asm.jcc(Cond::Ne, watched);
             self.asm.bind(back);
             if logged {
-                if pair {
-                    self.home_all(&[op.a, op.b, op.dst]);
-                } else {
-                    self.home_all(&[op.a, op.b]);
-                }
+                let words = [op.a, op.b, op.dst];
+                let words = &words[..if pair { 3 } else { 2 }];
+                self.home_all(words);
+                self.home_constants(words);
                 self.home_address(op, address);
                 self.thunk(index, LOGGED, false);
             }
             self.asm.cold(true);
             self.asm.bind(watched);
             self.home_all(&[op.a]);
+            self.home_constants(&[op.a]);
             self.home_address(op, address);
             self.thunk(index, WATCHED, false);
             self.asm.jmp(back);
@@ -1847,6 +1929,7 @@ impl Emitter<'_> {
                 self.asm.store(Self::frame(op.dst), RAX);
                 self.asm.store(Self::frame(op.dst + 1), RCX);
                 self.home_all(&[op.a]);
+                self.home_constants(&[op.a]);
                 self.home_address(op, address);
                 self.thunk(index, LOGGED, false);
                 self.asm.mov(RAX, Self::frame(op.dst));
@@ -1857,6 +1940,7 @@ impl Emitter<'_> {
             if logged {
                 self.asm.store(Self::frame(op.dst), result);
                 self.home_all(&[op.a]);
+                self.home_constants(&[op.a]);
                 self.home_address(op, address);
                 self.thunk(index, LOGGED, false);
                 self.asm.mov(result, Self::frame(op.dst));
@@ -1869,6 +1953,12 @@ impl Emitter<'_> {
         self.asm.cold(true);
         self.asm.bind(miss);
         self.home_all(reads);
+        let words = [op.a, op.b, op.dst];
+        self.home_constants(match (store, pair) {
+            (false, _) => &words[..1],
+            (true, false) => &words[..2],
+            (true, true) => &words,
+        });
         if fold.is_some() {
             self.asm.store(Self::frame(op.a), RAX);
         }
@@ -2273,23 +2363,7 @@ impl Emitter<'_> {
         let ty = generic.ty();
         let is_big =
             |value: Val| matches!(value, Val::Imm(value) if i32::try_from(value as i64).is_err());
-        let form = match generic.kind() {
-            GenericKind::Binary(
-                Binary::And | Binary::Or | Binary::Xor | Binary::Equal | Binary::NotEqual,
-            )
-            | GenericKind::Slice { .. }
-            | GenericKind::Concat { .. }
-            | GenericKind::Unary(Unary::BitNot | Unary::Truncate(_)) => true,
-            GenericKind::Binary(Binary::Add | Binary::Sub | Binary::Mul) => {
-                matches!(ty, ScalarType::Bits(_))
-            }
-            GenericKind::Select => !a.wide,
-            _ => false,
-        };
-        if !form {
-            return false;
-        }
-        if dst.slot == 0 || (dst.wide && dst.slot == Slot::MAX) {
+        if !inlines(&generic) {
             return false;
         }
         if self.next_use(dst.slot, at).is_none()

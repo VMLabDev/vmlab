@@ -646,6 +646,7 @@ fn compile<M: Memory>(
         memory: jit.memory(),
         sides: &[],
         narrow: NARROW,
+        shared: None,
     };
     let entry = jit.compile(&shape).ok();
     compiled.entry = entry;
