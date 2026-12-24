@@ -5064,3 +5064,17 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
         );
     }
 }
+
+/// Card #3104, stop G660: the storage driver of macOS publishes the
+/// namespace of the panic log only when identify has its type, which the
+/// property `namespaces` of the user's tree gives. The numbers here are
+/// ours.
+#[test]
+fn the_types_of_the_namespaces_come_from_the_tree() {
+    let tree = |ans: Node| Node::new("device-tree").with(Node::new("arm-io").with(ans));
+    let words = [1u32, 5, 0, 2, 6, 40].map(u32::to_le_bytes).concat();
+    let ans = Node::new("ans").bytes("namespaces", &words);
+    assert_eq!(namespace_types(&tree(ans)), [(1, 5), (2, 6)]);
+    assert_eq!(namespace_types(&tree(Node::new("ans"))), []);
+    assert_eq!(namespace_types(&Node::new("device-tree")), []);
+}

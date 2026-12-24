@@ -30,9 +30,9 @@
 //!   other DMA of the coprocessor's own exists in the model.
 //! - **The boot status** (0x1300) reads `0xde71ce55` while RTKit is on
 //!   (the IOP power state `ON`), and 0 otherwise.
-//! - **The controller** is the NVMe core with one namespace on the disk.
-//!   Identify controller counts [`NAMESPACES`], the others inactive, MDTS
-//!   is [`MDTS`] (card #2927), and
+//! - **The controller** is the NVMe core with namespace 1 on the disk and
+//!   the two small ones of the M1 as 2 and 3 ([`crate::nvme::m1_store`],
+//!   card #3104). Identify controller counts [`NAMESPACES`], MDTS is [`MDTS`] (card #2927), and
 //!   the vendor commands of Apple's driver complete and do nothing
 //!   ([`Nvme::with_apple_vendor_commands`]; card #2782, stop S5).
 //!   It enables only while the coprocessor is on: a write of CC.EN before
@@ -260,6 +260,7 @@ impl Ans {
         .with_identity(VENDOR, MODEL)
         .without_event_notices()
         .with_namespace_count(NAMESPACES)
+        .with_m1_store()
         .with_apple_vendor_commands()
         .with_mdts(MDTS)
         .with_4k_blocks()?;
@@ -281,6 +282,14 @@ impl Ans {
         self.nvme
             .set_recorder(recorder.clone().map(|r| r as Arc<dyn CommandRecorder>));
         self.recorder = recorder;
+        self
+    }
+
+    /// The same ANS2 with the types of its namespaces, each a number of a
+    /// namespace and its type (card #3104,
+    /// [`crate::nvme::m1_store::TYPE`]).
+    pub fn with_namespace_types(mut self, types: Vec<(u32, u32)>) -> Self {
+        self.nvme.set_namespace_types(types);
         self
     }
 
