@@ -1725,7 +1725,7 @@ impl Virt {
         }
         // The CPU is off: its thread is parked, and holds its backend for no
         // longer than that.
-        self.vcpus[id].lock().reset(self.start_state(id, entry, 0));
+        self.vcpus[id].lock().start(self.start_state(id, entry, 0));
         if let Some(apple) = &self.apple {
             apple.cores.start_core(id);
         }
@@ -1983,7 +1983,7 @@ impl Virt {
                 let target = usize::from(cpu);
                 self.vcpus[target]
                     .lock()
-                    .reset(self.start_state(target, entry, context));
+                    .start(self.start_state(target, entry, context));
                 powered[target] = true;
                 drop(powered);
                 shared.wake_parked();

@@ -535,6 +535,23 @@ impl SharedCode {
         unsafe { self.code.empty() };
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
+
+    /// Empty the store when it holds something and no vCPU is busy: the
+    /// machine is paused, and a vCPU gets another state (I9).
+    pub(super) fn empty_idle(&self) {
+        if self.entries.load(Ordering::SeqCst) == 0 && self.code.parts_taken() == 0 {
+            return;
+        }
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if !self.others_busy(None) {
+            // SAFETY: a vCPU that becomes busy now looks at `stopping` first
+            // (`Member::enter`), and none was. The caller is outside its loop.
+            unsafe { self.empty() };
+        }
+        self.stopping.store(false, Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for SharedCode {
@@ -665,6 +682,11 @@ impl Member {
         self.store
             .find(&self.key(phys, context))
             .filter(|block| holds(memory, block))
+    }
+
+    /// `SharedCode::empty_idle`.
+    pub fn empty_idle(&self) {
+        self.store.empty_idle();
     }
 
     /// Whether K3 checks the next run of `block`, of which it checks `runs`.

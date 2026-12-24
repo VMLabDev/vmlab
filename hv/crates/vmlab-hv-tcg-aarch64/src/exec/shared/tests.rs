@@ -698,6 +698,35 @@ fn a_page_that_loses_execute_faults_on_its_cpu_and_the_blocks_stay() {
     assert_eq!(cpu.jit_counts().shared.published, compiled + 1);
 }
 
+/// I9: a CPU gets another state. While no CPU runs, that empties the store,
+/// as a restore needs it. While another one runs, the store stays.
+#[test]
+fn another_state_empties_the_store_of_a_paused_machine() {
+    let machine = Machine::new(2, &chain(3));
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    for cpu in &mut cpus {
+        call(cpu, BASE);
+    }
+    // PSCI `CPU_ON` of another CPU leaves the blocks.
+    cpus[0].start(State::reset(BASE));
+    assert_eq!(machine.records(), 4);
+    let other = &machine.store.cpus[1].busy;
+    other.store(true, Ordering::SeqCst);
+    cpus[0].replace_state(State::reset(BASE));
+    assert_eq!(machine.records(), 4);
+    other.store(false, Ordering::SeqCst);
+    // The memory of the snapshot, behind the back of the watch words.
+    cpus[0].replace_state(State::reset(BASE));
+    assert_eq!((machine.records(), machine.slots()), (0, 0));
+    for cpu in &mut cpus {
+        cpu.state.set_x(0, 0);
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(0), 3);
+    }
+    assert_eq!(cpus[1].jit_counts().shared.published, 0);
+    assert_eq!(cpus[0].jit_counts().shared.emptied, 1);
+}
+
 /// The region and the store are full, again and again, while eight CPUs run:
 /// one stops the others, empties both, and all go on with the right results.
 /// A ninth CPU is halted all the time. Nobody waits for it, and it holds

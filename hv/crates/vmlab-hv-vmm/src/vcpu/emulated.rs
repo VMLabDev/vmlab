@@ -350,9 +350,20 @@ impl EmulatedVcpu {
         &mut self.cpu
     }
 
-    /// Put the CPU into `state`, as a reset and PSCI `CPU_ON` do.
+    /// Put the CPU into `state`, as a reset of the machine does.
     pub fn reset(&mut self, state: State) {
         self.cpu.replace_state(state);
+        self.started();
+    }
+
+    /// Put the CPU into `state`, as PSCI `CPU_ON` and the wake of a core that
+    /// lost its state do while others run.
+    pub fn start(&mut self, state: State) {
+        self.cpu.start(state);
+        self.started();
+    }
+
+    fn started(&mut self) {
         self.cpu.irq = false;
         self.cpu.fiq = false;
         self.hypercall = None;
@@ -853,7 +864,7 @@ impl VcpuBackend for EmulatedVcpu {
             Stop::Budget => Exit::Again,
             Stop::Halt => {
                 if let Some(state) = self.wait.as_ref().and_then(|hook| hook(&self.cpu.state)) {
-                    self.reset(state);
+                    self.start(state);
                 }
                 Exit::Halt
             }

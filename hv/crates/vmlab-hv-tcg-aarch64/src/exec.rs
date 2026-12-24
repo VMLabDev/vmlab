@@ -7084,15 +7084,27 @@ impl<M: Memory> Cpu<M> {
         self.side.exclusive = None;
     }
 
-    /// Put the CPU into `state` from outside the guest: a reset, PSCI
-    /// `CPU_ON`, a snapshot restore or a write of the debug port. What the
-    /// CPU derived from the state and the memory before is dropped: the TLB
+    /// Put the CPU into `state` from outside the guest: a reset, a snapshot
+    /// restore or a write of the debug port. What the CPU derived from the
+    /// state and the memory before is dropped: the TLB
     /// (its entries are tagged and survive a new table base, and a restore
     /// can bring other tables under the same base), the translated blocks,
     /// the code pages and the exclusive reservation. The next `run` builds
     /// them again. The interrupt inputs, the counters, the counts of
     /// `count_registers` and the log of accesses stay.
     pub fn replace_state(&mut self, state: State) {
+        // The blocks that the CPUs share go too when none of them runs: the
+        // machine is paused (macos-m1 card #3145, I9).
+        if let Some(member) = &self.shared {
+            member.empty_idle();
+        }
+        self.start(state);
+    }
+
+    /// `replace_state` for PSCI `CPU_ON` in a machine that runs: the blocks
+    /// that the CPU shares with the others stay. Each is of the code that
+    /// the memory holds, or no lookup finds it.
+    pub fn start(&mut self, state: State) {
         self.state = state;
         let log = self.side.log.take();
         let asked = self.side.asked.take();
