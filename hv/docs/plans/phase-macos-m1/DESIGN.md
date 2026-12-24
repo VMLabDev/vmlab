@@ -1526,6 +1526,13 @@ memory, entry 648.
     number, and the nonce of BD8 may be held by the SEP. That is not
     designed.
 
+- **BD9a. Corrected by cards #3092 and #3100.** A ticket for all machines
+  of a board exists: the 13.5 restore image has one for each board, and it
+  covers the OS and the App cryptex. A Mac takes it in Reduced Security. The
+  operator allowed that setting, with the hash of the ticket on the disk
+  (V3af), so MQ7 is not needed for the cryptexes. BD7 and BD9 describe Full
+  Security.
+
 ### B6 on paper: the routes
 
 - **B6a, the RAM disk.** The published kernel makes a root device from a
