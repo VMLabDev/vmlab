@@ -29,6 +29,9 @@
 //!   keeps, and the counter goes on with the host's time across a
 //!   restore. Where the real counter starts and what offset a new machine
 //!   has: mark D.
+//!   vmlab-hv keeps no register over its own stop: each start makes a new
+//!   PMIC, so a date that a guest set is gone then, and the clock is the
+//!   host's again.
 //!
 //! Card #2755 (phase macos-m1, MC6t) adds the PMU as the tree of macOS
 //! names it: `/arm-io/nub-spmi/spmi-pmu`, compatible `pmu,spmi` and
