@@ -13,6 +13,21 @@
 //! `lsblk` on Mac minis and MacBooks, among them issue 181 of
 //! AsahiLinux/asahi-installer).
 //!
+//! What Apple's driver takes from vendor areas, measured on this model
+//! (mark TR, card #3104: a boot of the 13.5 guest for each guess, with
+//! numbers of ours at the places in question):
+//!
+//! - [`TYPE`] of identify namespace is the namespace's type, by the line
+//!   that the driver prints for each. The types that it wants are in the
+//!   property `namespaces` of the tree's `/arm-io/ans`, three numbers of 4
+//!   bytes for each namespace: the first is its number, the second the
+//!   type. So they come from the user's tree, and are 0 without one.
+//! - [`NAND_GB`] of identify controller is the capacity of the flash in
+//!   units of 10^9 bytes, by the registry of the guest. With 0 the driver
+//!   publishes namespace 1 only.
+//!
+//! Both places may be a part of a wider field: small numbers were tried.
+//!
 //! Ours (mark D): the content is zeros at first. It is in the memory of
 //! the machine, as its NOR flash is: a reset keeps it, so that the start
 //! after a panic finds what the kernel wrote, and a snapshot has it. It is
@@ -28,6 +43,11 @@ pub const PANIC_LOG: u32 = 2;
 pub const EAN: u32 = 3;
 /// The size of a block, that of namespace 1 on the M1.
 pub const BLOCK: usize = 4096;
+
+/// Where identify namespace has the type, 4 bytes.
+pub const TYPE: usize = 384;
+/// Where identify controller has the capacity of the flash, 2 bytes.
+pub const NAND_GB: usize = 3590;
 
 /// How many blocks namespace `nsid` has, if it is one of the two.
 pub fn blocks(nsid: u32) -> Option<u64> {

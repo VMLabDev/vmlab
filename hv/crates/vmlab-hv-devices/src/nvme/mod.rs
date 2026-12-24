@@ -13,7 +13,8 @@
 //! difference and its reason. No QEMU source was read.
 //!
 //! One namespace (NSID 1) of 512-byte blocks covers the image (4096-byte
-//! blocks behind the ANS2, [`Nvme::with_4k_blocks`]). The
+//! blocks behind the ANS2, [`Nvme::with_4k_blocks`], which has two small
+//! namespaces more, [`m1_store`]). The
 //! controller has 64 I/O queue pairs, 65 MSI-X vectors and INTx. A doorbell
 //! write runs the commands it makes visible before it returns, so a saved
 //! state never holds a command in flight. The only commands that stay
@@ -352,6 +353,9 @@ pub struct Nvme {
     /// Namespaces 2 and 3, where the controller has those of the M1
     /// ([`Nvme::with_m1_store`]).
     m1_store: Option<M1Store>,
+    /// The types of the M1's namespaces, by their numbers
+    /// ([`m1_store::TYPE`]).
+    namespace_types: Vec<(u32, u32)>,
     /// Whether the vendor commands of Apple's driver complete
     /// ([`Nvme::with_apple_vendor_commands`]).
     apple_vendor: bool,
@@ -672,6 +676,7 @@ impl Nvme {
             event_notices: true,
             namespaces: NAMESPACES,
             m1_store: None,
+            namespace_types: Vec::new(),
             apple_vendor: false,
             lba_format: 0,
             mdts: MDTS,
@@ -721,6 +726,12 @@ impl Nvme {
         self.namespaces = self.namespaces.max(m1_store::EAN);
         self.m1_store = Some(M1Store::default());
         self
+    }
+
+    /// Tell the guest the types of the M1's namespaces, each a number of a
+    /// namespace and its type ([`m1_store::TYPE`]).
+    pub(crate) fn set_namespace_types(&mut self, types: Vec<(u32, u32)>) {
+        self.namespace_types = types;
     }
 
     /// The same controller, which completes the vendor commands that
@@ -1790,6 +1801,9 @@ impl Nvme {
                     // NVMCAP, the bytes of the namespace.
                     let bytes = self.namespace_bytes(nsid);
                     data[48..64].copy_from_slice(&bytes.to_le_bytes());
+                    if let Some((_, kind)) = self.namespace_types.iter().find(|(n, _)| *n == nsid) {
+                        data[m1_store::TYPE..][..4].copy_from_slice(&kind.to_le_bytes());
+                    }
                 }
             }),
             (0x01, _) => {
@@ -1884,11 +1898,11 @@ impl Nvme {
         d[266..268].copy_from_slice(&WCTEMP.to_le_bytes());
         d[268..270].copy_from_slice(&CCTEMP.to_le_bytes());
         if self.m1_store.is_some() {
-            // TNVMCAP: Apple's driver of the ANS2 checks a capacity before
-            // it publishes namespaces 2 and 3 (card #3104, G660). None is
-            // unallocated, so UNVMCAP stays 0.
+            // TNVMCAP. None is unallocated, so UNVMCAP stays 0.
             let total: u128 = (1..=self.namespaces).map(|n| self.namespace_bytes(n)).sum();
             d[280..296].copy_from_slice(&total.to_le_bytes());
+            let gigabytes = total.div_ceil(1_000_000_000).min(u16::MAX.into()) as u16;
+            d[m1_store::NAND_GB..][..2].copy_from_slice(&gigabytes.to_le_bytes());
         }
         d[512] = 0x66;
         d[513] = 0x44;
@@ -2133,6 +2147,8 @@ impl Nvme {
 
     /// A command of the NVM set on namespace 2 or 3. Its writes are durable
     /// at once, as far as these namespaces are, so a flush has nothing to do.
+    /// What is deallocated reads as zeros: macOS deallocates in the panic log
+    /// once it has read it, and must not find the same panic again.
     fn m1_store_io(&mut self, command: &Command) -> u16 {
         let slba = u64::from(command.cdw[0]) | u64::from(command.cdw[1]) << 32;
         let count = u64::from(command.cdw[2] & 0xffff) + 1;
@@ -2151,7 +2167,16 @@ impl Nvme {
                 .read(command.nsid, slba, count)
                 .and_then(|data| self.write_data(command, &data)),
             0x08 => store.zero(command.nsid, slba, count),
-            // A flush, and dataset management, which is a hint.
+            0x09 if command.cdw[1] & 4 != 0 => {
+                let mut ranges = vec![0; ((command.cdw[0] & 0xff) as usize + 1) * 16];
+                self.read_data(command, &mut ranges).and_then(|()| {
+                    ranges.as_chunks::<16>().0.iter().try_for_each(|range| {
+                        let count = u64::from(le32(&range[4..]));
+                        store.zero(command.nsid, le64(&range[8..]), count)
+                    })
+                })
+            }
+            // A flush, and the hints of dataset management.
             _ => Ok(()),
         };
         self.m1_store = Some(store);

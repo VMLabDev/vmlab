@@ -285,6 +285,14 @@ impl Ans {
         self
     }
 
+    /// The same ANS2 with the types of its namespaces, each a number of a
+    /// namespace and its type (card #3104,
+    /// [`crate::nvme::m1_store::TYPE`]).
+    pub fn with_namespace_types(mut self, types: Vec<(u32, u32)>) -> Self {
+        self.nvme.set_namespace_types(types);
+        self
+    }
+
     /// The coprocessor's ASC, for the machine's interrupts.
     pub fn asc(&mut self) -> &mut Asc {
         &mut self.asc

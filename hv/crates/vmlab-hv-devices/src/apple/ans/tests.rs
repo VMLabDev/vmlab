@@ -1946,7 +1946,7 @@ fn the_driver_of_macos_counts_the_namespaces_and_its_vendor_commands_complete() 
 /// and it is not on the disk.
 #[test]
 fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
-    use crate::nvme::m1_store::{EAN, PANIC_LOG, blocks};
+    use crate::nvme::m1_store::{EAN, NAND_GB, PANIC_LOG, TYPE, blocks};
     fn io(rig: &mut Rig, nsid: u32, opcode: u8, slba: u64, count: u32) -> u16 {
         let cdw = [slba as u32, 0, count - 1, 0, 0, 0];
         rig.submit(1, 3, opcode, nsid, (DATA, DATA + 0x1000), cdw);
@@ -1970,6 +1970,15 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
     assert_eq!(rig.complete(0, 2), Some((0, 0)));
     let total = DISK_BYTES as u128 + (131 << 20);
     assert_eq!(rig.get(DATA + 280, 16), total.to_le_bytes(), "TNVMCAP");
+    // The vendor fields that the driver wants (measured, G660): 0.13 GB
+    // count as 1, and the types are those that the machine was given.
+    assert_eq!(rig.get(DATA + NAND_GB as u64, 2), [1, 0]);
+    rig.ans = rig.ans.with_namespace_types(vec![(1, 7), (EAN, 9)]);
+    for (nsid, kind) in [(1, 7), (PANIC_LOG, 0), (EAN, 9u32)] {
+        rig.submit(0, 0, 0x06, nsid, (DATA, 0), [0; 6]);
+        assert_eq!(rig.complete(0, 2), Some((0, 0)));
+        assert_eq!(rig.get(DATA + TYPE as u64, 4), kind.to_le_bytes());
+    }
     // The list of the active namespaces after a number.
     for (after, list) in [(0, [1, 2, 3]), (1, [2, 3, 0]), (3, [0; 3])] {
         rig.submit(0, 0, 0x06, after, (DATA, 0), [2, 0, 0, 0, 0, 0]);
@@ -2021,6 +2030,18 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
         [0x5a; 0x1000],
         "after a reset"
     );
+
+    // What the guest deallocates is gone. Without the attribute nothing is.
+    let mut range = [0; 16];
+    range[4..8].copy_from_slice(&1u32.to_le_bytes());
+    range[8..16].copy_from_slice(&2u64.to_le_bytes());
+    for (attributes, left) in [(0, 0x5a), (4, 0)] {
+        rig.put(DATA, &range);
+        rig.submit(1, 3, 0x09, PANIC_LOG, (DATA, 0), [0, attributes, 0, 0, 0, 0]);
+        assert_eq!(rig.complete(1, 64), Some((3, 0)));
+        assert_eq!(io(&mut rig, PANIC_LOG, 0x02, 2, 1), 0);
+        assert_eq!(rig.get(DATA, 0x1000), [left; 0x1000]);
+    }
 
     rig.ans.restore_state(&saved).unwrap();
     assert_eq!(rig.ans.save_state().unwrap(), saved);
