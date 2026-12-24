@@ -196,11 +196,16 @@ pub fn hv_binary() -> PathBuf {
 /// for different feature sets must not hand each other a binary built with
 /// the wrong ones.
 pub fn hv_binary_with(features: &[&str]) -> PathBuf {
-    if features.is_empty()
-        && let Some(path) = std::env::var_os("VMLAB_HV_BIN")
+    let override_key = match features {
+        [] => Some("VMLAB_HV_BIN"),
+        ["testing"] => Some("VMLAB_HV_TESTING_BIN"),
+        _ => None,
+    };
+    if let Some(key) = override_key
+        && let Some(path) = std::env::var_os(key)
     {
         let path = PathBuf::from(path);
-        assert!(path.is_file(), "VMLAB_HV_BIN={path:?} does not exist");
+        assert!(path.is_file(), "{key}={path:?} does not exist");
         return path;
     }
     static BINARIES: std::sync::LazyLock<
