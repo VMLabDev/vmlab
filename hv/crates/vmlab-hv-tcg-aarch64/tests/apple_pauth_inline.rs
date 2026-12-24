@@ -481,9 +481,9 @@ fn the_loads_that_authenticate_read_through_the_checked_base() {
     }
 }
 
-/// Card #3133: a macOS guest signs or checks a pointer in some 6 of 100
+/// Card #3133: a macOS guest signs or checks a pointer in 4 or 5 of 100
 /// instructions, so the hot code of one form is a call and not the whole
-/// computation, which was more than 300 bytes.
+/// computation, which was 576 bytes to sign and 504 to check. Now 112.
 #[test]
 fn a_form_that_signs_or_checks_is_short_in_compiled_code() {
     let size = |words: &[u32]| {
@@ -496,6 +496,6 @@ fn a_form_that_signs_or_checks_is_short_in_compiled_code() {
     for hint in [0, 1, 2, 3, 26] {
         let bytes = size(&[HINTS[hint].0, HALT]) - plain;
         println!("{:?} {:?}: {bytes} bytes", HINTS[hint].1, HINTS[hint].2);
-        assert!(bytes <= 200, "{:?}: {bytes} bytes", HINTS[hint]);
+        assert!(bytes <= 120, "{:?}: {bytes} bytes", HINTS[hint]);
     }
 }
