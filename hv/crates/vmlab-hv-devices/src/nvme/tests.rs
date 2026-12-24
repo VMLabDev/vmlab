@@ -742,6 +742,8 @@ fn a_machine_reset_keeps_and_logs_a_failed_sync_that_no_flush_reported() {
             .collect();
         assert_eq!(lines.len(), 1, "{text}");
         assert!(lines[0].starts_with("WARN nvme0: "), "{text}");
+        let late = text.matches("WARN nvme0: abandoned disk sync failed");
+        assert_eq!(late.count(), 1, "{text}");
         return;
     }
     log::set_logger(&Stderr).unwrap();
@@ -761,6 +763,23 @@ fn a_machine_reset_keeps_and_logs_a_failed_sync_that_no_flush_reported() {
     assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), FAILED);
     assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
     crate::Resettable::reset(&mut d.rig.nvme).unwrap();
+
+    // Hold the sync result until reset has discarded the waiting command.
+    let mut d = Driver::start(d.rig, 16);
+    let nvme = &mut d.rig.nvme;
+    let result = Arc::default();
+    nvme.sync_errors.started(false);
+    nvme.flushing = Some(Flushing {
+        waiters: vec![nvme.waiter(1, 1, true)],
+        result: Arc::clone(&result),
+        thread: None,
+    });
+    crate::Resettable::reset(nvme).unwrap();
+    *result.lock() = Some(Err(std::io::Error::other("late sync failure")));
+    assert_eq!(nvme.advance_flush(false), Advance::Done);
+    let mut d = Driver::start(d.rig, 16);
+    assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), FAILED);
+    assert_eq!(d.command(1, 0x00, 1, [0; 4], 0, 0), (0, 0));
 }
 
 /// Card Z16: a namespace of 4096-byte blocks, as the ANS2's. Identify
