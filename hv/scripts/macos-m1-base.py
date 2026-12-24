@@ -73,7 +73,7 @@ SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
 SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
-# The guest sleeps by itself, in the setup within 221 s, and the model cannot wake it (cards #2962 and #3021). The
+# The guest sleeps by itself, in the setup within 221 s, and no script of ours wakes it (cards #2962, #3021, #3095). The
 # power settings stay on the disk, so a run from it does not sleep either. The code is 0 when the guest shows them.
 AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
     awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]

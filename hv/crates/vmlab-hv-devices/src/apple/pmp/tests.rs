@@ -222,6 +222,45 @@ fn a_new_context_of_rtkit_gets_startup_again_and_a_snapshot_keeps_the_context() 
     assert_eq!(poll(&mut other), vec![]);
 }
 
+/// Card #3095, stop G603: after a system sleep the AP starts the CPU again
+/// and names in its replies to the map the endpoints that it keeps. The
+/// firmware goes on where it was: no `Startup`, and it answers as before.
+#[test]
+fn a_warm_start_that_keeps_endpoint_0x20_says_no_startup() {
+    let mut asc = pmp();
+    boot(&mut asc);
+    start_endpoint(&mut asc);
+    assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(STARTUP, 0))]);
+    for _ in 0..2 {
+        asc.write(CPU_CTRL, &0u32.to_le_bytes());
+        asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+        );
+        // Endpoints 1, 2 and 4 of the first group, and 0x20 of the second.
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_EPMAP, 0b1_0110 | EPMAP_MORE),
+        );
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST | 1),
+        );
+        let log = poll(&mut asc);
+        assert!(
+            log.iter().all(|(ep, _)| *ep != ENDPOINT),
+            "no word on 0x20: {log:x?}"
+        );
+        assert_eq!(asc.rtkit().phase(), Phase::Running);
+        send(&mut asc, ENDPOINT, message(INIT1, 7));
+        assert_eq!(poll(&mut asc), vec![(ENDPOINT, message(INIT1_ACK, 7))]);
+    }
+}
+
 #[test]
 fn the_type_is_bits_56_to_44() {
     assert_eq!(TYPE_SHIFT, 44);
