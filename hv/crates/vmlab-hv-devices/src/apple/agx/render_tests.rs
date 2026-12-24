@@ -6314,6 +6314,69 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
     }
 }
 
+/// G523 of macos-m1 (card #3046) on a device: a kernel that samples an array
+/// and a 3D picture with coordinates in texels copies the layer that it names,
+/// through a linear filter at the middle of each texel.
+#[test]
+fn a_kernel_copies_a_layer_that_it_samples_in_texels() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_job, blit_main_of, blit_shape};
+    use super::miptree::Miptree;
+    use super::texture::Dimension;
+    const SIZE: u32 = 16;
+    const LAYERS: u32 = 4;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    for (dim, dimension, third) in [
+        ("2d_array", Dimension::D2Array, 2),
+        ("3d", Dimension::D3, 2.5f32.to_bits()),
+    ] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let main = blit_main_of(dim, third);
+        let view = (dimension, LAYERS);
+        let job = blit_job(
+            &scene,
+            &main,
+            0x2f,
+            [32, 32, 1],
+            BLIT_IMAGES,
+            SIZE,
+            view,
+            true,
+        );
+        let texel = |x: u32, y: u32, z: u32| [16 * x + z, 15 * y + 2 * z, 60 * z, 255 - x * y];
+        let from = Miptree::new(blit_shape(SIZE, LAYERS)).unwrap();
+        let to = Miptree::new(blit_shape(SIZE, 1)).unwrap();
+        assert!(from.size <= uat::PAGE && to.size <= uat::PAGE);
+        let host: Vec<u8> = (0..LAYERS * SIZE * SIZE)
+            .flat_map(|i| texel(i % SIZE, i / SIZE % SIZE, i / (SIZE * SIZE)))
+            .map(|v| v as u8)
+            .collect();
+        let mut guest = vec![0u8; from.size as usize];
+        from.to_guest(&host, &mut guest);
+        scene.memory.write_slice(&guest, src).unwrap();
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&job, &mut users)
+            .unwrap_or_else(|e| panic!("{dim}: {e}"));
+        let mut guest = vec![0u8; to.size as usize];
+        scene.memory.read_slice(&mut guest, dst).unwrap();
+        let got = to.to_host(&guest);
+        for i in 0..SIZE * SIZE {
+            for (c, want) in texel(i % SIZE, i / SIZE, 2).into_iter().enumerate() {
+                let v = got[4 * i as usize + c];
+                assert!(
+                    v.abs_diff(want as u8) <= 1,
+                    "{dim}: texel {i} component {c} is {v}, want {want}"
+                );
+            }
+        }
+    }
+}
+
 /// GZ33e (C1 of GZ33d) on a device: one launch reads and writes one
 /// mutable-format image through views of two formats of one texel size,
 /// as dEQP's `image_sparse_residency.mutable.*` do. Mesa's `load_store`
@@ -9950,7 +10013,11 @@ fn unnormalised_coordinates_at_an_implicit_level_read_the_texel_they_name() {
 /// whole framebuffer. The program is [`lod_main`]'s with its scale 1 for
 /// 0.5 and Mesa's `smpf` at `auto_lod`; the texture is R8, linear, of
 /// `size`, each texel another value than its neighbours.
-fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(u32, u32) -> u8) {
+fn pixel_strip_scene(
+    size: (u32, u32),
+    compare: Option<u64>,
+    layered: bool,
+) -> (Scene, impl Fn(u32, u32) -> u8) {
     use super::cmdbuf::by_name;
     use super::miptree::{Element, Shape, Tiling};
     use super::texture::encode_texture;
@@ -9960,9 +10027,20 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
     code[smpf - 12 + 4] = 0x03;
     code[smpf - 6 + 4] = 0x03;
     code[smpf..smpf + 8].copy_from_slice(&[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01]);
+    if layered {
+        // `2d_array`, and `ldimm r4, 1` before it: the layer.
+        code[smpf + 5] = 0x63;
+        code.splice(smpf..smpf, [0x62, 0x11, 0x01, 0x00, 0x00, 0x00]);
+    }
     let stride = size.0.next_multiple_of(16);
-    assert!(u64::from(stride * size.1) <= uat::PAGE);
-    let mut t = lod_texture(2);
+    // The sample is of the layer 1, and the layer 0 is 0.
+    let first = if layered {
+        (stride * size.1).next_multiple_of(128)
+    } else {
+        0
+    };
+    assert!(u64::from(first + stride * size.1) <= uat::PAGE);
+    let mut t = lod_texture(if layered { 3 } else { 2 });
     t.last_level = 0;
     t.shape = Shape {
         tiling: Tiling::Linear,
@@ -9971,13 +10049,14 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
         height: size.1,
         mipmapped: false,
         linear_stride: stride,
+        linear_layer_stride: first.into(),
         ..t.shape
     };
     let texel = |x: u32, y: u32| (17 * x + 59 * y) as u8;
-    let mut texels = vec![0u8; (stride * size.1) as usize];
+    let mut texels = vec![0u8; (first + stride * size.1) as usize];
     for y in 0..size.1 {
         for x in 0..size.0 {
-            texels[(stride * y + x) as usize] = texel(x, y);
+            texels[(first + stride * y + x) as usize] = texel(x, y);
         }
     }
     let sampler = by_name("Sampler").pack(&[
@@ -10016,8 +10095,14 @@ fn pixel_strip_scene(size: (u32, u32), compare: Option<u64>) -> (Scene, impl Fn(
 
 #[test]
 fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
-    for (size, compare) in [((100, 70), None), ((1024, 15), None), ((1024, 15), Some(7))] {
-        let (scene, texel) = pixel_strip_scene(size, compare);
+    // G523 (card #3046): the last one samples a layer of an array.
+    for (size, compare, layered) in [
+        ((100, 70), None, false),
+        ((1024, 15), None, false),
+        ((1024, 15), Some(7), false),
+        ((100, 70), None, true),
+    ] {
+        let (scene, texel) = pixel_strip_scene(size, compare, layered);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {
             return;

@@ -156,10 +156,11 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 /// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
 /// no block is refused with both offsets, but for one form. The blit with
 /// bit 34 of its `st_tile` set stores at offset 64 and writes the block at
-/// 0. With bits 67 and 68 of the `imgwblk` at 0 and 1 it is the module of
-/// the blit, and with Mesa's 1 and 0, or a store at 65, it is refused.
+/// 0. With bit 67 of the `imgwblk` clear it is the module of the blit, whether
+/// bit 68 is set or not (G524, card #3046), and with Mesa's 1 and 0, or a store
+/// at 65, it is refused.
 #[test]
-fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed() {
+fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     let run = |st_tile: &str, imgwblk: &str| {
         let blit = BLIT
             .replace("09111204f8048000", st_tile)
@@ -173,8 +174,10 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed
     const AT_64: &str = "09111204fc048000";
     const AT_65: &str = "09111214fc048000";
     const CHANGED: &str = "b1848480024a00001200";
+    const CLEAR: &str = "b1848480024a00000200";
     let mesa = run(MESA[0], MESA[1]).unwrap();
     assert_eq!(run(AT_64, CHANGED).unwrap(), mesa);
+    assert_eq!(run(AT_64, CLEAR).unwrap(), mesa);
     assert_eq!(run(MESA[0], CHANGED).unwrap(), mesa);
     for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
         let e = run(st_tile, imgwblk).unwrap_err();
@@ -297,6 +300,44 @@ fn a_tile_offset_set_before_the_if_around_the_imgwblk_is_known() {
     let program = from_parts(&hex(&inside), None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
     assert!(e.to_string().contains("not a known constant"), "{e}");
+}
+
+/// G519 (card #3046): the tile offset of an `imgwblk` in an `if` can be the
+/// nesting counter `r0l`, which is 0 in every thread that runs. The blit above
+/// with that register writes the same texels. A half that the `if` wrote
+/// nothing into and no constant did stays unknown.
+#[test]
+fn the_nesting_counter_is_the_tile_offset_0_inside_an_if() {
+    const AT_R1L: &str = "b1848480024a00000a00";
+    let writes = |main: &str| {
+        let program = from_parts(&hex(main), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings(true)).map_err(|e| e.to_string())?;
+        let mut uniforms = vec![0u32; 10];
+        uniforms[2] = AT[0];
+        uniforms[3] = AT[1];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+            push[4 + 2 * c] = g;
+        }
+        let grid = Grid {
+            groups: [2, 1, 1],
+            local: [32, 32, 1],
+            limit: None,
+        };
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        Ok::<_, String>(device.writes)
+    };
+    let mesa = writes(BLIT).unwrap();
+    assert_eq!(mesa.len(), 24 * 22);
+    assert_eq!(
+        writes(&BLIT.replace(AT_R1L, "b1808480024a00000a00")),
+        Ok(mesa)
+    );
+    let why = writes(&BLIT.replace(AT_R1L, "b1828480024a00000a00")).unwrap_err();
+    assert!(why.contains("not a known constant"), "{why}");
 }
 
 /// GZ28n: the blit of a half-float texture, as the guest's Mesa wrote it

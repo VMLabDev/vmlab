@@ -778,6 +778,21 @@ fn texture_refusals() {
     assert!(decode_texture(&b).unwrap_err().contains("extended"));
 }
 
+/// G513 of macos-m1 (card #3046), mark TR: the depth of a single 2D image is
+/// not read, for the guest's Metal leaves the count of the layers of an array
+/// there in a view of one of them. The depth starts at bit 110 and holds one
+/// less than the count, as in `texture_by_hand`. That of a 1D image is refused.
+#[test]
+fn a_single_image_has_one_layer_whatever_its_depth() {
+    let base = texture(shape(Tiling::Gpu, RGBA8, 64, 64), Dimension::D2);
+    let mut raw = encode_texture(&base);
+    super::cmdbuf::set_bits(&mut raw, 110, 14, 63);
+    assert_eq!(decode_texture(&raw), Ok(base));
+    super::cmdbuf::set_bits(&mut raw, 0, 4, 0);
+    let why = decode_texture(&raw).unwrap_err();
+    assert!(why.contains("a single image of depth 64"), "{why}");
+}
+
 /// A descriptor of our own of a texture of two planes (G52, card #2943),
 /// 16 by 6: the first plane at `first` with a stride of 32, the second at
 /// `second` with one of 48, channels as the 24 launches of card #2943

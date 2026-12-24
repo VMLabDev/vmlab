@@ -1280,6 +1280,21 @@ pub fn check_views(h: &HostSampler, plain_2d: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The host sampler `h` for the views that the module samples through its
+/// sampler `s` ([`check_views`]). G523 (card #3046): where the module divides
+/// the coordinates by the size of the view, it is the same sampler of
+/// normalised ones.
+pub fn of_views(
+    h: HostSampler,
+    s: &vmlab_hv_agx::translate::Sampler,
+) -> Result<HostSampler, String> {
+    let h = HostSampler {
+        unnormalised: h.unnormalised && !s.divided,
+        ..h
+    };
+    check_views(&h, s.plain_2d).map(|()| h)
+}
+
 /// The host sampler of `s`, whose custom border words are `border`, for
 /// textures of `class`; `pair` is the one texture the shader samples, which a
 /// custom border is packed for.

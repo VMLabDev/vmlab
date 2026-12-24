@@ -661,6 +661,20 @@ fn a_sampler_of_unnormalised_coordinates_is_refused_on_an_array_a_cube_and_3d() 
         let found = vmlab_hv_agx::isa::DIM.iter().find(|(_, n)| *n == name);
         found.unwrap().0 as u8
     };
+    // G523 (card #3046): with the coordinates divided by the module, the same
+    // sampler of normalised ones takes every view.
+    let divided = vmlab_hv_agx::translate::Sampler {
+        divided: true,
+        ..sampler_of(&[dim("3d")])
+    };
+    let h = super::sampling::of_views(pixel, &divided).unwrap();
+    assert_eq!(
+        h,
+        super::sampling::HostSampler {
+            unnormalised: false,
+            ..pixel
+        }
+    );
     let flat = sampler_of(&[dim("2d")]);
     assert!(flat.plain_2d);
     check_views(&pixel, flat.plain_2d).unwrap();
