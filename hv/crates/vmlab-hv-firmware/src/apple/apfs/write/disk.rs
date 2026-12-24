@@ -262,8 +262,8 @@ pub struct BootVolume {
     /// none.
     pub auth: Result<RootAuth, String>,
     /// The SHA-384 of the board's cryptex ticket ([`BOARD_TICKET`]) in the
-    /// group's directory of the Preboot volume, or why a ticket that is
-    /// there gives none; `None` for a disk without the ticket (card #3100).
+    /// group's directory of the Preboot volume, or why the search or read
+    /// failed. `None` for a disk without the ticket (card #3100).
     pub ticket: Option<Result<[u8; TICKET_HASH], String>>,
 }
 
@@ -375,6 +375,21 @@ fn root_auth(c: &Container<'_>, system: &Volume, volumes: &[Volume]) -> Result<R
     })
 }
 
+/// A dangling directory entry would otherwise look like an empty folder.
+fn ticket_inode(c: &Container<'_>, pre: &Volume, path: &str) -> Result<Option<u64>, String> {
+    let mut dir = pre.root_dir(c);
+    for part in path.split('/') {
+        if !pre.inode(c, dir)?.is_dir() {
+            return Err("expected a directory".into());
+        }
+        let Some(id) = pre.find_child(c, dir, part)? else {
+            return Ok(None);
+        };
+        dir = id;
+    }
+    Ok(Some(dir))
+}
+
 /// [`BootVolume::ticket`]: the hash of the ticket file of the volume group
 /// `group`, computed from the file.
 fn board_ticket(
@@ -383,53 +398,75 @@ fn board_ticket(
     group: [u8; 16],
 ) -> Option<Result<[u8; TICKET_HASH], String>> {
     let path = format!("{}/{BOARD_TICKET}", group_dir(group));
-    let (pre, id) = volumes
+    // Keep searching other Preboot volumes. The VMM logs the error once,
+    // so never pass through reader errors that can include the group name.
+    let mut failure = None;
+    for pre in volumes
         .iter()
         .filter(|v| v.sb.role == APFS_VOL_ROLE_PREBOOT)
-        .find_map(|pre| Some((pre, pre.lookup(c, &path).ok()?)))?;
-    Some(pre.read_file(c, id).and_then(|file| {
-        if file.is_empty() {
-            return Err("the ticket file is empty".into());
+    {
+        match ticket_inode(c, pre, &path) {
+            Ok(None) => continue,
+            Err(_) => failure = Some(Err("cannot read a Preboot directory".into())),
+            Ok(Some(id)) => {
+                return Some(match pre.read_file(c, id) {
+                    Err(_) => Err("cannot read the Preboot ticket file".into()),
+                    Ok(file) if file.is_empty() => Err("the ticket file is empty".into()),
+                    Ok(file) => Ok(Sha384::digest(&file).into()),
+                });
+            }
         }
-        Ok(Sha384::digest(&file).into())
-    }))
+    }
+    failure
 }
 
 /// The byte offset of `apfs_vol_uuid` in a volume superblock (pages 51 and
 /// 52 of the reference).
 const VOL_UUID: std::ops::Range<usize> = 240..256;
 
+/// An empty disk is routine. A volume that cannot be opened needs a
+/// warning, without passing on any identifiers from the reader.
+#[derive(Debug, thiserror::Error)]
+pub enum BootVolumeError {
+    #[error("{0}")]
+    NoRoot(String),
+    #[error("cannot read an APFS volume")]
+    UnreadableVolume,
+}
+
 /// The system volume of the disk in `src`, a raw container or a disk with
 /// one APFS partition: the one volume of the system role, as the composer
 /// keeps one. A disk with no container, or with none or several volumes
 /// of that role, is refused by name.
-pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
-    let (offset, len) = locate(src)?;
+pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, BootVolumeError> {
+    use BootVolumeError::{NoRoot, UnreadableVolume};
+
+    let (offset, len) = locate(src).map_err(NoRoot)?;
     let part = Window {
         inner: src,
         offset,
         len,
     };
-    let c = Container::open(&part)?;
+    let c = Container::open(&part).map_err(|_| UnreadableVolume)?;
     let mut all = Vec::new();
-    for v in rvolume::volumes(&c)? {
-        all.push(v?);
+    for v in rvolume::volumes(&c).map_err(|_| UnreadableVolume)? {
+        all.push(v.map_err(|_| UnreadableVolume)?);
     }
     let systems: Vec<&Volume> = all
         .iter()
         .filter(|v| v.sb.role == APFS_VOL_ROLE_SYSTEM)
         .collect();
     let [system] = systems.as_slice() else {
-        return Err(format!(
+        return Err(NoRoot(format!(
             "the container has {} volumes of the system role, and a boot names one",
             systems.len()
-        ));
+        )));
     };
-    let block = c.block(system.addr)?;
+    let block = c.block(system.addr).map_err(|_| UnreadableVolume)?;
     let uuid = block
         .get(VOL_UUID)
         .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-        .ok_or("the superblock of the system volume is short")?;
+        .ok_or(UnreadableVolume)?;
     let group = system.sb.volume_group_id;
     let group = (group != [0; 16]).then_some(group);
     Ok(BootVolume {

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha384};
 
 use super::super::super::testing as apple_testing;
 use super::super::super::{boot_set, im4p};
+use super::super::btree;
 use super::super::check;
 use super::super::container::Container;
 use super::super::testing::{self, HELLO};
@@ -23,9 +24,9 @@ use super::content::{
     LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
-    ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR,
-    SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
+    BLOB_HEADER, BLOB_SLOT, BootVolumeError, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME,
+    ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME,
+    SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
     root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
@@ -619,14 +620,87 @@ fn a_disk_with_a_board_ticket_gives_the_hash_of_the_file() {
             });
             files.insert("ticket".to_string(), ticket);
         }
-        let d = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
-        boot_volume(&d).unwrap().ticket
+        compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap()
     };
     let ticket = bytes("ticket", 9000);
     let hash: [u8; TICKET_HASH] = Sha384::digest(&ticket).into();
-    assert_eq!(of(Some(ticket)), Some(Ok(hash)));
-    assert_eq!(of(None), None);
-    assert!(of(Some(Vec::new())).unwrap().unwrap_err().contains("empty"));
+    let disk = of(Some(ticket));
+    assert_eq!(boot_volume(&disk).unwrap().ticket, Some(Ok(hash)));
+    assert_eq!(boot_volume(&of(None)).unwrap().ticket, None);
+    let empty = boot_volume(&of(Some(Vec::new()))).unwrap();
+    assert!(empty.ticket.unwrap().unwrap_err().contains("empty"));
+}
+
+#[test]
+fn damaged_preboot_nodes_do_not_hide_a_ticket() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let mut i = inputs(&user, &agent);
+    let mut files = files();
+    let (folder, name) = BOARD_TICKET.rsplit_once('/').unwrap();
+    files.insert("ticket".into(), b"made up".to_vec());
+    i.boot_objects.push(BootObject {
+        path: BOARD_TICKET.into(),
+        source: "ticket".into(),
+    });
+    // Enough siblings to split the directory across several leaves.
+    for n in 0..128 {
+        i.boot_objects.push(BootObject {
+            path: format!("{folder}/sibling-{n}"),
+            source: "ticket".into(),
+        });
+    }
+    let mut disk = compose(&i, &mut |n| Ok(files.get(n).cloned())).unwrap();
+    assert!(boot_volume(&disk).unwrap().ticket.unwrap().is_ok());
+    let part = partition(&disk, disk.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    let (addr, root) = pre.fs_root(&c).unwrap();
+    let load = pre.fs_loader(&c, &root);
+    let mut leaf = None;
+    let suffix = format!("{name}\0");
+    btree::walk(addr, root, &*load, &mut |visit| {
+        let names_ticket = |e: &btree::Entry| e.key.ends_with(suffix.as_bytes());
+        if visit.node.level == 0 && visit.entries.iter().any(names_ticket) {
+            leaf = Some(visit.addr);
+        }
+        Ok(())
+    })
+    .unwrap();
+    drop(load);
+    let leaf = leaf.unwrap();
+    assert_ne!(addr, leaf);
+    let bs = u64::from(c.block_size);
+    let warning = Some(Err("cannot read a Preboot directory".to_string()));
+    // Damage only the checksum so that the node would still parse.
+    for block in [addr, leaf] {
+        disk.container.image.piece_mut(block * bs).unwrap()[0] ^= 1;
+        assert_eq!(boot_volume(&disk).unwrap().ticket, warning);
+        disk.container.image.piece_mut(block * bs).unwrap()[0] ^= 1;
+    }
+    disk.container.image.piece_mut(leaf * bs).unwrap().fill(0);
+    assert_eq!(boot_volume(&disk).unwrap().ticket, warning);
+}
+
+#[test]
+fn an_unreadable_preboot_superblock_needs_a_warning() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut disk = compose(&inputs(&user, &agent), &mut |n| Ok(files.get(n).cloned())).unwrap();
+    let part = partition(&disk, disk.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    let offset = pre.addr * u64::from(c.block_size);
+    disk.container.image.piece_mut(offset).unwrap()[0] ^= 1;
+    assert!(matches!(
+        boot_volume(&disk),
+        Err(BootVolumeError::UnreadableVolume)
+    ));
 }
 
 /// Card #3100 (FB17): the disk has the two cryptexes with their root hash
@@ -704,7 +778,9 @@ fn a_disk_holds_the_cryptexes_with_the_ticket_as_an_install_does() {
 /// the refusal names what was looked for.
 #[test]
 fn a_disk_without_a_container_has_no_boot_volume() {
-    let err = boot_volume(&vec![0u8; 1 << 20]).unwrap_err();
+    let BootVolumeError::NoRoot(err) = boot_volume(&vec![0u8; 1 << 20]).unwrap_err() else {
+        panic!("an empty disk needs no warning");
+    };
     assert!(
         err.contains("neither an APFS container nor a disk"),
         "{err}"
