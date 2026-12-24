@@ -1051,6 +1051,13 @@ impl VmShared {
         }
         self.wait_quiesced(timeout)
             .map_err(|e| format!("pausing for a snapshot: {e}"))?;
+        // The system counter of a sleeping Apple M1 goes on (card #3118):
+        // it stands still for the snapshot.
+        if was == RunState::Suspended
+            && let Some(virt) = self.virt.get()
+        {
+            virt.clock_running(false);
+        }
         Ok(was)
     }
 
@@ -1083,6 +1090,11 @@ impl VmShared {
                 }
             }
             _ => {}
+        }
+        if self.status() == RunState::Suspended
+            && let Some(virt) = self.virt.get()
+        {
+            virt.clock_sleeps();
         }
     }
 
@@ -1178,7 +1190,7 @@ impl VmShared {
         }
         *state = RunState::Suspended;
         drop(state);
-        self.clock_running(false);
+        self.clock_sleeps();
         self.kick_all();
         self.state_cv.notify_all();
         self.emit(Event::Suspend);
@@ -1586,9 +1598,19 @@ impl VmShared {
         matches!(id, 0x1000_1af4 | 0x1001_1af4 | 0x1003_1af4)
     }
 
+    /// The guest sleeps: every clock of the machine stops, but what the
+    /// sleep of an Apple M1 keeps on.
+    fn clock_sleeps(&self) {
+        self.clock_running_with(false, crate::virt::Virt::clock_sleeps);
+    }
+
     fn clock_running(&self, running: bool) {
+        self.clock_running_with(running, |virt| virt.clock_running(running));
+    }
+
+    fn clock_running_with(&self, running: bool, virt_clock: impl FnOnce(&crate::virt::Virt)) {
         if let Some(virt) = self.virt.get() {
-            virt.clock_running(running);
+            virt_clock(virt);
         }
         if let Some(riscv) = self.riscv.get() {
             riscv.clock_running(running);
