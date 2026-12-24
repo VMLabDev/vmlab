@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 
+use sha2::{Digest, Sha384};
+
 use super::super::super::testing as apple_testing;
 use super::super::super::{boot_set, im4p};
 use super::super::check;
