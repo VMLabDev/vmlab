@@ -1335,6 +1335,24 @@ impl Builder {
         result
     }
 
+    /// Zeros in the aligned block of `ZERO_BYTES` bytes that holds
+    /// `address`: `DC ZVA`. The event is a store of that size, whose value
+    /// is the word 0.
+    pub fn zero_block(&mut self, address: ScalarId) {
+        let value = self.imm(64, 0);
+        let error = self.abort_exit();
+        self.block.events.push(Event::WriteMemory {
+            address,
+            value,
+            bytes: vmlab_hv_tcg_jit::ZERO_BYTES,
+            exclusive: false,
+            result: None,
+            error,
+            // As for a store.
+            invalidated: error,
+        });
+    }
+
     fn write_event(
         &mut self,
         address: ScalarId,

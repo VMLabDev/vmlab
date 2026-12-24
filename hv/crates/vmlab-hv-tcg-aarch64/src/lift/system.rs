@@ -22,6 +22,7 @@
 
 use super::Lifted;
 use super::builder::{Builder, Flags, PstateField, Trap};
+use crate::asked::DC_ZVA;
 use crate::exception::Exception;
 use crate::generated::decode::{
     CRmSystemI, ExceptionGeneration, HintI, MRSI, MSRI, MSRpstateImm0_15, Record, UDFType,
@@ -296,12 +297,19 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
 
 /// `SYS` and `SYSL`: the cache, TLB and address translation operations
 /// (card C8). The loop runs each: it can fault, trap, write memory or drop
-/// translations.
+/// translations. But `DC ZVA` is a store of the block where the context
+/// lets it run (`Context::zva`, card #3123).
 pub fn sys(b: &mut Builder, op1: u32, cn: u32, cm: u32, op2: u32, rt: u32, read: bool) -> Lifted {
+    let encoding = (op1 << 11 | cn << 7 | cm << 3 | op2) as u16;
+    if encoding == DC_ZVA && !read && b.context().zva {
+        let address = b.x(rt, 64);
+        b.zero_block(address);
+        return Lifted::Next;
+    }
     trap(
         b,
         Trap::Sys {
-            encoding: (op1 << 11 | cn << 7 | cm << 3 | op2) as u16,
+            encoding,
             rt: rt as u8,
             read,
         },

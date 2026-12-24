@@ -153,6 +153,10 @@ impl Registers {
     }
 }
 
+/// The bytes that `Code::Zero` clears: an aligned block, which is in one
+/// page.
+pub const ZERO_BYTES: u8 = 64;
+
 /// The argument registers of the System V convention, in order.
 const ARGUMENT_REGISTERS: [Reg; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 
@@ -563,6 +567,11 @@ fn uses_of(op: &Op, generics: &[Generic], shape: &Shape, out: &mut Vec<Slot>) ->
             leave(out, op.imm)?;
             writes = out.len();
         }
+        Code::Zero => {
+            out.push(op.a);
+            leave(out, op.imm)?;
+            writes = out.len();
+        }
         // Two words from `dst` on, and from `b` (low) and `dst` (high).
         Code::LoadPair => {
             let high = op.dst.checked_add(1)?;
@@ -856,13 +865,16 @@ fn folds(
         // store, not its leave (whose stub would want it in the frame), and
         // not the result of a load.
         let leave = shape.leaves.get(access.imm as usize);
+        // `Code::Zero` reads its address alone, and has the word 0 as `b` and
+        // `dst`.
         let is_store = matches!(
             access.code,
             Code::Store1 | Code::Store2 | Code::Store4 | Code::Store8 | Code::StorePair
         );
+        let zero = access.code == Code::Zero;
         if access.a != word
             || (is_store && access.b == word)
-            || (!is_store && access.dst == word)
+            || (!is_store && !zero && access.dst == word)
             || (access.code == Code::StorePair && access.dst == word)
             || (access.code == Code::LoadPair && access.dst.wrapping_add(1) == word)
             || leave.is_none_or(|leave| leave.contains(&word))
@@ -1782,7 +1794,9 @@ impl Emitter<'_> {
     /// result in `dst` and the word after it, the value in `b` (low) and
     /// `dst` (high). It hits where its 16 bytes are in one page, and it is
     /// two accesses of 8 bytes of the host. A load of one word that is read
-    /// later loads straight into the register of its word.
+    /// later loads straight into the register of its word. `Code::Zero`
+    /// clears the aligned block of its address, and its stub, its miss and
+    /// its log take the address as the block gave it (card #3123).
     fn access(
         &mut self,
         index: usize,
@@ -1807,7 +1821,9 @@ impl Emitter<'_> {
             }
             None => Address::Word(self.value(op.a, at)),
         };
-        let value = store.then(|| self.value(op.b, at));
+        // The zeroed block: no value, and the aligned block of the address.
+        let zero = op.code == Code::Zero;
+        let value = (store && !zero).then(|| self.value(op.b, at));
         let high = (store && pair).then(|| self.value(op.dst, at));
         // The register of the result of a load of one word.
         let result = if !store && !pair && self.next_use(op.dst, at).is_some() {
@@ -1838,7 +1854,8 @@ impl Emitter<'_> {
         // The entry is at the place of the page of the first byte, so a tag
         // that equals the page of the last byte is also the page of the
         // first: an access that crosses into the next page misses.
-        if bytes > 1 {
+        // The block of `Code::Zero` is inside the page of its address.
+        if bytes > 1 && !zero {
             self.asm.lea(RDX, RAX, i32::from(bytes) - 1);
         } else {
             self.asm.mov(RDX, Rm::Reg(RAX));
@@ -1846,9 +1863,19 @@ impl Emitter<'_> {
         self.asm.alu_imm(Alu::And, Rm::Reg(RDX), !0xfff);
         self.asm.alu(Alu::Cmp, RDX, Rm::Mem(RCX, TAG));
         self.asm.jcc(Cond::Ne, miss);
+        if zero {
+            self.asm
+                .alu_imm(Alu::And, Rm::Reg(RAX), -i32::from(ZERO_BYTES));
+        }
         self.asm.alu(Alu::Add, RAX, Rm::Mem(RCX, ADDEND));
-        if let Some(value) = value {
-            let parts = [Some((0, value)), high.map(|high| (8, high))];
+        if zero {
+            self.asm.xor32(RDX, RDX);
+            for offset in (0..i32::from(ZERO_BYTES)).step_by(8) {
+                self.asm.store_sized(Rm::Mem(RAX, offset), RDX, 8);
+            }
+        }
+        if store {
+            let parts = [value.map(|value| (0, value)), high.map(|high| (8, high))];
             for (offset, part) in parts.into_iter().flatten() {
                 let source = match part {
                     Val::Reg(reg) => reg,
@@ -1875,6 +1902,8 @@ impl Emitter<'_> {
             if logged {
                 if pair {
                     self.home_all(&[op.a, op.b, op.dst]);
+                } else if zero {
+                    self.home_all(&[op.a]);
                 } else {
                     self.home_all(&[op.a, op.b]);
                 }
@@ -2840,6 +2869,7 @@ fn inline_access(op: &Op, memory: Memory) -> Option<(u8, bool)> {
         Code::Store8 => (8, true),
         Code::LoadPair => (16, false),
         Code::StorePair => (16, true),
+        Code::Zero => (ZERO_BYTES, true),
         _ => return None,
     };
     Some((bytes, store))

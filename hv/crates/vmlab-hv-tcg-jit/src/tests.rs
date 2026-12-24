@@ -41,6 +41,7 @@ fn access_size(code: Code) -> Option<(u8, bool)> {
         Code::Store8 => (8, true),
         Code::LoadPair => (16, false),
         Code::StorePair => (16, true),
+        Code::Zero => (ZERO_BYTES, true),
         _ => return None,
     })
 }
@@ -49,10 +50,18 @@ fn access_size(code: Code) -> Option<(u8, bool)> {
 /// it, and the access leaves the block.
 fn access(op: &Op, frame: &mut [u64], ram: &mut [u8]) -> bool {
     let (bytes, store) = access_size(op.code).expect("an access");
-    let Some(offset) = offset_of(frame[usize::from(op.a)], bytes) else {
+    let mut address = frame[usize::from(op.a)];
+    if op.code == Code::Zero {
+        address &= !63;
+    }
+    let Some(offset) = offset_of(address, bytes) else {
         return false;
     };
     let part = &mut ram[offset..offset + usize::from(bytes)];
+    if op.code == Code::Zero {
+        part.fill(0);
+        return true;
+    }
     if bytes == 16 {
         // A pair: the result in `dst` and the word after it, the value in
         // `b` (low) and `dst` (high).
@@ -275,6 +284,10 @@ unsafe extern "sysv64" fn thunk(env: *mut c_void, index: u64, _block: *mut c_voi
                 assert!(store);
                 assert_eq!(offset_of(va, bytes).map(|at| at / 4096), Some(WATCHED_PAGE));
                 env.watched += 1;
+                return 0;
+            }
+            LOGGED if op.code == Code::Zero => {
+                env.logged.push((va, bytes, 0, store));
                 return 0;
             }
             LOGGED => {
@@ -2702,6 +2715,55 @@ fn an_access_with_the_rights_of_the_lower_level_looks_up_the_user_tables() {
     // The plain access reads the tables of the block, not the user ones.
     let tables = [upper[0], upper[1], lower[0], lower[1]];
     assert_eq!(run(&mut jit, &plain, &mut ram, tables), (DONE, 2, 2, 0));
+}
+
+/// `Code::Zero` clears the aligned block of 64 bytes of its address, and no
+/// other byte: inline where the page hits, also for an address in the last
+/// bytes of the page, and through the thunk where it misses (card #3123).
+/// A watched page asks the thunk once after the write, and a CPU that keeps
+/// its accesses is told of each.
+#[test]
+fn a_zeroed_block_is_inline_where_its_page_hits() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let page = RAM + 4096 * WATCHED_PAGE as u64;
+    for (address, memory, watched) in [
+        (RAM + 0x1040, Memory::Inline, 0),
+        (RAM + 0x1fff, Memory::Inline, 0),
+        (page + 0x47, Memory::Inline, 1),
+        (RAM + 0x1081, Memory::Logged, 0),
+    ] {
+        let zero = Op {
+            code: Code::Zero,
+            aux: 0,
+            dst: 0,
+            a: 1,
+            b: 0,
+            imm: 0,
+        };
+        let block = access_block(vec![zero], vec![0, address], 1, memory);
+        let start = pattern(&mut Random(9));
+        let mut expected = start.clone();
+        let at = ((address - RAM) & !63) as usize;
+        expected[at..at + 64].fill(0);
+        let ops = block.ops.clone();
+        let empty = tlb::EMPTY_TABLE.as_ptr();
+        let mut ram = start.clone();
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, empty, empty);
+        assert_eq!(ran, (DONE, 1, 1, 0), "{address:#x}: a miss");
+        assert!(ram == expected, "{address:#x}: a miss");
+        let mut ram = start;
+        let offset = (address - RAM) as usize & !0xfff;
+        let watch = AtomicU32::new(watched);
+        let watch_at = &watch as *const AtomicU32 as usize;
+        let host = ram.as_ptr() as usize + offset;
+        let mut tlb = FastTlb::new();
+        tlb.fill(1, true, address, host, watch_at, offset as u64, 12, false);
+        let writes = tlb.table(1, true);
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, empty, writes);
+        let asked = u64::from(watched) + u64::from(memory == Memory::Logged);
+        assert_eq!(ran, (DONE, asked, 0, watched.into()), "{address:#x}: a hit");
+        assert!(ram == expected, "{address:#x}: a hit");
+    }
 }
 
 #[test]

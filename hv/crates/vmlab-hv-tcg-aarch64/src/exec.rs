@@ -1237,8 +1237,14 @@ impl Side {
     }
 
     /// `DC ZVA`: zeros in the block of `ZERO_BLOCK` bytes that holds
-    /// `address`.
-    fn zero<M: Memory>(&mut self, memory: &mut M, address: u64, user: bool) -> Result<(), Fault> {
+    /// `address`. `single` as for `store`.
+    fn zero<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        address: u64,
+        user: bool,
+        single: bool,
+    ) -> Result<(), Unstored> {
         let base = address & !(ZERO_BLOCK as u64 - 1);
         // The block is aligned to its size, so it is in one page. A fault
         // names the address that the instruction gave, as QEMU's does.
@@ -1249,6 +1255,9 @@ impl Side {
                     host => host,
                 })?;
         let code = self.is_code(spot, 1);
+        if code && !single {
+            return Err(Unstored::Retry);
+        }
         // An external abort names the first byte of the block.
         memory
             .write(spot.first, &[0u8; ZERO_BLOCK])
@@ -1259,17 +1268,15 @@ impl Side {
             self.unmark_code(spot.first);
         }
         self.tell_code(memory);
-        if let Some(log) = &mut self.log {
-            for half in 0..ZERO_BLOCK / 16 {
-                log.push(Access {
-                    address: base + 16 * half as u64,
-                    bytes: 16,
-                    value: 0,
-                    write: true,
-                });
-            }
-        }
+        self.log_zero(address);
         Ok(())
+    }
+
+    /// The zeroed block of `address` in the log: four stores of 16 bytes.
+    fn log_zero(&mut self, address: u64) {
+        if let Some(log) = &mut self.log {
+            log.extend(zero_accesses(address));
+        }
     }
 
     /// Whether the store wrote, and whether it reports success. The two are
@@ -2359,6 +2366,7 @@ fn compile_with(
                     (4, false) => Code::Store4,
                     (8, false) => Code::Store8,
                     (16, false) => Code::StorePair,
+                    (jit::ZERO_BYTES, false) => Code::Zero,
                     _ => Code::Access,
                 };
                 let at = lowering.word(*address);
@@ -2380,6 +2388,8 @@ fn compile_with(
                         exit: leave,
                     });
                     lowering.effect(code, 0, 0, 0, 0, index.into());
+                } else if code == Code::Zero {
+                    lowering.effect(code, mode, 0, at, 0, leave.into());
                 } else if code == Code::StorePair {
                     // The low word in `b`, the high one in `dst`.
                     let (low, high) = pair.unwrap_or_else(|| {
@@ -2725,6 +2735,39 @@ fn store_pair<M: Memory>(
     Ok(())
 }
 
+/// `DC ZVA` in a block (card #3123): the zeroed block of the address in
+/// `a`.
+#[inline(never)]
+fn zero_block<M: Memory>(
+    op: &Op,
+    frame: &[u64],
+    memory: &mut M,
+    side: &mut Side,
+    single: bool,
+) -> Result<(), (u32, Failed)> {
+    let at = frame[usize::from(op.a)];
+    let user = side.user;
+    side.zero(memory, at, user, single)
+        .map_err(|refused| (op.imm as u32, Failed::store(refused)))?;
+    // Compiled code clears the next block of the page inline.
+    side.fill_fast_after(at & !(ZERO_BLOCK as u64 - 1), 8, Kind::Write, user);
+    Ok(())
+}
+
+// The block of `Code::Zero` is that of `DC ZVA`.
+const _: () = assert!(jit::ZERO_BYTES as usize == ZERO_BLOCK);
+
+/// The accesses that the log keeps of a zeroed block, by its address.
+fn zero_accesses(address: u64) -> impl Iterator<Item = Access> {
+    let base = address & !(ZERO_BLOCK as u64 - 1);
+    (0..ZERO_BLOCK as u64 / 16).map(move |part| Access {
+        address: base + 16 * part,
+        bytes: 16,
+        value: 0,
+        write: true,
+    })
+}
+
 /// A store of the low `N` bytes, 1 to 8, of one word.
 #[inline(always)]
 fn store<M: Memory, const N: usize>(
@@ -2854,6 +2897,7 @@ impl Compiled {
             Code::Store8 => store::<M, 8>(op, frame, memory, side, single),
             Code::LoadPair => load_pair(op, frame, memory, side),
             Code::StorePair => store_pair(op, frame, memory, side, single),
+            Code::Zero => zero_block(op, frame, memory, side, single),
             Code::Access => Self::access(accesses[op.imm as usize], frame, memory, side, single),
             Code::Call => {
                 Self::call(&calls[op.imm as usize], frame, state);
@@ -3724,6 +3768,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         Code::Load2 | Code::Store2 => 2,
         Code::Load4 | Code::Store4 => 4,
         Code::LoadPair | Code::StorePair => 16,
+        Code::Zero => jit::ZERO_BYTES,
         _ => 8,
     };
     match request {
@@ -3732,8 +3777,11 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         jit::WATCHED => {
             // An inlined store into a page whose watch word it found odd
             // after its write: the stamps move, as `store` moves them.
-            let at = frame[usize::from(op.a)];
             let bytes = bytes();
+            let mut at = frame[usize::from(op.a)];
+            if op.code == Code::Zero {
+                at &= !(ZERO_BLOCK as u64 - 1);
+            }
             // An unprivileged store hit in the EL0 table (card #1221).
             let level = usize::from(!env.side.user && op.aux & UNPRIVILEGED == 0);
             // A pair hits as an access of 8 bytes in one page.
@@ -3761,6 +3809,10 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         }
         jit::LOGGED => {
             // A hit of a block compiled for a CPU that keeps its accesses.
+            if op.code == Code::Zero {
+                env.side.log_zero(frame[usize::from(op.a)]);
+                return 0;
+            }
             let bytes = bytes();
             let write = matches!(
                 op.code,
@@ -4071,6 +4123,8 @@ impl Replay {
                 16,
                 u128::from(frame[usize::from(op.b)]) | u128::from(frame[usize::from(op.dst)]) << 64,
             ),
+            Code::Zero => zero_accesses(frame[usize::from(op.a)])
+                .try_for_each(|part| self.store(exit, part.address, part.bytes, part.value)),
             Code::Access => match accesses[op.imm as usize] {
                 Access16::Read {
                     address,
@@ -4440,6 +4494,7 @@ fn context_key(context: Context) -> u64 {
         | u64::from(context.guest) << 28
         | u64::from(context.sprr) << 29
         | u64::from(context.gxf) << 30
+        | u64::from(context.zva) << 31
 }
 
 /// The chaining of a CPU: whether it is on, the link that the next block
@@ -8227,12 +8282,15 @@ fn operation<M: Memory>(
         (3, 7, 4, 1) => Some(if el0 && sctlr & sctlr::DZE == 0 {
             Err(trapped)
         } else {
-            match side.zero(memory, value, el0) {
-                Ok(()) => Ok(()),
-                Err(Fault::Abort(fault, address)) => {
-                    Err(Exception::of_data_fault(fault, true, false, address))
-                }
-                Err(Fault::Host(message)) => return Err(Stop::Host(message)),
+            // The instruction runs alone, so its store is made.
+            match side.zero(memory, value, el0, true) {
+                Ok(()) | Err(Unstored::Retry) => Ok(()),
+                Err(Unstored::Fault(fault) | Unstored::ReadFault(fault)) => match fault {
+                    Fault::Abort(fault, address) => {
+                        Err(Exception::of_data_fault(fault, true, false, address))
+                    }
+                    Fault::Host(message) => return Err(Stop::Host(message)),
+                },
             }
         }),
         // AT S1E1R, S1E1W, S1E0R and S1E0W: the result is in PAR_EL1. And
@@ -9814,6 +9872,7 @@ mod tests {
                 | sysreg::HCR_TACR
                 | sysreg::HCR_TIDCP
                 | sysreg::HCR_TLOR
+                | sysreg::HCR_TDZ
                 | tge;
             set("HCR_EL2", sysreg::HCR_E2H | sysreg::HCR_RW | bits(traps));
             set("SCTLR_EL2", bits(user));
@@ -10034,6 +10093,173 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `dc zva, x<rt>`.
+    const fn dc_zva(rt: u32) -> u32 {
+        0xd50b_7420 | rt
+    }
+
+    /// Card #3123, G822: `DC ZVA` at EL0, EL1 and EL2, guarded and not, under
+    /// the bits that trap it clear, set and random, does in a block what the
+    /// loop does: the same memory, or the same exception. Its address is
+    /// inside the memory, where it has no alignment, and outside.
+    #[test]
+    fn a_dc_zva_in_a_block_clears_and_traps_as_the_loop_does() {
+        let mut random = register_random();
+        let (mut inside, mut trapped) = (0, 0);
+        for model in REGISTER_MODELS {
+            let top = if model.extensions.contains(Extensions::EL2) {
+                2
+            } else {
+                1
+            };
+            for el in 0..=top {
+                for round in 0..16 {
+                    for address in [BASE + 0x1a73, 0x1234_5678] {
+                        let mut state = register_state(model, el, round, &mut random);
+                        state.set_x(1, address);
+                        inside += u32::from(state.context.zva);
+                        let mut block = cpu(&[dc_zva(1)]);
+                        let mut looped = cpu(&[dc_zva(1)]);
+                        for cpu in [&mut block, &mut looped] {
+                            cpu.memory.write(BASE + 0x1a00, &[0xa5; 0x100]).unwrap();
+                            cpu.replace_state(state.clone());
+                        }
+                        block.step().unwrap();
+                        let trap = Trap::Sys {
+                            encoding: crate::asked::DC_ZVA,
+                            rt: 1,
+                            read: false,
+                        };
+                        looped.trap(BASE, trap).unwrap();
+                        block.state.retired = 0;
+                        let at = format!("{} at EL{el}, round {round}", model.name);
+                        assert_eq!(block.taken, looped.taken, "{at}");
+                        assert!(block.state == looped.state, "{at}: the states differ");
+                        let mut bytes = [[0u8; 0x100]; 2];
+                        for (cpu, bytes) in [&mut block, &mut looped].into_iter().zip(&mut bytes) {
+                            cpu.memory.read(BASE + 0x1a00, bytes).unwrap();
+                        }
+                        assert_eq!(bytes[0], bytes[1], "{at}");
+                        if !state.context.zva {
+                            trapped += 1;
+                            assert!(looped.taken.is_some(), "{at}: a trap");
+                            assert_eq!(bytes[0], [0xa5; 0x100], "{at}");
+                        } else if address > BASE {
+                            assert_eq!(looped.taken, None, "{at}");
+                            assert_eq!(bytes[0][0x40..0x80], [0; 0x40], "{at}");
+                            assert_eq!(bytes[0].iter().filter(|b| **b == 0).count(), 0x40);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(inside > 100 && trapped > 20, "{inside} and {trapped}");
+    }
+
+    /// Card #3123, G822: `DC ZVA` in a loop is one block of compiled code,
+    /// which asks the thunk for the first block of a page alone.
+    #[test]
+    fn compiled_code_clears_the_blocks_of_dc_zva_inline() {
+        use crate::oracle::jitdiff::Runner;
+        // dc zva, x1 ; add x1, x1, #64 ; subs x2, x2, #1 ; b.ne -12 ; b .
+        let words = [
+            dc_zva(1),
+            0x9101_0021,
+            0xf100_0442,
+            0x54ff_ffa1,
+            0x1400_0000,
+        ];
+        for runner in Runner::ALL {
+            let mut cpu = cpu(&words);
+            runner.apply(&mut cpu);
+            cpu.memory.write(BASE + 0x1000, &[0xa5; 0x1000]).unwrap();
+            cpu.state.set_x(1, BASE + 0x1047);
+            cpu.state.set_x(2, 60);
+            assert_eq!(cpu.run(400), Stop::Budget, "{runner:?}");
+            assert_eq!((cpu.state.x(1), cpu.state.x(2)), (BASE + 0x1f47, 0));
+            let mut page = [0u8; 0x1000];
+            cpu.memory.read(BASE + 0x1000, &mut page).unwrap();
+            for (at, byte) in page.iter().enumerate() {
+                let cleared = (0x40..0xf40).contains(&at);
+                assert_eq!(
+                    *byte,
+                    if cleared { 0 } else { 0xa5 },
+                    "{runner:?} at {at:#x}"
+                );
+            }
+            assert_eq!(cpu.taken, None);
+            let counts = cpu.jit_counts();
+            assert_eq!(counts.terminal_served.iter().sum::<u64>(), 0, "{runner:?}");
+            assert_eq!(counts.terminal_returns[8], 0, "{runner:?}");
+        }
+    }
+
+    /// Card #3123, G822: `DC ZVA` on a page that holds translated code still
+    /// drops that code, of another page and of the block that runs, also
+    /// where compiled code stored to the page before.
+    #[test]
+    fn a_dc_zva_over_translated_code_drops_it() {
+        use crate::oracle::jitdiff::Runner;
+        // dc zva, x7 ; mov x8, #20 ; blr x5 ; dc zva, x7 ; subs x8, x8, #1 ;
+        // b.ne -12 ; dc zva, x6 ; blr x5.
+        let words = [
+            dc_zva(7),
+            0xd280_0288,
+            0xd63f_00a0,
+            dc_zva(7),
+            0xf100_0508,
+            0x54ff_ffa1,
+            dc_zva(6),
+            0xd63f_00a0,
+        ];
+        for runner in Runner::ALL {
+            let mut cpu = with_vectors(&words);
+            runner.apply(&mut cpu);
+            // The handler: b .
+            handler(&mut cpu, &[0x1400_0000]);
+            // add x0, x0, #1 ; ret.
+            for (at, word) in [(0x1000, 0x9100_0400u32), (0x1004, 0xd65f_03c0)] {
+                cpu.memory.write(BASE + at, &word.to_le_bytes()).unwrap();
+            }
+            cpu.state.set_x(5, BASE + 0x1000);
+            cpu.state.set_x(6, BASE + 0x1020);
+            cpu.state.set_x(7, BASE + 0x1c00);
+            for _ in 0..200 {
+                cpu.run(1000);
+                if cpu.exceptions != 0 {
+                    break;
+                }
+            }
+            // The words are zero: undefined.
+            assert_eq!(cpu.state.x(0), 20, "{runner:?}");
+            assert_eq!(
+                cpu.state.system.regs[reg::ELR_EL1],
+                BASE + 0x1000,
+                "{runner:?}"
+            );
+            assert_eq!(cpu.state.system.regs[reg::ESR_EL1] >> 26, 0, "{runner:?}");
+        }
+        // The block that runs: its last words are zeroed by its first.
+        let mut words = vec![0xd503_201f; 20];
+        words[0] = dc_zva(6);
+        words[15] = 0x9100_0400;
+        words[16] = 0x9100_0400;
+        for runner in Runner::ALL {
+            let mut cpu = with_vectors(&words);
+            runner.apply(&mut cpu);
+            // The handler: b .
+            handler(&mut cpu, &[0x1400_0000]);
+            cpu.state.set_x(6, BASE + 0x40);
+            assert_eq!(cpu.run(60), Stop::Budget);
+            assert_eq!(cpu.state.x(0), 1, "{runner:?}");
+            assert_eq!(
+                cpu.state.system.regs[reg::ELR_EL1],
+                BASE + 0x40,
+                "{runner:?}"
+            );
         }
     }
 

@@ -211,6 +211,10 @@ pub struct Context {
     /// itself (`crate::stored`, card #3123).
     pub sprr: bool,
     pub gxf: bool,
+    /// `DC ZVA` runs at this level: SCTLR.DZE allows it at EL0, and in a
+    /// guest HCR_EL2.TDZ does not trap it. A block then clears the memory
+    /// itself (card #3123).
+    pub zva: bool,
 }
 
 impl Context {
@@ -331,6 +335,7 @@ impl State {
                 guest: false,
                 sprr: false,
                 gxf: false,
+                zva: false,
             },
             daif: 0xf,
             il: false,
@@ -405,6 +410,10 @@ impl State {
         let gxf = crate::gxf::present(self);
         self.context.sprr = gxf && self.gxf.sprr_on();
         self.context.gxf = gxf && self.gxf.gxf_on();
+        // The rule of `exec::operation` and `exec::hyp_traps_operation`.
+        let trapped = self.context.guest && self.system.regs[reg::HCR_EL2] & sysreg::HCR_TDZ != 0;
+        let allowed = self.context.el != 0 || sctlr & crate::sysreg::sctlr::DZE != 0;
+        self.context.zva = allowed && !trapped;
         self.refresh_pac();
     }
 
@@ -734,6 +743,7 @@ mod tests {
             guest: false,
             sprr: false,
             gxf: false,
+            zva: false,
         };
         assert_eq!(context(0).sp_slot(), slot::SP_EL0);
         assert_eq!(context(2).sp_slot(), slot::SP_EL2);

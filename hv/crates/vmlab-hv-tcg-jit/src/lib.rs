@@ -69,7 +69,7 @@ pub mod tlb;
 use asm::{Asm, R12, R13, R14, R15, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Rm};
 pub use emit::{
     Chain, Defect, Effect, FlagOperation, FlagTest, LazyCondition, Memory, Next, NextPc, Refused,
-    Registers, Shape, Side, StateAccess, add_flags, sub_flags,
+    Registers, Shape, Side, StateAccess, ZERO_BYTES, add_flags, sub_flags,
 };
 use links::{Link, LinkSet};
 use region::Region;
