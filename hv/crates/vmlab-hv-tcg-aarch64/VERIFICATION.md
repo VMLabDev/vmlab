@@ -5173,7 +5173,7 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
 - The line `hot code:` of each vCPU in the log gives the guest instructions
   compiled and the bytes of the hot code by its parts
   (`vmlab_hv_tcg_jit::HOT_PARTS`), with the switch or without.
-- On `apple-m1` a form that signs or checks a pointer calls a pure function
-  with its words in registers (`helpers::pauth::in_words`).
+- On `apple-m1` a form that signs or checks a pointer calls a pure helper
+  (`helpers::pauth::in_words`), which reads its words from the frame.
   `tests/apple_pauth_inline.rs` compares 28 forms with the general helper in the
   interpreter, in compiled code and under K3.
