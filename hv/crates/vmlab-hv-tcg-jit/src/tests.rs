@@ -1851,6 +1851,26 @@ fn a_miss_of_the_jump_cache_asks_the_thunk_and_goes_on_to_the_code_it_gives() {
 }
 
 #[test]
+fn the_hot_code_is_counted_by_its_parts() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let entry = Looping::new().compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let part = |name: &str| {
+        let at = HOT_PARTS.iter().position(|part| *part == name);
+        jit.stats.hot[at.expect("a part")]
+    };
+    assert_eq!(jit.stats.guest, 1);
+    // One `Add` and one output, and no access and no call.
+    for name in ["head", "one word", "write-back", "next PC", "jump cache"] {
+        assert!(part(name) > 0, "{name}: {:?}", jit.stats.hot);
+    }
+    for name in ["loads", "stores", "two words", "calls and guards"] {
+        assert_eq!(part(name), 0, "{name}: {:?}", jit.stats.hot);
+    }
+    // The rest of the code is the stubs.
+    assert!(jit.stats.hot.iter().sum::<u64>() < u64::from(entry.bytes));
+}
+
+#[test]
 fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
     let mut block = Looping::new();

@@ -109,6 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
          \"unlinks\": {}, \"fills\": {}, \"clears\": {}, \"tlb_accesses\": {}, \"tlb_misses\": {}, \
          \"fused\": {}, \"lazy\": {}, \"joins\": {}, \"side_exits\": {}, \
          \"linkable\": {}, \"crossing\": {}, \"padding\": {}, \
+         \"guest\": {}, \"hot\": {:?}, \
          \"x2\": {}, \"x3\": {}, \"x4\": {}, \"x5\": {}}}",
         instructions,
         cpu.translations,
@@ -138,6 +139,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         jit.linkable,
         jit.crossing,
         jit.padding,
+        jit.guest,
+        jit.hot,
         cpu.state.x(2),
         cpu.state.x(3),
         cpu.state.x(4),

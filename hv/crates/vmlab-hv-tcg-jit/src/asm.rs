@@ -245,6 +245,11 @@ impl Asm {
         self.hot.len() + self.cold.len()
     }
 
+    /// The bytes of the hot section.
+    pub fn hot_len(&self) -> usize {
+        self.hot.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

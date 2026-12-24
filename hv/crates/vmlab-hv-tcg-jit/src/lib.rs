@@ -544,7 +544,28 @@ pub struct Stats {
     pub linkable: u64,
     pub crossing: u64,
     pub padding: u64,
+    /// The guest instructions of the blocks compiled, and the bytes of their
+    /// hot code by `HOT_PARTS` (card #3133): the code without the stubs.
+    pub guest: u64,
+    pub hot: [u64; HOT_PARTS.len()],
 }
+
+/// The parts of the hot code of a block, as `Stats::hot` counts them: the
+/// head, the inline loads and stores, the operations of one word, those of
+/// two words, the calls and the guards, the outputs written to the state,
+/// the next PC with the jumps that can be linked, and the lookup in the jump
+/// cache.
+pub const HOT_PARTS: [&str; 9] = [
+    "head",
+    "loads",
+    "stores",
+    "one word",
+    "two words",
+    "calls and guards",
+    "write-back",
+    "next PC",
+    "jump cache",
+];
 
 /// Whether `VMLAB_HV_JIT_ALIGN` leaves the alignment of the jumps that can
 /// be linked on: `0`, `off` and `false` give the code as it was before card
@@ -1240,6 +1261,10 @@ impl Jit {
         }
         self.stats.linkable += labels.len() as u64;
         self.stats.padding += scratch.asm.padding() as u64;
+        self.stats.guest += u64::from(shape.instructions);
+        for (sum, bytes) in self.stats.hot.iter_mut().zip(scratch.hot) {
+            *sum += u64::from(bytes);
+        }
         self.stats.fused += fused;
         self.stats.lazy += lazy;
         Ok(Entry {

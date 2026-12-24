@@ -116,7 +116,7 @@ use vmlab_hv_tcg_ir::native::{
 };
 use vmlab_hv_tcg_jit as jit;
 /// A defect that a test puts into the JIT (`Cpu::seed_jit_defect`).
-pub use vmlab_hv_tcg_jit::Defect as JitDefect;
+pub use vmlab_hv_tcg_jit::{Defect as JitDefect, HOT_PARTS};
 
 /// The most instructions in one block.
 pub const BLOCK_INSTRUCTIONS: u32 = 64;
@@ -5162,6 +5162,10 @@ pub struct JitCounts {
     pub linkable: u64,
     pub crossing: u64,
     pub padding: u64,
+    /// The guest instructions of the blocks compiled, and the bytes of their
+    /// hot code by part (`jit::HOT_PARTS`, card #3133).
+    pub guest: u64,
+    pub hot: [u64; jit::HOT_PARTS.len()],
     /// The exits of compiled blocks to the next block (H5, H6): through a
     /// linked jump (`chained`), through a hit of the jump cache
     /// (`jump_hits`), and to the loop through a jump that is not linked
@@ -6265,6 +6269,8 @@ impl<M: Memory> Cpu<M> {
             counts.linkable = jit.stats.linkable;
             counts.crossing = jit.stats.crossing;
             counts.padding = jit.stats.padding;
+            counts.guest = jit.stats.guest;
+            counts.hot = jit.stats.hot;
             counts.links = jit.stats.links;
             counts.unlinks = jit.stats.unlinks;
             counts.fills = jit.stats.fills;

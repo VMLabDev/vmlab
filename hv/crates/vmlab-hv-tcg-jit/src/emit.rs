@@ -79,7 +79,7 @@ use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_JUMP_SALT, CONTEXT_READS,
     CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES,
-    Features, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL,
+    Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES, TERMINAL,
     VERIFY, WATCH_BITS, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
@@ -935,9 +935,31 @@ struct Emitter<'a> {
     /// it takes in (H8a), and the exits that chain: buffers of `Scratch`.
     all: Vec<Slot>,
     sites: Vec<(Label, Label)>,
+    /// The bytes of the hot code by `HOT_PARTS`.
+    hot: [u32; HOT_PARTS.len()],
+}
+
+/// The places of `HOT_PARTS`.
+#[derive(Clone, Copy)]
+enum Part {
+    Head,
+    Loads,
+    Stores,
+    OneWord,
+    TwoWords,
+    Calls,
+    WriteBack,
+    NextPc,
+    JumpCache,
 }
 
 impl Emitter<'_> {
+    /// The hot code since the last call of this is of `part`.
+    fn part(&mut self, part: Part) {
+        let before: u32 = self.hot.iter().sum();
+        self.hot[part as usize] += self.asm.hot_len() as u32 - before;
+    }
+
     fn frame(slot: Slot) -> Rm {
         Rm::Mem(R14, i32::from(slot) * 8)
     }
@@ -2652,6 +2674,7 @@ impl Emitter<'_> {
             self.load(RCX, value);
         }
         self.write_outputs();
+        self.part(Part::WriteBack);
         let Some(next) = next else {
             self.asm.xor32(RAX, RAX);
             self.asm.jmp_absolute(self.exit);
@@ -2741,6 +2764,7 @@ impl Emitter<'_> {
             self.asm.jmp_absolute(self.exit);
             return;
         }
+        self.part(Part::NextPc);
         // H6: the jump cache, by the PC in RAX.
         let miss = self.asm.label();
         self.asm.mov(RDX, Rm::Reg(RAX));
@@ -2780,6 +2804,7 @@ impl Emitter<'_> {
         self.asm.mov_imm(RAX, LOOKUP);
         self.asm.jmp_absolute(self.exit);
         self.asm.cold(false);
+        self.part(Part::JumpCache);
     }
 
     /// The constant values that the word `slot` can have at the end of
@@ -2979,6 +3004,8 @@ pub struct Scratch {
     /// into its address (card #1213).
     folded: Vec<Option<(Slot, Slot)>>,
     all: Vec<Slot>,
+    /// The bytes of the hot code of the last block by `HOT_PARTS`.
+    pub(crate) hot: [u32; HOT_PARTS.len()],
 }
 
 /// What `emit` knows of a block before its pass, into the buffers of
@@ -3147,6 +3174,7 @@ pub fn emit(
         lazy: 0,
         all: std::mem::take(&mut scratch.all),
         sites: std::mem::take(&mut scratch.sites),
+        hot: Default::default(),
     };
     let result = emitter.body(
         host_flags,
@@ -3169,6 +3197,7 @@ pub fn emit(
     scratch.cursor = emitter.cursor;
     scratch.all = emitter.all;
     scratch.sites = emitter.sites;
+    scratch.hot = emitter.hot;
     result.map(|()| (fused, lazy))
 }
 
@@ -3218,6 +3247,7 @@ impl Emitter<'_> {
             self.asm
                 .alu_imm(Alu::Add, Rm::Mem(R13, CONTEXT_ACCESSES), inlined);
         }
+        self.part(Part::Head);
         for (index, op) in shape.ops.iter().enumerate() {
             if skip[index] {
                 continue;
@@ -3234,23 +3264,30 @@ impl Emitter<'_> {
             };
             if let Some((bytes, store)) = inline_access(op, shape.memory) {
                 self.access(index, op, reads, bytes, store, folded[index]);
+                self.part(if store { Part::Stores } else { Part::Loads });
             } else if let Some(lazy) = lazy {
                 self.lazy_condition(index, lazy, reads);
+                self.part(Part::Calls);
             } else if op.code == Code::Generic {
                 if !self.generic(index, op, reads) {
                     self.effect(index, reads, writes);
                 }
+                self.part(Part::TwoWords);
             } else if op.code as u8 >= FIRST_EFFECT && op.code != Code::Guard {
                 self.effect(index, reads, writes);
+                self.part(Part::Calls);
             } else if op.code == Code::Guard {
                 self.guard(index, op, reads, fused[index]);
+                self.part(Part::Calls);
             } else if let (Code::Select, Some(fusion)) = (op.code, fused[index]) {
                 self.fused_select(index, op, reads, fusion);
             } else {
                 self.pure(index, op, reads)?;
             }
+            self.part(Part::OneWord);
         }
         self.outputs(slots, spans);
+        self.part(Part::NextPc);
         self.asm.align_cold();
         Ok(())
     }
