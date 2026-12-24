@@ -152,10 +152,7 @@ fn the_alarm_fires_once_at_its_second() {
     pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
     assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![fired]);
     pmic.bus_write(RTC_ALARM_CTRL, &[fired]);
-    assert_eq!(
-        pmic.bus_read(RTC_ALARM_CTRL, 1),
-        vec![RTC_ALARM_ENABLE | 1]
-    );
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![RTC_ALARM_ENABLE | 1]);
     assert!(pmic.alarm_fires());
 }
 

@@ -3074,50 +3074,84 @@ fn a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port() {
     assert!(typec_occupied(&input, 0) && !typec_occupied(&input, 1));
 }
 
+/// A machine that armed its sleep (card #3105), with a keyboard that may
+/// wake it in a suspended port behind the first type C port, and the wake
+/// source of that port masked or left on.
+fn asleep_with_keyboard(dir: &Path, masked: bool) -> crate::virt::Assembled {
+    use vmlab_hv_devices::usb::{Keyboard, SetupPacket, UsbDevice};
+    let assembled = assemble(&with_display(dir)).unwrap();
+    let shared = &assembled.shared;
+    let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+    let mut keyboard = Keyboard::new("kbd");
+    let remote_wakeup = SetupPacket {
+        request_type: 0,
+        request: 3,
+        value: 1,
+        index: 0,
+        length: 0,
+    };
+    keyboard.control(remote_wakeup, &[]);
+    let port = RootPorts::of(false).hub;
+    {
+        let mut xhci = apple.xhci[0].lock();
+        let _ = xhci.detach(port);
+        xhci.attach(port, Box::new(keyboard)).unwrap();
+        // The port enters U3 (a write of its link state with the strobe),
+        // and the controller stands still.
+        let portsc = 0x440 + (u64::from(port) - 1) * 16;
+        xhci.write(portsc, &(0x200u32 | (1 << 16) | (3 << 5)).to_le_bytes());
+    }
+    let bit = 1u32 << (s2r::SOURCE_USB % 32);
+    let mask = map::AOP_WAKE + s2r::MASK + 4 * (s2r::SOURCE_USB / 32) as u64;
+    let bus = shared.mmio_bus();
+    bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
+    bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
+    assembled
+}
+
+/// Whether the wake status of `source` is set.
+fn woken_by(assembled: &crate::virt::Assembled, source: usize) -> bool {
+    let mut word = [0u8; 4];
+    let status = map::AOP_WAKE + s2r::STATUS + 4 * (source / 32) as u64;
+    assembled.shared.mmio_bus().read(status, &mut word);
+    u32::from_le_bytes(word) & (1 << (source % 32)) != 0
+}
+
 /// Card #3105: a key of a suspended keyboard behind the first type C port
 /// wakes the sleeping machine when the guest left the source of that port
 /// on, and the status word then names the port.
 #[test]
 fn a_key_wakes_the_machine_when_the_guest_left_the_source_of_its_port_on() {
-    use vmlab_hv_devices::usb::{Keyboard, SetupPacket, UsbDevice};
-    let word = s2r::SOURCE_USB / 32;
-    let bit = 1u32 << (s2r::SOURCE_USB % 32);
     for masked in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let assembled = assemble(&with_display(dir.path())).unwrap();
-        let shared = &assembled.shared;
-        let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
-        let mut keyboard = Keyboard::new("kbd");
-        let remote_wakeup = SetupPacket {
-            request_type: 0,
-            request: 3,
-            value: 1,
-            index: 0,
-            length: 0,
-        };
-        keyboard.control(remote_wakeup, &[]);
-        let port = RootPorts::of(false).hub;
-        {
-            let mut xhci = apple.xhci[0].lock();
-            let _ = xhci.detach(port);
-            xhci.attach(port, Box::new(keyboard)).unwrap();
-            // The port is enabled in U0 (a write of PLS with the strobe
-            // enters U3), and the controller stands still.
-            let portsc = 0x440 + (u64::from(port) - 1) * 16;
-            xhci.write(portsc, &(0x200u32 | (1 << 16) | (3 << 5)).to_le_bytes());
-        }
-        let bus = shared.mmio_bus();
-        let mask = map::AOP_WAKE + s2r::MASK + 4 * word as u64;
-        let status = map::AOP_WAKE + s2r::STATUS + 4 * word as u64;
-        bus.write(mask, &if masked { bit } else { !bit }.to_le_bytes());
-        bus.write(map::PMGR_MINI + s2r::TIMER, &1u32.to_le_bytes());
+        let assembled = asleep_with_keyboard(dir.path(), masked);
+        let virt = assembled.shared.virt.get().unwrap();
+        let apple = virt.apple.as_ref().unwrap();
         assert!(!apple.usb_wakes(), "no key yet");
         apple.xhci[0].lock().inject_key("a", true).unwrap();
         assert_eq!(apple.usb_wakes(), !masked);
         assert_eq!(apple.sleep.lock().armed(), masked);
-        let mut value = [0u8; 4];
-        bus.read(status, &mut value);
-        assert_eq!(u32::from_le_bytes(value), if masked { 0 } else { bit });
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_USB), !masked);
+    }
+}
+
+/// Card #3105: the wake that the host asks for presses a key, so that the
+/// guest finds an input report and turns its display on. When the guest
+/// masked the source of the keyboard's port, the SMC wakes it.
+#[test]
+fn the_wake_of_the_host_presses_a_key() {
+    for masked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = asleep_with_keyboard(dir.path(), masked);
+        let virt = assembled.shared.virt.get().unwrap();
+        let apple = virt.apple.as_ref().unwrap();
+        apple.wake();
+        assert!(!apple.sleep.lock().armed());
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_USB), !masked);
+        assert_eq!(woken_by(&assembled, s2r::SOURCE_SMC), masked);
+        let mut keyboard = apple.xhci[0].lock();
+        let keyboard = keyboard.detach(RootPorts::of(false).hub).unwrap();
+        assert!(keyboard.remote_wakeup(), "its reports wait for the guest");
     }
 }
 
