@@ -125,6 +125,7 @@ pub fn differential_with(
             let mut cpu = Cpu::new(OracleMemory::new(stream.memory.clone()));
             cpu.state = state.clone();
             cpu.set_jit(jit);
+            cpu.set_jit_counting();
             cpu.set_jit_check(jit && check);
             cpu
         };
@@ -165,6 +166,7 @@ pub fn differential_with(
         ));
         cpu.state = state.clone();
         cpu.set_jit(jit);
+        cpu.set_jit_counting();
         cpu.set_jit_check(jit && check);
         cpu
     };

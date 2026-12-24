@@ -10,8 +10,9 @@
 //! writes of each of two levels, each of `ENTRIES` entries direct-mapped by
 //! the 4 KiB page of the virtual address. An entry holds:
 //!
-//! - `tag`: the virtual address of the page, its low 12 bits zero. An empty
-//!   entry holds `EMPTY`, which no masked address equals.
+//! - `tag`: the number of the page, its virtual address shifted right by 12
+//!   bits (card #3133: the shift is three bytes shorter than a mask). An
+//!   empty entry holds `EMPTY`, which no page number equals.
 //! - `addend`: the host address of a byte is its virtual address plus this.
 //! - `watch`: the address of the watch word of the physical page (card S3).
 //!   A store reads it after its write and tells the owner when it is odd.
@@ -53,8 +54,8 @@
 pub const ENTRIES: usize = 1024;
 /// Log2 of the bytes of one entry.
 pub const ENTRY_BITS: u32 = 5;
-/// The tag of an empty entry. A masked address has no bit set below the
-/// page bits, so it never equals this.
+/// The tag of an empty entry. A page number has no bit set above bit 51,
+/// so it never equals this.
 pub const EMPTY: u64 = u64::MAX;
 
 /// The most mappings larger than a page that the TLB keeps apart. With
@@ -503,7 +504,7 @@ impl FastTlb {
     pub fn lookup(&self, level: usize, write: bool, va: u64, bytes: u8) -> Option<&Entry> {
         let entry = self.set().entry(Self::place(level, write, Self::index(va)));
         let last = va.wrapping_add(u64::from(bytes.max(1)) - 1);
-        (last & !0xfff == entry.tag).then_some(entry)
+        (last >> 12 == entry.tag).then_some(entry)
     }
 
     /// Keep the page of `va` for `level` in the set of now: its host page at
@@ -522,7 +523,6 @@ impl FastTlb {
         span: u8,
         global: bool,
     ) {
-        let tag = va & !0xfff;
         let at = Self::place(level, write, Self::index(va));
         let set = &mut self.sets[self.active];
         if set.entry(at).tag == EMPTY {
@@ -536,8 +536,8 @@ impl FastTlb {
             }
         }
         *set.entry_mut(at) = Entry {
-            tag,
-            addend: (host as u64).wrapping_sub(tag),
+            tag: va >> 12,
+            addend: (host as u64).wrapping_sub(va & !0xfff),
             watch: watch as u64,
             phys: phys & !0xfff,
         };
@@ -765,7 +765,7 @@ mod tests {
             false,
         );
         let entry = *tlb.lookup(1, false, 0x1234_5000, 8).expect("a hit");
-        assert_eq!(entry.tag, 0x1234_5000);
+        assert_eq!(entry.tag, 0x1_2345);
         assert_eq!(0x1234_5678u64.wrapping_add(entry.addend), 0x7000_0678);
         assert_eq!(entry.phys, 0x8000_5000);
         // Aligned accesses of every size hit, up to the last of the page.

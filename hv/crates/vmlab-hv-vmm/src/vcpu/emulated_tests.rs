@@ -1652,6 +1652,7 @@ fn run_stored_code(runners: usize) {
                 state.set_x(14, rounds);
                 let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
                 cpu.set_jit(true).unwrap();
+                cpu.set_jit_counting(true);
                 cpu.set_chaining(true).unwrap();
                 cpu.shootdown = Some((shootdown, id));
                 let stop = loop {
@@ -1772,6 +1773,7 @@ fn lse_stress(threads: usize, jit: bool) {
                 let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
                 if jit {
                     cpu.set_jit(true).unwrap();
+                    cpu.set_jit_counting(true);
                     cpu.set_chaining(true).unwrap();
                 }
                 cpu.shootdown = Some((shootdown, id));

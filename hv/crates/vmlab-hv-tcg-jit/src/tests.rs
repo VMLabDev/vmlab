@@ -210,6 +210,8 @@ struct Env {
     /// or 0. And the count of those calls.
     serve: u64,
     jumps: u64,
+    /// The key that the last of them came with.
+    asked: u32,
 }
 
 impl Env {
@@ -233,6 +235,7 @@ impl Env {
             logged: Vec::new(),
             serve: 0,
             jumps: 0,
+            asked: 0,
         }
     }
 }
@@ -266,8 +269,9 @@ unsafe extern "sysv64" fn thunk(env: *mut c_void, index: u64, _block: *mut c_voi
     // SAFETY: the test passes its `Env`.
     let env = unsafe { &mut *env.cast::<Env>() };
     env.thunk_calls += 1;
-    if index == JUMP {
+    if index & !0xffff_ffff == JUMP {
         env.jumps += 1;
+        env.asked = index as u32;
         return env.serve;
     }
     // SAFETY: the frame of the test, as long as its `words`.
@@ -1769,6 +1773,8 @@ struct Looping {
     outputs: Vec<(u32, Place)>,
     /// A miss of the jump cache asks the thunk (`Chain::serve`).
     serve: bool,
+    /// The key that it was compiled with last.
+    key: u64,
 }
 
 fn word(slot: Slot) -> Place {
@@ -1794,6 +1800,7 @@ impl Looping {
             inputs: vec![(word(1), 0), (word(5), 2)],
             outputs: vec![(0, word(2))],
             serve: false,
+            key: 0,
         }
     }
 
@@ -1803,6 +1810,7 @@ impl Looping {
 
     /// `compile`, for a block that names itself `tag`.
     fn compile_as(&mut self, jit: &mut Jit, kind: NextPc, key: u64, tag: u64) -> Entry {
+        self.key = key;
         let frame = self.frame.as_mut_ptr() as u64;
         let shape = Shape {
             ops: &self.ops,
@@ -1876,6 +1884,8 @@ impl Looping {
                 self.frame.as_mut_ptr(),
             )
         };
+        // The shared lookup names the key of the block that came to it.
+        assert!(env.jumps == 0 || u64::from(env.asked) == self.key);
         (code, context, env.jumps)
     }
 }
@@ -1910,6 +1920,149 @@ fn a_miss_of_the_jump_cache_asks_the_thunk_and_goes_on_to_the_code_it_gives() {
     slots[2] = u128::from(pc + 4);
     let (code, _, jumps) = plain.run_served(&jit, &entry, &mut slots, 20, entry.address);
     assert_eq!((code, jumps), (LOOKUP, 0));
+}
+
+#[test]
+fn the_hot_code_is_counted_by_its_parts() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let entry = Looping::new().compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let part = |name: &str| {
+        let at = HOT_PARTS.iter().position(|part| *part == name);
+        jit.stats.hot[at.expect("a part")]
+    };
+    assert_eq!(jit.stats.guest, 1);
+    // One `Add` and one output, and no access and no call.
+    for name in ["head", "one word", "write-back", "next PC", "jump cache"] {
+        assert!(part(name) > 0, "{name}: {:?}", jit.stats.hot);
+    }
+    for name in ["loads", "stores", "two words", "calls and guards"] {
+        assert_eq!(part(name), 0, "{name}: {:?}", jit.stats.hot);
+    }
+    // The rest of the code is the stubs.
+    assert!(jit.stats.hot.iter().sum::<u64>() < u64::from(entry.bytes));
+}
+
+#[test]
+fn a_block_counts_only_where_it_is_asked() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let pc = 0x4000_0100u64;
+    // The shared lookup has a form that counts and one that does not. The
+    // code of an access is in `an_access_at_a_register_and_a_displacement_is_short`.
+    for counting in [false, true] {
+        jit.counting = counting;
+        let mut block = Looping::new();
+        let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+        jit.fill(pc, 9, 12, &entry);
+        let mut slots = [0u128, u128::from(pc), u128::from(pc)];
+        let (code, context) = block.run(&jit, &entry, &mut slots, 10);
+        assert_eq!((code, slots[0]), (BUDGET, 10));
+        assert_eq!(context.hits, if counting { 10 } else { 0 });
+    }
+}
+
+/// Card #3133: the lookup that all blocks share runs no more instructions,
+/// with the constant and the jump that lead to it, than the one that each
+/// block had.
+#[test]
+fn the_shared_lookup_is_short() {
+    let mut asm = Asm::new();
+    let exit = asm.label();
+    asm.bind(exit);
+    emit::lookup(&mut asm, exit, false, false);
+    // Eleven instructions to the hit, then the exit code and its jump. Each
+    // block held thirteen, and has a constant and a jump in their place.
+    assert!(asm.len() <= 57, "{}", asm.len());
+    // The place that the code computes is `jump_index`, in bytes.
+    for (pc, number) in [
+        (0x4000_0100u64, 0u32),
+        (u64::MAX - 7, 3),
+        (0x1_0000_2f3e, 77),
+    ] {
+        let mask = ((JUMP_ENTRIES - 1) << JUMP_SHIFT) as u64;
+        let place = ((pc << (JUMP_SHIFT - 2)) ^ jump_salt(number)) & mask;
+        assert_eq!(
+            place as usize,
+            jump_index(pc, jump_salt(number)) << JUMP_SHIFT
+        );
+    }
+}
+
+/// Card #3133: the head of a block holds no tag, and the owner still finds
+/// the block that left, whatever it leaves by.
+#[test]
+fn a_block_names_itself_where_it_leaves() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    jit.counting = false;
+    let pc = 0x4000_0100u64;
+    let mut slots = [0u128, u128::from(pc), 0];
+    let (mut first, mut second) = (Looping::new(), Looping::new());
+    let tags = [0x7f00_1234_5670, 0x7f00_1234_5680];
+    let a = first.compile_as(&mut jit, NextPc::Relative(word(4)), 9, tags[0]);
+    // The frame in ten bytes, the budget in five and its jump in six.
+    assert!(jit.stats.hot[0] <= 21, "{:?}", jit.stats.hot);
+    let b = second.compile_as(&mut jit, NextPc::Relative(word(4)), 9, tags[1]);
+    assert!(jit.link(&a, 0, &b));
+    // The first block at its spent budget, the second one at its own, and
+    // the second one at its jump that is not linked.
+    for (budget, code, tag) in [
+        (0, BUDGET, tags[0]),
+        (1, BUDGET, tags[1]),
+        (9, CHAIN, tags[1]),
+    ] {
+        slots[1] = u128::from(pc);
+        let (left, context) = first.run(&jit, &a, &mut slots, budget);
+        assert_eq!((left, context.block as u64), (code, tag));
+    }
+}
+
+/// Card #3133: a block whose every next PC is a jump that can be linked has
+/// no lookup in the jump cache, and one that has another next PC keeps it.
+#[test]
+fn a_block_with_only_linked_targets_has_no_lookup() {
+    let lookup = HOT_PARTS.len() - 1;
+    let mut slots = [0u128; 3];
+    for far in [false, true] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        // The register 2 picks the distance: 8, or 16 bytes back, which is
+        // in the page of the block (`page_offset` 0x100), or a page back.
+        let back = if far { -4096i64 } else { -16 };
+        let mut block = Looping::new();
+        block.frame.extend([8, back as u64, 0]);
+        block.ops.push(Op {
+            code: Code::Select,
+            aux: 0,
+            dst: 8,
+            a: 6,
+            b: 7,
+            imm: 5,
+        });
+        let entry = block.compile(&mut jit, NextPc::Relative(word(8)), 9);
+        assert_eq!(usize::from(entry.site_count), if far { 1 } else { 2 });
+        // The key in at most five bytes, and a jump to the shared lookup.
+        assert!(jit.stats.hot[lookup] <= if far { 10 } else { 0 });
+        let pc = 0x4000_0100u64;
+        for (pick, distance) in [(3, 8), (0, back)] {
+            slots[1] = u128::from(pc);
+            slots[2] = pick;
+            let (code, _) = block.run(&jit, &entry, &mut slots, 10);
+            let expected = match (pick, far) {
+                (0, true) => LOOKUP,
+                (0, false) => CHAIN + 1,
+                _ => CHAIN,
+            };
+            assert_eq!(code, expected, "{pick} {far}");
+            assert_eq!(slots[1], u128::from(pc.wrapping_add_signed(distance)));
+        }
+    }
+    // One constant distance: a jump, and nothing to compare.
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    block.frame[4] = 32;
+    let entry = block.compile(&mut jit, NextPc::Relative(word(4)), 9);
+    assert_eq!((entry.site_count, jit.stats.hot[lookup]), (1, 0));
+    slots[1] = 0x4000_0100;
+    let (code, _) = block.run(&jit, &entry, &mut slots, 10);
+    assert_eq!((code, slots[1]), (CHAIN, 0x4000_0120));
 }
 
 #[test]
@@ -2606,6 +2759,63 @@ fn load_and_store(load_at: u64, store_at: u64) -> (Vec<Op>, Vec<u64>) {
         },
     ];
     (ops, vec![0, load_at, 0, 0xaabb_ccdd_eeff_1122, store_at])
+}
+
+/// Card #3133: an access whose address is a register and a displacement
+/// computes no address of its own, and reads and writes the right bytes.
+#[test]
+fn an_access_at_a_register_and_a_displacement_is_short() {
+    for (load, store) in [(Code::Load8, Code::Store8), (Code::Load1, Code::Store1)] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let key = 0x1234_5678_9abc_def0u64;
+        // 1: the base, in a register. 4 and 6: the two addresses. 5: loaded.
+        let op = |code, dst, a, b, imm| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm,
+        };
+        let ops = vec![
+            op(Code::Xor, 1, 2, 3, u64::MAX),
+            op(Code::Add, 4, 1, 7, u64::MAX),
+            op(load, 5, 4, 0, 1),
+            op(Code::Add, 6, 1, 8, u64::MAX),
+            op(store, 0, 6, 5, 3),
+            op(Code::Add, 5, 5, 1, u64::MAX),
+        ];
+        let mut block = access_block(
+            ops.clone(),
+            vec![0, 0, (RAM + 0x100) ^ key, key, 0, 0, 0, 24, (-8i64) as u64],
+            5,
+            Memory::Inline,
+        );
+        block.leaves = vec![Vec::new(); 4];
+        let mut ram: Vec<u8> = (0..PAGES * 4096).map(|n| (n % 251) as u8).collect();
+        let before = ram.clone();
+        let mut tlb = FastTlb::new();
+        let watch = AtomicU32::new(0);
+        for write in [false, true] {
+            let watch = &raw const watch as usize;
+            tlb.fill(1, write, RAM, ram.as_ptr() as usize, watch, 0, 12, false);
+        }
+        let (reads, writes) = (tlb.table(1, false), tlb.table(1, true));
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, reads, writes);
+        assert_eq!(ran, (DONE, 0, 0, 0));
+        let bytes = if load == Code::Load8 { 8 } else { 1 };
+        assert_eq!(ram[0xf8..0xf8 + bytes], before[0x118..0x118 + bytes]);
+        assert_eq!(ram[..0xf8], before[..0xf8]);
+        assert_eq!(ram[0xf8 + bytes..], before[0xf8 + bytes..]);
+        // The load was 51 bytes and the store 65 before the card.
+        let [head, loads, stores, ..] = jit.stats.hot;
+        assert!(loads <= 46 && stores <= 60, "{loads} {stores}");
+        // The head counts the accesses, and only where it is asked.
+        jit.counting = false;
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, reads, writes);
+        assert_eq!(ran, (DONE, 0, 0, 0));
+        assert!(jit.stats.hot[0] - head < head);
+    }
 }
 
 #[test]

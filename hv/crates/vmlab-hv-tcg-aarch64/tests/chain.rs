@@ -18,6 +18,7 @@ fn flat(words: &[u32], jit: bool) -> Cpu<FlatMemory> {
     data[..words.len() * 4].copy_from_slice(&asm::bytes(words));
     let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
     cpu.set_jit(jit).expect("a code region");
+    cpu.set_jit_counting(true);
     cpu.set_chaining(true).expect("a code region");
     // These tests count the exits of blocks that chain one to another: a
     // superblock (J14) would hold a loop in one block. `superblocks` runs
@@ -197,6 +198,7 @@ impl Machine {
         state.refresh();
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
         cpu.set_jit(jit).expect("a code region");
+        cpu.set_jit_counting(true);
         cpu.set_chaining(true).expect("a code region");
         let mut machine = Self {
             cpu,
