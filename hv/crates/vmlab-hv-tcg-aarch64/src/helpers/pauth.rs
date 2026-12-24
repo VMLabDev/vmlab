@@ -24,6 +24,7 @@
 use crate::state::State;
 use crate::sysreg::{self, reg};
 use vmlab_hv_tcg_ir::native::{Effects, Helper, HelperFn};
+use vmlab_hv_tcg_jit::{RegisterFn, Words};
 
 /// The PAC function of a CPU model (3d:A2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,9 +48,8 @@ impl PacFunction {
     }
 }
 
-/// The three constants of [`folded_multiply`], which the inline form of
-/// the hint instructions computes with too (card 1528).
-pub const FOLDED_MULTIPLY_CONSTANTS: [u64; 3] = [
+/// The three constants of [`folded_multiply`].
+const FOLDED_MULTIPLY_CONSTANTS: [u64; 3] = [
     0xa076_1d64_78bd_642f,
     0xe703_7ed1_a0b4_28db,
     0x8ebc_6af0_9c88_c6e3,
@@ -675,6 +675,111 @@ pub static PAUTH: Helper = Helper {
     effects: Effects::READS_STATE,
     function: HelperFn::Ordered(helper),
 };
+
+// --- the pure functions of the inline forms (card 1528, #3133) ---------------
+
+/// `Controls::add` on a model that [`inline_keys`] names, from the words of
+/// the state: `lower` and `upper` are the code field for a pointer with the
+/// bit 55 clear and set. A key that SCTLR does not enable has the field
+/// zero, which leaves the pointer as it is.
+extern "sysv64" fn sign(
+    pointer: u64,
+    modifier: u64,
+    key_lo: u64,
+    key_hi: u64,
+    lower: u64,
+    upper: u64,
+) -> Words {
+    let field = if pointer >> 55 & 1 != 0 { upper } else { lower };
+    // The top bit of the field: 55 with a tag, else 63. It is extended.
+    let top = field & !(field >> 1);
+    let sign = pointer & top != 0;
+    let kept = pointer & !field;
+    let extended = kept | if sign { field } else { 0 };
+    let mut code = folded_multiply(extended, modifier, key_hi, key_lo);
+    // FEAT_PAuth: a field that is not an extension gets a code that cannot
+    // check, its bit below the top flipped.
+    let bits = pointer & field;
+    if bits != 0 && bits != field {
+        code ^= top >> 1;
+    }
+    let select = u64::from(sign) << 55;
+    word(kept | code & field & !(1 << 55) | select)
+}
+
+/// `Controls::auth` on such a model, as [`sign`]. A check that fails puts
+/// the error code in the two bits below the top of the field: 2 for a key B
+/// (`KEY_B`), else 1.
+extern "sysv64" fn check<const KEY_B: bool>(
+    pointer: u64,
+    modifier: u64,
+    key_lo: u64,
+    key_hi: u64,
+    lower: u64,
+    upper: u64,
+) -> Words {
+    let half = pointer >> 55 & 1 != 0;
+    let field = if half { upper } else { lower };
+    let extended = pointer & !field | if half { field } else { 0 };
+    let code = folded_multiply(extended, modifier, key_hi, key_lo);
+    if (code ^ pointer) & field & !(1 << 55) == 0 {
+        return word(extended);
+    }
+    let top = field & !(field >> 1);
+    let (two, one) = (top >> 1, top >> 2);
+    word(extended & !(two | one) | if KEY_B { two } else { one })
+}
+
+fn word(low: u64) -> Words {
+    Words { low, high: 0 }
+}
+
+/// `function` on the arguments of a pure helper.
+fn on_words(function: RegisterFn, args: &[u128]) -> u128 {
+    let [a, b, c, d, e, f] = std::array::from_fn(|n| args[n] as u64);
+    function(a, b, c, d, e, f).low.into()
+}
+
+/// The pure helpers with the functions that compiled code calls, in the
+/// order of `in_words`: the arguments are those of [`sign`].
+static IN_WORDS: [(Helper, RegisterFn); 3] = [
+    (in_words_of("pauth-sign", |args| on_words(sign, args)), sign),
+    (
+        in_words_of("pauth-check-a", |args| on_words(check::<false>, args)),
+        check::<false>,
+    ),
+    (
+        in_words_of("pauth-check-b", |args| on_words(check::<true>, args)),
+        check::<true>,
+    ),
+];
+
+const fn in_words_of(name: &'static str, function: fn(&[u128]) -> u128) -> Helper {
+    Helper {
+        name,
+        args: 6,
+        results: 1,
+        effects: Effects::NONE,
+        function: HelperFn::Pure(function),
+    }
+}
+
+/// The pure helper of `Operation::Add`, or of a check, with `key` on a model
+/// that [`inline_keys`] names.
+pub fn in_words(operation: Operation, key: Key) -> &'static Helper {
+    let index = match operation {
+        Operation::Add => 0,
+        _ => 1 + usize::from(key.b()),
+    };
+    &IN_WORDS[index].0
+}
+
+/// The function that compiled code calls with the words of `helper` in
+/// registers, when it is one of `IN_WORDS`.
+pub fn in_registers_of(helper: &Helper) -> Option<RegisterFn> {
+    let own = IN_WORDS.iter().find(|(own, _)| std::ptr::eq(own, helper))?;
+    Some(own.1)
+}
 
 #[cfg(test)]
 mod reference {

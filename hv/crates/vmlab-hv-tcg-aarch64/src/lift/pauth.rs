@@ -6,8 +6,8 @@
 //! branch, a return and a load) leaves the block before the instruction
 //! with the exception of class 0x1C (`Builder::require_checked`).
 //!
-//! On `apple-m1` all of them but `PACGA` work in the scalar operations of
-//! the block instead (`inline`): the hint forms since card 1528, as a
+//! On `apple-m1` all of them but `PACGA` work on the words of the state that
+//! the block reads instead, in a pure function (`inline`): the hint forms since card 1528, as a
 //! Fedora kernel runs one at the entry and one at the return of nearly every
 //! function, and the call of the helper cost a fifth of its boot; the other
 //! forms since card #2916, as macOS signs its pointers to code and data
@@ -29,7 +29,7 @@ use crate::generated::decode::{
     AuthBranchTwoOperands, AuthOneOperand, BaseAuthLoad, ClearAuth, Features, Record,
     SignAuthOneData, SignAuthTwoOperand, SignAuthZero,
 };
-use crate::helpers::pauth::{Key, Operation, PAUTH, argument};
+use crate::helpers::pauth::{Key, Operation, PAUTH, argument, in_words};
 use crate::state::slot;
 use vmlab_hv_tcg_ir::native::{Binary, ScalarId};
 
@@ -297,16 +297,15 @@ pub fn hint(b: &mut Builder, record: Record) -> Option<Lifted> {
 
 /// `PAC*` (`Operation::Add`), `AUT*` (`Operation::Auth`) or the check of a
 /// branch or a return (`Operation::Combined`, the same as `Auth` without
-/// FPACCOMBINE) with the key `key` on `pointer` and `modifier`,
-/// in scalar operations of the block and not through `PAUTH`, on a model
-/// that `helpers::pauth::inline_keys` names (FEAT_PAuth
-/// without PAuth2 or FPAC, the function `folded_multiply`). The keys and
-/// the code field of the half of the pointer come from the register slots
-/// that `State::refresh` copies them into (`slot::PAC_IA_LO` on), so the
-/// block needs no key for them. A key that SCTLR does not enable has the
-/// field zero, and each step below then leaves the pointer as it is. The
-/// result is that of `helpers::pauth::Controls::add` and `auth` for that
-/// level, which the test of the inline forms checks against the helper.
+/// FPACCOMBINE) with the key `key` on `pointer` and `modifier`, on a model
+/// that `helpers::pauth::inline_keys` names (FEAT_PAuth without PAuth2 or
+/// FPAC, the function `folded_multiply`). The keys and the code field of
+/// each half come from the register slots that `State::refresh` copies them
+/// into (`slot::PAC_IA_LO` on), so the block needs no key for them, and the
+/// work is a pure function of these words (`helpers::pauth::in_words`), which
+/// compiled code calls with them in registers. Until card #3133 it was some
+/// fifty operations of the block at each place, a third of the compiled code
+/// of a macOS guest.
 fn inline(
     b: &mut Builder,
     operation: Operation,
@@ -320,72 +319,10 @@ fn inline(
         Key::Db => (slot::PAC_DB_LO, slot::PAC_DB_HI, slot::PAC_DB_FIELD),
         _ => (slot::PAC_IA_LO, slot::PAC_IA_HI, slot::PAC_IA_FIELD),
     };
-    let key_lo = b.read(lo);
-    let key_hi = b.read(hi);
-    // The field of the half that bit 55 of the pointer names.
-    let lower = b.read(field);
-    let upper = b.read(field + 1);
-    let bit55 = b.bit(pointer, 55);
-    let half = b.to_bool(bit55);
-    let field = b.select(64, half, upper, lower);
-    // Its top bit: 55 with a tag, else 63; zero for a key not enabled.
-    let below = b.lsr(64, field, 1);
-    let not_below = b.not(64, below);
-    let top = b.binary(64, Binary::And, field, not_below);
-    let zero = b.imm(64, 0);
-    let ones = b.imm(64, u64::MAX);
-    let outside = b.not(64, field);
-    let kept = b.binary(64, Binary::And, pointer, outside);
-    // The pointer with the field the extension of its sign bit: the bit
-    // at the top of the field for AddPAC, bit 55 for Auth.
-    let sign = match operation {
-        Operation::Add => {
-            let at_top = b.binary(64, Binary::And, pointer, top);
-            let clear = b.is_zero(64, at_top);
-            b.bool_not(clear)
-        }
-        _ => half,
-    };
-    let extension = b.select(64, sign, field, zero);
-    let extended = b.binary(64, Binary::Or, kept, extension);
-    let code = folded_multiply(b, extended, modifier, key_hi, key_lo);
-    let not_55 = b.imm(64, !(1 << 55));
-    let code_bits = b.binary(64, Binary::And, field, not_55);
-    match operation {
-        Operation::Add => {
-            // FEAT_PAuth: a field that is not an extension gets a code
-            // that cannot check, its bit below the top flipped.
-            let bits = b.binary(64, Binary::And, pointer, field);
-            let some = b.is_zero(64, bits);
-            let all = b.compare(Binary::Equal, bits, field);
-            let below_top = b.lsr(64, top, 1);
-            let flip = b.select(64, all, zero, below_top);
-            let flip = b.select(64, some, zero, flip);
-            let code = b.binary(64, Binary::Xor, code, flip);
-            let code = b.binary(64, Binary::And, code, code_bits);
-            let select = b.select(64, sign, ones, zero);
-            let bit55 = b.imm(64, 1 << 55);
-            let select = b.binary(64, Binary::And, select, bit55);
-            let result = b.binary(64, Binary::Or, kept, code);
-            b.binary(64, Binary::Or, result, select)
-        }
-        _ => {
-            // Checked where the code agrees with the pointer in the bits
-            // of the field but bit 55; else the two bits below the top
-            // hold the error code, 1 for key A and 2 for key B.
-            let differ = b.binary(64, Binary::Xor, code, pointer);
-            let differ = b.binary(64, Binary::And, differ, code_bits);
-            let checked = b.is_zero(64, differ);
-            let one_below = b.lsr(64, top, 1);
-            let two_below = b.lsr(64, top, 2);
-            let error_bits = b.binary(64, Binary::Or, one_below, two_below);
-            let keep = b.not(64, error_bits);
-            let failed = b.binary(64, Binary::And, extended, keep);
-            let error = if key.b() { one_below } else { two_below };
-            let failed = b.binary(64, Binary::Or, failed, error);
-            b.select(64, checked, extended, failed)
-        }
-    }
+    let words = [lo, hi, field, field + 1].map(|slot| b.read(slot));
+    let [key_lo, key_hi, lower, upper] = words;
+    let args = [pointer, modifier, key_lo, key_hi, lower, upper];
+    b.call(64, in_words(operation, key), &args)
 }
 
 /// `XPACI`, `XPACD` or `XPACLRI` (`Operation::Strip`) inline as `inline`:
@@ -404,47 +341,6 @@ fn inline_strip(b: &mut Builder, key: Key, pointer: ScalarId) -> ScalarId {
     let outside = b.not(64, lower);
     let clear = b.binary(64, Binary::And, pointer, outside);
     b.select(64, half, set, clear)
-}
-
-/// `helpers::pauth::folded_multiply` in scalar operations.
-fn folded_multiply(
-    b: &mut Builder,
-    data: ScalarId,
-    modifier: ScalarId,
-    key_hi: ScalarId,
-    key_lo: ScalarId,
-) -> ScalarId {
-    use crate::helpers::pauth::FOLDED_MULTIPLY_CONSTANTS as P;
-    let xor = |b: &mut Builder, a: ScalarId, c: ScalarId| b.binary(64, Binary::Xor, a, c);
-    let xor_imm = |b: &mut Builder, a: ScalarId, value: u64| {
-        let value = b.imm(64, value);
-        b.binary(64, Binary::Xor, a, value)
-    };
-    // The 128-bit product folded to 64 bits by XOR.
-    let fold = |b: &mut Builder, x: ScalarId, y: ScalarId| {
-        let x = b.zero_extend(x, 128);
-        let y = b.zero_extend(y, 128);
-        let product = b.binary(128, Binary::Mul, x, y);
-        let low = b.slice(product, 0, 64);
-        let high = b.slice(product, 64, 64);
-        b.binary(64, Binary::Xor, low, high)
-    };
-    let x = xor(b, data, key_lo);
-    let y = xor(b, modifier, key_hi);
-    let x0 = xor_imm(b, x, P[0]);
-    let y1 = xor_imm(b, y, P[1]);
-    let a = fold(b, x0, y1);
-    let ay = xor(b, a, y);
-    let ay2 = xor_imm(b, ay, P[2]);
-    let x1 = xor_imm(b, x, P[1]);
-    let first = fold(b, ay2, x1);
-    let second = xor(b, first, x);
-    let left = xor(b, second, key_hi);
-    let left = xor_imm(b, left, P[0]);
-    let right = xor(b, y, key_lo);
-    let right = xor_imm(b, right, P[2]);
-    let last = fold(b, left, right);
-    xor(b, last, second)
 }
 
 #[cfg(test)]

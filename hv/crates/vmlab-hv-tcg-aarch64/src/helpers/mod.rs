@@ -11,9 +11,10 @@ pub mod softfloat;
 
 /// The function that compiled code calls with the words of the arguments
 /// of `helper` in registers, for the helpers that have one (3e DESIGN.md
-/// J13): each operation of `crypto`.
+/// J13): each operation of `crypto`, and signing and checking a pointer on
+/// `apple-m1` (`pauth`, card #3133).
 pub fn in_registers_of(
     helper: &vmlab_hv_tcg_ir::native::Helper,
 ) -> Option<vmlab_hv_tcg_jit::RegisterFn> {
-    crypto::in_registers_of(helper)
+    pauth::in_registers_of(helper).or_else(|| crypto::in_registers_of(helper))
 }

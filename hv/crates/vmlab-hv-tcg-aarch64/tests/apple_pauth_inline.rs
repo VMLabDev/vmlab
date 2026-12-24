@@ -3,7 +3,7 @@
 //! #2916): on `apple-m1`, whose function is `folded_multiply` and whose level is
 //! FEAT_PAuth without PAuth2 or FPAC, `PACIASP`, `AUTIASP`, `PACIBSP`,
 //! `AUTIBSP` and the other `PAC*` and `AUT*` forms sign and check in
-//! the scalar operations of the block, with the keys and the code fields
+//! a pure function that the block calls, with the keys and the code fields
 //! from the register slots that `State::refresh` copies them into. Each
 //! sequence of hints here runs in the interpreter, as compiled code and
 //! under K3, from random keys, enables, sizes and tags of the address
@@ -478,5 +478,24 @@ fn the_loads_that_authenticate_read_through_the_checked_base() {
                 assert_eq!(cpu.state.x(17), base, "{name}");
             }
         }
+    }
+}
+
+/// Card #3133: a macOS guest signs or checks a pointer in some 6 of 100
+/// instructions, so the hot code of one form is a call and not the whole
+/// computation, which was more than 300 bytes.
+#[test]
+fn a_form_that_signs_or_checks_is_short_in_compiled_code() {
+    let size = |words: &[u32]| {
+        let mut random = Random(0x3133);
+        let mut cpu = machine(&mut random, 1, false, words, Mode::Jit);
+        assert!(matches!(cpu.run(100), Stop::Budget));
+        cpu.jit_counts().hot.iter().sum::<u64>()
+    };
+    let plain = size(&[HALT]);
+    for hint in [0, 1, 2, 3, 26] {
+        let bytes = size(&[HINTS[hint].0, HALT]) - plain;
+        println!("{:?} {:?}: {bytes} bytes", HINTS[hint].1, HINTS[hint].2);
+        assert!(bytes <= 200, "{:?}: {bytes} bytes", HINTS[hint]);
     }
 }
