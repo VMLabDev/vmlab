@@ -1869,8 +1869,10 @@ impl Emitter<'_> {
     /// result in `dst` and the word after it, the value in `b` (low) and
     /// `dst` (high). It hits where its 16 bytes are in one page, and it is
     /// two accesses of 8 bytes of the host. A load of one word that is read
-    /// later loads straight into the register of its word. `Code::Zero`
-    /// clears the aligned block of its address, and its stub, its miss and
+    /// later loads straight into the register of its word. An address in a
+    /// register, or a register and a displacement, stays there: the host
+    /// address is that register plus the addend of the entry (card #3133).
+    /// `Code::Zero` clears the aligned block of its address, and its stub, its miss and
     /// its log take the address as the block gave it (card #3123).
     fn access(
         &mut self,
@@ -1908,16 +1910,44 @@ impl Emitter<'_> {
         };
         let miss = self.asm.label();
         let join = self.asm.label();
+        // The address: a register and a displacement.
+        let near = |value: u64| {
+            i32::try_from(value as i64)
+                .ok()
+                .filter(|value| value.checked_add(i32::from(bytes)).is_some())
+        };
+        let (base, offset) = match address {
+            Address::Word(Val::Reg(reg)) if !zero => (reg, 0),
+            Address::Sum(Val::Reg(reg), Val::Imm(value))
+            | Address::Sum(Val::Imm(value), Val::Reg(reg))
+                if !zero && near(value).is_some() =>
+            {
+                (reg, near(value).unwrap_or(0))
+            }
+            Address::Word(value) => {
+                self.load(RAX, value);
+                (RAX, 0)
+            }
+            Address::Sum(x, y) => {
+                self.sum(RAX, x, y, RDX);
+                (RAX, 0)
+            }
+        };
         // RCX: the entry of the page in the table of the block, or of the
-        // lower level for an access with its rights (`USER_ACCESS`).
-        match address {
-            Address::Word(value) => self.load(RAX, value),
-            Address::Sum(x, y) => self.sum(RAX, x, y, RDX),
+        // lower level for an access with its rights (`USER_ACCESS`). The
+        // bits of the place are in the low half of the address.
+        if offset == 0 {
+            self.asm.mov32(RCX, base);
+        } else {
+            self.asm.lea32(RCX, base, offset);
         }
-        self.asm.mov(RCX, Rm::Reg(RAX));
-        self.asm.shift_imm(Shift::Shr, RCX, (12 - ENTRY_BITS) as u8);
         self.asm
-            .alu_imm(Alu::And, Rm::Reg(RCX), ((ENTRIES - 1) << ENTRY_BITS) as i32);
+            .shift_imm32(Shift::Shr, RCX, (12 - ENTRY_BITS) as u8);
+        self.asm.alu_imm32(
+            Alu::And,
+            Rm::Reg(RCX),
+            ((ENTRIES - 1) << ENTRY_BITS) as u32,
+        );
         let table = match (store, op.aux & USER_ACCESS != 0) {
             (false, false) => CONTEXT_READS,
             (true, false) => CONTEXT_WRITES,
@@ -1930,19 +1960,33 @@ impl Emitter<'_> {
         // that equals the page of the last byte is also the page of the
         // first: an access that crosses into the next page misses.
         // The block of `Code::Zero` is inside the page of its address.
-        if bytes > 1 && !zero {
-            self.asm.lea(RDX, RAX, i32::from(bytes) - 1);
+        let last = if zero { 0 } else { offset + i32::from(bytes) - 1 };
+        if last != 0 {
+            self.asm.lea(RDX, base, last);
         } else {
-            self.asm.mov(RDX, Rm::Reg(RAX));
+            self.asm.mov(RDX, Rm::Reg(base));
         }
-        self.asm.alu_imm(Alu::And, Rm::Reg(RDX), !0xfff);
+        self.asm.shift_imm(Shift::Shr, RDX, 12);
         self.asm.alu(Alu::Cmp, RDX, Rm::Mem(RCX, TAG));
         self.asm.jcc(Cond::Ne, miss);
         if zero {
             self.asm
                 .alu_imm(Alu::And, Rm::Reg(RAX), -i32::from(ZERO_BYTES));
         }
-        self.asm.alu(Alu::Add, RAX, Rm::Mem(RCX, ADDEND));
+        // The host address of the byte at `at`: from RAX alone where it holds
+        // the address, else from the base and the addend, in RAX for a store
+        // and in RCX, which holds no entry that is read later, for a load.
+        let host = |at: i32| match (base, store) {
+            (RAX, _) => Rm::Mem(RAX, at),
+            (_, true) => Rm::Index(base, RAX, offset + at),
+            (_, false) => Rm::Index(base, RCX, offset + at),
+        };
+        if base == RAX {
+            self.asm.alu(Alu::Add, RAX, Rm::Mem(RCX, ADDEND));
+        } else {
+            let addend = if store { RAX } else { RCX };
+            self.asm.mov(addend, Rm::Mem(RCX, ADDEND));
+        }
         if zero {
             self.asm.xor32(RDX, RDX);
             for offset in (0..i32::from(ZERO_BYTES)).step_by(8) {
@@ -1951,7 +1995,7 @@ impl Emitter<'_> {
         }
         if store {
             let parts = [value.map(|value| (0, value)), high.map(|high| (8, high))];
-            for (offset, part) in parts.into_iter().flatten() {
+            for (at, part) in parts.into_iter().flatten() {
                 let source = match part {
                     Val::Reg(reg) => reg,
                     Val::Mem(memory) => {
@@ -1964,7 +2008,7 @@ impl Emitter<'_> {
                     }
                 };
                 self.asm
-                    .store_sized(Rm::Mem(RAX, offset), source, bytes.min(8));
+                    .store_sized(host(at), source, bytes.min(8));
             }
             // The watch word of the page: watched while a CPU holds code of
             // it or the GPU model keeps an image of it.
@@ -1993,8 +2037,15 @@ impl Emitter<'_> {
             self.asm.jmp(back);
             self.asm.cold(false);
         } else if pair {
-            self.asm.mov(RCX, Rm::Mem(RAX, 8));
-            self.asm.mov(RAX, Rm::Mem(RAX, 0));
+            // The word whose address needs the register that it loads into
+            // is loaded last.
+            if base == RAX {
+                self.asm.mov(RCX, host(8));
+                self.asm.mov(RAX, host(0));
+            } else {
+                self.asm.mov(RAX, host(0));
+                self.asm.mov(RCX, host(8));
+            }
             if logged {
                 self.asm.store(Self::frame(op.dst), RAX);
                 self.asm.store(Self::frame(op.dst + 1), RCX);
@@ -2005,7 +2056,7 @@ impl Emitter<'_> {
                 self.asm.mov(RCX, Self::frame(op.dst + 1));
             }
         } else {
-            self.asm.load_sized(result, Rm::Mem(RAX, 0), bytes);
+            self.asm.load_sized(result, host(0), bytes);
             if logged {
                 self.asm.store(Self::frame(op.dst), result);
                 self.home_all(&[op.a]);
@@ -2015,15 +2066,12 @@ impl Emitter<'_> {
             }
         }
         self.asm.bind(join);
-        // The miss, with the places of the words as they are here. RAX
-        // holds the address. The thunk writes the result of a load into its
+        // The miss, with the places of the words as they are here. The thunk writes the result of a load into its
         // word of the frame.
         self.asm.cold(true);
         self.asm.bind(miss);
         self.home_all(reads);
-        if fold.is_some() {
-            self.asm.store(Self::frame(op.a), RAX);
-        }
+        self.home_address(op, address);
         self.thunk(index, MISS, true);
         if !store {
             self.asm.mov(result, Self::frame(op.dst));

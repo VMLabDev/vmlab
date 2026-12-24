@@ -2584,6 +2584,58 @@ fn load_and_store(load_at: u64, store_at: u64) -> (Vec<Op>, Vec<u64>) {
     (ops, vec![0, load_at, 0, 0xaabb_ccdd_eeff_1122, store_at])
 }
 
+/// Card #3133: an access whose address is a register and a displacement
+/// computes no address of its own, and reads and writes the right bytes.
+#[test]
+fn an_access_at_a_register_and_a_displacement_is_short() {
+    for (load, store) in [(Code::Load8, Code::Store8), (Code::Load1, Code::Store1)] {
+        let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+        let key = 0x1234_5678_9abc_def0u64;
+        // 1: the base, in a register. 4 and 6: the two addresses. 5: loaded.
+        let op = |code, dst, a, b, imm| Op {
+            code,
+            aux: 0,
+            dst,
+            a,
+            b,
+            imm,
+        };
+        let ops = vec![
+            op(Code::Xor, 1, 2, 3, u64::MAX),
+            op(Code::Add, 4, 1, 7, u64::MAX),
+            op(load, 5, 4, 0, 1),
+            op(Code::Add, 6, 1, 8, u64::MAX),
+            op(store, 0, 6, 5, 3),
+            op(Code::Add, 5, 5, 1, u64::MAX),
+        ];
+        let mut block = access_block(
+            ops.clone(),
+            vec![0, 0, (RAM + 0x100) ^ key, key, 0, 0, 0, 24, (-8i64) as u64],
+            5,
+            Memory::Inline,
+        );
+        block.leaves = vec![Vec::new(); 4];
+        let mut ram: Vec<u8> = (0..PAGES * 4096).map(|n| (n % 251) as u8).collect();
+        let before = ram.clone();
+        let mut tlb = FastTlb::new();
+        let watch = AtomicU32::new(0);
+        for write in [false, true] {
+            let watch = &raw const watch as usize;
+            tlb.fill(1, write, RAM, ram.as_ptr() as usize, watch, 0, 12, false);
+        }
+        let (reads, writes) = (tlb.table(1, false), tlb.table(1, true));
+        let ran = run_on_tables(&mut jit, &block, &ops, &mut ram, reads, writes);
+        assert_eq!(ran, (DONE, 0, 0, 0));
+        let bytes = if load == Code::Load8 { 8 } else { 1 };
+        assert_eq!(ram[0xf8..0xf8 + bytes], before[0x118..0x118 + bytes]);
+        assert_eq!(ram[..0xf8], before[..0xf8]);
+        assert_eq!(ram[0xf8 + bytes..], before[0xf8 + bytes..]);
+        // The load was 51 bytes and the store 65 before the card.
+        let [_, loads, stores, ..] = jit.stats.hot;
+        assert!(loads <= 46 && stores <= 60, "{loads} {stores}");
+    }
+}
+
 #[test]
 fn a_hit_asks_nothing_and_a_miss_runs_the_access_in_the_thunk() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
