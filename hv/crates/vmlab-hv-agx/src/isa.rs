@@ -1573,13 +1573,13 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             } else {
                 spec
             }
-                .exact("0:6", "0101110")
-                .exact("15 26:27", opcode)
-                .zero("16:25 58:59 38:39 50:51 63")
-                .dest(Dalu, DEST1)
-                .src(Alu, SRC2)
-                .src(Alu, SRC3)
-                .done(),
+            .exact("0:6", "0101110")
+            .exact("15 26:27", opcode)
+            .zero("16:25 58:59 38:39 50:51 63")
+            .dest(Dalu, DEST1)
+            .src(Alu, SRC2)
+            .src(Alu, SRC3)
+            .done(),
         );
     }
     for (op, name, opcode) in [
@@ -2922,7 +2922,7 @@ mod tests {
         taken_unread(
             "ae9c006008080000",
             "ae9c006008080040",
-            "2e9c006008080040",
+            "ae1c006008080040",
             62,
         );
     }

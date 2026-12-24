@@ -1425,7 +1425,7 @@ fn each_sample_is_computed_from_its_own_colour_and_has_its_own_mask() {
     }
     // The register: the sample's bit in the lowest byte, 0 in the others.
     // `ld_color_masks r3`, then `st_tile r3, 0, 255, 0, i32, x`.
-    let program = |word: &str| from_parts(&hex(&[word, "0907000210fc0003", "8800"]), None).unwrap();
+    let program = |word: &str| from_parts(&hex(&[word, "090d000210fc0003", "8800"]), None).unwrap();
     for (word, named) in [(LD_COLOR_MASKS, 15), ("590d000010148000", 5)] {
         let t = translate(&program(word), Stage::Fragment, &bindings_of_four()).unwrap();
         for s in 0..4 {
