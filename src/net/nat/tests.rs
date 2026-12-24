@@ -642,13 +642,18 @@ async fn vtcp_passive_bulk_upload_is_complete_and_stall_free() {
     assert_eq!(received, expected);
 }
 
+/// Keep the port bound without listening so connects are refused even
+/// while other tests fork or open listeners.
+fn refused_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
+}
+
 #[tokio::test]
 async fn vtcp_rst_on_connect_refused() {
-    // Bind then drop to find a (very probably still) closed port.
-    let closed = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    };
+    let (_bound, closed) = refused_port();
     let dst = (Ipv4Addr::new(127, 0, 0, 1), closed);
     let (engine, mut rx) = engine();
 
@@ -2023,11 +2028,7 @@ async fn tcp_flows_are_bounded() {
     let (engine, mut rx) = engine();
     // Each failed connect answers its guest with a RST: read them away.
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    // A loopback port nothing listens on.
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    };
+    let (_bound, port) = refused_port();
     let dst = (Ipv4Addr::new(127, 0, 0, 1), port);
 
     let mut peak = 0;

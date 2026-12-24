@@ -525,10 +525,17 @@ mod tests {
 
     #[test]
     fn host_free_sees_a_held_port() {
-        let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = held.local_addr().unwrap().port();
-        assert!(!host_free(Ipv4Addr::LOCALHOST, port, Proto::Tcp));
-        drop(held);
-        assert!(host_free(Ipv4Addr::LOCALHOST, port, Proto::Tcp));
+        // A fork can keep the listener alive until exec, or another bind can
+        // claim the released port. Retry only the free case on a fresh port.
+        for _ in 0..10 {
+            let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = held.local_addr().unwrap().port();
+            assert!(!host_free(Ipv4Addr::LOCALHOST, port, Proto::Tcp));
+            drop(held);
+            if host_free(Ipv4Addr::LOCALHOST, port, Proto::Tcp) {
+                return;
+            }
+        }
+        panic!("host_free reported all 10 released ports as busy");
     }
 }
