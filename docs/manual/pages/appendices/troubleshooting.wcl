@@ -232,6 +232,11 @@ MSG
     the guest's own sleep timer off. Template builds already run with
     `prevent_sleep` on.
   DOC
+  p <<DOC
+    A macOS guest on the M1 machine sleeps in the same way. One key, one
+    move of the pointer or `vmlab vm start` wakes it and brings its picture
+    back.
+  DOC
 
   h2 "A copy failed because the file channel went silent"
   code text { source = <<'MSG'
