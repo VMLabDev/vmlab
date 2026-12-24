@@ -231,7 +231,8 @@ fn place_writers(code: &[Instr]) -> HashMap<usize, [Option<Op>; 2]> {
 /// and the Font Book have draws of. The low half is the nesting counter of the
 /// control flow, which a program starts with a constant. G516 (card #3046),
 /// mark TR: so is one beside a high half that nothing wrote, seen while a window
-/// went into the full screen.
+/// went into the full screen. G520 (card #3046), mark TR: so is a half of a
+/// 32-bit float beside a half float, once in a boot with every program.
 fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
     let writes = |i: &Instr| {
         flow::is_flow(i.op)
@@ -272,7 +273,12 @@ fn own_pixel_loads(code: &[Instr]) -> HashSet<usize> {
                     .any(|d| d.kind == Kind::Reg && d.halves().any(|h| h == half))
             })
         };
-        let float = |i: &Instr| matches!(i.op, Op::Hmul | Op::Hadd | Op::Hfma);
+        let float = |i: &Instr| {
+            matches!(
+                i.op,
+                Op::Hmul | Op::Hadd | Op::Hfma | Op::Fmul | Op::Fadd | Op::Ffma
+            )
+        };
         let pair = [0, 1].map(last);
         if let [Some(low), high] = pair
             && low.op == Op::Ldimm16

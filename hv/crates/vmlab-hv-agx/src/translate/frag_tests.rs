@@ -1121,6 +1121,27 @@ fn a_tile_load_at_two_half_floats_is_at_its_own_pixel() {
     );
 }
 
+/// G520 (card #3046), mark TR: so is the load at a half float beside a half of a
+/// 32-bit float. The words are the `hadd` above and the same operation of 32
+/// bits into r0, whose high half then stays.
+#[test]
+fn a_tile_load_at_a_half_float_and_a_half_of_a_float_is_at_its_own_pixel() {
+    use crate::isa::Op;
+    const OWN: &str = "4910000468fc8003";
+    const HADD_R0L: &str = "2680c4000c00";
+    const FADD_R0: &str = "2a81c4000c00";
+    let b = bindings(Vec::new());
+    let fadd = &from_parts(&hex(&[FADD_R0, "8800"]), None).unwrap().main[0];
+    assert_eq!((fadd.op, fadd.dests[0].size), (Op::Fadd, 32));
+    assert!(fadd.dests[0].halves().eq([0, 1]));
+    let run = |load| {
+        let main = [FADD_R0, HADD_R0L, "480c0000", load];
+        let program = from_parts(&hex(&[&main[..], &["8800"]].concat()), None).unwrap();
+        translate(&program, Stage::Fragment, &b).unwrap().spirv
+    };
+    assert_eq!(run(OWN), run(LOAD_YZ));
+}
+
 /// G512 (card #3046), mark TR: so is the load whose low half a constant wrote
 /// and whose high half a half float did, also after control flow, which counts
 /// its nesting in the low half. G516 (card #3046), mark TR: so is the one whose
