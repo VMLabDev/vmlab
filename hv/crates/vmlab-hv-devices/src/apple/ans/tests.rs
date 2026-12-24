@@ -2064,6 +2064,27 @@ fn namespaces_2_and_3_keep_their_content_over_a_reset_and_a_snapshot() {
 }
 
 #[test]
+fn the_ans_snapshot_grows_by_the_raw_blocks_and_their_addresses() {
+    use crate::nvme::m1_store::{BLOCK, EAN, PANIC_LOG};
+
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    let empty = rig.ans.save_state().unwrap().len();
+    rig.put(DATA, &[0xff; 2 * BLOCK]);
+    for nsid in [PANIC_LOG, EAN] {
+        for slba in (0..16).step_by(2) {
+            assert_eq!(io(&mut rig, nsid, 0x01, slba, 2), 0);
+        }
+    }
+    let saved = rig.ans.save_state().unwrap();
+    let growth = saved.len() - empty;
+    assert!((32 * BLOCK..=32 * (BLOCK + 8) + 128).contains(&growth));
+    assert!(rig.ans.restore_state(&saved[..saved.len() - 1]).is_err());
+}
+
+#[test]
 fn a_legacy_json_snapshot_restores_written_namespace_blocks() {
     use crate::nvme::m1_store::{BLOCK, EAN, PANIC_LOG};
 
