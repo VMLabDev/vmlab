@@ -117,6 +117,13 @@ fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { r
 VARYING(center_perspective, center_perspective) VARYING(center_no_perspective, center_no_perspective)
 VARYING(centroid_perspective, centroid_perspective) VARYING(centroid_no_perspective, centroid_no_perspective)
 VARYING(sample_perspective, sample_perspective) VARYING(sample_no_perspective, sample_no_perspective) VARYING(flat, flat)
+// A texture coordinate with a divisor of its own, on the same quad
+struct Q { float4 at [[position]]; float3 c; };
+static Q divided(uint i, float w) { V v = corner(i, 0.75); float q = 1 + 0.6 * (i & 1) + 0.9 * (i >> 1); return { v.at * w, float3(v.uv, 1) * q }; }
+vertex Q v_divide(uint i [[vertex_id]]) { return divided(i, 1); }
+vertex Q v_divide_deep(uint i [[vertex_id]]) { const float w[4] = { 1, 2.5, 3.5, 1.5 }; return divided(i, w[i]); }
+fragment half4 f_divide(Q v [[stage_in]]) { return half4(half2(v.c.xy / v.c.z), 0.25h, 1); }
+fragment half4 f_divide_texture(Q v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(near, v.c.xy / v.c.z); }
 // Programs that make a colour with a constant or a computed channel beside the colour that the pixel holds
 fragment half4 f_keep_one(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, d.gba); }
 fragment half4 f_keep_two(V v [[stage_in]], half4 d [[color(0)]]) { return half4(0.25h, half(v.uv.x) * 0.5h, d.b, 1); }
@@ -355,6 +362,10 @@ for (const k of ["center", "centroid", "sample"].flatMap(p => [p + "_perspective
     const t = texture("rgba16f", 64, 64, { samples: 4, storage: 2 }), out = shared("rgba16f", 64);
     commands(c => pass(c, [[t, "rgba16f"]], [{ v: "v_" + k, f: "f_" + k }], { samples: 4, resolve: out })); return read(out, "rgba16f", 64, 64);
   };
+for (const v of ["divide", "divide_deep"]) {
+  S["varying_" + v] = () => draw("rgba16f", [{ v: "v_" + v, f: "f_divide" }]);
+  S["varying_" + v + "_texture"] = () => through("bgra8", [{ v: "v_inset", f: "f_quads" }], t => [{ v: "v_" + v, f: "f_divide_texture", textures: [t] }]);
+}
 for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba16f"]) S["keep_" + k + "_" + f] = () => {
   const s = texture(f, 64); commands(c => pass(c, [[s, f]], [{ v: "v_inset", f: "f_quads" }]));
   return draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_keep_" + k, textures: [s], constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.7].map(half))) }]);

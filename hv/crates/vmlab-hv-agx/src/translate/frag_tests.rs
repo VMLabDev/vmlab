@@ -14,7 +14,8 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID, Stage, translate,
+    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, Stage,
+    translate,
 };
 
 /// `mov r4, u10`.
@@ -246,6 +247,40 @@ fn registers_bound_past_the_vertex_shaders_uvs_read_zero_and_have_no_input() {
             assert_eq!(got, want, "element {e} at ({x}, {y})");
         }
     }
+}
+
+/// G517 (card #3046), mark TR: an `iterproj` whose projector is a varying
+/// divides by its value, as a texture coordinate with a divisor of its own
+/// needs. The position's w stays the projector of a plain varying, whose value
+/// it leaves as it is. A flat projector is refused. The words are [`ITER_CF0`] in
+/// the opcode of `iterproj`, with the projectors cf4 and cf5.
+#[test]
+fn an_iterator_projects_by_a_varying_of_the_program() {
+    const BY_CF4: &str = "6181000400000000";
+    const BY_CF5: &str = "6181000500000000";
+    let perspective = |cf_base, slot, count| CfBinding {
+        perspective: true,
+        ..linear(cf_base, slot, count)
+    };
+    let mut b = bindings(vec![
+        perspective(0, VAR0, 4),
+        perspective(4, VAR0 + 1, 1),
+        CfBinding {
+            offset: 3,
+            ..linear(5, SLOT_POS, 1)
+        },
+    ]);
+    for (x, y) in [(0, 0), (9, 4)] {
+        let fx = 0.25 * (x as f32 + 0.5);
+        let value = [0, 1, 2, 3].map(|c| 1.0 + c as f32 + fx);
+        assert_eq!(run(&b, &[BY_CF5, STORE], 0, x, y), value);
+        let q = 11.0 + fx;
+        assert_eq!(run(&b, &[BY_CF4, STORE], 0, x, y), value.map(|v| v / q));
+    }
+    b.varyings[1].smooth = false;
+    let program = from_parts(&hex(&[BY_CF4, STORE]), None).unwrap();
+    let e = translate(&program, Stage::Fragment, &b).unwrap_err();
+    assert!(e.why.contains("neither 1/w nor a smooth varying"), "{e}");
 }
 
 /// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,

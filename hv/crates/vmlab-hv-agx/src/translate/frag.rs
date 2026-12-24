@@ -548,11 +548,26 @@ impl Tx<'_> {
         let projected = ins.op == Op::Iterproj;
         let d = ins.dests[0];
         let cf = ins.srcs[0];
+        // G517 (card #3046), mark TR: the program of a window on its way into
+        // the Dock projects by a varying of its own, as a texture coordinate
+        // with a divisor needs. Both hold the attribute over w, so the
+        // quotient is that of the two values with perspective.
+        let mut divisor = None;
         let sample = if projected {
-            let j = ins.srcs[1];
-            match self.binding(j.value as u32) {
+            let j = ins.srcs[1].value as u32;
+            match self.binding(j) {
                 Some((b, i)) if b.slot == SLOT_POS && b.offset + i == 3 => {}
-                _ => return Err(format!("the projection by cf{}, not 1/w", j.value)),
+                Some((b, _))
+                    if b.smooth
+                        && ![SLOT_POS, SLOT_POINT_COORD, SLOT_PRIMITIVE_ID].contains(&b.slot) =>
+                {
+                    divisor = Some(j);
+                }
+                _ => {
+                    return Err(format!(
+                        "the projection by cf{j}, neither 1/w nor a smooth varying"
+                    ));
+                }
             }
             ins.srcs[2]
         } else {
@@ -617,6 +632,12 @@ impl Tx<'_> {
         } else {
             for k in 0..u32::from(d.count) {
                 values.push(self.interpolate(cf.value as u32 + k, &at, projected)?);
+            }
+        }
+        if let Some(j) = divisor {
+            let q = self.interpolate(j, &at, projected)?;
+            for v in &mut values {
+                *v = self.m.emit(op::F_DIV, &Type::Float, &[*v, q]);
             }
         }
         self.write_floats(&d, &values)
