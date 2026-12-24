@@ -39,6 +39,12 @@ const ERSTBA: usize = 0x1030;
 const ERDP: usize = 0x1038;
 const MSIX: usize = 0x3000;
 const PBA: usize = 0x3800;
+/// Controller Save State and Controller Restore State of the command
+/// register, and the restore error of the status register (xHCI 5.4.1,
+/// 5.4.2).
+const CMD_SAVE: u32 = 1 << 8;
+const CMD_RESTORE: u32 = 1 << 9;
+const STS_RESTORE_ERROR: u32 = 1 << 10;
 const SUCCESS: u32 = 1;
 const BABBLE: u32 = 3;
 const USB_TRANSACTION_ERROR: u32 = 4;
@@ -140,6 +146,16 @@ impl Default for Interrupter {
     }
 }
 
+/// The place in the event ring of one interrupter where the controller
+/// writes its next event: the internal state that Controller Save State
+/// keeps (xHCI 4.23.2, card #3105). No register shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EventPlace {
+    segment: usize,
+    index: u32,
+    cycle: bool,
+}
+
 #[derive(Clone)]
 struct ControllerState {
     pci: [u8; 256],
@@ -149,6 +165,8 @@ struct ControllerState {
     slots: Vec<Slot>,
     mfindex: u32,
     interrupters: Vec<Interrupter>,
+    /// What Controller Save State kept, for each interrupter.
+    saved: Option<Vec<EventPlace>>,
 }
 
 /// qemu-xhci PCI presentation, 16 interrupters, 64 slots and eight root ports.
@@ -443,6 +461,7 @@ impl XhciController {
             slots: vec![Slot::default(); SLOTS + 1],
             mfindex: 0,
             interrupters: vec![Interrupter::default(); INTERRUPTERS],
+            saved: None,
         };
         state.regs[STS / 4] = 1;
         for index in 0..INTERRUPTERS {
@@ -645,8 +664,7 @@ impl XhciController {
     /// A device on a suspended port (U3) that signals a remote wakeup puts
     /// its port in Resume, with a port link state change (xHCI 4.15.2).
     /// The guest then drives the port back to U0.
-    fn remote_wakeups(&mut self) -> bool {
-        let mut woke = false;
+    fn remote_wakeups(&mut self) {
         for p in 0..PORTS {
             // A hub resumes its own suspended ports first, so a keyboard
             // behind it wakes it (USB 2.0 11.9).
@@ -661,15 +679,16 @@ impl XhciController {
             if waking && (value >> 5) & 15 == 3 {
                 self.set(off, (value & !(15 << 5)) | (15 << 5) | (1 << 22));
                 self.port_event(p);
-                woke = true;
             }
         }
-        woke
     }
-    /// Whether a device asks for the wake of a machine that sleeps, with the
-    /// controller stopped or not: its port is then in Resume.
+    /// Whether a device asks for the wake of a machine that sleeps: its port
+    /// is in Resume. A running controller has put it there itself, at the
+    /// input or at a poll, and it stays there until the guest takes it back
+    /// to U0 (card #3105). A stopped one does so here.
     pub fn wakes_machine(&mut self) -> bool {
-        self.remote_wakeups()
+        self.remote_wakeups();
+        (0..PORTS).any(|p| self.devices[p].is_some() && (self.get(PORT + p * 16) >> 5) & 15 == 15)
     }
     fn port_event(&mut self, p: usize) {
         self.set(STS, self.get(STS) | (1 << 4));
@@ -1716,6 +1735,15 @@ impl XhciController {
                     self.update_interrupts();
                     return;
                 }
+                if self.get(STS) & 1 != 0 {
+                    // Each is over at once: its status bit reads 0.
+                    if v & CMD_SAVE != 0 {
+                        self.save_controller();
+                    }
+                    if v & CMD_RESTORE != 0 {
+                        self.restore_controller();
+                    }
+                }
                 let mf = self.microframe();
                 self.set(CMD, merged & 0xc0d);
                 self.state.mfindex = mf;
@@ -1843,6 +1871,77 @@ impl XhciController {
             _ => {}
         }
     }
+    /// Controller Save State (xHCI 4.23.2, card #3105), before a guest puts
+    /// its machine to sleep. The slots, their endpoints and the ports stay
+    /// as they are, since the model loses no power.
+    fn save_controller(&mut self) {
+        let places = self.state.interrupters.iter().map(|i| EventPlace {
+            segment: i.event_segment,
+            index: i.event_index,
+            cycle: i.event_cycle,
+        });
+        self.state.saved = Some(places.collect());
+        self.set(STS, self.get(STS) & !STS_RESTORE_ERROR);
+    }
+    /// Controller Restore State, after the wake. The guest has written the
+    /// registers again, and the write of an event ring's table put the ring
+    /// at its start: it goes on where it was, with the events that the guest
+    /// has not taken yet. With nothing saved, or a ring that does not hold
+    /// its place, this is a restore error, and the guest starts the
+    /// controller anew.
+    fn restore_controller(&mut self) {
+        let places = self.state.saved.take();
+        let restored = places.is_some_and(|places| {
+            let previous = self.interrupter;
+            let all = places.iter().enumerate().all(|(index, place)| {
+                self.interrupter = index;
+                self.restore_event_ring(*place).is_some()
+            });
+            self.interrupter = previous;
+            all
+        });
+        let status = self.get(STS) & !STS_RESTORE_ERROR;
+        self.set(
+            STS,
+            if restored {
+                status
+            } else {
+                status | STS_RESTORE_ERROR
+            },
+        );
+    }
+    /// Put the event ring of the selected interrupter at `place`.
+    fn restore_event_ring(&mut self, place: EventPlace) -> Option<()> {
+        let segments = self.segments().ok()?;
+        let used = if segments.is_empty() {
+            0 // No ring: the interrupter is not in use.
+        } else {
+            let &(_, size) = segments.get(place.segment)?;
+            if place.index >= size {
+                return None;
+            }
+            let before = |n: usize| {
+                segments[..n]
+                    .iter()
+                    .map(|(_, n)| *n as usize)
+                    .sum::<usize>()
+            };
+            let next = before(place.segment) + place.index as usize;
+            let dequeue = self.get64(ERDP) & !15;
+            let taken = segments.iter().enumerate().find_map(|(n, &(base, size))| {
+                let index = dequeue.checked_sub(base)? / 16;
+                (index < u64::from(size)).then(|| before(n) + index as usize)
+            })?;
+            let capacity = before(segments.len());
+            (next + capacity - taken) % capacity
+        };
+        let interrupter = &mut self.state.interrupters[self.interrupter];
+        interrupter.event_segment = place.segment;
+        interrupter.event_index = place.index;
+        interrupter.event_cycle = place.cycle;
+        interrupter.event_used = used;
+        Some(())
+    }
     fn reset_event_ring(&mut self) {
         self.state.interrupters[self.interrupter].event_segment = 0;
         self.state.interrupters[self.interrupter].event_index = 0;
@@ -1958,7 +2057,7 @@ impl Snapshot for XhciController {
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         let s = &self.state;
-        let mut w = Writer(b"VHVXHC03".to_vec());
+        let mut w = Writer(b"VHVXHC04".to_vec());
         w.bytes(&s.pci);
         for &v in &s.regs {
             w.u64(u64::from(v));
@@ -1998,6 +2097,12 @@ impl Snapshot for XhciController {
                 (intr.moderation_clock.elapsed().as_nanos() / 250).min(u128::from(u32::MAX)) as u32;
             w.u64(u64::from(intr.moderation_counter.saturating_sub(elapsed)));
         }
+        w.u64(u64::from(s.saved.is_some()));
+        for place in s.saved.iter().flatten() {
+            w.u64(place.segment as u64);
+            w.u64(u64::from(place.index));
+            w.u64(u64::from(place.cycle));
+        }
         for d in &self.devices {
             w.u64(u64::from(d.is_some()));
             if let Some(d) = d {
@@ -2010,9 +2115,14 @@ impl Snapshot for XhciController {
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
         let mut r = Reader(bytes);
         let version = r.take(8)?;
-        if version != b"VHVXHC02" && version != b"VHVXHC03" {
-            return Err(invalid());
-        }
+        // 03 added what is left of an endpoint's service interval, 04 what
+        // Controller Save State kept.
+        let version = match version {
+            b"VHVXHC02" => 2,
+            b"VHVXHC03" => 3,
+            b"VHVXHC04" => 4,
+            _ => return Err(invalid()),
+        };
         let mut state = Self::initial_state();
         state.pci = r.bytes(256)?.try_into().map_err(|_| invalid())?;
         for v in &mut state.regs {
@@ -2035,7 +2145,7 @@ impl Snapshot for XhciController {
                 }
                 ep.ring = Ring::restore(&mut r)?;
                 ep.kicked = r.bool()?;
-                if version == b"VHVXHC03" {
+                if version >= 3 {
                     ep.service_counter = r.u32()?;
                     if ep.service_counter > 32768 {
                         return Err(invalid());
@@ -2072,6 +2182,21 @@ impl Snapshot for XhciController {
             if intr.moderation_counter > 0xffff {
                 return Err(invalid());
             }
+        }
+        if version >= 4 && r.bool()? {
+            let mut places = Vec::with_capacity(INTERRUPTERS);
+            for _ in 0..INTERRUPTERS {
+                let place = EventPlace {
+                    segment: usize::try_from(r.u64()?).map_err(|_| invalid())?,
+                    index: r.u32()?,
+                    cycle: r.bool()?,
+                };
+                if place.segment >= 16 || place.index >= 4096 {
+                    return Err(invalid());
+                }
+                places.push(place);
+            }
+            state.saved = Some(places);
         }
         let mut device_states = Vec::new();
         for d in &self.devices {

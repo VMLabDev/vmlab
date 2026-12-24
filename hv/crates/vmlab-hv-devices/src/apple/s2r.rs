@@ -42,6 +42,8 @@ pub const WORDS: usize = 5;
 /// The wake sources: `SMC.CPUWakeupAP`, and `ATC0.USBWakeup` of the first
 /// type C port, which that of the second follows.
 pub const SOURCE_SMC: usize = 76;
+/// `NUB.SPMI0Sw3IRQ`: the alarm of the PMIC's clock (card #3105).
+pub const SOURCE_ALARM: usize = 54;
 pub const SOURCE_USB: usize = 133;
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]

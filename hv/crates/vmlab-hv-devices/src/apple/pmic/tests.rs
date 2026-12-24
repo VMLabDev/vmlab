@@ -132,6 +132,57 @@ fn the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value() {
     );
 }
 
+/// Card #3105: the alarm counts whole seconds of the counter, without the
+/// offset. It fires once, when it is on and its second has come. A write of 1
+/// clears its event. The next alarm fires whether the guest cleared the event
+/// or not: the trace of the 13.5 kernel has the write of the next alarm and of
+/// the control with the event's bit 0, and none that clears it.
+#[test]
+fn each_alarm_fires_once_at_its_second() {
+    let (clock, time) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 + 10;
+    pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+    *time.lock().unwrap() = NOW + Duration::from_secs(20);
+    assert!(!pmic.alarm_fires(), "it is off");
+    *time.lock().unwrap() = NOW;
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert!(!pmic.alarm_fires(), "ten seconds early");
+    *time.lock().unwrap() = NOW + Duration::from_secs(10);
+    assert!(pmic.alarm_fires());
+    assert!(!pmic.alarm_fires(), "once");
+    let fired = RTC_ALARM_ENABLE | RTC_ALARM_FIRED | 1;
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![fired]);
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![fired]);
+    pmic.bus_write(RTC_ALARM_CTRL, &[fired]);
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![RTC_ALARM_ENABLE | 1]);
+    assert!(!pmic.alarm_fires(), "the same alarm");
+    for after in [20, 30] {
+        let next = second - 10 + after;
+        pmic.bus_write(RTC_ALARM, &next.to_le_bytes());
+        pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+        assert!(!pmic.alarm_fires(), "too early");
+        *time.lock().unwrap() = NOW + Duration::from_secs(after.into());
+        assert!(pmic.alarm_fires(), "after {after} s");
+        assert!(!pmic.alarm_fires(), "once");
+    }
+}
+
+/// Card #3105, stop G681: an alarm at a second that is over by the counter
+/// matches no second that comes, so it never fires.
+#[test]
+fn an_alarm_that_is_set_in_the_past_does_not_fire() {
+    let (clock, time) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let second = (pmic.rtc_counter() >> RTC_SEC_SHIFT) as u32 - 1;
+    pmic.bus_write(RTC_ALARM, &second.to_le_bytes());
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    assert!(!pmic.alarm_fires());
+    *time.lock().unwrap() = NOW + Duration::from_secs(3600);
+    assert!(!pmic.alarm_fires());
+}
+
 #[test]
 fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
     let (clock, _) = clock(NOW);
