@@ -2103,10 +2103,9 @@ fn a_suspended_keyboard_with_remote_wakeup_resumes_its_port_on_a_key() {
     }
 }
 
-/// Card #3095: a machine that sleeps stopped its controller, and a key of a
-/// suspended keyboard asks for the wake, once. The port is then in Resume.
-#[test]
-fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
+/// A keyboard with remote wakeup in its suspended root port, and the
+/// controller running or stopped; the driver and the port's register.
+fn suspended_keyboard(running: bool) -> (Driver, u64) {
     use super::{KEYBOARD_PORT, Keyboard, SetupPacket, UsbDevice};
     let mut driver = Driver::new();
     let mut keyboard = Keyboard::new("kbd");
@@ -2128,17 +2127,28 @@ fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_a_stopped_controller() {
     driver.write(portsc, 0x200 | (1 << 17));
     driver.write(portsc, 0x200 | (1 << 16) | (3 << 5));
     driver.write(portsc, 0x200 | (1 << 22));
-    driver.write(0x40, 0);
-    assert!(!driver.hc.wakes_machine());
-    driver.hc.inject_key("a", true).unwrap();
-    assert_eq!(
-        driver.read(portsc) >> 5 & 15,
-        3,
-        "the controller is stopped"
-    );
-    assert!(driver.hc.wakes_machine());
-    assert_eq!(driver.read(portsc) >> 5 & 15, 15);
-    assert!(!driver.hc.wakes_machine());
+    driver.write(0x40, u32::from(running));
+    (driver, portsc)
+}
+
+/// Card #3095: a machine that sleeps stopped its controller, and a key of a
+/// suspended keyboard asks for the wake. The port is then in Resume. Card
+/// #3105: a controller that still runs puts the port there at the key, and
+/// the key asks for the wake all the same, until the guest takes the port
+/// back to U0.
+#[test]
+fn a_key_of_a_suspended_keyboard_asks_for_the_wake_of_the_machine() {
+    for running in [false, true] {
+        let (mut driver, portsc) = suspended_keyboard(running);
+        assert!(!driver.hc.wakes_machine());
+        driver.hc.inject_key("a", true).unwrap();
+        let state = if running { 15 } else { 3 };
+        assert_eq!(driver.read(portsc) >> 5 & 15, state, "running: {running}");
+        assert!(driver.hc.wakes_machine(), "running: {running}");
+        assert_eq!(driver.read(portsc) >> 5 & 15, 15);
+        driver.write(portsc, 0x200 | (1 << 16));
+        assert!(!driver.hc.wakes_machine(), "the port is in U0");
+    }
 }
 
 /// The CM4's xHCI behind an MMIO front end (phase raspi RG4, card RC7):

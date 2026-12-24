@@ -645,8 +645,7 @@ impl XhciController {
     /// A device on a suspended port (U3) that signals a remote wakeup puts
     /// its port in Resume, with a port link state change (xHCI 4.15.2).
     /// The guest then drives the port back to U0.
-    fn remote_wakeups(&mut self) -> bool {
-        let mut woke = false;
+    fn remote_wakeups(&mut self) {
         for p in 0..PORTS {
             // A hub resumes its own suspended ports first, so a keyboard
             // behind it wakes it (USB 2.0 11.9).
@@ -661,15 +660,17 @@ impl XhciController {
             if waking && (value >> 5) & 15 == 3 {
                 self.set(off, (value & !(15 << 5)) | (15 << 5) | (1 << 22));
                 self.port_event(p);
-                woke = true;
             }
         }
-        woke
     }
-    /// Whether a device asks for the wake of a machine that sleeps, with the
-    /// controller stopped or not: its port is then in Resume.
+    /// Whether a device asks for the wake of a machine that sleeps: its port
+    /// is in Resume. A running controller has put it there itself, at the
+    /// input or at a poll, and it stays there until the guest takes it back
+    /// to U0 (card #3105). A stopped one does so here.
     pub fn wakes_machine(&mut self) -> bool {
-        self.remote_wakeups()
+        self.remote_wakeups();
+        (0..PORTS)
+            .any(|p| self.devices[p].is_some() && (self.get(PORT + p * 16) >> 5) & 15 == 15)
     }
     fn port_event(&mut self, p: usize) {
         self.set(STS, self.get(STS) | (1 << 4));
