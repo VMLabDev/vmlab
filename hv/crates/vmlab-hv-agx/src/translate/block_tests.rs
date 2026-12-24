@@ -156,10 +156,11 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 /// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
 /// no block is refused with both offsets, but for one form. The blit with
 /// bit 34 of its `st_tile` set stores at offset 64 and writes the block at
-/// 0. With bits 67 and 68 of the `imgwblk` at 0 and 1 it is the module of
-/// the blit, and with Mesa's 1 and 0, or a store at 65, it is refused.
+/// 0. With bit 67 of the `imgwblk` clear it is the module of the blit, whether
+/// bit 68 is set or not (G524, card #3046), and with Mesa's 1 and 0, or a store
+/// at 65, it is refused.
 #[test]
-fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed() {
+fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     let run = |st_tile: &str, imgwblk: &str| {
         let blit = BLIT
             .replace("09111204f8048000", st_tile)
@@ -173,8 +174,10 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_two_bits_changed
     const AT_64: &str = "09111204fc048000";
     const AT_65: &str = "09111214fc048000";
     const CHANGED: &str = "b1848480024a00001200";
+    const CLEAR: &str = "b1848480024a00000200";
     let mesa = run(MESA[0], MESA[1]).unwrap();
     assert_eq!(run(AT_64, CHANGED).unwrap(), mesa);
+    assert_eq!(run(AT_64, CLEAR).unwrap(), mesa);
     assert_eq!(run(MESA[0], CHANGED).unwrap(), mesa);
     for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
         let e = run(st_tile, imgwblk).unwrap_err();

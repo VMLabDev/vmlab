@@ -143,12 +143,16 @@ impl Tx<'_> {
     /// a sample holds at most 64 bytes (`MAX_BYTES_PER_SAMPLE` of Mesa's
     /// `agx_tilebuffer.c`), so 64 is no place in one, and the kernel stores
     /// no other block that its `imgwblk` could write.
+    ///
+    /// G524 (card #3046), mark TR: the same with bit 68 clear, in our own
+    /// kernels `kernel_block_*`. The 64 is bit 34 of the `st_tile`, which says
+    /// in an `ld_tile` that the register names the pixel (G100).
     fn stored_block(&self, ins: &Instr, offset: u32) -> u32 {
         const PAST_A_SAMPLE: u32 = 64;
         let bits = ins.bytes.get(8).map_or(0, |b| (b >> 3) & 3);
         let mut stored = self.ks.blocks.keys();
         match (stored.next(), stored.next()) {
-            (Some(one), None) if bits == 0b10 && *one == offset + PAST_A_SAMPLE => *one,
+            (Some(one), None) if bits & 1 == 0 && *one == offset + PAST_A_SAMPLE => *one,
             _ => offset,
         }
     }
