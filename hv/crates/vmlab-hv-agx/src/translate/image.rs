@@ -68,7 +68,6 @@
 
 use super::computed::KeyFrom;
 use super::sample::{Shape, shape};
-use super::texel::{AddressImage, TexelFormat};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
@@ -245,17 +244,6 @@ impl Tx<'_> {
         if toward_zero && computed.is_some() {
             return Err("rtz through a descriptor at a computed offset (G101)".into());
         }
-        let rounded = |img: AddressImage| -> Result<AddressImage, String> {
-            if !toward_zero {
-                return Ok(img);
-            }
-            img.format.check_toward_zero()?;
-            let format = TexelFormat {
-                toward_zero,
-                ..img.format
-            };
-            Ok(AddressImage { format, ..img })
-        };
         if value.kind != Kind::Reg || value.count != 4 {
             return Err("a value not in four registers".into());
         }
@@ -277,12 +265,12 @@ impl Tx<'_> {
                 .ok_or(
                     "a PBE descriptor from the heap with no image by address (a multisampled store, GZ16e, or a spilled render target, GZ26b3)",
                 )?;
-            return self.imgw_by_address(&rounded(img)?, &value, &coord, s);
+            return self.imgw_by_address(&img.rounded(toward_zero)?, &value, &coord, s);
         }
         let slot = texture.value as u32;
         // GZ16c: the texel in guest memory, converted in the shader.
         if let Some(img) = self.address_image(slot) {
-            return self.imgw_by_address(&rounded(img)?, &value, &coord, s);
+            return self.imgw_by_address(&img.rounded(toward_zero)?, &value, &coord, s);
         }
         if toward_zero {
             return Err("rtz into a storage image, whose conversion is the host's (G101)".into());
