@@ -234,7 +234,8 @@ class JitReportTests(unittest.TestCase):
                 '0 resets of the region, 3 ms of compiling; superblocks: 4 joins, 2 side exits; '
                 'terminals: 60 served in code, 8 served then left; epochs: 12 after a store '
                 'into code, 345 after another write, 6 unlinks for dropped blocks, 78 '
-                'terminals left to an epoch; by kind, returned/served: eret 1/2"}\n')
+                'terminals left to an epoch; code: 90 links cut for writes into it, 21 pages '
+                'ended, 44 blocks ended, 3 whole epochs; by kind, returned/served: eret 1/2"}\n')
         with tempfile.TemporaryDirectory() as run_dir:
             with open(Path(run_dir) / "stderr.log", "w") as log:
                 log.write(line)
@@ -242,6 +243,9 @@ class JitReportTests(unittest.TestCase):
         self.assertEqual((report["returns_trapped"], report["epochs_written"],
                           report["epochs_moved"], report["unlinks_dropped"],
                           report["terminal_epoch"]), (8, 12, 345, 6, 78))
+        self.assertEqual((report["code_unlinks"], report["pages_ended"],
+                          report["blocks_ended"], report["epochs_whole"]),
+                         (90, 21, 44, 3))
 
 
 if __name__ == "__main__":

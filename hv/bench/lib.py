@@ -1343,7 +1343,10 @@ JIT_REPORT = re.compile(
     # Why the links were unlinked (card #1284), when the line has it.
     r"(?:; epochs: (?P<epochs_written>\d+) after a store into code, (?P<epochs_moved>\d+) after "
     r"another write, (?P<unlinks_dropped>\d+) unlinks for dropped blocks, (?P<terminal_epoch>\d+) "
-    r"terminals left to an epoch)?")
+    r"terminals left to an epoch)?"
+    # What a write into code ended (macos-m1 card #3131), when the line has it.
+    r"(?:; code: (?P<code_unlinks>\d+) links cut for writes into it, (?P<pages_ended>\d+) pages "
+    r"ended, (?P<blocks_ended>\d+) blocks ended, (?P<epochs_whole>\d+) whole epochs)?")
 
 
 def last_jit_report(run_dir):
