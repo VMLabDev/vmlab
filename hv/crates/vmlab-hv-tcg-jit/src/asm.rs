@@ -755,7 +755,7 @@ mod tests {
             (Alu::Xor, "xor"),
             (Alu::Cmp, "cmp"),
         ];
-        for (bytes, text) in [(1, "nop"), (2, "xchg ax, ax"), (3, "nop dword ptr [rax]")] {
+        for (bytes, text) in [(1, "nop"), (2, "nop"), (3, "nop dword ptr [rax]")] {
             add(text.to_string(), &|a| a.nop(bytes));
         }
         for d in 0..16 {

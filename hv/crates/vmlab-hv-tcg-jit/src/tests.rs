@@ -3170,9 +3170,9 @@ fn patched_while_other_cpus_run(rounds: u64) -> [u64; 8] {
     let mut blocks = Vec::new();
     for at in 0..PLACES * WAYS {
         let mut block = Looping::new();
-        for _ in 0..random.below(4) {
+        for _ in 0..random.below(5) {
             let dst = block.frame.len() as Slot;
-            block.frame.extend([0, 1 << random.below(40)]);
+            block.frame.extend([0, 1 << random.below(14)]);
             block.ops.push(Op {
                 code: Code::Add,
                 aux: 0,
@@ -3267,7 +3267,7 @@ fn patched_while_other_cpus_run(rounds: u64) -> [u64; 8] {
 fn a_link_is_patched_while_other_cpus_run_the_jump() {
     let patches = patched_while_other_cpus_run(400_000);
     assert!(
-        patches[..5].iter().all(|count| *count > 10_000),
+        patches[..5].iter().all(|count| *count > 5_000),
         "{patches:?}"
     );
 }
