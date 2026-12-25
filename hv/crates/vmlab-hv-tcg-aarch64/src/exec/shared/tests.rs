@@ -1479,6 +1479,63 @@ fn filling() -> (Machine, impl FnMut(&mut Cpu<Common>)) {
     (machine, fill)
 }
 
+/// L3: a CPU left a block through a jump that is not linked, and is about to
+/// link it to the next block. It comes to quiet points, and the part with the
+/// jump is dropped and used again. `keep`: the CPU keeps the link that it was
+/// about to make, by the address of the jump. Whether it wrote into the code
+/// that is there now.
+fn pending_link_writes(keep: bool) -> bool {
+    let (machine, mut fill) = filling();
+    let store = machine.store.clone();
+    store.keep_pending.store(keep, Ordering::SeqCst);
+    let (mut cpu, mut filler) = (machine.cpu(0), machine.cpu(1));
+    cpu.join_machine();
+    cpu.enter_shared();
+    cpu.check_generation();
+    let (count, halt) = cpu.run_block_within(false, 1000, None).ok().unwrap();
+    assert!(count == 2 && halt.is_none());
+    let marks = cpu.chaining.links.marks();
+    let pending = cpu.chaining.links.take();
+    let Some(Pending::Site { from, site, .. }) = pending else {
+        panic!("no link to make: {pending:?}");
+    };
+    cpu.chaining.links.leave(pending, marks);
+    let jump = from.address + u64::from(from.sites[site].0);
+    // This CPU writes into the part no more, so it can be dropped.
+    cpu.jit.as_mut().unwrap().close_part();
+    cpu.hand_over_parts();
+    while store.drops() < 3 * store.code.parts() as u64 {
+        fill(&mut filler);
+        cpu.stop_shared();
+    }
+    assert_ne!(store.code.generation_of(jump), Some(from.generation));
+    let bytes = || {
+        // SAFETY: the jump is inside the readable executable view.
+        unsafe { std::ptr::read_unaligned((jump + 1) as *const [u8; 4]) }
+    };
+    let before = bytes();
+    assert_ne!(before, [0xcc; 4], "no code there");
+    // The next block may be linked to at once (`SYNC_EVERY`).
+    lock(&store.syncing).0 = None;
+    let pending = cpu.chaining.links.take();
+    assert_eq!(pending.is_some(), keep);
+    let made = cpu.jit_counts().links;
+    let (count, _) = cpu.run_block_within(false, 1000, pending).ok().unwrap();
+    assert_eq!((count, cpu.state.x(0)), (2, 2));
+    assert_eq!(cpu.jit_counts().links - made, u64::from(keep));
+    cpu.exit_shared();
+    bytes() != before
+}
+
+#[test]
+fn a_pending_link_ends_at_a_quiet_point() {
+    assert!(!pending_link_writes(false));
+    assert!(
+        pending_link_writes(true),
+        "the test does not see the defect"
+    );
+}
+
 /// D5 for links: a block in a part that was used before gets a link when every
 /// thread ran a serializing instruction since the block was written, and not
 /// before. The blocks run also while that is owed.

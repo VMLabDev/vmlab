@@ -264,6 +264,10 @@ pub struct SharedCode {
     /// tests of D2 must see.
     #[cfg(test)]
     no_wait: AtomicBool,
+    /// Keep the link that a vCPU is about to make across a quiet point, by the
+    /// address of its jump alone: the defect that the test of L3 must see.
+    #[cfg(test)]
+    keep_pending: AtomicBool,
     entries: AtomicUsize,
     bytes: AtomicUsize,
     /// The bounds of `entries` and of `bytes`.
@@ -432,6 +436,8 @@ impl SharedCode {
             poison: AtomicBool::new(false),
             #[cfg(test)]
             no_wait: AtomicBool::new(false),
+            #[cfg(test)]
+            keep_pending: AtomicBool::new(false),
             entries: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
             most_entries,
@@ -1064,6 +1070,18 @@ impl Member {
         may
     }
 
+    /// With the defect `SharedCode::keep_pending`: a link by the address of its
+    /// jump, whatever code is there now.
+    #[cfg(test)]
+    fn stale_pending(&self, jit: &jit::Jit, mut pending: Pending) -> Pending {
+        if let Pending::Site { from, .. } = &mut pending
+            && self.store.keep_pending.load(Ordering::Relaxed)
+        {
+            from.generation = jit.generation_of(from.address).unwrap();
+        }
+        pending
+    }
+
     fn key(&self, phys: u64, context: Context) -> Key {
         Key {
             phys,
@@ -1293,7 +1311,13 @@ impl<M: Memory> Cpu<M> {
             self.side.parts_gone = false;
             // The cut of a link was written before the number moved.
             jit::serialize();
-            self.chaining.links.forget();
+            #[cfg(test)]
+            let forget = !member.store.keep_pending.load(Ordering::Relaxed);
+            #[cfg(not(test))]
+            let forget = true;
+            if forget {
+                self.chaining.links.forget();
+            }
             if let Some(jit) = &mut self.jit {
                 jit.clear_jumps();
                 let checks = member.checks.get_mut();
@@ -1690,8 +1714,13 @@ pub(super) unsafe fn execute_shared<M: Memory>(
     if let Some(pending) = pending
         && entry.is_some()
         && !due
+        // The compile of this block waited for the others, and the code that
+        // the jump is in can be gone since (L3).
+        && !side.parts_gone
         && member.links(&pending, compiled)
     {
+        #[cfg(test)]
+        let pending = member.stale_pending(jit, pending);
         let pc = state.pc();
         let span = fetch_span(&side.mmu, pc);
         make_link(jit, chaining, pending, compiled, (pc, span), epoch, mmu);
