@@ -3965,9 +3965,9 @@ fn a_link_that_waits_for_the_lock_while_its_target_goes_is_not_made() {
     let (shared, _jit, blocks) = shared_blocks(3);
     let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
     let generation = |at: usize| shared.generation_of(entries[at].address);
+    let asked = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         let set = shared.links.set(1);
-        let asked = std::sync::Barrier::new(2);
         let linker = scope.spawn(|| {
             let mut jit = Jit::of_shared(&shared);
             asked.wait();
