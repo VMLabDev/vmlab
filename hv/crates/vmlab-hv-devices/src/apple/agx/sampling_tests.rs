@@ -701,9 +701,9 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
     let of = |s: Sampler, t: Texture| {
         let mut found = SlotDescriptors::default();
-        found.textures.insert(0, encode_texture(&t));
+        found.textures.insert(0, encode_texture(&t).try_into().unwrap());
         // A slot that the program does not name.
-        found.textures.insert(7, encode_texture(&t));
+        found.textures.insert(7, encode_texture(&t).try_into().unwrap());
         nearest(&[(1, s)], &found, &program)
     };
     let mut s = sampler();
