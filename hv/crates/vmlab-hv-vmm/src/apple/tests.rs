@@ -4835,6 +4835,83 @@ fn with_agx(dir: &Path) -> MachineDescription {
     desc
 }
 
+/// Card #3182: the jobs of the GPU run beside the vCPUs, and in no state of
+/// the machine in which guest memory must stand still: before the start, in a
+/// pause, in a snapshot operation and after the end.
+#[test]
+fn the_machine_holds_the_jobs_of_the_gpu_while_it_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&with_agx(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+    let gpu = apple.gpu.as_ref().unwrap();
+    let held = || gpu.lock().agx_function().unwrap().held();
+    assert!(gpu.lock().agx_function().unwrap().beside());
+    assert!(held(), "before the start");
+    let handle = crate::vm::VmHandle::from_shared(shared.clone());
+    handle.resume().unwrap();
+    assert!(!held(), "the machine runs");
+    handle.pause().unwrap();
+    assert!(held(), "in a pause");
+    handle.resume().unwrap();
+    assert!(!held(), "after a pause");
+    // A snapshot of the running machine, whose CPUs do nothing but park.
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for id in 0..assembled.vcpus.len() as u8 {
+            let over = &over;
+            scope.spawn(move || {
+                while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                    shared.park(id);
+                    std::thread::yield_now();
+                }
+            });
+        }
+        let stopped = shared.stop_for_snapshot(std::time::Duration::from_secs(10));
+        let during = held();
+        shared.finish_snapshot(crate::snapshot::format::RUN_RUNNING);
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        stopped.unwrap();
+        assert!(during, "in a snapshot");
+    });
+    assert!(!held(), "after a snapshot");
+    handle.quit();
+    assert!(held(), "after the end");
+}
+
+/// Card #3182: a pause waits for the job of the GPU, and the vCPUs can run
+/// until it is over. So the clock of the guest goes on in that wait: stopped
+/// before it, the guest would see time run back after the pause.
+#[test]
+fn the_clock_goes_on_while_a_pause_waits_for_the_gpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&with_agx(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let gpu = virt.apple.as_ref().unwrap().gpu.as_ref().unwrap();
+    let handle = crate::vm::VmHandle::from_shared(shared.clone());
+    handle.resume().unwrap();
+    std::thread::scope(|scope| {
+        // The pause waits here as it does for a job.
+        let busy = gpu.lock();
+        let pause = scope.spawn(|| handle.pause().unwrap());
+        while shared.status() != vmlab_hv_proto::control::RunState::Paused {
+            std::thread::yield_now();
+        }
+        let part = std::time::Duration::from_millis(50);
+        std::thread::sleep(part);
+        let before = virt.clock.now_ns();
+        std::thread::sleep(part);
+        let after = virt.clock.now_ns();
+        drop(busy);
+        pause.join().unwrap();
+        assert!(u128::from(after - before) >= part.as_nanos());
+    });
+    let stopped = virt.clock.now_ns();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_eq!(virt.clock.now_ns(), stopped, "the pause stops the clock");
+}
+
 /// Card GZ2: the apple machine takes `agx` with a render node and nothing
 /// else of GPU acceleration.
 #[test]
