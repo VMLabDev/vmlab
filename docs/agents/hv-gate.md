@@ -38,8 +38,11 @@ the default branch. A missing KVM device fails the run, not a green skip.
 The gate sets `VMLAB_REQUIRE_KVM=1`. Packages with KVM tests probe read/write
 access during their Cargo build. Without KVM, ordinary tests are reported
 as ignored with a reason by libtest. Required mode fails the build instead.
-Cargo tracks `/dev/kvm` and the environment flag for rebuilds. Build and run
-on the same host. Do not copy prebuilt test binaries between hosts.
+Cargo tracks `VMLAB_REQUIRE_KVM` and the read/write probe result that `just`
+exports as `VMLAB_KVM_ACCESS`. Direct Cargo runs can reuse a cached probe.
+Switching between `just` and Cargo can trigger one rebuild when the variable
+changes. Build and run on the same host. Do not copy prebuilt test binaries
+between hosts.
 
 The gate prepares the x86_64 and aarch64 kernels and initramfs with
 `just guest-build 'x86_64 aarch64'` (the aarch64 pair boots the S1 tests on
