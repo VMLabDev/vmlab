@@ -638,6 +638,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 local_size: [8, 4, 1],
                 heap_samplers: 0,
                 pixel_samplers: Vec::new(),
+                nearest: Default::default(),
                 bound_samplers: 0,
                 images: Vec::new(),
                 image_loads: Vec::new(),
