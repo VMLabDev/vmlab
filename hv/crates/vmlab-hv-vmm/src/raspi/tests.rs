@@ -979,6 +979,21 @@ fn the_firmware_stage_boots_the_kernel_of_the_sd_card_with_its_tree() {
     assert_eq!(reason, OFF);
 }
 
+/// Card #3201: the shared store of compiled code is of the `apple-m1` alone.
+#[test]
+fn the_vcpus_of_a_raspi_keep_compiled_code_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::new();
+    program.print("own\n");
+    let image = sd_card(dir.path(), &program.finish(), "root=/dev/mmcblk0p2");
+    let desc = firmware_description(dir.path(), 2, &image);
+    let assembled = super::assemble(&desc, super::Options::default()).unwrap();
+    assert_eq!(assembled.vcpus.len(), 2);
+    for vcpu in &assembled.vcpus {
+        assert!(!vcpu.lock().cpu().shares_code());
+    }
+}
+
 #[test]
 fn a_reset_runs_the_firmware_stage_again_on_the_kernel_the_card_has_then() {
     let dir = tempfile::tempdir().unwrap();

@@ -5410,8 +5410,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             }));
         }
     }
-    if model == cpu::Model::AppleM1 && sharing_from_environment() != Sharing::Off {
-        EmulatedVcpu::share_code(&vcpus, &bus);
+    if model == cpu::Model::AppleM1 {
+        match sharing_from_environment() {
+            Sharing::Off => EmulatedVcpu::own_code(&vcpus),
+            Sharing::Apple | Sharing::All => EmulatedVcpu::share_code(&vcpus, &bus),
+        }
+        .log();
     }
 
     // What a snapshot keeps besides the CPUs, the clock and RAM (card Z5):
