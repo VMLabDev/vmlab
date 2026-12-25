@@ -247,6 +247,12 @@ pub trait Memory {
     fn watch_code(&mut self, _address: u64) -> Option<u32> {
         None
     }
+    /// `watch_code`, and whether this call began the watch: `false` when the
+    /// page was watched before, by whichever CPU. Of the CPUs that ask at the
+    /// same time one gets `true`. The default does not know, and says `true`.
+    fn watch_new_code(&mut self, address: u64) -> Option<(u32, bool)> {
+        self.watch_code(address).map(|word| (word, true))
+    }
     /// Whether the code watch of the page is still `word`: no write ended it
     /// since `watch_code`. `WATCH_GPU` is not compared. `false` means a
     /// write raced the translation, and the block takes no stamp.
