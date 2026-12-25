@@ -704,7 +704,7 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
         let mut found = SlotDescriptors::default();
         // The program does not name the slot 7.
         found.textures.extend([(0, bytes), (7, bytes)]);
-        nearest(&[(1, s)], &found, &program)
+        nearest(&[(1, s)], &found, &program.clone().into())
     };
     let mut s = sampler();
     let flat = texture(shape(201, 64, 1, false), Dimension::D2, 0x28, 0);

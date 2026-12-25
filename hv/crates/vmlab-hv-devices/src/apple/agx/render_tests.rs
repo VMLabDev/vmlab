@@ -1680,7 +1680,7 @@ const STALE_MODES: u64 = 0xff00_0000_ff00_0000;
 fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
     let t = target::decode_pbe(0, &gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META))).unwrap();
     let clear = background::Background {
-        spirv: Vec::new(),
+        spirv: Arc::default(),
         uniforms: Vec::new(),
         outputs: vec![0],
         textures: Vec::new(),

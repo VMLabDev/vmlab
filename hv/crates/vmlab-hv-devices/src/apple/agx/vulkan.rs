@@ -1971,8 +1971,8 @@ struct DrawPipeline {
 /// probe, the samples of the attachments (GZ26b2c) and the polygon mode
 /// (GZ31k).
 type DrawKey = (
-    Vec<u32>,
-    Vec<u32>,
+    Arc<Vec<u32>>,
+    Arc<Vec<u32>>,
     Vec<vk::Format>,
     (vk::Format, vk::Format),
     Topology,
@@ -3253,7 +3253,7 @@ pub struct Gpu {
     zs_pipelines: HashMap<(vk::Format, vk::Format, u32, ZsPass), vk::Pipeline>,
     /// The pipelines of translated background programs, by their SPIR-V,
     /// attachment formats, layers and samples (GD7: a cache).
-    guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool, u32), GuestPipeline>,
+    guest: HashMap<(Arc<Vec<u32>>, Vec<vk::Format>, bool, u32), GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
