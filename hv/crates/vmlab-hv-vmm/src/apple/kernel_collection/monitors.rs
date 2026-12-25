@@ -166,11 +166,16 @@ pub fn stage(
         }
         unreachable!("a range of the layout that no Mach-O gives")
     };
-    let trust = if static_trust_cache.is_empty() {
+    let mut trust = if static_trust_cache.is_empty() {
         Vec::new()
     } else {
         trust_cache::region(&[static_trust_cache])?
     };
+    // G1451: the page table monitor walks the ranges up to the tree and
+    // panics where one does not start at the end of the range before it. So
+    // the range of the trust cache has whole pages, as those of the
+    // Mach-Os have.
+    trust.resize(trust.len().max(1).next_multiple_of(PAGE as usize), 0);
     // The tree's bytes and the boot arguments come last: both hold
     // addresses of this layout.
     const TREE: &str = super::DEVICE_TREE;

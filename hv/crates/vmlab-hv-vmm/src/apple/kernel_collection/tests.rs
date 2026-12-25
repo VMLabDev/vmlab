@@ -2001,6 +2001,11 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
         at += size.next_multiple_of(PAGE);
     }
     assert_eq!(stage.args.top_of_kernel_data, at);
+    // G1451: up to the tree no range ends inside a page, the trust cache
+    // too, whose module here has far less than one.
+    for pair in stage.memory_map[..13].windows(2) {
+        assert_eq!(pair[0].1 + pair[0].2, pair[1].1, "{}", pair[1].0);
+    }
     let of = |name: &str| {
         let (_, at, size) = stage.memory_map.iter().find(|m| m.0 == name).unwrap();
         (*at, *size)
