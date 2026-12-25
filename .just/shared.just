@@ -33,6 +33,10 @@ require-rust-target target: require-rustup
 require-bpf-linker:
 	@command -v bpf-linker > /dev/null 2>&1 || (echo 'bpf-linker is required: run "just ebpf-tools" once to build it against the pinned nightly' && exit 1)
 
+# Cargo can track the result of opening the device across invocations of just.
+# Use the same read/write open as build/kvm-tests.rs, without creating a file.
+export VMLAB_KVM_ACCESS := `python3 -c 'import os; os.open("/dev/kvm", os.O_RDWR)' 2>/dev/null && printf yes || printf no`
+
 # Persistent cargo target dirs. With VMLAB_TARGET_ROOT set (an absolute path),
 # each cargo workspace, and each RUSTFLAGS set within one, builds into its own
 # dir under it, so a validation run reuses the previous run's build without the
