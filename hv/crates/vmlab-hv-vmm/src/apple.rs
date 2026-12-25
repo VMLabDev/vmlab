@@ -225,7 +225,7 @@ use std::sync::atomic::AtomicBool;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aes::{self, Aes};
-use vmlab_hv_devices::apple::agx::late::LateWrites;
+use vmlab_hv_devices::apple::agx::late::{self, LATE_LOG, LateWrites};
 use vmlab_hv_devices::apple::agx::vulkan::{Gpu as HostGpu, Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
@@ -4401,6 +4401,14 @@ fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
     format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
 }
 
+/// The check of the GPU's late writes (card #3179), when `VMLAB_HV_LOG`
+/// lets its lines through as the machine is made. The recorder keeps every
+/// record, so only the filter of stderr can say that nobody asked for it.
+fn late_writes(count: agx::Clock) -> late::Watch {
+    crate::diagnostics::report::stderr_enabled(log::Level::Debug, LATE_LOG)
+        .then(|| LateWrites::in_log(count))
+}
+
 /// Build the machine without its vCPU threads.
 pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, VmmError> {
     validate(desc)?;
@@ -5048,7 +5056,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // Card #2829 (G7): a macOS machine without `gpu = "agx"` has the
         // coprocessor with the renderer that draws nothing.
         let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
-            .with_late_writes(LateWrites::in_log(counter.clone()));
+            .with_late_writes(late_writes(counter.clone()));
         if has_agx(desc) {
             let display = desc.display.as_ref();
             let node = match (

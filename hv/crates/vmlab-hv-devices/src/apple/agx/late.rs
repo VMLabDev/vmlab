@@ -1,6 +1,7 @@
 //! A debug check of the writes into guest memory that come after a job is
 //! over (card #3179, stop G1003). It is off by default: the machine turns
-//! it on when the log target [`LATE_LOG`] is at debug.
+//! it on when `VMLAB_HV_LOG` names the log target [`LATE_LOG`] at debug as
+//! the machine is made.
 //!
 //! The kernel of a macOS guest stopped a few times because freed memory was
 //! changed, with a time of its own counter as the new value. This check
@@ -42,14 +43,14 @@ impl LateWrites {
         Arc::new(Self { count, say, ended })
     }
 
-    /// The check with its lines in the log, when the log takes them.
-    pub fn in_log(count: Clock) -> Watch {
-        log::log_enabled!(target: LATE_LOG, log::Level::Debug).then(|| {
-            Self::new(
-                count,
-                Box::new(|line| log::debug!(target: LATE_LOG, "{line}")),
-            )
-        })
+    /// The check with its lines in the log. Whether it is on is the
+    /// caller's choice: the recorder of vmlab-hv takes every record, so
+    /// `log::log_enabled!` is always true there.
+    pub fn in_log(count: Clock) -> Arc<Self> {
+        Self::new(
+            count,
+            Box::new(|line| log::debug!(target: LATE_LOG, "{line}")),
+        )
     }
 
     /// A job begins: the writes from here are its own.

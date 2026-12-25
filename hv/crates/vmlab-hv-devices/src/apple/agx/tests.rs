@@ -1829,7 +1829,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     scene.map_user();
     scene.write_render_job();
     let off = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS);
-    assert!(off.vm.late.is_none() && off.users.late.is_none());
+    assert!(!off.checks_late_writes());
     let said = Arc::new(Mutex::new(Vec::new()));
     let (lines, tick) = (said.clone(), std::sync::atomic::AtomicU64::new(100));
     let late = LateWrites::new(

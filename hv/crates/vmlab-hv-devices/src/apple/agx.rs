@@ -453,6 +453,11 @@ impl Firmware {
         self
     }
 
+    /// Whether the check of the late writes is on.
+    pub fn checks_late_writes(&self) -> bool {
+        self.vm.late.is_some() || self.users.late.is_some()
+    }
+
     /// Another clock for the time of a call, for a test.
     pub fn set_call_clock(&mut self, clock: Clock) {
         self.call_clock = clock;
