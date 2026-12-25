@@ -405,16 +405,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hd_search_rejects_absent_template_and_finds_off_grid_occurrence() {
-        let mut screen = test_screen(1920, 1080);
-        let template = RgbImage::from_fn(64, 64, |x, y| {
+    fn hd_template() -> RgbImage {
+        RgbImage::from_fn(64, 64, |x, y| {
             let hash = (x + 1).wrapping_mul(0x9E37_79B1) ^ (y + 1).wrapping_mul(0x85EB_CA77);
             let hash = (hash ^ (hash >> 13)).wrapping_mul(0xC2B2_AE3D);
             Rgb([hash as u8, (hash >> 8) as u8, (hash >> 16) as u8])
-        });
+        })
+    }
+
+    #[test]
+    fn hd_search_rejects_absent_template() {
+        let screen = test_screen(1920, 1080);
         let opts = MatchOptions::default();
-        assert_eq!(find_template(&screen, &template, &opts), None);
+        assert_eq!(find_template(&screen, &hd_template(), &opts), None);
+    }
+
+    #[test]
+    fn hd_search_finds_off_grid_occurrence() {
+        let mut screen = test_screen(1920, 1080);
+        let template = hd_template();
+        let opts = MatchOptions::default();
         imageops::replace(&mut screen, &template, 1731, 951);
         let found = find_template(&screen, &template, &opts).expect("exact HD match");
         assert_eq!((found.x, found.y, found.score), (1731, 951, 1.0));
