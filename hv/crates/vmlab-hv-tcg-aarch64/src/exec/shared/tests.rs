@@ -1636,3 +1636,35 @@ fn eight_cpus_link_and_drop_at_the_same_time() {
     assert_eq!(counts.iter().map(|c| c.refused).sum::<u64>(), 0);
     check_table(&machine.store);
 }
+
+/// L4: the switch turns the links off, and the jump cache, and the results
+/// stay.
+#[test]
+fn the_switch_turns_the_links_of_a_shared_store_off_and_the_result_stays() {
+    // add x0, x0, #1 ; subs x1, x1, #1 ; b.ne -8 ; hvc
+    let program = [0x9100_0400, 0xf100_0421, 0x54ff_ffc1, HVC];
+    let results = [true, false].map(|on| {
+        let machine = Machine::new(2, &program);
+        let cpus = [0, 1].map(|id| {
+            let mut cpu = machine.private_cpu(id, State::reset(BASE));
+            cpu.set_chaining(on).unwrap();
+            assert!(cpu.share_code(&machine.store, id).unwrap());
+            cpu.state.set_x(1, 5000);
+            call(&mut cpu, BASE);
+            let counts = cpu.jit_counts();
+            if on {
+                // The second CPU runs through the links of the first.
+                assert_eq!(counts.links > 0, id == 0, "{counts:?}");
+                assert!(counts.compiled_runs < 10, "{counts:?}");
+            } else {
+                let through = (counts.chained, counts.jump_hits, counts.links, counts.fills);
+                assert_eq!(through, (0, 0, 0, 0), "{counts:?}");
+                assert!(counts.compiled_runs > 4000, "{counts:?}");
+            }
+            (cpu.state.slots, cpu.instructions)
+        });
+        assert_eq!(machine.store.code.linked().is_empty(), !on);
+        cpus
+    });
+    assert_eq!(results[0], results[1]);
+}
