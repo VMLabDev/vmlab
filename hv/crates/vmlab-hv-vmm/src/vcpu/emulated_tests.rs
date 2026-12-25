@@ -2638,3 +2638,63 @@ fn without_the_panic_hook_the_other_vcpu_waits() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(CHILD_WAITS), "{stderr}");
 }
+
+/// Card #3201: when the host does not give the shared region, each vCPU keeps
+/// the compiled code of its own that it has, the line of the log says why, and
+/// the vCPUs run. With the region they run the same program and share it.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn vcpus_keep_code_of_their_own_when_the_host_gives_no_shared_region() {
+    use super::emulated::CodeForm;
+    let program = [
+        asm::movz(0, 0, 0),
+        asm::movz(1, 1000, 0),
+        asm::add(0, 0, 1),
+        0xf100_0421, // subs x1, x1, #1
+        0x54ff_ffc1, // b.ne -8
+        asm::hvc(0),
+    ];
+    for refused in [true, false] {
+        let memory = ram();
+        memory
+            .write_slice(&asm::bytes(&program), GuestAddress(RAM))
+            .unwrap();
+        let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+        let vcpus: Vec<_> = (0..2)
+            .map(|id| {
+                let state = State::reset(RAM);
+                let mut vcpu = EmulatedVcpu::new(id, bus.clone(), state, Clock::Manual(0));
+                vcpu.cpu().set_jit(true).unwrap();
+                Arc::new(Mutex::new(vcpu))
+            })
+            .collect();
+        let form = EmulatedVcpu::share_code_of(&vcpus, &bus, |mapping| {
+            if refused {
+                return Err(std::io::ErrorKind::OutOfMemory.into());
+            }
+            vmlab_hv_tcg_aarch64::exec::SharedCode::new(1 << 20, 2, mapping)
+        });
+        match &form {
+            CodeForm::Own {
+                bytes,
+                why: Some(why),
+            } if refused => {
+                assert_eq!(Some(*bytes), vcpus[0].lock().cpu().jit_code_bytes());
+                assert!(why.contains("shared region"), "{why}");
+            }
+            CodeForm::Shared { vcpus: 2, bytes } if !refused => assert_eq!(*bytes, 1 << 20),
+            _ => panic!("refused {refused}: {form:?}"),
+        }
+        for vcpu in &vcpus {
+            let mut vcpu = vcpu.lock();
+            let cpu = vcpu.cpu();
+            assert_eq!(cpu.shares_code(), !refused);
+            assert!(matches!(
+                cpu.run(1 << 20),
+                vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate: 0, .. }
+            ));
+            assert_eq!(cpu.state.x(0), 1000);
+            assert!(cpu.jit_counts().compiled_runs > 0, "compiled code ran");
+        }
+    }
+}

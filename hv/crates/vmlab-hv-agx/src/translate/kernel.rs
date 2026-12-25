@@ -46,7 +46,7 @@
 //!   in one of a few places the accesses share (`vertex.rs`,
 //!   `device_address`, #1915).
 
-use super::{Stage, Tx, alu::u64_type};
+use super::{Stage, Tx, alu::u64_type, live::Halves};
 use crate::isa::{Instr, Kind, Operand, enum_name};
 use crate::spirv::{Id, Type, op, u32_type};
 
@@ -192,6 +192,13 @@ pub(super) struct KernelState {
     pub(super) resume: Option<Resume>,
     /// The loops of the main part met so far, in order (#1912).
     pub(super) next_loop: u32,
+    /// The halves of the registers that a thread still reads at the start
+    /// of a pass through each loop of the main part ([`super::live`]).
+    pub(super) live: Vec<Halves>,
+    /// The halves of the registers that the translation of the instruction
+    /// at hand has loaded and stored, to check [`super::live`] against.
+    pub(super) loaded: Halves,
+    pub(super) stored: Halves,
     /// The flag that the thread set last for each image of
     /// [`Interface::recorded`](super::Interface) (card #3010).
     pub(super) last_flag: Vec<Id>,

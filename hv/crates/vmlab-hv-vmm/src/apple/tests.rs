@@ -1224,8 +1224,9 @@ fn apple_m1_starts_its_cpus_at_el2_and_the_bring_up_cpu_at_el1() {
     assert_eq!(el(&assembled, 1), (2, sysreg::HCR_E2H));
 }
 
-/// Card #2980: the JIT of an `apple-m1` CPU has a code region that holds the
-/// code of a macOS boot, and the CPU of the bring-up keeps the default.
+/// Card #2980: the JIT of an `apple-m1` CPU that shares no code (card #3201)
+/// has a code region that holds the code of a macOS boot, and the CPU of the
+/// bring-up keeps the default.
 #[test]
 fn apple_m1_gives_its_cpus_the_larger_code_region() {
     let dir = tempfile::tempdir().unwrap();
@@ -1233,7 +1234,16 @@ fn apple_m1_gives_its_cpus_the_larger_code_region() {
     desc.vcpus = 2;
     let bytes = |desc: &MachineDescription| {
         let assembled = assemble(desc).unwrap();
-        let of = |id: usize| assembled.vcpus[id].lock().cpu().jit_code_bytes();
+        let of = |id: usize| {
+            let mut vcpu = assembled.vcpus[id].lock();
+            let cpu = vcpu.cpu();
+            if cpu.shares_code() {
+                // It gets a region of its own.
+                cpu.set_jit(false).unwrap();
+                cpu.set_jit(true).unwrap();
+            }
+            cpu.jit_code_bytes()
+        };
         [of(0), of(1)]
     };
     let bringup = bytes(&desc);
@@ -5404,4 +5414,46 @@ fn the_check_of_late_writes_is_off_until_the_log_filter_asks_for_it() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// Card #3201: the vCPUs of an `apple-m1` machine share one store of compiled
+/// code by default, also after a reset. Those of the `virt` machine and of an
+/// apple machine with the CPU model of the bring-up have caches of their own.
+/// (The raspi machines: `raspi/tests.rs`. The riscv64 core has no such store.)
+#[test]
+fn only_the_vcpus_of_an_apple_m1_share_their_compiled_code() {
+    if std::env::var_os("VMLAB_HV_JIT_SHARED").is_some() {
+        eprintln!("SKIP: VMLAB_HV_JIT_SHARED is set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let shares = |parts: &crate::virt::Assembled| -> Vec<bool> {
+        parts
+            .vcpus
+            .iter()
+            .map(|vcpu| vcpu.lock().cpu().shares_code())
+            .collect()
+    };
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    assert_eq!(shares(&assemble(&desc).unwrap()), [false; 2], "bring-up");
+    desc.cpu_model = Some("apple-m1".into());
+    let apple = assemble(&desc).unwrap();
+    assert_eq!(shares(&apple), [true; 2]);
+    apple.reset().unwrap();
+    assert_eq!(shares(&apple), [true; 2], "after a reset");
+
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, [0x1f, 0x20, 0x03, 0xd5]).unwrap();
+    let virt: MachineDescription = serde_json::from_value(serde_json::json!({
+        "name": "virt", "arch": "aarch64", "accel": "tcg", "machine": "virt",
+        "vcpus": 2, "memory_mib": 64,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": ""},
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.path().join("virt.log"),
+    }))
+    .unwrap();
+    let virt =
+        crate::virt::assemble(&virt, &crate::NoDevices, crate::virt::Options::default()).unwrap();
+    assert_eq!(shares(&virt), [false; 2], "virt");
 }
