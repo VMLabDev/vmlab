@@ -1826,6 +1826,7 @@ impl Looping {
                 frame,
                 tag,
                 key,
+                side_key: key,
                 page_offset: 0x100,
                 sites: true,
                 jumps: true,
