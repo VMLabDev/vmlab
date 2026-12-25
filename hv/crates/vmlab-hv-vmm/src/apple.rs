@@ -225,6 +225,7 @@ use std::sync::atomic::AtomicBool;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aes::{self, Aes};
+use vmlab_hv_devices::apple::agx::late::LateWrites;
 use vmlab_hv_devices::apple::agx::vulkan::{Gpu as HostGpu, Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
@@ -5032,7 +5033,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // Card GZ11b: or on the software Vulkan that `render_device` names.
         // Card #2829 (G7): a macOS machine without `gpu = "agx"` has the
         // coprocessor with the renderer that draws nothing.
-        let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
+            .with_late_writes(LateWrites::in_log(counter.clone()));
         if has_agx(desc) {
             let display = desc.display.as_ref();
             let node = match (

@@ -109,6 +109,7 @@ pub mod initdata;
 pub mod interchange;
 #[cfg(test)]
 mod interchange_tests;
+pub mod late;
 pub mod miptree;
 pub mod probe_set;
 #[cfg(test)]
@@ -440,6 +441,14 @@ impl Firmware {
     /// Another clock for the timestamps, for a test.
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// The check of the writes after a job's end ([`late`]), on both views
+    /// of guest memory.
+    pub fn with_late_writes(mut self, late: late::Watch) -> Self {
+        self.vm.late.clone_from(&late);
+        self.users.late = late;
         self
     }
 
