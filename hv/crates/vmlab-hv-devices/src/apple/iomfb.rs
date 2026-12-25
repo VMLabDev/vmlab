@@ -141,6 +141,7 @@ pub mod dict;
 pub mod elements;
 pub mod lead;
 pub mod scanout;
+mod screen;
 pub mod table;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -150,10 +151,7 @@ use crate::apple::rtkit::{Dma, Rtkit};
 pub use elements::IMAGE_SIZE_CM;
 use lead::Lead;
 use scanout::{Scene, Swap};
-
-/// The scene on the display, shared with the machine's frame source:
-/// `None` until the first swap (I13).
-pub type Scanout = Arc<parking_lot::Mutex<Option<Scene>>>;
+pub use screen::{Reading, Scanout};
 
 /// The endpoint of IOMFB.
 pub const ENDPOINT: u8 = 0x37;
@@ -719,6 +717,13 @@ pub struct Iomfb {
     write: Dma,
     name: String,
     scanout: Scanout,
+    /// The last swap in the scene. Not state: a restore finds it again.
+    shown: u32,
+    /// The swap whose completion last waited for a read of the display
+    /// (card #3178), logged once.
+    waited: Option<u32>,
+    /// The display's own read of a surface that a swap names (card #3178).
+    fetch: Option<DmaRead>,
     /// A display is connected. Not state: the machine says it once.
     connected: bool,
     /// The tags whose warning is already in the log: a length that is not
@@ -740,6 +745,9 @@ impl Iomfb {
             write,
             name: name.into(),
             scanout: Scanout::default(),
+            shown: 0,
+            waited: None,
+            fetch: None,
             connected: true,
             noted: BTreeSet::new(),
             lead: Lead::default(),
@@ -764,6 +772,14 @@ impl Iomfb {
             );
         }
         self.lead = lead;
+    }
+
+    /// The surfaces that a swap names are looked up through `fetch` when
+    /// the swap comes (card #3178): what a real display reads by itself, so
+    /// an address that is not mapped is a fault for the guest, with a
+    /// viewer at the host or without one. `fetch` leaves the bytes alone.
+    pub fn set_fetch(&mut self, fetch: DmaRead) {
+        self.fetch = Some(fetch);
     }
 
     /// The callbacks the model makes.
@@ -974,7 +990,7 @@ impl Iomfb {
                 scene
             })
         };
-        *self.scanout.lock() = shown;
+        self.scanout.show(shown, self.shown);
     }
 
     /// RTKit lost its context (card Z27, R5): the conversation ends, and
@@ -1069,6 +1085,7 @@ impl Iomfb {
 
     pub fn reset(&mut self) {
         self.state = IomfbState::default();
+        self.shown = 0;
         self.noted.clear();
         self.publish();
     }
@@ -1107,6 +1124,7 @@ impl Iomfb {
     }
 
     pub fn restore(&mut self, state: IomfbState) {
+        self.shown = state.owed.back().copied().unwrap_or(state.completed);
         self.state = state;
         self.publish();
     }
@@ -1389,6 +1407,12 @@ impl Iomfb {
                             Scene::new(mode.horizontal.active, mode.vertical.active)
                         });
                         scene.apply(&swap);
+                        if let Some(fetch) = self.fetch.as_ref().filter(|_| !self.state.off) {
+                            let mut named = Scene::new(scene.width, scene.height);
+                            named.apply(&swap);
+                            scanout::fetch(&named, fetch);
+                        }
+                        self.shown = swap.id;
                         log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
                         self.state.owed.push_back(swap.id);
                         self.publish();
@@ -1700,6 +1724,15 @@ impl Iomfb {
             .blank
             .get_or_insert_with(|| (now / frame + 1) * frame);
         if self.state.completing.is_some() || self.state.quiet {
+            return;
+        }
+        // The guest may unmap or reuse what the swap replaced once it is
+        // complete, so a read of an older scene ends first (card #3178).
+        let id = self.state.owed[0];
+        if (now >= blank || self.state.due > 0) && self.scanout.reads_before(id) {
+            if self.waited.replace(id) != Some(id) {
+                log::debug!("{}: swap {id} waits for a read of the display", self.name);
+            }
             return;
         }
         if now < blank {
