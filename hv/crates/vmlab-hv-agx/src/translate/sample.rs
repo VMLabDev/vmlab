@@ -87,7 +87,7 @@
 //! 32-bit float, measured on the Mac for each float around the border of two
 //! texels. A sampler of the host takes that of the exact product. For the
 //! samples [`super::Nearest`] names, the module moves the coordinate to the
-//! centre of the M1's texel ([`Tx::to_texel_centre`]). Their view has one
+//! centre of the M1's texel ([`Tx::at_texel_centre`]). Their view has one
 //! level, so they are at the explicit level 0. The others keep the filter of
 //! the host: a sampler or a texture the thread chooses, a cube, an offset, a
 //! comparison, a gather and the sparse form.
@@ -348,7 +348,7 @@ impl Tx<'_> {
     /// its whole pictures first, a mirrored one less its whole pairs of them,
     /// and the bits of a negative `u` that the difference has no room for are
     /// cut off, 24 below the picture or the pair.
-    fn to_texel_centre(&mut self, image: Id, s: Shape, axes: &[(usize, Fold)], coord: &mut [Id]) {
+    fn at_texel_centre(&mut self, image: Id, s: Shape, axes: &[(usize, Fold)], coord: &mut [Id]) {
         let f = Type::Float;
         self.m.capability(num::CAP_IMAGE_QUERY);
         let zero = self.m.constant_u32(0);
@@ -1139,7 +1139,7 @@ impl Tx<'_> {
                 self.divide(image, s, &mut parts);
             }
             if let Some(axes) = &nearest {
-                self.to_texel_centre(image, s, axes, &mut parts);
+                self.at_texel_centre(image, s, axes, &mut parts);
             }
             let mut layer = None;
             if s.arrayed {
