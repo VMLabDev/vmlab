@@ -163,8 +163,7 @@ dbg_macro = "warn"
 # invocations per unroll_restart workgroup. Keep the test profile's debug
 # assertions and overflow checks while optimizing that interpreter.
 [profile.test.package.vmlab-hv-agx]
-opt-level = 3
-codegen-units = 1
+opt-level = 2
 
 # Each fresh RISC-V hart analyzes the full model and interprets its reset
 # code. Optimize both steps without sharing mutable state between cases.
