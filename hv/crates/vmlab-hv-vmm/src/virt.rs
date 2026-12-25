@@ -1667,9 +1667,15 @@ impl Virt {
     }
 
     pub(crate) fn clock_running(&self, running: bool) {
+        // The vCPUs can still run here, and a pause waits for the GPU's job:
+        // the clock stops after that wait. A guest that reads a clock which
+        // stands, and then goes on from there, sees time run back.
+        if let (Some(apple), false) = (&self.apple, running) {
+            apple.hold_gpu(true);
+        }
         self.clock.set_running(running);
-        if let Some(apple) = &self.apple {
-            apple.hold_gpu(!running);
+        if let (Some(apple), true) = (&self.apple, running) {
+            apple.hold_gpu(false);
         }
         if let Some(audio) = &self.audio {
             audio.lock().set_paused(!running);
