@@ -5653,7 +5653,7 @@ const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
 pub(super) const CS_USC: u64 = fuzzing::UVA + 4 * uat::PAGE;
 const CS_KERNEL: u64 = 0x400;
 
-fn out_phys(va: u64) -> u64 {
+pub(super) fn out_phys(va: u64) -> u64 {
     let page = (va - OUT_VA) / uat::PAGE;
     OUT_BACKING + (OUT_PAGES - 1 - page) * uat::PAGE + (va & (uat::PAGE - 1))
 }
