@@ -3644,7 +3644,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
     write(&scene, FS_WORDS, &list);
     // W, then red and green of the shade model 2, flat of the last vertex,
-    // then the point size, and as the alpha a word no vertex writes.
+    // then the point size, as the blue and as the alpha.
     const BLUE: f32 = 0.25;
     let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
     let at = VS_UNIFORMS + 2 * half;
@@ -3659,7 +3659,8 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     for (n, (components, shade, slot, register)) in (1..).zip([
         (1, 3, 0, 0),
         (2, 2, base, 1),
-        (2, colour.get("Shade model"), base + 4, 3),
+        (1, colour.get("Shade model"), base + 4, 3),
+        (1, colour.get("Shade model"), base + 4, 4),
     ]) {
         let entry = pack(
             "CF binding",
@@ -3674,7 +3675,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     }
     let word = pack(
         "Fragment Shader Word 0",
-        &[("Uniform register count", 64), ("CF binding count", 3)],
+        &[("Uniform register count", 64), ("CF binding count", 4)],
     );
     let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
     write(&scene, RECORDS + 4 * (words - 4), &word);
@@ -3690,7 +3691,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     write(&scene, COLOURED, &bytes);
     let mut s = Stream::new();
     s.barrier(false)
-        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size() + 1)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
         .ppp((RECORDS, words))
         .draw(9, 6, 0)
         .terminate();
@@ -3708,10 +3709,9 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
             for x in 0..WIDTH {
                 if let Some(Some(_)) = cover(&t, x, y) {
                     inside += 1;
-                    let [r, g, b, _] = pixel_at(&scene, x, y);
-                    let got = [r, g, b, 255];
+                    let got = pixel_at(&scene, x, y);
                     let [red, green, ..] = t[2].1;
-                    let want = [red, green, BLUE, 1.0];
+                    let want = [red, green, BLUE, BLUE];
                     assert!(near(got, want), "triangle {n}, ({x}, {y}): {got:?}");
                 }
             }
