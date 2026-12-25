@@ -2276,10 +2276,7 @@ impl Builder<'_> {
             (|| -> VkResult<()> {
                 k.module = self
                     .device
-                    .create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(&host),
-                        None,
-                    )
+                    .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&host), None)
                     .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
                 let mut bindings = vec![
                     vk::DescriptorSetLayoutBinding::default()
