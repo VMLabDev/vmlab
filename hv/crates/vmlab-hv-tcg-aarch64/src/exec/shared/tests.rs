@@ -26,8 +26,10 @@ struct Ram {
     code: BTreeSet<u64>,
     ended: Vec<u64>,
     /// Once, after the word at the first address is read: another CPU writes
-    /// the word at the second.
-    strike: Option<(u64, u64, u32)>,
+    /// the words at the second.
+    strike: Option<(u64, u64, Vec<u32>)>,
+    /// The write of `strike` has only its first half (`Common::put_bytes`).
+    half: bool,
 }
 
 /// The RAM of a machine as one of its CPUs reaches it. It names the pages
@@ -48,6 +50,7 @@ impl Common {
                 code: BTreeSet::new(),
                 ended: Vec::new(),
                 strike: None,
+                half: false,
             })),
             own: 0,
         }
@@ -77,6 +80,27 @@ impl Common {
     fn name(&self, address: u64) {
         lock(&self.ram).ended.push(address & !0xfff);
     }
+
+    /// The first half of a write as a CPU of a machine makes it straight into
+    /// its RAM: the bytes are there, and the watch word is still odd.
+    /// `end_bytes` is the second half, before the next instruction of the CPU
+    /// that writes.
+    fn put_bytes(&self, address: u64, words: &[u32]) {
+        let mut ram = lock(&self.ram);
+        let page = ram.flat.host_page(address & !0xfff).unwrap();
+        let at = (page.base + (address & 0xfff) as usize) as *mut u8;
+        let bytes = asm::bytes(words);
+        // SAFETY: the page is of `ram`, whose lock is held, and the bytes stay
+        // inside it.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+    }
+
+    fn end_bytes(&self, address: u64, words: usize) {
+        let mut ram = lock(&self.ram);
+        ram.flat.wrote_straight(address, words * 4);
+        assert!(ram.code.remove(&(address & !0xfff)), "no code there");
+        ram.ended.push(address & !0xfff);
+    }
 }
 
 impl Memory for Common {
@@ -84,10 +108,13 @@ impl Memory for Common {
         let strike = {
             let mut ram = lock(&self.ram);
             ram.flat.read(address, bytes)?;
-            ram.strike.take_if(|strike| strike.0 == address)
+            let strike = ram.strike.take_if(|strike| strike.0 == address);
+            strike.map(|strike| (strike, ram.half))
         };
-        if let Some((_, to, word)) = strike {
-            self.put(to, &[word]);
+        match strike {
+            Some(((_, to, words), false)) => self.put(to, &words),
+            Some(((_, to, words), true)) => self.put_bytes(to, &words),
+            None => {}
         }
         Ok(())
     }
@@ -181,13 +208,19 @@ impl Machine {
 
     /// The CPU `id` with `state`.
     fn cpu_of(&self, id: usize, state: State) -> Cpu<Common> {
+        let mut cpu = self.private_cpu(id, state);
+        assert!(cpu.share_code(&self.store, id).unwrap());
+        cpu
+    }
+
+    /// The same with a cache of its own.
+    fn private_cpu(&self, id: usize, state: State) -> Cpu<Common> {
         let mut cpu = Cpu::new(self.memory.handle(), state);
         cpu.set_jit(true).unwrap();
         cpu.set_jit_counting(true);
         cpu.set_superblocks(false);
         cpu.set_code_pages(true);
         cpu.shootdown = Some((self.shootdown.clone(), id));
-        assert!(cpu.share_code(&self.store, id).unwrap());
         cpu
     }
 
@@ -352,8 +385,27 @@ fn a_block_without_code_runs_in_the_interpreter_of_each_cpu() {
     assert_eq!(machine.records(), 1);
 }
 
+/// Stores the value into the flag at its end, also after a panic: no other
+/// thread of the test waits for ever.
+struct AtEnd<'a>(&'a AtomicBool, bool);
+
+impl Drop for AtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::SeqCst);
+    }
+}
+
 /// F1: while CPUs put blocks into the store and a writer ends them again, a
 /// lookup finds a whole record of the key that it asked for, or none.
+///
+/// The CPUs run the code while it is written, with no synchronisation. The
+/// architecture promises nothing for that (B2.2.5 of the Arm ARM, DDI 0487,
+/// "Concurrent modification and execution of instructions"; `MOVZ` is not one
+/// of the instructions that it excepts): a block can have an old and a new
+/// word. Here each word is one that the block had since the last write that
+/// was over before the call, and only the block that runs once, and never
+/// goes into the store, mixes two (I2). With no write at the same time that
+/// leaves one word, the new one: a call starts after an exception.
 #[test]
 fn a_lookup_never_sees_half_a_block() {
     // `movz x1, #n ; movz x2, #n ; b .+4`, with one `n` for a block.
@@ -371,6 +423,12 @@ fn a_lookup_never_sees_half_a_block() {
     words.push(HVC);
     let machine = Machine::new(6, &words);
     let done = AtomicBool::new(false);
+    // The last block: its last write that began, and the last that is over.
+    let (began, over) = (AtomicU64::new(0), AtomicU64::new(0));
+    // The calls of each CPU, and the records that the readers found.
+    let laps: [AtomicU64; 3] = Default::default();
+    let found = AtomicU64::new(0);
+    let distinct = || machine.store.distinct.load(Ordering::SeqCst);
     let key = {
         let mut cpu = machine.cpu(0);
         cpu.enter_shared();
@@ -378,65 +436,110 @@ fn a_lookup_never_sees_half_a_block() {
         cpu.exit_shared();
         key
     };
-    let found: u64 = std::thread::scope(|scope| {
-        for id in 0..3 {
-            let (machine, done) = (&machine, &done);
-            scope.spawn(move || {
+    std::thread::scope(|scope| {
+        let _done = AtEnd(&done, true);
+        let mut threads = Vec::new();
+        for (id, laps) in laps.iter().enumerate() {
+            let (machine, done, began, over) = (&machine, &done, &began, &over);
+            threads.push(scope.spawn(move || {
                 let mut cpu = machine.cpu(id);
                 while !done.load(Ordering::SeqCst) {
+                    let raced = cpu.jit_counts().unpublished;
+                    let oldest = over.load(Ordering::SeqCst);
                     call(&mut cpu, BASE);
-                    assert_eq!(cpu.state.x(1), cpu.state.x(2));
+                    let newest = began.load(Ordering::SeqCst);
+                    let (first, second) = (cpu.state.x(1), cpu.state.x(2));
+                    for word in [first, second] {
+                        // The words are the low 16 bits of the counts.
+                        let since = u64::from((word as u16).wrapping_sub(oldest as u16));
+                        assert!(
+                            since <= newest - oldest,
+                            "{word} of the writes {oldest} to {newest}"
+                        );
+                    }
+                    if first != second {
+                        let raced = cpu.jit_counts().unpublished - raced;
+                        assert!(raced > 0, "{first} and {second} in a block of the store");
+                    }
+                    laps.fetch_add(1, Ordering::SeqCst);
                 }
+            }));
+        }
+        for id in 3..6 {
+            let (machine, done, found) = (&machine, &done, &found);
+            threads.push(scope.spawn(move || {
+                let place = &machine.store.cpus[id];
+                let mut n = id as u64;
+                while !done.load(Ordering::SeqCst) {
+                    // As a CPU does (`Member::enter`): the store can be
+                    // emptied when it is full.
+                    place.busy.store(true, Ordering::SeqCst);
+                    let _leave = AtEnd(&place.busy, false);
+                    fence(Ordering::SeqCst);
+                    if machine.store.stopping.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+                    let at = (n >> 33) % BLOCKS;
+                    let key = Key {
+                        phys: BASE + 16 * at,
+                        ..key
+                    };
+                    let Some(block) = machine.store.find(&key) else {
+                        continue;
+                    };
+                    assert_eq!(Key::of(block), key);
+                    let words = block.words();
+                    assert_eq!(words.len(), 3, "{words:x?}");
+                    assert_eq!(words[0] + 1, words[1], "{words:x?}");
+                    assert!(block.code.is_some_and(|code| code.bytes > 0));
+                    assert_eq!(block.instructions, 3);
+                    found.fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+        }
+        let running = || !threads.iter().any(|thread| thread.is_finished());
+        let started = Instant::now();
+        let mut n = 0u64;
+        // For 2 s, and on a busy host until the store was used enough.
+        while running()
+            && (started.elapsed() < Duration::from_secs(2)
+                || distinct() <= 2 * BLOCKS
+                || found.load(Ordering::Relaxed) <= 1000)
+            && started.elapsed() < Duration::from_secs(60)
+        {
+            for _ in 0..16 {
+                n += 1;
+                let at = n % BLOCKS;
+                let last = at == BLOCKS - 1;
+                if last {
+                    began.store(n, Ordering::SeqCst);
+                }
+                // Both words of a block in one write.
+                machine.memory.put(BASE + 16 * at, &block(n as u16));
+                if last {
+                    over.store(n, Ordering::SeqCst);
+                }
+                machine.shootdown.post_code(5);
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            // All blocks are in one page, and a write into it ends each
+            // compile of now. Each CPU runs once from start to end without
+            // one, so that the blocks come into the store.
+            let laps = || laps.each_ref().map(|laps| laps.load(Ordering::SeqCst));
+            let before = laps();
+            until("each CPU runs the new code", || {
+                !running()
+                    || before
+                        .iter()
+                        .zip(laps())
+                        .all(|(before, now)| now >= before + 2)
             });
         }
-        let readers: Vec<_> = (3..6)
-            .map(|id| {
-                let (machine, done) = (&machine, &done);
-                scope.spawn(move || {
-                    // Nothing empties the store here: the place says only
-                    // that the thread reads it.
-                    machine.store.cpus[id].busy.store(true, Ordering::SeqCst);
-                    let mut found = 0u64;
-                    let mut n = id as u64;
-                    while !done.load(Ordering::SeqCst) {
-                        n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
-                        let at = (n >> 33) % BLOCKS;
-                        let key = Key {
-                            phys: BASE + 16 * at,
-                            ..key
-                        };
-                        let Some(block) = machine.store.find(&key) else {
-                            continue;
-                        };
-                        assert_eq!(Key::of(block), key);
-                        let words = block.words();
-                        assert_eq!(words.len(), 3, "{words:x?}");
-                        assert_eq!(words[0] + 1, words[1], "{words:x?}");
-                        assert!(block.code.is_some_and(|code| code.bytes > 0));
-                        assert_eq!(block.instructions, 3);
-                        found += 1;
-                    }
-                    machine.store.cpus[id].busy.store(false, Ordering::SeqCst);
-                    found
-                })
-            })
-            .collect();
-        let started = Instant::now();
-        let mut n = 0u16;
-        while started.elapsed() < Duration::from_secs(2) {
-            n = n.wrapping_add(1);
-            let at = u64::from(n) % BLOCKS;
-            // Both words of a block in one write.
-            machine.memory.put(BASE + 16 * at, &block(n));
-            machine.shootdown.post_code(5);
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        done.store(true, Ordering::SeqCst);
-        readers.into_iter().map(|t| t.join().unwrap()).sum()
     });
+    let found = found.load(Ordering::Relaxed);
     assert!(found > 1000, "{found} records found");
-    let distinct = machine.store.distinct.load(Ordering::SeqCst);
-    assert!(distinct > 2 * BLOCKS, "{distinct} blocks");
+    assert!(distinct() > 2 * BLOCKS, "{} blocks", distinct());
 }
 
 /// The parts of a record that a CPU with its own cache changes stay as they
@@ -490,7 +593,7 @@ fn a_block_whose_page_was_written_during_its_compile_is_never_published() {
     // movz x1, #1 ; add x0, x0, #1 ; hvc
     let machine = Machine::new(2, &[asm::movz(1, 1, 0), asm::add(0, 0, 1), HVC]);
     let mut cpu = machine.cpu(0);
-    lock(&machine.memory.ram).strike = Some((BASE + 4, BASE, asm::movz(1, 2, 0)));
+    lock(&machine.memory.ram).strike = Some((BASE + 4, BASE, vec![asm::movz(1, 2, 0)]));
     call(&mut cpu, BASE);
     assert!(lock(&machine.memory.ram).strike.is_none());
     assert_eq!(cpu.state.x(1), 1, "the block of the old code");
@@ -504,6 +607,83 @@ fn a_block_whose_page_was_written_during_its_compile_is_never_published() {
     }
     assert_eq!(machine.records(), 1);
     assert_eq!(other.jit_counts().shared.published, 0);
+}
+
+/// `blr x9 ; add x3, x1, #0 ; add x4, x2, #0 ; isb ; blr x9 ; hvc`, and in the
+/// function `movz x1, #1 ; movz x2, #1 ; ret`. The words of the first call are
+/// in `x3` and `x4`, those of the second, after the `ISB`, in `x1` and `x2`.
+fn two_calls() -> Machine {
+    let (first, second) = (asm::add(3, 1, 0), asm::add(4, 2, 0));
+    let main = [asm::blr(9), first, second, asm::ISB, asm::blr(9), HVC];
+    let machine = Machine::new(2, &main);
+    machine.memory.put(FUNCTION, &function(1));
+    machine
+}
+
+fn function(n: u16) -> [u32; 3] {
+    [asm::movz(1, n, 0), asm::movz(2, n, 0), asm::RET]
+}
+
+/// What the two calls of `two_calls` gave.
+fn both_calls(cpu: &mut Cpu<Common>) -> [u64; 4] {
+    cpu.state.set_x(9, FUNCTION);
+    call(cpu, BASE);
+    [3, 4, 1, 2].map(|register| cpu.state.x(register))
+}
+
+/// I2: another CPU writes both words of a block between the two reads of its
+/// translation. The mixed block runs once, which the architecture allows
+/// (`a_lookup_never_sees_half_a_block`), and no store or cache gets it: after
+/// an `ISB` the CPU runs the new code, and so does another CPU. A CPU with a
+/// cache of its own does the same.
+#[test]
+fn a_mixed_block_runs_once_and_the_new_code_after_an_isb() {
+    for shared in [true, false] {
+        let machine = two_calls();
+        let cpu = |id| match shared {
+            true => machine.cpu(id),
+            false => machine.private_cpu(id, State::reset(BASE)),
+        };
+        let (mut first, mut second) = (cpu(0), cpu(1));
+        lock(&machine.memory.ram).strike = Some((FUNCTION, FUNCTION, function(2).to_vec()));
+        assert_eq!(both_calls(&mut first), [1, 2, 2, 2], "shared {shared}");
+        assert!(lock(&machine.memory.ram).strike.is_none());
+        assert_eq!(first.jit_counts().unpublished, 1, "shared {shared}");
+        assert_eq!(both_calls(&mut second), [2; 4], "shared {shared}");
+        assert_eq!(both_calls(&mut first), [2; 4], "shared {shared}");
+        assert_eq!(second.jit_counts().unpublished, 0, "shared {shared}");
+        if shared {
+            let key = first.shared.as_ref().unwrap();
+            let key = key.key(FUNCTION, first.state.context);
+            let block = machine.store.find(&key).unwrap();
+            assert_eq!(block.words(), function(2));
+            assert_eq!(second.jit_counts().shared.published, 0);
+        }
+    }
+}
+
+/// A CPU of a machine writes the bytes of a store first and makes the watch
+/// word even after them, before its next instruction. A block that was
+/// translated between the two is in the store, mixed, for that long. The end
+/// of the store ends it, so no CPU runs it after the barrier that the writer
+/// needs, and nobody has to synchronise with a write that is not over.
+#[test]
+fn a_mixed_block_of_a_store_that_is_not_over_ends_with_the_store() {
+    let machine = two_calls();
+    let (mut first, mut second) = (machine.cpu(0), machine.cpu(1));
+    {
+        let mut ram = lock(&machine.memory.ram);
+        ram.strike = Some((FUNCTION, FUNCTION, function(2).to_vec()));
+        ram.half = true;
+    }
+    assert_eq!(both_calls(&mut first), [1, 2, 1, 2]);
+    assert_eq!(first.jit_counts().unpublished, 0);
+    machine.memory.end_bytes(FUNCTION, 3);
+    for cpu in [&mut first, &mut second] {
+        assert_eq!(both_calls(cpu), [2; 4]);
+    }
+    let replaced = |cpu: &Cpu<Common>| cpu.jit_counts().shared.replaced;
+    assert_eq!(replaced(&first) + replaced(&second), 1);
 }
 
 /// I1, I3: a CPU stores into the block that it runs, which another CPU
