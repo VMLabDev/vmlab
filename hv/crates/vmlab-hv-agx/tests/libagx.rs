@@ -2005,11 +2005,12 @@ macro_rules! reference_tests {
                 );
             }
 
-            // Each variant dispatches a group of 1,024 invocations. Split
-            // the nonzero variants by ID.
+            // Each variant dispatches a group of 1,024 invocations. Check
+            // the first separately because it also dispatches the case that
+            // searches a second window. Split the remaining variants by ID.
             #[test]
-            fn unroll_restart_odd() {
-                check_unroll_restart(|id| id % 2 == 1);
+            fn unroll_restart_first() {
+                check_unroll_restart(|id| id == 0);
             }
 
             #[test]
@@ -2017,12 +2018,16 @@ macro_rules! reference_tests {
                 check_unroll_restart(|id| id != 0 && id.is_multiple_of(2));
             }
 
-            // Variant zero also searches a second window. Keep this short
-            // batch last in libtest's name order so the two CI workers can
-            // overlap both larger batches with increment_ia_restart_1030.
+            // Leave two smaller batches for the two CI workers as they
+            // finish the long indexed draw and the even variants.
             #[test]
-            fn unroll_restart_zero() {
-                check_unroll_restart(|id| id == 0);
+            fn unroll_restart_odd_1_mod_4() {
+                check_unroll_restart(|id| id % 4 == 1);
+            }
+
+            #[test]
+            fn unroll_restart_odd_3_mod_4() {
+                check_unroll_restart(|id| id % 4 == 3);
             }
         }
     };
