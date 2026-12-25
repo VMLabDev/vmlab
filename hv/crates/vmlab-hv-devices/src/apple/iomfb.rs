@@ -22,7 +22,8 @@
 //! an offset and a length. The AP writes its calls at the start of the
 //! memory (contexts callback and command) or at +0x8000 (the out-of-band
 //! pair) or, from inside its completion of an asynchronous message, at
-//! +0x20000 (context 1), and reads what the DCP writes at its channel's offset: the
+//! +0x20000 (context 1), or, with a command open on both pairs, at +0x10000
+//! (context 10), and reads what the DCP writes at its channel's offset: the
 //! callbacks at +0x60000 (+0x68000 out of band), an asynchronous message
 //! at +0x40000 (+0x48000). A packet is a header (the tag with its bytes
 //! reversed, the input's length, the output's length), the input, then
@@ -202,6 +203,12 @@ pub const CONTEXT_ASYNC: u8 = 3;
 pub const CONTEXT_OOBCB: u8 = 4;
 pub const CONTEXT_OOBCMD: u8 = 6;
 pub const CONTEXT_OOBASYNC: u8 = 7;
+/// No open text has this context either. The 13.5 driver takes it for a
+/// command while two others of its threads wait for theirs, on contexts 2 and
+/// 6 (stop G1162, card #3182, mark TR). Its place, the next step of 0x8000
+/// after those two and below context 1, is ours (mark D): a packet that is
+/// not there does not have the length of its message, and is refused.
+pub const CONTEXT_CMD_3: u8 = 10;
 
 /// The deepest nesting of calls and callbacks.
 pub const MAX_DEPTH: usize = 8;
@@ -236,6 +243,7 @@ pub fn tx_offset(context: u8) -> Option<u64> {
     match context {
         CONTEXT_CB | CONTEXT_CMD => Some(0),
         CONTEXT_OOBCB | CONTEXT_OOBCMD => Some(0x8000),
+        CONTEXT_CMD_3 => Some(0x10000),
         // The one place of 0x20000 bytes that no other context has. The
         // lengths of a packet have to be those of its message
         // ([`Iomfb::call`]), so another place would be refused.
@@ -1303,7 +1311,10 @@ impl Iomfb {
 
     fn call(&mut self, rtkit: &mut Rtkit, context: u8, offset: u32, length: u32) {
         let Some(tx) = tx_offset(context) else {
-            log::warn!("{}: a call on context {context}", self.name);
+            log::warn!(
+                "{}: a call on context {context} at {offset:#x}, {length:#x} bytes",
+                self.name
+            );
             return;
         };
         if self.state.frames.len() + self.waiting() >= MAX_DEPTH {

@@ -417,3 +417,29 @@ fn a_swap_whose_fence_never_comes_is_shown_after_the_limit() {
     ap.lock().unwrap().asc.tick(start + scanout::FENCE_LIMIT_NS);
     assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
 }
+
+/// Three threads of the 13.5 driver can have a command open at a time: the
+/// third one goes on context 10. With no answer its caller waits for ever, and
+/// a swap whose `A460` is lost so is never drawn (stop G1162, card #3182).
+#[test]
+fn a_third_command_at_a_time_is_answered_on_its_own_context() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let len = HEADER + 2 * scanout::START_SIZE as u64;
+    let contexts = [CONTEXT_CMD, CONTEXT_OOBCMD, CONTEXT_CMD_3];
+    let places = contexts.map(|context| tx_offset(context).unwrap());
+    let mut packet = wire_tag("A407").to_vec();
+    packet.extend_from_slice(&[(scanout::START_SIZE as u32).to_le_bytes(); 2].concat());
+    packet.extend_from_slice(&[0; scanout::START_SIZE]);
+    for at in places {
+        ap.poke(at, &packet);
+    }
+    let mut ids = vec![];
+    for (context, at) in contexts.into_iter().zip(places) {
+        send(&mut ap.asc, ENDPOINT, msg(context, len as u32, 0, false));
+        assert_eq!(ap.answer(), ack(context), "context {context}");
+        let out = ap.peek(at + HEADER + scanout::START_SIZE as u64, 4);
+        ids.push(le32(&out, 0));
+    }
+    assert!(ids.is_sorted_by(|a, b| a + 1 == *b), "{ids:?}");
+}
