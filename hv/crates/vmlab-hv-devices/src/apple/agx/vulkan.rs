@@ -5356,7 +5356,10 @@ impl Gpu {
                     Ok(()) => self
                         .kept_targets
                         .keep(s.kept, s.buffer, Staged::size(target)),
-                    Err(_) => vec![s.buffer],
+                    Err(_) => {
+                        self.kept_targets.forget(s.kept);
+                        vec![s.buffer]
+                    }
                 };
                 for buffer in gone {
                     self.free(&buffer);
@@ -5414,6 +5417,7 @@ impl Gpu {
                         self.kept_targets.counts = counted;
                         continue;
                     }
+                    self.kept_targets.forget(kept);
                     buffer = Some(held);
                 }
                 let made = Kept::load(users, slot, &watch, target, overwritten, &mut counted);
