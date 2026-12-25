@@ -24,6 +24,34 @@ Messages are formatted once for the recorder, redacted, and truncated to
 It previously selected an ad-hoc timer dump. Timer information now appears in
 every report under `vm.timers`.
 
+### Compiled code of an `apple-m1` machine
+
+The vCPUs of a machine with the CPU model `apple-m1` share one store and one
+region of compiled code. On every other machine each vCPU has a cache and a
+region of its own. `VMLAB_HV_JIT_SHARED` chooses at startup:
+
+| Value | Effect |
+|---|---|
+| not set, `1`, `on`, `true` | `apple-m1` machines share |
+| `0`, `off`, `false` | no machine shares |
+| `all` | the arm64 `virt` machine shares too, for checks |
+
+`VMLAB_HV_JIT_SHARED_MIB=<n>` makes the shared region smaller than its 2,048
+MiB, for checks. Host memory is taken only where code was written.
+
+One log line at the start of the machine names the form and the size:
+
+```
+compiled code: shared, one region of 2048 MiB for 8 vCPUs
+compiled code: private, a region of 512 MiB for each vCPU
+compiled code: none, the vCPUs run the interpreter
+```
+
+When the host does not give the shared region or its table, the machine starts
+with the private form, and the second line is a warning that ends with the
+reason. A host that runs out of memory later, while code is written, ends the
+process, as it does with the private form.
+
 ### Per-exit flight recorder
 
 The per-vCPU flight recorder is off by default. The exit loop reads a cached
