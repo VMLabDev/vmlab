@@ -35,6 +35,8 @@ pub(super) struct Watch {
     log: Mutex<Vec<u64>>,
     /// Runs once, when the next arm starts.
     on_arm: Mutex<Option<OnArm>>,
+    /// The ranges of each call of `arm_all`.
+    calls: Mutex<Vec<Vec<(u64, u64)>>>,
 }
 
 impl Watch {
@@ -79,6 +81,11 @@ impl PageWatch for Watch {
         let mut armed = self.armed.lock().unwrap();
         armed.extend(pages.map(|page| page * WATCH_PAGE));
         true
+    }
+
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
+        self.calls.lock().unwrap().push(ranges.to_vec());
+        ranges.iter().all(|&(at, len)| self.arm(at, len))
     }
 
     fn take(&self) -> Vec<u64> {
@@ -594,6 +601,54 @@ fn the_pages_of_a_kept_target_are_counted_once() {
     let (gone, _) = list.take(context, &of(1)).unwrap();
     list.forget(gone);
     assert!(list.pages().is_empty());
+}
+
+/// Card #3215: the stale pages of a target are armed with one call, however
+/// they lie, and pages that follow one another as one range. Each page of the
+/// call that is written after it is seen again.
+#[test]
+fn the_stale_pages_of_a_target_are_armed_with_one_call() {
+    let (memory, mut users) = guest();
+    let watch = Watch::on(&memory);
+    let mut list = KeptTargets::default();
+    let mut counts = Counts::default();
+    // 1024 rows of 64 bytes: 16 pages of the watch.
+    let layout = Layout::Linear { stride: 64 };
+    let target = Target::plain(0, Format::Rgba8Unorm, layout, 16, 1024, VA);
+    users.begin_job(SLOT).unwrap();
+    let context = users.ttb0(SLOT).unwrap();
+    let kept = Kept::load(
+        &mut users,
+        SLOT,
+        watch.as_ref(),
+        &target,
+        false,
+        &mut counts,
+    );
+    list.keep(kept.unwrap(), 0, 0);
+    let page = |n: u64| phys(VA + n * WATCH_PAGE);
+    for round in 1..3u8 {
+        for n in [1, 5, 6, 11] {
+            let bytes = GuestAddress(page(n) + 8);
+            memory.write_slice(&[round; 4], bytes).unwrap();
+        }
+        list.sync(watch.as_ref());
+        assert_eq!(list.stale(), 4, "round {round}");
+        watch.calls.lock().unwrap().clear();
+        let (mut kept, buffer) = list.take(context, &target).unwrap();
+        kept.refresh(&mut users, SLOT, watch.as_ref(), &mut counts)
+            .unwrap();
+        list.keep(kept, buffer, 0);
+        assert_eq!(
+            *watch.calls.lock().unwrap(),
+            [vec![
+                (page(1), WATCH_PAGE),
+                (page(5), 2 * WATCH_PAGE),
+                (page(11), WATCH_PAGE)
+            ]],
+            "round {round}"
+        );
+    }
 }
 
 /// The list has a limit: the target used longest ago goes, and its buffer is

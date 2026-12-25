@@ -219,7 +219,7 @@ impl TextureCache {
             }
         }
         // Every range armed before a byte of it is read.
-        let armed = ranges.iter().all(|&(at, len)| watch.arm(at, len));
+        let armed = watch.arm_all(ranges);
         let (host, hashes) = source.convert()?;
         let host: Arc<[u8]> = host.into();
         self.counts.conversions += 1;
@@ -297,7 +297,7 @@ impl TextureCache {
                 _ => runs.push((*at, bytes.len() as u64)),
             }
         }
-        if !runs.iter().all(|&(at, len)| watch.arm(at, len)) {
+        if !watch.arm_all(&runs) {
             return Ok(None);
         }
         let mut stale: Vec<Range<usize>> = Vec::new();

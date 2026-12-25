@@ -80,9 +80,9 @@
 //! the GPU model's own included, clears the bit too: a texture that the GPU
 //! rendered into is a changed texture.
 //!
-//! `GpuWatch::arm` sets `WATCH_GPU` with an atomic or, and then runs the
-//! barrier, with one CPU as well, since the GPU model is not the CPU's
-//! thread. A straight write whose second load found the bit clear came
+//! `GpuWatch::arm_all` sets `WATCH_GPU` of each page with an atomic or, and
+//! then runs the barrier, once for all pages (card #3215), with one CPU as
+//! well, since the GPU model is not the CPU's thread. A straight write whose second load found the bit clear came
 //! before that fence in its thread, so the model's read of the page after
 //! the arm sees its bytes. A stamped write loads the word after its bytes
 //! in the same way. So a write is either in the image or in the log.
@@ -754,25 +754,35 @@ struct GpuWatch {
 
 impl PageWatch for GpuWatch {
     fn arm(&self, address: u64, len: u64) -> bool {
+        self.arm_all(&[(address, len)])
+    }
+
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
         let shared = &*self.shared;
-        let Ok(bytes) = usize::try_from(len) else {
-            return false;
-        };
-        if bytes == 0 {
-            return true;
+        let mut armed = false;
+        for &(address, len) in ranges {
+            let Ok(bytes) = usize::try_from(len) else {
+                return false;
+            };
+            if bytes == 0 {
+                continue;
+            }
+            let Some((region, offset)) = shared.ram(address, bytes) else {
+                return false;
+            };
+            if !*shared.gpu_barrier.get_or_init(register_barrier) {
+                return false;
+            }
+            let first = (offset / PAGE) as usize;
+            let last = ((offset + len - 1) / PAGE) as usize;
+            for word in &region.stamps.watch[first..=last] {
+                word.fetch_or(WATCH_GPU, Ordering::SeqCst);
+            }
+            armed = true;
         }
-        let Some((region, offset)) = shared.ram(address, bytes) else {
-            return false;
-        };
-        if !*shared.gpu_barrier.get_or_init(register_barrier) {
-            return false;
+        if armed {
+            barrier();
         }
-        let first = (offset / PAGE) as usize;
-        let last = ((offset + len - 1) / PAGE) as usize;
-        for word in &region.stamps.watch[first..=last] {
-            word.fetch_or(WATCH_GPU, Ordering::SeqCst);
-        }
-        barrier();
         true
     }
 

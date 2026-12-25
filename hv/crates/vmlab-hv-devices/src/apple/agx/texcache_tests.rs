@@ -15,6 +15,8 @@ struct FakeWatch {
     log: Mutex<Vec<u64>>,
     arms: Mutex<Vec<(u64, u64)>>,
     refuse_from: Option<u64>,
+    /// How many calls of `arm_all` there were.
+    calls: Mutex<u32>,
 }
 
 impl FakeWatch {
@@ -40,6 +42,11 @@ impl PageWatch for FakeWatch {
             armed.insert(page * WATCH_PAGE);
         }
         true
+    }
+
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
+        *self.calls.lock().unwrap() += 1;
+        ranges.iter().all(|&(at, len)| self.arm(at, len))
     }
 
     fn take(&self) -> Vec<u64> {
@@ -344,6 +351,26 @@ impl Source for Guest {
         });
         Ok(Some(super::texcache::merged(rows.collect())))
     }
+}
+
+/// Card #3215: the written pages of a texture are armed with one call, however
+/// they lie, before one of them is read.
+#[test]
+fn the_written_pages_of_a_texture_are_armed_with_one_call() {
+    let mut guest = Guest::new(&[(0x4000, 0x6000), (0xc000, 0x2000)]);
+    let mut cache = TextureCache::new(1 << 20);
+    guest.check(&mut cache, key(1));
+    for at in [0x4010, 0x7010, 0x8010, 0xd010] {
+        guest.write(at, 1);
+    }
+    guest.watch.arms.lock().unwrap().clear();
+    *guest.watch.calls.lock().unwrap() = 0;
+    guest.check(&mut cache, key(1));
+    assert_eq!(*guest.watch.calls.lock().unwrap(), 1);
+    let mut arms = guest.watch.arms.lock().unwrap().clone();
+    arms.sort_unstable();
+    assert_eq!(arms, [(0x4000, 0x1000), (0x7000, 0x2000), (0xd000, 0x1000)]);
+    assert_eq!(guest.read, [0x4000, 0x7000, 0x8000, 0xd000]);
 }
 
 /// Card #3169: a write into a page of a texture with hashes makes the rows on

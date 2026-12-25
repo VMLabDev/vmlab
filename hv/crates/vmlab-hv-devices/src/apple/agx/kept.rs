@@ -123,6 +123,10 @@ impl PageWatch for LogOf<'_> {
         self.log.watch.arm(address, len)
     }
 
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
+        self.log.watch.arm_all(ranges)
+    }
+
     fn take(&self) -> Vec<u64> {
         let mut pending = self.log.pending.lock().unwrap();
         let new = self.log.watch.take();
@@ -254,7 +258,7 @@ impl Kept {
         let mut read = |users: &mut UserVm, va: u64, bytes: &mut [u8]| {
             // A page that does not map is named by the read.
             let at = ranges(users, slot, va, bytes.len() as u64).unwrap_or_default();
-            armed &= !at.is_empty() && at.iter().all(|&(at, len)| watch.arm(at, len));
+            armed &= !at.is_empty() && watch.arm_all(&at);
             counts.read += bytes.len() as u64;
             users.read(slot, va, bytes).map(|()| at)
         };
@@ -415,7 +419,7 @@ impl Kept {
                 _ => runs.push((p.at, p.bytes.len() as u64)),
             }
         }
-        if !runs.iter().all(|&(at, len)| watch.arm(at, len)) {
+        if !watch.arm_all(&runs) {
             return None;
         }
         let mut changed: Vec<Vec<Range<usize>>> = vec![Vec::new(); self.parts.len()];

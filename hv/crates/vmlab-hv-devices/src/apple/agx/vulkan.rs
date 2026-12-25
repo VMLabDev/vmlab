@@ -1965,6 +1965,10 @@ struct DrawPipeline {
     pipeline: vk::Pipeline,
 }
 
+/// What a [`GuestPipeline`] is found by: the program, the formats of the
+/// attachments, whether they have layers, and their samples.
+type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
+
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
 /// restart, the push constants, the last vertex as the provoking one, the
@@ -3253,7 +3257,7 @@ pub struct Gpu {
     zs_pipelines: HashMap<(vk::Format, vk::Format, u32, ZsPass), vk::Pipeline>,
     /// The pipelines of translated background programs, by their SPIR-V,
     /// attachment formats, layers and samples (GD7: a cache).
-    guest: HashMap<(Arc<Vec<u32>>, Vec<vk::Format>, bool, u32), GuestPipeline>,
+    guest: HashMap<GuestKey, GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
