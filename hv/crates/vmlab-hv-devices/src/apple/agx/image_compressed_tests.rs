@@ -848,7 +848,7 @@ fn a_packed_picture_reads_right_at_every_texel_size() {
         let seen = tree.to_host(&guest);
         let zero: Vec<(u32, u32)> = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
-            .zip(seen.chunks_exact(16))
+            .zip(seen.as_chunks::<16>().0)
             .filter(|(_, texel)| texel.iter().all(|b| *b == 0))
             .map(|(at, _)| at)
             .collect();
