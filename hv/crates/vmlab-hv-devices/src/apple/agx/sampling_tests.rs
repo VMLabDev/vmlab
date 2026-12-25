@@ -700,10 +700,10 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     let code = [0x31, 0x01, 0x40, 0, 0, 0x62, 0x0f, 0x01, 0x88, 0x00];
     let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
     let of = |s: Sampler, t: Texture| {
+        let bytes = encode_texture(&t).try_into().unwrap();
         let mut found = SlotDescriptors::default();
-        found.textures.insert(0, encode_texture(&t).try_into().unwrap());
-        // A slot that the program does not name.
-        found.textures.insert(7, encode_texture(&t).try_into().unwrap());
+        // The program does not name the slot 7.
+        found.textures.extend([(0, bytes), (7, bytes)]);
         nearest(&[(1, s)], &found, &program)
     };
     let mut s = sampler();
