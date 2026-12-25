@@ -3610,7 +3610,8 @@ fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
 /// flat varying is still that of the provoking vertex GL names, the last,
 /// in the triangles of a strip whose winding is turned too. A strip of four
 /// triangles in the blended scene, whose red and green are flat and whose
-/// blue and alpha are smooth, with Mesa's `flat_and_smooth` of the corpus of
+/// blue is smooth, the word of the point size (the host has one kind of
+/// interpolation for the four words of a location), with Mesa's `flat_and_smooth` of the corpus of
 /// varyings, its store of 32-bit integers made one of `u8norm`.
 #[test]
 fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
@@ -3642,8 +3643,12 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     let preamble = p["preamble_offset"].as_u64().unwrap() as usize;
     let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
     write(&scene, FS_WORDS, &list);
-    // W, then the colour in two: red and green of the shade model 2, flat of
-    // the last vertex, and blue and alpha as the scene has them.
+    // W, then red and green of the shade model 2, flat of the last vertex,
+    // then the point size, and as the alpha a word no vertex writes.
+    const BLUE: f32 = 0.25;
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    let at = VS_UNIFORMS + 2 * half;
+    write(&scene, at, &BLUE.to_bits().to_le_bytes());
     let raw = [1, 2].map(|n| read(&scene, CF_TABLE + 4 * n, 4));
     let colour = raw
         .iter()
@@ -3654,7 +3659,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     for (n, (components, shade, slot, register)) in (1..).zip([
         (1, 3, 0, 0),
         (2, 2, base, 1),
-        (2, colour.get("Shade model"), base + 2, 3),
+        (2, colour.get("Shade model"), base + 4, 3),
     ]) {
         let entry = pack(
             "CF binding",
@@ -3675,7 +3680,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     write(&scene, RECORDS + 4 * (words - 4), &word);
     let vertex = |n: usize| -> Vertex {
         let (x, y) = (n as f32 * 0.35 - 0.9, if n % 2 == 0 { -0.8 } else { 0.8 });
-        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.25, 1.0])
+        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.0, 1.0])
     };
     let bytes: Vec<u8> = (0..6)
         .map(vertex)
@@ -3685,7 +3690,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     write(&scene, COLOURED, &bytes);
     let mut s = Stream::new();
     s.barrier(false)
-        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size() + 1)
         .ppp((RECORDS, words))
         .draw(9, 6, 0)
         .terminate();
@@ -3703,8 +3708,11 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
             for x in 0..WIDTH {
                 if let Some(Some(_)) = cover(&t, x, y) {
                     inside += 1;
-                    let got = pixel_at(&scene, x, y);
-                    assert!(near(got, t[2].1), "triangle {n}, ({x}, {y}): {got:?}");
+                    let [r, g, b, _] = pixel_at(&scene, x, y);
+                    let got = [r, g, b, 255];
+                    let [red, green, ..] = t[2].1;
+                    let want = [red, green, BLUE, 1.0];
+                    assert!(near(got, want), "triangle {n}, ({x}, {y}): {got:?}");
                 }
             }
         }
