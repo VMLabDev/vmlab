@@ -3459,7 +3459,7 @@ mod tests {
 
     const HANDSHAKE: Duration = Duration::from_secs(5);
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn legacy_open_survives_slow_uart_but_modern_open_stays_bounded() {
         for legacy in [false, true] {
             let (_dir, path) = mock_agent(true).await;
@@ -3477,7 +3477,13 @@ mod tests {
                 assert!(result.is_ok());
                 assert!(before.elapsed() >= Duration::from_secs(20));
             } else {
-                assert!(result.is_err());
+                let Err(error) = result else {
+                    panic!("modern open outlasted its deadline");
+                };
+                assert!(matches!(
+                    error.downcast_ref::<AgentChannelInterrupted>(),
+                    Some(AgentChannelInterrupted::OpenTimedOut)
+                ));
                 assert!(before.elapsed() >= OPEN_TIMEOUT);
                 assert!(before.elapsed() < Duration::from_secs(20));
             }
