@@ -1055,7 +1055,7 @@ fn check_table(store: &SharedCode) {
 /// D1: a CPU runs more blocks than the store holds. The blocks that go are
 /// those of the parts written longest ago, and all others stay.
 #[test]
-fn a_full_store_drops_only_the_part_written_longest_ago() {
+fn a_full_part_drops_only_the_part_written_longest_ago() {
     const BLOCKS: u64 = 4000;
     let machine = Machine::with_region(1 << 20, 1, &chain(BLOCKS as usize));
     let mut cpu = machine.cpu(0);
@@ -1090,10 +1090,7 @@ fn a_full_store_drops_only_the_part_written_longest_ago() {
 /// again and again, and each dropped part is overwritten before it is used
 /// again. Four others run a loop that calls a function: their code is soon in
 /// the oldest part, and they run it through their jump caches when that part
-/// goes. All results are right. A ninth CPU is halted all the time: no part
-/// waits for it, and it holds nothing of before when it runs again. The design
-/// names this test twice: `a_dropped_part_is_reused_after_every_cpu_left_it`,
-/// and `a_halted_cpu_does_not_hold_a_part`.
+/// goes. All results are right. A ninth CPU is halted all the time.
 #[test]
 fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     const BLOCKS: u64 = 4000;
@@ -1160,6 +1157,38 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     call(&mut halted, BASE);
     assert_eq!(halted.state.x(0), BLOCKS);
     check_table(&machine.store);
+}
+
+/// D3: a CPU that is halted is out of its loop. The parts with the blocks that
+/// it ran are dropped and used again without it, and it holds nothing of them
+/// when it runs again: the same address has a function with another result.
+#[test]
+fn a_halted_cpu_does_not_hold_a_part() {
+    const BLOCKS: u64 = 4000;
+    const FILL: u64 = BASE + 0x1000;
+    let machine = Machine::with_region(1 << 20, 2, &[asm::blr(2), HVC]);
+    machine.memory.put(FILL, &chain(BLOCKS as usize));
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    let mut halted = machine.cpu(0);
+    halted.state.set_x(2, FUNCTION);
+    call(&mut halted, BASE);
+    assert_eq!(halted.state.x(1), 1);
+    halted.jit.as_mut().unwrap().close_part();
+    halted.hand_over_parts();
+    let mut other = machine.cpu(1);
+    for pass in 1..=3 {
+        call(&mut other, FILL);
+        assert_eq!(other.state.x(0), pass * BLOCKS);
+    }
+    let store = &machine.store;
+    assert!(store.drops() > store.code.parts() as u64, "too few drops");
+    store.reclaim();
+    assert!(lock(&store.parts).dropped.is_empty(), "a part waits");
+    assert_eq!(other.jit_counts().shared.stops.count, 0);
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 5), asm::RET]);
+    call(&mut halted, BASE);
+    assert_eq!(halted.state.x(1), 6);
+    check_table(store);
 }
 
 /// D4: a CPU waits for a device inside a block, while another one runs through
