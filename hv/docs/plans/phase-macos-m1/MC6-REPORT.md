@@ -5190,7 +5190,7 @@ binary was disassembled or changed (MD2, MD3).
 - **F3. The model before this card gave the kernel no clock on SPMI.** A
   read of the counter's registers gave 0: the PMIC kept bytes and the
   counter existed for the SMC only. Now the 6 registers at `info-rtc`
-  read the RTC counter, the same value as `CLKM`.
+  count at 65536 Hz, twice the rate of `CLKM` (card #3109).
 - **F4. The start of a CPU: the order and the offsets already matched
   m1n1.** `smp_start_cpu` writes the reset address into the first word of
   the CPU's implementation registers (64 bits), then bit `4 * cluster +
@@ -5277,7 +5277,7 @@ which is what m1n1 writes into the system word of the CPU start block.
 | Text | What it gives |
 |---|---|
 | T4, the Asahi fork of Linux at `asahi-7.3.4-2`, the node `pmic@f` of `arch/arm64/boot/dts/apple/t8103.dtsi` | The PMIC at slave 0xf of `spmi@23d0d9300`, `apple,sera-pmic` and `apple,spmi-nvmem`, and its cells: the boot stage (0x9f01), the boot error and panic counts (0x9f02), the boot error stage (0x9f03), the shutdown flag (0x9f0f bit 3), the fault shadow (0xa67b, 0x10), `socd` (0xab00, 0x400), `pm_setting` (0xd001), `rtc_offset` (0xd100, 6). The node `rtc` (`apple,smc-rtc`) under the SMC takes the cell `rtc_offset`. |
-| T4, `drivers/rtc/rtc-macsmc.c` | The counter is the SMC's key `CLKM`: 6 bytes, 48 bits, 32768 Hz. The time is the sum of the counter and the offset, sign-extended from 48 bits and shifted right by 15. A set of the clock writes the offset. No alarm in this driver. |
+| T4, `drivers/rtc/rtc-macsmc.c` | The counter is the SMC's key `CLKM`: 6 bytes, 48 bits, 32768 Hz. The time is the sum of the counter and the offset, sign-extended from 48 bits and shifted right by 15. A set of the clock writes the offset. No alarm in this driver. The model uses 65536 Hz for the separate PMU bus counter (card #3109). |
 | T4, `drivers/nvmem/apple-spmi-nvmem.c`, the binding `apple,spmi-nvmem.yaml` | The registers of the PMIC are bytes at 16-bit addresses, read and written by the extended long forms of SPMI. |
 | T4, `drivers/power/reset/macsmc-reboot.c` | The meaning of the boot stage and of the shutdown flag (in the model since phase asahi). |
 | T2, m1n1 v1.9.9, `proxyclient/m1n1/hw/pmu.py` | The primary PMU is the child of an SPMI node with `pmu,spmi` and `is-primary`. Its slave is `reg` 0. The error counts are the register at +2 of `info-leg_scrpad`. Nothing of the RTC. |
@@ -5292,18 +5292,21 @@ which is what m1n1 writes into the system word of the CPU start block.
 - **The PMU's RTC** (`vmlab-hv-devices/src/apple/pmic.rs`, mark D on the
   places' behaviour, the places themselves read on the J293):
   - The 6 registers from 0xd002 read the RTC counter, the lowest byte
-    first: the host's time at 32768 Hz since the model's epoch, the value
-    that the SMC gives as `CLKM`. With the 6 bytes of the offset at 0xd100
-    they are the host's time, as `rtc-macsmc.c` computes it. A read of the
+    first. The counter measures host time since the model's epoch at
+    65536 Hz. The SMC's `CLKM` and the 6 bytes of the offset at 0xd100
+    use units of 1/32768 s. A read of the
     first register takes the counter. A read of one of the other five
     gives a byte of the value last taken, so a driver that reads from the
     lowest register on, in one command or in six, gets one value.
   - A write of the counter is acknowledged, dropped and logged. A guest
     sets its clock by the offset, which is kept, also across a reset and a
     snapshot.
-  - The alarm's control, the alarm, the event and the interrupt mask keep
-    what is written. The alarm never fires: no text gives its unit, and no
-    slave of the model triggers a line of the bus.
+  - The PMU compares the enabled alarm with whole seconds of the RTC
+    counter. When the alarm fires, it sets the event bit in the control
+    register. An unmasked alarm can wake a sleeping machine (#3105).
+    If the machine is awake at the alarm time, the alarm can still wake
+    it if it goes to sleep within two seconds. After that grace period,
+    the awake machine sets the event bit and retires the alarm (#3118).
   - A register that no text and no property of the tree names reads 0 and
     drops a write, as a register of the controller with no model does. The
     slave acknowledges, and a read has its parity bits. The first read and
@@ -5346,9 +5349,11 @@ started CPU's block after a reset, not 0.
 
 ## What is ready for when the kernel reaches them
 
-- **The RTC.** A driver that reads the counter at `info-rtc` and the
-  offset at `info-clock_offset` by SPMI commands to slave 0xf of
-  `nub-spmi` gets the host's time, and a write of the offset is kept.
+- **The RTC.** A driver reads the counter at `info-rtc` and the offset at
+  `info-clock_offset` by SPMI commands to slave 0xf of `nub-spmi`. To get
+  host time in seconds with the initial offset, it divides the counter
+  by 65536 and the offset by 32768 before adding them. The PMU keeps
+  writes to the offset.
   The controller's AIC line and its notify line work since MC6p.
 - **The start of a CPU.** A guest that starts a CPU by the two words of
   the CPU start block gets it at the reset address of its block, which
@@ -5359,10 +5364,10 @@ What is not known until a trace of the kernel shows it:
 
 | Part | Mark | What may show it wrong |
 |---|---|---|
-| The 6 registers at `info-rtc` are the 48-bit counter of 32768 Hz, the lowest byte first | D: the place and the 6 bytes to the alarm are the tree's, the form is the SMC key's (T4) | the kernel's clock is wrong by a factor or a byte order, or the driver rejects the time |
+| The 6 registers at `info-rtc` give a 48-bit counter at 65536 Hz, the lowest byte first | D for byte order. Card #3109 established the bus rate | the kernel's clock is wrong if the byte order is reversed |
 | A read of the first register latches the counter | D | a driver that reads the highest byte first gets bytes of two values |
 | A write of the counter is dropped | D | a driver that sets the clock by the counter reads the old time back |
-| The alarm never fires, the event reads what was written | D | a driver that waits for the alarm |
+| The alarm compares whole seconds of the counter and can wake the machine when unmasked | D (#3105, #3118) | a driver that expects an interrupt while the machine is awake |
 | The 16 registers from `info-leg_scrpad` on | D: the tree gives no size | a logged access of 0x9f10 or above |
 | A register with no description reads 0 and drops a write | D | a logged access followed by a stop |
 | `btm`, the second child at slave 0xf, has no register of its own | D: no text | a logged access by its driver |
@@ -5373,9 +5378,9 @@ What is not known until a trace of the kernel shows it:
 
 ## Risks
 
-- **R1. The behaviour of the RTC's registers is a guess from two facts**:
-  where the tree puts them, and how the SMC gives the same counter. The
-  table above names what a trace must confirm.
+- **R1. The original model assumed the RTC registers matched the SMC
+  counter.** Card #3109 corrected the bus rate. The table above lists
+  the remaining assumptions.
 - **R2. A PMIC register outside the described areas no longer keeps a
   write.** Linux uses its cells only, which are all inside. A snapshot
   from before this card that holds such a register restores, and the
