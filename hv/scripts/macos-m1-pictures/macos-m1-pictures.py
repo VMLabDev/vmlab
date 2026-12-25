@@ -94,6 +94,7 @@ LIMITS = [
     ("tie_place_", 0, 1 / (1 << 24), "the last step of a coordinate from 0 to 1: the start of a plane in a tile is a float that the two GPUs round one step apart"),
     ("tie_(near|lin)_x[12]_(50|below|above)$", 255, 0,
      "at the border of two texels that last step chooses the texel, for a whole column or row. Look at the pictures: no step may run along a diagonal"),
+    ("tie_wrap_", 0, 0, "whole numbers: the texel that the nearest filter takes, and the coordinate that asked for it"),
     ("tie_", 2, 0, "one filter of 8 bits, away from the border: the texel itself is exact"),
     ("ca_", 3, 1 / 128, "passes of Core Animation: a blend, an edge that is smoothed, or a blur, as above"),
 ]

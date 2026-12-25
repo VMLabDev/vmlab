@@ -207,6 +207,34 @@ pub enum Class {
     Sint,
 }
 
+/// The samplers and textures that the nearest filter of the host would take
+/// another texel of than the M1's (G1182, card #3196): the M1 rounds the
+/// coordinate times the size to a 32-bit float, and the host does not. A
+/// sample through one of `samplers` of one of `textures` is moved to the
+/// centre of the M1's texel ([`sample`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nearest {
+    /// The sampler state slots whose two filters are nearest, with the wrap
+    /// of each axis.
+    pub samplers: Vec<(u32, [Fold; 3])>,
+    /// The texture slots whose view has one level, with a bit for each axis
+    /// whose size is not a power of two: the product with one that is has
+    /// nothing to round.
+    pub textures: Vec<(u32, u8)>,
+}
+
+/// What a sampler does with a coordinate past the edge, before the M1
+/// rounds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    /// Nothing: the texel is clamped, or is the border.
+    Edge,
+    Repeat,
+    Mirror,
+    /// Not measured on the M1, so the coordinate stays as it is.
+    Unknown,
+}
+
 /// What the translation needs to know of the state a program runs with:
 /// the words of GD7 that change the meaning of the code. Two equal
 /// bindings of one program give the same translation, which the device's
@@ -308,6 +336,9 @@ pub struct Bindings {
     /// alone, and Vulkan allows no sample at an implicit level with it: a
     /// sample at `auto_lod` through one is at level 0.
     pub pixel_samplers: Vec<u32>,
+    /// The samples whose texel the module chooses as the M1 does (card
+    /// #3196).
+    pub nearest: Nearest,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
     /// sampler in a register is one of them. Mesa's GL driver indexes an
