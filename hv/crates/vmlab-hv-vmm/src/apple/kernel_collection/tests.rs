@@ -1991,6 +1991,12 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
             "BootKC-entry",
             "BootKC-virt",
             "SPTM-rm",
+            "CL4-entry",
+            "CL4-virt",
+            "CL4-rx",
+            "CL4-ro",
+            "CL4-rw",
+            "CL4-le",
         ]
     );
     // The ranges follow each other on pages from 32 MiB into RAM on.
@@ -2042,6 +2048,14 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
     // G1453: the memory controller holds the ranges up to the writable ones.
     let (start, end) = monitors::read_only(&stage);
     assert_eq!((start, end), (monitors::REGION, of("SPTM-rw").0));
+    // G1454: the names of the kernel that the J274 has no file for.
+    assert_eq!((of("CL4-entry"), of("CL4-virt")), ((0, 0), (0, 0)));
+    for name in ["CL4-rx", "CL4-ro"] {
+        assert_eq!(of(name), (of("DeviceTree").0, 0));
+    }
+    for name in ["CL4-rw", "CL4-le"] {
+        assert_eq!(of(name), (of("CL4-dummypage").0, 0));
+    }
     assert_eq!(of("slide"), (super::super::map::RAM, 32 << 20));
     assert_eq!(of("TXM-entry"), (0x10004, 0));
     assert_eq!(of("BootKC-entry"), (0x20010, 0));

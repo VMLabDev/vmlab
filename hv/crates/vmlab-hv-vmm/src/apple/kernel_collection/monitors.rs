@@ -22,8 +22,8 @@
 //! `BootKC-entry` (the offset of each entry in its Mach-O), `TXM-virt` and
 //! `BootKC-virt` (zeros, which the monitor fills) and `SPTM-rm` (the four
 //! ranges of the page table monitor as one). `CL4-dummypage` is a page of
-//! zeros in the place of a kernel that the J274 has no file for. The
-//! layout starts [`REGION`] into RAM, and `/chosen/hibernation` gets the two
+//! zeros in the place of a kernel that the J274 has no file for, and
+//! the other `CL4-` names are empty for the same reason. The layout starts [`REGION`] into RAM, and `/chosen/hibernation` gets the two
 //! keys that the monitor asks for, from the host's random source.
 //!
 //! **The entry.** The first CPU enters the page table monitor, with `x0` the
@@ -201,13 +201,19 @@ pub fn stage(
         (super::SEP_FIRMWARE, sep_firmware.to_vec()),
         (super::BOOT_ARGS, vec![0; PAGE as usize]),
     ];
-    const NO_RANGE: [&str; 6] = [
+    const NO_RANGE: [&str; 12] = [
         "slide",
         "TXM-entry",
         "TXM-virt",
         "BootKC-entry",
         "BootKC-virt",
         "SPTM-rm",
+        "CL4-entry",
+        "CL4-virt",
+        "CL4-rx",
+        "CL4-ro",
+        "CL4-rw",
+        "CL4-le",
     ];
 
     let mut filled = tree.clone();
@@ -260,6 +266,7 @@ pub fn stage(
     let (sptm_at, _) = of("SPTM-ro");
     let (sptm_last, sptm_last_size) = of("SPTM-le");
     let (tree_at, _) = of(TREE);
+    let (dummy_at, _) = of("CL4-dummypage");
     let (boot_args_at, _) = of(super::BOOT_ARGS);
     let phys_base = map::RAM;
     memory_map.extend([
@@ -269,6 +276,16 @@ pub fn stage(
         ("BootKC-entry", kc.entry - kc.base(), 0),
         ("BootKC-virt", 0, 0),
         ("SPTM-rm", sptm_at, sptm_last + sptm_last_size - sptm_at),
+        // G1454: the monitor asks for the names of a cL4 kernel on a board
+        // without one, and panics where one is missing. Its ranges are
+        // empty, each at its place in the order of T2, so that the walk
+        // over the ranges finds no gap.
+        ("CL4-entry", 0, 0),
+        ("CL4-virt", 0, 0),
+        ("CL4-rx", tree_at, 0),
+        ("CL4-ro", tree_at, 0),
+        ("CL4-rw", dummy_at, 0),
+        ("CL4-le", dummy_at, 0),
     ]);
     set_memory_map(&mut filled, &memory_map)?;
     let mut tree_bytes = adt::encode(&filled)?;
