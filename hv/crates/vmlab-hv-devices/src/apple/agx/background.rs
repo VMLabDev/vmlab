@@ -902,6 +902,7 @@ pub fn background(
     let pixel_samplers =
         super::draw::pixel_samplers(users, slot, &list, &Default::default(), false, &program);
     let bindings = Bindings {
+        planes: false,
         textures,
         tile: map,
         samples: tile.samples,
@@ -1077,6 +1078,7 @@ pub fn end_of_tile(
     let mut uniform_values: Vec<(u16, u16)> = halves.iter().map(|(h, v)| (*h, *v)).collect();
     uniform_values.sort_unstable();
     let bindings = Bindings {
+        planes: false,
         textures: Vec::new(),
         tile: tile.offsets.clone(),
         samples: tile.samples,
