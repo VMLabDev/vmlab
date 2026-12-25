@@ -5304,8 +5304,9 @@ which is what m1n1 writes into the system word of the CPU start block.
   - The PMU compares the enabled alarm with whole seconds of the RTC
     counter. When the alarm fires, it sets the event bit in the control
     register. An unmasked alarm can wake a sleeping machine (#3105).
-    An alarm that expires while the machine is awake sets the event bit
-    and cannot wake it from a later sleep (#3118).
+    If the machine is awake at the alarm time, the alarm can still wake
+    it if it goes to sleep within two seconds. After that grace period,
+    the awake machine sets the event bit and retires the alarm (#3118).
   - A register that no text and no property of the tree names reads 0 and
     drops a write, as a register of the controller with no model does. The
     slave acknowledges, and a read has its parity bits. The first read and
