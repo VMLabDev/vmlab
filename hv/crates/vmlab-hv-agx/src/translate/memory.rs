@@ -169,20 +169,42 @@ impl Tx<'_> {
         v
     }
 
-    /// The byte address of a local memory access.
-    fn local_address(&mut self, base: &Operand, index: &Operand) -> Result<Id, String> {
-        if index.kind != Kind::Imm || index.value != 0 {
-            return Err(
-                "an index of local memory other than 0, which Mesa's compiler never writes".into(),
-            );
-        }
-        Ok(match base.kind {
+    /// The byte address of a local memory access of elements of `size` bytes:
+    /// the base and the index times its stride (G1120, card #3180). Measured
+    /// on a real M1: the sum does not wrap at 16 bits, so an index past the
+    /// memory reaches nothing, and a register index is zero-extended (G1002).
+    fn local_address(&mut self, ins: &Instr, size: u32) -> Result<Id, String> {
+        let [.., base, index] = ins.srcs[..] else {
+            return Err("base and index".into());
+        };
+        let u = u32_type();
+        let address = match base.kind {
             Kind::None => self.m.constant_u32(0),
             Kind::Reg | Kind::Uniform if base.size == 16 => {
-                self.read(base, 0, false).ok_or("base")?
+                self.read(&base, 0, false).ok_or("base")?
             }
             _ => return Err("the base is not a 16-bit register or uniform".into()),
-        })
+        };
+        if index.kind == Kind::Imm && index.value == 0 {
+            return Ok(address);
+        }
+        let stride = ins.modifier("stride").unwrap_or(0);
+        if stride == 0 {
+            return Err("an index of local memory other than 0, with no stride".into());
+        }
+        let unit = stride * size;
+        let offset = match index.kind {
+            Kind::Imm => self
+                .m
+                .constant_u32((index.value as u32).wrapping_mul(unit)),
+            Kind::Reg if ins.modifier("index_zx") == Some(1) => {
+                let v = self.read(&index, 0, false).ok_or("index")?;
+                let unit = self.m.constant_u32(unit);
+                self.m.emit(op::I_MUL, &u, &[v, unit])
+            }
+            _ => return Err("an index of local memory in a register, not zero-extended".into()),
+        };
+        Ok(self.m.emit(op::I_ADD, &u, &[address, offset]))
     }
 
     /// The word of local memory at byte address `address`: whether it is
@@ -252,13 +274,13 @@ impl Tx<'_> {
 
     pub(super) fn lload(&mut self, ins: &Instr) -> Result<(), String> {
         self.kernel_only("lload")?;
-        let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+        let dest = ins.dests[0];
         let size = Self::local_size(ins)?;
         if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
             return Err("a 32-bit element into 16-bit registers".into());
         }
         let n = Self::components(ins, &dest)?;
-        let address = self.local_address(&base, &index)?;
+        let address = self.local_address(ins, size)?;
         let u = u32_type();
         for c in 0..n {
             let at = self.element(address, c, size);
@@ -280,13 +302,13 @@ impl Tx<'_> {
 
     pub(super) fn lstore(&mut self, ins: &Instr) -> Result<(), String> {
         self.kernel_only("lstore")?;
-        let (value, base, index) = (ins.srcs[0], ins.srcs[1], ins.srcs[2]);
+        let value = ins.srcs[0];
         let size = Self::local_size(ins)?;
         if value.kind != Kind::Reg || (value.size == 16 && size == 4) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
         let n = Self::components(ins, &value)?;
-        let address = self.local_address(&base, &index)?;
+        let address = self.local_address(ins, size)?;
         let u = u32_type();
         for c in 0..n {
             let at = self.element(address, c, size);
@@ -387,9 +409,9 @@ impl Tx<'_> {
 
     pub(super) fn latomic(&mut self, ins: &Instr) -> Result<(), String> {
         self.kernel_only("latomic")?;
-        let (dest, src, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1], ins.srcs[2]);
+        let (dest, src) = (ins.dests[0], ins.srcs[0]);
         let (opcode, operands) = self.atomic_operands(ins, &src)?;
-        let address = self.local_address(&base, &index)?;
+        let address = self.local_address(ins, 4)?;
         let (inside, ptr) = self.local_word(address);
         let cond = self.and_active(inside);
         self.atomic_at(cond, |_| ptr, SCOPE_WORKGROUP, opcode, &operands, &dest)
