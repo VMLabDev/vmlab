@@ -5285,3 +5285,46 @@ fn the_types_of_the_namespaces_come_from_the_tree() {
     assert_eq!(namespace_types(&tree(Node::new("ans"))), []);
     assert_eq!(namespace_types(&Node::new("device-tree")), []);
 }
+
+/// Card #3179: the check of the GPU's late writes is off in a machine under
+/// the logger of vmlab-hv, whose recorder takes every record, with no
+/// filter and with one that asks for the GPU's other lines. It is on with
+/// the filter that its module names. Each filter needs a process of its
+/// own: the child makes the machine and says what it has.
+#[test]
+fn the_check_of_late_writes_is_off_until_the_log_filter_asks_for_it() {
+    const CHILD: &str = "VMLAB_HV_LATE_WRITES_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        crate::diagnostics::report::init_logging().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let assembled = assemble(&with_agx(dir.path())).unwrap();
+        let apple = assembled.shared.virt.get().unwrap().apple.as_ref();
+        let mut asc = apple.unwrap().gpu.as_ref().unwrap().lock();
+        let on = asc.agx_function().unwrap().checks_late_writes();
+        println!("the check is {}", if on { "on" } else { "off" });
+        return;
+    }
+    let jobs = "warn,vmlab_hv_devices::apple::agx=info,vmlab_hv_devices::apple::agx::jobs=debug";
+    let late = format!("warn,{}=debug", super::LATE_LOG);
+    for (filter, state) in [(None, "off"), (Some(jobs), "off"), (Some(&*late), "on")] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "apple::tests::the_check_of_late_writes_is_off_until_the_log_filter_asks_for_it",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("VMLAB_HV_LOG");
+        if let Some(filter) = filter {
+            child.env("VMLAB_HV_LOG", filter);
+        }
+        let output = child.output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains(&format!("the check is {state}")),
+            "with the filter {filter:?}: {said}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
