@@ -1732,6 +1732,81 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
     check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
 }
 
+/// Card #3205: the copy of the target that a background program loads stays on
+/// the device too. Each job loads what the guest wrote before it, or what the
+/// job before left where the guest wrote nothing: here loads, and a clear.
+#[test]
+fn a_background_program_loads_what_changed_since_the_job_before() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let watch = super::kept_tests::Watch::on(&scene.memory);
+    assert!(renderer.watch_slot().set(watch).is_ok());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.stays_from(0);
+    let start = GuestAddress(fuzzing::RAM);
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut ram, start).unwrap();
+    // The programs of the two jobs, on one page.
+    let programs = |scene: &Scene| {
+        let mut page = vec![0u8; uat::PAGE as usize];
+        let at = GuestAddress(more_phys(USC_PAGE));
+        scene.memory.read_slice(&mut page, at).unwrap();
+        page
+    };
+    let clear = programs(&guest_scene(PBE0, "r8g8b8a8_unorm", "clear"));
+    let load = programs(&scene);
+    let mut want = vec![[0u8; 4]; (WIDTH * HEIGHT) as usize];
+    let whole = u64::from(4 * WIDTH * HEIGHT);
+    // The rows that the guest writes before each job, the job, and the bytes
+    // that go into the attachment and the copy at least.
+    let jobs = [
+        (0..HEIGHT, &load, 2 * whole),
+        (0..0, &load, 0),
+        (3..4, &load, u64::from(2 * 4 * WIDTH)),
+        (0..0, &load, 0),
+        (0..0, &clear, 0),
+        // The attachment has the colour, and the copy takes it.
+        (0..0, &load, whole),
+        (60..HEIGHT, &load, u64::from(2 * 4 * WIDTH * (HEIGHT - 60))),
+        (0..0, &load, 0),
+    ];
+    for (job, (rows, program, least)) in jobs.into_iter().enumerate() {
+        for y in rows.clone() {
+            for x in 0..WIDTH {
+                want[(y * WIDTH + x) as usize] = [x as u8, y as u8 ^ 0x33, job as u8, 0x81];
+            }
+        }
+        // The queues as they were before the first job.
+        scene.memory.write_slice(&ram, start).unwrap();
+        write_pages(&scene, USC_PAGE, program);
+        for (y, row) in (0..).zip(want.chunks(WIDTH as usize)) {
+            write_pages(&scene, LINEAR + y * u64::from(STRIDE), row.as_flattened());
+        }
+        if program == &clear {
+            want.fill(COLOUR.map(|c| (c * 255.0).round() as u8));
+        }
+        let before = renderer.target_counts().unwrap();
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "job {job}: {notes:?}");
+        check_targets_of(&scene, &[0], |x, y, _| want[(y * WIDTH + x) as usize]);
+        let now = renderer.target_counts().unwrap();
+        // Both are made by the first job alone.
+        assert_eq!(now.images - before.images, if job == 0 { 2 } else { 0 });
+        // More only for the rows on the pages of the watch of those rows.
+        let page = match rows.len() {
+            0 => 0,
+            _ => u64::from(2 * 4 * WIDTH) * 2 * crate::WATCH_PAGE.div_ceil(u64::from(STRIDE)),
+        };
+        let uploaded = now.uploaded - before.uploaded;
+        assert!(
+            (least..=least + page).contains(&uploaded),
+            "job {job}: {uploaded} of {least}"
+        );
+    }
+}
+
 /// The linear target of [`guest_scene`] as `pattern` fills it.
 fn fill_linear(scene: &Scene, pattern: impl Fn(u32, u32) -> [u8; 4]) {
     let mut bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
