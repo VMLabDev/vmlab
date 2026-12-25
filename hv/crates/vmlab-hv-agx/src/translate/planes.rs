@@ -453,7 +453,7 @@ impl Tx<'_> {
 
     /// An operation on floats that the host rounds once and fuses with no
     /// other.
-    fn exact(&mut self, opcode: u16, operands: &[Id]) -> Id {
+    pub(super) fn exact(&mut self, opcode: u16, operands: &[Id]) -> Id {
         let v = self.m.emit(opcode, &Type::Float, operands);
         self.m.decorate(v, num::DEC_NO_CONTRACTION, &[]);
         v

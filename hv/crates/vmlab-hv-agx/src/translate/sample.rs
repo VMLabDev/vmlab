@@ -387,13 +387,6 @@ impl Tx<'_> {
         }
     }
 
-    /// An operation on floats that the host may not join with another.
-    fn exact(&mut self, opcode: u16, args: &[Id]) -> Id {
-        let r = self.m.emit(opcode, &Type::Float, args);
-        self.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
-        r
-    }
-
     /// The sampler of the job's sampler heap whose handle the 16-bit
     /// register `index` holds (GD19, GZ23): an element of the heap's array,
     /// declared at its first use, the handle less 28 clamped to the array.
@@ -877,8 +870,7 @@ impl Tx<'_> {
                 && gather == 0
                 && if pixel {
                     no_bias
-                        || (lod_type != "auto_lod"
-                            && matches!(lod.kind, Kind::Reg | Kind::Uniform))
+                        || (lod_type != "auto_lod" && matches!(lod.kind, Kind::Reg | Kind::Uniform))
                 } else {
                     no_bias && !sparse && matches!(self.stage, Stage::Kernel | Stage::Vertex)
                 };
