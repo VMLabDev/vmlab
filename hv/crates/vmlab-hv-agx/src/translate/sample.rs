@@ -82,12 +82,22 @@
 //! the first does not apply). In a structured part the query is taken
 //! ahead of the selection, where the whole quad runs (GR3, [`Tx::hoist`]).
 //!
+//! The nearest filter (G1182, card #3196). The M1 takes the texel
+//! `floor(u * n)` of an axis of `n` texels with the product rounded to a
+//! 32-bit float, measured on the Mac for each float around the border of two
+//! texels. A sampler of the host takes that of the exact product. For the
+//! samples [`super::Nearest`] names, the module moves the coordinate to the
+//! centre of the M1's texel ([`Tx::at_texel_centre`]). Their view has one
+//! level, so they are at the explicit level 0. The others keep the filter of
+//! the host: a sampler or a texture the thread chooses, a cube, an offset, a
+//! comparison, a gather and the sparse form.
+//!
 //! Refused (GD8): a texture in a register, `kill`, `rw` and `coherent`
 //! outside a kernel's fetch, an offset on a cube, and every operand form
 //! Mesa does not write.
 
 use super::computed::KeyFrom;
-use super::{Class, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
+use super::{Class, Fold, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -315,6 +325,65 @@ impl Tx<'_> {
                 .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i as u32]);
             let n = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[n]);
             *c = self.m.emit(op::F_DIV, &Type::Float, &[*c, n]);
+        }
+    }
+
+    /// The axes of a sample of texture `slot` through sampler `ss` whose
+    /// coordinate the module moves to the centre of a texel, with their wraps
+    /// (G1182). `None` when there is none.
+    fn nearest_axes(&self, slot: u32, ss: u32, s: Shape) -> Option<Vec<(usize, Fold)>> {
+        let nearest = &self.bindings.nearest;
+        let (_, folds) = nearest.samplers.iter().find(|(n, _)| *n == ss)?;
+        let (_, odd) = nearest.textures.iter().find(|(n, _)| *n == slot)?;
+        let axes: Vec<_> = (0..s.comps as usize)
+            .filter(|i| odd & (1 << i) != 0 && folds[*i] != Fold::Unknown)
+            .map(|i| (i, folds[i]))
+            .collect();
+        (!axes.is_empty()).then_some(axes)
+    }
+
+    /// Move `coord` on each of `axes` to the centre of the texel that the M1
+    /// takes (G1182): of `u` on an axis of `n` texels, `floor(u * n)` with the
+    /// product rounded to the nearest float. A repeating axis takes `u` less
+    /// its whole pictures first, a mirrored one less its whole pairs of them,
+    /// and the bits of a negative `u` that the difference has no room for are
+    /// cut off, 24 below the picture or the pair.
+    fn at_texel_centre(&mut self, image: Id, s: Shape, axes: &[(usize, Fold)], coord: &mut [Id]) {
+        let f = Type::Float;
+        self.m.capability(num::CAP_IMAGE_QUERY);
+        let zero = self.m.constant_u32(0);
+        let t = vector(u32_type(), s.comps + u16::from(s.arrayed));
+        let size = self.m.emit(op::IMAGE_QUERY_SIZE_LOD, &t, &[image, zero]);
+        for &(i, fold) in axes {
+            let n = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i as u32]);
+            let n = self.m.emit(op::CONVERT_U_TO_F, &f, &[n]);
+            let mut u = coord[i];
+            if matches!(fold, Fold::Repeat | Fold::Mirror) {
+                let period = if fold == Fold::Repeat { 1.0 } else { 2.0 };
+                let up = self.m.constant_f32(16_777_216.0 / period);
+                let down = self.m.constant_f32(period / 16_777_216.0);
+                let none = self.m.constant_f32(0.0);
+                let cut = self.exact(op::F_MUL, &[u, up]);
+                let cut = self.ext(num::GLSL_TRUNC, &[cut]);
+                let cut = self.exact(op::F_MUL, &[cut, down]);
+                let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[u, none]);
+                u = self.m.emit(op::SELECT, &f, &[below, cut, u]);
+                let (part, whole) = (
+                    self.m.constant_f32(1.0 / period),
+                    self.m.constant_f32(period),
+                );
+                let k = self.exact(op::F_MUL, &[u, part]);
+                let k = self.ext(num::GLSL_FLOOR, &[k]);
+                let k = self.exact(op::F_MUL, &[k, whole]);
+                u = self.exact(op::F_SUB, &[u, k]);
+            }
+            let texel = self.exact(op::F_MUL, &[u, n]);
+            let texel = self.ext(num::GLSL_FLOOR, &[texel]);
+            let half = self.m.constant_f32(0.5);
+            let centre = self.exact(op::F_ADD, &[texel, half]);
+            coord[i] = self.exact(op::F_DIV, &[centre, n]);
         }
     }
 
@@ -779,14 +848,32 @@ impl Tx<'_> {
                 .pixel_samplers
                 .contains(&(sampler.value as u32));
         let no_bias = lod_type == "auto_lod" && lod.kind == Kind::Imm && lod.value == 0;
-        let level0 = auto
-            && !fetch
-            && gather == 0
-            && if pixel {
-                no_bias || (lod_type != "auto_lod" && matches!(lod.kind, Kind::Reg | Kind::Uniform))
-            } else {
-                no_bias && !sparse && matches!(self.stage, Stage::Kernel | Stage::Vertex)
-            };
+        // G1182 (card #3196): the view of such a sample has one level, and its
+        // sampler one filter, so whatever asks for a level gets this one.
+        let nearest = if fetch
+            || computed.is_some()
+            || computed_sampler.is_some()
+            || sampler.kind != Kind::Ss
+            || s.dim == num::DIM_CUBE
+            || gather != 0
+            || pixel
+            || sparse
+            || zs.kind != Kind::None
+        {
+            None
+        } else {
+            self.nearest_axes(slot, sampler.value as u32, s)
+        };
+        let level0 = nearest.is_some()
+            || auto
+                && !fetch
+                && gather == 0
+                && if pixel {
+                    no_bias
+                        || (lod_type != "auto_lod" && matches!(lod.kind, Kind::Reg | Kind::Uniform))
+                } else {
+                    no_bias && !sparse && matches!(self.stage, Stage::Kernel | Stage::Vertex)
+                };
         if auto && !fetch && gather == 0 && self.stage != Stage::Fragment && !level0 {
             return Err("an implicit level outside a fragment program".into());
         }
@@ -1050,6 +1137,9 @@ impl Tx<'_> {
                     return Err("the sparse form of a sample at divided coordinates".into());
                 }
                 self.divide(image, s, &mut parts);
+            }
+            if let Some(axes) = &nearest {
+                self.at_texel_centre(image, s, axes, &mut parts);
             }
             let mut layer = None;
             if s.arrayed {
