@@ -61,6 +61,7 @@ mod frag;
 mod image;
 mod kernel;
 mod lines;
+mod live;
 mod memory;
 mod order;
 mod places;
@@ -1184,6 +1185,9 @@ impl<'a> Tx<'a> {
     }
 
     fn load_half(&mut self, reg: bool, half: u16) -> Id {
+        if reg {
+            self.ks.loaded.insert(half);
+        }
         let ptr = self.half_ptr(reg, half);
         self.m.emit(op::LOAD, &u16_type(), &[ptr])
     }
@@ -1192,6 +1196,7 @@ impl<'a> Tx<'a> {
         let ptr = self.half_ptr(reg, half);
         self.m.emit_void(op::STORE, &[ptr, value]);
         if reg {
+            self.ks.stored.insert(half);
             self.known.remove(&half);
         }
     }
