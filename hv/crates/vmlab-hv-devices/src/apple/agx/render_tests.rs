@@ -3680,7 +3680,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
     write(&scene, RECORDS + 4 * (words - 4), &word);
     let vertex = |n: usize| -> Vertex {
-        let (x, y) = (n as f32 * 0.35 - 0.9, if n % 2 == 0 { -0.8 } else { 0.8 });
+        let (x, y) = (n as f32 * 0.35 - 0.9, if n.is_multiple_of(2) { -0.8 } else { 0.8 });
         ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.0, 1.0])
     };
     let bytes: Vec<u8> = (0..6)
