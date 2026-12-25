@@ -5,6 +5,8 @@
 //! Two triangles copy a texture of our own, pixel (`x`, `y`) of the target its
 //! row `4 y + x`, so that the picture has a pixel of each of its bands.
 
+use std::sync::Arc;
+
 use vm_memory::{Bytes, GuestAddress};
 
 use super::cdm_tests::Stream;
@@ -100,6 +102,7 @@ fn the_program_of_the_kept_textures_disassembles_as_it_is_said_to() {
 
 struct Bench {
     scene: Scene,
+    watch: Arc<Watch>,
     kept: VulkanRenderer,
     /// Without a watch it keeps nothing.
     fresh: VulkanRenderer,
@@ -124,7 +127,7 @@ impl Bench {
         let lists = compute_into(&scene, &["linear"]);
         let watch = Watch::on(&scene.memory);
         let mut kept = VulkanRenderer::new(scene.memory.clone(), node());
-        assert!(kept.watch_slot().set(watch).is_ok());
+        assert!(kept.watch_slot().set(watch.clone()).is_ok());
         open(&mut kept)?;
         let mut fresh = VulkanRenderer::new(scene.memory.clone(), node());
         open(&mut fresh).unwrap();
@@ -134,6 +137,7 @@ impl Bench {
         Some(Bench {
             driver,
             scene,
+            watch,
             kept,
             fresh,
             lists,
@@ -224,6 +228,30 @@ fn a_draw_samples_what_the_guest_wrote_into_a_kept_texture() {
             assert!(images.uploaded <= u64::from(WIDTH * height * 8), "{what}");
         }
         assert!(parts > 3, "{what}: {parts}");
+    }
+}
+
+/// Card #3182: the vCPUs run beside a job. What one of them writes into a
+/// texture while a job arms its pages is in the picture of the next job, at
+/// the first conversion and when a stale page is read again.
+#[test]
+fn a_draw_samples_what_the_guest_wrote_during_the_job_before() {
+    let Some(mut b) = Bench::new() else { return };
+    for (what, descriptor, _) in textures() {
+        b.kept.reset();
+        b.texture(&descriptor);
+        for round in 1..4u8 {
+            let memory = b.scene.memory.clone();
+            b.watch.at_the_next_arm(move || {
+                let at = GuestAddress(out_phys(OUT_VA + 0x200));
+                memory.write_slice(&[round; 0x100], at).unwrap();
+            });
+            // The page is stale from the second round on.
+            b.write(0x40, &[round; 0x40]);
+            Bench::picture(&b.scene, &b.driver, &mut b.kept);
+            assert!(b.watch.armed_since(), "{what}, round {round}");
+            b.check(&format!("{what}, round {round}"));
+        }
     }
 }
 

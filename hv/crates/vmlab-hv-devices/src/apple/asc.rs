@@ -50,7 +50,10 @@
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
+use std::sync::Arc;
+
 use crate::apple::afk::{Afk, AfkState, Service};
+use crate::apple::agx::thread::{RenderThread, WAKE_WAIT};
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
@@ -412,6 +415,9 @@ impl Asc {
     /// #3095, stop G604). On changes nothing: the driver starts the CPU.
     /// Only the GPU's ASC is wired to its domain.
     pub fn power(&mut self, on: bool) {
+        if !on {
+            self.after_firmware(Firmware::drain);
+        }
         let Function::Agx(firmware) = &mut self.function else {
             return;
         };
@@ -433,6 +439,42 @@ impl Asc {
     pub fn poll_firmware(&mut self) {
         if matches!(self.function, Function::Agx(_)) {
             self.pump();
+        }
+    }
+
+    /// The GPU's jobs run on a thread of their own from now on (card #3182),
+    /// which has the firmware end each one.
+    pub fn render_on_a_thread(asc: &Arc<parking_lot::Mutex<Asc>>) -> std::io::Result<()> {
+        let gpu = Arc::downgrade(asc);
+        let thread = RenderThread::start(move || {
+            let Some(gpu) = gpu.upgrade() else {
+                return true;
+            };
+            let free = gpu.try_lock_for(WAKE_WAIT);
+            free.map(|mut gpu| gpu.poll_firmware()).is_some()
+        })?;
+        if let Some(firmware) = asc.lock().agx_function() {
+            firmware.set_thread(thread);
+        }
+        Ok(())
+    }
+
+    /// The machine pauses, or runs again (card #3182): on the GPU, a pause
+    /// waits for the job that runs, and no other starts until the machine
+    /// runs.
+    pub fn hold(&mut self, held: bool) {
+        self.after_firmware(|firmware| firmware.hold(held));
+        self.poll_firmware();
+    }
+
+    /// Have the GPU's firmware end jobs, and tell the driver when it is to be
+    /// told.
+    fn after_firmware(&mut self, end: impl FnOnce(&mut Firmware) -> bool) {
+        if let Function::Agx(firmware) = &mut self.function
+            && end(firmware)
+        {
+            self.rtkit
+                .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
         }
     }
 
@@ -525,12 +567,7 @@ impl Asc {
         if !self.running() {
             return;
         }
-        if let Function::Agx(firmware) = &mut self.function
-            && firmware.poll()
-        {
-            self.rtkit
-                .send_app(agx::EP_FIRMWARE, agx::MSG_RX_DOORBELL << agx::MSG_SHIFT);
-        }
+        self.after_firmware(Firmware::poll);
         while let Some(message) = self.mailbox.iop_receive() {
             log::trace!(
                 "{}: from the AP on endpoint {:#x}: {:#x}",
@@ -540,11 +577,8 @@ impl Asc {
             );
             let on = self.rtkit.iop_power() == PWR_ON;
             let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
-            if let Function::Agx(firmware) = &mut self.function
-                && on
-                && self.rtkit.iop_power() != PWR_ON
-            {
-                firmware.sleeps();
+            if on && self.rtkit.iop_power() != PWR_ON {
+                self.after_firmware(Firmware::sleeps);
             }
             self.follow_epoch();
             self.follow_resume();
@@ -628,6 +662,7 @@ impl Asc {
                     }
                     (true, false) => {
                         log::info!("{}: the CPU stops", self.id);
+                        self.after_firmware(Firmware::drain);
                         if let Function::Agx(firmware) = &mut self.function {
                             self.kept_agx =
                                 (self.rtkit.phase() == Phase::Running).then(|| firmware.save());
@@ -722,6 +757,10 @@ impl Resettable for Asc {
 /// The CPU control, both queues and the conversation, with what the
 /// coprocessor has not yet put into I2A, and the SMC's keys.
 impl Snapshot for Asc {
+    fn quiesce(&mut self) {
+        self.after_firmware(Firmware::settle);
+    }
+
     fn state_id(&self) -> String {
         self.id.clone()
     }

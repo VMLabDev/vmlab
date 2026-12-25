@@ -30,6 +30,16 @@
 //! - **A reset, the power domain going off, a restore of a snapshot**: the
 //!   renderer's reset drops every target.
 //!
+//! # What stays on the device
+//!
+//! A target of many bytes keeps its images on the device too (card #3205,
+//! `vulkan::stays_on_device`), and a job copies in only the rows that
+//! [`Kept::refresh`] or the store of the job before changed. After the
+//! draws the device compares the attachment with the buffer, writes the texels
+//! that differ into it and gives the first and the last of each row, and the CPU
+//! stores the texels between them alone. It compares whole words: what is not
+//! between them is equal byte for byte.
+//!
 //! Without a watch (a test, or a host that cannot order it) nothing is kept.
 
 use std::collections::{BTreeSet, HashMap};
@@ -45,8 +55,9 @@ use super::vulkan::ranges;
 use crate::{PageWatch, WATCH_PAGE};
 
 /// The most bytes of the host that the kept targets take, and the most of
-/// them (GR8): a target of 1920 by 1080 with half floats takes 43 MiB, and a
-/// desktop draws into three of them and about 60 small ones.
+/// them (GR8): a target of 1920 by 1080 with half floats takes 75 MiB with its
+/// two images on the device, and a desktop draws into three of them and about
+/// 60 small ones.
 pub const MAX_KEPT_TARGET_BYTES: usize = 512 << 20;
 pub const MAX_KEPT_TARGETS: usize = 128;
 
@@ -152,6 +163,9 @@ pub struct Kept {
     /// reached any.
     stale: BTreeSet<usize>,
     suspect: bool,
+    /// Its pages are counted in [`KeptTargets::pages`], also while a job has
+    /// it.
+    counted: bool,
 }
 
 /// What the kept targets did, for the log and the tests.
@@ -163,6 +177,27 @@ pub struct Counts {
     /// The bytes of guest memory read, whole or by page, and those written.
     pub read: u64,
     pub written: u64,
+    /// The targets whose changed rows the device found (card #3205).
+    pub found: u64,
+    /// The bytes copied into the images of the targets that the device finds
+    /// the rows of, and how many of these images were made.
+    pub uploaded: u64,
+    pub images: u64,
+    /// The pages counted for the log, once for a target that jobs take
+    /// again and again.
+    pub pages: u64,
+}
+
+/// A row of the host form and the texels of it, from the first that a job
+/// changed through the last.
+pub type Span = (usize, Range<usize>);
+
+/// The rows of the host form that a store changed, in order, and those of them
+/// whose bytes a load gives otherwise than the job drew them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub changed: Vec<usize>,
+    pub rounded: Vec<usize>,
 }
 
 /// The pieces of the pages of `ranges`, which hold part `part`.
@@ -252,8 +287,10 @@ impl Kept {
             armed,
             stale: BTreeSet::new(),
             suspect: false,
+            counted: false,
         };
-        kept.pack(0..kept.rows());
+        let whole = 0..target.width as usize;
+        kept.pack((0..kept.rows()).map(|n| (n, whole.clone())));
         if let (false, false, Some(m)) = (kept.plain, overwritten, &kept.meta) {
             let found = target.load_meta(&kept.parts[0].span, &m.bytes, &mut kept.packed)?;
             super::vulkan::note_undefined_target_tiles(target.index, m.address, found.undefined);
@@ -283,15 +320,24 @@ impl Kept {
         &self.packed
     }
 
-    /// Make the host form of `rows` from the guest's bytes.
-    fn pack(&mut self, rows: impl Iterator<Item = usize>) {
+    /// The bytes of `span` in the host form.
+    fn of(&self, (n, at): &Span) -> Range<usize> {
         let row = self.row();
+        let texel = row / self.target.width as usize;
+        n * row + at.start * texel..n * row + at.end * texel
+    }
+
+    /// Make the host form of `spans` from the guest's bytes.
+    fn pack(&mut self, spans: impl Iterator<Item = Span>) {
         let mut read = vec![Vec::new(); self.parts.len()];
-        for n in rows {
+        for span in spans {
+            let to = self.of(&span);
+            let (n, at) = span;
             for (part, out) in self.parts.iter().zip(&mut read) {
-                part.target.load_row(&part.rows, n, &part.span, out);
+                part.target
+                    .load_row(&part.rows, n, at.clone(), &part.span, out);
             }
-            let to = &mut self.packed[n * row..(n + 1) * row];
+            let to = &mut self.packed[to];
             match &read[..] {
                 [colour, alpha] => Target::join(colour, alpha, to),
                 _ => to.copy_from_slice(&read[0]),
@@ -302,9 +348,10 @@ impl Kept {
     /// The rows whose bytes in part `part` are among `bytes`.
     fn rows_at(&self, part: usize, bytes: &[Range<usize>]) -> Vec<usize> {
         let rows = &self.parts[part].rows;
+        let whole = 0..self.target.width as usize;
         (0..self.rows())
             .filter(|n| {
-                let row = rows.guest(*n);
+                let row = rows.guest(*n, whole.clone());
                 bytes.iter().any(|b| b.start < row.end && row.start < b.end)
             })
             .collect()
@@ -383,7 +430,8 @@ impl Kept {
         }
         rows.sort_unstable();
         rows.dedup();
-        self.pack(rows.iter().copied());
+        let whole = 0..self.target.width as usize;
+        self.pack(rows.iter().map(|n| (*n, whole.clone())));
         let row = self.row();
         Some(merged(
             rows.iter().map(|n| n * row..(n + 1) * row).collect(),
@@ -394,37 +442,49 @@ impl Kept {
     /// rows that differ, and of their bytes the pieces of a watched page that
     /// change. The padding stays, and a compressed target's tiles are marked
     /// uncompressed. `drawn` is after it what a load gives, which a format
-    /// of fewer bits than its host form rounds.
+    /// of fewer bits than its host form rounds. `found` are the rows that
+    /// differ, in order, with their first and last texel that does, where the
+    /// device found them (card #3205); without it every row is compared here.
     pub fn store(
         &mut self,
         users: &mut UserVm,
         slot: u32,
         drawn: &mut [u8],
+        found: Option<Vec<Span>>,
         counts: &mut Counts,
-    ) -> Result<(), String> {
-        let row = self.row();
-        let of = |n: usize| n * row..(n + 1) * row;
-        let rows: Vec<usize> = (0..self.rows())
-            .filter(|n| !self.plain || drawn[of(*n)] != self.packed[of(*n)])
-            .collect();
+    ) -> Result<Stored, String> {
+        counts.found += u64::from(found.is_some());
+        let whole = 0..self.target.width as usize;
+        let spans: Vec<Span> = found.filter(|_| self.plain).unwrap_or_else(|| {
+            (0..self.rows())
+                .map(|n| (n, whole.clone()))
+                .filter(|s| !self.plain || drawn[self.of(s)] != self.packed[self.of(s)])
+                .collect()
+        });
+        let of: Vec<Range<usize>> = spans.iter().map(|s| self.of(s)).collect();
         let index = self.target.index;
         let split: Vec<(Vec<u8>, Vec<u8>)> = match self.parts.len() {
-            2 => rows.iter().map(|n| Target::split(&drawn[of(*n)])).collect(),
+            2 => of
+                .iter()
+                .map(|at| Target::split(&drawn[at.clone()]))
+                .collect(),
             _ => Vec::new(),
         };
         for (which, part) in self.parts.iter_mut().enumerate() {
-            let touched = merged(rows.iter().map(|n| part.rows.guest(*n)).collect());
+            let touched = spans.iter().map(|(n, at)| part.rows.guest(*n, at.clone()));
+            let touched = merged(touched.collect());
             let before: Vec<Vec<u8>> = touched
                 .iter()
                 .map(|r| part.span[r.clone()].to_vec())
                 .collect();
-            for (i, n) in rows.iter().enumerate() {
+            for (i, (n, at)) in spans.iter().enumerate() {
                 let from = match split.get(i) {
                     Some((colour, _)) if which == 0 => &colour[..],
                     Some((_, alpha)) => &alpha[..],
-                    None => &drawn[of(*n)],
+                    None => &drawn[of[i].clone()],
                 };
-                part.target.store_row(&part.rows, *n, from, &mut part.span);
+                part.target
+                    .store_row(&part.rows, *n, at.clone(), from, &mut part.span);
             }
             let address = part.target.address;
             let mut dropped = 0;
@@ -467,12 +527,20 @@ impl Kept {
             }
             self.plain = true;
         }
-        self.pack(rows.iter().copied());
+        self.pack(spans.iter().cloned());
         // Of a resolve, `drawn` is a copy.
-        for n in rows {
-            drawn[of(n)].copy_from_slice(&self.packed[of(n)]);
+        let mut rounded = Vec::new();
+        for ((n, _), at) in spans.iter().zip(of) {
+            let (drawn, now) = (&mut drawn[at.clone()], &self.packed[at]);
+            if drawn != now {
+                drawn.copy_from_slice(now);
+                rounded.push(*n);
+            }
         }
-        Ok(())
+        Ok(Stored {
+            changed: spans.into_iter().map(|(n, _)| n).collect(),
+            rounded,
+        })
     }
 
     /// The host's bytes behind it, `staging` those of its mapped buffer.
@@ -508,7 +576,9 @@ fn changed_pieces(va: u64, before: &[u8], now: &[u8], all: bool) -> Vec<(u64, us
 /// its host form, the one used last at the end.
 pub struct KeptTargets<B> {
     list: Vec<(Kept, B, usize)>,
-    /// For each watched page how many of the targets have it.
+    /// For each watched page how many of the targets have it, those that a
+    /// job took and gives back among them: a full screen has 2,000 to 4,000
+    /// pages, and to count them again took a job about 1 ms (card #3181).
     pages: HashMap<u64, usize>,
     pub counts: Counts,
 }
@@ -552,40 +622,50 @@ impl<B> KeptTargets<B> {
         }
     }
 
-    /// The kept form of `target` in the address space `context`, if any.
+    /// The kept form of `target` in the address space `context`, if any. It
+    /// comes back by [`Self::keep`], or goes by [`Self::forget`].
     pub fn take(&mut self, context: u64, target: &Target) -> Option<(Kept, B)> {
         let same = |k: &Kept| {
             let index = target.index;
             k.context == context && Target { index, ..k.target } == *target
         };
         let at = self.list.iter().position(|(k, ..)| same(k))?;
-        let (mut kept, buffer, _) = self.remove(at);
+        let (mut kept, buffer, _) = self.list.remove(at);
         kept.target = *target;
         Some((kept, buffer))
     }
 
     /// Keep `kept` with `buffer` of `staging` bytes. Gives the buffers that go.
-    pub fn keep(&mut self, kept: Kept, buffer: B, staging: usize) -> Vec<B> {
+    pub fn keep(&mut self, mut kept: Kept, buffer: B, staging: usize) -> Vec<B> {
         if !kept.armed {
+            self.forget(kept);
             return vec![buffer];
         }
-        for p in &kept.pieces {
-            *self
-                .pages
-                .entry(p.at / WATCH_PAGE * WATCH_PAGE)
-                .or_default() += 1;
+        if !std::mem::replace(&mut kept.counted, true) {
+            self.counts.pages += kept.pieces.len() as u64;
+            for p in &kept.pieces {
+                *self
+                    .pages
+                    .entry(p.at / WATCH_PAGE * WATCH_PAGE)
+                    .or_default() += 1;
+            }
         }
         self.list.push((kept, buffer, staging));
         let mut out = Vec::new();
         while self.list.len() > MAX_KEPT_TARGETS || self.bytes() > MAX_KEPT_TARGET_BYTES {
-            out.push(self.remove(0).1);
+            let (gone, buffer, _) = self.list.remove(0);
+            self.forget(gone);
+            out.push(buffer);
         }
         out
     }
 
-    fn remove(&mut self, at: usize) -> (Kept, B, usize) {
-        let gone = self.list.remove(at);
-        for p in &gone.0.pieces {
+    /// `gone` is kept no longer: its pages count no more.
+    pub fn forget(&mut self, gone: Kept) {
+        if !gone.counted {
+            return;
+        }
+        for p in &gone.pieces {
             let page = p.at / WATCH_PAGE * WATCH_PAGE;
             if let Some(n) = self.pages.get_mut(&page) {
                 *n -= 1;
@@ -594,7 +674,6 @@ impl<B> KeptTargets<B> {
                 }
             }
         }
-        gone
     }
 
     /// Drop every target (GD7). Gives their buffers.
@@ -615,6 +694,12 @@ impl<B> KeptTargets<B> {
     #[cfg(test)]
     pub(super) fn stale(&self) -> usize {
         self.list.iter().map(|(k, ..)| k.stale.len()).sum()
+    }
+
+    /// The pages of the targets, each with how many of them have it.
+    #[cfg(test)]
+    pub(super) fn pages(&self) -> &HashMap<u64, usize> {
+        &self.pages
     }
 
     /// The host's bytes that they take.

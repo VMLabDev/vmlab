@@ -20,7 +20,7 @@ use super::render_tests::{
 };
 use super::target::{self, Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
-use super::vulkan::{Program, VulkanRenderer};
+use super::vulkan::{Program, STAYS_FROM_BYTES, VulkanRenderer, stays_on_device};
 use super::write_back_tests::{SLOT, TTBS, VA, guest, phys, read, write};
 use crate::{GuestMemory, PageWatch, WATCH_PAGE};
 
@@ -47,6 +47,16 @@ impl Watch {
             })));
         }
         watch
+    }
+
+    /// `write` runs once, when the next arm starts.
+    pub(super) fn at_the_next_arm(&self, write: impl Fn() + Send + 'static) {
+        *self.on_arm.lock().unwrap() = Some(Box::new(write));
+    }
+
+    /// Whether what [`Self::at_the_next_arm`] took ran.
+    pub(super) fn armed_since(&self) -> bool {
+        self.on_arm.lock().unwrap().is_none()
     }
 
     fn written(&self, at: u64, len: u64) {
@@ -131,7 +141,11 @@ impl Bench {
             loaded: now.loaded - before.loaded,
             taken: now.taken - before.taken,
             read: now.read - before.read,
+            found: now.found - before.found,
+            uploaded: now.uploaded - before.uploaded,
+            images: now.images - before.images,
             written: now.written - before.written,
+            pages: now.pages - before.pages,
         }
     }
 
@@ -184,12 +198,12 @@ fn a_write_while_a_page_is_armed_is_seen() {
         let at = GuestAddress(phys(VA));
         b.memory.write_slice(&drawn[..16], at).unwrap();
         let memory = b.memory.clone();
-        *b.watch.on_arm.lock().unwrap() = Some(Box::new(move || {
+        b.watch.at_the_next_arm(move || {
             let at = GuestAddress(phys(VA + 512));
             memory.write_slice(&[0x77; 64], at).unwrap();
-        }));
+        });
         let (_, after) = b.draw(&target, 7);
-        assert!(b.watch.on_arm.lock().unwrap().is_none(), "{when}");
+        assert!(b.watch.armed_since(), "{when}");
         assert!(after == drawn, "{when}: the write was lost");
     }
 }
@@ -350,6 +364,9 @@ fn nothing_is_kept_without_a_watch_or_after_a_job_that_failed() {
 fn forms() -> Vec<(&'static str, Target)> {
     let mut planes = tiled(Format::Bgr10A8Planes, 130, 70);
     let mut whole = tiled(Format::Bgra8Unorm, 130, 70);
+    let mut large_planes = large(Format::Bgr10A8Planes);
+    let plane = 512 * 4 * 160u64;
+    large_planes.view.alpha_plane = Some(VA + plane.next_multiple_of(PAGE));
     planes.view.alpha_plane = Some(VA + (whole.span() as u64).next_multiple_of(PAGE));
     whole.view.meta = Some(VA + whole.span() as u64);
     let mut resolved = small();
@@ -365,6 +382,10 @@ fn forms() -> Vec<(&'static str, Target)> {
         ("half floats", tiled(Format::Rgba16Float, 90, 100)),
         ("compressed", whole),
         ("resolved", resolved),
+        // Card #3205: the device finds the rows of these.
+        ("large", large(Format::Bgra8Unorm)),
+        ("large, two planes", large_planes),
+        ("large, half floats", large(Format::Rgba16Float)),
     ]
 }
 
@@ -507,6 +528,51 @@ fn a_target_that_no_job_takes_holds_each_stale_page_once() {
     }
 }
 
+/// Card #3181: a target that jobs take again and again has its pages counted
+/// once. A write into it is still seen, a page that two targets share stays
+/// until both are gone, and nothing is left of a target that goes.
+#[test]
+fn the_pages_of_a_kept_target_are_counted_once() {
+    let (memory, mut users) = guest();
+    let watch = Watch::on(&memory);
+    let mut list = KeptTargets::default();
+    let mut counts = Counts::default();
+    let layout = Layout::Linear { stride: 64 };
+    // Two targets of 64 rows, a page of guest memory each, and the second
+    // starts in the page of the first.
+    let of = |n: u64| Target::plain(0, Format::Rgba8Unorm, layout, 16, 64, VA + n * 2048);
+    users.begin_job(SLOT).unwrap();
+    let context = users.ttb0(SLOT).unwrap();
+    for n in 0..2 {
+        let kept = Kept::load(&mut users, SLOT, watch.as_ref(), &of(n), false, &mut counts);
+        list.keep(kept.unwrap(), n, 0);
+    }
+    let pages = list.pages().clone();
+    let first = phys(VA) / WATCH_PAGE * WATCH_PAGE;
+    assert_eq!((pages.len(), pages[&first]), (2, 2), "one page is shared");
+    let counted = list.counts.pages;
+    assert_eq!(counted, 3);
+
+    for _ in 0..100 {
+        let (kept, buffer) = list.take(context, &of(0)).unwrap();
+        list.keep(kept, buffer, 0);
+    }
+    assert_eq!(list.counts.pages, counted, "no page is counted again");
+    assert_eq!(*list.pages(), pages);
+
+    assert!(watch.arm(first, WATCH_PAGE));
+    memory.write_obj(1u32, GuestAddress(first)).unwrap();
+    list.sync(watch.as_ref());
+    assert_eq!(list.stale(), 2, "the write is seen for both");
+
+    let (gone, _) = list.take(context, &of(0)).unwrap();
+    list.forget(gone);
+    assert_eq!(list.pages()[&first], 1, "the second target still has it");
+    let (gone, _) = list.take(context, &of(1)).unwrap();
+    list.forget(gone);
+    assert!(list.pages().is_empty());
+}
+
 /// The list has a limit: the target used longest ago goes, and its buffer is
 /// given back.
 #[test]
@@ -531,4 +597,197 @@ fn the_target_used_longest_ago_goes_first() {
     assert_eq!(list.take(context, &of(2)).unwrap().1, 2);
     assert!(list.take(context + 1, &of(3)).is_none());
     assert_eq!(list.clear().len(), MAX_KEPT_TARGETS - 1);
+}
+
+/// A target whose changed rows the device finds: 512 by 160 pixels, just over
+/// the least bytes.
+fn large(format: Format) -> Target {
+    let target = tiled(format, 512, 160);
+    assert!(stays_on_device(&target, STAYS_FROM_BYTES));
+    target
+}
+
+/// Card #3205: a job changes one byte, the last one of a row, and the device
+/// finds that texel and no other: its bytes alone are stored. The test shader
+/// draws the same picture each time, so only that byte is another after the
+/// job.
+#[test]
+fn a_changed_last_byte_of_a_row_is_found() {
+    let Some(mut b) = Bench::new() else { return };
+    let stride = 512 * 4;
+    let target = Target::plain(
+        0,
+        Format::Rgba8Unorm,
+        Layout::Linear { stride },
+        512,
+        160,
+        VA,
+    );
+    assert!(stays_on_device(&target, STAYS_FROM_BYTES));
+    let (_, drawn) = b.draw(&target, 0x1122_3344);
+    let (quiet, _) = b.draw(&target, 0x1122_3344);
+    assert_eq!((quiet.found, quiet.written), (1, 0), "no row changed");
+    for row in [0, 1, 77, 158, 159] {
+        let last = (row + 1) * stride as usize - 1;
+        let at = GuestAddress(phys(VA + last as u64));
+        b.memory.write_obj(drawn[last] ^ 1, at).unwrap();
+        let (counts, after) = b.draw(&target, 0x1122_3344);
+        assert_eq!((counts.found, counts.written), (1, 4), "row {row}");
+        assert!(after == drawn, "row {row} is in guest memory");
+    }
+}
+
+/// Card #3205: a target of several samples, one that takes a mean and a
+/// compressed one go back whole, and so does a small one.
+#[test]
+fn a_target_with_samples_and_a_compressed_one_go_back_whole() {
+    let mut samples = large(Format::Bgra8Unorm);
+    samples.view.samples = 4;
+    assert!(!stays_on_device(&samples, STAYS_FROM_BYTES));
+    assert!(!stays_on_device(&small(), STAYS_FROM_BYTES));
+    let mut resolved = large(Format::Bgra8Unorm);
+    resolved.view.resolve = Some(4);
+    let mut compressed = large(Format::Bgra8Unorm);
+    compressed.view.meta = Some(VA + (compressed.span() as u64).next_multiple_of(PAGE));
+    let Some(mut b) = Bench::new() else { return };
+    for (what, target, found) in [
+        ("plain", large(Format::Bgra8Unorm), 1),
+        ("resolved", resolved, 0),
+        ("compressed", compressed, 0),
+    ] {
+        assert_eq!(
+            stays_on_device(&target, STAYS_FROM_BYTES),
+            found == 1,
+            "{what}"
+        );
+        for _ in 0..2 {
+            let counts = b.run(SLOT, &target, Program::Preserve);
+            assert_eq!(counts.found, found, "{what}");
+        }
+    }
+}
+
+/// Card #3205: the image of a target stays on the device. A quiet job copies
+/// nothing into it, a write of the guest between two jobs brings in its rows
+/// and no more, and a reset, which a restored snapshot makes too, drops it. The
+/// job draws nothing: it stores what its image holds, so a row that was not
+/// brought in would put the old bytes back.
+#[test]
+fn the_image_of_a_target_stays_and_takes_what_the_guest_wrote() {
+    let Some(mut b) = Bench::new() else { return };
+    let stride = 512 * 4;
+    let layout = Layout::Linear { stride };
+    let target = Target::plain(0, Format::Rgba8Unorm, layout, 512, 160, VA);
+    let whole = target.packed_size() as u64;
+    let image: Vec<u8> = (0..target.span())
+        .map(|n| (n * 7 + n / 911) as u8)
+        .collect();
+    write(&b.memory, &image);
+    let first = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((first.images, first.uploaded), (1, whole));
+    let quiet = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((quiet.images, quiet.uploaded, quiet.written), (0, 0, 0));
+    // The last byte of row 9, all of row 80, and a run over rows 158 and 159.
+    let mut want = image;
+    for (at, len, rows) in [
+        (10 * 2048 - 1, 1, 1),
+        (80 * 2048, 2048, 1),
+        (159 * 2048 - 5, 9, 2),
+    ] {
+        want[at..at + len].fill(0xa7);
+        let to = GuestAddress(phys(VA + at as u64));
+        b.memory.write_slice(&want[at..at + len], to).unwrap();
+        let seen = b.run(SLOT, &target, Program::Preserve);
+        // A page of the watch has two rows.
+        let page = 2 * u64::from(stride);
+        assert!(
+            seen.images == 0
+                && seen.uploaded >= rows * u64::from(stride)
+                && seen.uploaded <= rows * page,
+            "{at}: {seen:?}"
+        );
+        assert!(
+            read(&b.memory, target.span()) == want,
+            "{at}: the write is lost"
+        );
+    }
+    // What the job draws is in the image too: the next one stores it again.
+    let (drawn, bytes) = b.draw(&target, 5);
+    assert_eq!((drawn.images, drawn.uploaded), (0, 0));
+    let after = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((after.images, after.uploaded, after.written), (0, 0, 0));
+    assert!(read(&b.memory, target.span()) == bytes);
+    write_unseen(&b.memory, phys(VA), &[0xc3; 4096]);
+    b.renderer.reset();
+    let reset = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((reset.images, reset.uploaded), (1, whole));
+    assert!(read(&b.memory, 4096) == [0xc3; 4096]);
+}
+
+/// Card #3205: the page tables put a page of a target elsewhere: its image
+/// takes the bytes of there. The job draws nothing, so an image that stayed as
+/// it was would put the old ones there.
+#[test]
+fn the_image_of_a_target_that_moves_is_loaded_whole() {
+    let Some(mut b) = Bench::new() else { return };
+    let target = large(Format::Rgba8Unorm);
+    write(&b.memory, &vec![0x51; target.span()]);
+    b.run(SLOT, &target, Program::Preserve);
+    let entry = GuestAddress(TTBS + 3 * PAGE + ((VA >> 14) & 0x7ff) * 8);
+    let new = phys(VA + 100 * PAGE);
+    let there = vec![0xa7; PAGE as usize];
+    b.memory.write_slice(&there, GuestAddress(new)).unwrap();
+    b.memory.write_obj(new | 3, entry).unwrap();
+    let counts = b.run(SLOT, &target, Program::Preserve);
+    let whole = target.packed_size() as u64;
+    assert_eq!((counts.images, counts.uploaded), (0, whole));
+    let mut after = vec![0u8; PAGE as usize];
+    b.memory.read_slice(&mut after, GuestAddress(new)).unwrap();
+    assert!(after == there, "the old bytes are there");
+}
+
+/// Card #3205: guest memory rounds what a job drew into a target of fewer bits
+/// than its host form. The next job loads the rounded rows, as a job that
+/// copies the whole target in does, and the one after it nothing.
+#[test]
+fn rows_that_guest_memory_rounds_are_loaded_again() {
+    let Some(mut b) = Bench::new() else { return };
+    let mut target = large(Format::Bgr10A8Planes);
+    let plane = 512 * 4 * 160u64;
+    target.view.alpha_plane = Some(VA + plane.next_multiple_of(PAGE));
+    b.draw(&target, 0x1122_3344);
+    let next = b.run(SLOT, &target, Program::Preserve);
+    assert!(next.uploaded > 0, "the image kept what was drawn");
+    let quiet = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((quiet.uploaded, quiet.written), (0, 0));
+}
+
+/// Card #3205: a job changes two texels of some rows of a target that is wide:
+/// those texels and the ones between them are stored, and nothing else of the
+/// row, in the plain layout and in tiles.
+#[test]
+fn the_texels_between_the_first_and_the_last_changed_one_are_stored() {
+    let Some(mut b) = Bench::new() else { return };
+    let mut target = large(Format::Rgba8Unorm);
+    for layout in [Layout::Linear { stride: 512 * 4 }, Layout::GpuTiled] {
+        target.layout = layout;
+        let rows = target.rows();
+        let (_, drawn) = b.draw(&target, 0x1122_3344);
+        for (row, first, last) in [(0, 0, 0), (77, 100, 163), (78, 5, 511), (159, 511, 511)] {
+            for x in [first, last] {
+                let at = rows.guest(row, x..x + 1).start;
+                let to = GuestAddress(phys(VA + at as u64));
+                b.memory.write_obj(drawn[at] ^ 1, to).unwrap();
+            }
+            let (counts, after) = b.draw(&target, 0x1122_3344);
+            assert!(after == drawn, "{layout:?}: row {row} is in guest memory");
+            // In tiles the pages of the watch that change are stored whole.
+            let most = rows.guest(row, first..last + 1).len() as u64;
+            assert!(
+                (4..=most).contains(&counts.written),
+                "{layout:?}: row {row}: {} of {most}",
+                counts.written
+            );
+        }
+    }
 }

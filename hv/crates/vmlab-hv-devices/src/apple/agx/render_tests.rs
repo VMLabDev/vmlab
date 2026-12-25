@@ -14,13 +14,14 @@
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
+use std::sync::{Arc, Mutex};
 
 use vm_memory::{Bytes, FileOffset, GuestAddress};
 
 use super::background;
 use super::fuzzing::{self, Scene};
 use super::initdata;
-use super::queue::{Engine, Job, QueueState, Renderer, layout, pipe};
+use super::queue::{Job, QueueState, RenderError, Renderer, layout, pipe};
 use super::target::{self, Format, Layout, Target, TextureWord, values};
 use super::uat::{self, KernelVm, UserVm};
 use super::vulkan::{self, ImportMode, Imported, Node, Program, VulkanRenderer};
@@ -672,6 +673,15 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
     notes
 }
 
+/// A renderer that its owner takes back.
+struct Lent(Arc<Mutex<VulkanRenderer>>);
+
+impl Renderer for Lent {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        self.0.lock().unwrap().run(job, users)
+    }
+}
+
 /// The two kicks of the scene's render job, and whether both jobs ran.
 /// With `want`, whether they ran is checked: both ran with no queue left,
 /// or the fragment job alone was refused.
@@ -682,22 +692,11 @@ pub(super) fn run_kicks(
 ) -> (Vec<String>, bool) {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
-    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let clock = || 7u64;
-    let fault_info = std::sync::atomic::AtomicU64::new(0);
-    let mut engine = Engine {
-        vm: &vm,
-        users: &mut users,
-        handoff: fuzzing::HANDOFF,
-        renderer,
-        clock: &clock,
-        notes: Vec::new(),
-        jobs: [0; 3],
-        globals: init.globals,
-        fw_status: init.fw_status,
-        fault_info: &fault_info,
-        said: Vec::new(),
-    };
+    // The engine owns its renderer: the caller's goes in and comes back.
+    let empty = VulkanRenderer::new(scene.memory.clone(), node());
+    let lent = Arc::new(Mutex::new(std::mem::replace(renderer, empty)));
+    let mut parts = fuzzing::EngineParts::new(&scene.memory, Box::new(Lent(lent.clone())));
+    let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
     let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, frag);
@@ -721,8 +720,10 @@ pub(super) fn run_kicks(
         }
         None => {}
     }
-    let ran = engine.jobs == [1, 1, 0];
-    (engine.notes, ran)
+    let (ran, notes) = (engine.jobs == [1, 1, 0], engine.notes);
+    drop(parts);
+    *renderer = Arc::into_inner(lent).unwrap().into_inner().unwrap();
+    (notes, ran)
 }
 
 /// What the test shader writes at pixel (`x`, `y`), in memory order: RGBA
@@ -1729,6 +1730,81 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
+}
+
+/// Card #3205: the copy of the target that a background program loads stays on
+/// the device too. Each job loads what the guest wrote before it, or what the
+/// job before left where the guest wrote nothing: here loads, and a clear.
+#[test]
+fn a_background_program_loads_what_changed_since_the_job_before() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let watch = super::kept_tests::Watch::on(&scene.memory);
+    assert!(renderer.watch_slot().set(watch).is_ok());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.stays_from(0);
+    let start = GuestAddress(fuzzing::RAM);
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut ram, start).unwrap();
+    // The programs of the two jobs, on one page.
+    let programs = |scene: &Scene| {
+        let mut page = vec![0u8; uat::PAGE as usize];
+        let at = GuestAddress(more_phys(USC_PAGE));
+        scene.memory.read_slice(&mut page, at).unwrap();
+        page
+    };
+    let clear = programs(&guest_scene(PBE0, "r8g8b8a8_unorm", "clear"));
+    let load = programs(&scene);
+    let mut want = vec![[0u8; 4]; (WIDTH * HEIGHT) as usize];
+    let whole = u64::from(4 * WIDTH * HEIGHT);
+    // The rows that the guest writes before each job, the job, and the bytes
+    // that go into the attachment and the copy at least.
+    let jobs = [
+        (0..HEIGHT, &load, 2 * whole),
+        (0..0, &load, 0),
+        (3..4, &load, u64::from(2 * 4 * WIDTH)),
+        (0..0, &load, 0),
+        (0..0, &clear, 0),
+        // The attachment has the colour, and the copy takes it.
+        (0..0, &load, whole),
+        (60..HEIGHT, &load, u64::from(2 * 4 * WIDTH * (HEIGHT - 60))),
+        (0..0, &load, 0),
+    ];
+    for (job, (rows, program, least)) in jobs.into_iter().enumerate() {
+        for y in rows.clone() {
+            for x in 0..WIDTH {
+                want[(y * WIDTH + x) as usize] = [x as u8, y as u8 ^ 0x33, job as u8, 0x81];
+            }
+        }
+        // The queues as they were before the first job.
+        scene.memory.write_slice(&ram, start).unwrap();
+        write_pages(&scene, USC_PAGE, program);
+        for (y, row) in (0..).zip(want.chunks(WIDTH as usize)) {
+            write_pages(&scene, LINEAR + y * u64::from(STRIDE), row.as_flattened());
+        }
+        if program == &clear {
+            want.fill(COLOUR.map(|c| (c * 255.0).round() as u8));
+        }
+        let before = renderer.target_counts().unwrap();
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "job {job}: {notes:?}");
+        check_targets_of(&scene, &[0], |x, y, _| want[(y * WIDTH + x) as usize]);
+        let now = renderer.target_counts().unwrap();
+        // Both are made by the first job alone.
+        assert_eq!(now.images - before.images, if job == 0 { 2 } else { 0 });
+        // More only for the rows on the pages of the watch of those rows.
+        let page = match rows.len() {
+            0 => 0,
+            _ => u64::from(2 * 4 * WIDTH) * 2 * crate::WATCH_PAGE.div_ceil(u64::from(STRIDE)),
+        };
+        let uploaded = now.uploaded - before.uploaded;
+        assert!(
+            (least..=least + page).contains(&uploaded),
+            "job {job}: {uploaded} of {least}"
+        );
+    }
 }
 
 /// The linear target of [`guest_scene`] as `pattern` fills it.
@@ -3606,15 +3682,13 @@ fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
     );
 }
 
-/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
-/// flat varying is still that of the provoking vertex GL names, the last,
-/// in the triangles of a strip whose winding is turned too. A strip of four
-/// triangles in the blended scene, whose red and green are flat and whose
-/// blue is smooth, the word of the point size (the host has one kind of
-/// interpolation for the four words of a location), with Mesa's `flat_and_smooth` of the corpus of
+/// A scene of our own (card #3183): a strip of four triangles in the blended
+/// scene, of six vertices [`strip_vertex`], whose red and green are flat of the last
+/// vertex and whose blue and alpha are smooth: `smooth` is the components and
+/// the first word, counted from the red's, of each entry of the binding table
+/// for them. The program is Mesa's `flat_and_smooth` of the corpus of
 /// varyings, its store of 32-bit integers made one of `u8norm`.
-#[test]
-fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+fn flat_and_smooth_scene(smooth: &[(u64, u64)]) -> Scene {
     use super::cmdbuf::by_name;
     use super::vdm_tests::{Stream, pack};
     let scene = blend_scene(false);
@@ -3644,11 +3718,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
     write(&scene, FS_WORDS, &list);
     // W, then red and green of the shade model 2, flat of the last vertex,
-    // then the point size, as the blue and as the alpha.
-    const BLUE: f32 = 0.25;
-    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
-    let at = VS_UNIFORMS + 2 * half;
-    write(&scene, at, &BLUE.to_bits().to_le_bytes());
+    // then the smooth words, for the blue and the alpha.
     let raw = [1, 2].map(|n| read(&scene, CF_TABLE + 4 * n, 4));
     let colour = raw
         .iter()
@@ -3656,38 +3726,34 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
         .find(|e| e.get("Base slot") != 0)
         .unwrap();
     let base = colour.get("Base slot");
-    for (n, (components, shade, slot, register)) in (1..).zip([
-        (1, 3, 0, 0),
-        (2, 2, base, 1),
-        (1, colour.get("Shade model"), base + 4, 3),
-        (1, colour.get("Shade model"), base + 4, 4),
-    ]) {
+    let mut table = vec![(1, 3, 0, 0), (2, 2, base, 1)];
+    for &(components, word) in smooth {
+        let register = 1 + table.iter().skip(1).map(|e| e.0).sum::<u64>();
+        table.push((components, colour.get("Shade model"), base + word, register));
+    }
+    for (n, (components, shade, slot, register)) in (1..).zip(&table) {
         let entry = pack(
             "CF binding",
             &[
-                ("Components", components),
-                ("Shade model", shade),
-                ("Base slot", slot),
-                ("Base coefficient register", register),
+                ("Components", *components),
+                ("Shade model", *shade),
+                ("Base slot", *slot),
+                ("Base coefficient register", *register),
             ],
         );
         write(&scene, CF_TABLE + 4 * n, &entry);
     }
     let word = pack(
         "Fragment Shader Word 0",
-        &[("Uniform register count", 64), ("CF binding count", 4)],
+        &[
+            ("Uniform register count", 64),
+            ("CF binding count", table.len() as u64),
+        ],
     );
     let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
     write(&scene, RECORDS + 4 * (words - 4), &word);
-    let vertex = |n: usize| -> Vertex {
-        let (x, y) = (
-            n as f32 * 0.35 - 0.9,
-            if n.is_multiple_of(2) { -0.8 } else { 0.8 },
-        );
-        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.0, 1.0])
-    };
     let bytes: Vec<u8> = (0..6)
-        .map(vertex)
+        .map(strip_vertex)
         .flat_map(|(p, c)| p.into_iter().chain(c))
         .flat_map(f32::to_le_bytes)
         .collect();
@@ -3699,28 +3765,76 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
         .draw(9, 6, 0)
         .terminate();
     write(&scene, STREAM, &s.words);
+    scene
+}
+
+/// The vertices of [`flat_and_smooth_scene`]: a strip over the target, and
+/// four values that differ at each.
+fn strip_vertex(n: usize) -> Vertex {
+    let (x, y) = (
+        n as f32 * 0.35 - 0.9,
+        if n.is_multiple_of(2) { -0.8 } else { 0.8 },
+    );
+    let k = n as f32;
+    let blue = if n.is_multiple_of(2) { 0.1 } else { 0.9 };
+    ([x, y], [k * 0.2, 1.0 - k * 0.2, blue, 1.0 - k * 0.15])
+}
+
+/// Draws `scene` and holds each pixel within the triangles of the strip to
+/// the flat red and green of its last vertex and to `smooth` of its weights
+/// for the blue and the alpha.
+fn check_flat_and_smooth(scene: &Scene, smooth: impl Fn(&[Vertex; 3], [f32; 3]) -> [f32; 2]) {
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
     }
-    let notes = run_job(&scene, &mut renderer);
+    let notes = run_job(scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     for n in 0..4 {
-        let t = [vertex(n), vertex(n + 1), vertex(n + 2)];
+        let t = [0, 1, 2].map(|k| strip_vertex(n + k));
         let mut inside = 0;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                if let Some(Some(_)) = cover(&t, x, y) {
+                if let Some(Some(weights)) = cover(&t, x, y) {
                     inside += 1;
-                    let got = pixel_at(&scene, x, y);
+                    let got = pixel_at(scene, x, y);
                     let [red, green, ..] = t[2].1;
-                    let want = [red, green, BLUE, BLUE];
-                    assert!(near(got, want), "triangle {n}, ({x}, {y}): {got:?}");
+                    let [blue, alpha] = smooth(&t, weights);
+                    let want = [red, green, blue, alpha];
+                    assert!(
+                        near(got, want),
+                        "triangle {n}, ({x}, {y}): {got:?}, want {want:?}"
+                    );
                 }
             }
         }
         assert!(inside > 100, "triangle {n}: {inside}");
     }
+}
+
+/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
+/// flat varying is still that of the provoking vertex GL names, the last,
+/// in the triangles of a strip whose winding is turned too. The smooth ones
+/// are the word of the point size, a uniform, in a location of its own.
+#[test]
+fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+    const BLUE: f32 = 0.25;
+    let scene = flat_and_smooth_scene(&[(1, 4), (1, 4)]);
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    let at = VS_UNIFORMS + 2 * half;
+    write(&scene, at, &BLUE.to_bits().to_le_bytes());
+    check_flat_and_smooth(&scene, |_, _| [BLUE; 2]);
+}
+
+/// G1181 (card #3195): two flat and two smooth values in the same four words
+/// of a vertex. Each pixel has the flat ones of the last vertex and the smooth
+/// ones weighed.
+#[test]
+fn flat_and_smooth_varyings_of_the_same_four_words_keep_their_kinds() {
+    let scene = flat_and_smooth_scene(&[(2, 2)]);
+    check_flat_and_smooth(&scene, |t, weights| {
+        [2, 3].map(|c| (0..3).map(|k| weights[k] * t[k].1[c]).sum())
+    });
 }
 
 /// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
@@ -8428,7 +8542,7 @@ fn an_occlusion_query_with_no_result_buffer_is_refused_by_name() {
 }
 
 /// The render job of the triangle scene run straight through `renderer`:
-/// the vertex job that leaves the stream, then the fragment job.
+/// the vertex job, then the fragment job with its stream.
 fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
     let vertex = Job {
         pipe: pipe::VERTEX,
@@ -8445,7 +8559,6 @@ fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
     renderer.run(&vertex, users).unwrap();
     let fragment = Job {
         pipe: pipe::FRAGMENT,
-        stream: 0,
         fragment: Some(super::queue::Fragment {
             width: WIDTH,
             height: HEIGHT,
@@ -10476,6 +10589,231 @@ fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
                     bytes[at].abs_diff(want) <= 1,
                     "{size:?}: pixel ({x}, {y}) is {}, want {want}",
                     bytes[at]
+                );
+            }
+        }
+    }
+}
+
+/// Where the nearest filter of the M1 takes a texel, measured on the Mac with
+/// the scenes `tie_wrap_*` of `hv/scripts/macos-m1-pictures` (card #3196):
+/// a wrap (its `Wrap S`), an axis (0 to 2) and its size, and coordinates as the
+/// bits of their floats with the texel of each. For all but the last two of
+/// a list (for the depth, all of `clamp`), the exact product names the
+/// neighbour.
+type NearestRows = (u64, usize, u32, &'static [(u32, u32)]);
+const NEAREST_OF_THE_M1: [NearestRows; 9] = [
+    (
+        0,
+        0,
+        201,
+        &[
+            (0x3ebf_0b76, 75),
+            (0x3f39_f343, 146),
+            (0xbfe9_b61a, 0),
+            (0x3fbf_ae7b, 200),
+        ],
+    ),
+    (
+        1,
+        0,
+        201,
+        &[
+            (0xc01d_4b25, 109),
+            (0xbfc8_98d6, 87),
+            (0xbe55_f85c, 159),
+            (0x3ebf_0b76, 75),
+            (0x4032_4ef7, 158),
+            (0xbfec_e53a, 30),
+            (0x3fc2_dd95, 104),
+        ],
+    ),
+    (
+        2,
+        0,
+        201,
+        &[
+            (0xc01e_e2b5, 96),
+            (0xbfc8_98d6, 87),
+            (0xbecb_c7f8, 79),
+            (0x3ebf_0b76, 75),
+            (0x3fc5_69b6, 91),
+            (0x4032_4ef7, 158),
+            (0xbfec_e543, 29),
+            (0x3fc5_69b2, 92),
+        ],
+    ),
+    (
+        0,
+        1,
+        173,
+        &[
+            (0x3e8e_0ecc, 48),
+            (0x3f0f_899e, 97),
+            (0xbfe9_cdab, 0),
+            (0x3fbf_a14b, 172),
+        ],
+    ),
+    (
+        1,
+        1,
+        173,
+        &[
+            (0xc011_6325, 126),
+            (0xbfb9_b603, 95),
+            (0xbe55_1634, 137),
+            (0x3e8e_0ecc, 48),
+            (0x3fe9_cdb0, 143),
+            (0x402f_5a44, 128),
+            (0x3fc2_96f0, 90),
+        ],
+    ),
+    (
+        2,
+        1,
+        173,
+        &[
+            (0xc02c_64a0, 119),
+            (0xbfb9_b603, 95),
+            (0xbec9_3fa5, 67),
+            (0x3e8e_0ecc, 48),
+            (0x3fbc_aba7, 90),
+            (0x402f_5a44, 128),
+            (0x3fc5_8c94, 78),
+        ],
+    ),
+    (
+        0,
+        2,
+        13,
+        &[(0xbf44_ec52, 0), (0x3f31_3b18, 9), (0x400e_c4e9, 12)],
+    ),
+    (
+        1,
+        2,
+        13,
+        &[
+            (0xbe1d_89d9, 11),
+            (0xb300_0000, 0),
+            (0xbfec_4ec9, 1),
+            (0x3fbb_13b8, 6),
+        ],
+    ),
+    (
+        2,
+        2,
+        13,
+        &[
+            (0xc018_9d8a, 4),
+            (0xbec4_ec51, 4),
+            (0x3fe2_7627, 2),
+            (0xbfec_4ecb, 1),
+            (0x3fc4_ec49, 6),
+        ],
+    ),
+];
+
+/// G1182 (card #3196) on a device: the nearest filter takes the texel of the
+/// M1 at the border of two, for each wrap, in a 2D picture, a layer of an array
+/// and a 3D picture. A quad of 2 by 2 pixels samples at one coordinate,
+/// which the uniforms `u12` to `u14` hold, that the preamble loads from 48 on
+/// in the set: `mov r2, u12`, `mov r3, u13`, `mov r4, u14` and Mesa's `smpf` of
+/// `ts0` through `ss1` at `auto_lod`. The picture is as long as the axis asks and 3 wide on the others, and a texel
+/// is its place on that axis.
+#[test]
+fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Miptree, Shape};
+    use super::texture::{Dimension, encode_texture};
+    for (dim, layer) in [(2u8, 0u32), (3, 1), (5, 0)] {
+        for (wrap, axis, n, rows) in NEAREST_OF_THE_M1 {
+            if (axis == 2) != (dim == 5) {
+                continue;
+            }
+            let mut size = [3, 3, 1];
+            size[axis] = n;
+            let layers = if dim == 3 { 2 } else { size[2] };
+            let base = lod_texture(2);
+            let t = super::texture::Texture {
+                dimension: match dim {
+                    2 => Dimension::D2,
+                    3 => Dimension::D2Array,
+                    _ => Dimension::D3,
+                },
+                last_level: 0,
+                shape: Shape {
+                    element: Element::pixel(1),
+                    width: size[0],
+                    height: size[1],
+                    layers,
+                    mipmapped: false,
+                    ..base.shape
+                },
+                ..base
+            };
+            let tree = Miptree::new(t.shape).unwrap();
+            // A layer the sample does not name is 255.
+            let host: Vec<u8> = (0..size[0] * size[1] * layers)
+                .map(|i| {
+                    let at = [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])];
+                    if dim == 3 && at[2] != layer {
+                        255
+                    } else {
+                        at[axis] as u8
+                    }
+                })
+                .collect();
+            let mut texels = vec![0u8; tree.size as usize];
+            tree.to_guest(&host, &mut texels);
+            let sampler = by_name("Sampler").pack(&[
+                ("Maximum LOD", 15 * 64),
+                ("Maximum anisotropy", 1),
+                ("Wrap S", wrap),
+                ("Wrap T", wrap),
+                ("Wrap R", wrap),
+            ]);
+            let code = [
+                &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+                &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+                &[0x7e, 0x11, 0x9c, 0x09, 0x80, 0x00],
+                &[0x31, 0x11, 0x04, 0x00, 0x00, 0x60 | dim, 0x0f, 0x01],
+                &[0x38, 0x00],
+            ]
+            .concat();
+            assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+            // An array does with a coordinate what one picture does.
+            let count = if dim == 3 { 2 } else { rows.len() };
+            for &(u, texel) in &rows[..count] {
+                let mut at = [0.5f32.to_bits(); 3];
+                at[axis] = u;
+                if dim == 3 {
+                    at[2] = layer;
+                }
+                let at: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let scene = lod_scene(2, 0.0, 0);
+                for (va, bytes) in [
+                    (MS_TEXELS, &texels),
+                    (PICK_SET, &encode_texture(&t)),
+                    (PICK_SET + 24, &sampler),
+                    (PICK_SET + 48, &at),
+                    (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+                ] {
+                    scene
+                        .memory
+                        .write_slice(bytes, GuestAddress(more_phys(va)))
+                        .unwrap();
+                }
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+                assert!(notes.is_empty(), "dim {dim}: {notes:?}");
+                assert_eq!(
+                    u32::from(read(&scene, LINEAR, 1)[0]),
+                    texel,
+                    "dim {dim}, axis {axis} of {n}, wrap {wrap}: {} ({u:#010x})",
+                    f32::from_bits(u)
                 );
             }
         }

@@ -22,6 +22,7 @@ use super::background;
 use super::initdata::{self, device_control, runtime};
 use super::queue::{self, Engine, NullRenderer, QueueState, layout, op, pipe};
 use super::target::{self, Format, Layout, Target};
+use super::thread::Hardware;
 use super::uat::{self, KernelVm, UserVm};
 use crate::GuestMemory;
 
@@ -480,23 +481,8 @@ pub fn one(data: &[u8]) {
     let Ok(init) = initdata::read(&vm, INIT) else {
         return;
     };
-    let mut users = UserVm::new(scene.memory.clone(), TTBS);
-    let mut renderer = NullRenderer::default();
-    let clock = || 7u64;
-    let fault_info = std::sync::atomic::AtomicU64::new(0);
-    let mut engine = Engine {
-        vm: &vm,
-        users: &mut users,
-        handoff: HANDOFF,
-        renderer: &mut renderer,
-        clock: &clock,
-        notes: Vec::new(),
-        jobs: [0; 3],
-        globals: init.globals,
-        fw_status: init.fw_status,
-        fault_info: &fault_info,
-        said: Vec::new(),
-    };
+    let mut parts = EngineParts::new(&scene.memory, Box::new(NullRenderer::default()));
+    let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
     for which in 0..0x10 {
         engine.pipe_doorbell(&init.pipes, &mut state, which);
@@ -525,7 +511,55 @@ pub fn one(data: &[u8]) {
     let _ = engine.send_events(&init.event, &mut state);
     assert!(state.errored.len() <= queue::MAX_QUEUES);
     assert!(state.events.len() <= queue::MAX_EVENTS);
-    assert!(engine.users.cached() <= uat::CACHED_PAGES);
+    let cached = engine.hardware().users.cached();
+    assert!(cached <= uat::CACHED_PAGES);
+}
+
+/// What an [`Engine`] borrows, for an engine without a firmware around it:
+/// each job runs in place, and the clock stands.
+pub(super) struct EngineParts {
+    pub(super) hardware: Option<Hardware>,
+    flight: Option<queue::Flight>,
+    next: Option<u64>,
+    ran: u64,
+    fault_info: std::sync::atomic::AtomicU64,
+}
+
+impl EngineParts {
+    pub(super) fn new(memory: &GuestMemory, renderer: Box<dyn queue::Renderer>) -> Self {
+        let users = UserVm::new(memory.clone(), TTBS);
+        Self {
+            hardware: Some(Hardware { renderer, users }),
+            flight: None,
+            next: None,
+            ran: 0,
+            fault_info: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn engine<'a>(
+        &'a mut self,
+        vm: &'a KernelVm,
+        init: &initdata::InitData,
+    ) -> Engine<'a> {
+        Engine {
+            vm,
+            hardware: &mut self.hardware,
+            thread: None,
+            flight: &mut self.flight,
+            held: false,
+            next: &mut self.next,
+            handoff: HANDOFF,
+            ran: &mut self.ran,
+            clock: &|| 7,
+            notes: Vec::new(),
+            jobs: [0; 3],
+            globals: init.globals,
+            fw_status: init.fw_status,
+            fault_info: &self.fault_info,
+            said: Vec::new(),
+        }
+    }
 }
 
 /// The user page of [`shaders`]: the USC word lists, the code and the
@@ -595,6 +629,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 position: Default::default(),
                 uvs_outputs: 5,
                 uvs_halves: None,
+                places: None,
                 uvs_varyings: false,
                 float_targets: Vec::new(),
                 half_targets: Vec::new(),
@@ -603,6 +638,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 local_size: [8, 4, 1],
                 heap_samplers: 0,
                 pixel_samplers: Vec::new(),
+                nearest: Default::default(),
                 bound_samplers: 0,
                 images: Vec::new(),
                 image_loads: Vec::new(),

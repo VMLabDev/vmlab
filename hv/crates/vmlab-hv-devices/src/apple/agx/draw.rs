@@ -61,8 +61,8 @@
 //!   more when Z is read. Each binding is given to the translation by UVS
 //!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
 //!   inputs sit where the vertex module writes its user varyings
-//!   ([`translate::uvs_place`]). A flat binding of another vertex than the
-//!   first or the last, a barycentric source and a source the hardware
+//!   ([`translate::uvs_place`], or the draw's [`translate::Places`]). A flat
+//!   binding of another vertex than the first or the last, a barycentric source and a source the hardware
 //!   state does not name are refused by name, and so is an input the
 //!   vertex shader does not write. GZ30b: a point coordinate (source 2)
 //!   is a binding of [`translate::SLOT_POINT_COORD`], the host's
@@ -424,6 +424,7 @@ impl Source {
                 halves: None,
                 zs_tests: None,
                 planes: false,
+                places: None,
             },
             extended: false,
         }
@@ -1888,11 +1889,13 @@ const NO_FRAGMENT_SHADER: ShaderKey = (
         w_clamp: None,
         screen: None,
     },
+    None,
 );
 
 /// The key of a plan's `known` shaders: the stage, the word list, the
 /// link's words and the UVS size, (GZ33c) a fragment shader's tests, and
-/// (G51) the form of a vertex shader's position.
+/// (G51) the form of a vertex shader's position, (G1181) and where the
+/// draw's varyings are.
 type ShaderKey = (
     bool,
     u64,
@@ -1901,6 +1904,7 @@ type ShaderKey = (
     Option<(u32, u32)>,
     Option<translate::ZsTests>,
     translate::PositionForm,
+    Option<translate::Places>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -2084,6 +2088,18 @@ fn one(
     };
     let clip = (clip != 0).then_some((clip_first, clip));
     let halves = half_varyings(&d.ppp);
+    // G1181: both programs take the places of the draw's varyings from what
+    // the fragment program binds.
+    let varying_places = match &fs {
+        Some(fs) if fs.cf_binding_count != 0 => {
+            let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
+            let (bindings, _) =
+                read_cf_bindings(users, slot, at, fs.cf_binding_count, outputs, halves)?;
+            let words = outputs + halves.map_or(0, |(_, count)| count);
+            translate::Places::of(&bindings, words, layer)?
+        }
+        _ => None,
+    };
     let vs = shader(
         users,
         slot,
@@ -2099,6 +2115,7 @@ fn one(
             outputs,
             halves,
             position,
+            places: varying_places,
         },
         vs_extended,
         shaders,
@@ -2143,6 +2160,7 @@ fn one(
                     topology,
                     Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan
                 ),
+                places: varying_places,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2561,6 +2579,8 @@ enum Link {
         halves: Option<(u32, u32)>,
         /// G51: what the draw's `Cull` word makes of the position.
         position: translate::PositionForm,
+        /// G1181: where the draw's varyings are ([`translate::Places`]).
+        places: Option<translate::Places>,
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
@@ -2578,6 +2598,8 @@ enum Link {
         /// G1180: a draw of triangles, whose varyings are planes
         /// ([`translate::Planes`]).
         planes: bool,
+        /// G1181: where the draw's varyings are ([`translate::Places`]).
+        places: Option<translate::Places>,
     },
 }
 
@@ -2649,50 +2671,108 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
         .map(|w| w.buffer.wrapping_add(u64::from(n - w.start) * stride))
 }
 
-/// The sampler state slots that `program` samples through and whose
-/// descriptor takes unnormalised coordinates (card #2918), for
-/// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
-/// read or decode is left out: [`sampled`] refuses it by name.
-pub fn pixel_samplers(
+/// The sampler state slots that `program` samples through, each with its
+/// descriptor. A slot that no word names or that does not read or decode is
+/// left out: [`sampled`] refuses it by name.
+pub fn program_samplers(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
     found: &SlotDescriptors,
     extended: bool,
     program: &vmlab_hv_agx::program::Program,
-) -> Vec<u32> {
+) -> Vec<(u32, texture::Sampler)> {
     let stride = if extended {
         (SAMPLER_SIZE + BORDER_SIZE) as u64
     } else {
         SAMPLER_SIZE as u64
     };
-    let mut slots: Vec<u32> = program
+    let mut slots = program_slots(program, vmlab_hv_agx::isa::Kind::Ss);
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .into_iter()
+        .filter_map(|ss| {
+            let mut bytes = [0u8; SAMPLER_SIZE];
+            match found.samplers.get(&ss) {
+                Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
+                None => {
+                    let at = slot_va(&words.samplers, ss, stride)?;
+                    users.read(slot, at, &mut bytes).ok()?;
+                }
+            }
+            Some((ss, texture::decode_sampler(&bytes).ok()?))
+        })
+        .collect()
+}
+
+/// The state slots of `kind` that the instructions of `program` name.
+fn program_slots(
+    program: &vmlab_hv_agx::program::Program,
+    kind: vmlab_hv_agx::isa::Kind,
+) -> Vec<u32> {
+    program
         .preamble
         .iter()
         .flatten()
         .chain(&program.main)
         .flat_map(|i| i.srcs.iter())
-        .filter(|o| o.kind == vmlab_hv_agx::isa::Kind::Ss)
+        .filter(|o| o.kind == kind)
         .map(|o| o.value as u32)
+        .collect()
+}
+
+/// Those of `samplers` that take unnormalised coordinates (card #2918), for
+/// [`Bindings::pixel_samplers`].
+pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
+    let pixel = samplers.iter().filter(|(_, s)| s.pixel_coordinates);
+    pixel.map(|(ss, _)| *ss).collect()
+}
+
+/// The samples of `program` whose texel the module chooses as the M1 does
+/// (G1182, card #3196), for [`Bindings::nearest`]: through those of its
+/// `samplers` whose two filters are nearest, of the views of one level that it
+/// samples and that have an axis whose size is not a power of two.
+pub fn nearest(
+    samplers: &[(u32, texture::Sampler)],
+    found: &SlotDescriptors,
+    program: &vmlab_hv_agx::program::Program,
+) -> translate::Nearest {
+    use texture::{Filter, Wrap};
+    let samplers: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| {
+            (s.magnify, s.minify) == (Filter::Nearest, Filter::Nearest) && !s.pixel_coordinates
+        })
+        .map(|(ss, s)| {
+            let folds = s.wrap.map(|w| match w {
+                Wrap::ClampToEdge | Wrap::ClampToBorder => translate::Fold::Edge,
+                Wrap::Repeat => translate::Fold::Repeat,
+                Wrap::MirroredRepeat => translate::Fold::Mirror,
+                Wrap::MirroredClampToEdge | Wrap::ClampGl => translate::Fold::Unknown,
+            });
+            (*ss, folds)
+        })
         .collect();
-    slots.sort_unstable();
-    slots.dedup();
-    slots.retain(|ss| {
-        let mut bytes = [0u8; SAMPLER_SIZE];
-        match found.samplers.get(ss) {
-            Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
-            None => {
-                let Some(at) = slot_va(&words.samplers, *ss, stride) else {
-                    return false;
-                };
-                if users.read(slot, at, &mut bytes).is_err() {
-                    return false;
-                }
-            }
-        }
-        texture::decode_sampler(&bytes).is_ok_and(|s| s.pixel_coordinates)
-    });
-    slots
+    if samplers.is_empty() {
+        return translate::Nearest::default();
+    }
+    let used = program_slots(program, vmlab_hv_agx::isa::Kind::Ts);
+    let mut textures: Vec<_> = found
+        .textures
+        .iter()
+        .filter(|(ts, _)| **ts >= translate::MEMORY_SLOT || used.contains(ts))
+        .filter_map(|(ts, bytes)| {
+            let t = texture::decode_texture(bytes).ok()?;
+            let odd = sampling::odd_axes(&t);
+            (t.first_level == t.last_level && odd != 0).then_some((*ts, odd))
+        })
+        .collect();
+    textures.sort_unstable();
+    if textures.is_empty() {
+        return translate::Nearest::default();
+    }
+    translate::Nearest { samplers, textures }
 }
 
 /// The samplers of a background program of interface `i` (G41, card
@@ -2793,6 +2873,9 @@ fn shader(
         match link {
             Link::Vertex { position, .. } => position,
             Link::Fragment { .. } => translate::PositionForm::default(),
+        },
+        match link {
+            Link::Fragment { places, .. } | Link::Vertex { places, .. } => places,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -3083,8 +3166,10 @@ fn build(
             outputs,
             halves,
             position,
+            places,
         } => Bindings {
             position,
+            places,
             uvs_halves: halves,
             uvs_point_size: point_size,
             uvs_layer: layer,
@@ -3100,10 +3185,12 @@ fn build(
             halves,
             zs_tests,
             planes,
+            places,
             ..
         } => Bindings {
             zs_tests,
             planes,
+            places,
             uvs_halves: halves,
             point_coord,
             // GZ28y: a binding past the vertex shader's UVS reads 0.
@@ -3162,7 +3249,9 @@ fn build(
     // GZ32c (V11): a level query of a null descriptor reads 0.
     bindings.null_textures = sampling::null_slots(&found.textures);
     bindings.bound_samplers = bound_samplers(&words);
-    bindings.pixel_samplers = pixel_samplers(users, slot, &words, &found, extended, &program);
+    let samplers = program_samplers(users, slot, &words, &found, extended, &program);
+    bindings.pixel_samplers = pixel_samplers(&samplers);
+    bindings.nearest = nearest(&samplers, &found, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // GZ26b3: the spilled render targets a fragment program writes as
@@ -3307,7 +3396,7 @@ fn build(
         Stage::Vertex => i
             .varyings
             .iter()
-            .map(|u| translate::uvs_place(*u))
+            .filter_map(|u| bindings.word_place(*u))
             .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };

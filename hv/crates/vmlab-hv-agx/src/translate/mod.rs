@@ -61,8 +61,10 @@ mod frag;
 mod image;
 mod kernel;
 mod lines;
+mod live;
 mod memory;
 mod order;
+mod places;
 mod planes;
 mod rects;
 mod residency;
@@ -100,6 +102,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use places::Places;
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
@@ -205,6 +208,34 @@ pub enum Class {
     Sint,
 }
 
+/// The samplers and textures that the nearest filter of the host would take
+/// another texel of than the M1's (G1182, card #3196): the M1 rounds the
+/// coordinate times the size to a 32-bit float, and the host does not. A
+/// sample through one of `samplers` of one of `textures` is moved to the
+/// centre of the M1's texel ([`sample`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Nearest {
+    /// The sampler state slots whose two filters are nearest, with the wrap
+    /// of each axis.
+    pub samplers: Vec<(u32, [Fold; 3])>,
+    /// The texture slots whose view has one level, with a bit for each axis
+    /// whose size is not a power of two: the product with one that is has
+    /// nothing to round.
+    pub textures: Vec<(u32, u8)>,
+}
+
+/// What a sampler does with a coordinate past the edge, before the M1
+/// rounds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    /// Nothing: the texel is clamped, or is the border.
+    Edge,
+    Repeat,
+    Mirror,
+    /// Not measured on the M1, so the coordinate stays as it is.
+    Unknown,
+}
+
 /// What the translation needs to know of the state a program runs with:
 /// the words of GD7 that change the meaning of the code. Two equal
 /// bindings of one program give the same translation, which the device's
@@ -287,6 +318,11 @@ pub struct Bindings {
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
     pub uvs_halves: Option<(u32, u32)>,
+    /// G1181 (card #3195): the places of the words of a draw whose locations
+    /// would hold two kinds of interpolation, the same in both programs;
+    /// `None` for [`uvs_place`]. A word with no place here is not an output
+    /// of the vertex module, as the fragment program does not read it.
+    pub places: Option<Places>,
     /// G1180 (card #3183): a fragment program of a draw of triangles, which
     /// takes the planes of its varyings ([`Planes`]).
     pub planes: bool,
@@ -301,6 +337,9 @@ pub struct Bindings {
     /// alone, and Vulkan allows no sample at an implicit level with it: a
     /// sample at `auto_lod` through one is at level 0.
     pub pixel_samplers: Vec<u32>,
+    /// The samples whose texel the module chooses as the M1 does (card
+    /// #3196).
+    pub nearest: Nearest,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
     /// sampler in a register is one of them. Mesa's GL driver indexes an
@@ -377,6 +416,17 @@ pub struct Bindings {
     /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
     /// destination known. Empty elsewhere.
     pub uniform_values: Vec<(u16, u16)>,
+}
+
+impl Bindings {
+    /// The location and component of the word at UVS index `index` in this
+    /// draw; `None` for a word that has no place ([`Bindings::places`]).
+    pub fn word_place(&self, index: u32) -> Option<(u32, u32)> {
+        match &self.places {
+            Some(places) => places.place(index),
+            None => Some(uvs_place(index)),
+        }
+    }
 }
 
 /// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
@@ -581,7 +631,7 @@ pub struct Interface {
     /// explicit place of the tile, its binding [`TILE_COPY_BINDING`]` + rt`.
     pub tile_copies: Vec<Image>,
     /// The UVS indices of the user varyings a vertex program writes, each
-    /// a scalar output at [`uvs_place`] of it (GZ9b).
+    /// a scalar output at [`Bindings::word_place`] of it (GZ9b).
     pub varyings: Vec<u32>,
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,
@@ -1166,6 +1216,9 @@ impl<'a> Tx<'a> {
     }
 
     fn load_half(&mut self, reg: bool, half: u16) -> Id {
+        if reg {
+            self.ks.loaded.insert(half);
+        }
         let ptr = self.half_ptr(reg, half);
         self.m.emit(op::LOAD, &u16_type(), &[ptr])
     }
@@ -1174,6 +1227,7 @@ impl<'a> Tx<'a> {
         let ptr = self.half_ptr(reg, half);
         self.m.emit_void(op::STORE, &[ptr, value]);
         if reg {
+            self.ks.stored.insert(half);
             self.known.remove(&half);
         }
     }

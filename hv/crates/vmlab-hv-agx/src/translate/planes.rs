@@ -29,8 +29,8 @@
 //! ([`Planes`]) beside the host's own varyings, and keeps the host's in a
 //! triangle whose corners differ in w, or that has no area.
 
+use super::Tx;
 use super::frag::CfBinding;
-use super::{Tx, uvs_place};
 use crate::spirv::{Id, Module, Type, num, op, u32_type};
 
 const MODEL_GEOMETRY: u32 = 3;
@@ -356,10 +356,13 @@ impl Tx<'_> {
         if !self.bindings.planes || !known || self.bindings.samples > 1 || !b.smooth {
             return host;
         }
-        let from = uvs_place(b.slot + b.offset + i);
+        let from = self.place(b, i);
         // After every location that the vertex shader can write.
         let used = self.bindings.uvs_outputs + self.bindings.uvs_halves.map_or(0, |(_, n)| n);
-        let base = used.div_ceil(4);
+        let base = match &self.bindings.places {
+            Some(places) => places.end(),
+            None => used.div_ceil(4),
+        };
         let mut planes = self.iface.planes.take().unwrap_or(Planes {
             base,
             of: Vec::new(),
@@ -453,7 +456,7 @@ impl Tx<'_> {
 
     /// An operation on floats that the host rounds once and fuses with no
     /// other.
-    fn exact(&mut self, opcode: u16, operands: &[Id]) -> Id {
+    pub(super) fn exact(&mut self, opcode: u16, operands: &[Id]) -> Id {
         let v = self.m.emit(opcode, &Type::Float, operands);
         self.m.decorate(v, num::DEC_NO_CONTRACTION, &[]);
         v

@@ -1726,6 +1726,14 @@ impl Peripherals {
         self.sleep.lock().armed() && on.contains(&true) && on.iter().enumerate().all(down)
     }
 
+    /// The machine pauses, or runs again: a pause waits for the GPU's job
+    /// (card #3182).
+    pub(crate) fn hold_gpu(&self, held: bool) {
+        if let Some(gpu) = &self.gpu {
+            gpu.lock().hold(held);
+        }
+    }
+
     /// The counters of the watchdog stand still while the machine sleeps
     /// (card #3118).
     pub(crate) fn watchdog_stopped(&self, stopped: bool) {
@@ -5098,6 +5106,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         }));
         let gpu = Arc::new(Mutex::new(gpu));
         place(map::GPU_ASC, asc::SIZE, gpu.clone())?;
+        // Card #3182: a job runs beside the vCPUs. The machine is built
+        // paused, and `Virt::clock_running` lets the jobs start.
+        Asc::render_on_a_thread(&gpu)
+            .map_err(|e| VmmError::Other(format!("the thread of the GPU's renderer: {e}")))?;
+        gpu.lock().hold(true);
         pmgr.lock().set_power_hook(u64::from(PMGR_GFX_DEVICE.1), {
             let gpu = gpu.clone();
             move |on| gpu.lock().power(on)
