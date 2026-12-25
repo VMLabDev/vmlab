@@ -380,6 +380,15 @@ impl Asc {
         }
     }
 
+    /// The DCP whose display looks up the surfaces of a swap through
+    /// `fetch` ([`Iomfb::set_fetch`]). Another coprocessor is as it was.
+    pub fn fetching_with(mut self, fetch: DmaRead) -> Self {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_fetch(fetch);
+        }
+        self
+    }
+
     /// The scene on the DCP's display (card Z26), on the DCP.
     pub fn scanout(&self) -> Option<iomfb::Scanout> {
         self.iomfb().map(Iomfb::scanout)

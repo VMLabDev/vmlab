@@ -425,14 +425,49 @@ impl Dart {
     /// had last, and a page that they do not map is no DART error, because
     /// the DART is off. A stream in bypass needs no tables and reads as
     /// [`Dart::translate`] says.
+    ///
+    /// This read is the host's, at a time of the host's (a viewer, a
+    /// screenshot, a recording), so a page that does not translate is
+    /// never a DART error (card #3178, stop G1000: the 13.5 kernel panics
+    /// at one). What a real display reads by itself is
+    /// [`Dart::display_fetch`].
     pub fn display_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
-        let off = !matches!(self.mode(stream), Mode::Bypass) && self.tables(stream).is_none();
-        if off && let Some(held) = self.held.get(stream).copied().flatten() {
-            return self.read_pages(iova, bytes, |at| {
-                Ok((walk(&self.ram, &held, at)? & PTE_ADDRESS & !(PAGE - 1)) | (at & (PAGE - 1)))
-            });
+        let held = self.display_held(stream);
+        self.read_pages(iova, bytes, |at| match &held {
+            Some(held) => {
+                Ok((walk(&self.ram, held, at)? & PTE_ADDRESS & !(PAGE - 1)) | (at & (PAGE - 1)))
+            }
+            None => self.translate(stream, at, false),
+        })
+    }
+
+    /// The display behind `stream` starts to read `len` bytes at `iova`, a
+    /// surface that a swap names: a page that is not mapped is a fault in
+    /// the error register, as a real display makes it. Nothing is read.
+    /// While the stream is off nothing faults, as in
+    /// [`Dart::display_read`]. `false`: a page did not translate.
+    pub fn display_fetch(&self, stream: usize, iova: u64, len: u64) -> bool {
+        if self.display_held(stream).is_some() {
+            return true;
         }
-        self.dma_read(stream, iova, bytes)
+        let Some(end) = iova.checked_add(len) else {
+            return false;
+        };
+        let mut at = iova;
+        while at < end {
+            if let Err(fault) = self.translate(stream, at, false) {
+                self.errors.lock().report(stream, at, fault);
+                return false;
+            }
+            at = (at | (PAGE - 1)).saturating_add(1);
+        }
+        true
+    }
+
+    /// The tables that the display goes on with while `stream` has none.
+    fn display_held(&self, stream: usize) -> Option<[u32; TTBRS]> {
+        let off = !matches!(self.mode(stream), Mode::Bypass) && self.tables(stream).is_none();
+        self.held.get(stream).copied().flatten().filter(|_| off)
     }
 
     /// `bytes` from bus address `iova`, page by page, each where
