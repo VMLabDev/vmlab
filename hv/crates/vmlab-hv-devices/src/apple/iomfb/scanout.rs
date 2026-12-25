@@ -38,6 +38,7 @@
 //! warning.
 
 use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling, interchange};
+use crate::apple::agx::queue::JOB_DEADLINE_NS;
 use crate::apple::agx::texture::PLANE_TILE;
 use crate::apple::agx::xr;
 use crate::apple::iomfb::DmaRead;
@@ -89,11 +90,28 @@ const SRC_RECT: usize = 0x64;
 const DST_RECT: usize = 0xc4;
 const SWAP_ENABLED: usize = 0x104;
 const BG_COLOR: usize = 0x10c;
-/// The byte of the request that says that the swap waits for its fence
-/// (card #3178), the second of the three of `unk_2e2`, which no
-/// open text names. Mark TR: of 4068 swaps of a 13.5 desktop it is set in
-/// the 934 that `A460` named later, and in no other.
-pub const SWAP_FENCED: usize = 0x2e5;
+/// The first of the request's times, `ts1` in Linux, whose driver leaves it 0,
+/// and the time at which the fence of the swap's surfaces was done, one of
+/// `unk_10`, which no open text names. The 13.5 driver fills in the first of
+/// each swap that has a fence, and leaves the second 0 while the GPU still
+/// draws. Mark TR: of 12475 swaps of a 13.5 desktop (three traces, with and
+/// without vsync) it is 0 in the 5702 that `A460` named later, and in no
+/// other (card #3182).
+pub const SWAP_TIME: usize = 0;
+pub const SWAP_FENCE_TIME: usize = 0x30;
+
+/// Whether the swap of `request` waits for its fence: an `A460` names it
+/// when the GPU has drawn its surfaces.
+pub fn waits(request: &[u8]) -> bool {
+    let set = |at: usize| request[at..at + 8].iter().any(|byte| *byte != 0);
+    set(SWAP_TIME) && !set(SWAP_FENCE_TIME)
+}
+
+/// The longest that a swap waits for its fence, from the first tick that sees
+/// it: the time that the GPU gives a job ([`JOB_DEADLINE_NS`]). A job that
+/// fails or is reset has its fence too, so only a guest that forgets the
+/// call comes here (mark D).
+pub const FENCE_LIMIT_NS: u64 = JOB_DEADLINE_NS;
 // The surfaces, each `dcp_surface` and 47 bytes of padding.
 const SURF: usize = 0x468;
 const SURF_SIZE: usize = 0x22c;
