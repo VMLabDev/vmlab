@@ -1663,3 +1663,86 @@ fn the_index_of_a_local_memory_access_reaches_the_place_a_real_m1_reaches() {
         assert_eq!(got, vec![value; 256], "a load at index {index}");
     }
 }
+
+/// `r4 = 3 * x + 7`, `r5 = 60`, then `code` once for each of `steps`, and
+/// `OUT[x] = r4` in the threads that are active: what 32 threads stored, and
+/// how many comparisons `>=` the module has, one of which each `pop_exec`
+/// that computes its count holds. x is in r6: the low half of r0 is the count.
+fn counted(steps: usize, code: &[&[u8]]) -> (Vec<u32>, usize) {
+    let store_r4 = [0x45, 0x21, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00];
+    let code = [
+        &[0xf2, 0x19, 0x10, 0x04][..], // mov $r6, thread_in_grid_x
+        &[0x1e, 0x11, 0x4c, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r6.sx, 3, 7
+        &[0x62, 0x15, 60, 0, 0, 0],    // ldimm r5, 60
+        &BASE_LO,
+        &BASE_HI,
+        &code.concat().repeat(steps),
+        &store_r4,
+        &STOP,
+    ]
+    .concat();
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
+    let (mut at, mut compared) = (5, 0);
+    while at < t.spirv.len() {
+        compared += usize::from(t.spirv[at] & 0xffff == u32::from(op::U_GREATER_THAN_EQUAL));
+        at += (t.spirv[at] >> 16) as usize;
+    }
+    let mut m = Memory::new(true);
+    run(&code, [8, 1, 1], [4, 1, 1], [32, 1, 1], &mut m);
+    let words = (0..32u64).map(|x| m.page[&(DEVICE_PAGE + 4 * x)]);
+    (words.collect(), compared)
+}
+
+/// `if r4, r5, 1, ult`: active where `r4 < r5`.
+const IF: [u8; 6] = [0x52, 0x28, 0x48, 0xa2, 0x24, 0x00];
+/// `pop_exec 1` and `pop_exec 2`.
+const POP_1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
+const POP_2: [u8; 6] = [0x52, 0x16, 0, 0, 0, 0];
+/// `imadd r4, ^r4.sx, 32, ^r5.sx`.
+const ADD: [u8; 8] = [0x1e, 0x11, 0xc8, 6, 2, 0xca, 6, 0];
+
+/// Card #3180: a `pop_exec` that takes back what the `if`s before it added
+/// gives `r0l` the value from before them. The module then has no chain of
+/// counts through all `if`s, which RADV's compiler followed one `if` at a
+/// time: the module of 16 steps computes no more counts than that of 1.
+#[test]
+fn a_pop_exec_gives_back_the_count_from_before_its_ifs() {
+    for step in [
+        &[&IF[..], &ADD, &POP_1][..],
+        &[&IF, &IF, &ADD, &POP_1, &POP_1],
+        &[&IF, &IF, &ADD, &POP_2],
+    ] {
+        let (_, one) = counted(1, step);
+        let (got, many) = counted(16, step);
+        assert_eq!(one, many, "{step:x?}");
+        for (x, got) in got.into_iter().enumerate() {
+            let mut v = 3 * x as u32 + 7;
+            while v < 60 {
+                v = v * 32 + 60;
+            }
+            assert_eq!(got, v, "thread {x} of {step:x?}");
+        }
+    }
+}
+
+/// Card #3180: a count that something else than an `if` changed is computed.
+/// A thread that writes 3 into `r0l` inside its `if`, as a `break` does, is
+/// inactive after the `pop_exec` of that `if`, and so it stores nothing.
+#[test]
+fn a_pop_exec_after_a_write_to_the_count_computes_it() {
+    // ldimm r0l, 3
+    let leave = [0x62, 0x00, 3, 0];
+    for step in [
+        &[&IF[..], &leave, &POP_1][..],
+        &[&IF, &IF, &leave, &POP_2],
+        // More taken back than the last `if` added.
+        &[&IF, &leave, &IF, &POP_2],
+    ] {
+        let (got, _) = counted(1, step);
+        for (x, got) in got.into_iter().enumerate() {
+            let v = 3 * x as u32 + 7;
+            assert_eq!(got, if v < 60 { 0 } else { v }, "thread {x} of {step:x?}");
+        }
+    }
+}

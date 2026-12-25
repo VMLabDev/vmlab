@@ -279,6 +279,7 @@ impl Tx<'_> {
         let nodes = structure(code, part)?;
         self.known.clear();
         self.ifs = Some(0);
+        self.counts.clear();
         self.part_end = code.last().map(|i| i.offset);
         self.nodes(&nodes, part)
     }
@@ -348,6 +349,11 @@ impl Tx<'_> {
                         self.hoisted = None;
                     }
                     self.guarded(&piece, part)?;
+                    let counter = |d: &Operand| d.kind == Kind::Reg && d.halves().any(|h| h == 0);
+                    let writes = |i: &&Instr| i.op == Op::Stop || i.dests.iter().any(counter);
+                    if run.iter().any(writes) {
+                        self.counts.clear();
+                    }
                     // A value written under the flag is not known after it,
                     // unless every thread that runs on ran it (GZ28): Mesa's
                     // copy kernel sets the tile offset of its `imgwblk`
@@ -402,6 +408,7 @@ impl Tx<'_> {
                     }
                     // What the body writes is not known at its top.
                     self.known.clear();
+                    self.counts.clear();
                     self.loops += 1;
                     let body_done = self.nodes(body, part);
                     self.loops -= 1;
@@ -428,6 +435,7 @@ impl Tx<'_> {
                     self.m.label(merge);
                     self.end_unless(entered);
                     self.known.clear();
+                    self.counts.clear();
                 }
             }
             self.end_unless(skip);
@@ -471,11 +479,53 @@ impl Tx<'_> {
         }
     }
 
+    /// The value of `r0l` after `ins`, when it is the one from before an
+    /// `if` (card #3180): a `pop_exec` that takes back what the `if`s since
+    /// then added gives each thread the count it had, whether the thread was
+    /// active, failed the condition or was inactive already.
+    ///
+    /// The value is the same as the one the `pop_exec` computes. But a
+    /// compiler of the host sees that only one `if` at a time: RADV went
+    /// through its whole optimisation loop once for each `if` of a part, a
+    /// time that grows with the square of their count.
+    fn count_back(&mut self, ins: &Instr, before: Id) -> Option<Id> {
+        // #1912: a node of a kernel that saves itself is in a selection of
+        // its own, and a value of one is not defined in the next.
+        if self.ks.resume.is_some() {
+            return None;
+        }
+        let nest = ins.immediate("nest").unwrap_or(0) as u32;
+        match ins.op {
+            Op::IfIcmp | Op::IfFcmp if nest > 0 => self.counts.push((before, nest)),
+            Op::ElseIcmp | Op::ElseFcmp if self.counts.last().is_some_and(|c| c.1 == nest) => {}
+            Op::PopExec => {
+                let mut left = nest;
+                let mut value = None;
+                while left > 0
+                    && let Some((v, n)) = self.counts.pop()
+                {
+                    if n > left {
+                        break;
+                    }
+                    left -= n;
+                    value = Some(v);
+                }
+                if left == 0 {
+                    return value;
+                }
+                self.counts.clear();
+            }
+            _ => self.counts.clear(),
+        }
+        None
+    }
+
     /// One control flow instruction: the new `r0l` and the flag.
     fn flow(&mut self, ins: &Instr) -> Result<(), String> {
         let exec = self.exec.expect("a structured part has the flag");
         let u = u32_type();
         let half = self.load_half(true, 0);
+        let back = self.count_back(ins, half);
         let v = self.m.emit(op::U_CONVERT, &u, &[half]);
         let n = self
             .m
@@ -483,6 +533,7 @@ impl Tx<'_> {
         let zero = self.m.constant_u32(0);
         let one = self.m.constant_u32(1);
         let new = match ins.op {
+            Op::PopExec if let Some(back) = back => self.m.emit(op::U_CONVERT, &u, &[back]),
             Op::PopExec => {
                 let ge = self.m.emit(op::U_GREATER_THAN_EQUAL, &Type::Bool, &[v, n]);
                 let sub = self.m.emit(op::I_SUB, &u, &[v, n]);
