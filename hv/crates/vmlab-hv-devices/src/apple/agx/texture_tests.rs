@@ -265,7 +265,9 @@ fn gpu_tiled_layouts_are_those_of_mesa() {
                 hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
             }
         };
-        let sizes = SIDES.iter().flat_map(|w| SIDES.iter().map(move |h| (*w, *h)));
+        let sizes = SIDES
+            .iter()
+            .flat_map(|w| SIDES.iter().map(move |h| (*w, *h)));
         let kinds = (0..8).map(|k| (1 + (k >> 2) * 2, k & 2 != 0, k & 1 != 0));
         for ((w, h), (layers, mipmapped, compressed)) in
             sizes.flat_map(|s| kinds.clone().map(move |k| (s, k)))
