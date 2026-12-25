@@ -1763,6 +1763,17 @@ fn run_stored_code(how: Stored) {
         })
         .collect();
     let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    for (id, (.., counts)) in results.iter().enumerate() {
+        println!(
+            "cpu {id}: {:?}, code pages {}, code mail {}, refused {}, interpreted {}, raced {}",
+            counts.shared,
+            counts.machine.waits.code_page,
+            counts.machine.waits.code_mail,
+            counts.refused,
+            counts.interpreted_runs,
+            counts.unpublished
+        );
+    }
     for (id, (stop, round, value, counts)) in results.iter().enumerate().skip(1) {
         // A runner that another one ended has no stop of its own.
         assert_ne!(

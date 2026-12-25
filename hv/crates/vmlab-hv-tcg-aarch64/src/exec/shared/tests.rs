@@ -411,6 +411,8 @@ fn a_block_without_code_runs_in_the_interpreter_of_each_cpu() {
     let mut block = first.translate(BASE, false).ok().unwrap();
     block.class = key.class;
     block.refused = true;
+    block.part = first.jit.as_mut().unwrap().open_part().unwrap() as u32;
+    first.hand_over_parts();
     claim.publish(block);
     first.exit_shared();
     for id in 0..2 {
@@ -1082,8 +1084,9 @@ fn a_full_store_drops_only_the_part_written_longest_ago() {
 }
 
 /// D1 to D3, on real code: the region is full again and again while eight CPUs
-/// run, and each dropped part is overwritten before it is used again. All
-/// results are right. A ninth CPU is halted all the time: no part waits for
+/// run, and each dropped part is overwritten before it is used again. Every
+/// block calls one function, whose code is so in an old part and in the jump
+/// cache of each CPU when that part goes. All results are right. A ninth CPU is halted all the time: no part waits for
 /// it, and it holds nothing of before when it runs again. The design names
 /// this test twice: `a_dropped_part_is_reused_after_every_cpu_left_it`, and
 /// `a_halted_cpu_does_not_hold_a_part`.
@@ -1092,8 +1095,15 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     const BLOCKS: usize = 4000;
     const PASSES: u64 = 6;
     fails_without_the_wait("a_dropped_part_is_reused_after_every_cpu_left_it");
-    let machine = Machine::with_region(1 << 20, 9, &chain(BLOCKS));
+    // `blr x2 ; add x0, x0, #1`, again and again.
+    let mut words = [asm::blr(2), asm::add(0, 0, 1)].repeat(BLOCKS);
+    words.push(HVC);
+    let machine = Machine::with_region(1 << 20, 9, &words);
+    machine
+        .memory
+        .put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
     let mut halted = machine.cpu(8);
+    halted.state.set_x(2, FUNCTION);
     call(&mut halted, BASE + 8 * (BLOCKS as u64 - 2));
     assert_eq!(halted.state.x(0), 2);
     let start = Barrier::new(8);
@@ -1103,13 +1113,16 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
                 let (machine, start) = (&machine, &start);
                 scope.spawn(move || {
                     let mut cpu = machine.cpu(id);
+                    cpu.state.set_x(2, FUNCTION);
                     start.wait();
                     for pass in 1..=PASSES {
                         // Each at another place of the chain.
                         let from = (id * BLOCKS / 8) as u64;
                         cpu.state.set_x(0, from);
+                        cpu.state.set_x(1, from);
                         call(&mut cpu, BASE + 8 * from);
-                        assert_eq!(cpu.state.x(0), BLOCKS as u64, "pass {pass}");
+                        let sums = [cpu.state.x(0), cpu.state.x(1)];
+                        assert_eq!(sums, [BLOCKS as u64; 2], "pass {pass}");
                     }
                     cpu.jit_counts()
                 })
@@ -1150,10 +1163,12 @@ fn a_cpu_in_a_device_access_keeps_its_part() {
     cpu.state.set_x(2, FUNCTION);
     cpu.state.set_x(5, DATA);
     // The function goes into another part than the block with the load.
-    call(&mut cpu, BASE + 0x100);
-    cpu.jit.as_mut().unwrap().close_part();
-    cpu.hand_over_parts();
-    call(&mut cpu, BASE);
+    // This CPU writes into neither any more, so both can be dropped.
+    for from in [BASE + 0x100, BASE] {
+        call(&mut cpu, from);
+        cpu.jit.as_mut().unwrap().close_part();
+        cpu.hand_over_parts();
+    }
     call(&mut cpu, BASE);
     assert_eq!((cpu.state.x(0), cpu.state.x(1)), (2, 5));
     let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
