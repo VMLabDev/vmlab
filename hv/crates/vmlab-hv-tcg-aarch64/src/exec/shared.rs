@@ -58,6 +58,28 @@
 //! a higher number than at its last serializing instruction runs one first
 //! (`Member::take`).
 //!
+//! **Links** (macos-m1 card #3194, L2 and L3 of card #3124). A jump to a block
+//! in the same page is linked for every CPU, under the lock of the part that
+//! it leads into (`jit::Jit::link`). A vCPU forgets the link that it was about
+//! to make when it passes a quiet point after a drop: the code that the jump is
+//! in can be gone. A part that is dropped first loses the links into it, and
+//! then `drops` moves. A vCPU that sees it move runs a serializing instruction,
+//! so it holds no jump that it read ahead before the cut.
+//!
+//! A write into code cuts no link. A link stays inside a page, so it leads from
+//! a block of the page to another one of it, and the write ended both. A vCPU
+//! that links took the block at the target after it left the one with the jump,
+//! and a watch word never comes back: so the target is never of older code than
+//! the jump, and no block of new code leads to one of old code. What still runs
+//! the old blocks is a vCPU that was inside them. The mail of the write kicks
+//! it, and it leaves at the next head of a block, as in the private form.
+//!
+//! A vCPU that follows a link runs no serializing instruction for the block
+//! that it comes to. So a block in a part that was used before gets a link only
+//! when every thread of the process ran one since the block was written
+//! (`SharedCode::may_link`). One call serves all blocks up to then, and there is
+//! at most one in each `SYNC_EVERY`: until then the jump leaves to the loop.
+//!
 //! **Emptied.** A restore and a reset empty the store while no vCPU runs
 //! (`SharedCode::empty_idle`, I9). A vCPU that wants to run meanwhile waits
 //! (`Cpu::park`), and starts its view of the region again.
@@ -70,6 +92,7 @@ use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 const SLOTS: usize = 7;
 /// The word of a bucket: its lock, and above it the count of the keys that
@@ -100,9 +123,9 @@ pub(super) struct Class {
     /// `flag::JOINS`, `flag::BTI` and `flag::INLINE_PAC`.
     pub flags: u8,
     /// `jit::Jit::form`, and `jumps`, `verify`, `serve` and `terminal` of
-    /// `Chaining`.
+    /// `Chaining`, and `sites` of it.
     pub form: u8,
-    pub chain: [bool; 4],
+    pub chain: [bool; 5],
 }
 
 /// The name of a block.
@@ -207,6 +230,10 @@ const FREED: usize = 4;
 /// The free parts that the vCPUs keep, for each vCPU (D1).
 const SPARE_PARTS: usize = 2;
 
+/// The shortest time between two calls of `jit::serialize_all`: each stops
+/// every vCPU that runs for about a microsecond.
+const SYNC_EVERY: Duration = Duration::from_micros(500);
+
 /// The shards of the set of blocks that were compiled.
 const SHARDS: usize = 64;
 
@@ -224,12 +251,23 @@ pub struct SharedCode {
     records: Box<[Mutex<Vec<BlockBox>>]>,
     /// The blocks that went into parts that were used before (`Member::take`).
     renewed: AtomicU64,
+    /// Every thread ran a serializing instruction after the blocks up to this
+    /// number of `renewed` were written, and when it was asked for last, with
+    /// the count of the calls (`may_link`).
+    synced: AtomicU64,
+    syncing: Mutex<(Option<Instant>, u64)>,
+    /// The host has `jit::serialize_all`.
+    syncs: bool,
     /// Overwrite each part before it is used again (`poison_parts`).
     poison: AtomicBool,
     /// Do not wait until the vCPUs left a dropped part: the defect that the
     /// tests of D2 must see.
     #[cfg(test)]
     no_wait: AtomicBool,
+    /// Keep the link that a vCPU is about to make across a quiet point, by the
+    /// address of its jump alone: the defect that the test of L3 must see.
+    #[cfg(test)]
+    keep_pending: AtomicBool,
     entries: AtomicUsize,
     bytes: AtomicUsize,
     /// The bounds of `entries` and of `bytes`.
@@ -392,9 +430,14 @@ impl SharedCode {
             parts: Mutex::default(),
             records: (0..code.parts()).map(|_| Mutex::default()).collect(),
             renewed: AtomicU64::new(0),
+            synced: AtomicU64::new(0),
+            syncing: Mutex::default(),
+            syncs: jit::register_serialize_all(),
             poison: AtomicBool::new(false),
             #[cfg(test)]
             no_wait: AtomicBool::new(false),
+            #[cfg(test)]
+            keep_pending: AtomicBool::new(false),
             entries: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
             most_entries,
@@ -718,8 +761,36 @@ impl SharedCode {
         true
     }
 
-    /// Take the blocks of the part `part` out of the table and make its code
-    /// one of an older generation. The part is not free yet (`reclaim`).
+    /// Whether a jump may be linked to `block`, a record of the store: every
+    /// CPU that comes to its code through the link runs the bytes of now (the
+    /// header).
+    fn may_link(&self, block: &Compiled) -> bool {
+        if block.epoch <= self.synced.load(Ordering::Acquire) {
+            return true;
+        }
+        if !self.syncs {
+            return false;
+        }
+        // Another vCPU asks for it now: this link waits.
+        let Ok(mut last) = self.syncing.try_lock() else {
+            return false;
+        };
+        if last.0.is_some_and(|last| last.elapsed() < SYNC_EVERY) {
+            return false;
+        }
+        // Before the call: the blocks up to this number are written.
+        let written = self.renewed.load(Ordering::Acquire);
+        let done = jit::serialize_all();
+        *last = (Some(Instant::now()), last.1 + 1);
+        if done {
+            self.synced.fetch_max(written, Ordering::AcqRel);
+        }
+        done && block.epoch <= written
+    }
+
+    /// Take the blocks of the part `part` out of the table, make its code one
+    /// of an older generation and cut the links into it. The part is not free
+    /// yet (`reclaim`).
     fn cut(&self, part: usize) {
         let mut bytes = 0;
         {
@@ -847,6 +918,15 @@ pub struct SharedCounts {
     /// The serializing instructions before a block that another CPU wrote
     /// into a part that was used before (D5).
     pub serialized: u64,
+    /// The links that a drop of their target cut, and the serializing
+    /// instructions of all threads for links into parts that were used before
+    /// (`SharedCode::may_link`): of the machine. `JitCounts::links` counts the
+    /// links that this CPU made.
+    pub links_cut: u64,
+    pub synced: u64,
+    /// The links that this CPU did not make, because such an instruction was
+    /// owed.
+    pub links_put_off: u64,
 }
 
 /// The runs of a block that K3 checked on this CPU, and the whole block
@@ -871,6 +951,8 @@ pub(super) struct Member {
     /// many it ran.
     renewed: Cell<u64>,
     serialized: Cell<u64>,
+    /// `SharedCounts::links_put_off`.
+    put_off: Cell<u64>,
     /// The part of the region that the CPU writes into.
     open: Option<usize>,
     /// By the code of the block.
@@ -917,6 +999,7 @@ impl Member {
             drops: 0,
             renewed: Cell::new(0),
             serialized: Cell::new(0),
+            put_off: Cell::new(0),
             open: None,
             checks: RefCell::default(),
             lookups: Cell::new(0),
@@ -976,6 +1059,27 @@ impl Member {
             self.serialized.set(self.serialized.get() + 1);
             jit::serialize();
         }
+    }
+
+    /// Whether the CPU may do for `block` what `pending` asks. Only a link is
+    /// for the other CPUs too.
+    #[inline(always)]
+    fn links(&self, pending: &Pending, block: &Compiled) -> bool {
+        let may = !matches!(pending, Pending::Site { .. }) || self.store.may_link(block);
+        self.put_off.set(self.put_off.get() + u64::from(!may));
+        may
+    }
+
+    /// With the defect `SharedCode::keep_pending`: a link by the address of its
+    /// jump, whatever code is there now.
+    #[cfg(test)]
+    fn stale_pending(&self, jit: &jit::Jit, mut pending: Pending) -> Pending {
+        if let Pending::Site { from, .. } = &mut pending
+            && self.store.keep_pending.load(Ordering::Relaxed)
+        {
+            from.generation = jit.generation_of(from.address).unwrap();
+        }
+        pending
     }
 
     fn key(&self, phys: u64, context: Context) -> Key {
@@ -1165,6 +1269,7 @@ impl<M: Memory> Cpu<M> {
             flags: self.block_flags(false),
             form: self.jit.as_ref().map_or(0, jit::Jit::form),
             chain: [
+                self.chaining.sites,
                 self.chaining.jumps,
                 self.chaining.verify,
                 self.chaining.serve,
@@ -1193,7 +1298,8 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// The CPU is busy and at a quiet point. When parts of the region were
-    /// dropped since the last one, its jump cache can lead into them: it is
+    /// dropped since the last one, its jump cache can lead into them, and the
+    /// link that it was about to make can be of a jump in one (L3): both are
     /// emptied. From here the CPU holds nothing of those parts (D2).
     fn pass_shared(&mut self) {
         let Some(member) = &mut self.shared else {
@@ -1203,7 +1309,15 @@ impl<M: Memory> Cpu<M> {
         if member.drops != drops {
             member.drops = drops;
             self.side.parts_gone = false;
-            self.chaining.links.forget();
+            // The cut of a link was written before the number moved.
+            jit::serialize();
+            #[cfg(test)]
+            let forget = !member.store.keep_pending.load(Ordering::Relaxed);
+            #[cfg(not(test))]
+            let forget = true;
+            if forget {
+                self.chaining.links.forget();
+            }
             if let Some(jit) = &mut self.jit {
                 jit.clear_jumps();
                 let checks = member.checks.get_mut();
@@ -1409,7 +1523,7 @@ impl<M: Memory> Cpu<M> {
             jit,
             &mut self.shape_buffers,
             self.state.pc(),
-            false,
+            chaining.sites,
             chaining.jumps,
             chaining.verify,
             chaining.serve,
@@ -1497,6 +1611,9 @@ impl<M: Memory> Cpu<M> {
                 leaving: lock(&member.store.parts).dropped.len(),
                 record_bytes: member.store.bytes.load(Ordering::Relaxed),
                 serialized: member.serialized.get(),
+                links_cut: member.store.code.links_cut(),
+                synced: lock(&member.store.syncing).1,
+                links_put_off: member.put_off.get(),
                 ..member.counts
             })
     }
@@ -1550,8 +1667,7 @@ pub(super) unsafe fn serve_shared<M: Memory>(
     }
 }
 
-/// `execute` for a block of the store that the CPU shares. Its exits go
-/// through the jump cache: no jump is linked.
+/// `execute` for a block of the store that the CPU shares.
 ///
 /// # Safety
 /// `block` is a record of the store, and the CPU is busy and passed no quiet
@@ -1598,7 +1714,13 @@ pub(super) unsafe fn execute_shared<M: Memory>(
     if let Some(pending) = pending
         && entry.is_some()
         && !due
+        // The compile of this block waited for the others, and the code that
+        // the jump is in can be gone since (L3).
+        && !side.parts_gone
+        && member.links(&pending, compiled)
     {
+        #[cfg(test)]
+        let pending = member.stale_pending(jit, pending);
         let pc = state.pc();
         let span = fetch_span(&side.mmu, pc);
         make_link(jit, chaining, pending, compiled, (pc, span), epoch, mmu);

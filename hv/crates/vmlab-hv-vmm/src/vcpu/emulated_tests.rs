@@ -1616,6 +1616,21 @@ fn two_cpus_compile_in_a_new_page_while_a_third_one_stores_into_it() {
     });
 }
 
+/// The same where the word that changes is in a block that a linked jump of the
+/// same page leads to (card #3194): a write cuts no link, and no runner comes
+/// from the new code to the old one.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn seven_cpus_run_the_code_that_another_cpu_stored_behind_a_shared_link() {
+    for region in [64 << 20, 1 << 20] {
+        run_stored_code(Stored {
+            region: Some(region),
+            linked: true,
+            ..Stored::new(7)
+        });
+    }
+}
+
 /// How `run_stored_code` runs.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 struct Stored {
@@ -1625,6 +1640,9 @@ struct Stored {
     /// Each runner has a function of its own in the page, and the writer
     /// stores into the page while it waits for them.
     apart: bool,
+    /// The word that the writer stores is in a second block of the function,
+    /// behind a jump that is linked.
+    linked: bool,
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -1634,6 +1652,7 @@ impl Stored {
             runners,
             region: None,
             apart: false,
+            linked: false,
         }
     }
 }
@@ -1644,6 +1663,7 @@ fn run_stored_code(how: Stored) {
         runners,
         region,
         apart,
+        linked,
     } = how;
     // Where the function of the runner `id`, from 1 on, is in the page.
     let place = move |id: usize| if apart { 0x100 * (id as u64 - 1) } else { 0 };
@@ -1695,9 +1715,11 @@ fn run_stored_code(how: Stored) {
         asm::hvc(0),         // 11
         asm::hvc(1),         // 12
     ];
-    let function = [asm::movz(1, 0, 0), asm::RET];
+    // With a jump before it: `b .+4`.
+    let function = [0x1400_0001, asm::movz(1, 0, 0), asm::RET];
+    let function = &function[usize::from(!linked)..];
     let mut programs = vec![(WRITER, &writer[..]), (RUNNER, &runner[..])];
-    programs.extend((1..=functions).map(|id| (FUNCTION + place(id), &function[..])));
+    programs.extend((1..=functions).map(|id| (FUNCTION + place(id), function)));
     for (at, words) in programs {
         memory
             .write_slice(&asm::bytes(words), GuestAddress(at))
@@ -1724,7 +1746,7 @@ fn run_stored_code(how: Stored) {
             std::thread::spawn(move || {
                 let mut state = State::reset(start);
                 state.set_x(2, FUNCTION + place(id.max(1)));
-                state.set_x(4, FUNCTION);
+                state.set_x(4, FUNCTION + 4 * u64::from(linked));
                 state.set_x(15, FUNCTION + BESIDE);
                 state.set_x(6, u64::from(asm::movz(1, 0, 0)));
                 state.set_x(10, DATA);
@@ -1734,6 +1756,10 @@ fn run_stored_code(how: Stored) {
                 cpu.set_jit(true).unwrap();
                 cpu.set_jit_counting(true);
                 cpu.set_chaining(true).unwrap();
+                if linked {
+                    // Else the jump is joined, and the function is one block.
+                    cpu.set_superblocks(false);
+                }
                 cpu.shootdown = Some((shootdown, id));
                 if let Some(store) = store {
                     assert!(cpu.share_code(&store, id).unwrap());
@@ -1793,6 +1819,10 @@ fn run_stored_code(how: Stored) {
         }
     }
     assert_eq!(results[0].0, Some(0));
+    if linked {
+        let links: u64 = results.iter().map(|result| result.3.links).sum();
+        assert!(links > rounds / 10, "{links} links");
+    }
     if region.is_some_and(|bytes| bytes <= 1 << 20) {
         let shared = results.iter().map(|result| result.3.shared);
         let dropped = shared.map(|shared| shared.dropped).max();
