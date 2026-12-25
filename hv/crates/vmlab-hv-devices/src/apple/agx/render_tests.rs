@@ -3606,6 +3606,91 @@ fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
     );
 }
 
+/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
+/// flat varying is still that of the provoking vertex GL names, the last,
+/// in the triangles of a strip whose winding is turned too. A strip of four
+/// triangles in the blended scene, opaque, whose red and green are flat and
+/// whose blue and alpha are smooth.
+#[test]
+fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, pack};
+    let scene = blend_scene(false);
+    // The entry of the colour in two: its first two components flat of the
+    // last vertex (shade model 2), and its last two as they were.
+    let entries: Vec<_> = (1..=2)
+        .map(|n| {
+            let raw = read(&scene, CF_TABLE + 4 * n, 4);
+            let e = by_name("CF binding").unpack(&raw).unwrap();
+            [
+                "Components",
+                "Shade model",
+                "Base slot",
+                "Base coefficient register",
+            ]
+            .map(|f| (f, e.get(f)))
+        })
+        .collect();
+    let colour = *entries.iter().find(|e| e[2].1 != 0).unwrap();
+    let place = *entries.iter().find(|e| e[2].1 == 0).unwrap();
+    assert_eq!(colour[0].1, 4);
+    let half = |shade: u64, from: u64| {
+        let [(components, _), (model, _), (slot, s), (register, r)] = colour;
+        [
+            (components, 2),
+            (model, shade),
+            (slot, s + from),
+            (register, r + from),
+        ]
+    };
+    for (n, e) in (1..).zip([place, half(2, 0), half(colour[1].1, 2)]) {
+        write(&scene, CF_TABLE + 4 * n, &pack("CF binding", &e));
+    }
+    let word = pack(
+        "Fragment Shader Word 0",
+        &[("Uniform register count", 64), ("CF binding count", 3)],
+    );
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    write(&scene, RECORDS + 4 * (words - 4), &word);
+    let vertex = |n: usize| -> Vertex {
+        let (x, y) = (n as f32 * 0.35 - 0.9, if n % 2 == 0 { -0.8 } else { 0.8 });
+        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.25, 1.0])
+    };
+    let bytes: Vec<u8> = (0..6)
+        .map(vertex)
+        .flat_map(|(p, c)| p.into_iter().chain(c))
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write(&scene, COLOURED, &bytes);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .draw(9, 6, 0)
+        .terminate();
+    write(&scene, STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for n in 0..4 {
+        let t = [vertex(n), vertex(n + 1), vertex(n + 2)];
+        let mut inside = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if let Some(Some(_)) = cover(&t, x, y) {
+                    inside += 1;
+                    let got = pixel_at(&scene, x, y);
+                    assert!(near(got, t[2].1), "triangle {n}, ({x}, {y}): {got:?}");
+                }
+            }
+        }
+        assert!(inside > 100, "triangle {n}: {inside}");
+    }
+}
+
 /// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
 /// Mesa puts the point size is a varying as any other. The blended scene's
 /// shaders of Mesa's, with our own coefficient binding of four components
