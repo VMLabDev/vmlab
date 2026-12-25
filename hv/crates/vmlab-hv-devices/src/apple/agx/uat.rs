@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 
 use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 
+use super::late;
 use crate::GuestMemory;
 
 /// The page of the UAT.
@@ -113,11 +114,17 @@ fn walk(memory: &GuestMemory, ttb: u64, va: u64, reads: &mut u64) -> Result<u64,
 pub struct KernelVm {
     memory: GuestMemory,
     ttbs: u64,
+    /// The check of the writes after a job's end, when it is on.
+    pub late: late::Watch,
 }
 
 impl KernelVm {
     pub fn new(memory: GuestMemory, ttbs: u64) -> Self {
-        Self { memory, ttbs }
+        Self {
+            memory,
+            ttbs,
+            late: None,
+        }
     }
 
     pub fn memory(&self) -> &GuestMemory {
@@ -176,6 +183,14 @@ impl KernelVm {
             self.memory
                 .write_slice(&buf[done..done + take], GuestAddress(phys))
                 .map_err(|_| Fault::NotRam(phys))?;
+            if let Some(late) = &self.late {
+                late.wrote(
+                    "the kernel's half",
+                    va.wrapping_add(done as u64),
+                    phys,
+                    take,
+                );
+            }
             done += take;
         }
         Ok(())
@@ -234,6 +249,8 @@ pub struct UserVm {
     /// translation reads, one for each run of entries that
     /// [`UserVm::mapped_ranges`] reads.
     table_reads: u64,
+    /// The check of the writes after a job's end, when it is on.
+    pub late: late::Watch,
 }
 
 impl UserVm {
@@ -244,6 +261,14 @@ impl UserVm {
             bound: None,
             cache: std::collections::HashMap::new(),
             table_reads: 0,
+            late: None,
+        }
+    }
+
+    /// Tell the check of late writes of a write into context `slot`.
+    fn wrote(&self, slot: u32, va: u64, phys: u64, bytes: usize) {
+        if let Some(late) = &self.late {
+            late.wrote(&format!("context {slot}"), va, phys, bytes);
         }
     }
 
@@ -344,6 +369,7 @@ impl UserVm {
             self.memory
                 .write_slice(&buf[done..done + take], GuestAddress(phys))
                 .map_err(|_| Fault::NotRam(phys))?;
+            self.wrote(slot, at, phys, take);
             done += take;
         }
         Ok(())
@@ -421,6 +447,7 @@ impl UserVm {
                 page.write_slice(&new[start..i], start)
                     .map_err(|_| Fault::NotRam(phys))?;
             }
+            self.wrote(slot, at, phys, take);
         }
         Ok(())
     }
@@ -439,10 +466,12 @@ impl UserVm {
             let room = (PAGE - (at & (PAGE - 1))) as usize;
             let take = room.min(buf.len() - done);
             match self.translate(slot, at) {
-                Ok(phys) => self
-                    .memory
-                    .write_slice(&buf[done..done + take], GuestAddress(phys))
-                    .map_err(|_| Fault::NotRam(phys))?,
+                Ok(phys) => {
+                    self.memory
+                        .write_slice(&buf[done..done + take], GuestAddress(phys))
+                        .map_err(|_| Fault::NotRam(phys))?;
+                    self.wrote(slot, at, phys, take);
+                }
                 Err(Fault::NotMapped(_)) => dropped += take as u64,
                 Err(f) => return Err(f),
             }
