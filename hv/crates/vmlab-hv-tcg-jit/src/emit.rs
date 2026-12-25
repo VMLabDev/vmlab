@@ -466,6 +466,9 @@ pub enum Defect {
     None,
     /// `Code::Add` subtracts.
     AddSubtracts,
+    /// A call does not keep this register, one of `CALLER_SAVED` by its
+    /// place there (card #3170).
+    CallForgets(u8),
 }
 
 /// Why the emitter made no code for a block. The block runs in the
@@ -1328,7 +1331,10 @@ impl Emitter<'_> {
             regs: [RAX; CALLER_SAVED.len()],
             len: 0,
         };
-        for reg in CALLER_SAVED {
+        for (place, reg) in CALLER_SAVED.into_iter().enumerate() {
+            if self.defect == Defect::CallForgets(place as u8) {
+                continue;
+            }
             if self.owner[usize::from(reg.0)].is_some() {
                 saved.regs[saved.len] = reg;
                 saved.len += 1;
@@ -1377,11 +1383,75 @@ impl Emitter<'_> {
         }
     }
 
-    /// Call the pure helper of `registers` with the words of its arguments,
-    /// which are in the frame or constants, in the argument registers, keeping `saved`,
-    /// and store what it gives in RAX and RDX into the words of its
-    /// results (3e DESIGN.md J13).
-    fn call_registers(asm: &mut Asm, words: &[Word], registers: &Registers, saved: &[Reg]) {
+    /// Where the value of `word` is now. Unlike `value` it emits nothing and
+    /// gives the word no register.
+    fn place(&self, word: Slot) -> Val {
+        let w = self.words[usize::from(word)];
+        match (w.home, w.reg) {
+            (Home::Const(value), _) => Val::Imm(value),
+            (_, Some(reg)) => Val::Reg(reg),
+            _ => Val::Mem(self.memory(word)),
+        }
+    }
+
+    /// Put `sources` into the argument registers, in their order. A source can
+    /// be in an argument register itself: a move waits until no other one
+    /// reads its target, and RAX holds one value of a cycle.
+    fn move_arguments(asm: &mut Asm, sources: &[Val]) {
+        let mut moves = [None; ARGUMENT_REGISTERS.len()];
+        for ((slot, source), target) in moves.iter_mut().zip(sources).zip(ARGUMENT_REGISTERS) {
+            if let Val::Reg(source) = *source
+                && source != target
+            {
+                *slot = Some((target, source));
+            }
+        }
+        while let Some((target, _)) = moves.iter().flatten().next().copied() {
+            let free = moves.iter().position(|one| {
+                one.is_some_and(|(target, _)| {
+                    !moves.iter().flatten().any(|(_, source)| *source == target)
+                })
+            });
+            match free.and_then(|at| moves[at].take()) {
+                Some((target, source)) => asm.mov(target, Rm::Reg(source)),
+                None => {
+                    asm.mov(RAX, Rm::Reg(target));
+                    for (_, source) in moves.iter_mut().flatten() {
+                        if *source == target {
+                            *source = RAX;
+                        }
+                    }
+                }
+            }
+        }
+        // R14 and R15, the bases of the memory, are no argument registers.
+        for (source, target) in sources.iter().zip(ARGUMENT_REGISTERS) {
+            match *source {
+                Val::Reg(_) => {}
+                Val::Mem(memory) => asm.mov(target, memory),
+                Val::Imm(value) => asm.mov_imm(target, value),
+            }
+        }
+    }
+
+    /// Call the pure helper of `registers` with the words of its arguments
+    /// in the argument registers, straight from where they are (3e DESIGN.md
+    /// J13, card #3170), as the operation at `at`. What it gives stays in RAX
+    /// and RDX. The words that are read after the call and that are in RBX,
+    /// RBP or R12 stay there, as the function keeps these, and those in RSI,
+    /// RDI and R8 to R11 are pushed. R13, R14 and R15 are kept by the
+    /// function too.
+    fn call_registers(&mut self, registers: &Registers, reads: &[Slot], at: u32) {
+        let mut sources = [Val::Imm(0); ARGUMENT_REGISTERS.len()];
+        let sources = &mut sources[..registers.args.len()];
+        for (source, word) in sources.iter_mut().zip(&registers.args) {
+            *source = self.place(*word);
+        }
+        // No code between here and the moves writes a register of the pool.
+        self.release(reads, at);
+        let saved = self.live_caller_saved();
+        let saved = saved.as_slice();
+        let asm = &mut self.asm;
         for reg in saved {
             asm.push(*reg);
         }
@@ -1389,14 +1459,7 @@ impl Emitter<'_> {
         if pad {
             asm.alu_imm(Alu::Sub, Rm::Reg(RSP), 8);
         }
-        // R14, the frame, is no argument register: every load reads the
-        // frame as it was before the first.
-        for (word, reg) in registers.args.iter().zip(ARGUMENT_REGISTERS) {
-            match words[usize::from(*word)].home {
-                Home::Const(value) => asm.mov_imm(reg, value),
-                _ => asm.mov(reg, Self::frame(*word)),
-            }
-        }
+        Self::move_arguments(asm, sources);
         asm.mov_imm(RAX, registers.function);
         asm.call_indirect(Rm::Reg(RAX));
         if pad {
@@ -1404,10 +1467,6 @@ impl Emitter<'_> {
         }
         for reg in saved.iter().rev() {
             asm.pop(*reg);
-        }
-        // RAX and RDX are scratch: the pops above do not touch them.
-        for (word, reg) in registers.results.iter().zip([RAX, RDX]) {
-            asm.store(Self::frame(*word), reg);
         }
     }
 
@@ -1435,6 +1494,20 @@ impl Emitter<'_> {
             .and_then(|call| call.registers.as_ref())
             .filter(|registers| registers.fits(reads, writes));
         let at = index as u32;
+        if let Some(registers) = registers {
+            self.call_registers(registers, reads, at);
+            // One word stays in a register, two go to the frame.
+            if let [result] = writes {
+                self.define(*result, reads, at);
+                return;
+            }
+            for (word, reg) in writes.iter().zip([RAX, RDX]) {
+                self.unbind(*word);
+                self.words[usize::from(*word)].home = Home::Frame;
+                self.asm.store(Self::frame(*word), reg);
+            }
+            return;
+        }
         for word in reads {
             self.materialize(*word);
         }
@@ -1444,10 +1517,6 @@ impl Emitter<'_> {
             self.words[usize::from(*word)].home = Home::Frame;
         }
         let saved = self.live_caller_saved();
-        if let Some(registers) = registers {
-            Self::call_registers(&mut self.asm, &self.words, registers, saved.as_slice());
-            return;
-        }
         let own: &[Slot] = match op.code {
             Code::Access => &shape.accesses[op.imm as usize].reads,
             Code::Call => &shape.calls[op.imm as usize].reads,
