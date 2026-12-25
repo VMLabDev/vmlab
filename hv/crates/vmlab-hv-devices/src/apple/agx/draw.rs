@@ -252,6 +252,9 @@ pub struct Shader {
     pub varyings: Vec<(u32, u32)>,
     /// Those of a fragment shader's inputs that are flat.
     pub flat: Vec<(u32, u32)>,
+    /// G1180: the planes of the varyings a fragment shader reads, which its
+    /// draw's geometry shader writes ([`translate::flat_triangles`]).
+    pub planes: Option<translate::Planes>,
     /// A fragment shader's flat bindings take the last vertex of a
     /// primitive, GL's provoking vertex (GZ9c).
     pub flat_last: bool,
@@ -354,6 +357,7 @@ impl Shader {
             accesses: Vec::new(),
             varyings: Vec::new(),
             flat: Vec::new(),
+            planes: None,
             flat_last: false,
             computed_push: false,
             steps: false,
@@ -419,6 +423,7 @@ impl Source {
                 outputs: 0,
                 halves: None,
                 zs_tests: None,
+                planes: false,
             },
             extended: false,
         }
@@ -927,8 +932,11 @@ impl Plan {
     /// words of a computed texture after them (GZ24), and the budget of a
     /// thread's steps and the address of the status word after those
     /// (#1889).
+    /// The viewport of a draw of planes is behind all of them (G1180).
     pub fn push_bytes(&self, d: &Draw) -> u32 {
-        if self.counts_steps(d) || self.shaders[d.vs].point_check {
+        if self.shaders[d.fs].planes.is_some() {
+            translate::PLANES_PUSH_BYTES
+        } else if self.counts_steps(d) || self.shaders[d.vs].point_check {
             translate::STEPS_PUSH_BYTES
         } else if self.computed(d) {
             translate::COMPUTED_PUSH_BYTES
@@ -936,6 +944,23 @@ impl Plan {
             translate::PUSH_BYTES
         } else {
             0
+        }
+    }
+
+    /// The viewport that the geometry shader of a draw finds its planes in
+    /// (G1180, [`translate::PUSH_VIEWPORT`]). Four zeros, with which the
+    /// fragment shader keeps the host's varyings, for a draw of several
+    /// viewports and for one that does not fill its triangles, whose pixels
+    /// can lie outside them.
+    pub fn planes_viewport(&self, d: &Draw) -> [f32; 4] {
+        match d.viewports[..] {
+            [v] if d.raster.polygon == PolygonMode::Fill => [
+                v.width / 2.0,
+                v.height / 2.0,
+                v.x + v.width / 2.0,
+                v.y + v.height / 2.0,
+            ],
+            _ => [0.0; 4],
         }
     }
 
@@ -1856,7 +1881,7 @@ const NO_FRAGMENT_SHADER: ShaderKey = (
     false,
     0,
     u64::MAX,
-    0,
+    (0, false),
     None,
     None,
     translate::PositionForm {
@@ -1872,7 +1897,7 @@ type ShaderKey = (
     bool,
     u64,
     u64,
-    u32,
+    (u32, bool),
     Option<(u32, u32)>,
     Option<translate::ZsTests>,
     translate::PositionForm,
@@ -2114,6 +2139,10 @@ fn one(
                 // (`agx_point_object_type`).
                 point_coord: point_coord(topology, &d.ppp),
                 zs_tests: zs_tests(&state, host_unorm16)?,
+                planes: matches!(
+                    topology,
+                    Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan
+                ),
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2546,6 +2575,9 @@ enum Link {
         halves: Option<(u32, u32)>,
         /// GZ33c: the draw's depth and stencil tests ([`zs_tests`]).
         zs_tests: Option<translate::ZsTests>,
+        /// G1180: a draw of triangles, whose varyings are planes
+        /// ([`translate::Planes`]).
+        planes: bool,
     },
 }
 
@@ -2746,8 +2778,10 @@ fn shader(
             } => cf_bindings << 10 | (point_coord as u64) << 8 | u64::from(count),
         },
         match link {
-            Link::Fragment { outputs, .. } => outputs,
-            Link::Vertex { .. } => 0,
+            Link::Fragment {
+                outputs, planes, ..
+            } => (outputs, planes),
+            Link::Vertex { .. } => (0, false),
         },
         match link {
             Link::Fragment { halves, .. } | Link::Vertex { halves, .. } => halves,
@@ -3065,9 +3099,11 @@ fn build(
             outputs,
             halves,
             zs_tests,
+            planes,
             ..
         } => Bindings {
             zs_tests,
+            planes,
             uvs_halves: halves,
             point_coord,
             // GZ28y: a binding past the vertex shader's UVS reads 0.
@@ -3278,6 +3314,7 @@ fn build(
     let flat = i.inputs.iter().filter(|x| x.flat);
     Ok(Shader {
         flat: flat.map(|x| (x.location, x.component)).collect(),
+        planes: i.planes.clone(),
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
         tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
