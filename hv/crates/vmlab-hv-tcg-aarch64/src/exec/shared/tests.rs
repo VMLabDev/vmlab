@@ -1139,6 +1139,10 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
                         }
                         call(&mut cpu, LOOP);
                         assert_eq!([cpu.state.x(0), cpu.state.x(1)], [TURNS; 2]);
+                        // A part that a CPU writes into is not dropped, and
+                        // this one compiles too little to fill one.
+                        cpu.jit.as_mut().unwrap().close_part();
+                        cpu.hand_over_parts();
                     }
                     cpu.jit_counts()
                 })
