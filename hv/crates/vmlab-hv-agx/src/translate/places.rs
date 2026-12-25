@@ -13,6 +13,42 @@
 use super::frag::{CfBinding, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 use super::{UVS_LIMIT, uvs_place};
 
+/// The 16-bit varyings of a draw (G464, card #3027). A word of the UVS holds
+/// two, the first in its low half. Each kind of interpolation starts on a new
+/// word (G1241, card #3207), so an odd count of a kind leaves the high half of
+/// its last word empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Halves {
+    /// The UVS index of the first word that holds them.
+    pub first: u32,
+    /// The count of each kind, in the order of the words: smooth, flat and
+    /// linear.
+    pub counts: [u32; 3],
+}
+
+impl Halves {
+    /// The count of every kind.
+    pub fn count(&self) -> u32 {
+        self.counts.iter().sum()
+    }
+
+    /// The varyings that the word at UVS index `at` holds: the number of the
+    /// first among all, without the empty halves, and how many they are.
+    pub fn of_word(&self, at: u32) -> Option<(u32, u32)> {
+        let mut word = at.checked_sub(self.first)?;
+        let mut before = 0;
+        for count in self.counts {
+            let words = count.div_ceil(2);
+            if word < words {
+                return Some((before + 2 * word, (count - 2 * word).min(2)));
+            }
+            word -= words;
+            before += count;
+        }
+        None
+    }
+}
+
 /// A place that holds no word.
 const NONE: u8 = u8::MAX;
 

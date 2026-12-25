@@ -75,3 +75,35 @@ fn the_places_stay_within_the_locations_of_the_host() {
         "{why}"
     );
 }
+
+/// G1241 (card #3207): each kind of the 16-bit varyings starts on a new word,
+/// as the scenes `varying_mixed_three_half` of `hv/scripts/macos-m1-pictures`
+/// show it: one smooth, two flat and one linear value.
+#[test]
+fn each_kind_of_the_16_bit_varyings_starts_on_a_new_word() {
+    let of = |counts| {
+        let halves = Halves { first: 9, counts };
+        (8..14).map(|at| halves.of_word(at)).collect::<Vec<_>>()
+    };
+    let none = None;
+    assert_eq!(
+        of([1, 2, 1]),
+        [none, Some((0, 1)), Some((1, 2)), Some((3, 1)), none, none]
+    );
+    assert_eq!(
+        of([3, 0, 2]),
+        [none, Some((0, 2)), Some((2, 1)), Some((3, 2)), none, none]
+    );
+    // No odd count before the last kind: no gap.
+    assert_eq!(
+        of([2, 4, 1]),
+        [
+            none,
+            Some((0, 2)),
+            Some((2, 2)),
+            Some((4, 2)),
+            Some((6, 1)),
+            none
+        ]
+    );
+}
