@@ -703,9 +703,7 @@ fn sign([pointer, modifier, key_lo, key_hi, lower, upper]: [u64; 6]) -> u64 {
 /// `Controls::auth` on such a model, as [`sign`]. A check that fails puts
 /// the error code in the two bits below the top of the field: 2 for a key B
 /// (`KEY_B`), else 1.
-fn check<const KEY_B: bool>(
-    [pointer, modifier, key_lo, key_hi, lower, upper]: [u64; 6],
-) -> u64 {
+fn check<const KEY_B: bool>([pointer, modifier, key_lo, key_hi, lower, upper]: [u64; 6]) -> u64 {
     let half = pointer >> 55 & 1 != 0;
     let field = if half { upper } else { lower };
     let extended = pointer & !field | if half { field } else { 0 };

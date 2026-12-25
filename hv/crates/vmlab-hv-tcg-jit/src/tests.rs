@@ -3385,7 +3385,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 dst: 10 + n,
                 a: 1 + n,
                 b: 7 + n % 2,
-                imm: 0,
+                imm: u64::MAX,
             });
         }
         let block = Block {
@@ -3449,7 +3449,8 @@ extern "sysv64" fn fold_and_clobber(a: u64, b: u64, c: u64, d: u64, e: u64, f: u
 fn the_words_in_registers_live_across_a_register_call() {
     const LIVE: u16 = 9;
     let mut wrong = [0; 6];
-    for defect in std::iter::once(crate::Defect::None).chain((0..6).map(crate::Defect::CallForgets)) {
+    let forgets = (0..6).map(crate::Defect::CallForgets);
+    for defect in std::iter::once(crate::Defect::None).chain(forgets) {
         let mut jit = Jit::with_capacity(16 << 20).expect("a code region");
         jit.seed_defect(defect);
         SHARED.with_borrow_mut(|other| other.seed_defect(defect));
@@ -3466,7 +3467,8 @@ fn the_words_in_registers_live_across_a_register_call() {
                 dst,
                 a,
                 b,
-                imm: 0,
+                // The mask of the sum.
+                imm: u64::MAX,
             };
             let mut ops: Vec<Op> = (0..LIVE)
                 .map(|n| op(Code::Add, 10 + n, 1 + n, 1 + (n + 1) % LIVE))
@@ -3477,7 +3479,10 @@ fn the_words_in_registers_live_across_a_register_call() {
                     _ => 10 + random.below(LIVE.into()) as Slot,
                 })
                 .collect();
-            ops.push(op(Code::Call, 0, 0, 0));
+            ops.push(Op {
+                imm: 0,
+                ..op(Code::Call, 0, 0, 0)
+            });
             ops.extend((0..LIVE).map(|n| op(Code::Add, 24 + n, 10 + n, 23)));
             let block = Block {
                 ops,

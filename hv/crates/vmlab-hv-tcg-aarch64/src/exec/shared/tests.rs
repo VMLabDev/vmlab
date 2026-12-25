@@ -828,8 +828,8 @@ fn a_cpu_signs_and_checks_with_the_code_that_another_compiled() {
     use crate::helpers::pauth::{self, Key, Operation};
     use crate::sysreg::{self, APPLE_M1_ICESTORM, reg};
     const POINTER: u64 = 0x0000_7000_1234_5678;
-    // pacia x16, x17 ; mov x1, x16 ; autia x16, x17 ; hvc
-    let machine = Machine::new(2, &[0xdac1_0230, 0xaa10_03e1, 0xdac1_1230, HVC]);
+    // pacia x16, x17 ; mov x1, x16 ; autia x16, x17 ; b .
+    let machine = Machine::new(2, &[0xdac1_0230, 0xaa10_03e1, 0xdac1_1230, 0x1400_0000]);
     let mut published = Vec::new();
     for id in 0..2 {
         let mut cpu = machine.cpu_of(id, State::reset_as(BASE, &APPLE_M1_ICESTORM));
@@ -843,7 +843,8 @@ fn a_cpu_signs_and_checks_with_the_code_that_another_compiled() {
         cpu.state.set_x(17, 0x77);
         let (signed, _) = pauth::run(&cpu.state, Operation::Add, Key::Ia, POINTER, 0x77);
         assert_ne!(signed, POINTER);
-        cpu.run(3);
+        let stop = cpu.run(100);
+        assert!(matches!(stop, Stop::Budget), "{stop:?}");
         assert_eq!(cpu.state.pc(), BASE + 12);
         assert_eq!((cpu.state.x(1), cpu.state.x(16)), (signed, POINTER), "{id}");
         let counts = cpu.jit_counts();
