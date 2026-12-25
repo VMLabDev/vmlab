@@ -986,7 +986,7 @@ fn event(scene: &Scene, n: u64) -> (u32, [u32; 4]) {
 /// GZ26b2b: the layers of a render are its vertex job's tiling parameter
 /// `TA_RENDER_TARGET_MAX`, which the kernel writes `0xe000 | (layers - 1)`
 /// for a layered render and `0x8000` for one layer; the fragment job of
-/// the render carries none.
+/// the render has them from its vertex job.
 #[test]
 fn the_layers_of_a_render_are_the_vertex_jobs_tiling_parameter() {
     use super::queue::{layers_of, layout};
@@ -1007,7 +1007,7 @@ fn the_layers_of_a_render_are_the_vertex_jobs_tiling_parameter() {
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     let jobs = seen.0.lock().unwrap().clone();
     let layers: Vec<(u32, u32)> = jobs.iter().map(|j| (j.pipe, j.layers)).collect();
-    assert_eq!(layers, [(pipe::VERTEX, 6), (pipe::FRAGMENT, 1)]);
+    assert_eq!(layers, [(pipe::VERTEX, 6), (pipe::FRAGMENT, 6)]);
 }
 
 /// P3: one render job of `submit_render`, kicked as `queue/mod.rs` kicks
@@ -1068,7 +1068,7 @@ fn a_render_job_runs_in_the_order_the_driver_kicks_it_and_completes_both_stamps(
                 pipe: pipe::FRAGMENT,
                 command: fuzzing::RUN_FRAGMENT,
                 vm_slot: fuzzing::VM_SLOT,
-                stream: 0,
+                stream: fuzzing::VDM_STREAM,
                 usc_base: 0,
                 attachments: vec![(fuzzing::ATTACHMENT, fuzzing::ATTACHMENT_SIZE)],
                 fragment: Some(Fragment {

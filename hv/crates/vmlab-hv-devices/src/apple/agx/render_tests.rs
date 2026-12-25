@@ -8081,7 +8081,7 @@ fn an_occlusion_query_with_no_result_buffer_is_refused_by_name() {
 }
 
 /// The render job of the triangle scene run straight through `renderer`:
-/// the vertex job that leaves the stream, then the fragment job.
+/// the vertex job, then the fragment job with its stream.
 fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
     let vertex = Job {
         pipe: pipe::VERTEX,
@@ -8098,7 +8098,6 @@ fn run_render_direct(renderer: &mut VulkanRenderer, users: &mut UserVm) {
     renderer.run(&vertex, users).unwrap();
     let fragment = Job {
         pipe: pipe::FRAGMENT,
-        stream: 0,
         fragment: Some(super::queue::Fragment {
             width: WIDTH,
             height: HEIGHT,

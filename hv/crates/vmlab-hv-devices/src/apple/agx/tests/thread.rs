@@ -272,8 +272,9 @@ fn a_doorbell_during_a_job_starts_nothing_and_the_order_stays() {
 }
 
 /// A change of the page tables by the guest during a job: the job keeps the
-/// page that it had, a flush request of its context is answered when the job
-/// is over, and the next job takes the new page, also without the request.
+/// page that it had, and the next job takes the new page, with a flush request
+/// and without one. The request is answered while the job runs: the driver of
+/// macOS panics when the answer takes as long as a long job.
 #[test]
 fn a_page_that_moves_during_a_job_moves_for_the_next_job() {
     for flush in [true, false] {
@@ -314,19 +315,11 @@ fn a_page_moves_during_a_job(flush: bool) {
             .request_flush(fuzzing::VM_SLOT, fuzzing::ATTACHMENT, 1);
         t.scene.request_flush(64, KVA, 4);
         send(&mut t.gpu.lock(), EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
-        std::thread::sleep(A_WHILE);
-        assert_eq!(
-            t.scene.flush_state(fuzzing::VM_SLOT),
-            uat::handoff::FLUSH_REQUESTED,
-            "the flush is answered while the job uses the page"
-        );
+        for slot in [fuzzing::VM_SLOT, 64] {
+            assert_eq!(t.scene.flush_state(slot), uat::handoff::FLUSH_DONE);
+        }
     }
     moved.send(()).unwrap();
-    eventually("the job lands, and the flush after it", || {
-        !flush
-            || t.scene.flush_state(fuzzing::VM_SLOT) == uat::handoff::FLUSH_DONE
-                && t.scene.flush_state(64) == uat::handoff::FLUSH_DONE
-    });
     t.kick(pipe::FRAGMENT, 2);
     t.next_job();
     t.end_job();
@@ -334,31 +327,14 @@ fn a_page_moves_during_a_job(flush: bool) {
     assert_eq!(*seen.lock().unwrap(), [(old, old), (new, new)]);
 }
 
-/// A flush request of another context, or of the kernel's half, does not wait
-/// for the job.
+/// `DestroyContext` of the job's context and a halt that the driver asks for
+/// come after the job, inside the write, where the driver finds them done. A
+/// cache flush and a `DestroyContext` of another context do not wait.
 #[test]
-fn a_flush_of_another_context_is_answered_during_a_job() {
-    let t = beside(nothing());
-    t.vertex_flies();
-    t.scene.request_flush(7, fuzzing::ATTACHMENT, 1);
-    t.scene.request_flush(64, KVA, 4);
-    send(&mut t.gpu.lock(), EP_DOORBELL, MSG_FWCTL << MSG_SHIFT);
-    assert_eq!(t.scene.flush_state(7), uat::handoff::FLUSH_DONE);
-    assert_eq!(t.scene.flush_state(64), uat::handoff::FLUSH_DONE);
-    t.end_job();
-}
-
-/// `DestroyContext` of the job's context stays in the channel until the job
-/// is over, and a cache flush is taken at once.
-#[test]
-fn destroy_context_waits_for_the_job_of_its_context() {
+fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
     const CONTEXT: u64 = KVA + 0xe_0000;
-    let t = beside(nothing());
-    t.scene
-        .kwrite64(fuzzing::VTX_INFO + queue_info::GPU_CONTEXT, CONTEXT);
-    t.vertex_flies();
-    let destroy = |ctx: u8| {
-        let wptr = put_device_control_with(
+    let destroy = |t: &Beside, ctx: u8, context: u64| {
+        put_device_control_with(
             &t.scene.memory,
             device_control::DESTROY_CONTEXT,
             &[
@@ -366,57 +342,54 @@ fn destroy_context_waits_for_the_job_of_its_context() {
                 (device_control_fields::DESTROY_CTX_1, &[1]),
                 (
                     device_control_fields::DESTROY_GPU_CONTEXT,
-                    &CONTEXT.to_le_bytes(),
+                    &context.to_le_bytes(),
                 ),
             ],
-        );
-        doorbell(&mut t.gpu.lock(), DOORBELL_DEVCTRL);
-        wptr
+        )
     };
-    let taken = || {
+    let taken = |t: &Beside| {
         kread32(
             &t.scene.memory,
             ring_state(DEVICE_CONTROL) + state::READ_PTR,
         )
     };
-    let flush = destroy(0xff);
-    assert_eq!(taken(), flush);
-    let wptr = destroy(0);
-    std::thread::sleep(A_WHILE);
-    assert_eq!(taken(), flush, "the context goes under its job");
-    t.end_job();
-    eventually("the message is taken after the job", || taken() == wptr);
-    assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
-}
+    let flies = || {
+        let t = beside(nothing());
+        t.scene
+            .kwrite64(fuzzing::VTX_INFO + queue_info::GPU_CONTEXT, CONTEXT);
+        t.vertex_flies();
+        t
+    };
+    let t = flies();
+    for (ctx, context) in [(0xff, CONTEXT), (0, CONTEXT + 0x4000)] {
+        let wptr = destroy(&t, ctx, context);
+        doorbell(&mut t.gpu.lock(), DOORBELL_DEVCTRL);
+        assert_eq!(taken(&t), wptr);
+        assert_eq!(t.vertex_stamp(), NOT_YET);
+    }
+    let wptr = destroy(&t, 0, CONTEXT);
+    t.waits_for_the_job(
+        |asc| doorbell(asc, DOORBELL_DEVCTRL),
+        |t| {
+            assert_eq!(taken(t), wptr);
+            assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
+        },
+    );
 
-/// A halt that the driver asks for during a job comes after the job, as when
-/// the vCPU ran it, and a kick before that wakes the firmware from it.
-#[test]
-fn a_halt_on_request_waits_for_the_job() {
     let halted = |t: &Beside| {
         (
             t.scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
             t.scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
         )
     };
-    let halt = MSG_HALT << MSG_SHIFT;
-    let t = beside(nothing());
-    t.vertex_flies();
-    send(&mut t.gpu.lock(), EP_DOORBELL, halt);
-    assert_eq!(halted(&t), (0, 0));
-    t.end_job();
-    eventually("the firmware halts after the job", || halted(&t) == (1, 1));
-    assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
-
-    let t = beside(nothing());
-    t.vertex_flies();
-    send(&mut t.gpu.lock(), EP_DOORBELL, halt);
-    t.kick(pipe::FRAGMENT, 2);
-    assert_eq!(halted(&t), (1, 0));
-    t.end_job();
-    assert_eq!(t.next_job().pipe, pipe::FRAGMENT);
-    t.end_job();
-    eventually("both jobs end", || idle(&t.gpu));
+    let t = flies();
+    t.waits_for_the_job(
+        |asc| send(asc, EP_DOORBELL, MSG_HALT << MSG_SHIFT),
+        |t| {
+            assert_eq!(halted(t), (1, 1));
+            assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
+        },
+    );
 }
 
 /// A pause waits for the job that runs, whose end is there when it returns.
@@ -464,8 +437,10 @@ fn a_snapshot_waits_for_the_job_and_keeps_the_queue_behind_it() {
     let mut other = gpu_of(&t.scene.memory, firmware);
     other.restore_state(&saved.unwrap()).unwrap();
     other.poll_firmware();
-    let pipes: Vec<u32> = seen.0.lock().unwrap().iter().map(|j| j.pipe).collect();
-    assert_eq!(pipes, [pipe::FRAGMENT]);
+    // With the stream of the vertex job that ended before the save.
+    let jobs = seen.0.lock().unwrap();
+    let jobs: Vec<(u32, u64)> = jobs.iter().map(|j| (j.pipe, j.stream)).collect();
+    assert_eq!(jobs, [(pipe::FRAGMENT, fuzzing::VDM_STREAM)]);
 }
 
 /// A stop of the GPU's CPU, its power domain, a reset of the machine, the
@@ -616,79 +591,109 @@ fn a_wrong_or_refused_job_has_the_same_answer_on_the_thread() {
     }
 }
 
-/// What a renderer keeps between its jobs.
-#[derive(Clone, Default)]
-struct Keeps {
-    resets: Arc<Mutex<u32>>,
-    streams: Arc<Mutex<Vec<Stream>>>,
-}
-
-impl Renderer for Keeps {
-    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-        Ok(())
-    }
-
-    fn reset(&mut self) {
-        *self.resets.lock().unwrap() += 1;
-        self.streams.lock().unwrap().clear();
-    }
-
-    fn streams(&self) -> Vec<Stream> {
-        self.streams.lock().unwrap().clone()
-    }
-
-    fn set_streams(&mut self, streams: Vec<Stream>) {
-        *self.streams.lock().unwrap() = streams;
-    }
-}
-
 /// A reset of the machine and a restored snapshot drop what the renderer
-/// keeps of guest memory, which has other bytes after both. The streams that
-/// vertex jobs left for their fragment jobs come back with the snapshot, whose
-/// pause can fall between the two.
+/// keeps of guest memory, which has other bytes after both.
 #[test]
-fn a_reset_and_a_restore_drop_the_caches_and_a_restore_brings_the_streams() {
-    let keeps = Keeps::default();
-    let (gpu, _scene) = gpu_on(Box::new(keeps.clone()), true);
-    let streams = vec![
-        Stream {
-            vm_slot: 1,
-            address: 0x40,
-            layers: 1,
-        },
-        Stream {
-            vm_slot: 1,
-            address: 0x80,
-            layers: 2,
-        },
-    ];
-    *keeps.streams.lock().unwrap() = streams.clone();
+fn a_reset_and_a_restore_drop_the_caches_of_the_renderer() {
+    #[derive(Clone, Default)]
+    struct Resets(Arc<Mutex<u32>>);
+    impl Renderer for Resets {
+        fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            Ok(())
+        }
+        fn reset(&mut self) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+    let resets = Resets::default();
+    let (gpu, _scene) = gpu_on(Box::new(resets.clone()), true);
     let saved = gpu.lock().save_state().unwrap();
-    let before = *keeps.resets.lock().unwrap();
+    let before = *resets.0.lock().unwrap();
     gpu.lock().reset().unwrap();
-    assert_eq!(*keeps.resets.lock().unwrap(), before + 1);
-    assert!(keeps.streams.lock().unwrap().is_empty());
+    assert_eq!(*resets.0.lock().unwrap(), before + 1);
     gpu.lock().restore_state(&saved).unwrap();
-    assert_eq!(*keeps.resets.lock().unwrap(), before + 2);
-    assert_eq!(*keeps.streams.lock().unwrap(), streams);
+    assert_eq!(*resets.0.lock().unwrap(), before + 2);
 }
 
-/// The renderer of the machine gives its streams and takes them, those of a
-/// context in their order.
+/// While a job runs the guest queues more renders, and those of two queues of
+/// one context can come to their fragment jobs in another order than to their
+/// vertex jobs. Each fragment job gets the stream of the vertex job whose
+/// stamp its barrier waited for.
 #[test]
-fn the_vulkan_renderer_keeps_its_streams_over_a_snapshot() {
-    use crate::apple::agx::vulkan::{Node, VulkanRenderer};
-    let scene = Scene::new();
-    let streams: Vec<Stream> = [(1, 0x90, 1), (1, 0x10, 3), (2, 0x50, 1)]
-        .map(|(vm_slot, address, layers)| Stream {
-            vm_slot,
-            address,
-            layers,
-        })
-        .to_vec();
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), Node::Software);
-    renderer.set_streams(streams.clone());
-    assert_eq!(renderer.streams(), streams);
-    renderer.reset();
-    assert!(renderer.streams().is_empty());
+fn a_fragment_job_takes_the_stream_of_the_vertex_job_that_its_barrier_names() {
+    use super::queue::layout;
+    let (mut gpu, scene, seen) = gpu_with_job();
+    let stream = |n: u64| fuzzing::VDM_STREAM + 0x40 * n;
+    let value = |n: u64| fuzzing::VTX_VALUE + 0x100 * n as u32;
+    let mut kick = |pipe: u32, wptr: u32| {
+        let (info, ring_state, slot) = match pipe {
+            pipe::VERTEX => (
+                fuzzing::VTX_INFO,
+                fuzzing::VTX_RING_STATE,
+                fuzzing::VTX_SLOT,
+            ),
+            _ => (
+                fuzzing::FRAG_INFO,
+                fuzzing::FRAG_RING_STATE,
+                fuzzing::FRAG_SLOT,
+            ),
+        };
+        scene.kwrite32(ring_state + queue_info::CPU_WPTR, wptr);
+        let which = scene.kick(pipe, info, wptr, slot);
+        doorbell(&mut gpu, which);
+    };
+    // More renders than the 16 that the model kept once.
+    const RENDERS: u64 = 20;
+    for n in 0..RENDERS {
+        use layout::vertex::{JOB_PARAMS1, META, VDM_CTRL_STREAM_BASE};
+        let base = fuzzing::RUN_VERTEX + JOB_PARAMS1 + VDM_CTRL_STREAM_BASE;
+        scene.kwrite64(base, stream(n));
+        let meta = fuzzing::RUN_VERTEX + META + layout::meta::STAMP_VALUE;
+        scene.kwrite32(meta, value(n));
+        // The value of FinalizeVertex.
+        scene.kwrite32(fuzzing::VTX_MICROSEQ + 0x18c + 4 + 0x44, value(n));
+        scene.kwrite64(fuzzing::VTX_RING + 8 * (1 + n), fuzzing::RUN_VERTEX);
+        kick(pipe::VERTEX, 2 + n as u32);
+    }
+    let order = || (0..RENDERS).map(|n| n * 7 % RENDERS);
+    for (at, n) in order().enumerate() {
+        let wait = fuzzing::BARRIER + layout::barrier::WAIT_VALUE;
+        scene.kwrite32(wait, value(n));
+        let ring = fuzzing::FRAG_RING + 16 * at as u64;
+        scene.kwrite64(ring, fuzzing::BARRIER);
+        scene.kwrite64(ring + 8, fuzzing::RUN_FRAGMENT);
+        kick(pipe::FRAGMENT, 2 + 2 * at as u32);
+    }
+    let jobs = seen.0.lock().unwrap();
+    let of = |pipe| jobs.iter().filter(move |j| j.pipe == pipe);
+    let vertex: Vec<u64> = of(pipe::VERTEX).map(|j| j.stream).collect();
+    assert_eq!(vertex, (0..RENDERS).map(stream).collect::<Vec<_>>());
+    let fragment: Vec<u64> = of(pipe::FRAGMENT).map(|j| j.stream).collect();
+    assert_eq!(fragment, order().map(stream).collect::<Vec<_>>());
+}
+
+/// Without a barrier that names a vertex job, a fragment job takes the oldest
+/// stream of its own context.
+#[test]
+fn a_fragment_job_without_such_a_barrier_takes_the_oldest_stream_of_its_context() {
+    let stream = |vm_slot, address| Stream {
+        vm_slot,
+        address,
+        layers: 1,
+        stamps: vec![(KVA, address as u32)],
+    };
+    let mut state = queue::QueueState {
+        streams: vec![stream(2, 1), stream(1, 2), stream(1, 3)],
+        passed: vec![queue::Passed {
+            queue: 9,
+            stamp: KVA,
+            value: 3,
+        }],
+        ..Default::default()
+    };
+    let mut take = |queue, vm_slot| state.stream_of(queue, vm_slot).map(|s| s.address);
+    assert_eq!(take(8, 1), Some(2));
+    assert_eq!(take(9, 1), Some(3));
+    assert_eq!(take(9, 1), None);
+    assert_eq!(take(9, 2), Some(1));
 }

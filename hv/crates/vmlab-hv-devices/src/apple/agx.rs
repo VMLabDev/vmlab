@@ -95,20 +95,24 @@
 //!   `agx/texcache.rs`), so a write of a vCPU during the job is in what the job
 //!   reads or in the log that the next job takes.
 //! - **The page tables**: a job keeps each translation from its first use to
-//!   its end, and the next job reads the tables again. A flush request or a
-//!   `DestroyContext` of the job's context is answered after the job. The
-//!   handoff lock and the current slot are the firmware's for the whole job.
-//! - **The other messages**: a doorbell notes its queue. A halt on request
-//!   waits for the job. The rest is answered at once.
-//! - **A stop of the CPU, a sleep, the power domain, the init message**: first
-//!   every job that is ready ends, as when the vCPU ran them
+//!   its end, and the next job reads the tables again. A flush request is
+//!   answered at once, for the driver of macOS waits a fraction of a second
+//!   for it: a driver unmaps only what no running job uses. The handoff lock
+//!   and the current slot are the firmware's for the whole job.
+//! - **The streams of the vertex jobs**: the guest queues more renders while a
+//!   job runs, from several queues of one context too, so a fragment job takes
+//!   the stream of the vertex job that its barrier names
+//!   ([`QueueState::stream_of`]).
+//! - **A doorbell** notes its queue and starts nothing.
+//! - **A `DestroyContext` of the job's context, a halt on request, a stop of
+//!   the CPU, a sleep, the power domain, the init message**: first every job
+//!   that is ready ends, inside the call, as when the vCPU ran them
 //!   ([`Firmware::drain`]).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
-//!   guest memory under the save. The streams that vertex jobs left for their
-//!   fragment jobs are in the saved state. A reset and a restore drop every
-//!   cache of the renderer.
+//!   guest memory under the save. A reset and a restore drop every cache of
+//!   the renderer.
 
 pub mod astc;
 pub mod background;
@@ -177,7 +181,7 @@ use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
 use initdata::{InitData, device_control, device_control_fields, state};
-use queue::{Engine, Flight, NullRenderer, QueueState, Renderer, Stream, Waits};
+use queue::{Engine, Flight, NullRenderer, QueueState, Renderer};
 use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
 
@@ -361,10 +365,6 @@ pub struct FirmwareState {
     /// The last timestamp a job wrote, from which the next carries on.
     #[serde(default)]
     pub last_timestamp: u64,
-    /// The streams of the vertex jobs whose fragment jobs have not run: in a
-    /// saved state only, as the renderer has them (card #3182).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub streams: Vec<Stream>,
 }
 
 /// Host time in nanoseconds for the timestamps of jobs (GX4): monotonic,
@@ -387,7 +387,6 @@ pub struct Firmware {
     flight: Option<Flight>,
     /// When the job in the air started, by the clock of a call.
     flown: u64,
-    waits: Waits,
     /// The machine is paused: no job starts.
     held: bool,
     /// The queue whose job landed last ([`Engine::next`]).
@@ -440,7 +439,6 @@ impl Firmware {
             thread: None,
             flight: None,
             flown: 0,
-            waits: Waits::default(),
             held: false,
             next: None,
             clock: host_clock(),
@@ -530,32 +528,15 @@ impl Firmware {
         self.thread.is_some()
     }
 
-    /// The render thread is done with a job: the firmware ends it, and takes
-    /// what waited for it.
+    /// The render thread is done with a job: the firmware ends it. `true` as
+    /// [`Self::settle`].
     fn land(&mut self, landed: Landed) -> bool {
         let took = (self.call_clock)().saturating_sub(self.flown);
         if let Some(line) = long_call_line(took, 1, thread::NAME) {
             log::warn!("{}: {line}", self.id);
             self.long_call = Some(line);
         }
-        let mut ring = self.with_engine(|engine, state, init| {
-            engine.land(&mut state.queues, landed);
-            let waits = &mut *engine.waits;
-            let (flush, halt) = (
-                std::mem::take(&mut waits.flush),
-                std::mem::take(&mut waits.halt),
-            );
-            if flush {
-                engine.fwctl(&init.fwctl);
-            }
-            if halt {
-                engine.halt_on_request(&mut state.queues);
-            }
-        });
-        if std::mem::take(&mut self.waits.control) {
-            ring |= self.device_control();
-        }
-        ring
+        self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed))
     }
 
     /// Another clock for the timestamps, for a test.
@@ -648,13 +629,6 @@ impl Firmware {
             fault_info: 0,
             ..kept
         };
-        self.take_streams();
-    }
-
-    /// The renderer takes the streams of a saved state.
-    fn take_streams(&mut self) {
-        let streams = std::mem::take(&mut self.state.streams);
-        self.hardware().renderer.set_streams(streams);
     }
 
     /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
@@ -757,7 +731,6 @@ impl Firmware {
             hardware: &mut self.hardware,
             thread: self.thread.as_ref(),
             flight: &mut self.flight,
-            waits: &mut self.waits,
             held: self.held,
             next: &mut self.next,
             handoff: self.regions.handoff,
@@ -830,10 +803,9 @@ impl Firmware {
             (EP_DOORBELL, MSG_HALT) if self.state.init.is_none() => {
                 self.once("a halt before the init message".into());
             }
-            // The job in the air ends before the halt, as when the vCPU ran
-            // it.
-            (EP_DOORBELL, MSG_HALT) if self.flight.is_some() => self.waits.halt = true,
             (EP_DOORBELL, MSG_HALT) => {
+                // The driver finds the halt after its write.
+                ring |= self.drain();
                 ring |=
                     self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
             }
@@ -956,14 +928,20 @@ impl Firmware {
                         }
                     };
                     log::debug!("{}: DestroyContext {context:x?}", self.id);
-                    let mut taken = true;
-                    ring_ap |= self.with_engine(|engine, state, _| {
-                        taken = engine.destroy_context(&mut state.queues, context);
-                    });
-                    if !taken {
-                        // It stays in the channel until the job is done.
-                        break;
+                    if let Some(context) = context {
+                        // Its jobs end first, and the driver finds the
+                        // message taken after its write.
+                        let mut works = false;
+                        ring_ap |= self.with_engine(|engine, state, _| {
+                            works = engine.works_for(&state.queues, context);
+                        });
+                        if works {
+                            ring_ap |= self.drain();
+                        }
                     }
+                    ring_ap |= self.with_engine(|engine, state, _| {
+                        engine.destroy_context(&mut state.queues, context);
+                    });
                 }
                 Ok(device_control::RECOVER_CHANNEL) => {
                     let read = || -> Result<(u32, u64, u32), uat::Fault> {
@@ -1021,10 +999,9 @@ impl Firmware {
     /// The state for a snapshot. The caller settled the firmware: a job in
     /// the air is in no state.
     pub fn save(&self) -> FirmwareState {
-        let hardware = self.hardware.as_ref().expect("no job is in the air");
+        assert!(!self.flying(), "a job is in the air");
         FirmwareState {
             fault_info: self.fault.load(Ordering::SeqCst),
-            streams: hardware.renderer.streams(),
             ..self.state.clone()
         }
     }
@@ -1039,7 +1016,6 @@ impl Firmware {
         let hardware = self.hardware();
         hardware.users.clear();
         hardware.renderer.reset();
-        self.take_streams();
     }
 }
 

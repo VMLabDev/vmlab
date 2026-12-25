@@ -520,7 +520,6 @@ pub fn one(data: &[u8]) {
 pub(super) struct EngineParts {
     pub(super) hardware: Option<Hardware>,
     flight: Option<queue::Flight>,
-    waits: queue::Waits,
     next: Option<u64>,
     ran: u64,
     fault_info: std::sync::atomic::AtomicU64,
@@ -532,7 +531,6 @@ impl EngineParts {
         Self {
             hardware: Some(Hardware { renderer, users }),
             flight: None,
-            waits: Default::default(),
             next: None,
             ran: 0,
             fault_info: std::sync::atomic::AtomicU64::new(0),
@@ -549,7 +547,6 @@ impl EngineParts {
             hardware: &mut self.hardware,
             thread: None,
             flight: &mut self.flight,
-            waits: &mut self.waits,
             held: false,
             next: &mut self.next,
             handoff: HANDOFF,
