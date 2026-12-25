@@ -3850,3 +3850,146 @@ fn a_link_is_patched_while_other_cpus_run_the_jump() {
 fn a_link_is_patched_while_other_cpus_run_the_jump_for_long() {
     patched_while_other_cpus_run(std::time::Duration::from_secs(50));
 }
+
+/// A shared region for two JITs, and a block of the first one in each of its
+/// first parts.
+fn shared_blocks(count: usize) -> (Shared, Jit, Vec<(Looping, Entry)>) {
+    let shared = Shared::new(1 << 20, 2, Memory::Thunk).expect("a code region");
+    let mut jit = Jit::of_shared(&shared);
+    let blocks = (0..count)
+        .map(|_| {
+            jit.close_part();
+            let mut block = Looping::new();
+            let entry = block.compile(&mut jit, NextPc::Relative(word(4)), 9);
+            (block, entry)
+        })
+        .collect();
+    (shared, jit, blocks)
+}
+
+/// macos-m1 card #3194, L2: a link leads only to a block that is current, and
+/// only from one. A part that is dropped loses the links into it, and those
+/// between other parts stay.
+#[test]
+fn a_block_that_is_dropped_gets_no_new_link() {
+    let (shared, mut jit, mut blocks) = shared_blocks(4);
+    let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+    let part = |at: usize| jit.part_of(&entries[at]).unwrap();
+    let parts: Vec<_> = (0..4).map(part).collect();
+    assert_eq!(parts, [0, 1, 2, 3]);
+    // Another CPU links the code of the first one.
+    let mut other = Jit::of_shared(&shared);
+    for (from, to) in [(0, 1), (1, 2), (3, 2)] {
+        assert!(other.link(&entries[from], 0, &entries[to]));
+        // It is a link already.
+        assert!(jit.link(&entries[from], 0, &entries[to]));
+    }
+    assert_eq!((other.stats.links, jit.stats.links), (3, 0));
+    let mut slots = [0u128, 0x4000_0100, 0];
+    let mut run = |jit: &Jit, at: usize| {
+        let (block, entry) = &mut blocks[at];
+        let (code, context) = block.run(jit, entry, &mut slots, 10);
+        (code, context.chained)
+    };
+    // 0, 1 and 2, whose jump is not linked.
+    assert_eq!(run(&jit, 0), (CHAIN, 3));
+    shared.drop_code(2);
+    assert_eq!(shared.links_cut(), 2);
+    assert_eq!(run(&jit, 0), (CHAIN, 2));
+    assert_eq!(run(&jit, 3), (CHAIN, 1));
+    // Neither to the dropped block nor from it.
+    for (from, to) in [(1, 2), (3, 2), (2, 1)] {
+        assert!(!other.link(&entries[from], 0, &entries[to]));
+        assert!(!jit.link(&entries[from], 0, &entries[to]));
+    }
+    let jumps = |shared: &Shared| shared.linked().len();
+    assert_eq!(jumps(&shared), 1);
+    assert_eq!(run(&jit, 1), (CHAIN, 1));
+    // The part is used again: an entry of before is of no code in it.
+    // SAFETY: no code runs.
+    unsafe { shared.give(2, true) };
+    assert!(!other.link(&entries[2], 0, &entries[1]));
+    assert!(!other.link(&entries[1], 0, &entries[2]));
+    // SAFETY: as above, and no JIT of it is used after this.
+    unsafe { shared.empty() };
+    assert_eq!(jumps(&shared), 0);
+}
+
+/// The same while two CPUs link and a third one drops: when a part was
+/// dropped, no jump of code that is current leads into it.
+#[test]
+fn links_and_drops_at_the_same_time_leave_no_link_into_a_dropped_part() {
+    for _ in 0..200 {
+        let (shared, _jit, blocks) = shared_blocks(8);
+        let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let mut jit = Jit::of_shared(&shared);
+                    start.wait();
+                    for round in 0..64 {
+                        for (at, from) in entries.iter().enumerate() {
+                            jit.link(from, 0, &entries[(at + round) % 8]);
+                        }
+                    }
+                });
+            }
+            start.wait();
+            for part in 0..4 {
+                shared.drop_code(part);
+            }
+        });
+        for (jump, target) in shared.linked() {
+            for address in [jump, target] {
+                let part = shared.pool.part_of(address).unwrap();
+                assert!(part >= 4, "a link of the dropped part {part}");
+            }
+        }
+        // Each jump leads to its stub or to a block that is current.
+        for from in &entries[4..] {
+            let (jump, stub) = from.sites[0];
+            let jump = from.address + u64::from(jump);
+            let to = (jump + 5).wrapping_add_signed(shared.pool.displacement(jump + 1).into());
+            let current = entries[4..].iter().any(|entry| entry.address == to);
+            assert!(current || to == from.address + u64::from(stub));
+        }
+    }
+}
+
+/// L2 and D1 at their worst moments. A CPU looked at both blocks and waits for
+/// the lock of the target when its part goes: it makes no link. And a drop
+/// moves the generation before it takes that lock: no link comes after its cut.
+#[test]
+fn a_link_that_waits_for_the_lock_while_its_target_goes_is_not_made() {
+    let (shared, _jit, blocks) = shared_blocks(3);
+    let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+    let generation = |at: usize| shared.generation_of(entries[at].address);
+    let asked = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let set = shared.links.set(1);
+        let linker = scope.spawn(|| {
+            let mut jit = Jit::of_shared(&shared);
+            asked.wait();
+            jit.link(&entries[0], 0, &entries[1])
+        });
+        asked.wait();
+        // Until the linker is at the lock. Too short a wait hides the defect
+        // and never fails.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let dropper = scope.spawn(|| shared.drop_code(1));
+        let started = std::time::Instant::now();
+        while generation(1) == Some(entries[1].generation) {
+            let waited = started.elapsed();
+            assert!(
+                waited.as_secs() < 10,
+                "the lock comes before the generation"
+            );
+            std::thread::yield_now();
+        }
+        drop(set);
+        assert!(!linker.join().unwrap(), "a link to a block that is gone");
+        dropper.join().unwrap();
+    });
+    assert!(shared.linked().is_empty());
+}

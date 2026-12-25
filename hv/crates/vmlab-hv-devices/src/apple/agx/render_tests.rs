@@ -3607,15 +3607,13 @@ fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
     );
 }
 
-/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
-/// flat varying is still that of the provoking vertex GL names, the last,
-/// in the triangles of a strip whose winding is turned too. A strip of four
-/// triangles in the blended scene, whose red and green are flat and whose
-/// blue is smooth, the word of the point size (the host has one kind of
-/// interpolation for the four words of a location), with Mesa's `flat_and_smooth` of the corpus of
+/// A scene of our own (card #3183): a strip of four triangles in the blended
+/// scene, of six vertices [`strip_vertex`], whose red and green are flat of the last
+/// vertex and whose blue and alpha are smooth: `smooth` is the components and
+/// the first word, counted from the red's, of each entry of the binding table
+/// for them. The program is Mesa's `flat_and_smooth` of the corpus of
 /// varyings, its store of 32-bit integers made one of `u8norm`.
-#[test]
-fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+fn flat_and_smooth_scene(smooth: &[(u64, u64)]) -> Scene {
     use super::cmdbuf::by_name;
     use super::vdm_tests::{Stream, pack};
     let scene = blend_scene(false);
@@ -3645,11 +3643,7 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
     write(&scene, FS_WORDS, &list);
     // W, then red and green of the shade model 2, flat of the last vertex,
-    // then the point size, as the blue and as the alpha.
-    const BLUE: f32 = 0.25;
-    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
-    let at = VS_UNIFORMS + 2 * half;
-    write(&scene, at, &BLUE.to_bits().to_le_bytes());
+    // then the smooth words, for the blue and the alpha.
     let raw = [1, 2].map(|n| read(&scene, CF_TABLE + 4 * n, 4));
     let colour = raw
         .iter()
@@ -3657,38 +3651,34 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
         .find(|e| e.get("Base slot") != 0)
         .unwrap();
     let base = colour.get("Base slot");
-    for (n, (components, shade, slot, register)) in (1..).zip([
-        (1, 3, 0, 0),
-        (2, 2, base, 1),
-        (1, colour.get("Shade model"), base + 4, 3),
-        (1, colour.get("Shade model"), base + 4, 4),
-    ]) {
+    let mut table = vec![(1, 3, 0, 0), (2, 2, base, 1)];
+    for &(components, word) in smooth {
+        let register = 1 + table.iter().skip(1).map(|e| e.0).sum::<u64>();
+        table.push((components, colour.get("Shade model"), base + word, register));
+    }
+    for (n, (components, shade, slot, register)) in (1..).zip(&table) {
         let entry = pack(
             "CF binding",
             &[
-                ("Components", components),
-                ("Shade model", shade),
-                ("Base slot", slot),
-                ("Base coefficient register", register),
+                ("Components", *components),
+                ("Shade model", *shade),
+                ("Base slot", *slot),
+                ("Base coefficient register", *register),
             ],
         );
         write(&scene, CF_TABLE + 4 * n, &entry);
     }
     let word = pack(
         "Fragment Shader Word 0",
-        &[("Uniform register count", 64), ("CF binding count", 4)],
+        &[
+            ("Uniform register count", 64),
+            ("CF binding count", table.len() as u64),
+        ],
     );
     let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
     write(&scene, RECORDS + 4 * (words - 4), &word);
-    let vertex = |n: usize| -> Vertex {
-        let (x, y) = (
-            n as f32 * 0.35 - 0.9,
-            if n.is_multiple_of(2) { -0.8 } else { 0.8 },
-        );
-        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.0, 1.0])
-    };
     let bytes: Vec<u8> = (0..6)
-        .map(vertex)
+        .map(strip_vertex)
         .flat_map(|(p, c)| p.into_iter().chain(c))
         .flat_map(f32::to_le_bytes)
         .collect();
@@ -3700,28 +3690,76 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
         .draw(9, 6, 0)
         .terminate();
     write(&scene, STREAM, &s.words);
+    scene
+}
+
+/// The vertices of [`flat_and_smooth_scene`]: a strip over the target, and
+/// four values that differ at each.
+fn strip_vertex(n: usize) -> Vertex {
+    let (x, y) = (
+        n as f32 * 0.35 - 0.9,
+        if n.is_multiple_of(2) { -0.8 } else { 0.8 },
+    );
+    let k = n as f32;
+    let blue = if n.is_multiple_of(2) { 0.1 } else { 0.9 };
+    ([x, y], [k * 0.2, 1.0 - k * 0.2, blue, 1.0 - k * 0.15])
+}
+
+/// Draws `scene` and holds each pixel within the triangles of the strip to
+/// the flat red and green of its last vertex and to `smooth` of its weights
+/// for the blue and the alpha.
+fn check_flat_and_smooth(scene: &Scene, smooth: impl Fn(&[Vertex; 3], [f32; 3]) -> [f32; 2]) {
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
     }
-    let notes = run_job(&scene, &mut renderer);
+    let notes = run_job(scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     for n in 0..4 {
-        let t = [vertex(n), vertex(n + 1), vertex(n + 2)];
+        let t = [0, 1, 2].map(|k| strip_vertex(n + k));
         let mut inside = 0;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
-                if let Some(Some(_)) = cover(&t, x, y) {
+                if let Some(Some(weights)) = cover(&t, x, y) {
                     inside += 1;
-                    let got = pixel_at(&scene, x, y);
+                    let got = pixel_at(scene, x, y);
                     let [red, green, ..] = t[2].1;
-                    let want = [red, green, BLUE, BLUE];
-                    assert!(near(got, want), "triangle {n}, ({x}, {y}): {got:?}");
+                    let [blue, alpha] = smooth(&t, weights);
+                    let want = [red, green, blue, alpha];
+                    assert!(
+                        near(got, want),
+                        "triangle {n}, ({x}, {y}): {got:?}, want {want:?}"
+                    );
                 }
             }
         }
         assert!(inside > 100, "triangle {n}: {inside}");
     }
+}
+
+/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
+/// flat varying is still that of the provoking vertex GL names, the last,
+/// in the triangles of a strip whose winding is turned too. The smooth ones
+/// are the word of the point size, a uniform, in a location of its own.
+#[test]
+fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+    const BLUE: f32 = 0.25;
+    let scene = flat_and_smooth_scene(&[(1, 4), (1, 4)]);
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    let at = VS_UNIFORMS + 2 * half;
+    write(&scene, at, &BLUE.to_bits().to_le_bytes());
+    check_flat_and_smooth(&scene, |_, _| [BLUE; 2]);
+}
+
+/// G1181 (card #3195): two flat and two smooth values in the same four words
+/// of a vertex. Each pixel has the flat ones of the last vertex and the smooth
+/// ones weighed.
+#[test]
+fn flat_and_smooth_varyings_of_the_same_four_words_keep_their_kinds() {
+    let scene = flat_and_smooth_scene(&[(2, 2)]);
+    check_flat_and_smooth(&scene, |t, weights| {
+        [2, 3].map(|c| (0..3).map(|k| weights[k] * t[k].1[c]).sum())
+    });
 }
 
 /// G85 (card #2957), mark TR: in a draw of triangles the UVS word where

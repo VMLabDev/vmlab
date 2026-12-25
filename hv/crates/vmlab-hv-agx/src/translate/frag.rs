@@ -207,9 +207,14 @@ impl Tx<'_> {
     /// The location and component of component `i` of binding `b`: by its
     /// UVS index when the renderer links the draw (GZ9b), else by Mesa's
     /// slot.
-    fn place(&self, b: CfBinding, i: u32) -> (u32, u32) {
+    pub(super) fn place(&self, b: CfBinding, i: u32) -> (u32, u32) {
         if self.bindings.uvs_varyings {
-            super::uvs_place(b.slot + b.offset + i)
+            // A word past the host's limit has no place of its own, and the
+            // vertex program refuses it.
+            let index = b.slot + b.offset + i;
+            self.bindings
+                .word_place(index)
+                .unwrap_or_else(|| super::uvs_place(index))
         } else {
             (self.location(b.slot), b.offset + i)
         }

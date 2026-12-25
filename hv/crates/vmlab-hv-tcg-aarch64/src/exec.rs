@@ -3604,6 +3604,9 @@ impl<M> Env<'_, M> {
         if self.side.parts_gone {
             self.side.parts_gone = false;
             self.clears += 1;
+            // The links into those parts are cut, and the CPU can have read a
+            // jump ahead before that.
+            jit::serialize();
             // SAFETY: the JIT lives while its code runs, and only its cells
             // are touched. The context is that of the run, which compiled code
             // does not hold while it calls.
@@ -5113,6 +5116,7 @@ unsafe fn run_chained<M: Memory>(
         jit,
     };
     if std::mem::take(&mut env.side.parts_gone) {
+        jit::serialize();
         jit.clear_jumps_shared();
         env.clears += 1;
     }

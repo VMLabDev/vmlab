@@ -629,6 +629,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 position: Default::default(),
                 uvs_outputs: 5,
                 uvs_halves: None,
+                places: None,
                 uvs_varyings: false,
                 float_targets: Vec::new(),
                 half_targets: Vec::new(),

@@ -39,7 +39,8 @@
 //!   3, and the point size after it when the shader writes one, which the
 //!   GL driver's always does. Those are `Position` and `PointSize`. Every
 //!   other index is a user varying (GZ9b): a scalar output at location
-//!   `index / 4`, component `index % 4` ([`uvs_place`]), which the
+//!   `index / 4`, component `index % 4` ([`uvs_place`], or the draw's own
+//!   [`super::Places`]), which the
 //!   fragment shader's inputs meet at the same place when the renderer
 //!   names its coefficient bindings by UVS index
 //!   ([`super::Bindings::uvs_varyings`]). An index past the host's 32
@@ -210,17 +211,17 @@ impl Tx<'_> {
             }
         }
         for index in user {
-            let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
-            let (location, component) = uvs_place(index);
-            self.m.decorate(v, num::DEC_LOCATION, &[location]);
-            if component != 0 {
-                self.m.decorate(v, num::DEC_COMPONENT, &[component]);
-            }
-            self.interface.push(v);
+            // G1181: a word with no place is read by nothing.
+            let v = match self.bindings.word_place(index) {
+                Some(place) => {
+                    self.iface.varyings.push(index);
+                    self.placed_output(place)
+                }
+                None => self.m.variable(num::SC_PRIVATE, &Type::Float),
+            };
             let zero = self.m.constant_f32(0.0);
             self.m.emit_void(op::STORE, &[v, zero]);
             self.vs.varyings.insert(index, v);
-            self.iface.varyings.push(index);
         }
         if position {
             let v4 = Type::Vector(Box::new(Type::Float), 4);
@@ -259,18 +260,13 @@ impl Tx<'_> {
             // place in the UVS, which no other output takes, for the
             // geometry shader of wide lines in parts: a geometry shader
             // cannot read `Layer` or `ViewportIndex`, and must write both.
-            if let Some(index) = self.bindings.uvs_layer.filter(|i| *i < UVS_LIMIT) {
-                let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
-                let (location, component) = uvs_place(index);
-                self.m.decorate(v, num::DEC_LOCATION, &[location]);
-                if component != 0 {
-                    self.m.decorate(v, num::DEC_COMPONENT, &[component]);
-                }
-                self.interface.push(v);
+            let index = self.bindings.uvs_layer.filter(|i| *i < UVS_LIMIT);
+            if let Some(place) = index.and_then(|i| self.bindings.word_place(i)) {
+                let v = self.placed_output(place);
                 let zero = self.m.constant_f32(0.0);
                 self.m.emit_void(op::STORE, &[v, zero]);
                 self.vs.layer_word = Some(v);
-                self.iface.layer_varying = Some((location, component));
+                self.iface.layer_varying = Some(place);
             }
         }
         // GZ31k: the user clip distances, each 0 until the program writes
@@ -285,6 +281,17 @@ impl Tx<'_> {
             self.vs.clip = Some(v);
             self.iface.clip_distances = planes;
         }
+    }
+
+    /// A new scalar output at `(location, component)`.
+    fn placed_output(&mut self, (location, component): (u32, u32)) -> Id {
+        let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
+        self.m.decorate(v, num::DEC_LOCATION, &[location]);
+        if component != 0 {
+            self.m.decorate(v, num::DEC_COMPONENT, &[component]);
+        }
+        self.interface.push(v);
+        v
     }
 
     /// The clip plane whose distance is at UVS index `at`, when the draw

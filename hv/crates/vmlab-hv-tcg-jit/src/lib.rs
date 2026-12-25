@@ -77,7 +77,8 @@ use links::{Link, LinkSet};
 use region::{Pool, Region};
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The block ran to its end.
 pub const DONE: u64 = 0;
@@ -673,10 +674,86 @@ impl Trampoline {
     }
 }
 
+/// The linked jumps of a shared region (macos-m1 card #3194). The links into
+/// a part are behind a lock of their own. A link is made under the lock of the
+/// part that it leads into, after a look that the code of both blocks is
+/// current (L2 of card #3124), and the owner that drops a part moves its
+/// generation before it takes that lock to cut them (`Shared::drop_code`). So
+/// a link is cut with the others or is not made.
+struct SharedLinks {
+    sets: Box<[Mutex<LinkSet>]>,
+    /// The links that were cut, ever.
+    cut: AtomicU64,
+}
+
+impl SharedLinks {
+    fn new(parts: usize) -> Self {
+        Self {
+            sets: (0..parts).map(|_| Mutex::default()).collect(),
+            cut: AtomicU64::new(0),
+        }
+    }
+
+    fn set(&self, part: usize) -> MutexGuard<'_, LinkSet> {
+        self.sets[part].lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `link` is a link now, as `Jit::leads`.
+    fn leads(pool: &Pool, link: &Link) -> bool {
+        pool.generation_of(link.jump) == Some(link.generation)
+            && i64::from(pool.displacement(link.jump + 1))
+                == link.target.wrapping_sub(link.jump + 5) as i64
+    }
+
+    /// `Jit::link`. `None`: it is no link. Else whether it is a new one.
+    fn link(&self, pool: &Pool, link: Link, to: &Entry) -> Option<bool> {
+        // A jump over the border of eight bytes cannot be changed while
+        // another CPU runs it (L1).
+        if !asm::inside_eight(link.jump + 1) {
+            return None;
+        }
+        let mut set = self.set(pool.part_of(link.target)?);
+        if pool.generation_of(link.target) != Some(to.generation)
+            || pool.generation_of(link.jump) != Some(link.generation)
+        {
+            return None;
+        }
+        if Self::leads(pool, &link) {
+            return Some(false);
+        }
+        set.push(link);
+        // SAFETY: the place is that of a jump (`Entry::sites`), looked at
+        // above. Its part was current just now, and is not given back before
+        // this CPU comes to a quiet point (the promise of `Shared::give`).
+        unsafe { pool.patch(link.jump + 1, displacement(link.jump, link.target)) };
+        Some(true)
+    }
+
+    /// Set every jump that is linked into the part `part` back to its stub.
+    /// The code of the part is current no more.
+    fn cut(&self, pool: &Pool, part: usize) {
+        let mut cut = 0;
+        self.set(part).take_all(|link| {
+            if Self::leads(pool, link) {
+                // SAFETY: as in `link`.
+                unsafe { pool.patch(link.jump + 1, displacement(link.jump, link.stub)) };
+                cut += 1;
+            }
+        });
+        self.cut.fetch_add(cut, Ordering::Relaxed);
+    }
+}
+
+/// The displacement of the `jmp rel32` at `jump` that goes to `target`.
+fn displacement(jump: u64, target: u64) -> i32 {
+    i32::try_from(target.wrapping_sub(jump + 5) as i64).expect("a jump inside the region")
+}
+
 /// The code memory that the JITs of several CPUs share (macos-m1 card #3145):
 /// one region with one trampoline. Each JIT writes into parts of its own.
 pub struct Shared {
     pool: Arc<Pool>,
+    links: Arc<SharedLinks>,
     entry: Trampoline,
     features: Features,
     memory: Memory,
@@ -689,8 +766,10 @@ impl Shared {
         let bytes = bytes.min(1 << 31);
         let mut region = Region::with_parts(bytes, 8 * cpus.max(1))?;
         let entry = Trampoline::put(&mut region)?;
+        let pool = region.share();
         Ok(Self {
-            pool: region.share(),
+            links: Arc::new(SharedLinks::new(pool.parts())),
+            pool,
             entry,
             features: Features::host(),
             memory,
@@ -711,9 +790,35 @@ impl Shared {
         self.pool.free_parts()
     }
 
-    /// The code of the part `part` is current no more, for every JIT.
+    /// The code of the part `part` is current no more, for every JIT, and no
+    /// jump of the code of another part leads into it. A CPU that runs code
+    /// meanwhile can have taken such a jump just before. The caller comes to
+    /// no quiet point during the call.
     pub fn drop_code(&self, part: usize) {
         self.pool.drop_code(part);
+        self.links.cut(&self.pool, part);
+    }
+
+    /// The links that `drop_code` cut, ever.
+    pub fn links_cut(&self) -> u64 {
+        self.links.cut.load(Ordering::Relaxed)
+    }
+
+    /// The jump and the target of each link of now, for the tests of an owner:
+    /// no CPU links or drops meanwhile.
+    pub fn linked(&self) -> Vec<(u64, u64)> {
+        let mut linked = Vec::new();
+        for part in 0..self.pool.parts() {
+            let set = self.links.set(part);
+            let now = set.entries().filter(|l| SharedLinks::leads(&self.pool, l));
+            linked.extend(now.map(|link| (link.jump, link.target)));
+        }
+        linked
+    }
+
+    /// The generation of the code at `address`.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.pool.generation_of(address)
     }
 
     /// Give back a dropped part for new code. `poison`: `Pool::give`.
@@ -732,9 +837,33 @@ impl Shared {
     /// No CPU runs code of the region or holds an address in it, and each JIT
     /// of it is renewed (`Jit::renew`) before it is used again.
     pub unsafe fn empty(&self) {
+        for part in 0..self.pool.parts() {
+            self.links.set(part).clear();
+        }
         // SAFETY: the caller's promise.
         unsafe { self.pool.empty() };
     }
+}
+
+const MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 1 << 5;
+const MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 1 << 6;
+
+fn membarrier(command: libc::c_int) -> bool {
+    // SAFETY: the commands take no pointer.
+    unsafe { libc::syscall(libc::SYS_membarrier, command, 0, 0) == 0 }
+}
+
+/// Ask the kernel for `serialize_all`. `false`: the host has none.
+pub fn register_serialize_all() -> bool {
+    membarrier(MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE)
+}
+
+/// `serialize` in every thread of the process that runs: when this returns,
+/// each ran a serializing instruction since the call, or runs one before its
+/// next instruction. `false`: the kernel did not do it
+/// (`register_serialize_all`).
+pub fn serialize_all() -> bool {
+    membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE)
 }
 
 /// Make the CPU forget what it read ahead of the instructions to come: bytes
@@ -754,6 +883,8 @@ pub struct Jit {
     features: Features,
     /// The linked jumps, by the part of the region that they lead into.
     links: Box<[LinkSet]>,
+    /// In a shared region, the linked jumps of all JITs in place of `links`.
+    shared: Option<Arc<SharedLinks>>,
     /// The links that `retire_links` found, as far as `unlink_some` has not
     /// cut them yet, and the first part that may have any.
     retired: Box<[LinkSet]>,
@@ -844,6 +975,7 @@ impl Jit {
     pub fn of_shared(shared: &Shared) -> Self {
         let mut jit = Self::on(shared.pool.view(), shared.entry, shared.features);
         jit.memory = shared.memory;
+        jit.shared = Some(shared.links.clone());
         jit
     }
 
@@ -914,6 +1046,7 @@ impl Jit {
             common: entry.common,
             features,
             links: sets(),
+            shared: None,
             retired: sets(),
             retired_part: parts,
             jump: (0..JUMP_ENTRIES)
@@ -1020,6 +1153,12 @@ impl Jit {
     /// caller checked that `to` holds the block that the exit reaches, in
     /// the same context and the same page. `false`: either is no longer
     /// current, or `from` has no such exit.
+    ///
+    /// In a shared region the jump is linked for every CPU, and other CPUs
+    /// can run it meanwhile. The caller came to no quiet point since `to` was
+    /// taken from the store, and every CPU that can go through the jump ran a
+    /// serializing instruction since the code of `to` was written, when that
+    /// is in a part that was used before (`serialize_all`).
     pub fn link(&mut self, from: &Entry, site: usize, to: &Entry) -> bool {
         if !self.current(from) || !self.current(to) || site >= usize::from(from.site_count) {
             return false;
@@ -1034,6 +1173,11 @@ impl Jit {
             from.address + u64::from(stub),
             from.generation,
         );
+        if let (Some(links), Some(pool)) = (&self.shared, self.region.pool()) {
+            let linked = links.link(pool, link, to);
+            self.stats.links += u64::from(linked == Some(true));
+            return linked.is_some();
+        }
         if Self::leads(&self.region, &link) {
             return true;
         }
@@ -1062,9 +1206,7 @@ impl Jit {
     /// Write the displacement of the `jmp rel32` at `jump` so that it goes
     /// to `target`.
     fn point(region: &mut Region, jump: u64, target: u64) {
-        let displacement = target.wrapping_sub(jump + 5) as i64;
-        let displacement = i32::try_from(displacement).expect("a jump inside the region");
-        region.patch(jump + 1, displacement);
+        region.patch(jump + 1, displacement(jump, target));
     }
 
     /// Forget the code of the part `part`, which the region dropped: a jump
