@@ -132,6 +132,7 @@ impl Bench {
             taken: now.taken - before.taken,
             read: now.read - before.read,
             written: now.written - before.written,
+            pages: now.pages - before.pages,
         }
     }
 
