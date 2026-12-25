@@ -1,0 +1,77 @@
+use super::*;
+
+/// A binding of `count` words from UVS index `slot`.
+fn words(slot: u32, count: u32, smooth: bool, perspective: bool) -> CfBinding {
+    CfBinding {
+        cf_base: 0,
+        slot,
+        offset: 0,
+        count,
+        smooth,
+        perspective,
+    }
+}
+
+#[test]
+fn a_draw_of_one_kind_in_each_location_keeps_its_places() {
+    let w = CfBinding {
+        offset: 3,
+        ..words(SLOT_POS, 1, true, false)
+    };
+    for bindings in [
+        vec![],
+        vec![w, words(4, 4, true, true)],
+        vec![w, words(4, 3, true, true), words(8, 2, false, false)],
+        // The word of the other kind is past the UVS, and reads 0.
+        vec![words(4, 3, true, true), words(7, 1, false, false)],
+    ] {
+        assert_eq!(Places::of(&bindings, 7, None), Ok(None), "{bindings:?}");
+    }
+}
+
+#[test]
+fn the_kinds_of_one_location_get_locations_of_their_own() {
+    let bindings = [
+        words(4, 2, true, true),
+        words(6, 3, false, false),
+        words(9, 1, true, false),
+    ];
+    let places = Places::of(&bindings, 12, Some(11)).unwrap().unwrap();
+    let at = |index| places.place(index);
+    assert_eq!([4, 5].map(at), [Some((0, 0)), Some((0, 1))]);
+    assert_eq!(at(9), Some((1, 0)));
+    assert_eq!([6, 7, 8].map(at), [(2, 0), (2, 1), (2, 2)].map(Some));
+    // The layer beside the flat words, and a word that nothing reads.
+    assert_eq!([at(11), at(10)], [Some((2, 3)), None]);
+    assert_eq!(places.end(), 3);
+}
+
+#[test]
+fn the_places_stay_within_the_locations_of_the_host() {
+    // Two and two in each of 31 locations: 16 for each kind.
+    let bindings: Vec<CfBinding> = (1..32)
+        .flat_map(|l| {
+            [
+                words(4 * l, 2, true, true),
+                words(4 * l + 2, 2, false, false),
+            ]
+        })
+        .collect();
+    let places = Places::of(&bindings, UVS_LIMIT, None).unwrap().unwrap();
+    assert_eq!(places.end(), 32);
+    let mut all: Vec<_> = (4..UVS_LIMIT).map(|u| places.place(u).unwrap()).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 124);
+    // 41, 41 and 42 words of three kinds need 11 locations each.
+    let bindings = [
+        words(4, 41, true, true),
+        words(45, 41, true, false),
+        words(86, 42, false, false),
+    ];
+    let why = Places::of(&bindings, UVS_LIMIT, None).unwrap_err();
+    assert!(
+        why.contains("33 locations") && why.contains("G1240"),
+        "{why}"
+    );
+}
