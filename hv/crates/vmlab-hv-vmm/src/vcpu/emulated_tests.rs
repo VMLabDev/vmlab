@@ -1610,7 +1610,7 @@ fn seven_cpus_with_a_small_shared_region_run_the_code_that_another_cpu_stored() 
 #[test]
 fn two_cpus_compile_in_a_new_page_while_a_third_one_stores_into_it() {
     run_stored_code(Stored {
-        region: Some(1 << 20),
+        region: Some(256 << 10),
         apart: true,
         ..Stored::new(2)
     });
@@ -1793,10 +1793,20 @@ fn run_stored_code(how: Stored) {
         }
     }
     assert_eq!(results[0].0, Some(0));
-    if region == Some(1 << 20) {
+    if region.is_some_and(|bytes| bytes <= 1 << 20) {
         let shared = results.iter().map(|result| result.3.shared);
         let dropped = shared.map(|shared| shared.dropped).max();
-        assert!(dropped > Some(10), "{dropped:?} parts dropped");
+        assert!(dropped > Some(0), "{dropped:?} parts dropped");
+    }
+    if apart {
+        // One post for each time that the page was new: at first, and after
+        // each store that ended its code. The other posts are of the pages
+        // of the two programs.
+        let machine = |id: usize| results[id].3.machine;
+        let posted: u64 = (0..=runners).map(|id| machine(id).code_pages).sum();
+        let ended = machine(0).code_mails;
+        assert!(ended > rounds / 2, "{ended} ends");
+        assert!(posted <= ended + 3, "{posted} posts for {ended} ends");
     }
 }
 

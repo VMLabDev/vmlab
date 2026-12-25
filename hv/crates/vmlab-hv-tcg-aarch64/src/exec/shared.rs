@@ -739,6 +739,11 @@ impl SharedCode {
         let mut parts = lock(&self.parts);
         parts.cutting -= 1;
         parts.dropped.push((part, drop));
+        #[cfg(test)]
+        if self.no_wait.load(Ordering::Relaxed) {
+            std::mem::drop(parts);
+            self.reclaim();
+        }
     }
 
     /// Take `record` out of the table, unless a newer one has its slot.
