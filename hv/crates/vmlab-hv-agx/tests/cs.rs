@@ -603,6 +603,80 @@ fn a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission() {
     }
 }
 
+/// Card #3206: a thread that saves itself takes along only the registers it
+/// still reads. Every kernel of the corpus that can save its threads runs
+/// once in one submission and once under a budget of no step, where every
+/// thread saves itself at the end of each pass through a loop: the memory
+/// is the same word for word, and a record holds a few of the 128 words of
+/// the registers. A record of all of them made the host's compiler spill
+/// in the text recognition kernels of macOS, which then took three times
+/// as long.
+#[test]
+fn a_kernel_that_saves_its_threads_at_every_pass_computes_the_same() {
+    const STATUS: u64 = 0x3000_0000;
+    const SAVE: u64 = 0x3100_0000;
+    /// What the save area holds before the first submission: no thread
+    /// takes a register from a word that none wrote.
+    const POISON: u32 = 0xa5a5_a5a5;
+    let mut saving = 0;
+    for p in lines("cs.jsonl") {
+        let name = p["name"].as_str().unwrap();
+        let local = [0, 1, 2].map(|c| p["local"][c].as_u64().unwrap() as u32);
+        let bindings = Bindings {
+            local_size: local,
+            local_bytes: num(&p, "local_bytes") as u32,
+            ..Bindings::default()
+        };
+        let t = translate(&program_of(&p), Stage::Kernel, &bindings).unwrap();
+        let record = t.interface.resume_bytes;
+        if record == 0 {
+            continue;
+        }
+        saving += 1;
+        let global = global(p["glsl"].as_str().unwrap());
+        let grid = Grid {
+            groups: [0, 1, 2].map(|c| global[c].div_ceil(local[c])),
+            local,
+            limit: None,
+        };
+        let start = buffers();
+        let mut whole = Paged::new(&start);
+        exec::dispatch(&t.spirv, &grid, &[], &push(global), &mut whole).unwrap();
+
+        let words = u64::from(record) / 4;
+        let threads = global.iter().map(|&n| u64::from(n)).product::<u64>();
+        let mut paged = Paged::new(&start);
+        paged.words.insert(STATUS, 0);
+        for w in 0..threads * words {
+            let state = w.is_multiple_of(words);
+            let v = if state { 0 } else { POISON };
+            paged.words.insert(SAVE + 4 * w, v);
+        }
+        let mut submissions = 0u32;
+        loop {
+            paged.words.insert(STATUS + 4, 0);
+            let mut constants = push(global);
+            let resume = u32::from(submissions > 0);
+            constants[10..18].copy_from_slice(&[0, 0, STATUS as u32, 0, SAVE as u32, 0, resume, 0]);
+            exec::dispatch(&t.spirv, &grid, &[], &constants, &mut paged).unwrap();
+            submissions += 1;
+            assert_eq!(paged.words[&STATUS], 0, "{name}: refused");
+            if paged.words[&(STATUS + 4)] == 0 {
+                break;
+            }
+            assert!(submissions < 10_000, "{name}: no end");
+        }
+        assert!(submissions > 1, "{name}: no thread saved itself");
+        assert_eq!(paged.buffers(&start), whole.buffers(&start), "{name}");
+        let kept = (2..130)
+            .filter(|w| (0..threads).any(|x| paged.words[&(SAVE + 4 * (x * words + w))] != POISON))
+            .count();
+        println!("{name}: {submissions} submissions, {kept} words of registers in a record");
+        assert!(kept <= 16, "{name}: {kept} words of registers saved");
+    }
+    assert!(saving > 0, "no kernel of the corpus saves its threads");
+}
+
 /// GZ17's proof (GP-f step 3, GD13): each ballot, shuffle mode and
 /// subgroup operation on the generated inputs of `IN`, most under a mask
 /// of those inputs that turns threads off, several in a ragged launch whose
