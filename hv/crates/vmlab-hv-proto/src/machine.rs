@@ -574,6 +574,17 @@ pub enum Accel {
     Tcg,
 }
 
+/// The two monitors of a macOS boot set (card #3258), each an Image4
+/// payload of the restore image, as it holds it (C2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppleMonitors {
+    /// The page table monitor, `Ap,SecurePageTableMonitor`.
+    pub sptm: PathBuf,
+    /// The trusted execution monitor, `Ap,TrustedExecutionMonitor`.
+    pub txm: PathBuf,
+}
+
 /// The RAM disk that a macOS kernel collection takes as its root (phase
 /// macos-m1, B6a, B1): the disk image of the restore image's installer
 /// system, with the trust cache of that image. The boot stage unwraps both
@@ -642,6 +653,12 @@ pub enum Boot {
         /// default, the boot stage loads no RAM disk.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root_ramdisk: Option<AppleRootRamDisk>,
+        /// The two monitors of a later kernel (card #3258), which the
+        /// kernel file itself asks for: the page table monitor (SPTM) runs
+        /// first and starts the kernel. A kernel without them, as the one
+        /// of 13.5, takes none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        monitors: Option<AppleMonitors>,
         /// The command line of the boot arguments.
         #[serde(default)]
         cmdline: String,

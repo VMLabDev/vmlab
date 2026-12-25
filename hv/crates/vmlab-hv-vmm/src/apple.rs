@@ -2024,6 +2024,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             sep_firmware,
             device_tree,
             root_ramdisk,
+            monitors,
             cmdline,
             ..
         } => {
@@ -2040,6 +2041,15 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             ];
             if let Some(tree) = device_tree {
                 files.push(("device_tree", tree));
+            }
+            if let Some(monitors) = monitors {
+                files.push(("monitors sptm", &monitors.sptm));
+                files.push(("monitors txm", &monitors.txm));
+                if root_ramdisk.is_some() {
+                    return Err(invalid(
+                        "root_ramdisk is not built for a kernel with monitors (card #3258)",
+                    ));
+                }
             }
             // A RAM disk root (B6a) adds its argument to the command line.
             let cmdline = match root_ramdisk {
@@ -3028,6 +3038,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
             sep_firmware,
             device_tree,
             root_ramdisk,
+            monitors,
             cmdline,
             ..
         } => kernel_collection_images(
@@ -3040,6 +3051,9 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 root_ramdisk: root_ramdisk
                     .as_ref()
                     .map(|root| (root.image.as_path(), root.trust_cache.as_path())),
+                monitors: monitors
+                    .as_ref()
+                    .map(|monitors| (monitors.sptm.as_path(), monitors.txm.as_path())),
             },
             cmdline,
             kernel_collection::random_slide(),
@@ -3063,6 +3077,9 @@ struct BootSet<'a> {
     /// The RAM disk of a RAM disk root and its trust cache (B6a); without
     /// it the boot stage loads no RAM disk.
     root_ramdisk: Option<(&'a std::path::Path, &'a std::path::Path)>,
+    /// The page table monitor and the trusted execution monitor (card
+    /// #3258), for a kernel that runs under them.
+    monitors: Option<(&'a std::path::Path, &'a std::path::Path)>,
 }
 
 /// Fill `bytes` from the host's random source. Without one the bytes stay
@@ -3270,6 +3287,7 @@ fn kernel_collection_images(
         sep_firmware,
         device_tree,
         root_ramdisk,
+        monitors,
     } = files;
     let read = |name: &str,
                 path: &std::path::Path,
@@ -3281,6 +3299,31 @@ fn kernel_collection_images(
     let file = read_boot_file("kernelcache", kernelcache, MAX_MACHO)?;
     let kc = boot_set::kernel_collection(&file)
         .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
+    // The kernel file says whether it runs under the monitors (card #3258).
+    let monitored = kernel_collection::monitors::wants_monitors(&kc.image);
+    if monitored != monitors.is_some() {
+        return Err(invalid(format!(
+            "kernelcache {}: {}",
+            kernelcache.display(),
+            if monitored {
+                "this kernel runs under the page table monitor and the trusted execution \
+                 monitor, and the boot names no `monitors`"
+            } else {
+                "this kernel runs under no monitor, and the boot names `monitors`"
+            }
+        )));
+    }
+    let monitors = match monitors {
+        None => None,
+        Some((sptm, txm)) => {
+            let image = |name: &str, path: &std::path::Path| {
+                let file = read_boot_file(name, path, MAX_MACHO)?;
+                boot_set::monitor(&file)
+                    .map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
+            };
+            Some((image("monitors sptm", sptm)?, image("monitors txm", txm)?))
+        }
+    };
     // The trust cache region holds the trust cache of the root (B1): with
     // a RAM disk root the one of the RAM disk, and the one of the system
     // volume is not loaded.
@@ -3339,16 +3382,33 @@ fn kernel_collection_images(
     let remaps = dart_remaps(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
     let namespaces = namespace_types(&adt);
-    let stage = kernel_collection::stage(
-        &kc.image,
-        &trust,
-        &sep,
-        &ramdisk,
-        &adt,
-        desc.memory_mib << 20,
-        cmdline,
-        slide,
-    )
+    let stage = match &monitors {
+        None => kernel_collection::stage(
+            &kc.image,
+            &trust,
+            &sep,
+            &ramdisk,
+            &adt,
+            desc.memory_mib << 20,
+            cmdline,
+            slide,
+        ),
+        Some((sptm, txm)) => {
+            let mut keys = [[0; kernel_collection::monitors::KEY]; 2];
+            keys.iter_mut().for_each(|key| seed(key));
+            kernel_collection::monitors::stage(
+                &kc.image,
+                sptm,
+                txm,
+                &trust,
+                &sep,
+                &adt,
+                desc.memory_mib << 20,
+                cmdline,
+                &keys,
+            )
+        }
+    }
     .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
     log::info!(
         "apple: the boot stage enters the kernel collection {} ({}, {} files, {} bytes{}) at \
@@ -3369,7 +3429,11 @@ fn kernel_collection_images(
     for (name, address, size) in &stage.memory_map {
         log::info!("apple: memory-map {name} at {address:#x}, {size:#x} bytes");
     }
-    crate::guest_trace::set_regions(kernel_collection::trace_regions(&kc.image, &stage));
+    crate::guest_trace::set_regions(if monitors.is_some() {
+        kernel_collection::monitors::trace_regions(&stage)
+    } else {
+        kernel_collection::trace_regions(&kc.image, &stage)
+    });
     Ok((
         Images {
             loads: stage.loads,

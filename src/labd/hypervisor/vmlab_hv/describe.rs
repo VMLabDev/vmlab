@@ -1468,6 +1468,8 @@ fn macos_boot(
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
         root_ramdisk,
+        // No template has the boot set of a kernel with monitors yet (#3258).
+        monitors: None,
         cmdline: String::new(),
     })
 }
@@ -2557,6 +2559,7 @@ mod tests {
                 device_tree: Some(set.device_tree.clone()),
                 stop_at_unknown: false,
                 root_ramdisk: None,
+                monitors: None,
                 cmdline: String::new(),
             }
         );

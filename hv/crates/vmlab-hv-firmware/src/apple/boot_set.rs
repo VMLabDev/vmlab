@@ -86,6 +86,22 @@ pub fn kernel_collection_within(file: &[u8], limit: usize) -> Result<KernelColle
     })
 }
 
+/// The file type of a monitor's Mach-O (`MH_EXECUTE`).
+const MH_EXECUTE: u32 = 2;
+
+/// One of the two monitors of a later kernel (card #3258), from its file:
+/// an executable Mach-O in an `IM4P`, packed or not, or the Mach-O itself.
+pub fn monitor(file: &[u8]) -> Result<macho::Image, String> {
+    let image = macho::parse(&im4p::unwrap(file, im4p::MAX_UNPACKED)?.bytes)?;
+    if image.filetype != MH_EXECUTE {
+        return Err(format!(
+            "the Mach-O has the file type {:#x}, not an executable ({MH_EXECUTE:#x})",
+            image.filetype
+        ));
+    }
+    Ok(image)
+}
+
 /// The static trust cache module, from the trust cache file: module 0 of
 /// the trust cache region.
 pub fn trust_cache(file: &[u8]) -> Result<Vec<u8>, String> {
