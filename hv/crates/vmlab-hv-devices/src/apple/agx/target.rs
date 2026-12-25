@@ -1061,6 +1061,26 @@ fn light_to_srgb(v: f32) -> u8 {
     (v * 255.0).round() as u8
 }
 
+/// Where the rows of a target are in its span ([`Target::rows`]), those of
+/// each layer behind one another.
+#[derive(Clone, Debug)]
+pub struct Rows {
+    /// Where each row starts, and each of its elements from there, none
+    /// where the row is one run of bytes.
+    starts: Vec<usize>,
+    columns: Vec<usize>,
+    /// The bytes from the start of a row through its last element.
+    len: usize,
+}
+
+impl Rows {
+    /// The bytes of the span among which those of row `n` are: a row of tiles
+    /// also holds those of the rows beside it.
+    pub fn guest(&self, n: usize) -> std::ops::Range<usize> {
+        self.starts[n]..self.starts[n] + self.len
+    }
+}
+
 /// A render target as its PBE describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -1810,6 +1830,47 @@ impl Target {
         });
     }
 
+    /// Where the rows of the rendered level are, for [`Target::load_row`] and
+    /// [`Target::store_row`] (card #3169).
+    pub fn rows(&self) -> Rows {
+        let mut rows = Rows {
+            starts: Vec::with_capacity(self.height as usize * self.view.layers as usize),
+            columns: Vec::new(),
+            len: 0,
+        };
+        self.each_row(|_, guest, columns| {
+            if rows.starts.is_empty() {
+                rows.columns = columns.to_vec();
+            }
+            rows.starts.push(guest);
+        });
+        let last = match rows.columns.last() {
+            Some(last) => *last,
+            None => (self.width as usize - 1) * self.element(),
+        };
+        rows.len = last + self.element();
+        rows
+    }
+
+    /// Row `n` of the packed form, into `row`, from the image's span: a row of
+    /// [`Target::load`].
+    pub fn load_row(&self, rows: &Rows, n: usize, guest: &[u8], row: &mut Vec<u8>) {
+        let element = self.element();
+        row.resize(self.width as usize * element, 0);
+        let guest = &guest[rows.starts[n]..];
+        miptree::gather_row(element as u32, guest, &rows.columns, row);
+        self.format.to_host(row);
+    }
+
+    /// Put `packed`, row `n` of the packed form, into the image's span: a row
+    /// of [`Target::store`].
+    pub fn store_row(&self, rows: &Rows, n: usize, packed: &[u8], guest: &mut [u8]) {
+        let mut row = packed.to_vec();
+        self.format.to_guest(&mut row);
+        let guest = &mut guest[rows.starts[n]..];
+        miptree::scatter_row(self.element() as u32, &row, &rows.columns, guest);
+    }
+
     /// The bytes of the metadata of the view's layers of a compressed
     /// target, from [`View::meta`]; 0 for one that is not compressed.
     pub fn meta_bytes(&self) -> usize {
@@ -1932,6 +1993,31 @@ impl Target {
             }
         }
         Ok(found)
+    }
+
+    /// Whether [`Target::load_meta`] would change nothing: every tile of the
+    /// rendered level is marked uncompressed, or zero as fresh metadata is.
+    pub fn plain_meta(&self, meta: &[u8]) -> bool {
+        let Ok(Some(mtree)) = self.meta_tree() else {
+            return true;
+        };
+        let Some((n, tw, th)) = self.meta_level(&mtree) else {
+            return true;
+        };
+        let plain = miptree::uncompressed_tile_word(self.format.bytes() as u32)
+            .expect("checked by Miptree::new")
+            .to_le_bytes();
+        (0..self.view.layers).all(|z| {
+            (0..th).all(|ty| {
+                (0..tw).all(|tx| {
+                    let at = mtree
+                        .metadata_offset(n, z, tx, ty)
+                        .expect("a level with metadata") as usize;
+                    meta.get(at..at + 8)
+                        .is_some_and(|word| word == plain || word == [0; 8])
+                })
+            })
+        })
     }
 
     /// Mark the tiles of the rendered level, every layer of the view,

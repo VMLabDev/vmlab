@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use super::texcache::{Counts, Key, TextureCache};
+use super::texcache::{Counts, Found, Key, Source, TextureCache, hash, pieces};
 use crate::{PageWatch, WATCH_PAGE};
 
 /// A page watch: the armed pages, the log, and the arms that it refuses
@@ -69,7 +69,7 @@ fn a_store_into_a_watched_page_drops_the_cached_image() {
     let image = cache
         .get_or_convert(&watch, key(1), &ranges, converted(&mut runs, 1, 64))
         .unwrap();
-    assert_eq!(&image[..], &[1; 64]);
+    assert_eq!(&image.host[..], &[1; 64]);
     // Arm before read: the ranges were armed, every page of them.
     assert_eq!(*watch.arms.lock().unwrap(), ranges.to_vec());
     assert_eq!(
@@ -81,7 +81,8 @@ fn a_store_into_a_watched_page_drops_the_cached_image() {
     let again = cache
         .get_or_convert(&watch, key(1), &ranges, || panic!("converted again"))
         .unwrap();
-    assert_eq!(&again[..], &[1; 64]);
+    assert_eq!(&again.host[..], &[1; 64]);
+    assert_eq!(again.version, image.version);
 
     // A write outside the texture's pages keeps it.
     watch.write(0x10_3000, 8);
@@ -96,7 +97,7 @@ fn a_store_into_a_watched_page_drops_the_cached_image() {
     let image = cache
         .get_or_convert(&watch, key(1), &ranges, converted(&mut runs, 2, 64))
         .unwrap();
-    assert_eq!(&image[..], &[2; 64]);
+    assert_eq!(&image.host[..], &[2; 64]);
     assert_eq!(watch.arms.lock().unwrap().len(), 4);
     // A store into the second range, seen by `sync` alone.
     watch.write(0x20_0010, 1);
@@ -166,7 +167,7 @@ fn a_texture_at_other_pages_or_in_another_context_is_converted_again() {
             converted(&mut runs, 2, 8),
         )
         .unwrap();
-    assert_eq!(&moved[..], &[2; 8]);
+    assert_eq!(&moved.host[..], &[2; 8]);
     let other = Key {
         context: 8,
         ..key(1)
@@ -233,7 +234,7 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
             converted(&mut runs, 5, 101),
         )
         .unwrap();
-    assert_eq!(large.len(), 101);
+    assert_eq!((large.host.len(), large.version), (101, None));
     let unarmed = cache
         .get_or_convert(
             &watch,
@@ -242,7 +243,7 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
             converted(&mut runs, 6, 8),
         )
         .unwrap();
-    assert_eq!(&unarmed[..], &[6; 8]);
+    assert_eq!((&unarmed.host[..], unarmed.version), (&[6; 8][..], None));
     assert_eq!(cache.counts().unkept, 2);
     assert!(
         cache
@@ -255,76 +256,251 @@ fn the_cache_keeps_its_bytes_and_only_what_it_could_arm() {
     assert_eq!(cache.bytes(), 0);
 }
 
-/// GD14 (GZ16): after a kernel's `store`, which the watch does not see,
-/// every image of the kernel's address space is checked by the hash of its
-/// pages at the next check: one whose bytes changed goes, one whose bytes
-/// did not stays, one converted without a hash goes, and an image of
-/// another address space is not checked at all. A check with no suspect
-/// reads nothing.
+/// Guest memory from address 0 behind [`FakeWatch`], and a texture in it whose
+/// host form is its bytes, in rows of [`ROW`].
+struct Guest {
+    bytes: Vec<u8>,
+    watch: FakeWatch,
+    ranges: Vec<(u64, u64)>,
+    /// Whether the rows are made alone, and the pages that a lookup read.
+    patches: bool,
+    read: Vec<u64>,
+    /// A write that lands when the lookup reads its next page.
+    late: Option<(u64, u8)>,
+}
+
+const ROW: usize = 256;
+
+impl Guest {
+    fn new(ranges: &[(u64, u64)]) -> Guest {
+        Guest {
+            bytes: (0..0x10_0000u32).map(|n| (n * 7 / 5) as u8).collect(),
+            watch: FakeWatch::default(),
+            ranges: ranges.to_vec(),
+            patches: true,
+            read: Vec::new(),
+            late: None,
+        }
+    }
+
+    /// A write that the watch sees.
+    fn write(&mut self, at: u64, byte: u8) {
+        self.bytes[at as usize] = byte;
+        self.watch.write(at, 1);
+    }
+
+    fn host(&self) -> Vec<u8> {
+        let of = |&(at, len): &(u64, u64)| &self.bytes[at as usize..(at + len) as usize];
+        self.ranges.iter().flat_map(of).copied().collect()
+    }
+
+    /// The lookup of the texture, whose host form is the one of now.
+    fn lookup(&mut self, cache: &mut TextureCache, key: Key) -> Found {
+        self.read.clear();
+        let ranges = self.ranges.clone();
+        let watch = std::mem::take(&mut self.watch);
+        let found = cache.lookup(&watch, key, &ranges, self).unwrap();
+        self.watch = watch;
+        found
+    }
+
+    fn check(&mut self, cache: &mut TextureCache, key: Key) -> Found {
+        let found = self.lookup(cache, key);
+        assert!(found.host[..] == self.host(), "an old byte");
+        found
+    }
+}
+
+impl Source for Guest {
+    fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+        self.read.push(at);
+        out.copy_from_slice(&self.bytes[at as usize..][..out.len()]);
+        true
+    }
+
+    fn convert(&mut self) -> Result<(Vec<u8>, Vec<u64>), String> {
+        let host = self.host();
+        let hashes = pieces(&self.ranges)
+            .iter()
+            .map(|(_, bytes)| hash(&host[bytes.clone()]))
+            .collect();
+        Ok((host, hashes))
+    }
+
+    fn patch(
+        &mut self,
+        stale: &[std::ops::Range<usize>],
+        host: &mut [u8],
+    ) -> Result<Option<Vec<std::ops::Range<u32>>>, String> {
+        if !self.patches {
+            return Ok(None);
+        }
+        let now = self.host();
+        let rows = stale.iter().map(|s| {
+            let rows = s.start / ROW..s.end.div_ceil(ROW);
+            let bytes = rows.start * ROW..(rows.end * ROW).min(now.len());
+            host[bytes.clone()].copy_from_slice(&now[bytes]);
+            rows.start as u32..rows.end as u32
+        });
+        Ok(Some(super::texcache::merged(rows.collect())))
+    }
+}
+
+/// Card #3169: a write into a page of a texture with hashes makes the rows on
+/// that page again and no other, arms that page and no other, and a write of
+/// the same bytes changes nothing. The states before name the rows since.
 #[test]
-fn a_kernel_store_drops_the_images_whose_hash_changed_at_the_next_check() {
-    use super::texcache::hash;
-    let watch = FakeWatch::default();
+fn a_write_makes_the_rows_of_its_page_again_and_no_other() {
+    let mut guest = Guest::new(&[(0x4000, 0x3000), (0x9000, 0x1800)]);
     let mut cache = TextureCache::new(1 << 20);
-    let mut guest = std::collections::HashMap::new();
-    for (n, at) in [(1u8, 0x10_0000u64), (2, 0x20_0000), (3, 0x30_0000)] {
-        guest.insert(at, vec![n; 64]);
-    }
-    let hash_of = |guest: &std::collections::HashMap<u64, Vec<u8>>, ranges: &[(u64, u64)]| {
-        Some(hash(&guest[&ranges[0].0]))
+    let first = guest.check(&mut cache, key(1));
+    guest.watch.arms.lock().unwrap().clear();
+    guest.write(0x5010, 1);
+    let second = guest.check(&mut cache, key(1));
+    assert_eq!(*guest.watch.arms.lock().unwrap(), [(0x5000, 0x1000)]);
+    assert_eq!(guest.read, [0x5000]);
+    guest.write(0xa7ff, 2);
+    let third = guest.check(&mut cache, key(1));
+    let version = |f: &Found| f.version.unwrap();
+    let rows = |new: &Found, old: &Found| {
+        let rows = new.rows_since(version(old))?;
+        Some(rows.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>())
     };
-    for (n, at) in [(1u8, 0x10_0000u64), (2, 0x20_0000)] {
-        let h = hash_of(&guest, &[(at, 64)]);
-        cache
-            .get_or_convert_hashed(&watch, key(n), &[(at, 64)], || Ok((vec![n; 16], h)))
-            .unwrap();
+    assert_eq!(rows(&second, &first), Some(vec![(16, 32)]));
+    assert_eq!(rows(&third, &second), Some(vec![(64, 72)]));
+    let both = third.rows_since(version(&first));
+    assert_eq!(both, Some(vec![16..32, 64..72]));
+    assert_eq!(third.rows_since(version(&third)), Some(vec![]));
+    assert_eq!(second.rows_since(version(&third)), None);
+
+    let same = guest.bytes[0x4000];
+    guest.write(0x4000, same);
+    let fourth = guest.check(&mut cache, key(1));
+    assert_eq!(version(&fourth), version(&third));
+    // Armed again though its bytes are the same.
+    guest.write(0x4000, same ^ 1);
+    guest.check(&mut cache, key(1));
+    // The model's write-back of an image, which no watch sees.
+    guest.bytes[0x6000] ^= 1;
+    assert_eq!(cache.invalidate(&[(0x6000, 4)]), 1);
+    guest.check(&mut cache, key(1));
+    let counts = cache.counts();
+    assert_eq!((counts.conversions, counts.patched, counts.hits), (1, 4, 1));
+
+    // Past the history nothing says which rows differ.
+    for n in 0..9 {
+        guest.write(0x5000, n);
+        guest.check(&mut cache, key(1));
     }
-    // Converted without a hash.
-    cache
-        .get_or_convert(&watch, key(3), &[(0x30_0000, 64)], || Ok(vec![3; 16]))
-        .unwrap();
-    // Another address space.
+    let last = guest.check(&mut cache, key(1));
+    assert_eq!(last.rows_since(version(&first)), None);
+}
+
+/// A page that is written while the lookup reads it again is in the log for
+/// the next one: it was armed before the read.
+#[test]
+fn a_write_while_a_stale_page_is_read_is_seen_by_the_next_lookup() {
+    struct Late(Guest, std::sync::Arc<FakeWatch>);
+    impl Source for Late {
+        fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+            let read = self.0.read(at, out);
+            if let Some((at, byte)) = self.0.late.take() {
+                self.0.bytes[at as usize] = byte;
+                self.1.write(at, 1);
+            }
+            read
+        }
+        fn convert(&mut self) -> Result<(Vec<u8>, Vec<u64>), String> {
+            self.0.convert()
+        }
+        fn patch(
+            &mut self,
+            stale: &[std::ops::Range<usize>],
+            host: &mut [u8],
+        ) -> Result<Option<Vec<std::ops::Range<u32>>>, String> {
+            self.0.patch(stale, host)
+        }
+    }
+    let ranges = [(0x4000, 0x2000)];
+    let watch = std::sync::Arc::new(FakeWatch::default());
+    let mut guest = Late(Guest::new(&ranges), watch.clone());
+    let mut cache = TextureCache::new(1 << 20);
+    let mut lookup = |guest: &mut Late| {
+        let found = cache.lookup(&*watch, key(1), &ranges, guest);
+        found.unwrap().host
+    };
+    lookup(&mut guest);
+    // The write that logs the page puts back the byte that is there, so that
+    // the late one alone changes the page.
+    watch.write(0x4100, 1);
+    guest.0.late = Some((0x4200, 0xa5));
+    lookup(&mut guest);
+    assert!(lookup(&mut guest)[..] == guest.0.host());
+}
+
+/// GD14 (GZ16): after a store by address, which the watch does not see, the
+/// lookup of an image reads all its pages and compares their hashes: the rows
+/// of a changed one are made again. It is so in each address space, as two of
+/// them can map one page, and an image that no lookup takes is not read. An
+/// image without hashes is converted, and a spent check reads nothing.
+#[test]
+fn a_store_by_address_is_seen_by_the_next_lookup_of_each_image() {
+    let mut guest = Guest::new(&[(0x4000, 0x3000)]);
+    let mut cache = TextureCache::new(1 << 20);
     let other = Key {
         context: 8,
-        descriptor: [9; 24],
+        ..key(1)
     };
-    cache
-        .get_or_convert(&watch, other, &[(0x40_0000, 64)], || Ok(vec![9; 16]))
-        .unwrap();
-    let mut reads = 0;
-    assert_eq!(
-        cache.check(7, |_| {
-            reads += 1;
-            None
-        }),
-        0
-    );
-    assert_eq!(reads, 0, "nothing suspect, nothing read");
-
-    // The kernel changes the first texture's bytes behind the watch.
-    guest.get_mut(&0x10_0000).unwrap()[5] ^= 0xff;
-    assert_eq!(cache.suspect(7), 3);
-    let dropped = cache.check(7, |ranges| {
-        reads += 1;
-        hash_of(&guest, ranges)
-    });
-    assert_eq!(dropped, 2, "the changed one and the one without a hash");
-    assert_eq!(reads, 2, "the image without a hash is not read");
-    assert_eq!(cache.len(), 2, "the unchanged one and the other space's");
-    assert_eq!((cache.counts().checked, cache.counts().changed), (3, 2));
-    // The check is spent: a second one reads nothing.
-    assert_eq!(cache.check(7, |_| panic!("read again")), 0);
-    // The unchanged image is still a hit.
     let mut runs = 0;
+    for k in [key(1), other, key(3)] {
+        guest.check(&mut cache, k);
+    }
+    let whole = [(0x9000, 0x1000)];
     cache
-        .get_or_convert(
-            &watch,
-            key(2),
-            &[(0x20_0000, 64)],
-            converted(&mut runs, 0, 16),
-        )
+        .get_or_convert(&guest.watch, key(2), &whole, converted(&mut runs, 1, 8))
         .unwrap();
-    assert_eq!(cache.counts().hits, 1);
+    guest.bytes[0x5800] ^= 0xff;
+    cache.suspect();
+    for k in [key(1), other] {
+        guest.check(&mut cache, k);
+        assert_eq!(guest.read, [0x4000, 0x5000, 0x6000]);
+        guest.check(&mut cache, k);
+        assert!(guest.read.is_empty(), "a spent check");
+    }
+    let image = cache
+        .get_or_convert(&guest.watch, key(2), &whole, converted(&mut runs, 2, 8))
+        .unwrap();
+    assert_eq!(&image.host[..], [2; 8]);
+    let counts = cache.counts();
+    assert_eq!((counts.checked, counts.changed), (3, 3));
+    assert_eq!((counts.conversions, counts.patched), (5, 2));
+    // The third image was under suspicion all the time.
+    guest.check(&mut cache, key(3));
+    assert_eq!(cache.counts().checked, 4);
+
+    // Nothing changed: a hit, and the rows are not made again.
+    cache.suspect();
+    let hits = cache.counts().hits;
+    guest.check(&mut cache, key(1));
+    assert_eq!((cache.counts().hits, cache.counts().changed), (hits + 1, 4));
+}
+
+/// A texture whose rows are not made alone is converted whole at a write.
+#[test]
+fn a_texture_that_cannot_be_patched_is_converted_whole() {
+    let mut guest = Guest::new(&[(0x4000, 0x3000)]);
+    guest.patches = false;
+    let mut cache = TextureCache::new(1 << 20);
+    let first = guest.check(&mut cache, key(1));
+    guest.write(0x4000, 0xff);
+    let second = guest.check(&mut cache, key(1));
+    assert_eq!(second.rows_since(first.version.unwrap()), None);
+    assert_eq!(cache.counts().conversions, 2);
+    // A reset drops all, and gives no version a second time.
+    guest.bytes[0x4000] = 0;
+    cache.clear();
+    let third = guest.check(&mut cache, key(1));
+    assert!(third.version > second.version);
 }
 
 /// GZ16: the model's write-back of a kernel's storage image drops every
@@ -365,13 +541,12 @@ fn the_cost_of_the_hash_of_gd14() {
 /// the bits the walk masks off (bits 47 to 40, the context number) name
 /// the same tables. The cache keys and the bind of the walker take the
 /// base as `UserVm::ttb0` gives it, so the two words are one address
-/// space: one image, a write seen through either, a kernel's store through
-/// one suspected through the other, and no drop of the walker's cache.
+/// space: one image, a write seen through either, and no drop of the walker's
+/// cache.
 #[test]
 fn two_words_of_one_table_base_are_one_entry_of_the_cache() {
     use vm_memory::{Bytes, GuestAddress};
 
-    use super::texcache::hash;
     use super::uat::{PAGE, UserVm};
     use crate::GuestMemory;
 
@@ -393,29 +568,36 @@ fn two_words_of_one_table_base_are_one_entry_of_the_cache() {
     let watch = FakeWatch::default();
     let mut cache = TextureCache::new(1 << 20);
     let descriptor = [4; 24];
-    let read = |memory: &GuestMemory, ranges: &[(u64, u64)]| {
-        let mut bytes = vec![0u8; ranges[0].1 as usize];
-        memory
-            .read_slice(&mut bytes, GuestAddress(ranges[0].0))
-            .unwrap();
-        bytes
-    };
+    struct Bytes64<'a>(&'a GuestMemory);
+    impl Source for Bytes64<'_> {
+        fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+            self.0.read_slice(out, GuestAddress(at)).is_ok()
+        }
+        fn convert(&mut self) -> Result<(Vec<u8>, Vec<u64>), String> {
+            let mut bytes = vec![0u8; 64];
+            assert!(self.read(RAM + 4 * PAGE, &mut bytes));
+            let h = hash(&bytes);
+            Ok((bytes, vec![h]))
+        }
+        fn patch(
+            &mut self,
+            _: &[std::ops::Range<usize>],
+            _: &mut [u8],
+        ) -> Result<Option<Vec<std::ops::Range<u32>>>, String> {
+            Ok(None)
+        }
+    }
     let lookup = |cache: &mut TextureCache, users: &mut UserVm| {
         let context = users.ttb0(SLOT).unwrap();
         let ranges = [(users.translate(SLOT, VA).unwrap(), 64)];
-        let bytes = read(&memory, &ranges);
+        let key = Key {
+            context,
+            descriptor,
+        };
         let image = cache
-            .get_or_convert_hashed(
-                &watch,
-                Key {
-                    context,
-                    descriptor,
-                },
-                &ranges,
-                || Ok((bytes.clone(), Some(hash(&bytes)))),
-            )
+            .lookup(&watch, key, &ranges, &mut Bytes64(&memory))
             .unwrap();
-        (context, image[0])
+        (context, image.host[0])
     };
 
     put(a, context_word);
@@ -446,16 +628,10 @@ fn two_words_of_one_table_base_are_one_entry_of_the_cache() {
     assert_eq!(lookup(&mut cache, &mut users), (through_a, 2));
     assert_eq!(cache.len(), 1);
 
-    // A kernel's store behind the watch, suspected through `b` and
-    // checked and looked up through `a`.
+    // A kernel's store behind the watch, looked up through `a`.
     memory.write_slice(&[3; 64], GuestAddress(tex)).unwrap();
-    put(b, context_word);
-    assert_eq!(cache.suspect(users.ttb0(SLOT).unwrap()), 1);
+    cache.suspect();
     put(a, context_word);
-    let dropped = cache.check(users.ttb0(SLOT).unwrap(), |ranges| {
-        Some(hash(&read(&memory, ranges)))
-    });
-    assert_eq!(dropped, 1);
     assert_eq!(lookup(&mut cache, &mut users), (through_a, 3));
     assert_eq!(cache.len(), 1);
 }
