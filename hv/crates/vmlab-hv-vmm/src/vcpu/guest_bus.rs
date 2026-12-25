@@ -1069,6 +1069,10 @@ impl Memory for GuestBus {
     }
 
     fn watch_code(&mut self, address: u64) -> Option<u32> {
+        self.watch_new_code(address).map(|(word, _)| word)
+    }
+
+    fn watch_new_code(&mut self, address: u64) -> Option<(u32, bool)> {
         if !self.shared.direct {
             return None;
         }
@@ -1080,7 +1084,7 @@ impl Memory for GuestBus {
         let _watching = shared.watching.lock();
         let now = word.load(Ordering::SeqCst);
         if now & WATCH_CODE != 0 {
-            return Some(now);
+            return Some((now, false));
         }
         // Only a translator makes an even word odd, and it holds the mutex.
         // The GPU model sets its own bit at any time, so the bit is or-ed in.
@@ -1088,7 +1092,7 @@ impl Memory for GuestBus {
         if shared.serialize {
             barrier();
         }
-        Some(odd)
+        Some((odd, true))
     }
 
     fn watch_holds(&self, address: u64, word: u32) -> bool {

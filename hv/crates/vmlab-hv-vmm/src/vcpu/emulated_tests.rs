@@ -1570,25 +1570,84 @@ fn orr64(rd: u32, rn: u32, rm: u32, shift: u32) -> u32 {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
-    run_stored_code(1, false);
+    run_stored_code(Stored::new(1));
 }
 
 /// The same with seven runners, the eight CPUs of macos-m1 (card #3131, I1).
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn seven_cpus_in_chained_code_run_the_code_that_another_cpu_stored() {
-    run_stored_code(7, false);
+    run_stored_code(Stored::new(7));
 }
 
 /// The same with one store of blocks for the eight CPUs (card #3145, I1).
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn seven_cpus_that_share_their_blocks_run_the_code_that_another_cpu_stored() {
-    run_stored_code(7, true);
+    run_stored_code(Stored {
+        region: Some(64 << 20),
+        ..Stored::new(7)
+    });
+}
+
+/// The same with a region that is much too small, so that parts of it are
+/// dropped all the time (card #3146, D1 to D5). Each is overwritten before it
+/// is used again.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn seven_cpus_with_a_small_shared_region_run_the_code_that_another_cpu_stored() {
+    run_stored_code(Stored {
+        region: Some(1 << 20),
+        ..Stored::new(7)
+    });
+}
+
+/// Two CPUs compile, each a function of its own, in one page, and a third one
+/// writes both functions and then stores into the page without a pause
+/// (card #3146, I8). The page is new again after each store that ended its
+/// code, and only the CPU that finds it new tells the others.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn two_cpus_compile_in_a_new_page_while_a_third_one_stores_into_it() {
+    run_stored_code(Stored {
+        region: Some(1 << 20),
+        apart: true,
+        ..Stored::new(2)
+    });
+}
+
+/// How `run_stored_code` runs.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+struct Stored {
+    runners: usize,
+    /// The CPUs share a region of so many bytes.
+    region: Option<usize>,
+    /// Each runner has a function of its own in the page, and the writer
+    /// stores into the page while it waits for them.
+    apart: bool,
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn run_stored_code(runners: usize, share: bool) {
+impl Stored {
+    fn new(runners: usize) -> Self {
+        Self {
+            runners,
+            region: None,
+            apart: false,
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn run_stored_code(how: Stored) {
+    let Stored {
+        runners,
+        region,
+        apart,
+    } = how;
+    // Where the function of the runner `id`, from 1 on, is in the page.
+    let place = |id: usize| if apart { 0x100 * (id as u64 - 1) } else { 0 };
+    const BESIDE: u64 = 0x800;
     const WRITER: u64 = RAM + 0x10_0000;
     const RUNNER: u64 = RAM + 0x11_0000;
     const FUNCTION: u64 = RAM + 0x12_0000;
@@ -1604,13 +1663,19 @@ fn run_stored_code(runners: usize, share: bool) {
         asm::add(3, 3, 1), // the next round
         and_low16(7, 3),
         orr64(8, 6, 7, 5), // movz x1, #round
-        str32(8, 4, 0),    // into the function
-        str64(3, 10),      // publish the round
     ];
+    // Into the functions, and publish the round.
+    let functions = if apart { runners } else { 1 };
+    writer.extend((1..=functions).map(|id| str32(8, 4, place(id) as u32)));
+    writer.push(str64(3, 10));
     for runner in 0..runners as u32 {
         // Wait for its acknowledgement, 64 bytes from the one before.
+        let wait = writer.len() as i32;
+        if apart {
+            writer.push(str64(3, 15));
+        }
         writer.extend([ldr64(9, 11) | (runner * 8) << 10, cmp64(9, 3)]);
-        writer.push(b_cond(true, -2));
+        writer.push(b_cond(true, wait - writer.len() as i32));
     }
     writer.push(cmp64(3, 14));
     writer.push(b_cond(true, -(writer.len() as i32)));
@@ -1630,19 +1695,21 @@ fn run_stored_code(runners: usize, share: bool) {
         asm::hvc(0),         // 11
         asm::hvc(1),         // 12
     ];
-    for (at, words) in [
-        (WRITER, &writer[..]),
-        (RUNNER, &runner[..]),
-        (FUNCTION, &[asm::movz(1, 0, 0), asm::RET][..]),
-    ] {
+    let function = [asm::movz(1, 0, 0), asm::RET];
+    let mut programs = vec![(WRITER, &writer[..]), (RUNNER, &runner[..])];
+    programs.extend((1..=functions).map(|id| (FUNCTION + place(id), &function[..])));
+    for (at, words) in programs {
         memory
             .write_slice(&asm::bytes(words), GuestAddress(at))
             .unwrap();
     }
     let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(runners + 1));
-    let store = share.then(|| {
+    let store = region.map(|bytes| {
         let mapping = vmlab_hv_tcg::Memory::host_mapping(&bus).unwrap();
-        vmlab_hv_tcg_aarch64::exec::SharedCode::new(64 << 20, runners + 1, mapping).unwrap()
+        let store =
+            vmlab_hv_tcg_aarch64::exec::SharedCode::new(bytes, runners + 1, mapping).unwrap();
+        store.poison_parts();
+        store
     });
     // A CPU that stops ends the other: the writer waits for an
     // acknowledgement that a runner that stopped does not give.
@@ -1656,8 +1723,9 @@ fn run_stored_code(runners: usize, share: bool) {
             let store = store.clone();
             std::thread::spawn(move || {
                 let mut state = State::reset(start);
-                state.set_x(2, FUNCTION);
+                state.set_x(2, FUNCTION + place(id.max(1)));
                 state.set_x(4, FUNCTION);
+                state.set_x(15, FUNCTION + BESIDE);
                 state.set_x(6, u64::from(asm::movz(1, 0, 0)));
                 state.set_x(10, DATA);
                 state.set_x(11, DATA + 0x40 * id.max(1) as u64);
@@ -1707,13 +1775,18 @@ fn run_stored_code(runners: usize, share: bool) {
         assert_eq!((*stop, *round), (Some(0), rounds), "{counts:?}");
         // The loops ran as compiled code that chains.
         assert!(counts.chained + counts.jump_hits > rounds, "{counts:?}");
-        assert_eq!(counts.shared.on, share);
+        assert_eq!(counts.shared.on, region.is_some());
         // A store ends one page, and none of them the whole cache.
         if vmlab_hv_tcg_aarch64::exec::pages_from_environment() {
             assert_eq!(counts.epochs_whole, 0, "{counts:?}");
         }
     }
     assert_eq!(results[0].0, Some(0));
+    if region == Some(1 << 20) {
+        let shared = results.iter().map(|result| result.3.shared);
+        let dropped = shared.map(|shared| shared.dropped).max();
+        assert!(dropped > Some(10), "{dropped:?} parts dropped");
+    }
 }
 
 /// `LDADD Xs, Xt, [Xn]`.

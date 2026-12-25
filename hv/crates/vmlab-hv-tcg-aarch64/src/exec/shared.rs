@@ -7,8 +7,9 @@
 //! lock and seven slots. A slot is empty, holds the address of a record, or
 //! holds the claim of a vCPU that compiles the block now. The key of a block
 //! is its physical address, its `Context` and its class (`Class`). A record
-//! does not change after it is in the table, and stays allocated until the
-//! store is emptied, also when a newer record of its key took its slot.
+//! does not change after it is in the table. It stays allocated until the part
+//! of the region that it belongs to is free again, also when a newer record of
+//! its key took its slot.
 //!
 //! **Who compiles.** A vCPU that finds no record claims the key under the
 //! lock of its bucket (W1), compiles with no lock held into a part of the
@@ -31,28 +32,52 @@
 //! another vCPU's write has made the word even just before and has not named
 //! the page or posted its mail yet (review of #3131, D2).
 //!
-//! **Full.** When the region or the store is full, one vCPU stops the others
-//! at a quiet point, empties both, and lets them go on (`Cpu::empty_shared`).
+//! **Full** (macos-m1 card #3146, D1 to D5). The region has parts, and a
+//! record belongs to the part that has its code. When few parts are free, or
+//! the records take too much, a vCPU drops the part written longest ago
+//! (`SharedCode::cut`): it takes the records out of the table, makes the code
+//! one of an older generation, and moves `Signals::drops`. Nobody stops. The
+//! part is free for new code when every vCPU has passed a quiet point after
+//! that (`SharedCode::left`), and its records are freed then.
+//!
 //! A quiet point is a place where a vCPU holds no address of a record or of
-//! code: the head of the loop, a wait for a claim, and everywhere outside
-//! `Cpu::run`. A vCPU inside a device access is not at one: the access
-//! returns into its block. A vCPU takes its mail while it waits here too.
-//! After it was stopped, it starts its view of the region, its jump cache and
-//! its blocks of one instruction again (`Cpu::renew_shared`).
+//! code: the head of the loop, a wait for a claim or for a free part, and
+//! everywhere outside `Cpu::run`. A vCPU that sees `drops` move there empties
+//! its jump cache and writes the number that it saw into its `Place`
+//! (`Cpu::pass_shared`). That is the mail of D1.
+//!
+//! A vCPU that waits inside a block, for a device or for the others to take
+//! its mail, is not at a quiet point: the wait returns into the block. It
+//! names the part of that block (`SharedCode::keep_part`), and only that part
+//! waits for it. When it comes back and `drops` moved, its jump cache can lead
+//! into a part that has new code, so it is emptied before the block goes on
+//! (`Env::came_back`).
+//!
+//! Bytes of a part that is used again can be in a CPU that read them ahead.
+//! So each record of such a part has a number, and a vCPU that takes one with
+//! a higher number than at its last serializing instruction runs one first
+//! (`Member::take`).
+//!
+//! **Emptied.** A restore and a reset empty the store while no vCPU runs
+//! (`SharedCode::empty_idle`, I9). A vCPU that wants to run meanwhile waits
+//! (`Cpu::park`), and starts its view of the region again.
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
 use super::*;
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell, UnsafeCell};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const SLOTS: usize = 7;
-/// The word of a bucket: its lock, and that a key whose bucket this is can
-/// be in the next bucket.
+/// The word of a bucket: its lock, and above it the count of the keys that
+/// found no slot here and are in a bucket after it. A count and no mark: a
+/// mark would stay when the key goes, and with each drop more lookups would
+/// read more buckets.
 const LOCKED: u64 = 1;
-const OVERFLOW: u64 = 2;
+const OVER: u64 = 2;
 /// A slot: the low bits hold the address of a record, which is aligned to 16,
 /// or a claim, the number of the vCPU above `CLAIM`. The high bits hold a tag
 /// of the key, which is never zero.
@@ -113,25 +138,74 @@ impl Key {
     }
 }
 
+/// `Compiled::part` of a block that is in no part of a shared region.
+pub(super) const NO_PART: u32 = u32::MAX;
+/// `Place::passed` of a vCPU that holds no address.
+const IDLE: u64 = u64::MAX;
+
 /// What the store has of one vCPU, on cache lines of its own.
-#[derive(Default)]
 #[repr(align(128))]
 struct Place {
-    /// The vCPU can hold addresses of records and of code.
-    busy: AtomicBool,
+    /// `IDLE`, or the vCPU can hold addresses of records and of code: those
+    /// of the parts that were in use when this many were dropped.
+    passed: AtomicU64,
+    /// Not 0: the vCPU waits inside a block, and holds only what is of the
+    /// part with this number less 1 (`keep_part`).
+    kept: AtomicU64,
     /// The key of its claim, as `Key::phys` and `Key::rest`. It writes them
     /// under the lock of the bucket of the claim.
     claim: [AtomicU64; 2],
     /// Its compiled code, for a kick.
     seat: Mutex<Option<Arc<jit::seat::Seat>>>,
-    /// The records that it published since the store was emptied.
-    records: Mutex<Vec<BlockBox>>,
 }
 
-/// The records that are freed at each publish of one, of those that an
-/// emptying took: freeing them all at once would hold the vCPU for longer
-/// than a guest lets a lock be held (card #2923).
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            passed: AtomicU64::new(IDLE),
+            kept: AtomicU64::new(0),
+            claim: Default::default(),
+            seat: Mutex::default(),
+        }
+    }
+}
+
+impl Place {
+    fn is_busy(&self) -> bool {
+        self.passed.load(Ordering::SeqCst) != IDLE
+    }
+}
+
+/// What every vCPU reads before each run, and few write.
+#[derive(Default)]
+#[repr(align(128))]
+struct Signals {
+    /// The store is being emptied.
+    stopping: AtomicBool,
+    /// Moves at each emptying.
+    generation: AtomicU64,
+    /// The parts that were dropped, ever.
+    drops: AtomicU64,
+}
+
+/// The parts of the region that are not free and that no vCPU writes.
+#[derive(Default)]
+struct Parts {
+    /// Those that are in use, the one written longest ago first.
+    filled: VecDeque<usize>,
+    /// Those that a vCPU drops now.
+    cutting: usize,
+    /// Those that were dropped, with the number of the drop: free when every
+    /// vCPU left them.
+    dropped: Vec<(usize, u64)>,
+}
+
+/// The records that are freed at each publish of one, of those whose part is
+/// free: freeing them all at once would hold the vCPU for longer than a guest
+/// lets a lock be held (card #2923).
 const FREED: usize = 4;
+/// The free parts that the vCPUs keep, for each vCPU (D1).
+const SPARE_PARTS: usize = 2;
 
 /// The shards of the set of blocks that were compiled.
 const SHARDS: usize = 64;
@@ -144,15 +218,25 @@ pub struct SharedCode {
     /// Replaced only while no vCPU is busy (`empty`).
     table: UnsafeCell<Box<[Bucket]>>,
     cpus: Box<[Place]>,
-    /// A vCPU stops the others to empty the store.
-    stopping: AtomicBool,
-    /// Moves at each emptying.
-    generation: AtomicU64,
+    signals: Signals,
+    parts: Mutex<Parts>,
+    /// The records of each part.
+    records: Box<[Mutex<Vec<BlockBox>>]>,
+    /// The blocks that went into parts that were used before (`Member::take`).
+    renewed: AtomicU64,
+    /// Overwrite each part before it is used again (`poison_parts`).
+    poison: AtomicBool,
+    /// Do not wait until the vCPUs left a dropped part: the defect that the
+    /// tests of D2 must see.
+    #[cfg(test)]
+    no_wait: AtomicBool,
     entries: AtomicUsize,
     bytes: AtomicUsize,
     /// The bounds of `entries` and of `bytes`.
     most_entries: usize,
     most_bytes: usize,
+    /// The bound of the records of one part.
+    part_entries: usize,
     classes: Mutex<Vec<Class>>,
     retired: Mutex<Vec<BlockBox>>,
     /// A digest of each block that was compiled, with its words: for the
@@ -162,8 +246,9 @@ pub struct SharedCode {
 }
 
 // SAFETY: the table is read by busy vCPUs and replaced only while none is
-// (`empty`). A record is not written after it is in the table. Everything else
-// is atomic or behind a lock.
+// (`empty`). A record is not written after it is in the table, and is freed
+// when no vCPU can hold its address (`left`). Everything else is atomic or
+// behind a lock.
 unsafe impl Send for SharedCode {}
 // SAFETY: as above.
 unsafe impl Sync for SharedCode {}
@@ -229,6 +314,8 @@ pub(super) struct Claim<'a> {
     store: &'a SharedCode,
     cpu: usize,
     home: usize,
+    /// The bucket of `slot`.
+    at: usize,
     tag: u64,
     slot: &'a AtomicU64,
     /// The slot had a block of older code.
@@ -246,7 +333,7 @@ impl<'a> Claim<'a> {
         if !self.stale {
             store.entries.fetch_add(1, Ordering::Relaxed);
         }
-        lock(&store.cpus[self.cpu].records).push(record);
+        lock(&store.records[record.part as usize]).push(record);
         {
             // The lock: who holds it reads the key of a claim.
             let _bucket = store.lock_bucket(self.home);
@@ -261,8 +348,8 @@ impl<'a> Claim<'a> {
             retired.shrink_to_fit();
         }
         drop(retired);
-        // SAFETY: the record is in `records`, which are kept until the store
-        // is emptied, and its allocation does not move.
+        // SAFETY: the record is in `records`, which keep it until its part is
+        // dropped and this vCPU passed a quiet point. It does not move.
         unsafe { &*at }
     }
 }
@@ -270,7 +357,7 @@ impl<'a> Claim<'a> {
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         let _bucket = self.store.lock_bucket(self.home);
-        self.slot.store(0, Ordering::Release);
+        self.store.clear_slot(self.slot, self.home, self.at);
         if self.stale {
             self.store.entries.fetch_sub(1, Ordering::Relaxed);
         }
@@ -294,15 +381,28 @@ impl SharedCode {
         // A block has about 600 bytes of code, so half of the slots of a
         // full region are used at most.
         let count = (code.capacity() / 2048).next_power_of_two().max(16);
+        let most_entries = count * SLOTS / 2;
         Ok(Arc::new(Self {
             memory,
             table: UnsafeCell::new(buckets(count)),
             cpus: (0..cpus).map(|_| Place::default()).collect(),
-            stopping: AtomicBool::new(false),
-            generation: AtomicU64::new(1),
+            signals: Signals {
+                generation: AtomicU64::new(1),
+                ..Signals::default()
+            },
+            parts: Mutex::default(),
+            records: (0..code.parts()).map(|_| Mutex::default()).collect(),
+            renewed: AtomicU64::new(0),
+            poison: AtomicBool::new(false),
+            #[cfg(test)]
+            no_wait: AtomicBool::new(false),
             entries: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
-            most_entries: count * SLOTS / 2,
+            most_entries,
+            // The parts that the vCPUs write into cannot be dropped. There are
+            // 8 parts for each vCPU at least, so with this bound those hold a
+            // quarter of `most_entries` at most.
+            part_entries: (2 * most_entries / code.parts()).max(1),
             most_bytes: code.capacity() + code.capacity() / 8,
             classes: Mutex::default(),
             retired: Mutex::default(),
@@ -315,6 +415,12 @@ impl SharedCode {
     /// The bytes of the region.
     pub fn capacity(&self) -> usize {
         self.code.capacity()
+    }
+
+    /// Overwrite each part of the region with `int3` before it is used again:
+    /// a vCPU that still runs code of a dropped part dies there. For checks.
+    pub fn poison_parts(&self) {
+        self.poison.store(true, Ordering::Relaxed);
     }
 
     fn buckets(&self) -> &[Bucket] {
@@ -337,7 +443,7 @@ impl SharedCode {
 
     /// The slots that a key of the bucket `home` can be in, with the number
     /// of the bucket of each.
-    fn chain(&self, home: usize) -> impl Iterator<Item = &AtomicU64> {
+    fn chain(&self, home: usize) -> impl Iterator<Item = (usize, &AtomicU64)> {
         let buckets = self.buckets();
         let mut next = Some(home);
         std::iter::from_fn(move || {
@@ -345,12 +451,24 @@ impl SharedCode {
             let bucket = &buckets[at];
             // Before the slots: a key that went over is seen, or the lookup
             // came before it.
-            let over = bucket.word.load(Ordering::Acquire) & OVERFLOW != 0;
+            let over = bucket.word.load(Ordering::Acquire) >= OVER;
             let after = (at + 1) & (buckets.len() - 1);
             next = (over && after != home).then_some(after);
-            Some(bucket.slots.iter())
+            Some(bucket.slots.iter().map(move |slot| (at, slot)))
         })
         .flatten()
+    }
+
+    /// Empty `slot` of the bucket `at`, which a key of the bucket `home` has.
+    /// The caller holds the lock of `home`.
+    fn clear_slot(&self, slot: &AtomicU64, home: usize, at: usize) {
+        slot.store(0, Ordering::Release);
+        let buckets = self.buckets();
+        let mut over = home;
+        while over != at {
+            buckets[over].word.fetch_sub(OVER, Ordering::Release);
+            over = (over + 1) & (buckets.len() - 1);
+        }
     }
 
     /// The record in a slot that has the value `value` with the tag `tag`.
@@ -362,8 +480,8 @@ impl SharedCode {
             return None;
         }
         // SAFETY: a slot without `CLAIM` and with a tag has the address of a
-        // whole record, which lives until the store is emptied, and that
-        // waits for the caller.
+        // whole record, which lives until every busy vCPU passed a quiet point
+        // after it left the table.
         Some(unsafe { &*((value & ADDRESS) as *const Compiled) })
     }
 
@@ -374,7 +492,7 @@ impl SharedCode {
         let tag = Key::tag(hash);
         self.chain(hash as usize & (self.buckets().len() - 1))
             // SAFETY: the vCPU that looks is busy.
-            .filter_map(|slot| unsafe { self.record(slot.load(Ordering::Acquire), tag) })
+            .filter_map(|(_, slot)| unsafe { self.record(slot.load(Ordering::Acquire), tag) })
             .find(|block| Key::of(block) == *key)
     }
 
@@ -391,7 +509,7 @@ impl SharedCode {
         let home = hash as usize & (self.buckets().len() - 1);
         let _bucket = self.lock_bucket(home);
         let mut old = None;
-        for slot in self.chain(home) {
+        for (at, slot) in self.chain(home) {
             let value = slot.load(Ordering::Acquire);
             if value >> TAG_SHIFT != tag {
                 continue;
@@ -415,7 +533,7 @@ impl SharedCode {
                 if current(block) {
                     return Claimed::Ready;
                 }
-                old = Some(slot);
+                old = Some((at, slot));
                 break;
             }
         }
@@ -423,10 +541,10 @@ impl SharedCode {
         mine[0].store(key.phys, Ordering::Relaxed);
         mine[1].store(key.rest(), Ordering::Relaxed);
         let value = tag << TAG_SHIFT | (cpu as u64) << 1 | CLAIM;
-        let slot = match old {
-            Some(slot) => {
+        let (at, slot) = match old {
+            Some((at, slot)) => {
                 slot.store(value, Ordering::Release);
-                slot
+                (at, slot)
             }
             None => self.free_slot(home, value),
         };
@@ -434,14 +552,17 @@ impl SharedCode {
             store: self,
             cpu,
             home,
+            at,
             tag,
             slot,
             stale: old.is_some(),
         })
     }
 
-    /// Put `value` into the first free slot for a key of the bucket `home`.
-    fn free_slot(&self, home: usize, value: u64) -> &AtomicU64 {
+    /// Put `value` into the first free slot for a key of the bucket `home`:
+    /// the number of its bucket, and the slot. The caller holds the lock of
+    /// `home`.
+    fn free_slot(&self, home: usize, value: u64) -> (usize, &AtomicU64) {
         let buckets = self.buckets();
         let mut at = home;
         loop {
@@ -452,11 +573,11 @@ impl SharedCode {
                         .compare_exchange(0, value, Ordering::AcqRel, Ordering::Relaxed)
                         .is_ok()
                 {
-                    return slot;
+                    return (at, slot);
                 }
             }
-            // `most_entries` leaves half of the slots free.
-            buckets[at].word.fetch_or(OVERFLOW, Ordering::Release);
+            // `most_entries` leaves about half of the slots free.
+            buckets[at].word.fetch_add(OVER, Ordering::Release);
             at = (at + 1) & (buckets.len() - 1);
         }
     }
@@ -489,23 +610,66 @@ impl SharedCode {
         new
     }
 
-    /// Whether a vCPU stops the others.
+    /// Whether the store is being emptied.
     #[inline(always)]
     pub(super) fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::Relaxed)
+        self.signals.stopping.load(Ordering::Relaxed)
     }
 
-    fn others_busy(&self, cpu: Option<usize>) -> bool {
+    /// The parts that were dropped, ever.
+    #[inline(always)]
+    fn drops(&self) -> u64 {
+        self.signals.drops.load(Ordering::Acquire)
+    }
+
+    /// The vCPU `cpu` waits inside a block of the part `part`, or outside of
+    /// all blocks: until `keep_all` it uses no other record and no other code
+    /// (D4).
+    pub(super) fn keep_part(&self, cpu: usize, part: Option<u32>) {
+        let kept = u64::from(part.unwrap_or(NO_PART)) + 1;
+        self.cpus[cpu].kept.store(kept, Ordering::SeqCst);
+    }
+
+    /// The wait of `keep_part` is over. Whether parts were dropped since the
+    /// vCPU passed its last quiet point: its jump cache can lead into one that
+    /// has other code now. It says that it holds everything again before it
+    /// looks at `drops`, and the one that drops moves `drops` before it looks
+    /// at the vCPUs: one of the two sees the other.
+    pub(super) fn keep_all(&self, cpu: usize) -> bool {
+        let place = &self.cpus[cpu];
+        place.kept.store(0, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        self.drops() != place.passed.load(Ordering::Relaxed)
+    }
+
+    /// Whether the vCPU of `place` can hold nothing of the part `part`, which
+    /// the drop number `drop` dropped (D2).
+    fn has_left(place: &Place, part: usize, drop: u64) -> bool {
+        // `IDLE` is above every number.
+        if place.passed.load(Ordering::SeqCst) >= drop {
+            return true;
+        }
+        let kept = place.kept.load(Ordering::SeqCst);
+        kept != 0 && kept != part as u64 + 1
+    }
+
+    /// Whether every vCPU left the part `part` after the drop `drop`.
+    fn left(&self, part: usize, drop: u64) -> bool {
+        #[cfg(test)]
+        if self.no_wait.load(Ordering::Relaxed) {
+            return true;
+        }
         self.cpus
             .iter()
-            .enumerate()
-            .any(|(id, place)| Some(id) != cpu && place.busy.load(Ordering::SeqCst))
+            .all(|place| Self::has_left(place, part, drop))
     }
 
-    fn kick_busy(&self, cpu: usize) {
-        for (id, place) in self.cpus.iter().enumerate() {
-            if id != cpu
-                && place.busy.load(Ordering::SeqCst)
+    /// Kick the vCPUs that a dropped part waits for.
+    fn kick_late(&self) {
+        let parts = lock(&self.parts);
+        for place in &self.cpus {
+            let late = |&(part, drop): &(usize, u64)| !Self::has_left(place, part, drop);
+            if parts.dropped.iter().any(late)
                 && let Some(seat) = &*lock(&place.seat)
             {
                 seat.kick();
@@ -513,44 +677,127 @@ impl SharedCode {
         }
     }
 
+    /// A vCPU writes no more into the part `part`.
+    fn fill(&self, part: usize) {
+        lock(&self.parts).filled.push_back(part);
+    }
+
+    /// Give back the dropped parts that every vCPU left.
+    fn reclaim(&self) {
+        let mut parts = lock(&self.parts);
+        let mut at = 0;
+        while let Some(&(part, drop)) = parts.dropped.get(at) {
+            if !self.left(part, drop) {
+                at += 1;
+                continue;
+            }
+            parts.dropped.swap_remove(at);
+            let mut records = std::mem::take(&mut *lock(&self.records[part]));
+            lock(&self.retired).append(&mut records);
+            // SAFETY: no vCPU holds anything of the part (`left`), and the one
+            // that wrote it closed it before it was dropped.
+            unsafe { self.code.give(part, self.poison.load(Ordering::Relaxed)) };
+        }
+    }
+
+    /// Drop the part written longest ago when fewer parts are free than the
+    /// vCPUs may need, or when the store has too many records (D1). Whether
+    /// one was dropped.
+    fn drop_oldest(&self) -> bool {
+        let part = {
+            let mut parts = lock(&self.parts);
+            let spare = self.code.free_parts() + parts.dropped.len() + parts.cutting;
+            if spare >= SPARE_PARTS * self.cpus.len() && !self.is_full() {
+                return false;
+            }
+            let Some(part) = parts.filled.pop_front() else {
+                return false;
+            };
+            parts.cutting += 1;
+            part
+        };
+        self.cut(part);
+        true
+    }
+
+    /// Take the blocks of the part `part` out of the table and make its code
+    /// one of an older generation. The part is not free yet (`reclaim`).
+    fn cut(&self, part: usize) {
+        let mut bytes = 0;
+        {
+            // Nobody else wants the list now: the part is filled.
+            let records = lock(&self.records[part]);
+            for record in records.iter() {
+                bytes += record.heap_bytes();
+                self.unlist(record);
+            }
+        }
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
+        self.code.drop_code(part);
+        // After all of that: a vCPU that sees the number move finds nothing
+        // of the part any more.
+        let drop = self.signals.drops.fetch_add(1, Ordering::SeqCst) + 1;
+        fence(Ordering::SeqCst);
+        let mut parts = lock(&self.parts);
+        parts.cutting -= 1;
+        parts.dropped.push((part, drop));
+    }
+
+    /// Take `record` out of the table, unless a newer one has its slot.
+    fn unlist(&self, record: &Compiled) {
+        let hash = Key::of(record).hash();
+        let home = hash as usize & (self.buckets().len() - 1);
+        let value = Key::tag(hash) << TAG_SHIFT | &raw const *record as u64;
+        let _bucket = self.lock_bucket(home);
+        let found = self
+            .chain(home)
+            .find(|(_, slot)| slot.load(Ordering::Acquire) == value);
+        if let Some((at, slot)) = found {
+            self.clear_slot(slot, home, at);
+            self.entries.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     /// Drop every record and all code.
     ///
     /// # Safety
-    /// `stopping` is set by the caller, and no other vCPU is busy. The caller
-    /// holds no address of a record or of code.
+    /// `stopping` is set by the caller, and no vCPU is busy.
     unsafe fn empty(&self) {
         let count = self.buckets().len();
         // SAFETY: nothing reads the table (the caller's promise): a vCPU
         // reads it only while it is busy.
         unsafe { *self.table.get() = buckets(count) };
         let mut retired = lock(&self.retired);
-        for place in &self.cpus {
-            retired.append(&mut lock(&place.records));
+        for records in &self.records {
+            retired.append(&mut lock(records));
         }
         drop(retired);
         self.entries.store(0, Ordering::Relaxed);
         self.bytes.store(0, Ordering::Relaxed);
+        *lock(&self.parts) = Parts::default();
         // SAFETY: as above, and a vCPU that comes back sees the generation
-        // move and renews its view (`Cpu::enter_shared`, `Cpu::park`).
+        // move and renews its view (`Cpu::renew_shared`).
         unsafe { self.code.empty() };
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.signals.drops.fetch_add(1, Ordering::SeqCst);
+        self.signals.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Empty the store when it holds something and no vCPU is busy: the
     /// machine is paused, and a vCPU gets another state (I9).
     pub(super) fn empty_idle(&self) {
-        if self.entries.load(Ordering::SeqCst) == 0 && self.code.parts_taken() == 0 {
+        if self.entries.load(Ordering::SeqCst) == 0 && self.code.free_parts() == self.code.parts() {
             return;
         }
-        if self.stopping.swap(true, Ordering::SeqCst) {
+        if self.signals.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
-        if !self.others_busy(None) {
+        fence(Ordering::SeqCst);
+        if !self.cpus.iter().any(Place::is_busy) {
             // SAFETY: a vCPU that becomes busy now looks at `stopping` first
             // (`Member::enter`), and none was. The caller is outside its loop.
             unsafe { self.empty() };
         }
-        self.stopping.store(false, Ordering::SeqCst);
+        self.signals.stopping.store(false, Ordering::SeqCst);
     }
 }
 
@@ -576,13 +823,27 @@ pub struct SharedCounts {
     pub published: u64,
     pub replaced: u64,
     /// The blocks of all CPUs together that differ in their name or their
-    /// words, and the times that the store was emptied: of the machine.
+    /// words, the times that the store was emptied, the parts of the region
+    /// that were dropped, and those that are free, all of them and those that
+    /// wait for a CPU to leave them: of the machine.
     pub distinct: u64,
     pub emptied: u64,
+    pub dropped: u64,
+    pub free: usize,
+    pub parts: usize,
+    pub leaving: usize,
+    /// The bytes of the records in use: of the machine.
+    pub record_bytes: usize,
     /// The waits for a block that another CPU compiled.
     pub claims: Waits,
-    /// The waits for the store to be emptied, by this CPU or another.
+    /// The waits for a free part of the region, and for the store to be
+    /// emptied.
     pub stops: Waits,
+    /// The parts that this CPU dropped, and the time that it took.
+    pub cuts: Waits,
+    /// The serializing instructions before a block that another CPU wrote
+    /// into a part that was used before (D5).
+    pub serialized: u64,
 }
 
 /// The runs of a block that K3 checked on this CPU, and the whole block
@@ -601,16 +862,41 @@ pub(super) struct Member {
     /// `SharedCode::generation` of what the CPU holds.
     generation: u64,
     seated: Option<Arc<jit::seat::Seat>>,
-    /// By the address of the record, since the store was emptied.
-    checks: RefCell<FastMap<usize, Checked>>,
+    /// `SharedCode::drops` at its last quiet point.
+    drops: u64,
+    /// `SharedCode::renewed` at its last serializing instruction, and how
+    /// many it ran.
+    renewed: Cell<u64>,
+    serialized: Cell<u64>,
+    /// The part of the region that the CPU writes into.
+    open: Option<usize>,
+    /// By the code of the block.
+    checks: RefCell<FastMap<CodeName, Checked>>,
     lookups: Cell<u64>,
     pub counts: SharedCounts,
     /// The region had no part for a block that went into no table.
     full: bool,
 }
 
+/// The address and the generation of the code of a block. No other block has
+/// both, also when it is written to the same place later.
+type CodeName = (u64, u64);
+
+fn code_name(block: &Compiled) -> CodeName {
+    block
+        .code
+        .map_or((0, 0), |code| (code.address, code.generation))
+}
+
 impl Drop for Member {
     fn drop(&mut self) {
+        // Its part can be dropped as every other. The store was emptied when
+        // the generation moved, and the part is no longer that of the CPU.
+        if let Some(part) = self.open.take()
+            && self.generation == self.store.signals.generation.load(Ordering::SeqCst)
+        {
+            self.store.fill(part);
+        }
         // Also when the thread of the CPU panics in its loop.
         self.leave();
     }
@@ -625,6 +911,10 @@ impl Member {
             cpu,
             class: None,
             seated: None,
+            drops: 0,
+            renewed: Cell::new(0),
+            serialized: Cell::new(0),
+            open: None,
             checks: RefCell::default(),
             lookups: Cell::new(0),
             counts: SharedCounts::default(),
@@ -648,10 +938,13 @@ impl Member {
     /// Become busy, unless the store is being emptied. The vCPU says that it
     /// is busy before it looks at `stopping`, and the one that empties stores
     /// `stopping` before it looks who is busy: one of the two sees the other.
+    /// The vCPU holds everything until `pass`.
     fn enter(&self) -> bool {
-        self.place().busy.store(true, Ordering::SeqCst);
+        let place = self.place();
+        place.kept.store(0, Ordering::Relaxed);
+        place.passed.store(0, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        if self.store.stopping.load(Ordering::SeqCst) {
+        if self.store.signals.stopping.load(Ordering::SeqCst) {
             self.leave();
             return false;
         }
@@ -659,12 +952,27 @@ impl Member {
     }
 
     fn leave(&self) {
-        self.place().busy.store(false, Ordering::SeqCst);
+        self.place().passed.store(IDLE, Ordering::SeqCst);
     }
 
+    /// Whether the CPU has to look at the store at its next quiet point.
     #[inline(always)]
     pub fn stopping(&self) -> bool {
-        self.store.stopping() || self.full
+        self.store.stopping() || self.full || self.store.drops() != self.drops
+    }
+
+    /// The CPU is about to run `block` of the store. When the bytes of its
+    /// code held other code before, and were written since the CPU last ran a
+    /// serializing instruction, it runs one (D5).
+    #[inline(always)]
+    fn take(&self, block: &Compiled) {
+        if block.epoch > self.renewed.get() {
+            // Before the instruction: every block up to this number was
+            // written then.
+            self.renewed.set(self.store.renewed.load(Ordering::Acquire));
+            self.serialized.set(self.serialized.get() + 1);
+            jit::serialize();
+        }
     }
 
     fn key(&self, phys: u64, context: Context) -> Key {
@@ -695,20 +1003,20 @@ impl Member {
             && self
                 .checks
                 .borrow()
-                .get(&(&raw const *block as usize))
+                .get(&code_name(block))
                 .is_none_or(|checked| checked.runs < runs)
     }
 
     /// The whole of `block` for a check of K3, when the CPU has it.
     pub fn take_kept(&self, block: &Compiled) -> Option<Box<Body>> {
         let mut checks = self.checks.borrow_mut();
-        checks.get_mut(&(&raw const *block as usize))?.kept.take()
+        checks.get_mut(&code_name(block))?.kept.take()
     }
 
     /// K3 checked a run of `block`: keep `kept` while it checks more.
     pub fn checked(&self, block: &Compiled, kept: Box<Body>, runs: u32) {
         let mut checks = self.checks.borrow_mut();
-        let checked = checks.entry(&raw const *block as usize).or_default();
+        let checked = checks.entry(code_name(block)).or_default();
         checked.runs += 1;
         checked.kept = (checked.runs < runs).then_some(kept);
     }
@@ -754,6 +1062,8 @@ impl<M: Memory> Cpu<M> {
         jit.counting = own.counting;
         jit.set_perf_map(self.jit_perf_map)?;
         self.jit = Some(jit);
+        self.side.store = Some((store.clone(), cpu));
+        self.side.running = Running(std::ptr::null());
         self.shared = Some(Member::new(store.clone(), cpu));
         self.drop_blocks();
         Ok(true)
@@ -788,6 +1098,7 @@ impl<M: Memory> Cpu<M> {
         if self.shared.take().is_none() {
             return Ok(());
         }
+        self.side.store = None;
         self.drop_blocks();
         self.jit = None;
         self.jit = Some(self.own_jit()?);
@@ -833,6 +1144,7 @@ impl<M: Memory> Cpu<M> {
         }
         if member.enter() {
             self.renew_shared();
+            self.pass_shared();
         } else {
             self.park();
         }
@@ -864,28 +1176,62 @@ impl<M: Memory> Cpu<M> {
         let Some(member) = &mut self.shared else {
             return;
         };
-        let generation = member.store.generation.load(Ordering::SeqCst);
+        let generation = member.store.signals.generation.load(Ordering::SeqCst);
         if member.generation == generation {
             return;
         }
         member.generation = generation;
         member.full = false;
-        member.checks.get_mut().clear();
-        self.chaining.links.forget();
+        member.open = None;
         self.singles = Cache::new();
         if let Some(jit) = &mut self.jit {
             jit.renew();
         }
     }
 
-    /// The head of the loop found that the store is being emptied, or that
-    /// it has to be.
+    /// The CPU is busy and at a quiet point. When parts of the region were
+    /// dropped since the last one, its jump cache can lead into them: it is
+    /// emptied. From here the CPU holds nothing of those parts (D2).
+    fn pass_shared(&mut self) {
+        let Some(member) = &mut self.shared else {
+            return;
+        };
+        let drops = member.store.drops();
+        if member.drops != drops {
+            member.drops = drops;
+            self.side.parts_gone = false;
+            self.chaining.links.forget();
+            if let Some(jit) = &mut self.jit {
+                jit.clear_jumps();
+                let checks = member.checks.get_mut();
+                checks.retain(|(address, generation), _| {
+                    jit.generation_of(*address) == Some(*generation)
+                });
+            }
+        }
+        member.place().passed.store(drops, Ordering::SeqCst);
+    }
+
+    /// The head of the loop found that parts were dropped, that the store is
+    /// being emptied, or that the CPU needs a part.
     #[cold]
     pub(super) fn stop_shared(&mut self) {
-        if self.shared.as_ref().is_some_and(|member| member.full) {
-            self.empty_shared();
-        } else {
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|member| member.store.stopping())
+        {
             self.park();
+        }
+        self.pass_shared();
+        if self
+            .shared
+            .as_mut()
+            .is_some_and(|member| std::mem::take(&mut member.full))
+        {
+            self.await_part();
+            // The blocks that found no part count as refused.
+            self.singles = Cache::new();
         }
     }
 
@@ -901,7 +1247,7 @@ impl<M: Memory> Cpu<M> {
         member.leave();
         loop {
             turn(
-                || !store.stopping.load(Ordering::SeqCst),
+                || !store.signals.stopping.load(Ordering::SeqCst),
                 // Another CPU can wait for this one to take its mail.
                 |_| self.side.take_mail(),
             );
@@ -910,60 +1256,93 @@ impl<M: Memory> Cpu<M> {
             }
         }
         self.renew_shared();
+        self.pass_shared();
+        self.count_stop(started);
+    }
+
+    fn count_stop(&mut self, started: std::time::Instant) {
         if let Some(member) = &mut self.shared {
-            member
-                .counts
-                .stops
-                .add(true, started.elapsed().as_nanos() as u64);
+            let ns = started.elapsed().as_nanos() as u64;
+            member.counts.stops.add(true, ns);
         }
     }
 
-    /// The region or the store is full: stop the other CPUs at a quiet point,
-    /// empty both, and let them go on. The CPU holds no address of a record
-    /// or of code, and no claim.
+    /// Give back what the CPUs left, and drop the oldest parts while the
+    /// store needs it (D1). The CPU holds no claim.
+    fn make_room(&mut self) {
+        let Some(member) = &mut self.shared else {
+            return;
+        };
+        let store = member.store.clone();
+        store.reclaim();
+        loop {
+            let started = std::time::Instant::now();
+            if !store.drop_oldest() {
+                break;
+            }
+            let ns = started.elapsed().as_nanos() as u64;
+            member.counts.cuts.add(true, ns);
+        }
+    }
+
+    /// Wait until a part of the region is free. The CPU holds no address of a
+    /// record or of code, and no claim, so this is a quiet point.
     #[cold]
-    pub(super) fn empty_shared(&mut self) {
+    fn await_part(&mut self) {
         let Some(member) = &self.shared else {
             return;
         };
-        let cpu = member.cpu;
         // SAFETY: nothing here drops the member.
         let store = unsafe { member.store() };
-        if store.stopping.swap(true, Ordering::SeqCst) {
-            // Another one does it.
-            return self.park();
-        }
-        // Another one did it since this CPU found the store full.
-        if store.generation.load(Ordering::SeqCst) == member.generation {
-            let started = std::time::Instant::now();
-            turn(
-                || !store.others_busy(Some(cpu)),
-                |turns| {
-                    // A CPU that waits for this one to take its mail.
-                    self.side.take_mail();
-                    // Again and again: a kick can be lost.
-                    if turns % 64 == 1 {
-                        store.kick_busy(cpu);
-                    }
-                },
-            );
-            // SAFETY: `stopping` is set, and no other CPU is busy.
-            unsafe { store.empty() };
-            if let Some(member) = &mut self.shared {
-                member
-                    .counts
-                    .stops
-                    .add(true, started.elapsed().as_nanos() as u64);
+        let started = std::time::Instant::now();
+        let mut turns = 0u32;
+        loop {
+            self.pass_shared();
+            self.make_room();
+            // The store can be emptied meanwhile only while no CPU is busy.
+            if store.code.free_parts() > 0 {
+                break;
             }
+            // A CPU that waits for this one to take its mail.
+            self.side.take_mail();
+            // Again and again: a kick can be lost.
+            if turns.is_multiple_of(64) {
+                store.kick_late();
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+            turns += 1;
         }
-        store.stopping.store(false, Ordering::SeqCst);
-        self.renew_shared();
+        if turns > 0 {
+            self.count_stop(started);
+        }
+    }
+
+    /// The parts that the CPU filled since the last call are those of the
+    /// store now, and can be dropped. Whether there was one.
+    fn hand_over_parts(&mut self) -> bool {
+        let (Some(member), Some(jit)) = (&mut self.shared, &mut self.jit) else {
+            return false;
+        };
+        let open = jit.part();
+        if member.open == open {
+            return false;
+        }
+        for part in jit.take_closed() {
+            member.store.fill(part);
+        }
+        member.open = open;
+        true
     }
 
     /// The region had no part for the code of a block that is in no table.
     pub(super) fn note_full(&mut self) {
         if let (Some(member), Some(jit)) = (&mut self.shared, &mut self.jit) {
             member.full |= jit.take_full();
+        }
+        if self.hand_over_parts() {
+            self.make_room();
         }
     }
 
@@ -976,7 +1355,10 @@ impl<M: Memory> Cpu<M> {
         };
         if let Some(block) = member.current(&self.memory, phys, context) {
             let block = &raw const *block;
-            // The page of a block that the CPU runs (the header, D2).
+            // SAFETY: a record of the store lives until the next quiet point.
+            member.take(unsafe { &*block });
+            // The page of a block that the CPU runs (the header, D2 of card
+            // #3131).
             self.side.mark_code(phys);
             return Ok(Next::Block(block));
         }
@@ -984,8 +1366,7 @@ impl<M: Memory> Cpu<M> {
         // SAFETY: the member stays to the end of the function.
         let store = unsafe { member.store() };
         if store.is_full() {
-            self.empty_shared();
-            return Ok(Next::Again);
+            self.make_room();
         }
         let claim = match store.claim(cpu, &key, |block| holds(&self.memory, block)) {
             Claimed::Mine(claim) => claim,
@@ -1031,15 +1412,41 @@ impl<M: Memory> Cpu<M> {
             chaining.serve,
             chaining.terminal && chaining.serve && !chaining.verify,
         );
-        if jit.take_full() {
+        // The record of a block without code goes with the part that the CPU
+        // writes into, too.
+        let part = match &block.code {
+            Some(code) => jit.part_of(code),
+            None => jit.open_part(),
+        };
+        let full = jit.take_full();
+        let part = part.filter(|_| !full);
+        let reused = jit.reused();
+        let opened = self.hand_over_parts();
+        let Some(part) = part else {
             drop(claim);
-            self.empty_shared();
+            self.await_part();
             return Ok(Next::Again);
-        }
+        };
+        block.part = part as u32;
+        // The code is written: a CPU that sees the number sees the code.
+        block.epoch = match reused {
+            true => store.renewed.fetch_add(1, Ordering::AcqRel) + 1,
+            false => 0,
+        };
         self.jit_counts.records += 1;
         self.jit_counts.record_bytes += block.heap_bytes() as u64;
         let stale = claim.stale;
         let block = &raw const *claim.publish(block);
+        if lock(&store.records[part]).len() >= store.part_entries
+            && let Some(jit) = &mut self.jit
+        {
+            // Small blocks: the part goes before it is full of code. The
+            // block stays until the next quiet point of this CPU.
+            jit.close_part();
+        }
+        if self.hand_over_parts() || opened {
+            self.make_room();
+        }
         if let Some(member) = &mut self.shared {
             member.counts.published += 1;
             member.counts.replaced += u64::from(stale);
@@ -1052,9 +1459,17 @@ impl<M: Memory> Cpu<M> {
     fn await_claim(&mut self, store: &SharedCode, other: &Awaited) {
         let started = std::time::Instant::now();
         turn(
-            // The one that empties the store waits for this CPU too.
             || other.over() || store.stopping(),
-            |_| self.side.take_mail(),
+            |_| {
+                self.side.take_mail();
+                if self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|member| member.drops != store.drops())
+                {
+                    self.pass_shared();
+                }
+            },
         );
         if let Some(member) = &mut self.shared {
             member
@@ -1072,7 +1487,13 @@ impl<M: Memory> Cpu<M> {
                 on: true,
                 lookups: member.lookups.get(),
                 distinct: member.store.distinct.load(Ordering::Relaxed),
-                emptied: member.store.generation.load(Ordering::Relaxed) - 1,
+                emptied: member.store.signals.generation.load(Ordering::Relaxed) - 1,
+                dropped: member.store.drops(),
+                free: member.store.code.free_parts(),
+                parts: member.store.code.parts(),
+                leaving: lock(&member.store.parts).dropped.len(),
+                record_bytes: member.store.bytes.load(Ordering::Relaxed),
+                serialized: member.serialized.get(),
                 ..member.counts
             })
     }
@@ -1117,6 +1538,7 @@ pub(super) unsafe fn serve_shared<M: Memory>(
         return 0;
     };
     // As in `Cpu::take_shared`.
+    member.take(block);
     env.side.mark_code(phys);
     if jit.fill_shared(pc, key, span, &code) {
         code.address
@@ -1129,7 +1551,8 @@ pub(super) unsafe fn serve_shared<M: Memory>(
 /// through the jump cache: no jump is linked.
 ///
 /// # Safety
-/// `block` is a record of the store, and the CPU is busy.
+/// `block` is a record of the store, and the CPU is busy and passed no quiet
+/// point since it took the block.
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn execute_shared<M: Memory>(
     block: *const Compiled,
@@ -1201,7 +1624,8 @@ pub(super) unsafe fn execute_shared<M: Memory>(
                 ..terminal
             });
             // SAFETY: the caller's promise. The jump cache reaches records of
-            // the store alone, which live while the CPU is busy.
+            // the store alone, which live until the CPU passes a quiet point,
+            // but for a wait inside a block (`Env::came_back`).
             let ran = unsafe {
                 run_chained(
                     block.cast_mut(),

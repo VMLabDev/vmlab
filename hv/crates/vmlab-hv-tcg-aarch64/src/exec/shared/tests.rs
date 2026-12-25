@@ -19,6 +19,18 @@ const ROOT: u64 = BASE + 0x3_2000;
 const ONWARD: u32 = 0x1400_0001;
 const STR_W8_X4: u32 = 0xb900_0088;
 const HVC: u32 = 0xd400_0002;
+/// `ldr x3, [x5]`.
+const LDR_X3_X5: u32 = 0xf940_00a3;
+/// The register of a device, and what it reads as.
+const DEVICE: u64 = 0x0900_0000;
+const ANSWER: u64 = 0x77;
+
+/// A device that answers when the test lets it.
+#[derive(Default)]
+struct Device {
+    asked: AtomicBool,
+    answer: AtomicBool,
+}
 
 struct Ram {
     flat: FlatMemory,
@@ -30,6 +42,7 @@ struct Ram {
     strike: Option<(u64, u64, Vec<u32>)>,
     /// The write of `strike` has only its first half (`Common::put_bytes`).
     half: bool,
+    device: Arc<Device>,
 }
 
 /// The RAM of a machine as one of its CPUs reaches it. It names the pages
@@ -51,6 +64,7 @@ impl Common {
                 ended: Vec::new(),
                 strike: None,
                 half: false,
+                device: Arc::default(),
             })),
             own: 0,
         }
@@ -118,6 +132,25 @@ impl Memory for Common {
         }
         Ok(())
     }
+    fn read_device(
+        &mut self,
+        address: u64,
+        bytes: &mut [u8],
+        quiesce: &mut dyn vmlab_hv_tcg::Quiesce,
+    ) -> vmlab_hv_tcg::Result<()> {
+        if address != DEVICE {
+            return self.read(address, bytes);
+        }
+        let device = lock(&self.ram).device.clone();
+        quiesce.leave();
+        device.asked.store(true, Ordering::SeqCst);
+        until("the device answers", || {
+            device.answer.load(Ordering::SeqCst)
+        });
+        quiesce.enter();
+        bytes.copy_from_slice(&ANSWER.to_le_bytes()[..bytes.len()]);
+        Ok(())
+    }
     fn write(&mut self, address: u64, bytes: &[u8]) -> vmlab_hv_tcg::Result<()> {
         let mut ram = lock(&self.ram);
         ram.flat.write(address, bytes)?;
@@ -156,10 +189,12 @@ impl Memory for Common {
         lock(&self.ram).flat.host_mapping()
     }
     fn watch_code(&mut self, address: u64) -> Option<u32> {
+        self.watch_new_code(address).map(|(word, _)| word)
+    }
+    fn watch_new_code(&mut self, address: u64) -> Option<(u32, bool)> {
         let mut ram = lock(&self.ram);
         let word = ram.flat.watch_code(address)?;
-        ram.code.insert(address & !0xfff);
-        Some(word)
+        Some((word, ram.code.insert(address & !0xfff)))
     }
     fn watch_holds(&self, address: u64, word: u32) -> bool {
         lock(&self.ram).flat.watch_holds(address, word)
@@ -194,9 +229,13 @@ impl Machine {
     fn with_region(bytes: usize, cpus: usize, words: &[u32]) -> Self {
         let memory = Common::new(words);
         let mapping = memory.host_mapping().unwrap();
+        let store = SharedCode::new(bytes, cpus, mapping).unwrap();
+        // A CPU that runs code of a part that it had to leave dies.
+        store.poison_parts();
+        store.no_wait.store(without_wait(), Ordering::SeqCst);
         Self {
             memory,
-            store: SharedCode::new(bytes, cpus, mapping).unwrap(),
+            store,
             shootdown: Arc::new(Shootdown::new(cpus)),
         }
     }
@@ -315,8 +354,8 @@ fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
             call(&mut cpu, BASE);
             (cpu.state.x(0), cpu.jit_counts())
         });
-        let busy = &machine.store.cpus[1].busy;
-        until("the waiter runs", || busy.load(Ordering::SeqCst));
+        let place = &machine.store.cpus[1];
+        until("the waiter runs", || place.is_busy());
         for _ in 0..100 {
             machine.shootdown.post(0, Invalidation::CodePage(BASE));
             until("the waiter takes its mail", || {
@@ -392,6 +431,23 @@ struct AtEnd<'a>(&'a AtomicBool, bool);
 impl Drop for AtEnd<'_> {
     fn drop(&mut self) {
         self.0.store(self.1, Ordering::SeqCst);
+    }
+}
+
+/// The CPU of a place holds addresses of the store until this is dropped.
+struct Busy<'a>(&'a Place);
+
+impl<'a> Busy<'a> {
+    fn new(place: &'a Place) -> Self {
+        place.passed.store(0, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        Self(place)
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.passed.store(IDLE, Ordering::SeqCst);
     }
 }
 
@@ -471,14 +527,8 @@ fn a_lookup_never_sees_half_a_block() {
                 let place = &machine.store.cpus[id];
                 let mut n = id as u64;
                 while !done.load(Ordering::SeqCst) {
-                    // As a CPU does (`Member::enter`): the store can be
-                    // emptied when it is full.
-                    place.busy.store(true, Ordering::SeqCst);
-                    let _leave = AtEnd(&place.busy, false);
-                    fence(Ordering::SeqCst);
-                    if machine.store.stopping.load(Ordering::SeqCst) {
-                        continue;
-                    }
+                    // As a CPU does (`Member::enter`): parts are dropped.
+                    let _busy = Busy::new(place);
                     n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
                     let at = (n >> 33) % BLOCKS;
                     let key = Key {
@@ -895,11 +945,10 @@ fn another_state_empties_the_store_of_a_paused_machine() {
     // PSCI `CPU_ON` of another CPU leaves the blocks.
     cpus[0].start(State::reset(BASE));
     assert_eq!(machine.records(), 4);
-    let other = &machine.store.cpus[1].busy;
-    other.store(true, Ordering::SeqCst);
+    let other = Busy::new(&machine.store.cpus[1]);
     cpus[0].replace_state(State::reset(BASE));
     assert_eq!(machine.records(), 4);
-    other.store(false, Ordering::SeqCst);
+    drop(other);
     // The memory of the snapshot, behind the back of the watch words.
     cpus[0].replace_state(State::reset(BASE));
     assert_eq!((machine.records(), machine.slots()), (0, 0));
@@ -912,14 +961,137 @@ fn another_state_empties_the_store_of_a_paused_machine() {
     assert_eq!(cpus[0].jit_counts().shared.emptied, 1);
 }
 
-/// The region and the store are full, again and again, while eight CPUs run:
-/// one stops the others, empties both, and all go on with the right results.
-/// A ninth CPU is halted all the time. Nobody waits for it, and it holds
-/// nothing of before when it runs again.
+/// Set in the child process of `fails_without_the_wait`: a dropped part is
+/// used again at once.
+const NO_WAIT: &str = "VMLAB_TEST_PARTS_WITHOUT_WAIT";
+
+fn without_wait() -> bool {
+    std::env::var_os(NO_WAIT).is_some()
+}
+
+/// Run the test `name` of this file in a process of its own, with the wait for
+/// the CPUs turned off. It must not pass: a CPU then runs the bytes that
+/// follow in a part that it did not leave, and dies or gives a wrong result.
+fn fails_without_the_wait(name: &str) {
+    if without_wait() {
+        return;
+    }
+    let mut child = std::process::Command::new("sh")
+        // No core file of a death that is wanted.
+        .args(["-c", "ulimit -c 0; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .arg(format!("exec::shared::tests::{name}"))
+        .args(["--exact", "--test-threads=1"])
+        .env(NO_WAIT, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            // A CPU that is lost in other code can also run for ever.
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        status.is_none_or(|status| !status.success()),
+        "the test does not see a part that is used too early"
+    );
+}
+
+/// What holds in a store that no CPU uses now: each record of the table is in
+/// the list of its part, the counts are right, and each bucket counts the keys
+/// that are in one after it.
+fn check_table(store: &SharedCode) {
+    let buckets = store.buckets();
+    let mut over = vec![0; buckets.len()];
+    let mut listed = BTreeSet::new();
+    let mut bytes = 0;
+    let dropped: Vec<_> = lock(&store.parts).dropped.iter().map(|d| d.0).collect();
+    for (part, records) in store.records.iter().enumerate() {
+        for record in lock(records).iter() {
+            assert_eq!(record.part as usize, part);
+            if !dropped.contains(&part) {
+                listed.insert(&raw const **record as u64);
+                bytes += record.heap_bytes();
+            }
+        }
+    }
+    let mut entries = 0;
+    for (at, bucket) in buckets.iter().enumerate() {
+        for slot in &bucket.slots {
+            let value = slot.load(Ordering::SeqCst);
+            if value == 0 {
+                continue;
+            }
+            entries += 1;
+            assert_eq!(value & CLAIM, 0, "a claim is left");
+            assert!(listed.contains(&(value & ADDRESS)), "a record of no part");
+            // SAFETY: the record is in the list of its part.
+            let block = unsafe { &*((value & ADDRESS) as *const Compiled) };
+            let mut home = Key::of(block).hash() as usize & (buckets.len() - 1);
+            while home != at {
+                over[home] += 1;
+                home = (home + 1) & (buckets.len() - 1);
+            }
+        }
+    }
+    assert_eq!(store.entries.load(Ordering::SeqCst), entries);
+    assert_eq!(store.bytes.load(Ordering::SeqCst), bytes);
+    for (bucket, over) in buckets.iter().zip(over) {
+        assert_eq!(bucket.word.load(Ordering::SeqCst), over * OVER);
+    }
+}
+
+/// D1: a CPU runs more blocks than the store holds. The blocks that go are
+/// those of the parts written longest ago, and all others stay.
 #[test]
-fn eight_cpus_go_on_when_the_region_is_full() {
+fn a_full_store_drops_only_the_part_written_longest_ago() {
+    const BLOCKS: u64 = 4000;
+    let machine = Machine::with_region(1 << 20, 1, &chain(BLOCKS as usize));
+    let mut cpu = machine.cpu(0);
+    for pass in 1..=3 {
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(0), pass * BLOCKS);
+        let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+        let there: Vec<bool> = (0..BLOCKS)
+            .map(|at| Key {
+                phys: BASE + 8 * at,
+                ..key
+            })
+            .map(|key| machine.store.find(&key).is_some())
+            .collect();
+        let first = there.iter().position(|there| *there).unwrap();
+        assert!(there[first..].iter().all(|there| *there), "pass {pass}");
+        let left = there.len() - first;
+        assert!((1000..=machine.store.most_entries).contains(&left), "{left}");
+        check_table(&machine.store);
+    }
+    let counts = cpu.jit_counts().shared;
+    assert!(counts.dropped > 6, "{counts:?}");
+    assert_eq!(counts.cuts.count, counts.dropped);
+    // Nobody waited, and nothing was emptied.
+    assert_eq!((counts.stops.count, counts.emptied), (0, 0), "{counts:?}");
+}
+
+/// D1 to D3, on real code: the region is full again and again while eight CPUs
+/// run, and each dropped part is overwritten before it is used again. All
+/// results are right. A ninth CPU is halted all the time: no part waits for
+/// it, and it holds nothing of before when it runs again. The design names
+/// this test twice: `a_dropped_part_is_reused_after_every_cpu_left_it`, and
+/// `a_halted_cpu_does_not_hold_a_part`.
+#[test]
+fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     const BLOCKS: usize = 4000;
-    const PASSES: u64 = 4;
+    const PASSES: u64 = 6;
+    fails_without_the_wait("a_dropped_part_is_reused_after_every_cpu_left_it");
     let machine = Machine::with_region(1 << 20, 9, &chain(BLOCKS));
     let mut halted = machine.cpu(8);
     call(&mut halted, BASE + 8 * (BLOCKS as u64 - 2));
@@ -933,8 +1105,11 @@ fn eight_cpus_go_on_when_the_region_is_full() {
                     let mut cpu = machine.cpu(id);
                     start.wait();
                     for pass in 1..=PASSES {
-                        call(&mut cpu, BASE);
-                        assert_eq!(cpu.state.x(0), pass * BLOCKS as u64);
+                        // Each at another place of the chain.
+                        let from = (id * BLOCKS / 8) as u64;
+                        cpu.state.set_x(0, from);
+                        call(&mut cpu, BASE + 8 * from);
+                        assert_eq!(cpu.state.x(0), BLOCKS as u64, "pass {pass}");
                     }
                     cpu.jit_counts()
                 })
@@ -942,14 +1117,168 @@ fn eight_cpus_go_on_when_the_region_is_full() {
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
-    let emptied = counts.iter().map(|c| c.shared.emptied).max().unwrap();
-    assert!(emptied >= 2, "{emptied} times emptied");
-    let stops: u64 = counts.iter().map(|c| c.shared.stops.count).sum();
-    assert!(stops >= emptied);
+    let dropped = machine.store.drops();
+    let parts = machine.store.code.parts() as u64;
+    assert!(dropped > 2 * parts, "{dropped} of {parts} parts dropped");
     assert_eq!(counts.iter().map(|c| c.refused).sum::<u64>(), 0);
+    assert_eq!(counts.iter().map(|c| c.shared.emptied).max(), Some(0));
     halted.state.set_x(0, 0);
     call(&mut halted, BASE);
     assert_eq!(halted.state.x(0), BLOCKS as u64);
+    check_table(&machine.store);
+}
+
+/// D4: a CPU waits for a device inside a block, while another one runs through
+/// the whole region again and again. Only the part of that block waits for
+/// it. When the device answers, the rest of the block runs, and then a call
+/// of a function that was in the jump cache and whose part has other code
+/// now.
+#[test]
+fn a_cpu_in_a_device_access_keeps_its_part() {
+    const BLOCKS: usize = 4000;
+    const FILL: u64 = BASE + 0x1000;
+    fails_without_the_wait("a_cpu_in_a_device_access_keeps_its_part");
+    // blr x2 ; ldr x3, [x5] ; add x0, x0, #1 ; blr x2 ; hvc
+    let main = [asm::blr(2), LDR_X3_X5, asm::add(0, 0, 1), asm::blr(2), HVC];
+    let machine = Machine::with_region(1 << 20, 2, &main);
+    machine.memory.put(BASE + 0x100, &[asm::blr(2), HVC]);
+    machine.memory.put(FILL, &chain(BLOCKS));
+    machine
+        .memory
+        .put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    let mut cpu = machine.cpu(0);
+    cpu.state.set_x(2, FUNCTION);
+    cpu.state.set_x(5, DATA);
+    // The function goes into another part than the block with the load.
+    call(&mut cpu, BASE + 0x100);
+    cpu.jit.as_mut().unwrap().close_part();
+    cpu.hand_over_parts();
+    call(&mut cpu, BASE);
+    call(&mut cpu, BASE);
+    assert_eq!((cpu.state.x(0), cpu.state.x(1)), (2, 5));
+    let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+    let part = |phys: u64| {
+        let block = machine.store.find(&Key { phys, ..key }).unwrap();
+        block.part as usize
+    };
+    let (own, function) = (part(BASE + 4), part(FUNCTION));
+    assert_ne!(own, function);
+    cpu.state.set_x(5, DEVICE);
+    let device = lock(&machine.memory.ram).device.clone();
+    std::thread::scope(|scope| {
+        let _answer = AtEnd(&device.answer, true);
+        let waiting = scope.spawn(|| {
+            call(&mut cpu, BASE);
+            [0, 1, 3].map(|register| cpu.state.x(register))
+        });
+        until("the CPU is at the device", || {
+            device.asked.load(Ordering::SeqCst)
+        });
+        let mut filler = machine.cpu(1);
+        let parts = machine.store.code.parts() as u64;
+        while machine.store.drops() < 3 * parts {
+            filler.state.set_x(0, 0);
+            call(&mut filler, FILL);
+            assert_eq!(filler.state.x(0), BLOCKS as u64);
+        }
+        let stops = filler.jit_counts().shared.stops;
+        if !without_wait() {
+            let held: Vec<_> = lock(&machine.store.parts).dropped.clone();
+            assert!(held.iter().any(|(part, _)| *part == own), "{held:?}");
+            assert!(held.iter().all(|(part, _)| *part != function), "{held:?}");
+            assert_eq!(stops.count, 0, "{stops:?}");
+        }
+        device.answer.store(true, Ordering::SeqCst);
+        assert_eq!(waiting.join().unwrap(), [3, 7, ANSWER]);
+    });
+    machine.store.reclaim();
+    assert_eq!(lock(&machine.store.parts).dropped.len(), 0);
+    check_table(&machine.store);
+}
+
+/// D4: a CPU whose store ends code of another one waits inside its block until
+/// that one took its mail. It names its part for that time and not longer.
+#[test]
+fn a_cpu_that_waits_for_mail_keeps_its_part() {
+    let machine = with_function();
+    let mut cpu = caller(&machine, 0);
+    let mut other = caller(&machine, 1);
+    other.join_machine();
+    machine.shootdown.set_running(1, true);
+    let place = &machine.store.cpus[0];
+    let key = cpu.shared.as_ref().unwrap().key(BASE, cpu.state.context);
+    let own = u64::from(machine.store.find(&key).unwrap().part) + 1;
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            cpu.state.set_x(4, FUNCTION);
+            cpu.state.set_x(8, asm::movz(1, 2, 0).into());
+            call(&mut cpu, BASE);
+            cpu.state.x(1)
+        });
+        until("the CPU waits", || {
+            place.kept.load(Ordering::SeqCst) == own
+        });
+        assert!(place.is_busy());
+        machine.shootdown.set_running(1, false);
+        assert_eq!(writer.join().unwrap(), 2);
+    });
+    assert_eq!(place.kept.load(Ordering::SeqCst), 0);
+}
+
+/// D5: a CPU runs a serializing instruction before it runs a block that
+/// another one wrote where other code was, once for all blocks that are
+/// written then. It runs none for code in new parts.
+#[test]
+fn a_cpu_serializes_before_it_runs_new_code_in_a_used_part() {
+    const FILL: u64 = BASE + 0x1000;
+    let machine = Machine::with_region(1 << 20, 2, &chain(20));
+    machine.memory.put(FILL, &chain(4000));
+    let mut cpus = [machine.cpu(0), machine.cpu(1)];
+    for cpu in &mut cpus {
+        call(cpu, BASE);
+    }
+    let serialized = |cpu: &Cpu<Common>| cpu.jit_counts().shared.serialized;
+    assert_eq!(cpus.each_ref().map(serialized), [0, 0]);
+    while machine.store.renewed.load(Ordering::SeqCst) < 1000 {
+        call(&mut cpus[0], FILL);
+    }
+    for round in 1..=3 {
+        machine.memory.put(BASE, &chain(20));
+        call(&mut cpus[0], BASE);
+        for _ in 0..2 {
+            call(&mut cpus[1], BASE);
+            assert_eq!(serialized(&cpus[1]), round);
+        }
+    }
+    assert_eq!(cpus[1].jit_counts().shared.published, 0);
+}
+
+/// I8: eight CPUs compile in a page that has no code yet. One of them tells
+/// the others to drop their write entries. After a write the page is new
+/// again.
+#[test]
+fn a_new_page_with_code_is_posted_once_for_the_machine() {
+    let machine = Machine::new(8, &chain(300));
+    for round in 1..=3 {
+        let start = Barrier::new(8);
+        let posted: u64 = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|id| {
+                    let (machine, start) = (&machine, &start);
+                    scope.spawn(move || {
+                        let mut cpu = machine.cpu(id);
+                        start.wait();
+                        call(&mut cpu, BASE);
+                        assert_eq!(cpu.state.x(0), 300);
+                        cpu.jit_counts().machine.code_pages
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        assert_eq!(posted, 1, "round {round}");
+        machine.memory.put(BASE, &chain(1)[..1]);
+    }
 }
 
 /// Rule 6 of the card: a CPU that keeps its accesses, as one in lockstep
@@ -979,7 +1308,7 @@ fn a_cpu_that_keeps_its_accesses_has_a_cache_of_its_own() {
     assert_eq!(
         (
             machine.records(),
-            machine.store.generation.load(Ordering::SeqCst)
+            machine.store.signals.generation.load(Ordering::SeqCst)
         ),
         (1, 1)
     );
