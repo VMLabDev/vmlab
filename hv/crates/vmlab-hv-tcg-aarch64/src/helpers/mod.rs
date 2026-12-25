@@ -20,11 +20,14 @@ pub struct InRegisters {
     /// How many of them, from the first, are values of 128 bits. The others
     /// are one word each.
     pub wide: usize,
+    /// Whether the result is a value of 128 bits, in RAX and RDX. Else it is
+    /// one of 64 bits, in RAX (macos-m1 card #3170).
+    pub wide_result: bool,
 }
 
 /// The function for a call of `helper`, for the helpers that have one: each
-/// operation of `crypto`, and the lane operations and table lookups of
-/// `simd::native`. `code` is the first argument where it is a constant,
+/// operation of `crypto`, the signing and checking of a pointer in `pauth`,
+/// and the lane operations and table lookups of `simd::native`. `code` is the first argument where it is a constant,
 /// which names the operation of a lane helper.
 pub fn in_registers_of(
     helper: &vmlab_hv_tcg_ir::native::Helper,
@@ -35,6 +38,15 @@ pub fn in_registers_of(
             function,
             args: &[0, 1, 2],
             wide: 3,
+            wide_result: true,
+        });
+    }
+    if let Some(function) = pauth::in_registers_of(helper) {
+        return Some(InRegisters {
+            function,
+            args: &[0, 1, 2, 3, 4, 5],
+            wide: 0,
+            wide_result: false,
         });
     }
     #[cfg(target_arch = "x86_64")]
@@ -44,6 +56,7 @@ pub fn in_registers_of(
                 function: simd::native::function_of(simd::Code::decode(code))?,
                 args: &[1, 2, 0],
                 wide: 2,
+                wide_result: true,
             });
         }
         if std::ptr::eq(helper, &simd::SIMD_TABLE) {
@@ -51,6 +64,7 @@ pub fn in_registers_of(
                 function: simd::native::table_of(code)?,
                 args: &[2, 3, 4],
                 wide: 3,
+                wide_result: true,
             });
         }
     }

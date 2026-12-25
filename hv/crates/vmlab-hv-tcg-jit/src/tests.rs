@@ -1826,6 +1826,7 @@ impl Looping {
                 frame,
                 tag,
                 key,
+                side_key: key,
                 page_offset: 0x100,
                 sites: true,
                 jumps: true,
@@ -3384,7 +3385,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 dst: 10 + n,
                 a: 1 + n,
                 b: 7 + n % 2,
-                imm: 0,
+                imm: u64::MAX,
             });
         }
         let block = Block {
@@ -3408,6 +3409,120 @@ fn a_register_call_takes_its_words_in_registers() {
         let calls = if fits { (0, 0) } else { (0, 1) };
         assert_eq!((ran.thunk_calls, ran.direct_calls), calls, "fits: {fits}");
     }
+}
+
+/// `fold::<6>`, which leaves another value in every register that the System
+/// V convention lets a function change, as far as compiled code uses them.
+extern "sysv64" fn fold_and_clobber(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> Words {
+    let words = fold::<6>(a, b, c, d, e, f);
+    // SAFETY: it writes only the registers that it names.
+    unsafe {
+        std::arch::asm!(
+            "mov rcx, -2",
+            "mov rsi, -3",
+            "mov rdi, -4",
+            "mov r8, -5",
+            "mov r9, -6",
+            "mov r10, -7",
+            "mov r11, -8",
+            out("rcx") _,
+            out("rsi") _,
+            out("rdi") _,
+            out("r8") _,
+            out("r9") _,
+            out("r10") _,
+            out("r11") _,
+            options(nomem, nostack),
+        );
+    }
+    words
+}
+
+/// Card #3170: a register call with one result while nine words live in the
+/// nine registers of the pool, all of them read after it. Its arguments are
+/// any of these words in any order, so that they move between the argument
+/// registers in chains and in cycles, words of the state that no register
+/// holds, and constants. The function changes every register that it may.
+/// With the defect that one of RSI, RDI and R8 to R11 is not kept, some word
+/// is wrong.
+#[test]
+fn the_words_in_registers_live_across_a_register_call() {
+    const LIVE: u16 = 9;
+    let mut wrong = [0; 6];
+    let forgets = (0..6).map(crate::Defect::CallForgets);
+    for defect in std::iter::once(crate::Defect::None).chain(forgets) {
+        let mut jit = Jit::with_capacity(16 << 20).expect("a code region");
+        jit.seed_defect(defect);
+        SHARED.with_borrow_mut(|other| other.seed_defect(defect));
+        let mut random = Random(0x3170_0001);
+        for round in 0..400 {
+            // Words 1 to 9 are inputs, 10 to 18 the live words, 19 and 20
+            // inputs that only the call reads, 21 and 22 constants, 23 the
+            // result, 24 to 32 what is computed after the call.
+            let mut frame = vec![0u64; 33];
+            (frame[21], frame[22]) = (0x55, 0x1234_5678_9abc_def0);
+            let op = |code, dst, a, b| Op {
+                code,
+                aux: 0,
+                dst,
+                a,
+                b,
+                // The mask of the sum.
+                imm: u64::MAX,
+            };
+            let mut ops: Vec<Op> = (0..LIVE)
+                .map(|n| op(Code::Add, 10 + n, 1 + n, 1 + (n + 1) % LIVE))
+                .collect();
+            let reads: Vec<Slot> = (0..6)
+                .map(|_| match random.below(6) {
+                    0 => 19 + random.below(4) as Slot,
+                    _ => 10 + random.below(LIVE.into()) as Slot,
+                })
+                .collect();
+            ops.push(Op {
+                imm: 0,
+                ..op(Code::Call, 0, 0, 0)
+            });
+            ops.extend((0..LIVE).map(|n| op(Code::Add, 24 + n, 10 + n, 23)));
+            let block = Block {
+                ops,
+                generics: Vec::new(),
+                frame,
+                calls: vec![Effect {
+                    reads: reads.clone(),
+                    writes: vec![23],
+                    registers: Some(Registers {
+                        function: fold_and_clobber as RegisterFn as usize as u64,
+                        args: reads,
+                        results: vec![23],
+                    }),
+                    ..Effect::default()
+                }],
+                leaves: Vec::new(),
+                inputs: (0..LIVE)
+                    .map(|n| (word(1 + n), u32::from(n)))
+                    .chain([(word(19), 9), (word(20), 10)])
+                    .collect(),
+                outputs: (0..LIVE).map(|n| (n.into(), word(24 + n))).collect(),
+                memory: Memory::Thunk,
+                narrow: 0,
+            };
+            let slots: Vec<u128> = (0..11).map(|_| random.value().into()).collect();
+            let mut expected = slots.clone();
+            interpret(&block, &mut expected, &mut []);
+            let mut got = slots;
+            let (code, _, thunk_calls) = compiled(&mut jit, &block, &mut got, 10);
+            assert_eq!((code, thunk_calls), (DONE, 0));
+            match defect {
+                crate::Defect::CallForgets(place) => {
+                    wrong[usize::from(place)] += usize::from(got != expected);
+                }
+                _ => assert_eq!(got, expected, "round {round}: {:?}", block.calls[0].reads),
+            }
+        }
+    }
+    SHARED.with_borrow_mut(|other| other.seed_defect(crate::Defect::None));
+    assert!(wrong.iter().all(|count| *count > 300), "{wrong:?}");
 }
 
 /// `block` with the constant address of most of its loads and stores
@@ -3734,4 +3849,147 @@ fn a_link_is_patched_while_other_cpus_run_the_jump() {
 #[ignore = "runs for 50 s: by hand"]
 fn a_link_is_patched_while_other_cpus_run_the_jump_for_long() {
     patched_while_other_cpus_run(std::time::Duration::from_secs(50));
+}
+
+/// A shared region for two JITs, and a block of the first one in each of its
+/// first parts.
+fn shared_blocks(count: usize) -> (Shared, Jit, Vec<(Looping, Entry)>) {
+    let shared = Shared::new(1 << 20, 2, Memory::Thunk).expect("a code region");
+    let mut jit = Jit::of_shared(&shared);
+    let blocks = (0..count)
+        .map(|_| {
+            jit.close_part();
+            let mut block = Looping::new();
+            let entry = block.compile(&mut jit, NextPc::Relative(word(4)), 9);
+            (block, entry)
+        })
+        .collect();
+    (shared, jit, blocks)
+}
+
+/// macos-m1 card #3194, L2: a link leads only to a block that is current, and
+/// only from one. A part that is dropped loses the links into it, and those
+/// between other parts stay.
+#[test]
+fn a_block_that_is_dropped_gets_no_new_link() {
+    let (shared, mut jit, mut blocks) = shared_blocks(4);
+    let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+    let part = |at: usize| jit.part_of(&entries[at]).unwrap();
+    let parts: Vec<_> = (0..4).map(part).collect();
+    assert_eq!(parts, [0, 1, 2, 3]);
+    // Another CPU links the code of the first one.
+    let mut other = Jit::of_shared(&shared);
+    for (from, to) in [(0, 1), (1, 2), (3, 2)] {
+        assert!(other.link(&entries[from], 0, &entries[to]));
+        // It is a link already.
+        assert!(jit.link(&entries[from], 0, &entries[to]));
+    }
+    assert_eq!((other.stats.links, jit.stats.links), (3, 0));
+    let mut slots = [0u128, 0x4000_0100, 0];
+    let mut run = |jit: &Jit, at: usize| {
+        let (block, entry) = &mut blocks[at];
+        let (code, context) = block.run(jit, entry, &mut slots, 10);
+        (code, context.chained)
+    };
+    // 0, 1 and 2, whose jump is not linked.
+    assert_eq!(run(&jit, 0), (CHAIN, 3));
+    shared.drop_code(2);
+    assert_eq!(shared.links_cut(), 2);
+    assert_eq!(run(&jit, 0), (CHAIN, 2));
+    assert_eq!(run(&jit, 3), (CHAIN, 1));
+    // Neither to the dropped block nor from it.
+    for (from, to) in [(1, 2), (3, 2), (2, 1)] {
+        assert!(!other.link(&entries[from], 0, &entries[to]));
+        assert!(!jit.link(&entries[from], 0, &entries[to]));
+    }
+    let jumps = |shared: &Shared| shared.linked().len();
+    assert_eq!(jumps(&shared), 1);
+    assert_eq!(run(&jit, 1), (CHAIN, 1));
+    // The part is used again: an entry of before is of no code in it.
+    // SAFETY: no code runs.
+    unsafe { shared.give(2, true) };
+    assert!(!other.link(&entries[2], 0, &entries[1]));
+    assert!(!other.link(&entries[1], 0, &entries[2]));
+    // SAFETY: as above, and no JIT of it is used after this.
+    unsafe { shared.empty() };
+    assert_eq!(jumps(&shared), 0);
+}
+
+/// The same while two CPUs link and a third one drops: when a part was
+/// dropped, no jump of code that is current leads into it.
+#[test]
+fn links_and_drops_at_the_same_time_leave_no_link_into_a_dropped_part() {
+    for _ in 0..200 {
+        let (shared, _jit, blocks) = shared_blocks(8);
+        let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    let mut jit = Jit::of_shared(&shared);
+                    start.wait();
+                    for round in 0..64 {
+                        for (at, from) in entries.iter().enumerate() {
+                            jit.link(from, 0, &entries[(at + round) % 8]);
+                        }
+                    }
+                });
+            }
+            start.wait();
+            for part in 0..4 {
+                shared.drop_code(part);
+            }
+        });
+        for (jump, target) in shared.linked() {
+            for address in [jump, target] {
+                let part = shared.pool.part_of(address).unwrap();
+                assert!(part >= 4, "a link of the dropped part {part}");
+            }
+        }
+        // Each jump leads to its stub or to a block that is current.
+        for from in &entries[4..] {
+            let (jump, stub) = from.sites[0];
+            let jump = from.address + u64::from(jump);
+            let to = (jump + 5).wrapping_add_signed(shared.pool.displacement(jump + 1).into());
+            let current = entries[4..].iter().any(|entry| entry.address == to);
+            assert!(current || to == from.address + u64::from(stub));
+        }
+    }
+}
+
+/// L2 and D1 at their worst moments. A CPU looked at both blocks and waits for
+/// the lock of the target when its part goes: it makes no link. And a drop
+/// moves the generation before it takes that lock: no link comes after its cut.
+#[test]
+fn a_link_that_waits_for_the_lock_while_its_target_goes_is_not_made() {
+    let (shared, _jit, blocks) = shared_blocks(3);
+    let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+    let generation = |at: usize| shared.generation_of(entries[at].address);
+    let asked = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let set = shared.links.set(1);
+        let linker = scope.spawn(|| {
+            let mut jit = Jit::of_shared(&shared);
+            asked.wait();
+            jit.link(&entries[0], 0, &entries[1])
+        });
+        asked.wait();
+        // Until the linker is at the lock. Too short a wait hides the defect
+        // and never fails.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let dropper = scope.spawn(|| shared.drop_code(1));
+        let started = std::time::Instant::now();
+        while generation(1) == Some(entries[1].generation) {
+            let waited = started.elapsed();
+            assert!(
+                waited.as_secs() < 10,
+                "the lock comes before the generation"
+            );
+            std::thread::yield_now();
+        }
+        drop(set);
+        assert!(!linker.join().unwrap(), "a link to a block that is gone");
+        dropper.join().unwrap();
+    });
+    assert!(shared.linked().is_empty());
 }

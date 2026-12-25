@@ -329,6 +329,18 @@ pub(super) struct Compiled {
     /// the stamp of the memory for the bytes of the code.
     pub epoch: u64,
     pub stamp: Option<CodeStamp>,
+    /// The watch word of the page when the code was read
+    /// (`Memory::watch_code`), and the class of the CPU that compiled the
+    /// block: what a store that several CPUs share knows the block by
+    /// (`shared`). `epoch`, `stamp`, `checks`, `code` and `kept` belong to a
+    /// CPU with a cache of its own: a record that is shared never changes.
+    pub watch: Option<u32>,
+    pub class: u32,
+    /// In such a store: the part of the region that the code of the block is
+    /// in, and that the record goes with (macos-m1 card #3146). `epoch` is
+    /// then the number of the block among those that went into parts used
+    /// before, or 0 (`shared::Member::take`).
+    pub part: u32,
     pub instructions: u32,
     /// The runs of the compiled code that K3 checked.
     pub checks: u32,
@@ -496,6 +508,8 @@ pub(super) struct BlockBox(NonNull<Compiled>);
 // SAFETY: the record owns its allocation, and holds no pointer to anything
 // else.
 unsafe impl Send for BlockBox {}
+// SAFETY: a shared reference to a record only reads it.
+unsafe impl Sync for BlockBox {}
 
 impl BlockBox {
     /// The record of the block `lifted`, of `source`. With `compiled`, what
@@ -532,6 +546,9 @@ impl BlockBox {
             refused: false,
             epoch: 0,
             stamp: None,
+            watch: None,
+            class: 0,
+            part: shared::NO_PART,
             instructions: lifted.instructions,
             checks: 0,
             terminal: lifted.terminal,

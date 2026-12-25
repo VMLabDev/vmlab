@@ -674,6 +674,7 @@ const WRITTEN_AS_32: &[&str] = &["ifind_msb"];
 
 fn bindings() -> Bindings {
     Bindings {
+        planes: false,
         tile_place: None,
         textures: vec![],
         tile: vec![(0, 0)],
@@ -685,6 +686,7 @@ fn bindings() -> Bindings {
         position: Default::default(),
         uvs_outputs: 0,
         uvs_halves: None,
+        places: None,
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),

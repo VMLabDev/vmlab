@@ -13,7 +13,9 @@
 //!   `InterpolateAtSample`. GZ30b: a coefficient register named by a
 //!   register (a varying array read at an index the program computes) is
 //!   the bound register whose number the register holds, chosen by
-//!   `OpSelect` among every register the iterator can read. The point
+//!   `OpSelect` among every register the iterator can read. G1180: at a
+//!   pixel's centre in a flat triangle the value is that of the plane the
+//!   real GPU finds ([`super::planes`]), not the host's. The point
 //!   coordinate (coefficient source 2, [`SLOT_POINT_COORD`]) is
 //!   `PointCoord` in a draw of points, and fixed values in any other
 //!   ([`PointCoord`], GZ30e).
@@ -130,6 +132,8 @@ pub const TILE_PLACE: u32 = 64;
 pub(super) struct FragState {
     /// The input variable of each bound (location, component).
     inputs: HashMap<(u32, u32), Id>,
+    /// G1180: the flat input of each location of the planes.
+    pub(super) planes: HashMap<u32, Id>,
     /// The coefficients of each `ldcf` register, computed at the start.
     coefficients: HashMap<u32, [Id; 3]>,
     /// The `PointCoord` input (GZ30b).
@@ -203,9 +207,14 @@ impl Tx<'_> {
     /// The location and component of component `i` of binding `b`: by its
     /// UVS index when the renderer links the draw (GZ9b), else by Mesa's
     /// slot.
-    fn place(&self, b: CfBinding, i: u32) -> (u32, u32) {
+    pub(super) fn place(&self, b: CfBinding, i: u32) -> (u32, u32) {
         if self.bindings.uvs_varyings {
-            super::uvs_place(b.slot + b.offset + i)
+            // A word past the host's limit has no place of its own, and the
+            // vertex program refuses it.
+            let index = b.slot + b.offset + i;
+            self.bindings
+                .word_place(index)
+                .unwrap_or_else(|| super::uvs_place(index))
         } else {
             (self.location(b.slot), b.offset + i)
         }
@@ -256,7 +265,7 @@ impl Tx<'_> {
         var
     }
 
-    fn frag_coord_component(&mut self, c: u32) -> Id {
+    pub(super) fn frag_coord_component(&mut self, c: u32) -> Id {
         let v4 = Type::Vector(Box::new(Type::Float), 4);
         let var = match self.frag_coord {
             Some(v) => v,
@@ -355,7 +364,10 @@ impl Tx<'_> {
         }
         let var = self.input_var(b, i);
         Ok(match at {
-            Where::Center => self.m.emit(op::LOAD, &Type::Float, &[var]),
+            Where::Center => {
+                let host = self.m.emit(op::LOAD, &Type::Float, &[var]);
+                self.plane_value(b, i, host)
+            }
             Where::Centroid => {
                 self.m.capability(num::CAP_INTERPOLATION_FUNCTION);
                 let glsl = self.m.glsl();

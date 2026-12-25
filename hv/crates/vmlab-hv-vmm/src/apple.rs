@@ -225,6 +225,7 @@ use std::sync::atomic::AtomicBool;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aes::{self, Aes};
+use vmlab_hv_devices::apple::agx::late::{self, LATE_LOG, LateWrites};
 use vmlab_hv_devices::apple::agx::vulkan::{Gpu as HostGpu, Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
@@ -274,6 +275,7 @@ use vmlab_hv_proto::machine::{
     MachineDescription, Nic, NicAttachment, NicModel, PciAddress, RenderDevice,
 };
 use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::exec::{Sharing, sharing_from_environment};
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
 use crate::background::Background;
@@ -3627,6 +3629,17 @@ impl DisplayDma {
             }
         }
     }
+
+    /// The display's own read of a surface that a swap names, for its
+    /// faults alone ([`Dart::display_fetch`]). A window reports no read.
+    fn display_fetch(&self) -> Option<vmlab_hv_devices::apple::iomfb::DmaRead> {
+        match self.clone() {
+            Self::Window(_) => None,
+            Self::Walk(dart) => Some(Arc::new(move |iova, bytes: &mut [u8]| {
+                dart.lock().display_fetch(0, iova, bytes.len() as u64)
+            })),
+        }
+    }
 }
 
 /// An EPIC endpoint of the DCP that the machine leaves out of the DCP's map
@@ -3788,7 +3801,7 @@ fn display_parts(
         Ok(DisplayDma::Window(window))
     });
     let (dcp, surfaces, second) = (dcp?, surfaces?, second?);
-    let surfaces = surfaces.display_read();
+    let (surfaces, fetch) = (surfaces.display_read(), surfaces.display_fetch());
     for (base, dart) in DARTS.into_iter().zip(darts) {
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
@@ -3808,6 +3821,9 @@ fn display_parts(
     let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
+    if let Some(fetch) = fetch {
+        dcp = dcp.fetching_with(fetch);
+    }
     // Under a macOS kernel collection iBoot leaves both DCPs running
     // (card #2804, V3ac).
     if iboot.is_some() {
@@ -4383,6 +4399,14 @@ struct UsbInput {
 /// type C port, the hub's root port and the device's port on the hub.
 fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
     format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
+}
+
+/// The check of the GPU's late writes (card #3179), when `VMLAB_HV_LOG`
+/// lets its lines through as the machine is made. The recorder keeps every
+/// record, so only the filter of stderr can say that nobody asked for it.
+fn late_writes(count: agx::Clock) -> late::Watch {
+    crate::diagnostics::report::stderr_enabled(log::Level::Debug, LATE_LOG)
+        .then(|| LateWrites::in_log(count))
 }
 
 /// Build the machine without its vCPU threads.
@@ -5031,7 +5055,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // Card GZ11b: or on the software Vulkan that `render_device` names.
         // Card #2829 (G7): a macOS machine without `gpu = "agx"` has the
         // coprocessor with the renderer that draws nothing.
-        let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
+            .with_late_writes(late_writes(counter.clone()));
         if has_agx(desc) {
             let display = desc.display.as_ref();
             let node = match (
@@ -5371,6 +5396,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 id,
             }));
         }
+    }
+    if model == cpu::Model::AppleM1 && sharing_from_environment() != Sharing::Off {
+        EmulatedVcpu::share_code(&vcpus, &bus);
     }
 
     // What a snapshot keeps besides the CPUs, the clock and RAM (card Z5):

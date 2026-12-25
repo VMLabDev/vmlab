@@ -621,6 +621,7 @@ fn compile<M: Memory>(
         frame: frame as u64,
         tag: tag as u64,
         key: u64::from(key),
+        side_key: u64::from(key),
         // The offset in the page of the entry, the same at every virtual
         // address that maps the physical code.
         page_offset: (owner.start & 0xfff) as u32,

@@ -24,6 +24,7 @@
 use crate::state::State;
 use crate::sysreg::{self, reg};
 use vmlab_hv_tcg_ir::native::{Effects, Helper, HelperFn};
+use vmlab_hv_tcg_jit::{RegisterFn, Words};
 
 /// The PAC function of a CPU model (3d:A2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -681,8 +682,7 @@ pub static PAUTH: Helper = Helper {
 /// the modifier and four words of the state: the key, and `lower` and `upper` are the code field for a pointer with the
 /// bit 55 clear and set, in that order of the arguments. A key that SCTLR does not enable has the field
 /// zero, which leaves the pointer as it is.
-fn sign(args: &[u128]) -> u128 {
-    let [pointer, modifier, key_lo, key_hi, lower, upper] = words(args);
+fn sign([pointer, modifier, key_lo, key_hi, lower, upper]: [u64; 6]) -> u64 {
     let field = if pointer >> 55 & 1 != 0 { upper } else { lower };
     // The top bit of the field: 55 with a tag, else 63. It is extended.
     let top = field & !(field >> 1);
@@ -697,38 +697,76 @@ fn sign(args: &[u128]) -> u128 {
         code ^= top >> 1;
     }
     let select = u64::from(sign) << 55;
-    (kept | code & field & !(1 << 55) | select).into()
+    kept | code & field & !(1 << 55) | select
 }
 
 /// `Controls::auth` on such a model, as [`sign`]. A check that fails puts
 /// the error code in the two bits below the top of the field: 2 for a key B
 /// (`KEY_B`), else 1.
-fn check<const KEY_B: bool>(args: &[u128]) -> u128 {
-    let [pointer, modifier, key_lo, key_hi, lower, upper] = words(args);
+fn check<const KEY_B: bool>([pointer, modifier, key_lo, key_hi, lower, upper]: [u64; 6]) -> u64 {
     let half = pointer >> 55 & 1 != 0;
     let field = if half { upper } else { lower };
     let extended = pointer & !field | if half { field } else { 0 };
     let code = folded_multiply(extended, modifier, key_hi, key_lo);
     if (code ^ pointer) & field & !(1 << 55) == 0 {
-        return extended.into();
+        return extended;
     }
     let top = field & !(field >> 1);
     let (two, one) = (top >> 1, top >> 2);
-    (extended & !(two | one) | if KEY_B { two } else { one }).into()
+    extended & !(two | one) | if KEY_B { two } else { one }
 }
 
-/// The six arguments of [`sign`] and [`check`], each a value of 64 bits.
-fn words(args: &[u128]) -> [u64; 6] {
-    std::array::from_fn(|n| args[n] as u64)
+/// `sign` or `check` by its place in `IN_WORDS`.
+#[inline(always)]
+fn compute<const PLACE: usize>(words: [u64; 6]) -> u64 {
+    match PLACE {
+        0 => sign(words),
+        1 => check::<false>(words),
+        _ => check::<true>(words),
+    }
+}
+
+/// The function of a helper of `IN_WORDS`, whose arguments are values of 64
+/// bits.
+fn of_values<const PLACE: usize>(args: &[u128]) -> u128 {
+    compute::<PLACE>(std::array::from_fn(|n| args[n] as u64)).into()
+}
+
+/// The same with the six words in the argument registers, for compiled code
+/// (card #3170).
+extern "sysv64" fn in_registers<const PLACE: usize>(
+    pointer: u64,
+    modifier: u64,
+    key_lo: u64,
+    key_hi: u64,
+    lower: u64,
+    upper: u64,
+) -> Words {
+    Words {
+        low: compute::<PLACE>([pointer, modifier, key_lo, key_hi, lower, upper]),
+        high: 0,
+    }
 }
 
 /// The pure helpers in the order of `in_words`: the arguments are those of
 /// [`sign`].
 static IN_WORDS: [Helper; 3] = [
-    in_words_of("pauth-sign", sign),
-    in_words_of("pauth-check-a", check::<false>),
-    in_words_of("pauth-check-b", check::<true>),
+    in_words_of("pauth-sign", of_values::<0>),
+    in_words_of("pauth-check-a", of_values::<1>),
+    in_words_of("pauth-check-b", of_values::<2>),
 ];
+
+/// The functions with their words in registers, as `IN_WORDS`.
+static IN_REGISTERS: [RegisterFn; 3] = [in_registers::<0>, in_registers::<1>, in_registers::<2>];
+
+/// The function that compiled code calls for `helper` with its words in
+/// registers, when it is one of `IN_WORDS`.
+pub fn in_registers_of(helper: &Helper) -> Option<RegisterFn> {
+    IN_WORDS
+        .iter()
+        .position(|one| std::ptr::eq(one, helper))
+        .map(|at| IN_REGISTERS[at])
+}
 
 const fn in_words_of(name: &'static str, function: fn(&[u128]) -> u128) -> Helper {
     Helper {

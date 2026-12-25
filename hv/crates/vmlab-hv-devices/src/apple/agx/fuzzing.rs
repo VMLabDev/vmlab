@@ -583,6 +583,7 @@ pub fn shaders(data: &[u8]) -> bool {
             vmlab_hv_agx::translate::Stage::Kernel,
         ] {
             let bindings = vmlab_hv_agx::translate::Bindings {
+                planes: false,
                 textures: vec![(0, vmlab_hv_agx::translate::Class::Float)],
                 tile: vec![(0, 0)],
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
@@ -594,6 +595,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 position: Default::default(),
                 uvs_outputs: 5,
                 uvs_halves: None,
+                places: None,
                 uvs_varyings: false,
                 float_targets: Vec::new(),
                 half_targets: Vec::new(),

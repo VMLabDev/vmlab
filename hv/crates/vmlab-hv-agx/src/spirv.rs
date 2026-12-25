@@ -234,6 +234,8 @@ pub enum Type {
         signed: bool,
     },
     Float,
+    /// The 64-bit float, which the geometry shader of the planes computes in.
+    Double,
     Vector(Box<Type>, u32),
     Array(Box<Type>, u32),
     /// A struct with one member of the given type at offset 0, decorated as
@@ -592,7 +594,7 @@ impl Module {
             return *id;
         }
         let operands: Vec<u32> = match t {
-            Type::Void | Type::Bool | Type::Float => Vec::new(),
+            Type::Void | Type::Bool | Type::Float | Type::Double => Vec::new(),
             Type::Int { width, signed } => vec![*width, u32::from(*signed)],
             Type::Vector(e, n) => vec![self.ty(e), *n],
             Type::Array(e, n) => {
@@ -636,7 +638,7 @@ impl Module {
             Type::Void => op::TYPE_VOID,
             Type::Bool => op::TYPE_BOOL,
             Type::Int { .. } => op::TYPE_INT,
-            Type::Float => op::TYPE_FLOAT,
+            Type::Float | Type::Double => op::TYPE_FLOAT,
             Type::Vector(..) => op::TYPE_VECTOR,
             Type::Array(..) => op::TYPE_ARRAY,
             Type::Block(..) => op::TYPE_STRUCT,
@@ -647,8 +649,10 @@ impl Module {
             Type::Function(..) => op::TYPE_FUNCTION,
         };
         let mut words = vec![id];
-        if matches!(t, Type::Float) {
-            words.push(32);
+        match t {
+            Type::Float => words.push(32),
+            Type::Double => words.push(64),
+            _ => {}
         }
         words.extend(operands);
         inst(&mut self.globals, opcode, &words);
@@ -703,10 +707,15 @@ impl Module {
     }
 
     pub fn constant_u64(&mut self, v: u64) -> Id {
-        let ty = self.ty(&Type::Int {
+        let t = Type::Int {
             width: 64,
             signed: false,
-        });
+        };
+        self.constant_64(&t, v)
+    }
+
+    fn constant_64(&mut self, t: &Type, v: u64) -> Id {
+        let ty = self.ty(t);
         if let Some(id) = self.constants64.get(&(ty, v)) {
             return *id;
         }
@@ -718,6 +727,10 @@ impl Module {
         );
         self.constants64.insert((ty, v), id);
         id
+    }
+
+    pub fn constant_f64(&mut self, v: f64) -> Id {
+        self.constant_64(&Type::Double, v.to_bits())
     }
 
     pub fn constant_bool(&mut self, v: bool) -> Id {

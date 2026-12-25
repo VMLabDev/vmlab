@@ -127,6 +127,7 @@ fn bindings(p: &Value) -> Bindings {
         })
         .collect();
     Bindings {
+        planes: false,
         tile_place: None,
         textures: Vec::new(),
         tile: vec![(num(p, "tib_offset") as u32, 0)],
@@ -138,6 +139,7 @@ fn bindings(p: &Value) -> Bindings {
         position: Default::default(),
         uvs_outputs: 0,
         uvs_halves: None,
+        places: None,
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),

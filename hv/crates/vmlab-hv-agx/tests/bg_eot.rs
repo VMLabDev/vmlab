@@ -345,6 +345,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 Kind::Other => Class::Float,
             };
             let bindings = Bindings {
+                planes: false,
                 tile_place: None,
                 textures: vec![(0, class)],
                 tile: vec![(num(key, "tib_offset") as u32, 0)],
@@ -356,6 +357,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 position: Default::default(),
                 uvs_outputs: 0,
                 uvs_halves: None,
+                places: None,
                 uvs_varyings: false,
                 float_targets: Vec::new(),
                 half_targets: Vec::new(),
@@ -658,6 +660,7 @@ fn the_result_check_catches_a_program_of_another_format() {
     let code = hex(wide["code"].as_str().unwrap());
     let program = decode_program(&code, None, num(wide, "main_offset") as usize).unwrap();
     let bindings = Bindings {
+        planes: false,
         tile_place: None,
         textures: vec![(0, Class::Uint)],
         tile: vec![(0, 0)],
@@ -669,6 +672,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         position: Default::default(),
         uvs_outputs: 0,
         uvs_halves: None,
+        places: None,
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),

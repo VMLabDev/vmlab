@@ -74,9 +74,11 @@ pub use emit::{
     Registers, Shape, Side, StateAccess, ZERO_BYTES, add_flags, sub_flags,
 };
 use links::{Link, LinkSet};
-use region::Region;
+use region::{Pool, Region};
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The block ran to its end.
 pub const DONE: u64 = 0;
@@ -600,81 +602,18 @@ pub const REGION_BYTES: usize = 256 << 20;
 
 type Enter = unsafe extern "sysv64" fn(*mut Context, u64, *mut u128, *mut u64) -> u64;
 
-/// The JIT of one CPU: its code region, the trampoline at the front of it,
-/// the jumps linked to each block, the jump cache, and its counts.
-pub struct Jit {
-    region: Region,
+/// The code at the front of a region: the way in, and what all blocks share.
+#[derive(Clone, Copy)]
+struct Trampoline {
     enter: Enter,
     common: emit::Common,
-    features: Features,
-    /// The linked jumps, by the part of the region that they lead into.
-    links: Box<[LinkSet]>,
-    /// The links that `retire_links` found, as far as `unlink_some` has not
-    /// cut them yet, and the first part that may have any.
-    retired: Box<[LinkSet]>,
-    retired_part: usize,
-    /// The jump cache. Compiled code reads it, and the thunk of a run fills
-    /// it while the run holds the JIT shared (`fill_shared`).
-    jump: Box<[Cell<JumpEntry>]>,
-    /// Cells, so that the thunk of a run that serves the last instruction
-    /// of a block can change the translation (`clear_jumps_shared`,
-    /// `set_jump_space_shared`, card T3-D2).
-    jump_generation: Cell<u64>,
-    /// The address space of the entries that are filled and hit from now
-    /// on, in its place in the key.
-    jump_space: Cell<u64>,
-    jump_spaces: JumpSpaces,
-    /// The salt of the places of `jump_space`, 0 while `spread` is off.
-    jump_salt: Cell<u64>,
-    spread: bool,
-    /// What the jump cache may hold, and what was dropped from it a part at
-    /// a time.
-    jump_filter: JumpFilter,
-    jump_drops: Cell<JumpDrops>,
-    defect: Defect,
-    /// The address and the length of the trampoline.
-    trampoline: (u64, u64),
-    /// Each block is named in the perf map (H13e).
-    perf_map: bool,
-    /// How the code in the region reaches memory (H7, `set_memory`).
-    memory: Memory,
-    /// Compile comparisons as host flags and lazy conditions inline (H8).
-    /// Off: every comparison is a `setcc`, and every lazy condition a call,
-    /// as card J1 made them. For measurements before and after.
-    pub host_flags: bool,
-    /// Keep the displacement of each jump that can be linked inside eight
-    /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
-    /// off.
-    pub align_jumps: bool,
-    /// The blocks compiled from now on count their inline accesses, their
-    /// jumps to the next block and their hits of the jump cache
-    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
-    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
-    pub counting: bool,
-    pub stats: Stats,
-    /// The buffers of the emitter, kept from one block to the next (3e
-    /// DESIGN.md J11).
-    scratch: emit::Scratch,
+    /// Its address and its length.
+    place: (u64, u64),
 }
 
-impl Jit {
-    pub fn new() -> std::io::Result<Self> {
-        Self::with_capacity(REGION_BYTES)
-    }
-
-    /// The bytes of the code region.
-    pub fn capacity(&self) -> usize {
-        self.region.size()
-    }
-
-    pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
-        Self::with_features(bytes, Features::host())
-    }
-
-    /// A JIT that emits only what `features` allows, for the tests of the
-    /// forms that a host lacks.
-    pub fn with_features(bytes: usize, features: Features) -> std::io::Result<Self> {
-        let mut region = Region::new(bytes)?;
+impl Trampoline {
+    /// Write it into the empty `region`, and seal it there.
+    fn put(region: &mut Region) -> std::io::Result<Self> {
         // enter(context, code, slots, frame): RDI, RSI, RDX, RCX.
         let mut asm = Asm::new();
         let saved = [RBX, RBP, R12, R13, R14, R15];
@@ -723,19 +662,391 @@ impl Jit {
             .ok_or_else(|| std::io::Error::other("the trampoline does not assemble"))?;
         region.put(base, &code);
         region.seal_floor();
-        let parts = region.parts();
-        let jump_spaces = JumpSpaces::new();
-        let sets = || (0..parts).map(|_| LinkSet::default()).collect();
         // SAFETY: `base` is the start of the code just written to the
         // executable view: a function of the System V ABI with the
         // signature of `Enter`, which returns through the common exit.
         let enter = unsafe { std::mem::transmute::<*const (), Enter>(base as *const ()) };
         Ok(Self {
-            region,
             enter,
             common,
+            place: (base, len as u64),
+        })
+    }
+}
+
+/// The linked jumps of a shared region (macos-m1 card #3194). The links into
+/// a part are behind a lock of their own. A link is made under the lock of the
+/// part that it leads into, after a look that the code of both blocks is
+/// current (L2 of card #3124), and the owner that drops a part moves its
+/// generation before it takes that lock to cut them (`Shared::drop_code`). So
+/// a link is cut with the others or is not made.
+struct SharedLinks {
+    sets: Box<[Mutex<LinkSet>]>,
+    /// The links that were cut, ever.
+    cut: AtomicU64,
+}
+
+impl SharedLinks {
+    fn new(parts: usize) -> Self {
+        Self {
+            sets: (0..parts).map(|_| Mutex::default()).collect(),
+            cut: AtomicU64::new(0),
+        }
+    }
+
+    fn set(&self, part: usize) -> MutexGuard<'_, LinkSet> {
+        self.sets[part].lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `link` is a link now, as `Jit::leads`.
+    fn leads(pool: &Pool, link: &Link) -> bool {
+        pool.generation_of(link.jump) == Some(link.generation)
+            && i64::from(pool.displacement(link.jump + 1))
+                == link.target.wrapping_sub(link.jump + 5) as i64
+    }
+
+    /// `Jit::link`. `None`: it is no link. Else whether it is a new one.
+    fn link(&self, pool: &Pool, link: Link, to: &Entry) -> Option<bool> {
+        // A jump over the border of eight bytes cannot be changed while
+        // another CPU runs it (L1).
+        if !asm::inside_eight(link.jump + 1) {
+            return None;
+        }
+        let mut set = self.set(pool.part_of(link.target)?);
+        if pool.generation_of(link.target) != Some(to.generation)
+            || pool.generation_of(link.jump) != Some(link.generation)
+        {
+            return None;
+        }
+        if Self::leads(pool, &link) {
+            return Some(false);
+        }
+        set.push(link);
+        // SAFETY: the place is that of a jump (`Entry::sites`), looked at
+        // above. Its part was current just now, and is not given back before
+        // this CPU comes to a quiet point (the promise of `Shared::give`).
+        unsafe { pool.patch(link.jump + 1, displacement(link.jump, link.target)) };
+        Some(true)
+    }
+
+    /// Set every jump that is linked into the part `part` back to its stub.
+    /// The code of the part is current no more.
+    fn cut(&self, pool: &Pool, part: usize) {
+        let mut cut = 0;
+        self.set(part).take_all(|link| {
+            if Self::leads(pool, link) {
+                // SAFETY: as in `link`.
+                unsafe { pool.patch(link.jump + 1, displacement(link.jump, link.stub)) };
+                cut += 1;
+            }
+        });
+        self.cut.fetch_add(cut, Ordering::Relaxed);
+    }
+}
+
+/// The displacement of the `jmp rel32` at `jump` that goes to `target`.
+fn displacement(jump: u64, target: u64) -> i32 {
+    i32::try_from(target.wrapping_sub(jump + 5) as i64).expect("a jump inside the region")
+}
+
+/// The code memory that the JITs of several CPUs share (macos-m1 card #3145):
+/// one region with one trampoline. Each JIT writes into parts of its own.
+pub struct Shared {
+    pool: Arc<Pool>,
+    links: Arc<SharedLinks>,
+    entry: Trampoline,
+    features: Features,
+    memory: Memory,
+}
+
+impl Shared {
+    /// A region of `bytes` for `cpus` JITs, whose code reaches memory as
+    /// `memory` says. A jump reaches 2 GiB, so it is no larger.
+    pub fn new(bytes: usize, cpus: usize, memory: Memory) -> std::io::Result<Self> {
+        let bytes = bytes.min(1 << 31);
+        let mut region = Region::with_parts(bytes, 8 * cpus.max(1))?;
+        let entry = Trampoline::put(&mut region)?;
+        let pool = region.share();
+        Ok(Self {
+            links: Arc::new(SharedLinks::new(pool.parts())),
+            pool,
+            entry,
+            features: Features::host(),
+            memory,
+        })
+    }
+
+    /// The bytes of the region.
+    pub fn capacity(&self) -> usize {
+        self.pool.size()
+    }
+
+    /// The parts that the region has, and those that are free.
+    pub fn parts(&self) -> usize {
+        self.pool.parts()
+    }
+
+    pub fn free_parts(&self) -> usize {
+        self.pool.free_parts()
+    }
+
+    /// The code of the part `part` is current no more, for every JIT, and no
+    /// jump of the code of another part leads into it. A CPU that runs code
+    /// meanwhile can have taken such a jump just before. The caller comes to
+    /// no quiet point during the call.
+    pub fn drop_code(&self, part: usize) {
+        self.pool.drop_code(part);
+        self.links.cut(&self.pool, part);
+    }
+
+    /// The links that `drop_code` cut, ever.
+    pub fn links_cut(&self) -> u64 {
+        self.links.cut.load(Ordering::Relaxed)
+    }
+
+    /// The jump and the target of each link of now, for the tests of an owner:
+    /// no CPU links or drops meanwhile.
+    pub fn linked(&self) -> Vec<(u64, u64)> {
+        let mut linked = Vec::new();
+        for part in 0..self.pool.parts() {
+            let set = self.links.set(part);
+            let now = set.entries().filter(|l| SharedLinks::leads(&self.pool, l));
+            linked.extend(now.map(|link| (link.jump, link.target)));
+        }
+        linked
+    }
+
+    /// The generation of the code at `address`.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.pool.generation_of(address)
+    }
+
+    /// Give back a dropped part for new code. `poison`: `Pool::give`.
+    ///
+    /// # Safety
+    /// No CPU runs code of the part or holds an address in it, and no JIT
+    /// writes into it.
+    pub unsafe fn give(&self, part: usize, poison: bool) {
+        // SAFETY: the caller's promise.
+        unsafe { self.pool.give(part, poison) };
+    }
+
+    /// Drop all code.
+    ///
+    /// # Safety
+    /// No CPU runs code of the region or holds an address in it, and each JIT
+    /// of it is renewed (`Jit::renew`) before it is used again.
+    pub unsafe fn empty(&self) {
+        for part in 0..self.pool.parts() {
+            self.links.set(part).clear();
+        }
+        // SAFETY: the caller's promise.
+        unsafe { self.pool.empty() };
+    }
+}
+
+const MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 1 << 5;
+const MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 1 << 6;
+
+fn membarrier(command: libc::c_int) -> bool {
+    // SAFETY: the commands take no pointer.
+    unsafe { libc::syscall(libc::SYS_membarrier, command, 0, 0) == 0 }
+}
+
+/// Ask the kernel for `serialize_all`. `false`: the host has none.
+pub fn register_serialize_all() -> bool {
+    membarrier(MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE)
+}
+
+/// `serialize` in every thread of the process that runs: when this returns,
+/// each ran a serializing instruction since the call, or runs one before its
+/// next instruction. `false`: the kernel did not do it
+/// (`register_serialize_all`).
+pub fn serialize_all() -> bool {
+    membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE)
+}
+
+/// Make the CPU forget what it read ahead of the instructions to come: bytes
+/// that another CPU wrote before are the ones that run after this (macos-m1
+/// card #3124, D5; AMD64 Architecture Programmer's Manual, volume 2, section
+/// 7.6.1). `CPUID` is a serializing instruction.
+pub fn serialize() {
+    std::hint::black_box(std::arch::x86_64::__cpuid(0));
+}
+
+/// The JIT of one CPU: its code region, the trampoline at the front of it,
+/// the jumps linked to each block, the jump cache, and its counts.
+pub struct Jit {
+    region: Region,
+    enter: Enter,
+    common: emit::Common,
+    features: Features,
+    /// The linked jumps, by the part of the region that they lead into.
+    links: Box<[LinkSet]>,
+    /// In a shared region, the linked jumps of all JITs in place of `links`.
+    shared: Option<Arc<SharedLinks>>,
+    /// The links that `retire_links` found, as far as `unlink_some` has not
+    /// cut them yet, and the first part that may have any.
+    retired: Box<[LinkSet]>,
+    retired_part: usize,
+    /// The jump cache. Compiled code reads it, and the thunk of a run fills
+    /// it while the run holds the JIT shared (`fill_shared`).
+    jump: Box<[Cell<JumpEntry>]>,
+    /// Cells, so that the thunk of a run that serves the last instruction
+    /// of a block can change the translation (`clear_jumps_shared`,
+    /// `set_jump_space_shared`, card T3-D2).
+    jump_generation: Cell<u64>,
+    /// The address space of the entries that are filled and hit from now
+    /// on, in its place in the key.
+    jump_space: Cell<u64>,
+    jump_spaces: JumpSpaces,
+    /// The salt of the places of `jump_space`, 0 while `spread` is off.
+    jump_salt: Cell<u64>,
+    spread: bool,
+    /// What the jump cache may hold, and what was dropped from it a part at
+    /// a time.
+    jump_filter: JumpFilter,
+    jump_drops: Cell<JumpDrops>,
+    defect: Defect,
+    /// The address and the length of the trampoline.
+    trampoline: (u64, u64),
+    /// Each block is named in the perf map (H13e).
+    perf_map: bool,
+    /// How the code in the region reaches memory (H7, `set_memory`).
+    memory: Memory,
+    /// `take_full`.
+    full: bool,
+    /// Compile comparisons as host flags and lazy conditions inline (H8).
+    /// Off: every comparison is a `setcc`, and every lazy condition a call,
+    /// as card J1 made them. For measurements before and after.
+    pub host_flags: bool,
+    /// Keep the displacement of each jump that can be linked inside eight
+    /// aligned bytes (card #3130). On unless `VMLAB_HV_JIT_ALIGN` turns it
+    /// off.
+    pub align_jumps: bool,
+    /// The blocks compiled from now on count their inline accesses, their
+    /// jumps to the next block and their hits of the jump cache
+    /// (`Context::accesses`, `chained` and `hits`, card #3133). Off unless
+    /// `VMLAB_HV_JIT_COUNTS` turns it on: the counts then stay 0.
+    pub counting: bool,
+    pub stats: Stats,
+    /// The buffers of the emitter, kept from one block to the next (3e
+    /// DESIGN.md J11).
+    scratch: emit::Scratch,
+}
+
+impl Jit {
+    pub fn new() -> std::io::Result<Self> {
+        Self::with_capacity(REGION_BYTES)
+    }
+
+    /// What decides how a block is compiled beside its shape and the features
+    /// of the host, as bits: two JITs of a shared region whose bits are the
+    /// same make the same code.
+    pub fn form(&self) -> u8 {
+        u8::from(self.host_flags)
+            | u8::from(self.align_jumps) << 1
+            | u8::from(self.counting) << 2
+            | u8::from(self.defect != Defect::None) << 3
+    }
+
+    /// The bytes of the code region.
+    pub fn capacity(&self) -> usize {
+        self.region.size()
+    }
+
+    pub fn with_capacity(bytes: usize) -> std::io::Result<Self> {
+        Self::with_features(bytes, Features::host())
+    }
+
+    /// A JIT that emits only what `features` allows, for the tests of the
+    /// forms that a host lacks.
+    pub fn with_features(bytes: usize, features: Features) -> std::io::Result<Self> {
+        let mut region = Region::new(bytes)?;
+        let entry = Trampoline::put(&mut region)?;
+        Ok(Self::on(region, entry, features))
+    }
+
+    /// A JIT that writes its code into the region of `shared`, where every
+    /// other JIT of it can run it, and that runs theirs. It has a jump cache
+    /// and counts of its own. Its code reaches memory as `Shared::new` was
+    /// told, and it cannot change that (`set_memory`). When no part of the
+    /// region is free, `compile` refuses the block, and `take_full` says why.
+    pub fn of_shared(shared: &Shared) -> Self {
+        let mut jit = Self::on(shared.pool.view(), shared.entry, shared.features);
+        jit.memory = shared.memory;
+        jit.shared = Some(shared.links.clone());
+        jit
+    }
+
+    /// Start again after `Shared::empty`: no code of before is current, and
+    /// the jump cache is empty.
+    pub fn renew(&mut self) {
+        self.region.renew();
+        for links in self.links.iter_mut().chain(&mut self.retired) {
+            links.clear();
+        }
+        self.clear_jumps();
+        self.full = false;
+    }
+
+    /// The part of the shared region that this JIT writes into, after it took
+    /// one if it had none. `None`: no part is free.
+    pub fn open_part(&mut self) -> Option<usize> {
+        if self.region.open_part().is_none() {
+            self.region.take();
+        }
+        self.region.open_part()
+    }
+
+    /// The part of the shared region that this JIT writes into now.
+    pub fn part(&self) -> Option<usize> {
+        self.region.open_part()
+    }
+
+    /// Whether code that is written now goes into bytes that held other code
+    /// before.
+    pub fn reused(&self) -> bool {
+        self.region.reused()
+    }
+
+    /// Write no more code into the part of now.
+    pub fn close_part(&mut self) {
+        self.region.close();
+    }
+
+    /// The parts that this JIT filled or closed since the last call.
+    pub fn take_closed(&mut self) -> Vec<usize> {
+        self.region.take_closed()
+    }
+
+    /// The generation of the code at `address`, which is in the region.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.region.generation_of(address)
+    }
+
+    /// The part of the region that the code of `entry` is in.
+    pub fn part_of(&self, entry: &Entry) -> Option<usize> {
+        self.region.part_of(entry.address)
+    }
+
+    /// Whether the last `compile` refused its block because no part of the
+    /// shared region is free, and forget it.
+    pub fn take_full(&mut self) -> bool {
+        std::mem::take(&mut self.full)
+    }
+
+    fn on(region: Region, entry: Trampoline, features: Features) -> Self {
+        let parts = region.parts();
+        let jump_spaces = JumpSpaces::new();
+        let sets = || (0..parts).map(|_| LinkSet::default()).collect();
+        Self {
+            region,
+            enter: entry.enter,
+            common: entry.common,
             features,
             links: sets(),
+            shared: None,
             retired: sets(),
             retired_part: parts,
             jump: (0..JUMP_ENTRIES)
@@ -749,23 +1060,31 @@ impl Jit {
             jump_filter: JumpFilter::new(),
             jump_drops: Cell::new(JumpDrops::default()),
             defect: Defect::None,
-            trampoline: (base, len as u64),
+            trampoline: entry.place,
             perf_map: false,
             memory: Memory::Thunk,
+            full: false,
             host_flags: true,
             align_jumps: align_jumps_from_environment(),
             counting: counting_from_environment(),
             stats: Stats::default(),
             scratch: emit::Scratch::default(),
-        })
+        }
     }
 
     /// How the blocks that are compiled from now on reach memory (H7). A
     /// change drops the code of the region, as a full region does (H13c),
     /// so that no block of the other kind runs or is chained to: a block
     /// that keeps its accesses never reaches one that does not.
+    ///
+    /// # Panics
+    /// When a JIT of a shared region asks for a change.
     pub fn set_memory(&mut self, memory: Memory) {
         if memory != self.memory {
+            assert!(
+                !self.region.is_shared(),
+                "a CPU of a shared region cannot change how its code reaches memory"
+            );
             self.region.reset();
             for links in self.links.iter_mut().chain(&mut self.retired) {
                 links.clear();
@@ -834,6 +1153,12 @@ impl Jit {
     /// caller checked that `to` holds the block that the exit reaches, in
     /// the same context and the same page. `false`: either is no longer
     /// current, or `from` has no such exit.
+    ///
+    /// In a shared region the jump is linked for every CPU, and other CPUs
+    /// can run it meanwhile. The caller came to no quiet point since `to` was
+    /// taken from the store, and every CPU that can go through the jump ran a
+    /// serializing instruction since the code of `to` was written, when that
+    /// is in a part that was used before (`serialize_all`).
     pub fn link(&mut self, from: &Entry, site: usize, to: &Entry) -> bool {
         if !self.current(from) || !self.current(to) || site >= usize::from(from.site_count) {
             return false;
@@ -848,6 +1173,11 @@ impl Jit {
             from.address + u64::from(stub),
             from.generation,
         );
+        if let (Some(links), Some(pool)) = (&self.shared, self.region.pool()) {
+            let linked = links.link(pool, link, to);
+            self.stats.links += u64::from(linked == Some(true));
+            return linked.is_some();
+        }
         if Self::leads(&self.region, &link) {
             return true;
         }
@@ -876,9 +1206,7 @@ impl Jit {
     /// Write the displacement of the `jmp rel32` at `jump` so that it goes
     /// to `target`.
     fn point(region: &mut Region, jump: u64, target: u64) {
-        let displacement = target.wrapping_sub(jump + 5) as i64;
-        let displacement = i32::try_from(displacement).expect("a jump inside the region");
-        region.patch(jump + 1, displacement);
+        region.patch(jump + 1, displacement(jump, target));
     }
 
     /// Forget the code of the part `part`, which the region dropped: a jump
@@ -1242,6 +1570,8 @@ impl Jit {
                 self.stats.compiled += 1;
                 self.stats.bytes += u64::from(entry.bytes);
             }
+            // The block is compiled again when the region has room.
+            Err(_) if self.full => {}
             Err(_) => self.stats.refused += 1,
         }
         result
@@ -1283,6 +1613,21 @@ impl Jit {
         let len = asm.len();
         let base = match self.region.next(len) {
             Some(base) => base,
+            None if self.region.is_shared() => {
+                if !self.region.holds(len) {
+                    return Err(Refused::Size);
+                }
+                // The first part is smaller by the trampoline.
+                loop {
+                    if !self.region.take() {
+                        self.full = true;
+                        return Err(Refused::Size);
+                    }
+                    if let Some(base) = self.region.next(len) {
+                        break base;
+                    }
+                }
+            }
             None => {
                 // H13c: the code of the next part goes.
                 if let Some(part) = self.region.advance() {
@@ -1296,6 +1641,9 @@ impl Jit {
             .ok_or(Refused::Size)?;
         let code = &scratch.code;
         self.region.put(base, code);
+        if self.region.reused() {
+            serialize();
+        }
         for (jump, _) in &sites[..labels.len()] {
             debug_assert_eq!(code[*jump as usize], 0xe9, "a `jmp rel32`");
             let displacement = base + u64::from(*jump) + 1;
@@ -1321,7 +1669,8 @@ impl Jit {
     /// Run the block of `entry`, and the blocks that it chains to.
     ///
     /// # Safety
-    /// `entry` is current (`current`). `slots` and `frame` are the register
+    /// `entry` is current (`current`), or was when the CPU last looked and the
+    /// owner of the shared region keeps its part for it. `slots` and `frame` are the register
     /// slots and the frame of the block that `entry` was compiled from, as
     /// many as its shape names, and nothing else reads or writes them while
     /// it runs but the thunk of `context`, which `context.env` serves. The
@@ -1335,7 +1684,9 @@ impl Jit {
         slots: *mut u128,
         frame: *mut u64,
     ) -> u64 {
-        debug_assert!(self.current(entry));
+        // Another CPU can drop a part of a shared region at any moment. The
+        // code stays until this CPU left it.
+        debug_assert!(self.region.is_shared() || self.current(entry));
         // SAFETY: the caller's promise, and the trampoline keeps every
         // register that the ABI asks it to keep.
         unsafe { (self.enter)(context, entry.address, slots, frame) }

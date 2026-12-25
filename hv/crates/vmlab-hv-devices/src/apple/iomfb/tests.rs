@@ -24,6 +24,7 @@ use crate::{BusDevice, Snapshot};
 
 mod element_tests;
 mod lead_tests;
+mod screen_tests;
 
 /// The guest memory the DCP's DART shows it: bus addresses from 0.
 type Memory = Arc<Mutex<Vec<u8>>>;

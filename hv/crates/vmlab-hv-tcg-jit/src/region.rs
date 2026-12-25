@@ -13,10 +13,22 @@
 //! code all over hundreds of MiB of the region, and the host CPU keeps the
 //! addresses of a few MiB of small pages.
 //!
+//! The CPUs of a machine can share one region (macos-m1 card #3145): each has
+//! a `Region` of its own that is a view of the same mappings, and writes into
+//! parts that it took from the `Pool` and that no other view writes. Each part
+//! has a generation that all views read. The owner of the CPUs drops a part
+//! (`Pool::drop_code`) and gives it back for new code when no CPU can run the
+//! old one any more (`Pool::give`, card #3146), or drops all code at once
+//! while no CPU runs (`Pool::empty`), and each view then starts again
+//! (`Region::renew`).
+//!
 //! Sources read: the Linux man pages of `memfd_create(2)`, `mmap(2)`,
 //! `madvise(2)` and `ftruncate(2)`.
 
+use std::collections::VecDeque;
 use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `MFD_EXEC` of Linux 6.3: the file may be mapped executable also where
 /// `vm.memfd_noexec` would refuse it. An older kernel rejects the flag, and
@@ -27,10 +39,10 @@ const MFD_EXEC: libc::c_uint = 0x10;
 /// makes after it dropped another can be mapped at the same address, so a
 /// generation is never used twice: an entry of the dropped region is then
 /// of no region.
-static GENERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static GENERATIONS: AtomicU64 = AtomicU64::new(1);
 
 fn new_generation() -> u64 {
-    GENERATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    GENERATIONS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The bytes of a part of a region (3e DESIGN.md H13c, card J11). Code is
@@ -102,12 +114,209 @@ struct Part {
     /// Its first byte, and the first after the code in it.
     start: usize,
     end: usize,
-    /// The generation of its code.
-    generation: u64,
+}
+
+/// The two views of a memfd, which every `Region` of it keeps mapped.
+struct Mapping {
+    fd: libc::c_int,
+    write: *mut u8,
+    exec: *mut u8,
+    len: usize,
+}
+
+// SAFETY: plain memory and a descriptor. Who writes which bytes is the
+// matter of the regions: each writes only into its own parts.
+unsafe impl Send for Mapping {}
+// SAFETY: as above.
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    /// Write the displacement of a jump at `offset`: one store of four bytes.
+    ///
+    /// # Panics
+    /// When the bytes are not inside the views.
+    fn patch(&self, offset: usize, displacement: i32) {
+        assert!(offset < self.len && self.len - offset >= 4);
+        // SAFETY: the bytes are inside the writable view (checked above), and
+        // the callers name those of a jump of theirs. An `asm!`, because the
+        // place is not always at a multiple of 4, and Rust has no other store
+        // of four bytes there that is sure to be one instruction.
+        unsafe {
+            std::arch::asm!(
+                "mov dword ptr [{at}], {displacement:e}",
+                at = in(reg) self.write.add(offset),
+                displacement = in(reg) displacement,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    /// The four bytes at `offset`, by one load: another CPU can write them.
+    ///
+    /// # Panics
+    /// When the bytes are not inside the views.
+    #[inline]
+    fn displacement(&self, offset: usize) -> i32 {
+        assert!(offset < self.len && self.len - offset >= 4);
+        let displacement: i32;
+        // SAFETY: the bytes are inside the writable view (checked above). An
+        // `asm!`, as in `patch`.
+        unsafe {
+            std::arch::asm!(
+                "mov {displacement:e}, dword ptr [{at}]",
+                at = in(reg) self.write.add(offset),
+                displacement = out(reg) displacement,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        displacement
+    }
+}
+
+/// The parts of a region that more than one CPU writes code into.
+pub struct Pool {
+    mapping: Arc<Mapping>,
+    floor: usize,
+    part_shift: u32,
+    generations: Arc<[AtomicU64]>,
+    /// The parts that a view can take, the one that is free for longest
+    /// first.
+    free: Mutex<VecDeque<usize>>,
+    /// The parts that held code before: a CPU may have read the old bytes
+    /// ahead (`Region::reused`).
+    used: Box<[AtomicBool]>,
+}
+
+impl Pool {
+    /// The bytes of the region.
+    pub fn size(&self) -> usize {
+        self.mapping.len
+    }
+
+    /// The count of parts.
+    pub fn parts(&self) -> usize {
+        self.generations.len()
+    }
+
+    fn free(&self) -> MutexGuard<'_, VecDeque<usize>> {
+        self.free.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The parts that a view can take now.
+    pub fn free_parts(&self) -> usize {
+        self.free().len()
+    }
+
+    fn take(&self) -> Option<usize> {
+        self.free().pop_front()
+    }
+
+    /// Where the code of the part `part` starts and ends.
+    fn bounds(&self, part: usize) -> (usize, usize) {
+        let start = (part << self.part_shift).max(self.floor);
+        let end = ((part + 1) << self.part_shift).min(self.mapping.len);
+        (start, end)
+    }
+
+    /// The part that holds `address`, a byte of the executable view after the
+    /// floor. `None`: another address.
+    pub fn part_of(&self, address: u64) -> Option<usize> {
+        let offset = usize::try_from(address.checked_sub(self.mapping.exec as u64)?).ok()?;
+        (self.floor..self.mapping.len)
+            .contains(&offset)
+            .then_some(offset >> self.part_shift)
+    }
+
+    /// The generation of the code at `address`, as `Region::generation_of`.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.part_of(address)
+            .map(|part| self.generations[part].load(Ordering::Acquire))
+    }
+
+    /// `Region::patch` for a jump of any part, which other CPUs may run and
+    /// read at the same time.
+    ///
+    /// # Safety
+    /// The four bytes at `address` are the displacement of a jump, inside
+    /// eight aligned bytes. Its part is not given back (`give`) before the
+    /// call is over.
+    pub unsafe fn patch(&self, address: u64, displacement: i32) {
+        self.mapping.patch(
+            address.wrapping_sub(self.mapping.exec as u64) as usize,
+            displacement,
+        );
+    }
+
+    /// `Region::displacement`.
+    pub fn displacement(&self, address: u64) -> i32 {
+        self.mapping
+            .displacement(address.wrapping_sub(self.mapping.exec as u64) as usize)
+    }
+
+    /// The code of the part `part` is of an older generation from now on. Its
+    /// bytes stay: a CPU can still run them.
+    pub fn drop_code(&self, part: usize) {
+        self.generations[part].store(new_generation(), Ordering::SeqCst);
+    }
+
+    /// Give back the part `part`, which `drop_code` dropped, for new code.
+    /// `poison`: write `int3` over all of it first, so that a CPU that still
+    /// runs the old code dies there, for tests.
+    ///
+    /// # Safety
+    /// No CPU runs code of the part or holds an address in it, and no view
+    /// writes into it.
+    pub unsafe fn give(&self, part: usize, poison: bool) {
+        if poison {
+            let (start, end) = self.bounds(part);
+            // SAFETY: the bytes are inside the writable view, and nobody else
+            // uses them (the caller's promise).
+            unsafe { std::ptr::write_bytes(self.mapping.write.add(start), 0xcc, end - start) };
+        }
+        self.used[part].store(true, Ordering::Relaxed);
+        self.free().push_back(part);
+    }
+
+    /// Drop all code: every part is free again, under a new generation.
+    ///
+    /// # Safety
+    /// No CPU runs code of the pool or holds an address in it, and each view
+    /// is renewed (`Region::renew`) before it is used again.
+    pub unsafe fn empty(&self) {
+        let mut free = self.free();
+        let untouched: Vec<usize> = free.drain(..).collect();
+        for part in 0..self.parts() {
+            if !untouched.contains(&part) {
+                self.used[part].store(true, Ordering::Relaxed);
+            }
+            self.drop_code(part);
+        }
+        free.extend(0..self.parts());
+    }
+
+    /// A view for one more CPU, with no part yet.
+    pub fn view(self: &Arc<Self>) -> Region {
+        let mut region = Region {
+            write: self.mapping.write,
+            exec: self.mapping.exec,
+            len: self.mapping.len,
+            mapping: self.mapping.clone(),
+            floor: self.floor,
+            parts: vec![Part::default(); self.parts()].into(),
+            generations: self.generations.clone(),
+            part_shift: self.part_shift,
+            current: 0,
+            open: false,
+            closed: Vec::new(),
+            pool: Some(self.clone()),
+        };
+        region.renew();
+        region
+    }
 }
 
 pub struct Region {
-    fd: libc::c_int,
+    mapping: Arc<Mapping>,
     write: *mut u8,
     exec: *mut u8,
     len: usize,
@@ -116,14 +325,28 @@ pub struct Region {
     /// The parts, each of `1 << part_shift` bytes. The first one begins
     /// after the floor, and the last one ends at `len`.
     parts: Box<[Part]>,
+    /// The generation of the code in each part: of this region, or of the
+    /// pool, whose views all read it.
+    generations: Arc<[AtomicU64]>,
     part_shift: u32,
     /// The part that code is written into.
     current: usize,
+    /// A view of a pool took `current`, and the parts that it took and left
+    /// since `take_closed`.
+    open: bool,
+    closed: Vec<usize>,
+    /// The pool that this region is a view of.
+    pool: Option<Arc<Pool>>,
 }
 
 impl Region {
     /// A region of `len` bytes, rounded up to whole pages.
     pub fn new(len: usize) -> io::Result<Self> {
+        Self::with_parts(len, FEWEST_PARTS)
+    }
+
+    /// `new` with at least `fewest` parts.
+    pub fn with_parts(len: usize, fewest: usize) -> io::Result<Self> {
         let page = 4096;
         let len = len.div_ceil(page).max(1) * page;
         let name = c"vmlab-hv-jit";
@@ -159,16 +382,27 @@ impl Region {
                 return close(error);
             }
         };
-        let part_shift = (len / FEWEST_PARTS).min(PART_BYTES).ilog2();
-        let mut region = Self {
+        let part_shift = (len / fewest).clamp(1, PART_BYTES).ilog2();
+        let parts = len.div_ceil(1 << part_shift);
+        let mapping = Arc::new(Mapping {
             fd,
             write,
             exec,
             len,
+        });
+        let mut region = Self {
+            mapping,
+            write,
+            exec,
+            len,
             floor: 0,
-            parts: vec![Part::default(); len.div_ceil(1 << part_shift)].into(),
+            parts: vec![Part::default(); parts].into(),
+            generations: (0..parts).map(|_| AtomicU64::new(0)).collect(),
             part_shift,
             current: 0,
+            open: false,
+            closed: Vec::new(),
+            pool: None,
         };
         region.split();
         Ok(region)
@@ -179,11 +413,8 @@ impl Region {
     fn split(&mut self) {
         for (index, part) in self.parts.iter_mut().enumerate() {
             let start = (index << self.part_shift).max(self.floor);
-            *part = Part {
-                start,
-                end: start,
-                generation: new_generation(),
-            };
+            *part = Part { start, end: start };
+            self.generations[index].store(new_generation(), Ordering::Relaxed);
         }
         self.current = 0;
     }
@@ -227,7 +458,7 @@ impl Region {
     /// into.
     #[inline]
     pub fn generation(&self) -> u64 {
-        self.parts[self.current].generation
+        self.generations[self.current].load(Ordering::Relaxed)
     }
 
     /// The generation of the code at `address`, a byte of the executable
@@ -235,7 +466,7 @@ impl Region {
     #[inline]
     pub fn generation_of(&self, address: u64) -> Option<u64> {
         self.part_of(address)
-            .map(|index| self.parts[index].generation)
+            .map(|index| self.generations[index].load(Ordering::Acquire))
     }
 
     /// The bytes in use.
@@ -255,6 +486,93 @@ impl Region {
         (start + len <= self.part_end(self.current)).then(|| self.exec as u64 + start as u64)
     }
 
+    /// Make this region, whose floor is sealed and which holds no code after
+    /// it, the pool of more than one CPU.
+    pub fn share(self) -> Arc<Pool> {
+        Arc::new(Pool {
+            mapping: self.mapping.clone(),
+            floor: self.floor,
+            part_shift: self.part_shift,
+            generations: self.generations.clone(),
+            free: Mutex::new((0..self.parts.len()).collect()),
+            used: (0..self.parts.len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+        })
+    }
+
+    /// Whether this is a view of a pool.
+    pub fn is_shared(&self) -> bool {
+        self.pool.is_some()
+    }
+
+    /// The pool that this is a view of.
+    pub fn pool(&self) -> Option<&Pool> {
+        self.pool.as_deref()
+    }
+
+    /// Whether a part can hold `len` bytes of code.
+    pub fn holds(&self, len: usize) -> bool {
+        len <= 1 << self.part_shift
+    }
+
+    /// Start a view again after its pool was emptied: it has no part.
+    pub fn renew(&mut self) {
+        for (index, part) in self.parts.iter_mut().enumerate() {
+            let start = (index << self.part_shift).max(self.floor);
+            *part = Part { start, end: start };
+        }
+        self.closed.clear();
+        self.leave_part();
+    }
+
+    /// A view with no part: there is no room in the one that `current` names,
+    /// which another view may take.
+    fn leave_part(&mut self) {
+        self.open = false;
+        self.parts[self.current].end = self.part_end(self.current);
+    }
+
+    /// Go on to a free part of the pool. The one before is closed
+    /// (`take_closed`). `false`: there is none.
+    pub fn take(&mut self) -> bool {
+        let Some(part) = self.pool.as_ref().and_then(|pool| pool.take()) else {
+            return false;
+        };
+        self.close();
+        self.current = part;
+        self.open = true;
+        self.parts[part].end = self.parts[part].start;
+        true
+    }
+
+    /// Write no more code into the part of now of this view: the next code
+    /// goes into another one.
+    pub fn close(&mut self) {
+        if self.open {
+            self.closed.push(self.current);
+            self.leave_part();
+        }
+    }
+
+    /// The part of the pool that this view writes into.
+    pub fn open_part(&self) -> Option<usize> {
+        self.open.then_some(self.current)
+    }
+
+    /// The parts that this view closed since the last call, in their order.
+    pub fn take_closed(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.closed)
+    }
+
+    /// Whether the part that code is written into held other code before,
+    /// which a CPU may have read ahead.
+    pub fn reused(&self) -> bool {
+        self.pool
+            .as_ref()
+            .is_some_and(|pool| pool.used[self.current].load(Ordering::Relaxed))
+    }
+
     /// Drop every block of the region: the code after the floor is of an
     /// older generation from now on.
     pub fn reset(&mut self) {
@@ -269,7 +587,7 @@ impl Region {
         let part = &mut self.parts[self.current];
         let held = part.end > part.start;
         part.end = part.start;
-        part.generation = new_generation();
+        self.generations[self.current].store(new_generation(), Ordering::Relaxed);
         held.then_some(self.current)
     }
 
@@ -300,8 +618,9 @@ impl Region {
     /// the bytes are inside eight aligned bytes (`asm::inside_eight`), a CPU
     /// that runs the jump meanwhile takes the old way or the new one (card
     /// #3130; AMD64 Architecture Programmer's Manual, volume 2, section
-    /// 7.6.1). Today only the thread that runs the code of the region
-    /// writes it, and never while that code runs.
+    /// 7.6.1). A region of one CPU is written by the thread that runs its
+    /// code, and never while that code runs. The jumps of a pool are written
+    /// by `Pool::patch`.
     ///
     /// # Panics
     /// When the bytes are not inside the code in use of one part.
@@ -313,18 +632,7 @@ impl Region {
             (part.start..=part.end).contains(&offset) && offset + 4 <= part.end
         });
         assert!(inside, "a patch outside the code in use");
-        // SAFETY: the bytes are inside the writable view (checked above),
-        // which only the owner writes. An `asm!`, because the place is not
-        // always at a multiple of 4, and Rust has no other store of four
-        // bytes there that is sure to be one instruction.
-        unsafe {
-            std::arch::asm!(
-                "mov dword ptr [{at}], {displacement:e}",
-                at = in(reg) self.write.add(offset),
-                displacement = in(reg) displacement,
-                options(nostack, preserves_flags),
-            );
-        }
+        self.mapping.patch(offset, displacement);
     }
 
     /// The displacement of a jump whose code is in the region: the four
@@ -334,15 +642,8 @@ impl Region {
     /// When the bytes are not inside the region.
     #[inline]
     pub fn displacement(&self, address: u64) -> i32 {
-        let offset = address.wrapping_sub(self.exec as u64) as usize;
-        assert!(offset < self.len && self.len - offset >= 4);
-        let mut bytes = [0; 4];
-        // SAFETY: the bytes are inside the writable view (checked above),
-        // which only the owner writes, and it does not write now.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.write.add(offset), bytes.as_mut_ptr(), bytes.len());
-        }
-        i32::from_le_bytes(bytes)
+        self.mapping
+            .displacement(address.wrapping_sub(self.exec as u64) as usize)
     }
 
     /// Keep the code so far for the whole life of the region: the
@@ -361,10 +662,11 @@ impl Region {
     }
 }
 
-impl Drop for Region {
+impl Drop for Mapping {
     fn drop(&mut self) {
-        // SAFETY: the two mappings and the descriptor of `new`. Nothing runs
-        // in the region once it is dropped: the `Jit` that owns it is gone.
+        // SAFETY: the two mappings and the descriptor of `Region::new`.
+        // Nothing runs in them any more: every `Jit` with a region of them
+        // is gone.
         unsafe {
             libc::munmap(self.write.cast(), self.len);
             libc::munmap(self.exec.cast(), self.len);
@@ -380,6 +682,119 @@ unsafe impl Send for Region {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// macos-m1 card #3145, W1: each CPU writes into parts of its own, and
+    /// code of all of them is there until the pool is emptied.
+    #[test]
+    fn the_views_of_a_pool_write_into_parts_of_their_own() {
+        let mut region = Region::with_parts(1 << 20, 16).expect("a memfd region");
+        let floor = region.next(64).expect("room");
+        region.put(floor, &[0xc3; 64]);
+        region.seal_floor();
+        let pool = region.share();
+        let mut views: Vec<_> = (0..4).map(|_| pool.view()).collect();
+        let fill = |views: &mut Vec<Region>| {
+            let mut blocks = Vec::new();
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = views
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(id, view)| {
+                        scope.spawn(move || {
+                            assert!(view.next(1).is_none(), "a view starts with no part");
+                            let mut own = Vec::new();
+                            loop {
+                                let Some(at) = view.next(1000) else {
+                                    if view.take() {
+                                        continue;
+                                    }
+                                    return own;
+                                };
+                                view.put(at, &[id as u8 + 1; 1000]);
+                                own.push((at, id as u8 + 1));
+                            }
+                        })
+                    })
+                    .collect();
+                for thread in threads {
+                    blocks.extend(thread.join().unwrap());
+                }
+            });
+            blocks
+        };
+        let blocks = fill(&mut views);
+        assert!(blocks.len() > 900, "{} blocks", blocks.len());
+        assert_eq!(pool.free_parts(), 0);
+        let before: Vec<_> = blocks
+            .iter()
+            .map(|(at, _)| views[0].generation_of(*at))
+            .collect();
+        for ((at, id), generation) in blocks.iter().zip(&before) {
+            // SAFETY: the bytes are inside the readable executable view.
+            let code = unsafe { std::slice::from_raw_parts(*at as *const u8, 1000) };
+            assert!(code.iter().all(|byte| byte == id));
+            for view in &views {
+                assert_eq!(view.generation_of(*at), *generation);
+            }
+        }
+        // SAFETY: no code runs, and each view is renewed.
+        unsafe { pool.empty() };
+        for view in &mut views {
+            view.renew();
+            for ((at, _), generation) in blocks.iter().zip(&before) {
+                assert_ne!(view.generation_of(*at), *generation);
+            }
+        }
+        assert_eq!(fill(&mut views).len(), blocks.len());
+        // SAFETY: the floor is inside the view. It stays.
+        assert_eq!(unsafe { *(floor as *const u8) }, 0xc3);
+    }
+
+    /// macos-m1 card #3146, D1: a part that is dropped has a new generation in
+    /// every view, and its bytes stay until it is given back. The other parts
+    /// keep theirs.
+    #[test]
+    fn a_dropped_part_of_a_pool_is_free_when_it_is_given_back() {
+        let mut region = Region::with_parts(64 << 10, 16).expect("a memfd region");
+        let floor = region.next(64).expect("room");
+        region.put(floor, &[0xc3; 64]);
+        region.seal_floor();
+        let pool = region.share();
+        let (mut first, mut second) = (pool.view(), pool.view());
+        assert_eq!((first.open_part(), first.take_closed()), (None, vec![]));
+        let mut blocks = Vec::new();
+        while pool.free_parts() > 0 {
+            assert!(first.take());
+            assert!(!first.reused());
+            let at = first.next(1000).expect("room");
+            first.put(at, &[0x90; 1000]);
+            blocks.push((at, first.generation_of(at)));
+        }
+        assert_eq!(first.take_closed(), (0..15).collect::<Vec<_>>());
+        assert_eq!(first.open_part(), Some(15));
+        assert!(!first.take() && !second.take());
+        assert_eq!(first.open_part(), Some(15), "it keeps the part it has");
+        pool.drop_code(3);
+        let byte = |at: u64| {
+            // SAFETY: the byte is inside the readable executable view.
+            unsafe { std::ptr::read_volatile(at as *const u8) }
+        };
+        for view in [&first, &second] {
+            for (part, (at, generation)) in blocks.iter().enumerate() {
+                assert_eq!(view.generation_of(*at) == *generation, part != 3);
+                assert_eq!(byte(*at), 0x90);
+            }
+        }
+        assert!(!second.take(), "dropped and not given back");
+        // SAFETY: no code runs.
+        unsafe { pool.give(3, true) };
+        assert_eq!(byte(blocks[3].0), 0xcc);
+        assert_eq!([byte(blocks[2].0), byte(blocks[4].0)], [0x90; 2]);
+        assert!(second.take() && second.reused());
+        assert_eq!(second.next(1000), Some(blocks[3].0));
+        second.close();
+        assert_eq!((second.next(1), second.take_closed()), (None, vec![3]));
+    }
 
     #[test]
     fn the_views_alias_and_a_reset_moves_the_generation() {

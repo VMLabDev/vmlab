@@ -63,6 +63,8 @@ mod kernel;
 mod lines;
 mod memory;
 mod order;
+mod places;
+mod planes;
 mod rects;
 mod residency;
 mod resume;
@@ -99,6 +101,8 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use places::Places;
+pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
@@ -285,6 +289,14 @@ pub struct Bindings {
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
     pub uvs_halves: Option<(u32, u32)>,
+    /// G1181 (card #3195): the places of the words of a draw whose locations
+    /// would hold two kinds of interpolation, the same in both programs;
+    /// `None` for [`uvs_place`]. A word with no place here is not an output
+    /// of the vertex module, as the fragment program does not read it.
+    pub places: Option<Places>,
+    /// G1180 (card #3183): a fragment program of a draw of triangles, which
+    /// takes the planes of its varyings ([`Planes`]).
+    pub planes: bool,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of
@@ -372,6 +384,17 @@ pub struct Bindings {
     /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
     /// destination known. Empty elsewhere.
     pub uniform_values: Vec<(u16, u16)>,
+}
+
+impl Bindings {
+    /// The location and component of the word at UVS index `index` in this
+    /// draw; `None` for a word that has no place ([`Bindings::places`]).
+    pub fn word_place(&self, index: u32) -> Option<(u32, u32)> {
+        match &self.places {
+            Some(places) => places.place(index),
+            None => Some(uvs_place(index)),
+        }
+    }
 }
 
 /// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
@@ -477,6 +500,9 @@ pub struct Interface {
     pub images: Vec<Image>,
     /// The scalar varyings a fragment program reads.
     pub inputs: Vec<Input>,
+    /// G1180: the planes of the varyings that a fragment program reads,
+    /// which [`flat_triangles`] gives it; `None` for none.
+    pub planes: Option<Planes>,
     /// The input attachments `ld_tile` reads, by render target.
     pub attachments: Vec<Image>,
     /// The descriptors the program takes from memory (GZ23): each fills a
@@ -573,7 +599,7 @@ pub struct Interface {
     /// explicit place of the tile, its binding [`TILE_COPY_BINDING`]` + rt`.
     pub tile_copies: Vec<Image>,
     /// The UVS indices of the user varyings a vertex program writes, each
-    /// a scalar output at [`uvs_place`] of it (GZ9b).
+    /// a scalar output at [`Bindings::word_place`] of it (GZ9b).
     pub varyings: Vec<u32>,
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,
@@ -950,6 +976,10 @@ struct Tx<'a> {
     /// where every thread that runs is active, `None` once a control flow
     /// instruction leaves the count unknown.
     ifs: Option<u32>,
+    /// The `if`s whose `pop_exec` is still to come, the innermost last: the
+    /// value of `r0l` before each and its nest, while nothing else has
+    /// changed `r0l` since (card #3180, [`Tx::count_back`]).
+    counts: Vec<(Id, u32)>,
     /// A vertex or fragment shader of a draw whose loops count their steps
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
@@ -1104,6 +1134,7 @@ impl<'a> Tx<'a> {
             exec: None,
             loops: 0,
             ifs: Some(0),
+            counts: Vec::new(),
             draw_steps: false,
             point_check: false,
             hoisted: None,

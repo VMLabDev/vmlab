@@ -104,8 +104,11 @@
 //! This file holds no other instruction semantics.
 
 mod record;
+mod shared;
 
 use self::record::{BlockBox, Body, Compiled, Numbers, Source, flag};
+use self::shared::{Member, Next};
+pub use self::shared::{SharedCode, SharedCounts};
 use crate::asked::{Asked, What};
 use crate::exception::{self, Cause, Exception};
 use crate::generated::decode::{Record, decode_for};
@@ -434,6 +437,14 @@ struct Side {
     shootdown: Option<(std::sync::Arc<crate::shootdown::Shootdown>, usize)>,
     /// `Memory::ended_code` when this CPU last told the others.
     ended_code: u64,
+    /// The store that the CPU shares with the others, and the block that it
+    /// runs now, or null: while the CPU waits inside a block it keeps the
+    /// part of that block and no other (macos-m1 card #3146, D4).
+    store: Option<(std::sync::Arc<SharedCode>, usize)>,
+    running: Running,
+    /// Parts of the region were dropped during such a wait: the jump cache
+    /// can lead into them, and is emptied before compiled code goes on.
+    parts_gone: bool,
     /// The counts of `JitCounts::machine`.
     machine: MachineCounts,
     /// An alignment fault of an access that leaves its 4K page, from Device
@@ -554,6 +565,31 @@ impl std::fmt::Display for Waits {
     }
 }
 
+/// `Side::running`.
+struct Running(*const Compiled);
+
+// SAFETY: the pointer names a block while its CPU runs it, and a CPU moves to
+// another thread only between two runs.
+unsafe impl Send for Running {}
+
+/// The `Quiesce` of a device access of a block: the CPU is out of its run loop
+/// (`Away`), and keeps the part of its block alone (`Side::keep_part`).
+struct InDevice<'a> {
+    away: crate::shootdown::Away<'a>,
+    side: &'a Side,
+}
+
+impl vmlab_hv_tcg::Quiesce for InDevice<'_> {
+    fn leave(&mut self) {
+        self.side.keep_part();
+        self.away.leave();
+    }
+
+    fn enter(&mut self) {
+        self.away.enter();
+    }
+}
+
 impl Side {
     /// What an exception return does beside the return itself: the
     /// exclusive mark of the CPU ends, and its event register is set
@@ -588,6 +624,9 @@ impl Side {
             user: false,
             shootdown: None,
             ended_code: 0,
+            store: None,
+            running: Running(std::ptr::null()),
+            parts_gone: false,
             machine: MachineCounts::default(),
             crossed_stage2_device: false,
             event: false,
@@ -633,9 +672,11 @@ impl Side {
         }
     }
 
-    /// Apply what the other CPUs posted. Code mail starts a new epoch,
-    /// as a store of this CPU into its code does: compiled code leaves at
-    /// its next block head, and the loop looks at the blocks again.
+    /// Apply what the other CPUs posted. After code mail, as after a store
+    /// of this CPU into its code, compiled code leaves at its next block
+    /// head, and the loop settles before the next block: it ends the blocks
+    /// of the pages that were written, or starts a new epoch where the
+    /// memory does not name them (`Cpu::settle`).
     fn take_mail(&mut self) {
         let mail = match &self.shootdown {
             Some((shootdown, id)) => shootdown.take(*id),
@@ -674,6 +715,9 @@ impl Side {
         }
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
+        if waited {
+            self.keep_part();
+        }
         let mut spins = 0u32;
         while shootdown.outstanding(id) {
             // Mail of a CPU that waits on this one is taken here.
@@ -687,6 +731,9 @@ impl Side {
                 std::hint::spin_loop();
             }
         }
+        if waited {
+            self.keep_all();
+        }
         let ns = started.elapsed().as_nanos() as u64;
         self.machine.wait_ns += ns;
         let waits = &mut self.machine.waits;
@@ -699,6 +746,26 @@ impl Side {
             Some(Invalidation::Asid(..) | Invalidation::Regime(_)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
+        }
+    }
+
+    /// The CPU waits inside the block `running`, or inside none: until
+    /// `keep_all` it uses no block and no code but that of this block.
+    #[inline]
+    fn keep_part(&self) {
+        if let Some((store, cpu)) = &self.store {
+            // SAFETY: a block is alive while the CPU runs it, and `running`
+            // names none after that (`Cpu::run_record`).
+            let part = unsafe { self.running.0.as_ref() }.map(|block| block.part);
+            store.keep_part(*cpu, part);
+        }
+    }
+
+    /// The wait of `keep_part` is over.
+    #[inline]
+    fn keep_all(&mut self) {
+        if let Some((store, cpu)) = &self.store {
+            self.parts_gone |= store.keep_all(*cpu);
         }
     }
 
@@ -753,6 +820,14 @@ impl Side {
                 }
             }
         }
+    }
+
+    /// The CPU keeps no translated code of the page of the physical address
+    /// any more.
+    fn forget_code(&mut self, address: u64) {
+        let own = self.own_pages.len();
+        self.unmark_code(address);
+        self.own_pages.truncate(own);
     }
 
     /// Whether the page of the physical address can hold translated code.
@@ -1101,9 +1176,13 @@ impl Side {
         let Some((shootdown, id)) = &self.shootdown else {
             return memory.read(phys, bytes);
         };
-        let mut away = crate::shootdown::Away::new(shootdown, *id);
+        let mut away = InDevice {
+            away: crate::shootdown::Away::new(shootdown, *id),
+            side: &*self,
+        };
         let result = memory.read_device(phys, bytes, &mut away);
-        if away.left {
+        if away.away.left {
+            self.keep_all();
             self.take_mail();
         }
         result
@@ -1120,9 +1199,13 @@ impl Side {
         let Some((shootdown, id)) = &self.shootdown else {
             return memory.write(phys, bytes);
         };
-        let mut away = crate::shootdown::Away::new(shootdown, *id);
+        let mut away = InDevice {
+            away: crate::shootdown::Away::new(shootdown, *id),
+            side: &*self,
+        };
         let result = memory.write_device(phys, bytes, &mut away);
-        if away.left {
+        if away.away.left {
+            self.keep_all();
             self.take_mail();
         }
         result
@@ -2004,6 +2087,17 @@ impl Translator {
         if let Some(kept) = &mut block.kept {
             return kept.run(state, memory, side);
         }
+        self.interpret_again(block, state, memory, side)
+    }
+
+    /// Run `block` in the interpreter from the words of its record.
+    fn interpret_again<M: Memory>(
+        &mut self,
+        block: &Compiled,
+        state: &mut State,
+        memory: &mut M,
+        side: &mut Side,
+    ) -> (u32, Option<Halt>) {
         match self.lift_again(block) {
             Ok(()) => self.lifted.run(state, memory, side),
             Err(stop) => (0, Some(Halt::Stop(stop))),
@@ -3494,6 +3588,34 @@ struct Env<'a, M> {
     spaces: u64,
     /// `JitCounts::terminal_epoch` of this run.
     epoch_left: u64,
+    /// The JIT that runs the code.
+    jit: *const jit::Jit,
+}
+
+impl<M> Env<'_, M> {
+    /// Before compiled code goes on after a wait: parts of the region that
+    /// the CPUs share were dropped during it, so nothing may go on through an
+    /// entry of the jump cache from before (`Side::keep_part`).
+    ///
+    /// # Safety
+    /// The code of the run waits in the thunk.
+    #[inline(always)]
+    unsafe fn came_back(&mut self) {
+        if self.side.parts_gone {
+            self.side.parts_gone = false;
+            self.clears += 1;
+            // The links into those parts are cut, and the CPU can have read a
+            // jump ahead before that.
+            jit::serialize();
+            // SAFETY: the JIT lives while its code runs, and only its cells
+            // are touched. The context is that of the run, which compiled code
+            // does not hold while it calls.
+            unsafe {
+                (*self.jit).clear_jumps_shared();
+                (*self.jit).tag_context(self.context);
+            }
+        }
+    }
 }
 
 /// The first fields of every `Env`, for `pure_call` and `ordered_call`.
@@ -3515,6 +3637,9 @@ const _: () = {
 #[derive(Clone, Copy)]
 struct JumpLookup {
     blocks: *mut Cache,
+    /// The store that the CPU shares with the others in place of `blocks`
+    /// (macos-m1 card #3145), or null.
+    shared: *const Member,
     jit: *const jit::Jit,
     epoch: u64,
     changes: u64,
@@ -3672,6 +3797,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     };
     // SAFETY: the caller's promise.
     let from = unsafe { &*tag.cast::<Compiled>() };
+    env.side.running = Running(from);
     let Some((_, trap)) = from.terminal else {
         return 0;
     };
@@ -3863,6 +3989,8 @@ unsafe fn serve_next<M: Memory>(
     fiq: bool,
 ) -> u64 {
     env.side.take_mail();
+    // SAFETY: the caller's promise.
+    unsafe { env.came_back() };
     if env.side.code_written {
         return 0;
     }
@@ -3884,9 +4012,9 @@ unsafe fn serve_next<M: Memory>(
             return 0;
         }
     }
-    // SAFETY: the caller's promise. Only the entries and the cells of the
-    // jump cache are touched.
-    let (cache, jit) = unsafe { (&*lookup.blocks, &*lookup.jit) };
+    // SAFETY: the caller's promise. Only the cells of the jump cache are
+    // touched.
+    let jit = unsafe { &*lookup.jit };
     let changes = env.side.mmu.changes();
     if changes != lookup.changes {
         let jumps = env.side.mmu.jump_changes();
@@ -3939,12 +4067,37 @@ unsafe fn serve_next<M: Memory>(
     let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
         return 0;
     };
+    // SAFETY: the caller's promise.
+    unsafe { serve_from(env, lookup, (phys, context), pc, context_key(context), span) }
+}
+
+/// The code of the block `block` in the blocks of the CPU, when the loop
+/// would run it next as it is, filled into the jump cache for `pc` in the
+/// context of `key`. Else 0.
+///
+/// # Safety
+/// As for `serve_jump`.
+#[inline(always)]
+unsafe fn serve_from<M: Memory>(
+    env: &mut Env<M>,
+    lookup: JumpLookup,
+    block: BlockKey,
+    pc: u64,
+    key: u64,
+    span: u8,
+) -> u64 {
+    if !lookup.shared.is_null() {
+        // SAFETY: the caller's promise.
+        return unsafe { shared::serve_shared(env, lookup, block, pc, key, span) };
+    }
+    // SAFETY: the caller's promise. Only the entry is read.
+    let (cache, jit) = unsafe { (&*lookup.blocks, &*lookup.jit) };
     let seen = Seen {
         cache,
         epoch: lookup.epoch,
         check: lookup.check,
     };
-    run::serve(&seen, jit, &(phys, context), pc, context_key(context), span)
+    run::serve(&seen, jit, &block, pc, key, span)
 }
 
 /// Drop from the jump cache of `jit` what the invalidations since the last
@@ -4017,14 +4170,8 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
         return 0;
     };
-    // SAFETY: the caller's promise. Only the entry is read.
-    let (cache, jit) = unsafe { (&*lookup.blocks, &*lookup.jit) };
-    let seen = Seen {
-        cache,
-        epoch: lookup.epoch,
-        check: lookup.check,
-    };
-    let code = run::serve(&seen, jit, &(phys, context), pc, key, span);
+    // SAFETY: the caller's promise.
+    let code = unsafe { serve_from(env, lookup, (phys, context), pc, key, span) };
     env.served += u64::from(code != 0);
     code
 }
@@ -4059,6 +4206,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     }
     // SAFETY: as above: the block is alive while its code runs.
     let compiled = unsafe { &*tag.cast::<Compiled>() };
+    env.side.running = Running(compiled);
     let request = index & !u64::from(u32::MAX);
     let Some(op) = compiled.ops().get((index & u64::from(u32::MAX)) as usize) else {
         env.stop = Some(host(
@@ -4101,6 +4249,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
                     .wrote_watched(env.memory, phys | (at & 0xfff), usize::from(bytes));
                 let changes = env.side.mmu.changes();
                 env.side.tell_code(env.memory);
+                // SAFETY: as above.
+                unsafe { env.came_back() };
                 // Code mail, or an invalidation of the TLB, that the CPU
                 // took while it waited: the links and the jump cache of the
                 // run follow translations that are gone.
@@ -4185,6 +4335,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
             compiled.instructions == 1,
         )
     };
+    // SAFETY: as above.
+    unsafe { env.came_back() };
     match done {
         Ok(()) => {
             // A block of one instruction made a store into a page of
@@ -4598,13 +4750,21 @@ fn in_registers(
 }
 
 /// The call of `call` with its words in registers (3e DESIGN.md J13): for
-/// a helper with such a function, whose arguments are as wide as it says,
-/// and whose result is a value of 128 bits, two words, that needs no mask.
+/// a helper with such a function, whose arguments and result are as wide as
+/// it says, and whose result needs no mask.
 fn register_call(call: &Call) -> Option<jit::Registers> {
     let registers = call.registers?;
-    let [(result, u128::MAX)] = call.results[..] else {
+    let [(result, mask)] = call.results[..] else {
         return None;
     };
+    let whole = if registers.wide_result {
+        u128::MAX
+    } else {
+        u64::MAX.into()
+    };
+    if result.wide != registers.wide_result || mask != whole {
+        return None;
+    }
     let mut args = Vec::with_capacity(6);
     for (at, index) in registers.args.iter().enumerate() {
         let place = *call.args.get(usize::from(*index))?;
@@ -4615,7 +4775,7 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
     }
     // The emitter has six argument registers, and the record keeps no call
     // that it takes in them (`Numbers::of`).
-    if !result.wide || args.len() > 6 {
+    if args.len() > 6 {
         return None;
     }
     Some(jit::Registers {
@@ -4755,6 +4915,7 @@ impl Compiled {
             frame: 0,
             tag: tag as u64,
             key: context_key(self.onward),
+            side_key: context_key(self.context),
             page_offset: (self.phys & 0xfff) as u32,
             sites,
             jumps,
@@ -4785,6 +4946,9 @@ impl Compiled {
         match jit.compile(&shape) {
             Ok(entry) => {
                 self.code = Some(entry);
+                self.part = jit
+                    .part_of(&entry)
+                    .map_or(shared::NO_PART, |part| part as u32);
                 self.checks = 0;
                 if jit.perf_map() {
                     let label = format!(
@@ -4949,7 +5113,13 @@ unsafe fn run_chained<M: Memory>(
         clears: 0,
         spaces: 0,
         epoch_left: 0,
+        jit,
     };
+    if std::mem::take(&mut env.side.parts_gone) {
+        jit::serialize();
+        jit.clear_jumps_shared();
+        env.clears += 1;
+    }
     let thunk: jit::Thunk = if env.replay.is_some() {
         replay_thunk::<M>
     } else {
@@ -5134,7 +5304,7 @@ impl Compiled {
     /// stores are served from it.
     #[allow(clippy::too_many_arguments)]
     fn run_code<M: Memory>(
-        &mut self,
+        &self,
         entry: &jit::Entry,
         jit: &jit::Jit,
         lifter: &mut Translator,
@@ -5150,7 +5320,7 @@ impl Compiled {
         // to it during the call. Its exits reach only heads that leave.
         let ran = unsafe {
             run_chained(
-                self,
+                (&raw const *self).cast_mut(),
                 entry,
                 jit,
                 lifter,
@@ -5201,7 +5371,7 @@ impl Compiled {
     /// `check` with the whole block as the interpreter runs it.
     #[allow(clippy::too_many_arguments)]
     fn compare<M: Memory>(
-        &mut self,
+        &self,
         kept: &mut Body,
         entry: &jit::Entry,
         jit: &jit::Jit,
@@ -5610,6 +5780,9 @@ pub struct JitCounts {
     /// The blocks that ran once and went into no cache, because a write
     /// raced their translation or the memory gives their code no stamp.
     pub unpublished: u64,
+    /// What the CPU did with the blocks that it shares with the others
+    /// (macos-m1 card #3145).
+    pub shared: SharedCounts,
 }
 
 /// Make the link that the run before left for `block`, whose code is
@@ -5647,6 +5820,15 @@ fn make_link(
 }
 
 impl JitCounts {
+    /// Count the first compile of a block.
+    fn origin(&mut self, origin: Origin) {
+        match origin {
+            Origin::First => self.compiles_first += 1,
+            Origin::Invalidated => self.compiles_invalidated += 1,
+            Origin::Evicted => self.compiles_evicted += 1,
+        }
+    }
+
     /// Count how a run of compiled code ended.
     fn exit(&mut self, halt: &Option<Halt>) {
         match halt {
@@ -5678,6 +5860,24 @@ struct JitRun<'a> {
     /// What the thunk runs the last instruction of a block with (card
     /// T3-D2). Its `seen` is set here.
     terminal: Terminal,
+}
+
+/// Bring the jump cache up to date with the MMU, before a run of compiled
+/// code. It holds the translations of the MMU as they were, in the address
+/// space of each entry: a new table base or a new ASID keeps it (cards J10
+/// and #3048), and an invalidation that names pages or an ASID drops those
+/// entries (card #2990).
+#[inline(always)]
+fn sync_jumps(jit: &mut jit::Jit, chaining: &mut Chaining, side: &mut Side) {
+    let jumps = side.mmu.jump_changes();
+    if chaining.seen != jumps {
+        jit.clear_jumps();
+        chaining.seen = jumps;
+        side.mmu.forget_jump_drops();
+    } else {
+        drop_jumps(jit, &mut side.mmu);
+    }
+    jit.set_jump_space(side.mmu.jump_space());
 }
 
 /// Run `block` on its compiled code when the JIT is on and takes it, else
@@ -5723,19 +5923,7 @@ unsafe fn execute<M: Memory>(
             pending: None,
         };
     };
-    // The jump cache holds the translations of the MMU as they were, in
-    // the address space of each entry: a new table base or a new ASID
-    // keeps it (cards J10 and #3048), and an invalidation that names pages
-    // or an ASID drops those entries (card #2990).
-    let jumps = side.mmu.jump_changes();
-    if chaining.seen != jumps {
-        jit.clear_jumps();
-        chaining.seen = jumps;
-        side.mmu.forget_jump_drops();
-    } else {
-        drop_jumps(jit, &mut side.mmu);
-    }
-    jit.set_jump_space(side.mmu.jump_space());
+    sync_jumps(jit, chaining, side);
     let mmu = side.mmu.changes();
     // Inline over the fast TLB, and with every hit kept while the CPU keeps
     // its accesses (H7, K1). A change drops the code of the region.
@@ -5754,11 +5942,7 @@ unsafe fn execute<M: Memory>(
             if again {
                 counts.compiles_region += 1;
             } else {
-                match compiled.origin {
-                    Origin::First => counts.compiles_first += 1,
-                    Origin::Invalidated => counts.compiles_invalidated += 1,
-                    Origin::Evicted => counts.compiles_evicted += 1,
-                }
+                counts.origin(compiled.origin);
             }
             if let Err(stop) = lifter.lift_again(compiled) {
                 return Ran {
@@ -5848,6 +6032,7 @@ unsafe fn execute<M: Memory>(
                 Some(seat),
                 (chaining.serve && !chaining.verify && !single).then_some(JumpLookup {
                     blocks,
+                    shared: std::ptr::null(),
                     jit: &raw const *jit,
                     epoch,
                     changes: mmu,
@@ -5923,6 +6108,28 @@ pub fn pages_from_environment() -> bool {
         std::env::var("VMLAB_HV_JIT_PAGES").as_deref(),
         Ok("0" | "off" | "false")
     )
+}
+
+/// Which machines have one store and one region of compiled code for all of
+/// their CPUs (macos-m1 card #3145).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    /// None: each CPU has its own. The default.
+    Off,
+    /// Those with CPUs of the model `apple-m1`.
+    Apple,
+    /// The `virt` machine too: for the checks of the store on another guest.
+    All,
+}
+
+/// What `VMLAB_HV_JIT_SHARED` asks for: `1`, `on` or `true` for
+/// `Sharing::Apple`, `all` for `Sharing::All`.
+pub fn sharing_from_environment() -> Sharing {
+    match std::env::var("VMLAB_HV_JIT_SHARED").as_deref() {
+        Ok("1" | "on" | "true") => Sharing::Apple,
+        Ok("all") => Sharing::All,
+        _ => Sharing::Off,
+    }
 }
 
 pub fn jit_from_environment() -> bool {
@@ -6323,6 +6530,9 @@ pub struct Cpu<M> {
     #[cfg(test)]
     instructions_per_tick: Option<u64>,
     blocks: Cache,
+    /// The store that the CPU shares with the other CPUs of its machine, in
+    /// place of `blocks` (`share_code`, macos-m1 card #3145).
+    shared: Option<Member>,
     /// Blocks of one instruction, for `step` and for the end of a budget.
     singles: Cache,
     /// The write generation of the memory at the last check of the caches.
@@ -6473,6 +6683,7 @@ impl<M: Memory> Cpu<M> {
             #[cfg(test)]
             instructions_per_tick: None,
             blocks: Cache::new(),
+            shared: None,
             singles: Cache::new(),
             generation,
             own_generation,
@@ -6533,6 +6744,8 @@ impl<M: Memory> Cpu<M> {
         // The blocks made for the one have no use for the other: the
         // interpreter keeps every operation, and compiled code what its
         // record holds.
+        self.shared = None;
+        self.side.store = None;
         self.unlink_all();
         self.blocks = Cache::new();
         self.singles = Cache::new();
@@ -6540,18 +6753,19 @@ impl<M: Memory> Cpu<M> {
         if on && self.translator.run_frame.is_empty() {
             self.translator.run_frame = vec![0; FRAME_WORDS];
         }
-        self.jit = if on {
-            let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
-            jit.spread_jump_spaces();
-            jit.host_flags = host_flags_from_environment();
-            jit.set_perf_map(self.jit_perf_map)?;
-            Some(jit)
-        } else {
-            None
-        };
+        self.jit = if on { Some(self.own_jit()?) } else { None };
         self.side.mmu.set_fast(on);
         self.chaining.links.forget();
         Ok(())
+    }
+
+    /// A JIT with a region of its own.
+    fn own_jit(&self) -> std::io::Result<jit::Jit> {
+        let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
+        jit.spread_jump_spaces();
+        jit.host_flags = host_flags_from_environment();
+        jit.set_perf_map(self.jit_perf_map)?;
+        Ok(jit)
     }
 
     /// Give the JIT a code region of `bytes` instead of
@@ -6603,6 +6817,7 @@ impl<M: Memory> Cpu<M> {
         self.chaining.sites = on;
         self.chaining.jumps = on;
         self.chaining.links.forget();
+        self.leave_shared()?;
         if self.jit.is_some() {
             let mut jit = jit::Jit::with_capacity(self.code_bytes)?;
             jit.spread_jump_spaces();
@@ -6693,7 +6908,8 @@ impl<M: Memory> Cpu<M> {
             if self.jit.is_none() {
                 self.set_jit(true)?;
             }
-            // Compiled code chains to the blocks that go now.
+            // Compiled code chains to the blocks that go now. Blocks that
+            // the CPU shares know what K3 needs (`shared::Checked`).
             self.unlink_all();
             self.blocks = Cache::new();
             self.singles = Cache::new();
@@ -6786,6 +7002,7 @@ impl<M: Memory> Cpu<M> {
         counts.joins = self.joins;
         counts.side_exits = self.side_exits;
         (counts.pan_changes, counts.pan_drops) = self.side.mmu.pan_counts();
+        counts.shared = self.shared_counts();
         counts
     }
 
@@ -7013,15 +7230,27 @@ impl<M: Memory> Cpu<M> {
         self.side.exclusive = None;
     }
 
-    /// Put the CPU into `state` from outside the guest: a reset, PSCI
-    /// `CPU_ON`, a snapshot restore or a write of the debug port. What the
-    /// CPU derived from the state and the memory before is dropped: the TLB
+    /// Put the CPU into `state` from outside the guest: a reset, a snapshot
+    /// restore or a write of the debug port. What the CPU derived from the
+    /// state and the memory before is dropped: the TLB
     /// (its entries are tagged and survive a new table base, and a restore
     /// can bring other tables under the same base), the translated blocks,
     /// the code pages and the exclusive reservation. The next `run` builds
     /// them again. The interrupt inputs, the counters, the counts of
     /// `count_registers` and the log of accesses stay.
     pub fn replace_state(&mut self, state: State) {
+        // The blocks that the CPUs share go too when none of them runs: the
+        // machine is paused (macos-m1 card #3145, I9).
+        if let Some(member) = &self.shared {
+            member.empty_idle();
+        }
+        self.start(state);
+    }
+
+    /// `replace_state` for PSCI `CPU_ON` in a machine that runs: the blocks
+    /// that the CPU shares with the others stay. Each is of the code that
+    /// the memory holds, or no lookup finds it.
+    pub fn start(&mut self, state: State) {
         self.state = state;
         let log = self.side.log.take();
         let asked = self.side.asked.take();
@@ -7729,11 +7958,22 @@ impl<M: Memory> Cpu<M> {
         // The page is watched before its stamp is taken, and the stamp is
         // taken before the code is read: a write that lands after the read
         // moves a stamp that is newer than the one of the block.
-        let watch = self.memory.watch_code(phys);
+        let watched = self.memory.watch_new_code(phys);
+        let watch = watched.map(|(word, _)| word);
         // H11c: no other CPU keeps a write entry of the fast TLB for the
         // page when its code is read. A page that this CPU holds code of
-        // was told before.
-        if self.side.shootdown.is_some() && !self.side.holds_code(phys) {
+        // was told before. Where the CPUs share their blocks, one of them
+        // tells it for all (macos-m1 card #3146, I8): the one that began the
+        // watch. Another one can translate here before every CPU dropped its
+        // write entry. A store through that entry looks at the watch word
+        // after its bytes are written, and ends the code; one that found no
+        // watch yet came before the barrier of the CPU that began it, which
+        // is over when this CPU finds the page watched (`guest_bus`).
+        let told = match watched {
+            Some((_, new)) if self.shared.is_some() => !new,
+            _ => self.side.holds_code(phys),
+        };
+        if self.side.shootdown.is_some() && !told {
             self.side
                 .broadcast(Some(Invalidation::CodePage(phys & !0xfff)));
         }
@@ -7742,20 +7982,10 @@ impl<M: Memory> Cpu<M> {
         // a CPU never changes, so a block needs no key for its sets
         // (phase-aarch64-v8x, E5).
         self.translator.features = Some(self.state.system.model.features);
-        let bti = self.state.system.model.extensions.contains(Extensions::BTI);
-        let inline_pac = crate::helpers::pauth::inline_keys(&self.state);
-        let joins = self.superblocks && self.jit.is_some();
         let source = Source {
             phys,
             context,
-            flags: [
-                (single, flag::SINGLE),
-                (joins, flag::JOINS),
-                (bti, flag::BTI),
-                (inline_pac, flag::INLINE_PAC),
-            ]
-            .into_iter()
-            .fold(0, |flags, (on, bit)| flags | if on { bit } else { 0 }),
+            flags: self.block_flags(single),
         };
         let memory = &mut self.memory;
         let joined = self.translator.lift(
@@ -7791,6 +8021,7 @@ impl<M: Memory> Cpu<M> {
         // block holds no stamp, and runs until the next epoch.
         let held = watch.is_none_or(|word| self.memory.watch_holds(phys, word));
         compiled.stamp = stamp.filter(|_| held);
+        compiled.watch = watch;
         // Its epoch ends after this run: with chaining it would not end
         // before the next check of the memory, which can be a whole run
         // away, and the bytes that it holds may be the old ones. So does
@@ -7805,6 +8036,21 @@ impl<M: Memory> Cpu<M> {
         }
         compiled.epoch = self.epoch;
         Ok(compiled)
+    }
+
+    /// What the lifter reads of the CPU for a block (`Source::flags`).
+    fn block_flags(&self, single: bool) -> u8 {
+        let bti = self.state.system.model.extensions.contains(Extensions::BTI);
+        let inline_pac = crate::helpers::pauth::inline_keys(&self.state);
+        let joins = self.superblocks && self.jit.is_some();
+        [
+            (single, flag::SINGLE),
+            (joins, flag::JOINS),
+            (bti, flag::BTI),
+            (inline_pac, flag::INLINE_PAC),
+        ]
+        .into_iter()
+        .fold(0, |flags, (on, bit)| flags | if on { bit } else { 0 })
     }
 
     /// The bytes that the code stamp of a block at `phys` covers: from there
@@ -7901,13 +8147,15 @@ impl<M: Memory> Cpu<M> {
         pages.clear();
         // The stores of this CPU, whether the memory named them yet or not.
         pages.append(&mut self.side.own_pages);
+        let own = pages.len();
         if !self.side.by_page || self.code_memory != self.memory.host_mapping() {
             return None;
         }
         let ends = self.memory.code_ended_since(count, &mut pages);
         if ends.is_some() {
             let mut first = true;
-            for page in &pages {
+            for (index, page) in pages.iter().enumerate() {
+                self.end_shared_page(*page, index < own, &mut first);
                 self.end_page(*page, &mut first);
             }
         }
@@ -8103,6 +8351,9 @@ impl<M: Memory> Cpu<M> {
                 return Ok((0, Some(Halt::Taken)));
             }
         };
+        if !single && self.shared.is_some() {
+            return self.run_shared(phys, budget, pending);
+        }
         let index = Cache::index(phys);
         let mut ready = self.usable(single, index, phys, context);
         // The cache held a block of the code whose stamp failed.
@@ -8180,46 +8431,110 @@ impl<M: Memory> Cpu<M> {
         if let Some(trace) = &mut self.trace {
             trace.block(pc, &self.state, self.side.log.as_mut());
         }
-        let terminal = self.terminal_run();
-        // SAFETY: the block is in its cache and nothing else refers to it.
-        // The blocks that compiled code chains to are alive: one that is
-        // freed was unlinked just above.
-        let ran = unsafe {
-            execute(
-                block,
-                &mut self.state,
-                &mut self.memory,
-                &mut self.side,
-                JitRun {
-                    jit: &mut self.jit,
-                    counts: &mut self.jit_counts,
-                    check: if self.jit_check {
-                        self.jit_check_runs
-                    } else {
-                        0
-                    },
-                    chaining: &mut self.chaining,
-                    seat: match &self.lines {
-                        Some(lines) => &lines.seat,
-                        None => &self.seat,
-                    },
-                    blocks: &raw mut self.blocks,
-                    buffers: &mut self.shape_buffers,
-                    lifter: &mut self.translator,
-                    terminal,
-                },
-                pending,
-                self.epoch,
-                budget,
-                alone,
-            )
+        // SAFETY: the block is in its cache, or in `once`, and nothing else
+        // refers to it. The blocks that compiled code chains to are alive:
+        // one that is freed was unlinked just above.
+        let ran = unsafe { self.run_record(block, None, budget, pending, alone) };
+        if self.shared.is_some() {
+            self.note_full();
+        }
+        Ok(ran)
+    }
+
+    /// `run_block_unchecked` for a block that the CPU shares with the others
+    /// (macos-m1 card #3145). `(0, None)`: nothing ran, and the loop looks
+    /// again.
+    fn run_shared(
+        &mut self,
+        phys: u64,
+        budget: u64,
+        pending: Option<Pending>,
+    ) -> Result<(u32, Option<Halt>), Stop> {
+        let pc = self.state.pc();
+        let next = match self.take_shared(phys) {
+            Ok(Next::Again) => return Ok((0, None)),
+            Ok(next) => next,
+            Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Exception(exception)) => {
+                self.raise(exception, pc);
+                return Ok((0, Some(Halt::Taken)));
+            }
         };
+        // The first instruction can be fetched: now the illegal state.
+        if self.state.il {
+            self.raise(Exception::IllegalState, pc);
+            return Ok((0, Some(Halt::Taken)));
+        }
+        match next {
+            Next::Block(block) => {
+                let member = self.shared.as_ref().map(std::ptr::from_ref);
+                // SAFETY: a record of the store lives until the CPU comes to
+                // a quiet point, and so does the member.
+                Ok(unsafe { self.run_record(block.cast_mut(), member, budget, pending, false) })
+            }
+            Next::Once(mut block) => {
+                // SAFETY: nothing else refers to the block, and nothing leads
+                // to it.
+                let ran = unsafe { self.run_record(&mut *block, None, budget, None, true) };
+                self.note_full();
+                Ok(ran)
+            }
+            Next::Again => Ok((0, None)),
+        }
+    }
+
+    /// Run `block`, with the last instruction that the loop runs itself.
+    ///
+    /// # Safety
+    /// As for `execute`, or with `member` for `shared::execute_shared`.
+    #[inline(always)]
+    unsafe fn run_record(
+        &mut self,
+        block: *mut Compiled,
+        member: Option<*const Member>,
+        budget: u64,
+        pending: Option<Pending>,
+        alone: bool,
+    ) -> (u32, Option<Halt>) {
+        let terminal = self.terminal_run();
+        let run = JitRun {
+            jit: &mut self.jit,
+            counts: &mut self.jit_counts,
+            check: if self.jit_check {
+                self.jit_check_runs
+            } else {
+                0
+            },
+            chaining: &mut self.chaining,
+            seat: match &self.lines {
+                Some(lines) => &lines.seat,
+                None => &self.seat,
+            },
+            blocks: &raw mut self.blocks,
+            buffers: &mut self.shape_buffers,
+            lifter: &mut self.translator,
+            terminal,
+        };
+        let (state, memory, side) = (&mut self.state, &mut self.memory, &mut self.side);
+        side.running = Running(block);
+        // SAFETY: the caller's promise.
+        let ran = unsafe {
+            match member {
+                Some(member) => shared::execute_shared(
+                    block, &*member, state, memory, side, run, pending, self.epoch, budget,
+                ),
+                None => execute(
+                    block, state, memory, side, run, pending, self.epoch, budget, alone,
+                ),
+            }
+        };
+        self.side.running = Running(std::ptr::null());
         self.chaining
             .links
             .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
         // The loop runs the last instruction at the PC that the block left.
         let terminal = ran.terminal.map(|trap| (self.state.pc(), trap));
-        Ok((ran.count, self.finish(ran.count, ran.halt, terminal)))
+        (ran.count, self.finish(ran.count, ran.halt, terminal))
     }
 
     /// What the thunk of a run needs of the CPU to run the last instruction
@@ -8287,10 +8602,12 @@ impl<M: Memory> Cpu<M> {
         self.state.btype_held = 0;
         self.join_machine();
         self.take_mail();
+        self.enter_shared();
         self.read_lines();
         self.check_generation();
         let result = self.run_block(true);
         self.settle();
+        self.exit_shared();
         let (count, halt) = result?;
         self.instructions += u64::from(count);
         match halt {
@@ -8342,9 +8659,11 @@ impl<M: Memory> Cpu<M> {
         if let Some((shootdown, id)) = &self.shootdown {
             shootdown.set_running(*id, true);
         }
+        self.enter_shared();
         self.check_generation();
         let stop = self.run_inner(budget);
         self.settle();
+        self.exit_shared();
         if let Some((shootdown, id)) = &self.shootdown {
             shootdown.set_running(*id, false);
         }
@@ -8404,6 +8723,12 @@ impl<M: Memory> Cpu<M> {
             // into a page of translated code, and the blocks are looked at
             // again before one runs (H11a).
             self.take_mail();
+            // The blocks that the CPUs share are full (macos-m1 card #3145).
+            if let Some(member) = &self.shared
+                && member.stopping()
+            {
+                self.stop_shared();
+            }
             if self.side.code_written {
                 self.settle();
             }
@@ -8436,6 +8761,7 @@ impl<M: Memory> Cpu<M> {
             // block is translated and fits the budget.
             let budget = self.slice(left, chain);
             let outcome = if let Some(phys) = fetched
+                && self.shared.is_none()
                 && self.usable(false, index, phys, context)
                 && let Some(block) = self.blocks.entries[index].as_mut()
                 && u64::from(block.instructions) <= left

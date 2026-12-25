@@ -109,6 +109,18 @@
 //! 13.5 driver answers every wait for a swap with "no power", and the window
 //! server stops after its third swap.
 //!
+//! The fence of a swap (phase macos-m1, card #3178). The 13.5 driver can
+//! submit a swap while the GPU still draws its surface, and says so in the
+//! request ([`scanout::SWAP_FENCED`]). When the GPU is done it calls
+//! `A460` io_fence_notify (the name and the types are T2's) with the ID of
+//! the swap first (mark TR, a trace). The swap goes on the display at that
+//! call and not before it, and the swaps behind it wait, so that they come
+//! in their order. Only a swap on the display is owed a `D589`. Linux sets
+//! no such byte, and its swaps are on the display at `A408`. The 13.5
+//! desktop does so for a window that presents without vsync, and then it
+//! draws all these swaps in one surface, which is on the display already:
+//! a picture can still be torn there, as on a real display.
+//!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
 //! swap. The display applies the last one to the blended frame
@@ -141,6 +153,7 @@ pub mod dict;
 pub mod elements;
 pub mod lead;
 pub mod scanout;
+mod screen;
 pub mod table;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -150,10 +163,7 @@ use crate::apple::rtkit::{Dma, Rtkit};
 pub use elements::IMAGE_SIZE_CM;
 use lead::Lead;
 use scanout::{Scene, Swap};
-
-/// The scene on the display, shared with the machine's frame source:
-/// `None` until the first swap (I13).
-pub type Scanout = Arc<parking_lot::Mutex<Option<Scene>>>;
+pub use screen::{Reading, Scanout};
 
 /// The endpoint of IOMFB.
 pub const ENDPOINT: u8 = 0x37;
@@ -310,6 +320,8 @@ pub enum Call {
     AbortSwapsDcp,
     RemoveGainMaps,
     SetPowerState,
+    /// `A460` (card #3178): the GPU has drawn the surface of a swap.
+    IoFenceNotify,
     /// The getters that Linux does not call (card YC1 of macos-m1).
     GetDfbInfo,
     GetDfbCompressionInfo,
@@ -443,6 +455,7 @@ pub const V13_5: Table = Table {
         ("A449", Call::EnableDisableVideoPowerSavings),
         ("A456", Call::FirstClientOpen),
         ("A457", Call::LastClientClose),
+        ("A460", Call::IoFenceNotify),
         ("A463", Call::SetDisplayRefreshProperties),
         ("A466", Call::FlushSupportsPower),
         ("A467", Call::AbortSwapsDcp),
@@ -649,6 +662,15 @@ impl Frame {
     }
 }
 
+/// A swap that is not on the display yet.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Fenced {
+    swap: Swap,
+    /// Its own fence is still to come. Without one it waits for a swap
+    /// before it.
+    waits: bool,
+}
+
 /// What a snapshot keeps of IOMFB.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct IomfbState {
@@ -666,7 +688,11 @@ pub struct IomfbState {
     /// The last swap ID that `A407` gave.
     #[serde(default)]
     swap_id: u32,
-    /// The swaps accepted and not yet completed, the oldest first.
+    /// The swaps accepted and not yet on the display, the oldest first
+    /// (card #3178): the first one waits for its fence.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    fenced: VecDeque<Fenced>,
+    /// The swaps on the display and not yet completed, the oldest first.
     #[serde(default)]
     owed: VecDeque<u32>,
     /// The ID of the last swap that `D589` completed ([`SHARED`]), 0 before
@@ -719,6 +745,13 @@ pub struct Iomfb {
     write: Dma,
     name: String,
     scanout: Scanout,
+    /// The last swap in the scene. Not state: a restore finds it again.
+    shown: u32,
+    /// The swap whose completion last waited for a read of the display
+    /// (card #3178), logged once.
+    waited: Option<u32>,
+    /// The display's own read of a surface that a swap names (card #3178).
+    fetch: Option<DmaRead>,
     /// A display is connected. Not state: the machine says it once.
     connected: bool,
     /// The tags whose warning is already in the log: a length that is not
@@ -740,6 +773,9 @@ impl Iomfb {
             write,
             name: name.into(),
             scanout: Scanout::default(),
+            shown: 0,
+            waited: None,
+            fetch: None,
             connected: true,
             noted: BTreeSet::new(),
             lead: Lead::default(),
@@ -764,6 +800,14 @@ impl Iomfb {
             );
         }
         self.lead = lead;
+    }
+
+    /// The surfaces that a swap names are looked up through `fetch` when
+    /// it goes on the display (card #3178): what a real display reads by itself, so
+    /// an address that is not mapped is a fault for the guest, with a
+    /// viewer at the host or without one. `fetch` leaves the bytes alone.
+    pub fn set_fetch(&mut self, fetch: DmaRead) {
+        self.fetch = Some(fetch);
     }
 
     /// The callbacks the model makes.
@@ -952,7 +996,7 @@ impl Iomfb {
             .completing
             .as_ref()
             .is_some_and(|callback| callback.tag == swap);
-        self.state.owed.len() + usize::from(completing)
+        self.state.fenced.len() + self.state.owed.len() + usize::from(completing)
     }
 
     /// Whether the display is on: no `A472` yet, or the last gave 1.
@@ -974,7 +1018,7 @@ impl Iomfb {
                 scene
             })
         };
-        *self.scanout.lock() = shown;
+        self.scanout.show(shown, self.shown);
     }
 
     /// RTKit lost its context (card Z27, R5): the conversation ends, and
@@ -1038,6 +1082,27 @@ impl Iomfb {
         self.publish();
     }
 
+    /// The swaps whose fence came go on the display, in their order, up to
+    /// the first that still waits (card #3178).
+    fn latch(&mut self) {
+        while let Some(Fenced { swap, .. }) = self.state.fenced.pop_front_if(|next| !next.waits) {
+            let mode = self.mode();
+            let scene = self
+                .state
+                .scene
+                .get_or_insert_with(|| Scene::new(mode.horizontal.active, mode.vertical.active));
+            scene.apply(&swap);
+            if let Some(fetch) = self.fetch.as_ref().filter(|_| !self.state.off) {
+                let mut named = Scene::new(scene.width, scene.height);
+                named.apply(&swap);
+                scanout::fetch(&named, fetch);
+            }
+            self.shown = swap.id;
+            self.state.owed.push_back(swap.id);
+            self.publish();
+        }
+    }
+
     /// The surfaces set since m1n1's last `SWAP_BEGIN`, which its
     /// `SWAP_END` shows (card Z29); `None` outside a swap.
     pub fn staged(&mut self) -> &mut Option<Vec<(usize, scanout::Layer)>> {
@@ -1069,6 +1134,7 @@ impl Iomfb {
 
     pub fn reset(&mut self) {
         self.state = IomfbState::default();
+        self.shown = 0;
         self.noted.clear();
         self.publish();
     }
@@ -1107,6 +1173,7 @@ impl Iomfb {
     }
 
     pub fn restore(&mut self, state: IomfbState) {
+        self.shown = state.owed.back().copied().unwrap_or(state.completed);
         self.state = state;
         self.publish();
     }
@@ -1384,14 +1451,10 @@ impl Iomfb {
                         false
                     }
                     Some(swap) => {
-                        let mode = self.mode();
-                        let scene = self.state.scene.get_or_insert_with(|| {
-                            Scene::new(mode.horizontal.active, mode.vertical.active)
-                        });
-                        scene.apply(&swap);
+                        let waits = input[scanout::SWAP_FENCED] != 0;
                         log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
-                        self.state.owed.push_back(swap.id);
-                        self.publish();
+                        self.state.fenced.push_back(Fenced { swap, waits });
+                        self.latch();
                         true
                     }
                     None => {
@@ -1474,13 +1537,29 @@ impl Iomfb {
                     &[Callback::WillPowerOffSignal, Callback::PowerstateNotify]
                 });
             }
+            Call::IoFenceNotify => {
+                // The ID of a swap, a second number that is the ID of an
+                // earlier one, 64 bits and a status. The answer stays
+                // zeros (mark D), as the driver goes on with them.
+                let id = input
+                    .get(..4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                for fenced in &mut self.state.fenced {
+                    fenced.waits &= Some(fenced.swap.id) != id;
+                }
+                self.latch();
+            }
             Call::AbortSwapsDcp => {
                 // The swaps owed complete with no `D589` (mark D), and the
                 // answer is the client as it came and a return of 0.
-                if !self.state.owed.is_empty() {
-                    log::debug!("{}: {} swaps aborted", self.name, self.state.owed.len());
+                // A swap that still waits for its fence never comes on the
+                // display.
+                let swaps = self.state.owed.len() + self.state.fenced.len();
+                if swaps > 0 {
+                    log::debug!("{}: {swaps} swaps aborted", self.name);
                 }
                 self.state.owed.clear();
+                self.state.fenced.clear();
                 let client = input.len().min(out_len).min(ABORT_CLIENT);
                 output[..client].copy_from_slice(&input[..client]);
             }
@@ -1700,6 +1779,15 @@ impl Iomfb {
             .blank
             .get_or_insert_with(|| (now / frame + 1) * frame);
         if self.state.completing.is_some() || self.state.quiet {
+            return;
+        }
+        // The guest may unmap or reuse what the swap replaced once it is
+        // complete, so a read of an older scene ends first (card #3178).
+        let id = self.state.owed[0];
+        if (now >= blank || self.state.due > 0) && self.scanout.reads_before(id) {
+            if self.waited.replace(id) != Some(id) {
+                log::debug!("{}: swap {id} waits for a read of the display", self.name);
+            }
             return;
         }
         if now < blank {
