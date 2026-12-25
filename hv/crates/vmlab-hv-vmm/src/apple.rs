@@ -3628,6 +3628,17 @@ impl DisplayDma {
             }
         }
     }
+
+    /// The display's own read of a surface that a swap names, for its
+    /// faults alone ([`Dart::display_fetch`]). A window reports no read.
+    fn display_fetch(&self) -> Option<vmlab_hv_devices::apple::iomfb::DmaRead> {
+        match self.clone() {
+            Self::Window(_) => None,
+            Self::Walk(dart) => Some(Arc::new(move |iova, bytes: &mut [u8]| {
+                dart.lock().display_fetch(0, iova, bytes.len() as u64)
+            })),
+        }
+    }
 }
 
 /// An EPIC endpoint of the DCP that the machine leaves out of the DCP's map
@@ -3789,7 +3800,7 @@ fn display_parts(
         Ok(DisplayDma::Window(window))
     });
     let (dcp, surfaces, second) = (dcp?, surfaces?, second?);
-    let surfaces = surfaces.display_read();
+    let (surfaces, fetch) = (surfaces.display_read(), surfaces.display_fetch());
     for (base, dart) in DARTS.into_iter().zip(darts) {
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
@@ -3809,6 +3820,9 @@ fn display_parts(
     let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
+    if let Some(fetch) = fetch {
+        dcp = dcp.fetching_with(fetch);
+    }
     // Under a macOS kernel collection iBoot leaves both DCPs running
     // (card #2804, V3ac).
     if iboot.is_some() {

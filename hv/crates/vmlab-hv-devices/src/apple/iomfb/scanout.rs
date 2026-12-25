@@ -89,6 +89,11 @@ const SRC_RECT: usize = 0x64;
 const DST_RECT: usize = 0xc4;
 const SWAP_ENABLED: usize = 0x104;
 const BG_COLOR: usize = 0x10c;
+/// The byte of the request that says that the swap waits for its fence
+/// (card #3178), the second of the three of `unk_2e2`, which no
+/// open text names. Mark TR: of 4068 swaps of a 13.5 desktop it is set in
+/// the 934 that `A460` named later, and in no other.
+pub const SWAP_FENCED: usize = 0x2e5;
 // The surfaces, each `dcp_surface` and 47 bytes of padding.
 const SURF: usize = 0x468;
 const SURF_SIZE: usize = 0x22c;
@@ -268,7 +273,7 @@ pub fn apply_matrix(matrix: &Matrix, pixels: &mut [u8]) {
 }
 
 /// A swap request as the model reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Swap {
     pub id: u32,
     /// Which surfaces the swap sets (bits 0 to 3) and whether it sets the
@@ -444,9 +449,128 @@ fn blend(dst: u8, src: u8, alpha: u8, premultiplied: bool) -> u8 {
     }
 }
 
+/// Why a surface shows nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Unshown {
+    /// The model does not show such a surface.
+    Kind(String),
+    /// Its bytes do not read: the guest maps no page there.
+    Missing(String),
+}
+
+/// The bytes of one surface as the guest has them.
+enum Bytes {
+    /// The rows that the frame shows, each `src.w` pixels from `src.x` on,
+    /// in the order of the frame.
+    Rows(Vec<u8>),
+    /// A surface in the tiled layout of the GPU model, whole.
+    Tiled(Miptree, Vec<u8>),
+    /// The two planes of [`FORMAT_PLANES`], whole.
+    Planes { colour: Vec<u8>, alpha: Vec<u8> },
+}
+
+/// The surfaces of a scene as they were read, before the composition.
+pub struct Fetched {
+    surfaces: [Option<Result<Bytes, Unshown>>; SURFACES],
+}
+
+impl Fetched {
+    /// Whether a surface did not read.
+    pub fn missing(&self) -> bool {
+        self.surfaces
+            .iter()
+            .any(|surface| matches!(surface, Some(Err(Unshown::Missing(_)))))
+    }
+}
+
+/// The part of a layer's source that lies within its surface.
+fn source(layer: &Layer) -> (u32, u32) {
+    (
+        layer.src.w.min(layer.width.saturating_sub(layer.src.x)),
+        layer.src.h.min(layer.height.saturating_sub(layer.src.y)),
+    )
+}
+
+/// The rows of a mode of `height` that `layer` covers.
+fn covered(layer: &Layer, height: usize) -> std::ops::Range<usize> {
+    let end = u64::from(layer.dst.y) + u64::from(layer.dst.h);
+    layer.dst.y as usize..end.min(height as u64) as usize
+}
+
+/// The row of the surface that row `y` of the frame shows.
+fn source_row(layer: &Layer, src_h: u32, y: usize) -> u64 {
+    u64::from(layer.src.y)
+        + (y as u64 - u64::from(layer.dst.y)) * u64::from(src_h) / u64::from(layer.dst.h)
+}
+
+/// The surfaces of `scene`, read through `read` and not yet composed. This
+/// is all that the display takes from the guest's memory, and it is short,
+/// so that the guest gets its surfaces back soon (card #3178).
+pub fn fetch(scene: &Scene, read: &DmaRead) -> Fetched {
+    Fetched {
+        surfaces: std::array::from_fn(|l| {
+            scene.layers[l]
+                .as_ref()
+                .and_then(|layer| fetch_layer(layer, scene.height as usize, read).transpose())
+        }),
+    }
+}
+
+/// `None` for a surface of no pixels.
+fn fetch_layer(layer: &Layer, height: usize, read: &DmaRead) -> Result<Option<Bytes>, Unshown> {
+    let planar = is_planar(layer.format);
+    if !planar && rgba(layer.format, [0; 4]).is_none() {
+        return Err(Unshown::Kind(format!(
+            "the format {:?} is not shown",
+            layer.format.to_le_bytes().map(char::from)
+        )));
+    }
+    let (src_w, src_h) = source(layer);
+    if src_w == 0 || src_h == 0 || layer.dst.w == 0 || layer.dst.h == 0 {
+        return Ok(None);
+    }
+    if planar {
+        return planes(layer, read).map(Some);
+    }
+    match layer.address_format {
+        ADDRESS_LINEAR => rows(layer, height, read).map(Some),
+        ADDRESS_GPU_TILED | ADDRESS_INTERCHANGE => tiled_surface(layer, read).map(Some),
+        other => Err(Unshown::Kind(format!(
+            "the address format {other} is not shown"
+        ))),
+    }
+}
+
+/// The rows of a linear surface that the frame shows.
+fn rows(layer: &Layer, height: usize, read: &DmaRead) -> Result<Bytes, Unshown> {
+    let (src_w, src_h) = source(layer);
+    let covered = covered(layer, height);
+    if u64::from(src_w) * covered.len() as u64 > MAX_PLANE_PIXELS {
+        return Err(Unshown::Kind(format!("rows of {src_w} pixels")));
+    }
+    let row = src_w as usize * 4;
+    let mut out = vec![0u8; row * covered.len()];
+    let mut last = None;
+    for (n, y) in covered.enumerate() {
+        let sy = source_row(layer, src_h, y);
+        if last == Some(sy) {
+            out.copy_within((n - 1) * row..n * row, n * row);
+            continue;
+        }
+        last = Some(sy);
+        let at = layer.iova + sy * u64::from(layer.stride) + u64::from(layer.src.x) * 4;
+        if !read(at, &mut out[n * row..(n + 1) * row]) {
+            return Err(Unshown::Missing(format!(
+                "bus address {at:#x} of disp0_dart reads nothing"
+            )));
+        }
+    }
+    Ok(Bytes::Rows(out))
+}
+
 /// A surface in the tiled layout of the GPU model, of 4-byte pixels: its
 /// layout and its bytes, read whole through `read`.
-fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), String> {
+fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<Bytes, Unshown> {
     let shape = Shape {
         tiling: Tiling::Gpu,
         element: Element::pixel(4),
@@ -469,50 +593,66 @@ fn tiled_surface(layer: &Layer, read: &DmaRead) -> Result<(Miptree, Vec<u8>), St
         _ => shape,
     };
     let tree = Miptree::new(shape).map_err(|e| {
-        format!(
+        Unshown::Kind(format!(
             "a tiled surface of {} by {}: {e}",
             layer.width, layer.height
-        )
+        ))
     })?;
     let mut bytes = vec![0u8; tree.size as usize];
     if !read(layer.iova, &mut bytes) {
-        return Err(format!(
+        return Err(Unshown::Missing(format!(
             "the tiled surface at bus address {:#x} of disp0_dart, {} bytes, reads nothing",
             layer.iova, tree.size
-        ));
+        )));
     }
-    Ok((tree, bytes))
+    Ok(Bytes::Tiled(tree, bytes))
 }
 
-/// The most pixels of a surface of two planes: the largest side of the GPU's
-/// images times the largest mode's height, with room.
+/// The most pixels of a surface of two planes, and of the rows of a linear
+/// one: the largest side of the GPU's images times the largest mode's
+/// height, with room.
 const MAX_PLANE_PIXELS: u64 = 16384 * 4096;
 
-/// A surface of two planes ([`FORMAT_PLANES`]) as rows of red, green, blue
-/// and alpha of 8 bits. The GPU model writes both as rows as wide as their
-/// tiles (`agx::target::Target::planes`), so an interchange surface is read
-/// so. The colours are clamped to the range of the display.
-fn plane_surface(layer: &Layer, read: &DmaRead) -> Result<Vec<u8>, String> {
+/// The pixels of a row of a surface of two planes. The GPU model writes both
+/// as rows as wide as their tiles (`agx::target::Target::planes`), so an
+/// interchange surface is read so.
+fn plane_row(layer: &Layer) -> u64 {
+    u64::from(layer.width).next_multiple_of(u64::from(PLANE_TILE))
+}
+
+/// The two planes of a surface ([`FORMAT_PLANES`]).
+fn planes(layer: &Layer, read: &DmaRead) -> Result<Bytes, Unshown> {
     if layer.address_format != ADDRESS_INTERCHANGE {
-        return Err(format!(
+        return Err(Unshown::Kind(format!(
             "two planes of the address format {}, which is not shown (G162)",
             layer.address_format
-        ));
+        )));
     }
-    let row = u64::from(layer.width).next_multiple_of(u64::from(PLANE_TILE));
-    let pixels = row * u64::from(layer.height);
+    let pixels = plane_row(layer) * u64::from(layer.height);
     if pixels > MAX_PLANE_PIXELS {
-        return Err(format!("{} by {} pixels", layer.width, layer.height));
+        return Err(Unshown::Kind(format!(
+            "{} by {} pixels",
+            layer.width, layer.height
+        )));
     }
     let plane = |at: u64, bytes: u64| {
         let mut out = vec![0u8; (pixels * bytes) as usize];
-        read(at, &mut out)
-            .then_some(out)
-            .ok_or_else(|| format!("the plane at bus address {at:#x} of disp0_dart reads nothing"))
+        read(at, &mut out).then_some(out).ok_or_else(|| {
+            Unshown::Missing(format!(
+                "the plane at bus address {at:#x} of disp0_dart reads nothing"
+            ))
+        })
     };
-    let colour = plane(layer.iova, 4)?;
-    let alpha = plane(layer.iova + u64::from(layer.second_plane), 1)?;
-    let (row, width) = (row as usize, layer.width as usize);
+    Ok(Bytes::Planes {
+        colour: plane(layer.iova, 4)?,
+        alpha: plane(layer.iova + u64::from(layer.second_plane), 1)?,
+    })
+}
+
+/// Two planes as rows of red, green, blue and alpha of 8 bits. The colours
+/// are clamped to the range of the display.
+fn plane_pixels(layer: &Layer, colour: &[u8], alpha: &[u8]) -> Vec<u8> {
+    let (row, width) = (plane_row(layer) as usize, layer.width as usize);
     let mut out = Vec::with_capacity(width * layer.height as usize * 4);
     for (words, alphas) in colour.chunks_exact(row * 4).zip(alpha.chunks_exact(row)) {
         for (word, a) in words.as_chunks::<4>().0.iter().zip(alphas).take(width) {
@@ -520,13 +660,18 @@ fn plane_surface(layer: &Layer, read: &DmaRead) -> Result<Vec<u8>, String> {
             out.extend_from_slice(&[r, g, b, *a]);
         }
     }
-    Ok(out)
+    out
 }
 
 /// The scene as XRGB8888, `width * height * 4` bytes, the surfaces read
 /// through `read`. A surface that `read` cannot give shows nothing, and
 /// `warn` is called once for it with the reason.
 pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> Vec<u8> {
+    paint(scene, &fetch(scene, read), warn)
+}
+
+/// The same from the surfaces that [`fetch`] read of `scene`.
+pub fn paint(scene: &Scene, fetched: &Fetched, warn: &mut dyn FnMut(String)) -> Vec<u8> {
     let (width, height) = (scene.width as usize, scene.height as usize);
     let [b, g, r] = [
         scene.background as u8,
@@ -534,74 +679,48 @@ pub fn compose(scene: &Scene, read: &DmaRead, warn: &mut dyn FnMut(String)) -> V
         (scene.background >> 16) as u8,
     ];
     let mut pixels = [b, g, r, 0].repeat(width * height);
-    for (l, layer) in scene.layers.iter().enumerate() {
-        let Some(layer) = layer else {
+    for (l, (layer, surface)) in scene.layers.iter().zip(&fetched.surfaces).enumerate() {
+        let (Some(layer), Some(surface)) = (layer, surface) else {
             continue;
         };
-        // The two planes are read as rows of `FORMAT_RGBA`.
-        let planar = is_planar(layer.format);
-        let format = if planar { FORMAT_RGBA } else { layer.format };
-        if rgba(format, [0; 4]).is_none() {
-            warn(format!(
-                "surface {l}: the format {:?} is not shown",
-                layer.format.to_le_bytes().map(char::from)
-            ));
-            continue;
-        }
-        // The source within the surface, the destination within the mode.
-        let src_w = layer.src.w.min(layer.width.saturating_sub(layer.src.x));
-        let src_h = layer.src.h.min(layer.height.saturating_sub(layer.src.y));
-        if src_w == 0 || src_h == 0 || layer.dst.w == 0 || layer.dst.h == 0 {
-            continue;
-        }
-        let rows = match planar.then(|| plane_surface(layer, read)).transpose() {
-            Ok(rows) => rows,
-            Err(why) => {
+        let bytes = match surface {
+            Ok(bytes) => bytes,
+            Err(Unshown::Kind(why) | Unshown::Missing(why)) => {
                 warn(format!("surface {l}: {why}"));
                 continue;
             }
         };
-        let tiled = match layer.address_format {
-            _ if planar => None,
-            ADDRESS_LINEAR => None,
-            ADDRESS_GPU_TILED | ADDRESS_INTERCHANGE => match tiled_surface(layer, read) {
-                Ok(t) => Some(t),
-                Err(why) => {
-                    warn(format!("surface {l}: {why}"));
-                    continue;
-                }
-            },
-            other => {
-                warn(format!(
-                    "surface {l}: the address format {other} is not shown"
-                ));
-                continue;
-            }
+        // The two planes are rows of `FORMAT_RGBA`.
+        let planes = match bytes {
+            Bytes::Planes { colour, alpha } => Some(plane_pixels(layer, colour, alpha)),
+            _ => None,
         };
+        let format = if planes.is_some() {
+            FORMAT_RGBA
+        } else {
+            layer.format
+        };
+        // The source within the surface, the destination within the mode.
+        let (src_w, src_h) = source(layer);
         let x_end = (u64::from(layer.dst.x) + u64::from(layer.dst.w)).min(width as u64) as usize;
-        let y_end = (u64::from(layer.dst.y) + u64::from(layer.dst.h)).min(height as u64) as usize;
         let mut row = vec![0u8; src_w as usize * 4];
         let mut row_y = None;
-        for y in layer.dst.y as usize..y_end {
-            let sy = layer.src.y as u64
-                + (y as u64 - u64::from(layer.dst.y)) * u64::from(src_h) / u64::from(layer.dst.h);
+        for (n, y) in covered(layer, height).enumerate() {
+            let sy = source_row(layer, src_h, y);
             if row_y != Some(sy) {
-                if let Some(rows) = &rows {
-                    let at = (sy as usize * layer.width as usize + layer.src.x as usize) * 4;
-                    let len = row.len();
-                    row.copy_from_slice(&rows[at..at + len]);
-                } else if let Some((tree, bytes)) = &tiled {
-                    for (n, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                        let at = tree.offset(0, 0, layer.src.x + n as u32, sy as u32) as usize;
-                        px.copy_from_slice(&bytes[at..at + 4]);
+                let len = row.len();
+                match (bytes, &planes) {
+                    (Bytes::Tiled(tree, bytes), _) => {
+                        for (n, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                            let at = tree.offset(0, 0, layer.src.x + n as u32, sy as u32) as usize;
+                            px.copy_from_slice(&bytes[at..at + 4]);
+                        }
                     }
-                } else {
-                    let at = layer.iova + sy * u64::from(layer.stride) + u64::from(layer.src.x) * 4;
-                    if !read(at, &mut row) {
-                        warn(format!(
-                            "surface {l}: bus address {at:#x} of disp0_dart reads nothing"
-                        ));
-                        break;
+                    (Bytes::Rows(rows), _) => row.copy_from_slice(&rows[n * len..(n + 1) * len]),
+                    (Bytes::Planes { .. }, rows) => {
+                        let rows = rows.as_deref().expect("the pixels of the planes");
+                        let at = (sy as usize * layer.width as usize + layer.src.x as usize) * 4;
+                        row.copy_from_slice(&rows[at..at + len]);
                     }
                 }
                 row_y = Some(sy);
