@@ -417,6 +417,11 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
 /// G1250 (card #3216), mark TR: a pixel of 16 bytes has the mode of one of 8
 /// bytes, and its subtile is twice as large. The texels that macOS showed
 /// as zero are those that this rule moves.
+///
+/// `tile` can end before the tile does, as the span of an image ends at its
+/// last texel ([`Miptree::through_level`], `Target::reach`). A subtile's data
+/// lies at its place or before it, so the bytes that are missing hold no texel
+/// of the image.
 pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
     let Some(plain) = uncompressed_tile_word(bytes) else {
         return false;
@@ -425,16 +430,23 @@ pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
     if modes.iter().any(|m| *m != 0 && *m != plain) || modes.iter().all(|m| *m == modes[0]) {
         return false;
     }
-    let packed = tile.to_vec();
-    let size = tile.len() / 8;
+    let mut packed = tile.to_vec();
+    packed.resize(tile_bytes(bytes), 0);
+    let size = packed.len() / 8;
     let mut data = packed.chunks_exact(size);
-    for (subtile, mode) in tile.chunks_exact_mut(size).zip(modes) {
+    for (subtile, mode) in tile.chunks_mut(size).zip(modes) {
         match mode {
             0 => subtile.fill(0),
-            _ => subtile.copy_from_slice(data.next().expect("8 subtiles")),
+            _ => subtile.copy_from_slice(&data.next().expect("8 subtiles")[..subtile.len()]),
         }
     }
     true
+}
+
+/// The bytes of the 16 by 16 tile at `first` that a span of `len` bytes
+/// holds.
+pub(super) fn tile_in(first: usize, len: usize, bytes: u32) -> std::ops::Range<usize> {
+    first..(first + tile_bytes(bytes)).min(len)
 }
 
 /// The bytes of a 16 by 16 tile of one-sample pixels of `bytes`.
@@ -1077,8 +1089,9 @@ impl Miptree {
                         let (x0, y0) = (tx * pw, ty * ph);
                         let first = self.offset(level as u32, z, x0, y0) as usize;
                         if word != solid {
+                            let own = tile_in(first, guest.len(), bytes);
                             let packed = guest
-                                .get_mut(first..first + tile_bytes(bytes))
+                                .get_mut(own)
                                 .filter(|_| samples == 1)
                                 .is_some_and(|t| unpack_tile(t, word, bytes));
                             undefined += usize::from(!packed);

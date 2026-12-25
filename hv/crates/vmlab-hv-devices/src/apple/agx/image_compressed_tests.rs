@@ -774,6 +774,11 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
                 }
             }
         };
+        // Each reader takes the memory through the last texel, which cuts
+        // the last tile (G1250).
+        let tree = tree.through_level(0);
+        assert!((tree.size as usize) < guest.len());
+        guest.truncate(tree.size as usize);
         // A sampled texture.
         let mut read = guest.clone();
         assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(0));
@@ -792,6 +797,7 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
             },
         };
         let mut packed = vec![0u8; target.packed_size()];
+        assert_eq!(target.reach(true), guest.len());
         target.load(&guest, &mut packed);
         let found = target.load_meta(&guest, &meta, &mut packed).unwrap();
         assert_eq!(found.undefined, 0);
@@ -819,7 +825,9 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
 /// every texel size, at sizes that are no multiple of a tile, in every level
 /// and every layer. A picture of 16-byte texels was read as it lies in memory.
 /// The texels that were zero then are those of the table in section 5 of
-/// `card-3196.md`: their count, the first and the last of them.
+/// `card-3196.md`: their count, the first and the last of them. A view reads
+/// the memory through the last texel of its last level, which cuts the last
+/// tile: that one was read as it lies in memory at every texel size.
 #[test]
 fn a_packed_picture_reads_right_at_every_texel_size() {
     for (width, height, zeros) in [
@@ -864,9 +872,14 @@ fn a_packed_picture_reads_right_at_every_texel_size() {
                 s.mipmapped = mipmapped;
                 let tree = Miptree::new(s).unwrap();
                 let host = noise(tree.host_size() as usize, 5);
-                let (mut guest, meta) = pack(&tree, &host);
-                assert_eq!(tree.resolve_compression(&mut guest, &meta), Ok(0), "{s:?}");
-                assert!(tree.to_host(&guest) == host, "{s:?}");
+                let (guest, meta) = pack(&tree, &host);
+                for last in 0..tree.levels.len() as u32 {
+                    let view = tree.through_level(last);
+                    let mut guest = guest[..view.size as usize].to_vec();
+                    assert_eq!(view.resolve_compression(&mut guest, &meta), Ok(0), "{s:?}");
+                    let seen = view.to_host(&guest);
+                    assert!(seen == host[..seen.len()], "{s:?} through level {last}");
+                }
             }
         }
     }
