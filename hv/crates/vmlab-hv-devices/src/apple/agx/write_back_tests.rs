@@ -28,7 +28,7 @@ pub(super) const VA: u64 = 0x1_0000_0000;
 const BACKING: u64 = RAM + (32 << 20);
 const PAGES: u64 = (32 << 20) / PAGE;
 
-fn phys(va: u64) -> u64 {
+pub(super) fn phys(va: u64) -> u64 {
     BACKING + (PAGES - 1 - (va - VA) / PAGE) * PAGE + va % PAGE
 }
 
@@ -86,7 +86,7 @@ pub(super) fn write(memory: &GuestMemory, bytes: &[u8]) {
     }
 }
 
-fn read(memory: &GuestMemory, len: usize) -> Vec<u8> {
+pub(super) fn read(memory: &GuestMemory, len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     for (pa, part) in pages(len) {
         memory.read_slice(&mut out[part], GuestAddress(pa)).unwrap();

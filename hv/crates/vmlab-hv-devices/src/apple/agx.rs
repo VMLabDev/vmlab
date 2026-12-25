@@ -109,6 +109,7 @@ pub mod initdata;
 pub mod interchange;
 #[cfg(test)]
 mod interchange_tests;
+pub mod kept;
 pub mod late;
 pub mod miptree;
 pub mod probe_set;
@@ -906,6 +907,10 @@ mod draw_kill_tests;
 mod etc_tests;
 #[cfg(test)]
 mod first_use_tests;
+#[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
+mod kept_texture_tests;
 #[cfg(test)]
 mod kernel_image_tests;
 #[cfg(test)]
