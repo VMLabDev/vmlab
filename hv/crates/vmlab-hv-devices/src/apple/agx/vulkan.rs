@@ -74,7 +74,7 @@ use super::background::{self, Background};
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
-use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, pipe};
+use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stream, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
 use super::sparse;
@@ -925,6 +925,33 @@ impl Renderer for VulkanRenderer {
                 gpu.drop_kept_targets();
                 gpu.drop_kept_textures();
             }
+        }
+    }
+
+    fn streams(&self) -> Vec<Stream> {
+        let mut all: Vec<Stream> = self
+            .streams
+            .iter()
+            .flat_map(|(&vm_slot, waiting)| {
+                waiting.iter().map(move |&(address, layers)| Stream {
+                    vm_slot,
+                    address,
+                    layers,
+                })
+            })
+            .collect();
+        // Stable: those of a context stay in their order.
+        all.sort_by_key(|stream| stream.vm_slot);
+        all
+    }
+
+    fn set_streams(&mut self, streams: Vec<Stream>) {
+        self.streams.clear();
+        for stream in streams {
+            self.streams
+                .entry(stream.vm_slot)
+                .or_default()
+                .push_back((stream.address, stream.layers));
         }
     }
 }

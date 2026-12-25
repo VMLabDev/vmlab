@@ -64,6 +64,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::initdata::{Ring, fw_status, globals};
+use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
 
 /// The stamp slots of the event manager (`event.rs`).
@@ -656,16 +657,33 @@ impl std::fmt::Display for RenderError {
 }
 
 /// The renderer behind the start operations. A job is done when the call
-/// returns: the model runs one job at a time, in the order of the queues.
+/// returns: the model runs one job at a time, in the order of the queues,
+/// on the thread that called the firmware or on one of its own
+/// (`thread.rs`).
 pub trait Renderer: Send {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError>;
     /// The guest's driver initialized the firmware, so jobs will come: start
     /// what takes long now, and not in the call of the first job (card
     /// #2980). It returns at once.
     fn prepare(&mut self) {}
-    /// The GPU lost its state (the power domain went off): drop every
-    /// cache (GD7).
+    /// The GPU lost its state (the power domain went off, a reset, a
+    /// restored snapshot): drop every cache (GD7).
     fn reset(&mut self) {}
+    /// The streams of the vertex jobs whose fragment jobs have not run, for
+    /// a snapshot between the two (card #3182).
+    fn streams(&self) -> Vec<Stream> {
+        Vec::new()
+    }
+    /// Take the streams of a snapshot, after [`Renderer::reset`].
+    fn set_streams(&mut self, _streams: Vec<Stream>) {}
+}
+
+/// What a vertex job left for its fragment job (GD3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stream {
+    pub vm_slot: u32,
+    pub address: u64,
+    pub layers: u32,
 }
 
 /// The renderer of GZ3: it draws nothing. It checks that every address of
@@ -734,6 +752,8 @@ enum Step {
     Done,
     /// It waits (a barrier, or the handoff lock): the queue stays.
     Blocked,
+    /// The render thread has its job: the queue stays until it is done.
+    Flying(Box<Running>),
     /// Refused by GD8 with no stamp to fail: taken with no effect, and
     /// this says why.
     Refused(String),
@@ -742,19 +762,77 @@ enum Step {
 }
 
 /// What a microsequence writes, kept until all of it succeeded.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Effects {
     writes: Vec<(u64, Vec<u8>)>,
     fire: Option<u32>,
 }
 
+/// A run command inside its microsequence.
+#[derive(Debug, PartialEq, Eq)]
+struct Running {
+    pipe_type: u32,
+    command: u64,
+    retire: Retire,
+    micro: u64,
+    ops: Vec<u8>,
+    /// The next operation, an offset in `ops`.
+    pc: usize,
+    effects: Effects,
+    /// The context of the start operation and its host time.
+    vm_slot: u32,
+    started: u64,
+}
+
+/// The ring of a work queue: its state, its commands, its size and where the
+/// firmware reads it.
+#[derive(Clone, Copy, Debug)]
+struct WorkRing {
+    state: u64,
+    ring: u64,
+    size: u32,
+    rptr: u32,
+    wptr: u32,
+}
+
+/// The job that the render thread has, with its place in its queue (GD36).
+#[derive(Debug)]
+pub struct Flight {
+    queue: Queue,
+    ring: WorkRing,
+    run: Box<Running>,
+}
+
+/// What the driver asked for that must wait for the job in the air: the
+/// messages stay in their channels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// A `DestroyContext` of the job's context.
+    pub control: bool,
+    /// A flush request of the job's context.
+    pub flush: bool,
+    /// A halt on request, which comes after the job as before.
+    pub halt: bool,
+}
+
 /// The firmware's side of the job path, over the guest's memory.
 pub struct Engine<'a> {
     pub vm: &'a KernelVm,
-    pub users: &'a mut UserVm,
+    /// The renderer and the translations: `None` while a job is in the air.
+    pub hardware: &'a mut Option<Hardware>,
+    /// The thread of the renderer; without one a job runs in place.
+    pub thread: Option<&'a RenderThread>,
+    pub flight: &'a mut Option<Flight>,
+    pub waits: &'a mut Waits,
+    /// The machine is paused: no command starts.
+    pub held: bool,
+    /// The queue whose job landed: the next [`Engine::run`] goes on with it,
+    /// so that a thread gives the order that a job in place gives.
+    pub next: &'a mut Option<u64>,
     /// The handoff's physical address.
     pub handoff: u64,
-    pub renderer: &'a mut dyn Renderer,
+    /// The jobs given to the renderer so far (GD35).
+    pub ran: &'a mut u64,
     /// Host time in nanoseconds (GX4).
     pub clock: &'a dyn Fn() -> u64,
     /// Lines for the log, one for each refusal or oddity.
@@ -954,16 +1032,22 @@ impl Engine<'_> {
 
     /// Run every queue with work until none moves: a barrier that waits
     /// for another queue's stamp lets the others run first. Nothing runs
-    /// while the firmware is halted.
+    /// while the firmware is halted, the machine is paused or a job is in
+    /// the air.
     pub fn run(&mut self, state: &mut QueueState) {
-        while state.halt.is_none() && !state.requested_halt {
-            let mut moved = false;
+        let mut next = self.next.take();
+        while self.starts(state) {
+            // After a job that landed the walk goes on at its queue, and a
+            // whole walk follows.
+            let mut moved = next.is_some();
             let mut keep = Vec::with_capacity(state.queues.len());
             for queue in std::mem::take(&mut state.queues) {
-                if state.halt.is_some()
-                    || state.requested_halt
-                    || state.errored.iter().any(|e| e.queue == queue.info)
-                {
+                if next.is_some_and(|info| info != queue.info) {
+                    keep.push(queue);
+                    continue;
+                }
+                next = None;
+                if !self.starts(state) || state.errored.iter().any(|e| e.queue == queue.info) {
                     keep.push(queue);
                     continue;
                 }
@@ -980,15 +1064,21 @@ impl Engine<'_> {
             // A queue a doorbell added while these ran stays too.
             keep.append(&mut state.queues);
             state.queues = keep;
+            next = None;
             if !moved {
                 break;
             }
         }
     }
 
+    /// Whether a command may start now.
+    fn starts(&self, state: &QueueState) -> bool {
+        state.halt.is_none() && !state.requested_halt && !self.held && self.flight.is_none()
+    }
+
     /// A work queue's ring: its state, its ring of commands, its size and
     /// the firmware's read pointer and the driver's write pointer.
-    fn queue_ring(&self, info: u64) -> Result<(u64, u64, u32, u32, u32), String> {
+    fn queue_ring(&self, info: u64) -> Result<WorkRing, String> {
         let ring_state = self
             .vm
             .read_u64(info + queue_info::STATE)
@@ -1010,7 +1100,13 @@ impl Engine<'_> {
                 "a work queue at {info:#x} with a ring of {size} and pointers {rptr} and {wptr}"
             ));
         }
-        Ok((ring_state, ring, size, rptr, wptr))
+        Ok(WorkRing {
+            state: ring_state,
+            ring,
+            size,
+            rptr,
+            wptr,
+        })
     }
 
     /// The driver frees a command's ring entry by the done pointer.
@@ -1024,40 +1120,118 @@ impl Engine<'_> {
     }
 
     /// Run one queue's commands from the firmware's read pointer to the
-    /// driver's write pointer, or to the first that waits or fails. How
-    /// many it took, and whether the queue is empty after.
+    /// driver's write pointer, or to the first that waits, fails or flies.
+    /// How many it took, and whether the queue is empty after.
     fn run_queue(&mut self, queue: &Queue, state: &mut QueueState) -> Result<(u32, bool), String> {
-        let info = queue.info;
-        let (ring_state, ring, size, mut rptr, wptr) = self.queue_ring(info)?;
+        let mut ring = self.queue_ring(queue.info)?;
         let mut steps = 0;
-        while rptr != wptr {
-            let slot = ring + u64::from(rptr) * 8;
+        while ring.rptr != ring.wptr {
+            let slot = ring.ring + u64::from(ring.rptr) * 8;
             let command = self
                 .vm
                 .read_u64(slot)
                 .map_err(fault("a work queue's ring", slot))?;
-            match self.command(queue, command, &mut state.fired) {
-                Step::Blocked => break,
-                Step::Done => {}
-                Step::Refused(why) => self.note(why),
-                Step::Failed { retire, failure } => {
-                    if let Failure::Refused(why) = failure {
-                        // The queue waits on this command for
-                        // RecoverChannel.
-                        self.channel_error(state, queue, retire, why);
-                        return Ok((steps, false));
-                    }
-                    self.halt(state, queue, retire, failure);
-                    rptr = (rptr + 1) % size;
-                    self.advance(ring_state, rptr)?;
-                    return Ok((steps + 1, rptr == wptr));
+            let step = match self.command(queue, command, &mut state.fired) {
+                Step::Flying(run) => {
+                    *self.flight = Some(Flight {
+                        queue: *queue,
+                        ring,
+                        run,
+                    });
+                    break;
                 }
+                step => step,
+            };
+            let before = ring.rptr;
+            let goes_on = self.stepped(queue, &mut ring, step, state)?;
+            steps += u32::from(ring.rptr != before);
+            if !goes_on {
+                break;
             }
-            rptr = (rptr + 1) % size;
-            steps += 1;
-            self.advance(ring_state, rptr)?;
         }
-        Ok((steps, rptr == wptr))
+        Ok((steps, ring.rptr == ring.wptr))
+    }
+
+    /// What a command came to moves its queue. `true` when the queue goes on
+    /// with the command after it.
+    fn stepped(
+        &mut self,
+        queue: &Queue,
+        ring: &mut WorkRing,
+        step: Step,
+        state: &mut QueueState,
+    ) -> Result<bool, String> {
+        let goes_on = match step {
+            Step::Blocked | Step::Flying(_) => return Ok(false),
+            Step::Done => true,
+            Step::Refused(why) => {
+                self.note(why);
+                true
+            }
+            Step::Failed { retire, failure } => {
+                if let Failure::Refused(why) = failure {
+                    // The queue waits on this command for RecoverChannel.
+                    self.channel_error(state, queue, retire, why);
+                    return Ok(false);
+                }
+                self.halt(state, queue, retire, failure);
+                false
+            }
+        };
+        ring.rptr = (ring.rptr + 1) % ring.size;
+        self.advance(ring.state, ring.rptr)?;
+        Ok(goes_on)
+    }
+
+    /// The render thread is done with the job in the air: the rest of its
+    /// microsequence, its stamps, and its queue moves on. Every write of the
+    /// job is in guest memory since the renderer returned, so the stamps come
+    /// after them.
+    pub fn land(&mut self, state: &mut QueueState, landed: Landed) {
+        *self.hardware = Some(landed.hardware);
+        let Some(mut flight) = self.flight.take() else {
+            return;
+        };
+        let result = self
+            .started(&flight.run, landed.result)
+            .and_then(|()| self.microsequence(&mut flight.run));
+        let step = match result {
+            // A second start operation of the same command.
+            Ok(false) => {
+                *self.flight = Some(flight);
+                return;
+            }
+            result => self.ended(*flight.run, result.map(|_| ()), &mut state.fired),
+        };
+        self.count(&flight.queue, &step);
+        let info = flight.queue.info;
+        let mut gone = false;
+        if let Err(why) = self.stepped(&flight.queue, &mut flight.ring, step, state) {
+            self.note(why);
+            gone = true;
+        }
+        // A job that failed halts the firmware, and no walk goes on: an empty
+        // queue leaves here, and the next walk is a whole one, as in place.
+        let halted = state.halt.is_some();
+        if halted {
+            gone |= self.queue_ring(info).is_ok_and(|r| r.rptr == r.wptr);
+        }
+        if gone {
+            state.queues.retain(|q| q.info != info);
+        }
+        *self.next = (!halted).then_some(info);
+    }
+
+    /// Whether the job in the air is of context `slot`.
+    fn flies_in(&self, slot: u32) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.run.vm_slot == slot)
+    }
+
+    /// The jobs of each pipe that completed.
+    fn count(&mut self, queue: &Queue, step: &Step) {
+        if *step == Step::Done {
+            self.jobs[queue.pipe as usize] += 1;
+        }
     }
 
     fn command(&mut self, queue: &Queue, command: u64, fired: &mut [u32; 4]) -> Step {
@@ -1078,9 +1252,7 @@ impl Engine<'_> {
             command::INIT_BUFFER if fits => Step::Done,
             command::RUN_VERTEX | command::RUN_FRAGMENT | command::RUN_COMPUTE if fits => {
                 let step = self.job(queue.pipe, command, fired);
-                if step == Step::Done {
-                    self.jobs[queue.pipe as usize] += 1;
-                }
+                self.count(queue, &step);
                 step
             }
             command::RUN_BLITTER => Step::Refused(format!(
@@ -1232,21 +1404,48 @@ impl Engine<'_> {
         if !handoff.try_lock() {
             return Step::Blocked;
         }
-        let result = match self.users.begin_job(vm_slot) {
+        let mut run = Box::new(Running {
+            pipe_type,
+            command,
+            retire,
+            micro,
+            ops,
+            pc: 0,
+            effects: Effects::default(),
+            vm_slot,
+            started: 0,
+        });
+        let result = match self.hardware().users.begin_job(vm_slot) {
             Ok(()) => {
                 handoff.set_current_slot(vm_slot);
-                self.microsequence(pipe_type, command, retire, micro, &ops)
+                self.microsequence(&mut run)
             }
             Err(f) => Err(Failure::Refused(format!(
                 "the context {vm_slot} of a job at {command:#x}: {f}"
             ))),
         };
+        if result == Ok(false) {
+            return Step::Flying(run);
+        }
+        self.ended(*run, result.map(|_| ()), fired)
+    }
+
+    /// The hardware, which is here whenever a command starts.
+    pub(super) fn hardware(&mut self) -> &mut Hardware {
+        self.hardware.as_mut().expect("no job is in the air")
+    }
+
+    /// The microsequence of a run command is over, or failed.
+    fn ended(&mut self, run: Running, result: Result<(), Failure>, fired: &mut [u32; 4]) -> Step {
+        let memory = self.vm.memory().clone();
+        let handoff = Handoff::new(&memory, self.handoff);
+        let retire = run.retire;
         // The job is over: the firmware uses no context, so the driver may
         // drop the job's VM without finding its slot in use (`VmInner`'s
         // drop in `mmu.rs`, card GZ4).
         handoff.set_current_slot(0);
         handoff.unlock();
-        let result = result.and_then(|effects| self.apply(effects, fired));
+        let result = result.and_then(|()| self.apply(run.effects, fired));
         match result {
             Ok(()) => Step::Done,
             Err(failure) => Step::Failed { retire, failure },
@@ -1274,26 +1473,24 @@ impl Engine<'_> {
         Ok(())
     }
 
-    fn microsequence(
-        &mut self,
-        pipe_type: u32,
-        command: u64,
-        retire: Retire,
-        micro: u64,
-        ops: &[u8],
-    ) -> Result<Effects, Failure> {
+    /// The operations from `run.pc` on. `false` when the render thread took
+    /// the job of a start operation: the rest runs when it is done
+    /// ([`Engine::land`]).
+    fn microsequence(&mut self, run: &mut Running) -> Result<bool, Failure> {
         let refused = Failure::Refused;
-        let mut effects = Effects::default();
-        let mut pc = 0usize;
         // check_microsequence took every operation's code and size.
-        while pc < ops.len() {
-            let header = u32::from_le_bytes(ops[pc..pc + 4].try_into().unwrap());
+        while run.pc < run.ops.len() {
+            let pc = run.pc;
+            let header = u32::from_le_bytes(run.ops[pc..pc + 4].try_into().unwrap());
             let code = header & 0xff;
             let size = op::size(code).expect("checked") as usize;
-            let at = micro + pc as u64;
+            let at = run.micro + pc as u64;
+            run.pc += size;
             match code {
                 op::START_VERTEX | op::START_FRAGMENT | op::START_COMPUTE => {
-                    self.start(pipe_type, command, code, at)?
+                    if !self.start(run, code, at)? {
+                        return Ok(false);
+                    }
                 }
                 op::FINALIZE_VERTEX | op::FINALIZE_FRAGMENT | op::FINALIZE_COMPUTE => {
                     let (stamp, value) = finalize_fields(code).expect("a finalize operation");
@@ -1307,26 +1504,32 @@ impl Engine<'_> {
                         .read_u32(at + value)
                         .map_err(fault("a finalize operation", at))
                         .map_err(refused)?;
-                    effects.writes.push((stamp, value.to_le_bytes().to_vec()));
+                    run.effects
+                        .writes
+                        .push((stamp, value.to_le_bytes().to_vec()));
                 }
                 // The renderer finished the job in its start operation.
                 op::WAIT_FOR_IDLE | op::WAIT_FOR_IDLE2 => {}
-                op::TIMESTAMP => self.timestamp(header, at, &mut effects).map_err(refused)?,
+                op::TIMESTAMP => self
+                    .timestamp(header, at, &mut run.effects)
+                    .map_err(refused)?,
                 op::RETIRE_STAMP => {
-                    effects
+                    let retire = run.retire;
+                    run.effects
                         .writes
                         .push((retire.stamp, retire.value.to_le_bytes().to_vec()));
-                    effects.fire = Some(retire.slot);
+                    run.effects.fire = Some(retire.slot);
                 }
                 _ => unreachable!("op::size knows only these"),
             }
-            pc += size;
         }
-        Ok(effects)
+        Ok(true)
     }
 
-    /// A start operation hands the job to the renderer.
-    fn start(&mut self, pipe_type: u32, command: u64, code: u32, at: u64) -> Result<(), Failure> {
+    /// A start operation hands the job to the renderer: `true` when the job
+    /// is done, `false` when the render thread has it.
+    fn start(&mut self, run: &mut Running, code: u32, at: u64) -> Result<bool, Failure> {
+        let (pipe_type, command) = (run.pipe_type, run.command);
         let refused = Failure::Refused;
         let (want, params, slot, attachments) = match code {
             op::START_VERTEX => (
@@ -1461,14 +1664,28 @@ impl Engine<'_> {
             sampler_count,
             layers,
         };
-        if let Err(why) = self.users.bind(vm_slot) {
+        if let Err(why) = self.hardware().users.bind(vm_slot) {
             return Err(refused(format!(
                 "the context {vm_slot} of a start operation at {at:#x}: {why}"
             )));
         }
-        let started = (self.clock)();
-        let result = self.renderer.run(&job, self.users);
-        let took = (self.clock)().saturating_sub(started);
+        *self.ran += 1;
+        run.vm_slot = vm_slot;
+        run.started = (self.clock)();
+        if let Some(thread) = self.thread {
+            let hardware = self.hardware.take().expect("no job is in the air");
+            thread.fly(job, hardware);
+            return Ok(false);
+        }
+        let hardware = self.hardware();
+        let result = hardware.renderer.run(&job, &mut hardware.users);
+        self.started(run, result).map(|()| true)
+    }
+
+    /// What the renderer said of the job of a start operation.
+    fn started(&mut self, run: &Running, result: Result<(), RenderError>) -> Result<(), Failure> {
+        let (pipe_type, command, vm_slot) = (run.pipe_type, run.command, run.vm_slot);
+        let took = (self.clock)().saturating_sub(run.started);
         match result {
             // GD32: a job that returns `Ok` is answered `Ok`. It passed
             // the deadline only in a submission that nothing can stop, its
@@ -1500,7 +1717,7 @@ impl Engine<'_> {
                     vm_slot,
                 })
             }
-            Err(RenderError::Refused(why)) => Err(refused(format!("the renderer: {why}"))),
+            Err(RenderError::Refused(why)) => Err(Failure::Refused(format!("the renderer: {why}"))),
             Err(lost @ (RenderError::Lost(_) | RenderError::Late(_))) => {
                 self.note(format!(
                     "a job of pipe {pipe_type} at {command:#x} after {took} ns on the host: {lost}"
@@ -1735,6 +1952,10 @@ impl Engine<'_> {
     /// work runs (card #2860, mark TR). A halt on a job waits for
     /// `resume` as before.
     pub fn wake(&mut self, state: &mut QueueState) {
+        // The halt that waits for the job in the air came before the kick.
+        if std::mem::take(&mut self.waits.halt) {
+            self.halt_on_request(state);
+        }
         if !state.requested_halt || state.halt.is_some() {
             return;
         }
@@ -1885,7 +2106,7 @@ impl Engine<'_> {
         self.retire_now(errored.retire, value, &mut state.fired);
         let skipped = self
             .queue_ring(queue)
-            .and_then(|(ring_state, _, size, rptr, _)| self.advance(ring_state, (rptr + 1) % size));
+            .and_then(|ring| self.advance(ring.state, (ring.rptr + 1) % ring.size));
         if let Err(why) = skipped {
             self.note(why);
         }
@@ -1895,14 +2116,27 @@ impl Engine<'_> {
     }
 
     /// `DestroyContext`: the translations go, and so do the queues of the
-    /// context it names (none for a cache flush).
-    pub fn destroy_context(&mut self, state: &mut QueueState, gpu_context: Option<u64>) {
-        self.users.clear();
-        let Some(context) = gpu_context else {
-            return;
+    /// context it names (none for a cache flush). `false`: the job in the air
+    /// is of that context, and the message waits for it. The translations of
+    /// a job of another context stay until its end, as the next job drops
+    /// them.
+    pub fn destroy_context(&mut self, state: &mut QueueState, gpu_context: Option<u64>) -> bool {
+        let of_context = |vm: &KernelVm, info: u64| {
+            gpu_context
+                .is_some_and(|context| vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context))
         };
-        let of_context =
-            |vm: &KernelVm, info: u64| vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context);
+        if let Some(flight) = self.flight.as_ref()
+            && of_context(self.vm, flight.queue.info)
+        {
+            self.waits.control = true;
+            return false;
+        }
+        if let Some(hardware) = self.hardware.as_mut() {
+            hardware.users.clear();
+        }
+        let Some(context) = gpu_context else {
+            return true;
+        };
         let before = state.queues.len() + state.errored.len();
         state.queues.retain(|q| !of_context(self.vm, q.info));
         state.errored.retain(|e| !of_context(self.vm, e.queue));
@@ -1912,6 +2146,7 @@ impl Engine<'_> {
                 "DestroyContext of {context:#x}: {dropped} of its queues go"
             ));
         }
+        true
     }
 
     /// The fired slots in one `Flag`, then the events that wait, as the
@@ -1983,7 +2218,8 @@ impl Engine<'_> {
 
     /// The firmware control channel: each message is a flush request of a
     /// handoff slot, done by dropping the cached translations of its range
-    /// and saying so in the slot's state.
+    /// and saying so in the slot's state. A request of the context whose job
+    /// is in the air stays in the channel until the job is done.
     pub fn fwctl(&mut self, ring: &Ring) {
         let Some((mut rptr, wptr)) = self.pointers("the firmware control channel", ring, 0x10)
         else {
@@ -1992,6 +2228,10 @@ impl Engine<'_> {
         while rptr != wptr {
             let at = ring.ring + u64::from(rptr) * fwctl::SIZE;
             match self.vm.read_u32(at + fwctl::SLOT) {
+                Ok(slot) if self.flies_in(slot) => {
+                    self.waits.flush = true;
+                    break;
+                }
                 Ok(slot) if u64::from(slot) < handoff::FLUSH_SLOTS => self.flush(slot),
                 Ok(slot) => self.note(format!("a flush request of slot {slot}")),
                 Err(f) => self.note(format!("a firmware control message does not map: {f}")),
@@ -2014,8 +2254,10 @@ impl Engine<'_> {
             return;
         }
         // Slot 64 is the kernel's half, which the model does not cache.
-        if (slot as usize) < super::uat::CONTEXTS {
-            self.users.flush(slot, start, size);
+        if (slot as usize) < super::uat::CONTEXTS
+            && let Some(hardware) = self.hardware.as_mut()
+        {
+            hardware.users.flush(slot, start, size);
         }
         handoff.flush_done(slot);
     }

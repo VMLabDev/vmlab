@@ -1668,6 +1668,9 @@ impl Virt {
 
     pub(crate) fn clock_running(&self, running: bool) {
         self.clock.set_running(running);
+        if let Some(apple) = &self.apple {
+            apple.hold_gpu(!running);
+        }
         if let Some(audio) = &self.audio {
             audio.lock().set_paused(!running);
         }

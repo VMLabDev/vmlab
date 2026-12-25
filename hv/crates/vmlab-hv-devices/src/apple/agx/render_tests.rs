@@ -14,13 +14,14 @@
 
 use std::fs::File;
 use std::os::fd::FromRawFd;
+use std::sync::{Arc, Mutex};
 
 use vm_memory::{Bytes, FileOffset, GuestAddress};
 
 use super::background;
 use super::fuzzing::{self, Scene};
 use super::initdata;
-use super::queue::{Engine, Job, QueueState, Renderer, layout, pipe};
+use super::queue::{Job, QueueState, RenderError, Renderer, layout, pipe};
 use super::target::{self, Format, Layout, Target, TextureWord, values};
 use super::uat::{self, KernelVm, UserVm};
 use super::vulkan::{self, ImportMode, Imported, Node, Program, VulkanRenderer};
@@ -672,6 +673,15 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
     notes
 }
 
+/// A renderer that its owner takes back.
+struct Lent(Arc<Mutex<VulkanRenderer>>);
+
+impl Renderer for Lent {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        self.0.lock().unwrap().run(job, users)
+    }
+}
+
 /// The two kicks of the scene's render job, and whether both jobs ran.
 /// With `want`, whether they ran is checked: both ran with no queue left,
 /// or the fragment job alone was refused.
@@ -682,22 +692,11 @@ pub(super) fn run_kicks(
 ) -> (Vec<String>, bool) {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
-    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let clock = || 7u64;
-    let fault_info = std::sync::atomic::AtomicU64::new(0);
-    let mut engine = Engine {
-        vm: &vm,
-        users: &mut users,
-        handoff: fuzzing::HANDOFF,
-        renderer,
-        clock: &clock,
-        notes: Vec::new(),
-        jobs: [0; 3],
-        globals: init.globals,
-        fw_status: init.fw_status,
-        fault_info: &fault_info,
-        said: Vec::new(),
-    };
+    // The engine owns its renderer: the caller's goes in and comes back.
+    let empty = VulkanRenderer::new(scene.memory.clone(), node());
+    let lent = Arc::new(Mutex::new(std::mem::replace(renderer, empty)));
+    let mut parts = fuzzing::EngineParts::new(&scene.memory, Box::new(Lent(lent.clone())));
+    let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
     let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, frag);
@@ -721,8 +720,10 @@ pub(super) fn run_kicks(
         }
         None => {}
     }
-    let ran = engine.jobs == [1, 1, 0];
-    (engine.notes, ran)
+    let (ran, notes) = (engine.jobs == [1, 1, 0], engine.notes);
+    drop(parts);
+    *renderer = Arc::into_inner(lent).unwrap().into_inner().unwrap();
+    (notes, ran)
 }
 
 /// What the test shader writes at pixel (`x`, `y`), in memory order: RGBA

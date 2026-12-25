@@ -19,6 +19,8 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{IrqLine, Resettable, Snapshot};
 
+mod thread;
+
 const RAM: u64 = 0x8_0000_0000;
 const RAM_BYTES: usize = 64 << 20;
 const REGIONS: Regions = Regions {
@@ -1762,27 +1764,12 @@ impl Renderer for RefusesFragments {
 /// value and reason, not only the first job of each reason.
 #[test]
 fn each_aborted_job_is_said_with_its_reason() {
-    use super::queue::{Engine, QueueState};
+    use super::queue::QueueState;
     let scene = Scene::new();
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
-    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let mut renderer = RefusesFragments;
-    let clock = || 7u64;
-    let fault_info = std::sync::atomic::AtomicU64::new(0);
-    let mut engine = Engine {
-        vm: &vm,
-        users: &mut users,
-        handoff: fuzzing::HANDOFF,
-        renderer: &mut renderer,
-        clock: &clock,
-        notes: Vec::new(),
-        jobs: [0; 3],
-        globals: init.globals,
-        fw_status: init.fw_status,
-        fault_info: &fault_info,
-        said: Vec::new(),
-    };
+    let mut parts = fuzzing::EngineParts::new(&scene.memory, Box::new(RefusesFragments));
+    let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
     let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, frag);
@@ -1965,28 +1952,14 @@ fn a_microsequence_ends_at_its_retire_stamp_and_the_rest_of_its_size_is_not_read
 
     // An operation no driver emits before the end, in place of the
     // FinalizeVertex after the WaitForIdle: refused, by name.
-    use super::queue::{Engine, QueueState, op};
+    use super::queue::{QueueState, op};
     let scene = Scene::new();
     scene.kwrite32(fuzzing::VTX_MICROSEQ + 0x18c + 4, 0x33);
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
-    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let mut renderer = queue::NullRenderer::default();
-    let clock = || 7u64;
-    let fault_info = std::sync::atomic::AtomicU64::new(0);
-    let mut engine = Engine {
-        vm: &vm,
-        users: &mut users,
-        handoff: fuzzing::HANDOFF,
-        renderer: &mut renderer,
-        clock: &clock,
-        notes: Vec::new(),
-        jobs: [0; 3],
-        globals: init.globals,
-        fw_status: init.fw_status,
-        fault_info: &fault_info,
-        said: Vec::new(),
-    };
+    let mut parts =
+        fuzzing::EngineParts::new(&scene.memory, Box::new(queue::NullRenderer::default()));
+    let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
     let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
     engine.pipe_doorbell(&init.pipes, &mut state, vtx);

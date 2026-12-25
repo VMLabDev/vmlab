@@ -25,6 +25,9 @@ mod queue;
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/target.rs"]
 mod target;
 #[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/thread.rs"]
+mod thread;
+#[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/uat.rs"]
 mod uat;
 

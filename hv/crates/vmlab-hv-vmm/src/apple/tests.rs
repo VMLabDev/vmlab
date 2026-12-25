@@ -4835,6 +4835,50 @@ fn with_agx(dir: &Path) -> MachineDescription {
     desc
 }
 
+/// Card #3182: the jobs of the GPU run beside the vCPUs, and in no state of
+/// the machine in which guest memory must stand still: before the start, in a
+/// pause, in a snapshot operation and after the end.
+#[test]
+fn the_machine_holds_the_jobs_of_the_gpu_while_it_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&with_agx(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let apple = shared.virt.get().unwrap().apple.as_ref().unwrap();
+    let gpu = apple.gpu.as_ref().unwrap();
+    let held = || gpu.lock().agx_function().unwrap().held();
+    assert!(gpu.lock().agx_function().unwrap().beside());
+    assert!(held(), "before the start");
+    let handle = crate::vm::VmHandle::from_shared(shared.clone());
+    handle.resume().unwrap();
+    assert!(!held(), "the machine runs");
+    handle.pause().unwrap();
+    assert!(held(), "in a pause");
+    handle.resume().unwrap();
+    assert!(!held(), "after a pause");
+    // A snapshot of the running machine, whose CPUs do nothing but park.
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for id in 0..assembled.vcpus.len() as u8 {
+            let over = &over;
+            scope.spawn(move || {
+                while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                    shared.park(id);
+                    std::thread::yield_now();
+                }
+            });
+        }
+        let stopped = shared.stop_for_snapshot(std::time::Duration::from_secs(10));
+        let during = held();
+        shared.finish_snapshot(crate::snapshot::format::RUN_RUNNING);
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        stopped.unwrap();
+        assert!(during, "in a snapshot");
+    });
+    assert!(!held(), "after a snapshot");
+    handle.quit();
+    assert!(held(), "after the end");
+}
+
 /// Card GZ2: the apple machine takes `agx` with a render node and nothing
 /// else of GPU acceleration.
 #[test]
