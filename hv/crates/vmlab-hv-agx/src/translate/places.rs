@@ -64,7 +64,8 @@ impl Places {
     /// ([`super::Bindings::uvs_halves`]). `layer` is the index of the layer
     /// and viewport word, which a geometry shader reads as a varying. `None`
     /// where each location is of one kind already. An error where the kinds
-    /// apart need more locations than the host has.
+    /// apart need more locations than the host has, or where a word is bound
+    /// with two kinds.
     pub fn of(
         varyings: &[CfBinding],
         words: u32,
@@ -89,9 +90,19 @@ impl Places {
                     break;
                 }
                 let at = &mut kind_at[index as usize];
-                if at.is_none() {
-                    *at = Some(kind);
-                    kinds[kind].push(index as u8);
+                match *at {
+                    None => {
+                        *at = Some(kind);
+                        kinds[kind].push(index as u8);
+                    }
+                    // Both programs have one place for a word, and a place is
+                    // of one kind.
+                    Some(other) if other != kind => {
+                        return Err(format!(
+                            "UVS index {index} bound with two kinds of interpolation (G1320)"
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
         }

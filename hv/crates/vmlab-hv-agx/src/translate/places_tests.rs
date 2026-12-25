@@ -76,6 +76,29 @@ fn the_places_stay_within_the_locations_of_the_host() {
     );
 }
 
+/// Card #3207 (N2 of the review of #3195): a word has one place, so a program
+/// that binds it with two kinds is refused, and one that binds it two times
+/// with one kind is not.
+#[test]
+fn a_word_bound_with_two_kinds_is_refused() {
+    for [(s, p), (other_s, other_p)] in [
+        [(true, true), (false, false)],
+        [(true, false), (true, true)],
+        [(false, false), (true, false)],
+    ] {
+        let bindings = [words(4, 4, s, p), words(6, 1, other_s, other_p)];
+        let why = Places::of(&bindings, 8, None).unwrap_err();
+        assert!(
+            why.contains("UVS index 6") && why.contains("G1320"),
+            "{why}"
+        );
+        // Past the UVS both read 0.
+        assert_eq!(Places::of(&bindings, 4, None), Ok(None));
+    }
+    let twice = [words(4, 4, true, true), words(6, 1, true, true)];
+    assert_eq!(Places::of(&twice, 8, None), Ok(None));
+}
+
 /// G1241 (card #3207): each kind of the 16-bit varyings starts on a new word,
 /// as the scenes `varying_mixed_three_half` of `hv/scripts/macos-m1-pictures`
 /// show it: one smooth, two flat and one linear value.
