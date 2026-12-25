@@ -728,68 +728,74 @@ fn ref_increment_ia(p: &Value) -> usize {
 /// with primitive restart, counted by one group of 1,024 threads: the
 /// vertices that are not the restart index, and the primitives of each run
 /// between two restarts.
-fn ref_increment_ia_restart(p: &Value, prim: u64, index_size: u64, count: u32) -> usize {
-    let restart: u32 = if index_size == 2 { 0xffff } else { 0xffff_ffff };
-    let start = 6u32;
-    let range = start + count + 5;
-    let indices: Vec<u32> = (0..range)
-        .map(|i| {
-            if input(u64::from(i)).is_multiple_of(13) {
-                restart
-            } else {
-                input(u64::from(i) + 1000) & 0x7fff
-            }
-        })
-        .collect();
-    let mut gpu = Gpu::default();
-    let words: Vec<u32> = if index_size == 4 {
-        indices.clone()
-    } else {
-        indices
-            .chunks(2)
-            .map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 16)
-            .collect()
-    };
-    gpu.put(buf(6), &words);
-    for k in 0..5 {
-        gpu.put(buf(k), &[100 * k as u32]);
-    }
-    let draw = [count, 3, start, 0, 0];
-    gpu.put(buf(5), &draw);
-    let mut want = gpu.clone();
-    let window = &indices[start as usize..(start + count) as usize];
-    let kept = window.iter().filter(|i| **i != restart).count() as u32;
-    count_into(&mut want, &[buf(0), buf(2)], kept * draw[1]);
-    let mut total = 0;
-    let mut run = 0;
-    for i in window {
-        if *i == restart {
-            total += prims(prim, run, 1);
-            run = 0;
+fn ref_increment_ia_restart(p: &Value) -> usize {
+    let mut changed = 0;
+    // Thread 0 walks the indices one by one for the primitives, which
+    // bounds the count that one invocation of the executor takes.
+    for (prim, index_size, count) in [(4u64, 4u64, 1030u32), (5, 2, 300), (3, 4, 40)] {
+        let restart: u32 = if index_size == 2 { 0xffff } else { 0xffff_ffff };
+        let start = 6u32;
+        let range = start + count + 5;
+        let indices: Vec<u32> = (0..range)
+            .map(|i| {
+                if input(u64::from(i)).is_multiple_of(13) {
+                    restart
+                } else {
+                    input(u64::from(i) + 1000) & 0x7fff
+                }
+            })
+            .collect();
+        let mut gpu = Gpu::default();
+        let words: Vec<u32> = if index_size == 4 {
+            indices.clone()
         } else {
-            run += 1;
+            indices
+                .chunks(2)
+                .map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 16)
+                .collect()
+        };
+        gpu.put(buf(6), &words);
+        for k in 0..5 {
+            gpu.put(buf(k), &[100 * k as u32]);
         }
+        let draw = [count, 3, start, 0, 0];
+        gpu.put(buf(5), &draw);
+        let mut want = gpu.clone();
+        let window = &indices[start as usize..(start + count) as usize];
+        let kept = window.iter().filter(|i| **i != restart).count() as u32;
+        count_into(&mut want, &[buf(0), buf(2)], kept * draw[1]);
+        let mut total = 0;
+        let mut run = 0;
+        for i in window {
+            if *i == restart {
+                total += prims(prim, run, 1);
+                run = 0;
+            } else {
+                run += 1;
+            }
+        }
+        total += prims(prim, run, 1);
+        count_into(&mut want, &[buf(1), buf(3), buf(4)], total * draw[1]);
+        let a = args(
+            p,
+            &[
+                ("ia_vertices", buf(0)),
+                ("ia_primitives", buf(1)),
+                ("vs_invocations", buf(2)),
+                ("c_prims", buf(3)),
+                ("c_invs", buf(4)),
+                ("draw", buf(5)),
+                ("index_buffer", buf(6)),
+                ("index_buffer_range_el", u64::from(range)),
+                ("restart_index", u64::from(restart)),
+                ("index_size_B", index_size),
+                ("prim", prim),
+                ("verts_per_patch", 1),
+            ],
+        );
+        changed += check(p, &a, [1024, 1, 1], &gpu, &want);
     }
-    total += prims(prim, run, 1);
-    count_into(&mut want, &[buf(1), buf(3), buf(4)], total * draw[1]);
-    let a = args(
-        p,
-        &[
-            ("ia_vertices", buf(0)),
-            ("ia_primitives", buf(1)),
-            ("vs_invocations", buf(2)),
-            ("c_prims", buf(3)),
-            ("c_invs", buf(4)),
-            ("draw", buf(5)),
-            ("index_buffer", buf(6)),
-            ("index_buffer_range_el", u64::from(range)),
-            ("restart_index", u64::from(restart)),
-            ("index_size_B", index_size),
-            ("prim", prim),
-            ("verts_per_patch", 1),
-        ],
-    );
-    check(p, &a, [1024, 1, 1], &gpu, &want)
+    changed
 }
 
 /// The inclusive prefix sum of word `word` of each of `len` rows of
@@ -1962,9 +1968,7 @@ type Reference = fn(&Value) -> usize;
 /// Register GZ17b's reference checks as separate libtest cases.
 macro_rules! reference_tests {
     ($(($name:ident, $reference:ident)),* $(,)?) => {
-        const REFERENCES: &[&str] = &[
-            "increment_ia_restart", "unroll_restart", $(stringify!($name)),*
-        ];
+        const REFERENCES: &[&str] = &["unroll_restart", $(stringify!($name)),*];
 
         mod kernels_compute_what_their_references_compute {
             use super::*;
@@ -1976,35 +1980,6 @@ macro_rules! reference_tests {
                 }
             )*
 
-            // Each draw dispatches an independent group of 1,024 threads.
-            // Thread 0 walks the indices one by one to count primitives.
-            #[test]
-            fn increment_ia_restart_1030() {
-                check_reference(
-                    "increment_ia_restart",
-                    |p| ref_increment_ia_restart(p, 4, 4, 1030),
-                    |_| true,
-                );
-            }
-
-            #[test]
-            fn increment_ia_restart_300() {
-                check_reference(
-                    "increment_ia_restart",
-                    |p| ref_increment_ia_restart(p, 5, 2, 300),
-                    |_| true,
-                );
-            }
-
-            #[test]
-            fn increment_ia_restart_40() {
-                check_reference(
-                    "increment_ia_restart",
-                    |p| ref_increment_ia_restart(p, 3, 4, 40),
-                    |_| true,
-                );
-            }
-
             // Each variant dispatches a group of 1,024 invocations. Check
             // the first separately because it also dispatches the case that
             // searches a second window. Split the remaining variants by ID.
@@ -2014,20 +1989,13 @@ macro_rules! reference_tests {
             }
 
             #[test]
+            fn unroll_restart_odd() {
+                check_unroll_restart(|id| id % 2 == 1);
+            }
+
+            #[test]
             fn unroll_restart_nonzero_even() {
                 check_unroll_restart(|id| id != 0 && id.is_multiple_of(2));
-            }
-
-            // Leave two smaller batches for the two CI workers as they
-            // finish the long indexed draw and the even variants.
-            #[test]
-            fn unroll_restart_odd_1_mod_4() {
-                check_unroll_restart(|id| id % 4 == 1);
-            }
-
-            #[test]
-            fn unroll_restart_odd_3_mod_4() {
-                check_unroll_restart(|id| id % 4 == 3);
             }
         }
     };
@@ -2040,6 +2008,7 @@ reference_tests![
     (predicate_indirect, ref_predicate_indirect),
     (draw_without_adj, ref_draw_without_adj),
     (increment_ia, ref_increment_ia),
+    (increment_ia_restart, ref_increment_ia_restart),
     (gs_setup_indirect, ref_gs_setup_indirect),
     (prefix_sum_geom, ref_prefix_sum_geom),
     (prefix_sum_tess, ref_prefix_sum_tess),
