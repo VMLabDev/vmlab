@@ -949,8 +949,8 @@ impl VulkanRenderer {
             log::debug!("apple/agx: the host's time of a compute job: {parts}");
             self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
-            // again, and after a kernel's store every texture of its
-            // address space is checked by its hash at its next use.
+            // again, and after a kernel's store every texture, of each
+            // address space (G1020), is checked by its hash at its next use.
             self.cache.invalidate(&written);
             if stores {
                 self.stored_by_address();

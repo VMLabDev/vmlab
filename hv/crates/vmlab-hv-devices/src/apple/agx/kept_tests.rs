@@ -460,6 +460,53 @@ fn each_reader_of_the_page_log_gets_every_page() {
     assert_eq!(textures.take(), [WATCH_PAGE]);
 }
 
+/// GR8: a page waits once for a reader that does not ask, however often the
+/// other one takes it out of the log and arms it again.
+#[test]
+fn a_page_waits_once_for_a_reader_that_does_not_ask() {
+    let watch = Arc::new(Watch::default());
+    let log = PageLog::new(watch.clone());
+    for (asks, other) in [
+        (Reader::Targets, Reader::Textures),
+        (Reader::Textures, Reader::Targets),
+    ] {
+        log.of(other).take();
+        for _ in 0..100 {
+            assert!(log.of(asks).arm(0, 3 * WATCH_PAGE));
+            watch.written(0, 3 * WATCH_PAGE);
+            assert_eq!(log.of(asks).take().len(), 3);
+            assert_eq!(log.waiting(other), 3, "{other:?}");
+        }
+        assert_eq!(log.of(other).take(), [0, WATCH_PAGE, 2 * WATCH_PAGE]);
+    }
+}
+
+/// GR8: a kept target that no job takes holds each of its pages once, however
+/// often a target that shares them arms them again.
+#[test]
+fn a_target_that_no_job_takes_holds_each_stale_page_once() {
+    let (memory, mut users) = guest();
+    let watch = Watch::on(&memory);
+    let mut list = KeptTargets::default();
+    let mut counts = Counts::default();
+    users.begin_job(SLOT).unwrap();
+    let kept = Kept::load(
+        &mut users,
+        SLOT,
+        watch.as_ref(),
+        &small(),
+        false,
+        &mut counts,
+    );
+    list.keep(kept.unwrap(), (), 0);
+    for _ in 0..100 {
+        assert!(watch.arm(phys(VA), WATCH_PAGE));
+        memory.write_obj(1u32, GuestAddress(phys(VA))).unwrap();
+        list.sync(watch.as_ref());
+        assert_eq!(list.stale(), 1);
+    }
+}
+
 /// The list has a limit: the target used longest ago goes, and its buffer is
 /// given back.
 #[test]

@@ -32,7 +32,7 @@
 //!
 //! Without a watch (a test, or a host that cannot order it) nothing is kept.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -58,10 +58,11 @@ pub enum Reader {
 }
 
 /// The log of the page watch for more than one cache: a page that one of
-/// them takes out of it is kept for the others.
+/// them takes out of it is kept for the others, once however often it is
+/// logged (GR8): a reader that never asks holds no more than the pages of RAM.
 pub struct PageLog {
     watch: Arc<dyn PageWatch>,
-    pending: Mutex<[Vec<u64>; 2]>,
+    pending: Mutex<[BTreeSet<u64>; 2]>,
 }
 
 impl PageLog {
@@ -75,6 +76,12 @@ impl PageLog {
     /// The watch as `reader` sees it.
     pub fn of(&self, reader: Reader) -> LogOf<'_> {
         LogOf { log: self, reader }
+    }
+
+    /// The pages that wait for `reader`.
+    #[cfg(test)]
+    pub(super) fn waiting(&self, reader: Reader) -> usize {
+        self.pending.lock().unwrap()[reader as usize].len()
     }
 }
 
@@ -93,9 +100,11 @@ impl PageWatch for LogOf<'_> {
         let mut pending = self.log.pending.lock().unwrap();
         let new = self.log.watch.take();
         for of in pending.iter_mut() {
-            of.extend_from_slice(&new);
+            of.extend(&new);
         }
         std::mem::take(&mut pending[self.reader as usize])
+            .into_iter()
+            .collect()
     }
 }
 
@@ -138,9 +147,10 @@ pub struct Kept {
     pieces: Vec<Piece>,
     /// Every range is armed, so the target can be kept.
     armed: bool,
-    /// The pieces that the log named, and whether a store by address may
-    /// have reached any.
-    stale: Vec<usize>,
+    /// The pieces that the log named, each once (GR8: a target that shares
+    /// the page arms it again), and whether a store by address may have
+    /// reached any.
+    stale: BTreeSet<usize>,
     suspect: bool,
 }
 
@@ -240,7 +250,7 @@ impl Kept {
             parts,
             meta,
             armed,
-            stale: Vec::new(),
+            stale: BTreeSet::new(),
             suspect: false,
         };
         kept.pack(0..kept.rows());
@@ -333,8 +343,6 @@ impl Kept {
         if std::mem::take(&mut self.suspect) {
             stale = (0..self.pieces.len()).collect();
         }
-        stale.sort_unstable();
-        stale.dedup();
         // Armed before a byte is read; pages that follow one another at once.
         let mut runs: Vec<(u64, u64)> = Vec::new();
         for n in &stale {
@@ -601,6 +609,12 @@ impl<B> KeptTargets<B> {
 
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+
+    /// The pieces that wait to be read again.
+    #[cfg(test)]
+    pub(super) fn stale(&self) -> usize {
+        self.list.iter().map(|(k, ..)| k.stale.len()).sum()
     }
 
     /// The host's bytes that they take.
