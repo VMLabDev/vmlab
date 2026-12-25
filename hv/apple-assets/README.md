@@ -29,7 +29,9 @@ relative to this directory), the `stage` that reads it, its `size`,
 `sha256` and `sha1` as facts once they are known, and the `url` the fetch
 recipe downloads it from.
 
-The version is 13.5 (MD1). A later version is a new entry.
+The version is 13.5 (MD1). A later version is a new entry: the restore image
+of 27.3.1 is `restore-image-27.3.1`, and each recipe below takes it by that
+name. No template build takes it yet.
 
 ## Fetching the files
 
