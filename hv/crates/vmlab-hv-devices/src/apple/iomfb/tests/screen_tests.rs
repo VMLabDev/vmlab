@@ -300,7 +300,7 @@ fn a_swap_of_a_surface_that_is_not_mapped_faults_without_a_viewer() {
     assert_eq!(dart.read_register(reg::ERROR_ADDR_LO), IOVAS[1] as u32);
 }
 
-/// G1001: a swap that waits for its fence is not on the display and does not
+/// A swap that waits for its fence is not on the display and does not
 /// complete until `A460` names it, and a swap behind it waits too. An `A460`
 /// for another swap changes nothing. A snapshot keeps the wait.
 #[test]

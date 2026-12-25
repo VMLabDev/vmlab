@@ -90,7 +90,7 @@ const DST_RECT: usize = 0xc4;
 const SWAP_ENABLED: usize = 0x104;
 const BG_COLOR: usize = 0x10c;
 /// The byte of the request that says that the swap waits for its fence
-/// (card #3178, stop G1001), the second of the three of `unk_2e2`, which no
+/// (card #3178), the second of the three of `unk_2e2`, which no
 /// open text names. Mark TR: of 4068 swaps of a 13.5 desktop it is set in
 /// the 934 that `A460` named later, and in no other.
 pub const SWAP_FENCED: usize = 0x2e5;

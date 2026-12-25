@@ -109,14 +109,17 @@
 //! 13.5 driver answers every wait for a swap with "no power", and the window
 //! server stops after its third swap.
 //!
-//! The fence of a swap (phase macos-m1, card #3178, stop G1001). The 13.5
-//! driver submits a swap while the GPU still draws its surface, and says so
-//! in the request ([`scanout::SWAP_FENCED`]). When the GPU is done it calls
+//! The fence of a swap (phase macos-m1, card #3178). The 13.5 driver can
+//! submit a swap while the GPU still draws its surface, and says so in the
+//! request ([`scanout::SWAP_FENCED`]). When the GPU is done it calls
 //! `A460` io_fence_notify (the name and the types are T2's) with the ID of
 //! the swap first (mark TR, a trace). The swap goes on the display at that
 //! call and not before it, and the swaps behind it wait, so that they come
 //! in their order. Only a swap on the display is owed a `D589`. Linux sets
-//! no such byte, and its swaps are on the display at `A408`.
+//! no such byte, and its swaps are on the display at `A408`. The 13.5
+//! desktop does so for a window that presents without vsync, and then it
+//! draws all these swaps in one surface, which is on the display already:
+//! a picture can still be torn there, as on a real display.
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
