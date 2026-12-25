@@ -312,7 +312,6 @@ impl Awaited<'_> {
 /// The right to compile a block. Dropped, it is free again (W3).
 pub(super) struct Claim<'a> {
     store: &'a SharedCode,
-    cpu: usize,
     home: usize,
     /// The bucket of `slot`.
     at: usize,
@@ -550,7 +549,6 @@ impl SharedCode {
         };
         Claimed::Mine(Claim {
             store: self,
-            cpu,
             home,
             at,
             tag,
