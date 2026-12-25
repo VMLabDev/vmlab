@@ -1577,3 +1577,62 @@ fn a_block_in_a_used_part_gets_a_link_after_every_cpu_serialized() {
     assert_eq!(other.state.x(0), 3);
     assert_eq!(other.jit_counts().compiled_runs - runs, 1);
 }
+
+/// L2 and D1 on real code: eight CPUs run loops whose blocks are linked, and
+/// more blocks than the region holds, all of them at the same time. A part goes
+/// while blocks of other parts are linked into it, and each is overwritten
+/// before it is used again. All results are right, and at the end every link
+/// leads to a block that is there.
+#[test]
+fn eight_cpus_link_and_drop_at_the_same_time() {
+    const BLOCKS: u64 = 4000;
+    const LOOPS: u64 = BASE + 0x8000;
+    const TURNS: u64 = 300;
+    let machine = Machine::with_region(1 << 20, 8, &chain(BLOCKS as usize));
+    // add x0, x0, #1 ; b .+4 ; sub x9, x9, #1 ; cbnz x9, -3 ; hvc
+    let turn = [
+        asm::add(0, 0, 1),
+        ONWARD,
+        0xd100_0529,
+        asm::cbnz(9, -3) | 1 << 31,
+        HVC,
+    ];
+    for at in 0..200 {
+        machine.memory.put(LOOPS + 0x20 * at, &turn);
+    }
+    let start = Barrier::new(8);
+    let counts: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8u64)
+            .map(|id| {
+                let (machine, start) = (&machine, &start);
+                scope.spawn(move || {
+                    let mut cpu = machine.cpu(id as usize);
+                    start.wait();
+                    for round in 0..12 {
+                        // Each at another place of the chain.
+                        let from = (id * 5 + round) % 8 * BLOCKS / 8;
+                        cpu.state.set_x(0, from);
+                        call(&mut cpu, BASE + 8 * from);
+                        assert_eq!(cpu.state.x(0), BLOCKS);
+                        for at in 0..200 {
+                            cpu.state.set_x(0, 0);
+                            cpu.state.set_x(9, TURNS);
+                            call(&mut cpu, LOOPS + 0x20 * at);
+                            assert_eq!(cpu.state.x(0), TURNS);
+                        }
+                    }
+                    cpu.jit_counts()
+                })
+            })
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let links: u64 = counts.iter().map(|c| c.links).sum();
+    let cut = machine.store.code.links_cut();
+    let dropped = machine.store.drops();
+    let parts = machine.store.code.parts() as u64;
+    assert!(dropped > 2 * parts, "{dropped} of {parts} parts dropped");
+    assert!(links > 5000 && cut > 50, "{links} links, {cut} cut");
+    assert_eq!(counts.iter().map(|c| c.refused).sum::<u64>(), 0);
+    check_table(&machine.store);
+}
