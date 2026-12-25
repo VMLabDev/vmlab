@@ -1527,7 +1527,8 @@ impl Jit {
     /// Run the block of `entry`, and the blocks that it chains to.
     ///
     /// # Safety
-    /// `entry` is current (`current`). `slots` and `frame` are the register
+    /// `entry` is current (`current`), or was when the CPU last looked and the
+    /// owner of the shared region keeps its part for it. `slots` and `frame` are the register
     /// slots and the frame of the block that `entry` was compiled from, as
     /// many as its shape names, and nothing else reads or writes them while
     /// it runs but the thunk of `context`, which `context.env` serves. The
@@ -1541,7 +1542,9 @@ impl Jit {
         slots: *mut u128,
         frame: *mut u64,
     ) -> u64 {
-        debug_assert!(self.current(entry));
+        // Another CPU can drop a part of a shared region at any moment. The
+        // code stays until this CPU left it.
+        debug_assert!(self.region.is_shared() || self.current(entry));
         // SAFETY: the caller's promise, and the trampoline keeps every
         // register that the ABI asks it to keep.
         unsafe { (self.enter)(context, entry.address, slots, frame) }
