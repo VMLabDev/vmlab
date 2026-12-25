@@ -690,6 +690,54 @@ fn a_loaded_compressed_texture_is_read_after_it_is_decompressed() {
     );
 }
 
+/// The memory and the metadata of a compressed image whose host form is
+/// `host`, as macOS writes it (G449): tile by tile, a subtile of 8 by 4
+/// pixels that has no pixel of the image left out with mode 0, the others one
+/// behind another. A level that is not compressed has its plain layout.
+fn pack(tree: &Miptree, host: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let m = tree.metadata.as_ref().unwrap();
+    let n = tree.shape.element.bytes as usize;
+    let plain = miptree::uncompressed_tile_word(n as u32).unwrap() as u8;
+    let mut guest = vec![0u8; tree.size as usize];
+    let mut meta = vec![0u8; m.size as usize];
+    tree.to_guest(host, &mut guest);
+    for (level, &(_, tw, th)) in m.levels.iter().enumerate().take(m.compressed) {
+        let lv = &tree.levels[level];
+        for z in 0..lv.layers {
+            for (tx, ty) in (0..th).flat_map(|ty| (0..tw).map(move |tx| (tx, ty))) {
+                let (x0, y0) = (16 * tx, 16 * ty);
+                let tile = tree.offset(level as u32, z, x0, y0) as usize;
+                let mut modes = [0u8; 8];
+                for y in y0..(y0 + 16).min(lv.height) {
+                    for x in x0..(x0 + 16).min(lv.width) {
+                        let place = tree.offset(level as u32, z, x, y) as usize - tile;
+                        modes[place / (32 * n)] = plain;
+                    }
+                }
+                let own = guest[tile..tile + 256 * n].to_vec();
+                let mut data: Vec<u8> = own
+                    .chunks_exact(32 * n)
+                    .zip(modes)
+                    .filter(|(_, mode)| *mode != 0)
+                    .flat_map(|(subtile, _)| subtile.to_vec())
+                    .collect();
+                data.resize(256 * n, 0);
+                guest[tile..tile + 256 * n].copy_from_slice(&data);
+                set_word(
+                    tree,
+                    &mut meta,
+                    level,
+                    z,
+                    tx,
+                    ty,
+                    u64::from_le_bytes(modes),
+                );
+            }
+        }
+    }
+    (guest, meta)
+}
+
 /// G449 (card #3028), mark TR: macOS writes the mask of its window corners,
 /// a compressed image of 27 by 27 pixels of one byte, tile by tile. The
 /// subtiles below the last row have no data and mode 0, and those with data
@@ -706,6 +754,7 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
         (1, Format::R8Unorm),
         (4, Format::Rgba8Unorm),
         (4, Format::Bgr10Xr),
+        (16, Format::Rgba32Float),
     ] {
         let n = bytes as usize;
         let side = 27;
@@ -718,32 +767,7 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
         let pixels = noise((side * side) as usize * n, 7);
         let pixel = |x: u32, y: u32| &pixels[(y * side + x) as usize * n..][..n];
         // The image as the guest writes it.
-        let mut guest = vec![0u8; tree.size as usize];
-        let mut meta = vec![0u8; tree.metadata.as_ref().unwrap().size as usize];
-        let plain = miptree::uncompressed_tile_word(bytes).unwrap() as u8;
-        let subtile = 32 * n;
-        for (tx, ty) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            let tile = at(16 * tx, 16 * ty);
-            let mut modes = [0u8; 8];
-            let mut data = Vec::new();
-            for (k, mode) in modes.iter_mut().enumerate() {
-                let mut own = vec![0u8; subtile];
-                for y in 16 * ty..(16 * ty + 16).min(side) {
-                    for x in 16 * tx..(16 * tx + 16).min(side) {
-                        let place = at(x, y) - tile;
-                        if place / subtile == k {
-                            own[place % subtile..][..n].copy_from_slice(pixel(x, y));
-                            *mode = plain;
-                        }
-                    }
-                }
-                if *mode != 0 {
-                    data.extend(own);
-                }
-            }
-            guest[tile..tile + data.len()].copy_from_slice(&data);
-            set_word(&tree, &mut meta, 0, 0, tx, ty, u64::from_le_bytes(modes));
-        }
+        let (mut guest, mut meta) = pack(&tree, &pixels);
         if bytes == 1 {
             let word = tree.metadata_offset(0, 0, 0, 1).unwrap() as usize;
             let modes = [0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0, 0x1f, 0];
@@ -796,5 +820,53 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
         check(&|x, y| guest[at(x, y)..][..n].to_vec(), "a written image");
         assert_eq!(tree.resolve_compression(&mut guest, &meta), Ok(0));
         check(&|x, y| guest[at(x, y)..][..n].to_vec(), "a second reading");
+    }
+}
+
+/// G1250 (card #3216), mark TR: a picture that macOS wrote reads right for
+/// every texel size, at sizes that are no multiple of a tile, in every level
+/// and every layer. A picture of 16-byte texels was read as it lies in memory.
+/// The texels that were zero then are those of the table in section 5 of
+/// `card-3196.md`: their count, the first and the last of them.
+#[test]
+fn a_packed_picture_reads_right_at_every_texel_size() {
+    for (width, height, zeros) in [
+        (128, 100, Some((256, (8, 96), (127, 99)))),
+        (252, 100, Some((496, (8, 96), (251, 99)))),
+        (256, 100, Some((512, (8, 96), (255, 99)))),
+        (200, 100, Some((768, (192, 8), (191, 99)))),
+        (256, 64, None),
+        (256, 104, None),
+        (256, 128, None),
+    ] {
+        let mut s = shape(16, width, height, 1);
+        s.compressed = true;
+        let tree = Miptree::new(s).unwrap();
+        // No byte of the picture is zero.
+        let host = vec![1u8; tree.host_size() as usize];
+        let (guest, _) = pack(&tree, &host);
+        let seen = tree.to_host(&guest);
+        let zero: Vec<(u32, u32)> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .zip(seen.chunks_exact(16))
+            .filter(|(_, texel)| texel.iter().all(|b| *b == 0))
+            .map(|(at, _)| at)
+            .collect();
+        let found = zero.first().map(|f| (zero.len(), *f, *zero.last().unwrap()));
+        assert_eq!(found, zeros, "{width} by {height}");
+    }
+    for bytes in [1, 2, 4, 8, 16] {
+        for (width, height) in [(256, 100), (200, 100), (27, 27), (37, 91), (100, 37), (64, 64)] {
+            for (layers, mipmapped) in [(1, false), (1, true), (3, false), (3, true)] {
+                let mut s = shape(bytes, width, height, layers);
+                s.compressed = true;
+                s.mipmapped = mipmapped;
+                let tree = Miptree::new(s).unwrap();
+                let host = noise(tree.host_size() as usize, 5);
+                let (mut guest, meta) = pack(&tree, &host);
+                assert_eq!(tree.resolve_compression(&mut guest, &meta), Ok(0), "{s:?}");
+                assert!(tree.to_host(&guest) == host, "{s:?}");
+            }
+        }
     }
 }

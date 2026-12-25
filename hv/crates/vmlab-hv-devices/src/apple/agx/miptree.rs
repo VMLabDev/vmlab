@@ -412,10 +412,13 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
 /// subtile lie before their place in the image's layout. A subtile with no
 /// data reads as zero, which is a choice of ours: no trace shows one
 /// inside an image. A word of zeros is a fresh buffer's, not a packed
-/// tile's. A pixel of 16 bytes has a mode that does not give its size, and
-/// is not taken.
+/// tile's.
+///
+/// G1250 (card #3216), mark TR: a pixel of 16 bytes has the mode of one of 8
+/// bytes, and its subtile is twice as large. The texels that macOS showed
+/// as zero are those that this rule moves.
 pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
-    let Some(plain) = uncompressed_tile_word(bytes).filter(|_| bytes <= 8) else {
+    let Some(plain) = uncompressed_tile_word(bytes) else {
         return false;
     };
     let (modes, plain) = (word.to_le_bytes(), plain as u8);
