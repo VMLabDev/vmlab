@@ -4644,13 +4644,21 @@ fn in_registers(
 }
 
 /// The call of `call` with its words in registers (3e DESIGN.md J13): for
-/// a helper with such a function, whose arguments are as wide as it says,
-/// and whose result is a value of 128 bits, two words, that needs no mask.
+/// a helper with such a function, whose arguments and result are as wide as
+/// it says, and whose result needs no mask.
 fn register_call(call: &Call) -> Option<jit::Registers> {
     let registers = call.registers?;
-    let [(result, u128::MAX)] = call.results[..] else {
+    let [(result, mask)] = call.results[..] else {
         return None;
     };
+    let whole = if registers.wide_result {
+        u128::MAX
+    } else {
+        u64::MAX.into()
+    };
+    if result.wide != registers.wide_result || mask != whole {
+        return None;
+    }
     let mut args = Vec::with_capacity(6);
     for (at, index) in registers.args.iter().enumerate() {
         let place = *call.args.get(usize::from(*index))?;
@@ -4661,7 +4669,7 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
     }
     // The emitter has six argument registers, and the record keeps no call
     // that it takes in them (`Numbers::of`).
-    if !result.wide || args.len() > 6 {
+    if args.len() > 6 {
         return None;
     }
     Some(jit::Registers {
