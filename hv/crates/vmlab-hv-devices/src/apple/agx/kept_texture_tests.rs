@@ -255,7 +255,9 @@ fn a_draw_samples_what_the_guest_wrote_during_the_job_before() {
     }
 }
 
-/// A kernel stores into the texture by address, which no watch sees.
+/// A kernel stores into the texture by address, which no watch sees: the
+/// pages that it marked are read again. After a job that failed every page
+/// is.
 #[test]
 fn a_draw_samples_what_a_kernel_stored_into_a_kept_texture() {
     let Some(mut b) = Bench::new() else { return };
@@ -271,7 +273,22 @@ fn a_draw_samples_what_a_kernel_stored_into_a_kept_texture() {
     users.begin_job(fuzzing::VM_SLOT).unwrap();
     b.kept.run(&compute_job(), &mut users).unwrap();
     let (images, cache) = b.check("after the kernel");
-    assert_eq!((images.rows, cache.checked, cache.patched), (1, 1, 1));
+    assert_eq!((images.rows, cache.checked, cache.patched), (1, 0, 1));
+
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([100, 1, 1], [64, 1, 1]).barrier();
+    let refused = s.words.len();
+    s.direct([1, 1, 1], [1, 1, 1]).barrier().terminate();
+    // The word list of the second launch is the first's picture memory: no
+    // list, and the job fails with the first launch recorded.
+    let launches = [(a, b.lists[0]), (refused, 0x3f_0000)];
+    put_stream(&b.scene, s.words.clone(), &launches);
+    let mut users = UserVm::new(b.scene.memory.clone(), fuzzing::TTBS);
+    users.begin_job(fuzzing::VM_SLOT).unwrap();
+    b.kept.run(&compute_job(), &mut users).unwrap_err();
+    assert_eq!(b.check("after a job that failed").1.checked, 1);
 }
 
 /// A restored snapshot changes guest memory with no write that the watch sees,

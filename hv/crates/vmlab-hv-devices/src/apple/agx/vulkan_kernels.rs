@@ -580,6 +580,9 @@ pub(super) struct Dispatches<'a> {
     pub(super) written: Vec<(u64, u64)>,
     /// A dispatch of the job held a `store` (GD14).
     pub(super) stores: bool,
+    /// The pages that the dispatches with an address table freed since stored
+    /// into (card #3215).
+    marked: Vec<u64>,
     /// GZ28v: the probe's buffer of the probe recorded since the last
     /// wait, mapped, and its bytes once the wait has run; and the miss
     /// count of each real launch with a table since the last wait, by its
@@ -613,10 +616,31 @@ impl<'a> Dispatches<'a> {
             image_bytes: 0,
             written: Vec::new(),
             stores: false,
+            marked: Vec::new(),
             probe_map: None,
             probe_bytes: None,
             misses: Vec::new(),
             parts: Parts::default(),
+        }
+    }
+
+    /// The guest physical address of each page that the dispatches stored into
+    /// by address (card #3215). No command is pending.
+    pub(super) fn stored(&mut self) -> Vec<u64> {
+        // SAFETY: every submit is waited for.
+        unsafe { self.free_table() };
+        std::mem::take(&mut self.marked)
+    }
+
+    /// Free the address table, whose marks are taken before. No command is
+    /// pending.
+    unsafe fn free_table(&mut self) {
+        // SAFETY: the function's contract, and a table of this device.
+        unsafe {
+            if let Some(table) = self.table.take() {
+                self.marked.extend(table.stored().unwrap_or_default());
+                self.gpu.free_table(&table);
+            }
         }
     }
 
@@ -626,9 +650,7 @@ impl<'a> Dispatches<'a> {
         // SAFETY: handles of this device that no pending command uses.
         unsafe {
             self.drop_recorded();
-            if let Some(table) = self.table.take() {
-                self.gpu.free_table(&table);
-            }
+            self.free_table();
             if let Some(zero) = self.zero.take() {
                 self.gpu.free(&zero);
             }
@@ -696,7 +718,9 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device.
         unsafe {
             if self.table.is_none() {
-                let table = self.gpu.table(users, self.slot, |_| true, MAX_COPY_PAGES)?;
+                let table = self
+                    .gpu
+                    .table(users, self.slot, |_| true, MAX_COPY_PAGES, true)?;
                 if let Some(copies) = &table.copies {
                     let len = table.copied.len() * uat::PAGE as usize;
                     self.before = std::slice::from_raw_parts(copies.map, len).to_vec();
@@ -2224,9 +2248,7 @@ impl compute::Dispatcher for Dispatches<'_> {
             // GD4's copies were taken from guest memory before the images
             // were written back into it: the next dispatch takes them
             // again.
-            if let Some(table) = self.table.take() {
-                self.gpu.free_table(&table);
-            }
+            self.free_table();
             self.before.clear();
             self.leave_images();
         }

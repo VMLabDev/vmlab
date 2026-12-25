@@ -595,6 +595,7 @@ fn translate_kernel(
         // where the view asks for it, as a draw's shader does.
         pixel_samplers: draw::pixel_samplers(&samplers),
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
+        mark_writes: true,
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the

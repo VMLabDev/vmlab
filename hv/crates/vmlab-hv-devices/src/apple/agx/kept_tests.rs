@@ -209,7 +209,8 @@ fn a_write_while_a_page_is_armed_is_seen() {
 }
 
 /// A kernel stores by address, which no watch sees, in another address space
-/// that maps the target's memory: every target is read and compared.
+/// that maps the target's memory: the pages that it marked are read again, and
+/// a target on another page is not (card #3215).
 #[test]
 fn a_store_by_address_between_two_jobs_is_seen() {
     const OTHER: u32 = fuzzing::VM_SLOT + 1;
@@ -242,18 +243,27 @@ fn a_store_by_address_between_two_jobs_is_seen() {
     let layout = Layout::Linear { stride: 64 };
     let target = Target::plain(0, Format::Rgba8Unorm, layout, 16, 16, OUT_VA);
     let word = OUT_VA + PAGE;
+    let far = Target {
+        address: word + WATCH_PAGE,
+        ..target
+    };
     let held = || {
         let mut bytes = vec![0u8; target.span()];
         let at = GuestAddress(out_phys(OUT_VA));
         memory.read_slice(&mut bytes, at).unwrap();
         bytes
     };
-    let mut draw = |renderer: &mut VulkanRenderer| {
+    let mut draw_on = |renderer: &mut VulkanRenderer, target: Target| {
+        let before = renderer.target_counts().unwrap().read;
         users.begin_job(OTHER).unwrap();
         let program = Program::Test { word };
         renderer
             .render_with(&mut users, OTHER, &[target], program)
             .unwrap();
+        renderer.target_counts().unwrap().read - before
+    };
+    let mut draw = |renderer: &mut VulkanRenderer| {
+        draw_on(renderer, target);
         held()
     };
     let drawn = draw(&mut renderer);
@@ -264,6 +274,19 @@ fn a_store_by_address_between_two_jobs_is_seen() {
     assert!(held() != drawn, "the kernel stored into the target");
     assert!(draw(&mut renderer) == drawn, "the kernel's words stayed");
     assert_eq!(renderer.target_counts().unwrap().loaded, 1);
+
+    // Until the model's own store of each is read.
+    for target in [far, far, target] {
+        draw_on(&mut renderer, target);
+    }
+    renderer.run(&compute_job(), &mut kernels).unwrap();
+    assert_eq!(draw_on(&mut renderer, far), 0, "no store reached it");
+    let read = draw_on(&mut renderer, target);
+    assert_eq!(read, target.span() as u64, "the kernel stored into it");
+    assert!(held() == drawn, "the kernel's words stayed");
+
+    let pages = renderer.stored_before_a_new_table(&compute_job(), &mut kernels);
+    assert_eq!(pages, [out_phys(OUT_VA)]);
 }
 
 /// Two contexts draw into the same memory by turns: the write-back of each is

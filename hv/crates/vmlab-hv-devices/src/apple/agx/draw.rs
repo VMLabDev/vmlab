@@ -3254,6 +3254,7 @@ fn build(
     bindings.nearest = nearest(&samplers, &found, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
+    bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
     if stage == Stage::Fragment {

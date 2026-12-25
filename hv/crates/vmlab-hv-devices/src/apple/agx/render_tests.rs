@@ -365,15 +365,17 @@ fn the_address_table_maps_each_page_to_its_device_address() {
         (0x1_0000_0000, 0x8_0040_0000),
         (0x1_0000_4000, 0x8_0090_0000),
         (0x1_0200_0000, 0x8_0041_0000),
-        (0x7f_ffff_c000, 0x8_0042_0000),
         (0x2_0000_0000, 0x9_0000_0000),
+        (0x7f_ffff_c000, 0x8_0042_0000),
     ];
     let base = 0xdead_0000;
-    let table = vulkan::address_table(&pages, base, |_, pa| {
+    let table = vulkan::address_table(&pages, base, 0xfeed_0000, |_, pa| {
         (pa < 0x9_0000_0000).then_some(pa - 0x8_0000_0000 + 0x40_0000_0000)
     });
     // Three chunks have a page with a device address.
-    assert_eq!(table.len(), vulkan::TABLE_TOP + 3 * vulkan::TABLE_SECOND);
+    let first = vulkan::TABLE_TOP + vulkan::TABLE_HEAD;
+    assert_eq!(table.len(), first + 3 * vulkan::TABLE_SECOND);
+    assert_eq!(table[vulkan::TABLE_TOP], 0xfeed_0000, "where the marks are");
     assert_eq!(
         vulkan::look_up(&table, base, 0x1_0000_0123),
         Some(0x40_0040_0123)
@@ -393,6 +395,21 @@ fn the_address_table_maps_each_page_to_its_device_address() {
     assert_eq!(vulkan::look_up(&table, base, 0x1_0000_8000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x2_0000_0000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x3_0000_0000), None);
+    // Card #3215: the marks of the entries that a shader set, as its pages.
+    let mut marks = vec![0u32; 3 * vulkan::TABLE_SECOND / 32];
+    let stored = |marks: &[u32]| vulkan::marked_pages(&table, base, &pages, marks);
+    assert!(stored(&marks).is_empty());
+    for (va, pa) in [
+        (0x1_0000_4000, 0x8_0090_0000),
+        (0x1_0200_0000, 0x8_0041_0000),
+        (0x7f_ffff_c000u64, 0x8_0042_0000u64),
+    ] {
+        let second = table[(va >> 25) as usize];
+        let entry = (second - base) as usize / 8 - first + (va >> 14 & 0x7ff) as usize;
+        marks[entry / 32] |= 1 << (entry % 32);
+        assert_eq!(stored(&marks).last(), Some(&pa));
+    }
+    assert_eq!(stored(&marks).len(), 3);
 }
 
 /// The walk behind the table reads every page of a context that maps,

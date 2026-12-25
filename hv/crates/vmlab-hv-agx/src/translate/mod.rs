@@ -118,7 +118,7 @@ pub use texel::{
 };
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
-    TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+    TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
 };
 pub use written::{
     PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
@@ -392,6 +392,10 @@ pub struct Bindings {
     /// writes nothing more and sets the status word. Off for a background
     /// or end-of-tile program, whose push constants are the renderer's own.
     pub count_steps: bool,
+    /// Card #3215: a store by address marks the page that it writes in the
+    /// words that the address table names ([`TABLE_MARKS`]), so that the
+    /// renderer knows which pages the module wrote.
+    pub mark_writes: bool,
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
@@ -799,6 +803,7 @@ pub fn translate(
         && matches!(stage, Stage::Vertex | Stage::Fragment)
         && flow::has_loop(program);
     t.iface.counts_steps = t.draw_steps;
+    t.mark_writes = bindings.mark_writes;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -1016,6 +1021,8 @@ struct Tx<'a> {
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
     draw_steps: bool,
+    /// [`Bindings::mark_writes`].
+    mark_writes: bool,
     /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
     /// checks it ([`Interface::checks_point_size`]).
     point_check: bool,
@@ -1168,6 +1175,7 @@ impl<'a> Tx<'a> {
             ifs: Some(0),
             counts: Vec::new(),
             draw_steps: false,
+            mark_writes: false,
             point_check: false,
             hoisted: None,
             fs: frag::FragState::default(),

@@ -30,9 +30,10 @@
 //! whole image is converted. Each state of an image has a version, by which
 //! the renderer knows what its image on the host GPU holds.
 //!
-//! A store by address, which no watch sees (GD14), puts every image under
-//! suspicion, of each address space, as two can map one page: the lookup that
-//! takes the image next reads all its pages and compares their hashes. An
+//! A store by address, which no watch sees (GD14), marks its page, and the log
+//! names it at the next lookup (card #3215). A job that failed puts every image
+//! under suspicion, of each address space, as two can map one page: the lookup
+//! that takes the image next reads all its pages and compares their hashes. An
 //! image that no job takes costs nothing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
