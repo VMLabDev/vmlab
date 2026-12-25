@@ -43,9 +43,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
+use super::build_manifest;
 use vmlab_hv_firmware::apple::apfs::Window;
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 
@@ -100,6 +101,18 @@ pub const BOOT_SET: [BootFile; 4] = [
         size: 6_179_054,
         sha256: "021bea9c01646b2ffb17c910a4fda886a585d8c9a086a20405d7089f1e5a9acb",
     },
+];
+
+/// The device class of the J274 in the build identities of a restore image.
+pub const DEVICE_CLASS: &str = "j274ap";
+
+/// The two monitors that a later kernel needs beside the files of
+/// [`BOOT_SET`], each by its key in a build identity and the name it is
+/// taken out under: the page table monitor and the trusted execution
+/// monitor (card #3258). A version without them, as 13.5, has neither key.
+pub const MONITORS: [(&str, &str); 2] = [
+    ("Ap,SecurePageTableMonitor", "macos-sptm.im4p"),
+    ("Ap,TrustedExecutionMonitor", "macos-txm.im4p"),
 ];
 
 /// The macOS boot set a version directory carries: the paths that the boot
@@ -476,6 +489,78 @@ pub fn extract_boot_set(ipsw: &Path, set: &[BootFile], dest: &Path) -> Result<()
     Ok(())
 }
 
+/// Take the boot set of the board `device_class` out of the restore image
+/// `ipsw` into `dest`, each file under its sealed name, as the image's own
+/// build manifest selects it (card #3258): the four files of [`BOOT_SET`]
+/// by their keys, and the [`MONITORS`] where the version has them. Each is
+/// checked by the SHA-384 that the build manifest records, so no fact of
+/// the files is in the repository. A file that the image lacks, or that
+/// differs, is refused by its key and path. Returns the sealed name, the
+/// path in the image and the size of each file.
+pub fn extract_manifest_boot_set(
+    ipsw: &Path,
+    device_class: &str,
+    dest: &Path,
+) -> Result<Vec<(&'static str, String, u64)>> {
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?.with_context(|| {
+        format!(
+            "{} is not a zip archive, as a restore image is",
+            ipsw.display()
+        )
+    })?;
+    let found = members(&dir)?;
+    std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    let m = found
+        .iter()
+        .find(|m| m.name == build_manifest::MEMBER)
+        .with_context(|| format!("the restore image has no {}", build_manifest::MEMBER))?;
+    ensure!(
+        m.size <= build_manifest::MAX,
+        "{} has {} bytes, more than {}",
+        build_manifest::MEMBER,
+        m.size,
+        build_manifest::MAX
+    );
+    let to = dest.join(build_manifest::MEMBER);
+    extract(&mut file, m, &to)?;
+    let xml = std::fs::read_to_string(&to).with_context(|| format!("reading {}", to.display()))?;
+    std::fs::remove_file(&to).ok();
+    let board = build_manifest::Board::read(&xml, device_class)?;
+    let wanted = BOOT_SET.iter().map(|f| (f.key, f.file)).chain(
+        MONITORS
+            .into_iter()
+            .filter(|(key, _)| board.has(key)),
+    );
+    let mut taken = Vec::new();
+    for (key, name) in wanted {
+        let want = board.file(key)?;
+        let m = found
+            .iter()
+            .find(|m| m.name == want.member)
+            .with_context(|| {
+                format!(
+                    "the restore image has no {} ({key}), which {device_class} boots",
+                    want.member
+                )
+            })?;
+        let to = dest.join(name);
+        extract(&mut file, m, &to)?;
+        let mut hasher = Sha384::new();
+        crate::hashing::feed(File::open(&to)?, &mut hasher)?;
+        ensure!(
+            hasher.finalize().as_slice() == want.digest,
+            "the restore image's {} ({key}) is not the file that its build manifest names: the \
+             SHA-384 differs",
+            want.member
+        );
+        taken.push((name, want.member.clone(), m.size));
+    }
+    Ok(taken)
+}
+
 /// The restore image a macOS template definition names: a local path,
 /// relative to the template root. Validation refuses every other source.
 pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) -> Result<PathBuf> {
@@ -543,12 +628,14 @@ pub const DEFAULT_DISK: u64 = 40 << 30;
 /// The macOS version a disk is composed of (card MC12r): 13.5, the
 /// default, from the restore image of the manifest; 13.7.8 from an install
 /// folder ([`InstallFolder`]), since Apple publishes no restore image of
-/// it and the trace of the real SEP (MC12h) is of it.
+/// it and the trace of the real SEP (MC12h) is of it; 27.3.1 from its own
+/// restore image (card #3258), of which only the boot set is taken so far.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Version {
     #[default]
     V13_5,
     V13_7_8,
+    V27_3_1,
 }
 
 /// The environment variable that selects the [`Version`] of the tests that
@@ -557,13 +644,14 @@ pub const VERSION_ENV: &str = "VMLAB_MACOS_VERSION";
 
 impl Version {
     /// Every version, the default first.
-    pub const ALL: [Version; 2] = [Version::V13_5, Version::V13_7_8];
+    pub const ALL: [Version; 3] = [Version::V13_5, Version::V13_7_8, Version::V27_3_1];
 
     /// The version's name, as the selector takes it.
     pub fn name(self) -> &'static str {
         match self {
             Version::V13_5 => "13.5",
             Version::V13_7_8 => "13.7.8",
+            Version::V27_3_1 => "27.3.1",
         }
     }
 
@@ -600,7 +688,25 @@ impl Version {
     /// Whether the version comes from an install folder rather than from
     /// the restore image of the manifest.
     pub fn from_install(self) -> bool {
-        self == Version::V13_7_8
+        self.restore_image().is_none()
+    }
+
+    /// The entry of `hv/apple-assets/MANIFEST.toml` with the restore image
+    /// of the version; `None` for one from an install folder.
+    pub fn restore_image(self) -> Option<&'static str> {
+        match self {
+            Version::V13_5 => Some(apple_assets::RESTORE_IMAGE),
+            Version::V13_7_8 => None,
+            Version::V27_3_1 => Some(apple_assets::RESTORE_IMAGE_27_3_1),
+        }
+    }
+
+    /// Why no disk of the version can be composed; `None` where one can.
+    pub fn compose_refusal(self) -> Option<&'static str> {
+        (self == Version::V27_3_1).then_some(
+            "macOS 27.3.1: the disk composer does not read the encrypted system images of this \
+             version yet (card #3259), only its boot set is taken",
+        )
     }
 }
 
@@ -2053,23 +2159,153 @@ pub(crate) mod tests {
         }
     }
 
-    /// Card MC12r: the version selector takes 13.5, the default, and
-    /// 13.7.8, and refuses another name with the list; 13.7.8 alone comes
-    /// from an install folder, each under `macos/<version>`.
+    /// Card MC12r: the version selector takes 13.5, the default, 13.7.8
+    /// and 27.3.1 (card #3258), and refuses another name with the list;
+    /// 13.7.8 alone comes from an install folder, each under
+    /// `macos/<version>`, and a restore image is the manifest's entry of
+    /// that version.
     #[test]
-    fn the_version_selector_defaults_to_13_5_and_takes_13_7_8() {
+    fn the_version_selector_defaults_to_13_5_and_takes_the_other_versions() {
         assert_eq!(Version::default(), Version::V13_5);
         assert_eq!(Version::parse("13.5").unwrap(), Version::V13_5);
         assert_eq!(Version::parse(" 13.7.8 ").unwrap(), Version::V13_7_8);
         let err = format!("{:#}", Version::parse("13.6").unwrap_err());
         assert!(
-            err.contains("\"13.6\"") && err.contains("13.5 or 13.7.8"),
+            err.contains("\"13.6\"") && err.contains("13.5 or 13.7.8 or 27.3.1"),
             "{err}"
         );
         assert!(!Version::V13_5.from_install());
         assert!(Version::V13_7_8.from_install());
         assert_eq!(Version::V13_5.folder(), "macos/13.5");
         assert_eq!(Version::V13_7_8.folder(), "macos/13.7.8");
+        assert_eq!(Version::parse("27.3.1").unwrap(), Version::V27_3_1);
+        for version in Version::ALL {
+            let Some(name) = version.restore_image() else {
+                assert_eq!(version, Version::V13_7_8);
+                continue;
+            };
+            let asset = apple_assets::entry(name).unwrap();
+            assert_eq!(asset.version, version.name());
+            assert_eq!(
+                asset.repo_path(),
+                format!("hv/apple-assets/{}/restore.ipsw", version.folder())
+            );
+        }
+        assert_eq!(Version::V13_5.compose_refusal(), None);
+        assert!(
+            Version::V27_3_1
+                .compose_refusal()
+                .unwrap()
+                .contains("#3259")
+        );
+    }
+
+    /// A made-up restore image whose build manifest selects `files` for the
+    /// J274, each by its key, its path, its bytes in the image and the
+    /// bytes that its digest is of.
+    fn manifest_ipsw(files: &[(&str, &str, &[u8], &[u8])]) -> Vec<u8> {
+        let identity = files
+            .iter()
+            .map(|(key, path, _, named)| (*key, *path, Sha384::digest(named).to_vec()))
+            .collect();
+        let xml = build_manifest::tests::made_up(&[(DEVICE_CLASS, identity)]);
+        let mut entries = vec![Entry {
+            name: build_manifest::MEMBER,
+            data: xml.as_bytes(),
+            deflate: true,
+            zip64: false,
+        }];
+        entries.extend(files.iter().map(|(_, path, body, _)| Entry {
+            name: path,
+            data: body,
+            deflate: false,
+            zip64: true,
+        }));
+        zip(&entries)
+    }
+
+    /// Card #3258: the boot set comes out by the image's own build
+    /// manifest, with the two monitors where it names them and without
+    /// them where it does not; a changed file and an absent one are
+    /// refused by key and path.
+    #[test]
+    fn the_build_manifest_selects_the_boot_set_and_its_monitors() {
+        let bodies = bodies();
+        let paths = ["k", "Firmware/t", "Firmware/c", "Firmware/s"];
+        let mut files: Vec<(&str, &str, &[u8], &[u8])> = BOOT_SET
+            .iter()
+            .zip(paths)
+            .zip(&bodies)
+            .map(|((f, path), body)| (f.key, path, body.as_slice(), body.as_slice()))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let take = |files: &[(&str, &str, &[u8], &[u8])], to: &str| {
+            std::fs::write(&ipsw, manifest_ipsw(files)).unwrap();
+            extract_manifest_boot_set(&ipsw, DEVICE_CLASS, &dir.path().join(to))
+        };
+        assert_eq!(take(&files, "four").unwrap().len(), 4);
+        assert!(BootSet::in_dir(&dir.path().join("four")).missing().is_empty());
+
+        files.push((MONITORS[0].0, "Firmware/m1", b"monitor", b"monitor"));
+        files.push((MONITORS[1].0, "Firmware/m2", b"second", b"second"));
+        let taken = take(&files, "six").unwrap();
+        assert_eq!(taken[4], (MONITORS[0].1, "Firmware/m1".to_string(), 7));
+        let six = dir.path().join("six");
+        assert_eq!(std::fs::read(six.join(MONITORS[1].1)).unwrap(), b"second");
+        assert_eq!(std::fs::read(six.join(BOOT_SET[0].file)).unwrap(), bodies[0]);
+        assert!(!six.join(build_manifest::MEMBER).exists());
+
+        let mut changed = files.clone();
+        changed[4].2 = b"monitoR";
+        let err = format!("{:#}", take(&changed, "changed").unwrap_err());
+        assert!(
+            err.contains(MONITORS[0].0) && err.contains("Firmware/m1") && err.contains("SHA-384"),
+            "{err}"
+        );
+        files.remove(3);
+        let err = format!("{:#}", take(&files, "absent").unwrap_err());
+        assert!(err.contains(SEP_KEY), "{err}");
+    }
+
+    /// Card #3258 on the user's files: the boot set of each version with a
+    /// restore image comes out by the image's build manifest. For 13.5 it
+    /// is the table [`BOOT_SET`] that card MC2 measured, with no monitor;
+    /// for 27.3.1 it has both. Names and sizes only. Without an image its
+    /// version is skipped, naming the path. With `VMLAB_MACOS_BOOT_SETS`
+    /// naming a folder, the sets are left there under their versions.
+    #[test]
+    fn the_users_restore_images_name_their_boot_sets() {
+        let out = tempfile::tempdir().unwrap();
+        let keep = std::env::var_os("VMLAB_MACOS_BOOT_SETS").map(PathBuf::from);
+        for version in Version::ALL {
+            let Some(name) = version.restore_image() else {
+                continue;
+            };
+            let image = match apple_assets::require(name) {
+                Ok(path) => path,
+                Err(skip) => {
+                    eprintln!("skipped: {skip}");
+                    continue;
+                }
+            };
+            check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
+            let dest = keep
+                .as_deref()
+                .unwrap_or(out.path())
+                .join(version.name());
+            let taken = extract_manifest_boot_set(&image, DEVICE_CLASS, &dest).unwrap();
+            for (file, member, size) in &taken {
+                println!("{}: {file} is {member}, {size} bytes", version.name());
+            }
+            assert!(BootSet::in_dir(&dest).missing().is_empty());
+            if version == Version::V13_5 {
+                let table = BOOT_SET.map(|f| (f.file, f.member.to_string(), f.size));
+                assert_eq!(taken, table);
+            } else {
+                assert_eq!(taken.len(), BOOT_SET.len() + MONITORS.len());
+            }
+        }
     }
 
     /// The install folder's boot set is [`BOOT_SET`] under the same sealed
@@ -2536,9 +2772,13 @@ pub(crate) mod tests {
         };
         // Card MC12r: `VMLAB_MACOS_VERSION=13.7.8` composes the install
         // folder of that version instead.
-        if Version::from_env().unwrap().from_install() {
+        let version = Version::from_env().unwrap();
+        if version.from_install() {
             the_users_install_folder_composes(PathBuf::from(work));
             return;
+        }
+        if let Some(why) = version.compose_refusal() {
+            panic!("{why}");
         }
         let image = match apple_assets::require(apple_assets::RESTORE_IMAGE) {
             Ok(path) => path,
