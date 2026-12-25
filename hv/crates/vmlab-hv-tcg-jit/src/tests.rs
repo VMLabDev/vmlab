@@ -3956,3 +3956,37 @@ fn links_and_drops_at_the_same_time_leave_no_link_into_a_dropped_part() {
         }
     }
 }
+
+/// L2 and D1 at their worst moments. A CPU looked at both blocks and waits for
+/// the lock of the target when its part goes: it makes no link. And a drop
+/// moves the generation before it takes that lock: no link comes after its cut.
+#[test]
+fn a_link_that_waits_for_the_lock_while_its_target_goes_is_not_made() {
+    let (shared, _jit, blocks) = shared_blocks(3);
+    let entries: Vec<_> = blocks.iter().map(|(_, entry)| *entry).collect();
+    let generation = |at: usize| shared.generation_of(entries[at].address);
+    std::thread::scope(|scope| {
+        let set = shared.links.set(1);
+        let asked = std::sync::Barrier::new(2);
+        let linker = scope.spawn(|| {
+            let mut jit = Jit::of_shared(&shared);
+            asked.wait();
+            jit.link(&entries[0], 0, &entries[1])
+        });
+        asked.wait();
+        // Until the linker is at the lock. Too short a wait hides the defect
+        // and never fails.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let dropper = scope.spawn(|| shared.drop_code(1));
+        let started = std::time::Instant::now();
+        while generation(1) == Some(entries[1].generation) {
+            let waited = started.elapsed();
+            assert!(waited.as_secs() < 10, "the lock comes before the generation");
+            std::thread::yield_now();
+        }
+        drop(set);
+        assert!(!linker.join().unwrap(), "a link to a block that is gone");
+        dropper.join().unwrap();
+    });
+    assert!(shared.linked().is_empty());
+}
