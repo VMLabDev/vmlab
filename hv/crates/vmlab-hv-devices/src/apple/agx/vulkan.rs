@@ -54,7 +54,7 @@
 //! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
@@ -190,11 +190,6 @@ pub enum Program {
 /// The most translated programs whose pipelines the renderer keeps (GR8,
 /// GD7): past it the cache is dropped and starts again.
 pub const MAX_GUEST_PIPELINES: usize = 64;
-
-/// The most vertex streams of a context that wait for their fragment job
-/// (GR8): past it the oldest is dropped, and its fragment job draws only
-/// its background program.
-pub const MAX_PENDING_STREAMS: usize = 16;
 
 /// The largest table the model derives: the pages of a context it maps
 /// (GR8), 16 GiB of 16K pages.
@@ -388,10 +383,6 @@ pub struct VulkanRenderer {
     opening: Option<Opening>,
     /// The device did not open: every job completes with nothing drawn.
     failed: Option<String>,
-    /// The VDM streams of the vertex jobs whose fragment jobs have not run,
-    /// by context, oldest first (GD3), each with the layers of its render
-    /// (GZ26b2b).
-    streams: HashMap<u32, VecDeque<(u64, u32)>>,
     /// The time of the last fragment job by part (GU3).
     timing: Option<Timing>,
     /// The host forms of the textures the draws sample (GZ10b, GZ10d, GD7):
@@ -500,7 +491,6 @@ impl VulkanRenderer {
             gpu: None,
             opening: None,
             failed: None,
-            streams: HashMap::new(),
             timing: None,
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
@@ -923,7 +913,6 @@ impl Renderer for VulkanRenderer {
         self.cache.clear();
         self.kernels.clear();
         self.shaders.clear();
-        self.streams.clear();
         if let Some(gpu) = self.gpu.as_mut() {
             // SAFETY: no command is pending: each job waits for its own.
             unsafe {
@@ -963,39 +952,17 @@ impl VulkanRenderer {
             }
             return result;
         }
-        // GD3: the vertex job only completes its stamp and leaves its
-        // stream for the fragment job that follows it, which walks it and
-        // draws.
-        if job.pipe == pipe::VERTEX {
-            if job.stream != 0 {
-                let pending = self.streams.entry(job.vm_slot).or_default();
-                if pending.len() == MAX_PENDING_STREAMS {
-                    pending.pop_front();
-                    log::warn!(
-                        "apple/agx: context {} has more than {MAX_PENDING_STREAMS} vertex jobs with no fragment job; the oldest is dropped",
-                        job.vm_slot
-                    );
-                }
-                pending.push_back((job.stream, job.layers));
-            }
-            return Ok(());
-        }
+        // GD3: the vertex job only completes its stamp. The fragment job that
+        // follows it has its stream, walks it and draws.
         if job.pipe != pipe::FRAGMENT {
             return Ok(());
         }
         let Some(fragment) = job.fragment else {
             return Ok(());
         };
-        // The kernel queues a render's vertex job before its fragment job,
-        // and the fragment job waits for it (a barrier), so the oldest
-        // stream of the context is this job's.
-        let (stream, stream_layers) = match self
-            .streams
-            .get_mut(&job.vm_slot)
-            .and_then(|pending| pending.pop_front())
-        {
-            Some((stream, layers)) => (Some(stream), Some(layers)),
-            None => (None, None),
+        let (stream, stream_layers) = match job.stream {
+            0 => (None, None),
+            stream => (Some(stream), Some(job.layers)),
         };
         if fragment.width == 0
             || fragment.height == 0

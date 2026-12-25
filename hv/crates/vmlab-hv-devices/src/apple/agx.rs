@@ -78,6 +78,41 @@
 //! kernel (`agx/compute.rs`). A launch that runs threads fails the job by
 //! name until kernels are dispatched, where the job completed with nothing
 //! done before (GF31).
+//!
+//! # The thread of the renderer (card #3182, GD36 of `GS1-GPU.md`)
+//!
+//! In a machine the renderer runs on a thread of its own (`agx/thread.rs`),
+//! one job at a time in the order of the queues, and the vCPUs run beside it.
+//! What a vCPU, the display, a pause or a restore can touch during a job, and
+//! the rule that keeps it right:
+//!
+//! - **The end of a job**: the stamps, the timestamps, the queue's pointers and
+//!   the `Flag` are written when the renderer returned, so after every write of
+//!   the job ([`Engine::land`]). The display reads a surface when the guest
+//!   swaps to it, which it does after that end.
+//! - **The memory that a job reads and the caches kept of it**: a page is
+//!   armed in the page watch before it is read (`agx/kept.rs`,
+//!   `agx/texcache.rs`), so a write of a vCPU during the job is in what the job
+//!   reads or in the log that the next job takes.
+//! - **The page tables**: a job keeps each translation from its first use to
+//!   its end, and the next job reads the tables again. A flush request is
+//!   answered at once, for the driver of macOS waits a fraction of a second
+//!   for it: a driver unmaps only what no running job uses. The handoff lock
+//!   and the current slot are the firmware's for the whole job.
+//! - **The streams of the vertex jobs**: the guest queues more renders while a
+//!   job runs, from several queues of one context too, so a fragment job takes
+//!   the stream of the vertex job that its barrier names
+//!   ([`QueueState::stream_of`]).
+//! - **A doorbell** notes its queue and starts nothing.
+//! - **A `DestroyContext` of the job's context, a halt on request, a stop of
+//!   the CPU, a sleep, the power domain, the init message**: first every job
+//!   that is ready ends, inside the call, as when the vCPU ran them
+//!   ([`Firmware::drain`]).
+//! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
+//!   the air ends and no other starts ([`Firmware::hold`],
+//!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
+//!   guest memory under the save. A reset and a restore drop every cache of
+//!   the renderer.
 
 pub mod astc;
 pub mod background;
@@ -130,6 +165,7 @@ pub mod texcache;
 pub mod texture;
 #[cfg(test)]
 pub mod texture_fuzzing;
+pub mod thread;
 pub mod uat;
 pub mod vdm;
 #[cfg(test)]
@@ -146,7 +182,8 @@ use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
 use initdata::{InitData, device_control, device_control_fields, state};
-use queue::{Engine, NullRenderer, QueueState, Renderer};
+use queue::{Engine, Flight, NullRenderer, QueueState, Renderer};
+use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
 
 /// The size of the `sgx` block (`reg` of the Linux node).
@@ -344,8 +381,17 @@ fn host_clock() -> Clock {
 /// The GPU's firmware, as the function of its ASC.
 pub struct Firmware {
     vm: KernelVm,
-    users: UserVm,
-    renderer: Box<dyn Renderer>,
+    /// The renderer and the translations: the render thread has them while a
+    /// job is in the air.
+    hardware: Option<Hardware>,
+    thread: Option<RenderThread>,
+    flight: Option<Flight>,
+    /// When the job in the air started, by the clock of a call.
+    flown: u64,
+    /// The machine is paused: no job starts.
+    held: bool,
+    /// The queue whose job landed last ([`Engine::next`]).
+    next: Option<u64>,
     clock: Clock,
     regions: Regions,
     state: FirmwareState,
@@ -383,34 +429,19 @@ pub fn long_call_line(took: u64, jobs: u64, thread: &str) -> Option<String> {
     })
 }
 
-/// The renderer as the engine of one call sees it: each job it is given
-/// is counted (GD35).
-struct Counted<'a> {
-    renderer: &'a mut dyn Renderer,
-    ran: &'a mut u64,
-}
-
-impl Renderer for Counted<'_> {
-    fn run(&mut self, job: &queue::Job, users: &mut UserVm) -> Result<(), queue::RenderError> {
-        *self.ran += 1;
-        self.renderer.run(job, users)
-    }
-
-    fn prepare(&mut self) {
-        self.renderer.prepare();
-    }
-
-    fn reset(&mut self) {
-        self.renderer.reset();
-    }
-}
-
 impl Firmware {
     pub fn new(id: impl Into<String>, memory: GuestMemory, regions: Regions) -> Self {
         Self {
             vm: KernelVm::new(memory.clone(), regions.ttbs),
-            users: UserVm::new(memory, regions.ttbs),
-            renderer: Box::new(NullRenderer::default()),
+            hardware: Some(Hardware {
+                users: UserVm::new(memory, regions.ttbs),
+                renderer: Box::new(NullRenderer::default()),
+            }),
+            thread: None,
+            flight: None,
+            flown: 0,
+            held: false,
+            next: None,
             clock: host_clock(),
             regions,
             state: FirmwareState::default(),
@@ -435,8 +466,78 @@ impl Firmware {
 
     /// Another renderer in place of the one that draws nothing.
     pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
-        self.renderer = renderer;
+        self.hardware().renderer = renderer;
         self
+    }
+
+    /// The renderer runs on `thread` from now on. The thread's waker has the
+    /// firmware poll.
+    pub fn set_thread(&mut self, thread: RenderThread) {
+        self.drain();
+        self.thread = Some(thread);
+    }
+
+    /// The renderer and the translations, with no job in the air.
+    fn hardware(&mut self) -> &mut Hardware {
+        self.hardware.as_mut().expect("no job is in the air")
+    }
+
+    /// Whether the render thread has a job.
+    pub fn flying(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// Wait for the job in the air and end it. No other starts. `true` when
+    /// the driver is to get the receive doorbell.
+    pub fn settle(&mut self) -> bool {
+        let held = std::mem::replace(&mut self.held, true);
+        let mut ring = false;
+        while self.flight.is_some() {
+            let landed = self.thread.as_ref().expect("a job in the air").wait();
+            ring |= self.land(landed);
+        }
+        self.held = held;
+        ring
+    }
+
+    /// Wait for every job that is ready, as a call does that runs its jobs in
+    /// place. While the machine is held only the job in the air is waited
+    /// for. `true` as [`Self::settle`].
+    pub fn drain(&mut self) -> bool {
+        let mut ring = false;
+        while self.flight.is_some() {
+            ring |= self.settle();
+            ring |= self.look();
+        }
+        ring
+    }
+
+    /// The machine pauses, or runs again: while it is held the job in the air
+    /// ends and none starts. `true` as [`Self::settle`].
+    pub fn hold(&mut self, held: bool) -> bool {
+        self.held = held;
+        self.settle()
+    }
+
+    /// Whether the machine holds the jobs.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the jobs run on a thread of their own.
+    pub fn beside(&self) -> bool {
+        self.thread.is_some()
+    }
+
+    /// The render thread is done with a job: the firmware ends it. `true` as
+    /// [`Self::settle`].
+    fn land(&mut self, landed: Landed) -> bool {
+        let took = (self.call_clock)().saturating_sub(self.flown);
+        if let Some(line) = long_call_line(took, 1, thread::NAME) {
+            log::warn!("{}: {line}", self.id);
+            self.long_call = Some(line);
+        }
+        self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed))
     }
 
     /// Another clock for the timestamps, for a test.
@@ -449,13 +550,13 @@ impl Firmware {
     /// of guest memory.
     pub fn with_late_writes(mut self, late: late::Watch) -> Self {
         self.vm.late.clone_from(&late);
-        self.users.late = late;
+        self.hardware().users.late = late;
         self
     }
 
     /// Whether the check of the late writes is on.
     pub fn checks_late_writes(&self) -> bool {
-        self.vm.late.is_some() || self.users.late.is_some()
+        self.vm.late.is_some() || self.users().late.is_some()
     }
 
     /// Another clock for the time of a call, for a test.
@@ -472,13 +573,14 @@ impl Firmware {
     /// time when it ran a job (GD35): past [`LONG_CALL_NS`], one line at
     /// WARN with the time, the count of jobs and the thread. A call runs
     /// every job that is ready (GF64), so this is how long it held the
-    /// thread that made it (GU32).
+    /// thread that made it (GU32). A job of the render thread is timed when
+    /// it lands, and is none of the call that started it.
     fn timed<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
         let started = (self.call_clock)();
         let before = self.ran;
         let out = call(self);
         let jobs = self.ran.wrapping_sub(before);
-        if jobs > 0 {
+        if jobs > 0 && self.thread.is_none() {
             let took = (self.call_clock)().saturating_sub(started);
             let thread = std::thread::current();
             if let Some(line) = long_call_line(took, jobs, thread.name().unwrap_or("unnamed")) {
@@ -494,8 +596,9 @@ impl Firmware {
         self.fault.clone()
     }
 
+    /// The translations, with no job in the air.
     pub fn users(&self) -> &UserVm {
-        &self.users
+        &self.hardware.as_ref().expect("no job is in the air").users
     }
 
     pub fn state(&self) -> &FirmwareState {
@@ -524,9 +627,10 @@ impl Firmware {
 
     /// The ASC's CPU stops: the firmware forgets everything.
     pub fn cpu_stopped(&mut self) {
+        self.drain();
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
-        self.users.clear();
+        self.hardware().users.clear();
     }
 
     /// The CPU started again and the AP keeps the endpoints (card #3095):
@@ -543,10 +647,12 @@ impl Firmware {
 
     /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
     /// It answers the driver's request in the globals by clearing it
-    /// ([`initdata::globals::SLEEP_REQUEST`], G87, mark TR).
-    pub fn sleeps(&mut self) {
+    /// ([`initdata::globals::SLEEP_REQUEST`], G87, mark TR). `true` as
+    /// [`Self::settle`].
+    pub fn sleeps(&mut self) -> bool {
+        let ring = self.drain();
         let Some(init) = &self.state.init else {
-            return;
+            return ring;
         };
         let request = init.globals + initdata::globals::SLEEP_REQUEST;
         if self.vm.read_u32(request).is_ok_and(|word| word != 0) {
@@ -557,6 +663,7 @@ impl Firmware {
                 if done { "answered" } else { "not writable" }
             );
         }
+        ring
     }
 
     /// The power domain `ps_gfx` goes off: the GPU keeps nothing.
@@ -566,7 +673,7 @@ impl Firmware {
             self.id
         );
         self.cpu_stopped();
-        self.renderer.reset();
+        self.hardware().renderer.reset();
     }
 
     /// The power domain `ps_gfx` is on again: the firmware waits for the
@@ -585,6 +692,12 @@ impl Firmware {
 
     /// [`Self::poll`], inside a call that is timed already.
     fn look(&mut self) -> bool {
+        let mut ring = false;
+        if self.flight.is_some()
+            && let Some(landed) = self.thread.as_ref().and_then(RenderThread::landed)
+        {
+            ring = self.land(landed);
+        }
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
             if handoff.write_magic() {
@@ -599,13 +712,13 @@ impl Firmware {
             .as_ref()
             .is_some_and(|init| queue::pipe_message_waits(&self.vm, &init.pipes));
         if self.state.queues.idle() && !waits {
-            return false;
+            return ring;
         }
         self.with_engine(|engine, state, init| {
             engine.take_pipe_messages(&init.pipes, &mut state.queues);
             engine.resume(&mut state.queues);
             engine.run(&mut state.queues);
-        })
+        }) || ring
     }
 
     /// Run `f` with the job engine over the firmware's state, and then send
@@ -626,15 +739,16 @@ impl Firmware {
             latest.set(now);
             now
         };
-        let mut renderer = Counted {
-            renderer: self.renderer.as_mut(),
-            ran: &mut self.ran,
-        };
+        let flew = self.flight.is_some();
         let mut engine = Engine {
             vm: &self.vm,
-            users: &mut self.users,
+            hardware: &mut self.hardware,
+            thread: self.thread.as_ref(),
+            flight: &mut self.flight,
+            held: self.held,
+            next: &mut self.next,
             handoff: self.regions.handoff,
-            renderer: &mut renderer,
+            ran: &mut self.ran,
             clock: &now,
             notes: Vec::new(),
             jobs: [0; 3],
@@ -649,6 +763,9 @@ impl Firmware {
         let said = std::mem::take(&mut engine.said);
         let jobs = engine.jobs;
         drop(engine);
+        if self.flight.is_some() && !flew {
+            self.flown = (self.call_clock)();
+        }
         self.state.last_timestamp = latest.get();
         for note in notes {
             self.once(note);
@@ -689,6 +806,7 @@ impl Firmware {
                 // pointer is 1 here, and no doorbell follows for 60 s). So
                 // the firmware looks at the device control channel when
                 // it has the init data.
+                ring |= self.drain();
                 self.init(msg);
                 ring |= self.device_control();
             }
@@ -700,6 +818,8 @@ impl Firmware {
                 self.once("a halt before the init message".into());
             }
             (EP_DOORBELL, MSG_HALT) => {
+                // The driver finds the halt after its write.
+                ring |= self.drain();
                 ring |=
                     self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
             }
@@ -793,7 +913,10 @@ impl Firmware {
                 Ok(device_control::INITIALIZE) => {
                     log::info!("{}: Initialize", self.id);
                     self.state.initialized = true;
-                    self.renderer.prepare();
+                    // The renderer in a job is prepared.
+                    if let Some(hardware) = self.hardware.as_mut() {
+                        hardware.renderer.prepare();
+                    }
                 }
                 Ok(device_control::DESTROY_CONTEXT) => {
                     // A cache flush for the driver when either context
@@ -819,8 +942,19 @@ impl Firmware {
                         }
                     };
                     log::debug!("{}: DestroyContext {context:x?}", self.id);
+                    if let Some(context) = context {
+                        // Its jobs end first, and the driver finds the
+                        // message taken after its write.
+                        let mut works = false;
+                        ring_ap |= self.with_engine(|engine, state, _| {
+                            works = engine.works_for(&state.queues, context);
+                        });
+                        if works {
+                            ring_ap |= self.drain();
+                        }
+                    }
                     ring_ap |= self.with_engine(|engine, state, _| {
-                        engine.destroy_context(&mut state.queues, context)
+                        engine.destroy_context(&mut state.queues, context);
                     });
                 }
                 Ok(device_control::RECOVER_CHANNEL) => {
@@ -868,12 +1002,18 @@ impl Firmware {
     }
 
     pub fn reset(&mut self) {
+        self.settle();
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
-        self.users.clear();
+        let hardware = self.hardware();
+        hardware.users.clear();
+        hardware.renderer.reset();
     }
 
+    /// The state for a snapshot. The caller settled the firmware: a job in
+    /// the air is in no state.
     pub fn save(&self) -> FirmwareState {
+        assert!(!self.flying(), "a job is in the air");
         FirmwareState {
             fault_info: self.fault.load(Ordering::SeqCst),
             ..self.state.clone()
@@ -883,10 +1023,13 @@ impl Firmware {
     /// The state of a snapshot. Its timestamps carry on from the last one
     /// a job wrote, also in a new process whose clock starts at 0.
     pub fn restore(&mut self, state: FirmwareState) {
+        self.settle();
         self.fault.store(state.fault_info, Ordering::SeqCst);
         self.clock_offset = state.last_timestamp.saturating_sub((self.clock)());
         self.state = state;
-        self.users.clear();
+        let hardware = self.hardware();
+        hardware.users.clear();
+        hardware.renderer.reset();
     }
 }
 

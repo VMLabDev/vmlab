@@ -22,7 +22,8 @@
 //! an offset and a length. The AP writes its calls at the start of the
 //! memory (contexts callback and command) or at +0x8000 (the out-of-band
 //! pair) or, from inside its completion of an asynchronous message, at
-//! +0x20000 (context 1), and reads what the DCP writes at its channel's offset: the
+//! +0x20000 (context 1), or, with a command open on both pairs, at +0x10000
+//! (context 10), and reads what the DCP writes at its channel's offset: the
 //! callbacks at +0x60000 (+0x68000 out of band), an asynchronous message
 //! at +0x40000 (+0x48000). A packet is a header (the tag with its bytes
 //! reversed, the input's length, the output's length), the input, then
@@ -111,15 +112,18 @@
 //!
 //! The fence of a swap (phase macos-m1, card #3178). The 13.5 driver can
 //! submit a swap while the GPU still draws its surface, and says so in the
-//! request ([`scanout::SWAP_FENCED`]). When the GPU is done it calls
+//! request ([`scanout::waits`]). When the GPU is done it calls
 //! `A460` io_fence_notify (the name and the types are T2's) with the ID of
 //! the swap first (mark TR, a trace). The swap goes on the display at that
 //! call and not before it, and the swaps behind it wait, so that they come
-//! in their order. Only a swap on the display is owed a `D589`. Linux sets
-//! no such byte, and its swaps are on the display at `A408`. The 13.5
-//! desktop does so for a window that presents without vsync, and then it
-//! draws all these swaps in one surface, which is on the display already:
-//! a picture can still be torn there, as on a real display.
+//! in their order. Only a swap on the display is owed a `D589`. A swap that
+//! stayed owed and got its `D589` too early made that driver end the fence of
+//! the next one while the GPU still drew it (card #3182), so nothing of a
+//! waiting swap is answered. Linux gives no times, and its swaps are on the
+//! display at `A408`. The 13.5 desktop does so for each window, with vsync
+//! and without it. Without it, it draws all these swaps in one surface, which
+//! is on the display already: a picture can still be torn there, as on a real
+//! display.
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
@@ -199,6 +203,12 @@ pub const CONTEXT_ASYNC: u8 = 3;
 pub const CONTEXT_OOBCB: u8 = 4;
 pub const CONTEXT_OOBCMD: u8 = 6;
 pub const CONTEXT_OOBASYNC: u8 = 7;
+/// No open text has this context either. The 13.5 driver takes it for a
+/// command while two others of its threads wait for theirs, on contexts 2 and
+/// 6 (stop G1162, card #3182). Its place is the next step of 0x8000 after
+/// those two and below context 1: in a trace the packet there had the length
+/// of its message (mark TR).
+pub const CONTEXT_CMD_3: u8 = 10;
 
 /// The deepest nesting of calls and callbacks.
 pub const MAX_DEPTH: usize = 8;
@@ -233,6 +243,7 @@ pub fn tx_offset(context: u8) -> Option<u64> {
     match context {
         CONTEXT_CB | CONTEXT_CMD => Some(0),
         CONTEXT_OOBCB | CONTEXT_OOBCMD => Some(0x8000),
+        CONTEXT_CMD_3 => Some(0x10000),
         // The one place of 0x20000 bytes that no other context has. The
         // lengths of a packet have to be those of its message
         // ([`Iomfb::call`]), so another place would be refused.
@@ -669,6 +680,10 @@ struct Fenced {
     /// Its own fence is still to come. Without one it waits for a swap
     /// before it.
     waits: bool,
+    /// The time of the first tick that saw it wait, for
+    /// [`scanout::FENCE_LIMIT_NS`].
+    #[serde(default)]
+    since: Option<u64>,
 }
 
 /// What a snapshot keeps of IOMFB.
@@ -1103,6 +1118,27 @@ impl Iomfb {
         }
     }
 
+    /// A swap whose fence does not come in [`scanout::FENCE_LIMIT_NS`] goes on
+    /// the display without it (card #3182).
+    fn end_long_waits(&mut self, now: u64) {
+        let mut late = false;
+        for next in self.state.fenced.iter_mut().filter(|next| next.waits) {
+            if now.saturating_sub(*next.since.get_or_insert(now)) >= scanout::FENCE_LIMIT_NS {
+                log::warn!(
+                    "{}: swap {} is shown with no fence after {} ms",
+                    self.name,
+                    next.swap.id,
+                    scanout::FENCE_LIMIT_NS / 1_000_000
+                );
+                next.waits = false;
+                late = true;
+            }
+        }
+        if late {
+            self.latch();
+        }
+    }
+
     /// The surfaces set since m1n1's last `SWAP_BEGIN`, which its
     /// `SWAP_END` shows (card Z29); `None` outside a swap.
     pub fn staged(&mut self) -> &mut Option<Vec<(usize, scanout::Layer)>> {
@@ -1275,7 +1311,10 @@ impl Iomfb {
 
     fn call(&mut self, rtkit: &mut Rtkit, context: u8, offset: u32, length: u32) {
         let Some(tx) = tx_offset(context) else {
-            log::warn!("{}: a call on context {context}", self.name);
+            log::warn!(
+                "{}: a call on context {context} at {offset:#x}, {length:#x} bytes",
+                self.name
+            );
             return;
         };
         if self.state.frames.len() + self.waiting() >= MAX_DEPTH {
@@ -1451,9 +1490,13 @@ impl Iomfb {
                         false
                     }
                     Some(swap) => {
-                        let waits = input[scanout::SWAP_FENCED] != 0;
+                        let waits = scanout::waits(input);
                         log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
-                        self.state.fenced.push_back(Fenced { swap, waits });
+                        self.state.fenced.push_back(Fenced {
+                            swap,
+                            waits,
+                            since: None,
+                        });
                         self.latch();
                         true
                     }
@@ -1755,6 +1798,7 @@ impl Iomfb {
     /// `D589` ([`Self::resume_conversation`]), and while it is awake only
     /// at the blank of a frame in which the driver made no call.
     pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
+        self.end_long_waits(now);
         if self.state.shmem.is_none() || self.state.owed.is_empty() {
             self.state.blank = None;
             self.state.due = 0;

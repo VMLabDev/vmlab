@@ -63,6 +63,7 @@ mod kernel;
 mod lines;
 mod memory;
 mod order;
+mod places;
 mod planes;
 mod rects;
 mod residency;
@@ -100,6 +101,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use places::Places;
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
@@ -315,6 +317,11 @@ pub struct Bindings {
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
     pub uvs_halves: Option<(u32, u32)>,
+    /// G1181 (card #3195): the places of the words of a draw whose locations
+    /// would hold two kinds of interpolation, the same in both programs;
+    /// `None` for [`uvs_place`]. A word with no place here is not an output
+    /// of the vertex module, as the fragment program does not read it.
+    pub places: Option<Places>,
     /// G1180 (card #3183): a fragment program of a draw of triangles, which
     /// takes the planes of its varyings ([`Planes`]).
     pub planes: bool,
@@ -408,6 +415,17 @@ pub struct Bindings {
     /// GPU YC5, stop G15), so a `mov` of known uniform halves makes its
     /// destination known. Empty elsewhere.
     pub uniform_values: Vec<(u16, u16)>,
+}
+
+impl Bindings {
+    /// The location and component of the word at UVS index `index` in this
+    /// draw; `None` for a word that has no place ([`Bindings::places`]).
+    pub fn word_place(&self, index: u32) -> Option<(u32, u32)> {
+        match &self.places {
+            Some(places) => places.place(index),
+            None => Some(uvs_place(index)),
+        }
+    }
 }
 
 /// G51 (card #2938, GPU YC17, Q17 = O1 of the operator), mark TR (HM4):
@@ -612,7 +630,7 @@ pub struct Interface {
     /// explicit place of the tile, its binding [`TILE_COPY_BINDING`]` + rt`.
     pub tile_copies: Vec<Image>,
     /// The UVS indices of the user varyings a vertex program writes, each
-    /// a scalar output at [`uvs_place`] of it (GZ9b).
+    /// a scalar output at [`Bindings::word_place`] of it (GZ9b).
     pub varyings: Vec<u32>,
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,

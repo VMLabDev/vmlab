@@ -2757,6 +2757,9 @@ C2, C3 or C5.
   desktop as a goal: until then C1 with the deadline. O3: no, C1 for
   good, and GR30 is accepted. Recommended: O2. Only the operator can
   weigh a size M against a failure that the deadline has made rare.
+  **Answered on 2026-12-25 by card #3182**, which orders the thread for the
+  desktop of macOS (O2's second case). It is built as GD36, and
+  `hv/docs/plans/phase-macos-m1/reports/card-3182.md` names what differs.
 
 ### Rung 3 of GD18: a descriptor offset computed from a loaded value
 

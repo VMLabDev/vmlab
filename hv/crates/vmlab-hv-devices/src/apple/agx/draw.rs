@@ -61,8 +61,8 @@
 //!   more when Z is read. Each binding is given to the translation by UVS
 //!   index ([`Bindings::uvs_varyings`]), so that the fragment module's
 //!   inputs sit where the vertex module writes its user varyings
-//!   ([`translate::uvs_place`]). A flat binding of another vertex than the
-//!   first or the last, a barycentric source and a source the hardware
+//!   ([`translate::uvs_place`], or the draw's [`translate::Places`]). A flat
+//!   binding of another vertex than the first or the last, a barycentric source and a source the hardware
 //!   state does not name are refused by name, and so is an input the
 //!   vertex shader does not write. GZ30b: a point coordinate (source 2)
 //!   is a binding of [`translate::SLOT_POINT_COORD`], the host's
@@ -424,6 +424,7 @@ impl Source {
                 halves: None,
                 zs_tests: None,
                 planes: false,
+                places: None,
             },
             extended: false,
         }
@@ -1888,11 +1889,13 @@ const NO_FRAGMENT_SHADER: ShaderKey = (
         w_clamp: None,
         screen: None,
     },
+    None,
 );
 
 /// The key of a plan's `known` shaders: the stage, the word list, the
 /// link's words and the UVS size, (GZ33c) a fragment shader's tests, and
-/// (G51) the form of a vertex shader's position.
+/// (G51) the form of a vertex shader's position, (G1181) and where the
+/// draw's varyings are.
 type ShaderKey = (
     bool,
     u64,
@@ -1901,6 +1904,7 @@ type ShaderKey = (
     Option<(u32, u32)>,
     Option<translate::ZsTests>,
     translate::PositionForm,
+    Option<translate::Places>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -2084,6 +2088,18 @@ fn one(
     };
     let clip = (clip != 0).then_some((clip_first, clip));
     let halves = half_varyings(&d.ppp);
+    // G1181: both programs take the places of the draw's varyings from what
+    // the fragment program binds.
+    let varying_places = match &fs {
+        Some(fs) if fs.cf_binding_count != 0 => {
+            let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
+            let (bindings, _) =
+                read_cf_bindings(users, slot, at, fs.cf_binding_count, outputs, halves)?;
+            let words = outputs + halves.map_or(0, |(_, count)| count);
+            translate::Places::of(&bindings, words, layer)?
+        }
+        _ => None,
+    };
     let vs = shader(
         users,
         slot,
@@ -2099,6 +2115,7 @@ fn one(
             outputs,
             halves,
             position,
+            places: varying_places,
         },
         vs_extended,
         shaders,
@@ -2143,6 +2160,7 @@ fn one(
                     topology,
                     Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan
                 ),
+                places: varying_places,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2561,6 +2579,8 @@ enum Link {
         halves: Option<(u32, u32)>,
         /// G51: what the draw's `Cull` word makes of the position.
         position: translate::PositionForm,
+        /// G1181: where the draw's varyings are ([`translate::Places`]).
+        places: Option<translate::Places>,
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
@@ -2578,6 +2598,8 @@ enum Link {
         /// G1180: a draw of triangles, whose varyings are planes
         /// ([`translate::Planes`]).
         planes: bool,
+        /// G1181: where the draw's varyings are ([`translate::Places`]).
+        places: Option<translate::Places>,
     },
 }
 
@@ -2851,6 +2873,9 @@ fn shader(
         match link {
             Link::Vertex { position, .. } => position,
             Link::Fragment { .. } => translate::PositionForm::default(),
+        },
+        match link {
+            Link::Fragment { places, .. } | Link::Vertex { places, .. } => places,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -3141,8 +3166,10 @@ fn build(
             outputs,
             halves,
             position,
+            places,
         } => Bindings {
             position,
+            places,
             uvs_halves: halves,
             uvs_point_size: point_size,
             uvs_layer: layer,
@@ -3158,10 +3185,12 @@ fn build(
             halves,
             zs_tests,
             planes,
+            places,
             ..
         } => Bindings {
             zs_tests,
             planes,
+            places,
             uvs_halves: halves,
             point_coord,
             // GZ28y: a binding past the vertex shader's UVS reads 0.
@@ -3367,7 +3396,7 @@ fn build(
         Stage::Vertex => i
             .varyings
             .iter()
-            .map(|u| translate::uvs_place(*u))
+            .filter_map(|u| bindings.word_place(*u))
             .collect(),
         _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
     };

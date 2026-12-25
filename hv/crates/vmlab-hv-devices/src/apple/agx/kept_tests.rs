@@ -49,6 +49,16 @@ impl Watch {
         watch
     }
 
+    /// `write` runs once, when the next arm starts.
+    pub(super) fn at_the_next_arm(&self, write: impl Fn() + Send + 'static) {
+        *self.on_arm.lock().unwrap() = Some(Box::new(write));
+    }
+
+    /// Whether what [`Self::at_the_next_arm`] took ran.
+    pub(super) fn armed_since(&self) -> bool {
+        self.on_arm.lock().unwrap().is_none()
+    }
+
     fn written(&self, at: u64, len: u64) {
         let mut armed = self.armed.lock().unwrap();
         for page in at / WATCH_PAGE..(at + len).div_ceil(WATCH_PAGE) {
@@ -185,12 +195,12 @@ fn a_write_while_a_page_is_armed_is_seen() {
         let at = GuestAddress(phys(VA));
         b.memory.write_slice(&drawn[..16], at).unwrap();
         let memory = b.memory.clone();
-        *b.watch.on_arm.lock().unwrap() = Some(Box::new(move || {
+        b.watch.at_the_next_arm(move || {
             let at = GuestAddress(phys(VA + 512));
             memory.write_slice(&[0x77; 64], at).unwrap();
-        }));
+        });
         let (_, after) = b.draw(&target, 7);
-        assert!(b.watch.on_arm.lock().unwrap().is_none(), "{when}");
+        assert!(b.watch.armed_since(), "{when}");
         assert!(after == drawn, "{when}: the write was lost");
     }
 }

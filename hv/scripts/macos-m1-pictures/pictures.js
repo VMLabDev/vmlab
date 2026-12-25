@@ -119,6 +119,15 @@ fragment half4 f_constant(V v [[stage_in]], constant half4 &c [[buffer(0)]]) { r
 VARYING(center_perspective, center_perspective) VARYING(center_no_perspective, center_no_perspective)
 VARYING(centroid_perspective, centroid_perspective) VARYING(centroid_no_perspective, centroid_no_perspective)
 VARYING(sample_perspective, sample_perspective) VARYING(sample_no_perspective, sample_no_perspective) VARYING(flat, flat)
+// Values of two and three interpolations in the same four words of a vertex (G1181 of card #3195), on that quad and on a flat one
+#define MIXED(name, T, a, b, c, d) struct M_##name { float4 at [[position]]; T p [[a]]; T q [[b]]; T r [[c]]; T s [[d]]; }; \\
+  static M_##name mixed_##name(uint i, float w) { const float4 k[4] = { float4(0.8, 0.3, 0.2, 1), float4(0.1, 0.6, 0.9, 0.5), float4(0.3, 0.7, 0.1, 0.25), float4(0.5, 0.2, 0.6, 0.75) }; \\
+    return { corner(i, 0.75).at * w, T(k[i].x), T(k[i].y), T(k[i].z), T(k[i].w) }; } \\
+  vertex M_##name v_mixed_##name(uint i [[vertex_id]]) { return mixed_##name(i, 1); } \\
+  vertex M_##name v_mixed_##name##_deep(uint i [[vertex_id]]) { const float w[4] = { 1, 2.5, 3.5, 1.5 }; return mixed_##name(i, w[i]); } \\
+  fragment half4 f_mixed_##name(M_##name v [[stage_in]]) { return half4(v.p, v.q, v.r, v.s); }
+MIXED(two, float, center_perspective, flat, center_perspective, flat) MIXED(two_half, half, center_perspective, flat, center_perspective, flat)
+MIXED(three, float, center_perspective, center_no_perspective, flat, flat) MIXED(three_half, half, center_perspective, center_no_perspective, flat, flat)
 // A texture coordinate with a divisor of its own, on the same quad
 struct Q { float4 at [[position]]; float3 c; };
 static Q divided(uint i, float w) { V v = corner(i, 0.75); float q = 1 + 0.6 * (i & 1) + 0.9 * (i >> 1); return { v.at * w, float3(v.uv, 1) * q }; }
@@ -440,6 +449,8 @@ for (const k of ["center", "centroid", "sample"].flatMap(p => [p + "_perspective
     const t = texture("rgba16f", 64, 64, { samples: 4, storage: 2 }), out = shared("rgba16f", 64);
     commands(c => pass(c, [[t, "rgba16f"]], [{ v: "v_" + k, f: "f_" + k }], { samples: 4, resolve: out })); return read(out, "rgba16f", 64, 64);
   };
+for (const k of ["two", "two_half", "three", "three_half"]) for (const d of ["", "_deep"])
+  S["varying_mixed_" + k + d] = () => draw("rgba16f", [{ v: "v_mixed_" + k + d, f: "f_mixed_" + k }]);
 for (const v of ["divide", "divide_deep"]) {
   S["varying_" + v] = () => draw("rgba16f", [{ v: "v_" + v, f: "f_divide" }]);
   S["varying_" + v + "_texture"] = () => through("bgra8", [{ v: "v_inset", f: "f_quads" }], t => [{ v: "v_" + v, f: "f_divide_texture", textures: [t] }]);

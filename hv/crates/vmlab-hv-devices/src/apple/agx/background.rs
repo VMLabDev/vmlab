@@ -915,6 +915,7 @@ pub fn background(
         position: Default::default(),
         uvs_outputs: 0,
         uvs_halves: None,
+        places: None,
         uvs_varyings: false,
         // GZ26b3: a clear of a 32-bit float target copies the words.
         float_targets: targets
@@ -1093,6 +1094,7 @@ pub fn end_of_tile(
         position: Default::default(),
         uvs_outputs: 0,
         uvs_halves: None,
+        places: None,
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),
