@@ -354,8 +354,9 @@ impl Compressed {
                     let from = tree.offset(level, z, x0, y0) as usize;
                     if word != solid {
                         // G449: a packed tile, its subtiles to their places.
+                        let own = super::miptree::tile_in(from, guest.len(), bytes);
                         let packed = guest
-                            .get_mut(from..from + super::miptree::tile_bytes(bytes))
+                            .get_mut(own)
                             .filter(|_| samples == 1)
                             .is_some_and(|t| super::miptree::unpack_tile(t, word, bytes));
                         out.solid += usize::from(packed);
