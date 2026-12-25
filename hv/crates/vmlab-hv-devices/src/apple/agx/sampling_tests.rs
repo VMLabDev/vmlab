@@ -13,7 +13,7 @@ use super::sampling::{
     host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10,
 };
 use super::texture::{
-    Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler,
+    Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler, encode_texture,
 };
 
 fn shape(width: u32, height: u32, layers: u32, mipmapped: bool) -> Shape {
