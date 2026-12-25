@@ -203,11 +203,12 @@ pub const CONTEXT_ASYNC: u8 = 3;
 pub const CONTEXT_OOBCB: u8 = 4;
 pub const CONTEXT_OOBCMD: u8 = 6;
 pub const CONTEXT_OOBASYNC: u8 = 7;
-/// No open text has this context either. The 13.5 driver takes it for a
-/// command while two others of its threads wait for theirs, on contexts 2 and
-/// 6 (stop G1162, card #3182, mark TR). Its place, the next step of 0x8000
-/// after those two and below context 1, is ours (mark D): a packet that is
-/// not there does not have the length of its message, and is refused.
+/// No open text has this context either, and the 13.5 driver calls on it once
+/// in a while (stop G1162, card #3182). Its place is the next step of 0x8000
+/// after contexts 2 and 6: the one packet seen there had the length of its
+/// message (mark TR). That it is a command like theirs, made while both are
+/// open, is ours (mark D) and not proved: the guest panicked some ms after
+/// the one answer that it got.
 pub const CONTEXT_CMD_3: u8 = 10;
 
 /// The deepest nesting of calls and callbacks.
