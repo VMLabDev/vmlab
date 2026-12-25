@@ -3560,9 +3560,7 @@ pub fn storage_images(
     program: &Prepared,
     what: &str,
 ) -> Result<(Vec<translate::AddressImage>, Vec<image::Compressed>), String> {
-    let (written, loaded) = program
-        .image_slots()
-        .map_err(|e| format!("{what}: {e}"))?;
+    let (written, loaded) = program.image_slots().map_err(|e| format!("{what}: {e}"))?;
     let mut loaded = loaded.clone();
     for ts in program
         .memory_image_loads()

@@ -18,7 +18,16 @@ use super::prepared::{Prepared, Taker};
 fn a_prepared_program_answers_as_the_translator_does() {
     let mut programs = 0;
     let mut answers = [0; 4];
-    for file in ["img.jsonl", "imga.jsonl", "imgms.jsonl", "vk_kernel.jsonl"] {
+    for file in [
+        "cs.jsonl",
+        "img.jsonl",
+        "imga.jsonl",
+        "imgms.jsonl",
+        "sample.jsonl",
+        "vk_spill.jsonl",
+        "vk_spill_blend.jsonl",
+        "vk_spill_ms.jsonl",
+    ] {
         for line in corpus(file) {
             let program = program_of(&line);
             let kept = Prepared::from(program.clone());
@@ -55,7 +64,7 @@ fn a_prepared_program_answers_as_the_translator_does() {
             answers[3] += kept.texture_slots().len();
         }
     }
-    assert!(programs > 40, "{programs}");
+    assert!(programs > 130, "{programs}");
     assert!(answers.iter().all(|n| *n > 0), "{answers:?}");
 }
 
