@@ -20,7 +20,7 @@ use super::render_tests::{
 };
 use super::target::{self, Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
-use super::vulkan::{Program, VulkanRenderer};
+use super::vulkan::{Program, STAYS_FROM_BYTES, VulkanRenderer, stays_on_device};
 use super::write_back_tests::{SLOT, TTBS, VA, guest, phys, read, write};
 use crate::{GuestMemory, PageWatch, WATCH_PAGE};
 
@@ -141,6 +141,8 @@ impl Bench {
             loaded: now.loaded - before.loaded,
             taken: now.taken - before.taken,
             read: now.read - before.read,
+            uploaded: now.uploaded - before.uploaded,
+            images: now.images - before.images,
             written: now.written - before.written,
             pages: now.pages - before.pages,
         }
@@ -361,6 +363,9 @@ fn nothing_is_kept_without_a_watch_or_after_a_job_that_failed() {
 fn forms() -> Vec<(&'static str, Target)> {
     let mut planes = tiled(Format::Bgr10A8Planes, 130, 70);
     let mut whole = tiled(Format::Bgra8Unorm, 130, 70);
+    let mut large_planes = large(Format::Bgr10A8Planes);
+    let plane = 512 * 4 * 160u64;
+    large_planes.view.alpha_plane = Some(VA + plane.next_multiple_of(PAGE));
     planes.view.alpha_plane = Some(VA + (whole.span() as u64).next_multiple_of(PAGE));
     whole.view.meta = Some(VA + whole.span() as u64);
     let mut resolved = small();
@@ -376,6 +381,10 @@ fn forms() -> Vec<(&'static str, Target)> {
         ("half floats", tiled(Format::Rgba16Float, 90, 100)),
         ("compressed", whole),
         ("resolved", resolved),
+        // Card #3205: the images of these stay on the device.
+        ("large", large(Format::Bgra8Unorm)),
+        ("large, two planes", large_planes),
+        ("large, half floats", large(Format::Rgba16Float)),
     ]
 }
 
@@ -587,4 +596,135 @@ fn the_target_used_longest_ago_goes_first() {
     assert_eq!(list.take(context, &of(2)).unwrap().1, 2);
     assert!(list.take(context + 1, &of(3)).is_none());
     assert_eq!(list.clear().len(), MAX_KEPT_TARGETS - 1);
+}
+
+/// A target that stays on the device: 512 by 160 pixels, just over
+/// the least bytes.
+fn large(format: Format) -> Target {
+    let target = tiled(format, 512, 160);
+    assert!(stays_on_device(&target, STAYS_FROM_BYTES));
+    target
+}
+
+/// Card #3205: a target of several samples, one that takes a mean and a
+/// compressed one are copied in whole, and so is a small one.
+#[test]
+fn a_target_with_samples_and_a_compressed_one_take_the_whole_way() {
+    let mut samples = large(Format::Bgra8Unorm);
+    samples.view.samples = 4;
+    assert!(!stays_on_device(&samples, STAYS_FROM_BYTES));
+    assert!(!stays_on_device(&small(), STAYS_FROM_BYTES));
+    let mut resolved = large(Format::Bgra8Unorm);
+    resolved.view.resolve = Some(4);
+    let mut compressed = large(Format::Bgra8Unorm);
+    compressed.view.meta = Some(VA + (compressed.span() as u64).next_multiple_of(PAGE));
+    let Some(mut b) = Bench::new() else { return };
+    for (what, target, images) in [
+        ("plain", large(Format::Bgra8Unorm), 1),
+        ("resolved", resolved, 0),
+        ("compressed", compressed, 0),
+    ] {
+        assert_eq!(
+            stays_on_device(&target, STAYS_FROM_BYTES),
+            images == 1,
+            "{what}"
+        );
+        let counts = b.run(SLOT, &target, Program::Preserve);
+        assert_eq!(counts.images, images, "{what}");
+    }
+}
+
+/// Card #3205: the image of a target stays on the device. A quiet job copies
+/// nothing into it, a write of the guest between two jobs brings in its rows
+/// and no more, and a reset, which a restored snapshot makes too, drops it. The
+/// job draws nothing: it stores what its image holds, so a row that was not
+/// brought in would put the old bytes back.
+#[test]
+fn the_image_of_a_target_stays_and_takes_what_the_guest_wrote() {
+    let Some(mut b) = Bench::new() else { return };
+    let stride = 512 * 4;
+    let layout = Layout::Linear { stride };
+    let target = Target::plain(0, Format::Rgba8Unorm, layout, 512, 160, VA);
+    let whole = target.packed_size() as u64;
+    let image: Vec<u8> = (0..target.span())
+        .map(|n| (n * 7 + n / 911) as u8)
+        .collect();
+    write(&b.memory, &image);
+    let first = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((first.images, first.uploaded), (1, whole));
+    let quiet = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((quiet.images, quiet.uploaded, quiet.written), (0, 0, 0));
+    // The last byte of row 9, all of row 80, and a run over rows 158 and 159.
+    let mut want = image;
+    for (at, len, rows) in [
+        (10 * 2048 - 1, 1, 1),
+        (80 * 2048, 2048, 1),
+        (159 * 2048 - 5, 9, 2),
+    ] {
+        want[at..at + len].fill(0xa7);
+        let to = GuestAddress(phys(VA + at as u64));
+        b.memory.write_slice(&want[at..at + len], to).unwrap();
+        let seen = b.run(SLOT, &target, Program::Preserve);
+        // A page of the watch has two rows.
+        let page = 2 * u64::from(stride);
+        assert!(
+            seen.images == 0
+                && seen.uploaded >= rows * u64::from(stride)
+                && seen.uploaded <= rows * page,
+            "{at}: {seen:?}"
+        );
+        assert!(
+            read(&b.memory, target.span()) == want,
+            "{at}: the write is lost"
+        );
+    }
+    // What the job draws is in the image too: the next one stores it again.
+    let (drawn, bytes) = b.draw(&target, 5);
+    assert_eq!((drawn.images, drawn.uploaded), (0, 0));
+    let after = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((after.images, after.uploaded, after.written), (0, 0, 0));
+    assert!(read(&b.memory, target.span()) == bytes);
+    write_unseen(&b.memory, phys(VA), &[0xc3; 4096]);
+    b.renderer.reset();
+    let reset = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((reset.images, reset.uploaded), (1, whole));
+    assert!(read(&b.memory, 4096) == [0xc3; 4096]);
+}
+
+/// Card #3205: the page tables put a page of a target elsewhere: its image
+/// takes the bytes of there. The job draws nothing, so an image that stayed as
+/// it was would put the old ones there.
+#[test]
+fn the_image_of_a_target_that_moves_is_loaded_whole() {
+    let Some(mut b) = Bench::new() else { return };
+    let target = large(Format::Rgba8Unorm);
+    write(&b.memory, &vec![0x51; target.span()]);
+    b.run(SLOT, &target, Program::Preserve);
+    let entry = GuestAddress(TTBS + 3 * PAGE + ((VA >> 14) & 0x7ff) * 8);
+    let new = phys(VA + 100 * PAGE);
+    let there = vec![0xa7; PAGE as usize];
+    b.memory.write_slice(&there, GuestAddress(new)).unwrap();
+    b.memory.write_obj(new | 3, entry).unwrap();
+    let counts = b.run(SLOT, &target, Program::Preserve);
+    let whole = target.packed_size() as u64;
+    assert_eq!((counts.images, counts.uploaded), (0, whole));
+    let mut after = vec![0u8; PAGE as usize];
+    b.memory.read_slice(&mut after, GuestAddress(new)).unwrap();
+    assert!(after == there, "the old bytes are there");
+}
+
+/// Card #3205: guest memory rounds what a job drew into a target of fewer bits
+/// than its host form. The next job loads the rounded rows, as a job that
+/// copies the whole target in does, and the one after it nothing.
+#[test]
+fn rows_that_guest_memory_rounds_are_loaded_again() {
+    let Some(mut b) = Bench::new() else { return };
+    let mut target = large(Format::Bgr10A8Planes);
+    let plane = 512 * 4 * 160u64;
+    target.view.alpha_plane = Some(VA + plane.next_multiple_of(PAGE));
+    b.draw(&target, 0x1122_3344);
+    let next = b.run(SLOT, &target, Program::Preserve);
+    assert!(next.uploaded > 0, "the image kept what was drawn");
+    let quiet = b.run(SLOT, &target, Program::Preserve);
+    assert_eq!((quiet.uploaded, quiet.written), (0, 0));
 }

@@ -620,6 +620,12 @@ impl VulkanRenderer {
         Some(gpu.kept_images.bytes())
     }
 
+    /// Targets from `bytes` on stay on the device, once it is open.
+    #[cfg(test)]
+    pub(super) fn stays_from(&mut self, bytes: usize) {
+        self.gpu.as_mut().expect("the device is open").stays_from = bytes;
+    }
+
     /// Record the rows that kernels write for images from `bytes` on, `None`
     /// for no image, which copies all of each back (card #3010).
     #[cfg(test)]
@@ -2073,7 +2079,107 @@ fn on_device(took: super::cdm::SubmissionTime) -> String {
 /// its host form, which the device loads it from and stores it into.
 struct Staged {
     kept: Kept,
-    buffer: Allocation,
+    buffers: TargetBuffers,
+}
+
+/// The mapped buffer of the host form of a kept target, and what stays on the
+/// device with it.
+struct TargetBuffers {
+    /// The device loads the target from it and stores it into it.
+    held: Allocation,
+    /// `None` for a target that is copied in and back whole
+    /// ([`stays_on_device`]).
+    images: Option<TargetImages>,
+}
+
+/// The images of a target that stay on the device from one job to the next
+/// (card #3205): a job copies into them the rows that are no longer those of
+/// [`TargetBuffers::held`]. The log of written pages ([`PageLog`]) says which
+/// the guest wrote since, and the write-back which the job before changed.
+struct TargetImages {
+    /// The colour attachment.
+    attachment: Option<TargetImage>,
+    /// The copy that a background program samples: the target before the job.
+    before: Option<TargetImage>,
+}
+
+impl TargetImages {
+    fn kept(&self) -> impl Iterator<Item = &TargetImage> {
+        self.attachment.iter().chain(&self.before)
+    }
+
+    fn kept_mut(&mut self) -> impl Iterator<Item = &mut TargetImage> {
+        self.attachment.iter_mut().chain(&mut self.before)
+    }
+}
+
+/// An image of a kept target, its layout between two jobs, and for each row
+/// of its layers, one layer behind another, whether it is to be copied in
+/// again.
+struct TargetImage {
+    made: MadeImage,
+    usage: vk::ImageUsageFlags,
+    layout: vk::ImageLayout,
+    stale: Vec<bool>,
+}
+
+impl TargetImage {
+    /// The copies that bring the image to `target` in its buffer, and their
+    /// bytes. The image is that after them.
+    fn copies(&mut self, target: &Target) -> (Vec<vk::BufferImageCopy>, u64) {
+        let row = target.packed_size() / self.stale.len();
+        let height = target.height as usize;
+        let mut out = Vec::new();
+        let mut rows = 0;
+        for (z, layer) in self.stale.chunks(height).enumerate() {
+            let mut y = 0;
+            for run in layer.chunk_by(|a, b| a == b) {
+                if run[0] {
+                    rows += run.len();
+                    out.push(
+                        vk::BufferImageCopy::default()
+                            .buffer_offset(((z * height + y) * row) as u64)
+                            .image_subresource(vk::ImageSubresourceLayers {
+                                aspect_mask: vk::ImageAspectFlags::COLOR,
+                                mip_level: 0,
+                                base_array_layer: z as u32,
+                                layer_count: 1,
+                            })
+                            .image_offset(vk::Offset3D {
+                                x: 0,
+                                y: y as i32,
+                                z: 0,
+                            })
+                            .image_extent(vk::Extent3D {
+                                width: target.width,
+                                height: run.len() as u32,
+                                depth: 1,
+                            }),
+                    );
+                }
+                y += run.len();
+            }
+        }
+        if rows == self.stale.len() {
+            self.layout = vk::ImageLayout::UNDEFINED;
+        }
+        self.stale.fill(false);
+        (out, (rows * row) as u64)
+    }
+}
+
+/// The least bytes of the host form of a target that stays on the device: the
+/// copies of a smaller one take less time than its images are worth.
+pub(super) const STAYS_FROM_BYTES: usize = 256 << 10;
+
+/// Whether the image of `target` stays on the device from job to job: one of
+/// `from` bytes and more, of one sample and with no metadata. Any other is
+/// copied in whole.
+pub(super) fn stays_on_device(target: &Target, from: usize) -> bool {
+    target.view.samples == 1
+        && target.view.resolve.is_none()
+        && target.view.meta.is_none()
+        && target.packed_size() >= from
 }
 
 impl Staged {
@@ -2081,6 +2187,11 @@ impl Staged {
     /// draws into.
     fn size(target: &Target) -> usize {
         target.attachment().packed_size()
+    }
+
+    /// The bytes of the buffer and the images of `target`.
+    fn bytes(&self, target: &Target) -> usize {
+        Self::size(target) * if self.buffers.images.is_some() { 3 } else { 1 }
     }
 
     /// Fill the buffer with the target as guest memory holds it: the load of a
@@ -2091,7 +2202,8 @@ impl Staged {
     /// The device does not use the buffer.
     unsafe fn fill(&self, target: &Target) {
         // SAFETY: the function's contract; the buffer maps this many bytes.
-        let map = unsafe { std::slice::from_raw_parts_mut(self.buffer.map, Self::size(target)) };
+        let map =
+            unsafe { std::slice::from_raw_parts_mut(self.buffers.held.map, Self::size(target)) };
         // G445: guest memory holds no samples of a target that takes a
         // resolve.
         match target.view.resolve {
@@ -3030,7 +3142,9 @@ pub struct Gpu {
     /// The render targets kept between the fragment jobs, with the buffer
     /// that each is uploaded from and read back into (card #3169), and the
     /// log that says which pages of them were written.
-    kept_targets: KeptTargets<Allocation>,
+    kept_targets: KeptTargets<TargetBuffers>,
+    /// [`STAYS_FROM_BYTES`], less in a test.
+    stays_from: usize,
     /// The images of the textures kept between the fragment jobs (card #3169).
     kept_textures: DeviceImages<MadeImage>,
     log: Arc<PageLog>,
@@ -3953,6 +4067,7 @@ impl Gpu {
                 kernels: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
                 kept_targets: KeptTargets::default(),
+                stays_from: STAYS_FROM_BYTES,
                 kept_textures: DeviceImages::default(),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
@@ -5303,8 +5418,18 @@ impl Gpu {
                 .stage(users, slot, targets, bg, extent, &mut staged)
                 .and_then(|()| {
                     self.render_staged(
-                        users, slot, targets, extent, samples, layers, program, bg, plan, textures,
-                        pass, &staged,
+                        users,
+                        slot,
+                        targets,
+                        extent,
+                        samples,
+                        layers,
+                        program,
+                        bg,
+                        plan,
+                        textures,
+                        pass,
+                        &mut staged,
                     )
                 })
                 .and_then(|()| match probe {
@@ -5320,16 +5445,17 @@ impl Gpu {
             // After a job that failed the buffers are not the targets.
             for (target, s) in targets.iter().zip(staged) {
                 let gone = match &result {
-                    Ok(()) => self
-                        .kept_targets
-                        .keep(s.kept, s.buffer, Staged::size(target)),
+                    Ok(()) => {
+                        let bytes = s.bytes(target);
+                        self.kept_targets.keep(s.kept, s.buffers, bytes)
+                    }
                     Err(_) => {
                         self.kept_targets.forget(s.kept);
-                        vec![s.buffer]
+                        vec![s.buffers]
                     }
                 };
-                for buffer in gone {
-                    self.free(&buffer);
+                for buffers in gone {
+                    self.free_target(&buffers);
                 }
             }
             result
@@ -5367,15 +5493,27 @@ impl Gpu {
             // SAFETY: the function's contract, for the buffers' mappings and
             // the free of one.
             unsafe {
-                let mut buffer = None;
+                let mut buffers = None;
                 if let Some((mut kept, held)) = held {
                     if let Some(changed) = kept.refresh(users, slot, &watch, &mut counted) {
-                        let s = Staged { kept, buffer: held };
+                        let mut s = Staged {
+                            kept,
+                            buffers: held,
+                        };
+                        let row = Staged::size(target)
+                            / (target.height as usize * target.view.layers as usize);
+                        for image in s.buffers.images.iter_mut().flat_map(|i| i.kept_mut()) {
+                            for r in &changed {
+                                image.stale[r.start / row..r.end.div_ceil(row)].fill(true);
+                            }
+                        }
                         if target.view.resolve.is_some() {
                             s.fill(target);
                         } else {
-                            let map =
-                                std::slice::from_raw_parts_mut(s.buffer.map, Staged::size(target));
+                            let map = std::slice::from_raw_parts_mut(
+                                s.buffers.held.map,
+                                Staged::size(target),
+                            );
                             for r in changed {
                                 map[r.clone()].copy_from_slice(&s.kept.packed()[r]);
                             }
@@ -5385,29 +5523,69 @@ impl Gpu {
                         continue;
                     }
                     self.kept_targets.forget(kept);
-                    buffer = Some(held);
+                    buffers = Some(held);
                 }
                 let made = Kept::load(users, slot, &watch, target, overwritten, &mut counted);
                 self.kept_targets.counts = counted;
                 let kept = match made {
                     Ok(kept) => kept,
                     Err(why) => {
-                        if let Some(buffer) = &buffer {
-                            self.free(buffer);
+                        if let Some(buffers) = &buffers {
+                            self.free_target(buffers);
                         }
                         return Err(why);
                     }
                 };
-                let buffer = match buffer {
-                    Some(buffer) => buffer,
-                    None => self.read_back_buffer(Staged::size(target).max(16) as u64)?,
+                let buffers = match buffers {
+                    Some(mut buffers) => {
+                        for image in buffers.images.iter_mut().flat_map(|i| i.kept_mut()) {
+                            image.stale.fill(true);
+                        }
+                        buffers
+                    }
+                    None => self.target_buffers(target)?,
                 };
-                let s = Staged { kept, buffer };
+                let s = Staged { kept, buffers };
                 s.fill(target);
                 staged.push(s);
             }
         }
         Ok(())
+    }
+
+    /// The buffers of `target`.
+    ///
+    /// # Safety
+    ///
+    /// The caller frees them ([`Self::free_target`]).
+    unsafe fn target_buffers(&self, target: &Target) -> VkResult<TargetBuffers> {
+        // SAFETY: the function's contract.
+        unsafe {
+            let held = self.read_back_buffer(Staged::size(target).max(16) as u64)?;
+            let images = match stays_on_device(target, self.stays_from) {
+                false => None,
+                true => Some(TargetImages {
+                    attachment: None,
+                    before: None,
+                }),
+            };
+            Ok(TargetBuffers { held, images })
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The device uses none of the buffers.
+    unsafe fn free_target(&self, buffers: &TargetBuffers) {
+        // SAFETY: the function's contract.
+        unsafe {
+            self.free(&buffers.held);
+            if let Some(images) = &buffers.images {
+                for image in images.kept() {
+                    self.destroy_made(image.made);
+                }
+            }
+        }
     }
 
     /// GD6: each attachment back in its guest layout, the rows that the job
@@ -5428,14 +5606,26 @@ impl Gpu {
         let written = std::time::Instant::now();
         let counts = &mut self.kept_targets.counts;
         let result = targets.iter().zip(staged).try_for_each(|(target, s)| {
+            let TargetBuffers { held, images } = &mut s.buffers;
             // SAFETY: the function's contract; the buffer maps this many bytes.
-            let drawn =
-                unsafe { std::slice::from_raw_parts_mut(s.buffer.map, Staged::size(target)) };
+            let drawn = unsafe { std::slice::from_raw_parts_mut(held.map, Staged::size(target)) };
             if target.view.resolve.is_some() {
                 let mut mean = resolved_target(target, s.kept.packed(), drawn, extent, layers);
-                return s.kept.store(users, slot, &mut mean, counts);
+                return s.kept.store(users, slot, &mut mean, counts).map(drop);
             }
-            s.kept.store(users, slot, drawn, counts)
+            let Some(images) = images else {
+                return s.kept.store(users, slot, drawn, counts).map(drop);
+            };
+            let stored = s.kept.store(users, slot, drawn, counts)?;
+            for (image, rows) in [
+                (&mut images.attachment, &stored.rounded),
+                (&mut images.before, &stored.changed),
+            ] {
+                if let Some(image) = image {
+                    rows.iter().for_each(|n| image.stale[*n] = true);
+                }
+            }
+            Ok(())
         });
         self.write_back_ns = written.elapsed().as_nanos() as u64;
         result
@@ -5443,9 +5633,9 @@ impl Gpu {
 
     /// Drop the targets kept between jobs. No command is pending.
     unsafe fn drop_kept_targets(&mut self) {
-        for buffer in self.kept_targets.clear() {
+        for buffers in self.kept_targets.clear() {
             // SAFETY: the function's contract.
-            unsafe { self.free(&buffer) };
+            unsafe { self.free_target(&buffers) };
         }
     }
 
@@ -5468,7 +5658,7 @@ impl Gpu {
         plan: Option<&Plan>,
         textures: &Textures,
         mut pass: Pass<'_>,
-        staged: &[Staged],
+        staged: &mut [Staged],
     ) -> Result<(), String> {
         let probe = matches!(pass, Pass::Probe(_));
         // G445: the pass draws into the attachments, and the write-back
@@ -5484,7 +5674,7 @@ impl Gpu {
                 return Err("the test shader writes no integer target".into());
             }
         }
-        let staging: Vec<vk::Buffer> = staged.iter().map(|s| s.buffer.buffer).collect();
+        let staging: Vec<vk::Buffer> = staged.iter().map(|s| s.buffers.held.buffer).collect();
         // SAFETY: every handle below is of this device; the command buffer
         // is waited for before any of its objects is destroyed or its
         // staging memory read.
@@ -5947,11 +6137,7 @@ impl Gpu {
                         // attachment, the depth and stencil and the host
                         // images as they were before it, and the host's
                         // queries made again.
-                        for (image, view, memory) in images.drain(..) {
-                            self.device.destroy_image_view(view, None);
-                            self.device.destroy_image(image, None);
-                            self.device.free_memory(memory, None);
-                        }
+                        self.destroy_images(&mut images, staged);
                         if pool != vk::DescriptorPool::null() {
                             self.device.destroy_descriptor_pool(pool, None);
                             pool = vk::DescriptorPool::null();
@@ -5960,8 +6146,14 @@ impl Gpu {
                             self.device.destroy_query_pool(queries, None);
                             queries = vk::QueryPool::null();
                         }
-                        for (target, s) in stored.iter().zip(staged) {
+                        for (target, s) in stored.iter().zip(&mut *staged) {
                             s.fill(target);
+                            // The run before drew into the attachment.
+                            if let Some(images) = &mut s.buffers.images
+                                && let Some(image) = &mut images.attachment
+                            {
+                                image.stale.fill(true);
+                            }
                         }
                         if let (Some((z, host)), Some(buffer)) = (&zs, &zs_buffer) {
                             zs_load(users, slot, z, host, buffer.map)?;
@@ -5990,6 +6182,8 @@ impl Gpu {
                     let rendered = self.record_and_wait(
                     targets,
                     &staging,
+                    // A probe draws into images of its own.
+                    if probe { &mut [] } else { &mut *staged },
                     extent,
                     samples,
                     layers,
@@ -6170,11 +6364,7 @@ impl Gpu {
             if let Some(uniforms) = &uniforms {
                 self.free(uniforms);
             }
-            for (image, view, memory) in images {
-                self.device.destroy_image_view(view, None);
-                self.device.destroy_image(image, None);
-                self.device.free_memory(memory, None);
-            }
+            self.destroy_images(&mut images, staged);
             // GZ26b4: what the stores by address changed in the copies of
             // pages that are not imported (GD4's fallback), back in guest
             // RAM; a probe writes nothing back.
@@ -6458,6 +6648,7 @@ impl Gpu {
         &mut self,
         targets: &[Target],
         staging: &[vk::Buffer],
+        staged: &mut [Staged],
         extent: (u32, u32),
         samples: u32,
         layers: u32,
@@ -6504,9 +6695,12 @@ impl Gpu {
             } else {
                 vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             };
-            for target in targets {
-                let made = self.image(target, usage)?;
-                images.push(made);
+            for (i, target) in targets.iter().enumerate() {
+                let kept = staged
+                    .get_mut(i)
+                    .and_then(|s| s.buffers.images.as_mut())
+                    .map(|images| &mut images.attachment);
+                images.push(self.target_image(target, usage, kept)?);
             }
             // The textures of a background program that loads: a copy of
             // each render target it loads, as guest RAM holds it.
@@ -6548,8 +6742,13 @@ impl Gpu {
                         textures.push((*binding, None, images.len() - 1));
                         continue;
                     };
-                    let made = self.image(&targets[at], usage)?;
-                    images.push(made);
+                    let first = !textures.iter().any(|(_, of, _)| *of == Some(at));
+                    let kept = staged
+                        .get_mut(at)
+                        .filter(|_| first)
+                        .and_then(|s| s.buffers.images.as_mut())
+                        .map(|images| &mut images.before);
+                    images.push(self.target_image(&targets[at], usage, kept)?);
                     textures.push((*binding, Some(at), images.len() - 1));
                 }
             }
@@ -7351,6 +7550,7 @@ impl Gpu {
                         .command_buffer_count(1),
                 )
                 .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+            let uploaded = std::cell::Cell::new(0);
             let result = (|| -> VkResult<Rendered> {
                 let d = &self.device;
                 d.begin_command_buffer(
@@ -7521,53 +7721,77 @@ impl Gpu {
                     })
                 };
                 // The load: the attachment as guest RAM holds it.
-                self.barrier(
-                    cb,
-                    &images_of(images, &colour_copies(n + ntex, wide_at, raw_at)),
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::AccessFlags::empty(),
-                    vk::AccessFlags::TRANSFER_WRITE,
-                    vk::PipelineStageFlags::TOP_OF_PIPE,
-                    vk::PipelineStageFlags::TRANSFER,
-                );
                 if ms {
+                    self.barrier(
+                        cb,
+                        &images_of(images, &colour_copies(n + ntex, wide_at, raw_at)),
+                        vk::ImageLayout::UNDEFINED,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::AccessFlags::empty(),
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                        vk::PipelineStageFlags::TRANSFER,
+                    );
                     self.ms_upload(
                         cb, targets, staging, images, &textures, wide_at, &ms_passes, copy_wide,
                     );
                 } else {
-                    for ((target, from), (image, _, _)) in
-                        targets.iter().zip(staging).zip(images.iter())
-                    {
-                        d.cmd_copy_buffer_to_image(
-                            cb,
-                            *from,
-                            *image,
-                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                            &[copy(target)],
+                    let attachments = (0..n).map(|at| (at, Some(at)));
+                    let sampled = textures.iter().map(|(_, at, image)| (*image, *at));
+                    for (image, at) in attachments.chain(sampled) {
+                        let kept = at
+                            .and_then(|at| staged.get_mut(at))
+                            .and_then(|s| s.buffers.images.as_mut())
+                            .and_then(|i| i.kept_mut().find(|k| k.made == images[image]));
+                        let (load, bytes, old) = match (kept, at) {
+                            (Some(kept), Some(at)) => {
+                                let (load, bytes) = kept.copies(&targets[at]);
+                                let old = kept.layout;
+                                // What the job leaves it in.
+                                kept.layout = match image < n {
+                                    true => vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                                    false => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                };
+                                (load, bytes, old)
+                            }
+                            (None, Some(at)) => {
+                                (vec![copy(&targets[at])], 0, vk::ImageLayout::UNDEFINED)
+                            }
+                            (_, None) => (Vec::new(), 0, vk::ImageLayout::UNDEFINED),
+                        };
+                        uploaded.set(uploaded.get() + bytes);
+                        let (used, access, stage) = match image < n {
+                            true => (
+                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                                vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            ),
+                            false => (
+                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                vk::AccessFlags::SHADER_READ,
+                                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            ),
+                        };
+                        let one = &images[image..image + 1];
+                        // The jobs before are waited for: nothing to wait for
+                        // but the layout.
+                        let (none, top) = (
+                            vk::AccessFlags::empty(),
+                            vk::PipelineStageFlags::TOP_OF_PIPE,
                         );
-                    }
-                    for (_, at, image) in &textures {
-                        let Some(at) = *at else { continue };
-                        d.cmd_copy_buffer_to_image(
-                            cb,
-                            staging[at],
-                            images[*image].0,
+                        let Some(at) = at.filter(|_| !load.is_empty()) else {
+                            self.barrier(cb, one, old, used, none, access, top, stage);
+                            continue;
+                        };
+                        let (to, write, transfer) = (
                             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                            &[copy(&targets[at])],
-                        );
-                    }
-                    if !textures.is_empty() {
-                        self.barrier(
-                            cb,
-                            &images[n..n + ntex],
-                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                             vk::AccessFlags::TRANSFER_WRITE,
-                            vk::AccessFlags::SHADER_READ,
                             vk::PipelineStageFlags::TRANSFER,
-                            vk::PipelineStageFlags::FRAGMENT_SHADER,
                         );
+                        self.barrier(cb, one, old, to, none, write, top, transfer);
+                        d.cmd_copy_buffer_to_image(cb, staging[at], one[0].0, to, &load);
+                        self.barrier(cb, one, to, used, write, access, transfer, stage);
                     }
                 }
                 // GZ9b: the depth and stencil attachment, with the aspects
@@ -7669,19 +7893,6 @@ impl Gpu {
                     self.barrier(
                         cb,
                         unstored_images,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::AccessFlags::TRANSFER_WRITE,
-                        vk::AccessFlags::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags::TRANSFER,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                    );
-                }
-                if !ms {
-                    self.barrier(
-                        cb,
-                        &images[..n],
                         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
                         vk::AccessFlags::TRANSFER_WRITE,
@@ -8336,11 +8547,73 @@ impl Gpu {
                 })
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
+            self.kept_targets.counts.uploaded += uploaded.get();
             if let Ok(rendered) = &result {
                 self.render_steps = rendered.render_steps;
             }
             result
         }
+    }
+
+    /// [`Gpu::image`] of `target`, for a kept one the image that `kept` has,
+    /// or a new one that stays there, of which every row is to be copied in.
+    unsafe fn target_image(
+        &mut self,
+        target: &Target,
+        mut usage: vk::ImageUsageFlags,
+        kept: Option<&mut Option<TargetImage>>,
+    ) -> VkResult<MadeImage> {
+        if let Some(Some(had)) = &kept {
+            if had.usage.contains(usage) {
+                return Ok(had.made);
+            }
+            // The next job may use it as this one or as the one before.
+            usage |= had.usage;
+        }
+        // SAFETY: the function's contract; no command uses a kept image.
+        let made = unsafe {
+            match self.image(target, usage) {
+                Err(_) if self.drop_kept() => self.image(target, usage)?,
+                made => made?,
+            }
+        };
+        let Some(kept) = kept else { return Ok(made) };
+        self.kept_targets.counts.images += 1;
+        let image = TargetImage {
+            made,
+            usage,
+            layout: vk::ImageLayout::UNDEFINED,
+            stale: vec![true; target.height as usize * target.view.layers as usize],
+        };
+        if let Some(had) = kept.replace(image) {
+            // SAFETY: as above.
+            unsafe { self.destroy_made(had.made) };
+        }
+        Ok(made)
+    }
+
+    /// Destroy the images of a job but those that its targets `staged` keep.
+    unsafe fn destroy_images(&self, images: &mut Vec<MadeImage>, staged: &[Staged]) {
+        let keeps = |made: &MadeImage| {
+            let mut kept = staged.iter().filter_map(|s| s.buffers.images.as_ref());
+            kept.any(|images| images.kept().any(|k| k.made == *made))
+        };
+        for made in images.drain(..).filter(|made| !keeps(made)) {
+            // SAFETY: the function's contract: no command uses the image.
+            unsafe { self.destroy_made(made) };
+        }
+    }
+
+    /// Give back the images that are only kept, for a host with no memory
+    /// left: whether there were any. No command is pending.
+    unsafe fn drop_kept(&mut self) -> bool {
+        let any = !self.kept_textures.is_empty() || !self.kept_targets.is_empty();
+        // SAFETY: the function's contract.
+        unsafe {
+            self.drop_kept_textures();
+            self.drop_kept_targets();
+        }
+        any
     }
 
     /// A 2D image of `target`'s format, size, layers and samples, with its
@@ -8468,10 +8741,7 @@ impl Gpu {
         // SAFETY: the function's contract; no command uses a kept image.
         unsafe {
             match self.sampled_image(h) {
-                Err(_) if !self.kept_textures.is_empty() => {
-                    self.drop_kept_textures();
-                    self.sampled_image(h)
-                }
+                Err(_) if self.drop_kept() => self.sampled_image(h),
                 made => made,
             }
         }

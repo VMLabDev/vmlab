@@ -30,6 +30,12 @@
 //! - **A reset, the power domain going off, a restore of a snapshot**: the
 //!   renderer's reset drops every target.
 //!
+//! # What stays on the device
+//!
+//! A target of many bytes keeps its images on the device too (card #3205,
+//! `vulkan::stays_on_device`), and a job copies in only the rows that
+//! [`Kept::refresh`] or the store of the job before changed.
+//!
 //! Without a watch (a test, or a host that cannot order it) nothing is kept.
 
 use std::collections::{BTreeSet, HashMap};
@@ -45,8 +51,9 @@ use super::vulkan::ranges;
 use crate::{PageWatch, WATCH_PAGE};
 
 /// The most bytes of the host that the kept targets take, and the most of
-/// them (GR8): a target of 1920 by 1080 with half floats takes 43 MiB, and a
-/// desktop draws into three of them and about 60 small ones.
+/// them (GR8): a target of 1920 by 1080 with half floats takes 75 MiB with its
+/// two images on the device, and a desktop draws into three of them and about
+/// 60 small ones.
 pub const MAX_KEPT_TARGET_BYTES: usize = 512 << 20;
 pub const MAX_KEPT_TARGETS: usize = 128;
 
@@ -166,9 +173,21 @@ pub struct Counts {
     /// The bytes of guest memory read, whole or by page, and those written.
     pub read: u64,
     pub written: u64,
+    /// The bytes copied into the images of the targets that stay on the device
+    /// (card #3205), and how many of these images were made.
+    pub uploaded: u64,
+    pub images: u64,
     /// The pages counted for the log, once for a target that jobs take
     /// again and again.
     pub pages: u64,
+}
+
+/// The rows of the host form that a store changed, in order, and those of them
+/// whose bytes a load gives otherwise than the job drew them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    pub changed: Vec<usize>,
+    pub rounded: Vec<usize>,
 }
 
 /// The pieces of the pages of `ranges`, which hold part `part`.
@@ -408,7 +427,7 @@ impl Kept {
         slot: u32,
         drawn: &mut [u8],
         counts: &mut Counts,
-    ) -> Result<(), String> {
+    ) -> Result<Stored, String> {
         let row = self.row();
         let of = |n: usize| n * row..(n + 1) * row;
         let rows: Vec<usize> = (0..self.rows())
@@ -476,10 +495,18 @@ impl Kept {
         }
         self.pack(rows.iter().copied());
         // Of a resolve, `drawn` is a copy.
-        for n in rows {
-            drawn[of(n)].copy_from_slice(&self.packed[of(n)]);
+        let mut rounded = Vec::new();
+        for n in &rows {
+            let (drawn, now) = (&mut drawn[of(*n)], &self.packed[of(*n)]);
+            if drawn != now {
+                drawn.copy_from_slice(now);
+                rounded.push(*n);
+            }
         }
-        Ok(())
+        Ok(Stored {
+            changed: rows,
+            rounded,
+        })
     }
 
     /// The host's bytes behind it, `staging` those of its mapped buffer.
