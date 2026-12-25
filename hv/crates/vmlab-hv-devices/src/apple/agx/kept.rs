@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex};
 use vm_memory::{Bytes, GuestAddress};
 
 use super::target::{Rows, Target};
+use super::texcache;
 use super::uat::UserVm;
 use super::vulkan::ranges;
 use crate::{PageWatch, WATCH_PAGE};
@@ -155,21 +156,9 @@ pub struct Counts {
 }
 
 /// The pieces of the pages of `ranges`, which hold part `part`.
-fn pieces_of(part: usize, ranges: &[(u64, u64)], out: &mut Vec<Piece>) {
-    let mut done = 0;
-    for &(at, len) in ranges {
-        let mut a = at;
-        while a < at + len {
-            let take = (WATCH_PAGE - a % WATCH_PAGE).min(at + len - a) as usize;
-            out.push(Piece {
-                at: a,
-                part,
-                bytes: done..done + take,
-            });
-            done += take;
-            a += take as u64;
-        }
-    }
+fn pieces_of(part: usize, ranges: &[(u64, u64)]) -> impl Iterator<Item = Piece> {
+    let of = move |(at, bytes)| Piece { at, part, bytes };
+    texcache::pieces(ranges).into_iter().map(of)
 }
 
 /// `list` sorted, the ranges that meet as one.
@@ -260,10 +249,11 @@ impl Kept {
             super::vulkan::note_undefined_target_tiles(target.index, m.address, found.undefined);
         }
         for (n, part) in kept.parts.iter().enumerate() {
-            pieces_of(n, &part.ranges, &mut kept.pieces);
+            kept.pieces.extend(pieces_of(n, &part.ranges));
         }
         if let Some(m) = &kept.meta {
-            pieces_of(kept.parts.len(), &m.ranges, &mut kept.pieces);
+            let part = kept.parts.len();
+            kept.pieces.extend(pieces_of(part, &m.ranges));
         }
         Ok(kept)
     }

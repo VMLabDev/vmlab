@@ -901,6 +901,8 @@ mod first_use_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
+mod kept_texture_tests;
+#[cfg(test)]
 mod kernel_image_tests;
 #[cfg(test)]
 mod page_overlap_tests;

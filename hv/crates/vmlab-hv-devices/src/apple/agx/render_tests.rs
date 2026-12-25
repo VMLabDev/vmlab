@@ -457,7 +457,7 @@ fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
 /// on the right and at the bottom).
 const WIDTH: u32 = 100;
 const HEIGHT: u32 = 70;
-const STRIDE: u32 = 512;
+pub(super) const STRIDE: u32 = 512;
 /// The pages of the job past the scene's eight, mapped in reverse order
 /// onto RAM past the scene's, so that each write-back goes page by page.
 const FIRST: u64 = fuzzing::USER_PAGES;
@@ -468,12 +468,12 @@ const EOT_USC: u32 = (FIRST * uat::PAGE) as u32 + 0x40;
 const PBE0: u64 = USC_PAGE + 0x100;
 const PBE1: u64 = USC_PAGE + 0x200;
 const WORD: u64 = USC_PAGE + 0x400;
-const LINEAR: u64 = USC_PAGE + uat::PAGE;
+pub(super) const LINEAR: u64 = USC_PAGE + uat::PAGE;
 const TILED: u64 = USC_PAGE + 4 * uat::PAGE;
 /// The test shader's word: bytes 2 and 3 are its blue and alpha.
 const WORD_VALUE: u32 = 0xc35a_2211;
 
-fn more_phys(va: u64) -> u64 {
+pub(super) fn more_phys(va: u64) -> u64 {
     let page = (va - fuzzing::UVA) / uat::PAGE - FIRST;
     MORE_BACKING + (MORE - 1 - page) * uat::PAGE + (va & (uat::PAGE - 1))
 }
@@ -567,7 +567,7 @@ fn render_scene_of(memory: GuestMemory, pbes: &[u64]) -> Scene {
     scene
 }
 
-fn read(scene: &Scene, va: u64, len: usize) -> Vec<u8> {
+pub(super) fn read(scene: &Scene, va: u64, len: usize) -> Vec<u8> {
     // Page by page, through the scene's own mapping.
     let mut out = vec![0u8; len];
     let mut done = 0;
@@ -675,7 +675,7 @@ fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<S
 /// The two kicks of the scene's render job, and whether both jobs ran.
 /// With `want`, whether they ran is checked: both ran with no queue left,
 /// or the fragment job alone was refused.
-fn run_kicks(
+pub(super) fn run_kicks(
     scene: &Scene,
     renderer: &mut VulkanRenderer,
     want: Option<bool>,
@@ -5689,7 +5689,7 @@ pub(super) fn compute_scene(memory: GuestMemory, names: &[&str]) -> (Scene, Vec<
 }
 
 /// [`compute_scene`]'s `OUT` and kernels in `scene`; the word lists.
-fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
+pub(super) fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
     let kernels: Vec<(String, Vec<u8>, u64)> = names
         .iter()
         .map(|name| {
@@ -7144,11 +7144,11 @@ fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
 /// target, which the triangle scene does not store: the descriptor set,
 /// the 64 textures, the sampler heap, and the fragment shader's uniforms
 /// and code (its words replace the triangle's at `FS_WORDS`).
-const PICK_SET: u64 = TILED;
+pub(super) const PICK_SET: u64 = TILED;
 const PICK_TEXTURES: u64 = TILED + 0x4000;
 const PICK_HEAP: u64 = TILED + 0x6000;
 const PICK_UNIFORMS: u64 = TILED + 0x7100;
-const PICK_CODE: u64 = TILED + 0x8000;
+pub(super) const PICK_CODE: u64 = TILED + 0x8000;
 /// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
 /// binding 4, 64 combined image samplers of 64 bytes, at 256; binding 5,
 /// the storage buffer's address and size, at 4352. The buffer is in the
@@ -7176,7 +7176,7 @@ fn vk_program(name: &str) -> Vec<u8> {
 
 /// [`vk_program`] with the main part `main` in place of the corpus's, the
 /// preamble the corpus's (GZ26b2d).
-fn vk_program_with(name: &str, main: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn vk_program_with(name: &str, main: Option<&[u8]>) -> Vec<u8> {
     const EPILOG: [u8; 14] = [
         0x48, 0x0c, 0x00, 0x00, 0x09, 0x11, 0x00, 0x04, 0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
     ];
@@ -8608,18 +8608,28 @@ fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
             );
         }
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        // Card #3169: with the page watch the renderer keeps what it can.
+        let watch = super::kept_tests::Watch::on(&scene.memory);
+        assert!(renderer.watch_slot().set(watch).is_ok());
         if open(&mut renderer).is_none() {
             return;
         }
-        let notes = run_job(&scene, &mut renderer);
-        assert!(notes.is_empty(), "{mode:?}: {notes:?}");
-        for (x, y, want) in [(0.3, -0.5, RED), (-0.3, -0.5, BLUE), (-0.9, 0.8, BLUE)] {
-            let (x, y) = at(x, y);
-            let got = pixel_at(&scene, x, y);
-            assert!(near(got, want), "{mode:?}, ({x}, {y}): {got:?}");
+        let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+        let start = GuestAddress(fuzzing::RAM);
+        scene.memory.read_slice(&mut ram, start).unwrap();
+        // The same job again, from the same memory, gives the same pixels.
+        for _ in 0..2 {
+            scene.memory.write_slice(&ram, start).unwrap();
+            let notes = run_job(&scene, &mut renderer);
+            assert!(notes.is_empty(), "{mode:?}: {notes:?}");
+            for (x, y, want) in [(0.3, -0.5, RED), (-0.3, -0.5, BLUE), (-0.9, 0.8, BLUE)] {
+                let (x, y) = at(x, y);
+                let got = pixel_at(&scene, x, y);
+                assert!(near(got, want), "{mode:?}, ({x}, {y}): {got:?}");
+            }
+            let (x, y) = at(0.9, 0.8);
+            assert_eq!(pixel_at(&scene, x, y), [0xee; 4], "{mode:?}, ({x}, {y})");
         }
-        let (x, y) = at(0.9, 0.8);
-        assert_eq!(pixel_at(&scene, x, y), [0xee; 4], "{mode:?}, ({x}, {y})");
     }
 }
 
@@ -8975,7 +8985,7 @@ fn a_draw_into_a_multisampled_spilled_render_target_as_a_2d_array_is_refused_by_
 /// GPU-tiled target's, which the triangle scene does not store, one tile.
 const MS_TEXELS: u64 = TILED + 0xc000;
 /// The side of the multisampled texture, and of the scissor of its draw.
-const MS_SIDE: u32 = 32;
+pub(super) const MS_SIDE: u32 = 32;
 
 /// The main part of the fetch of sample `sample` of a multisampled texture
 /// at the pixel, by Mesa's encodings (the fetch of `txf_ms` in
@@ -9031,7 +9041,7 @@ fn ms_texture(samples: u32) -> super::texture::Texture {
 /// [`ms_texture`] of `samples` samples at the pixel, the texture's samples
 /// [`sample_pattern`]. The descriptor is the set's first element, which
 /// the preamble of `fetch` loads at a constant offset (GZ23, rung 1).
-fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
+pub(super) fn ms_texture_scene(samples: u32, sample: u8) -> Scene {
     use super::texture::encode_texture;
     let full = [
         [-1.0, -1.0],
@@ -9184,7 +9194,7 @@ fn two_planes_pixel(x: u32, y: u32) -> [u8; 4] {
 
 /// The fetch of [`ms_fetch_main`] with the dimension `2d`: texture state 0
 /// at (`r2`, `r3`) into `r4` to `r7`.
-const FETCH_2D: [u8; 10] = [0x71, 0x11, 0x44, 0x00, 0x00, 0x62, 0x0f, 0x00, 0x38, 0x00];
+pub(super) const FETCH_2D: [u8; 10] = [0x71, 0x11, 0x44, 0x00, 0x00, 0x62, 0x0f, 0x00, 0x38, 0x00];
 
 /// G52 (card #2943, GPU YC18), mark TR: a draw fetches each pixel of a
 /// texture of two planes of our own, the second at another place than

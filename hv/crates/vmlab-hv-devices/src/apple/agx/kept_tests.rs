@@ -30,7 +30,7 @@ type OnArm = Box<dyn Fn() + Send>;
 /// vm-memory makes into an armed page, the model's own too. A write through
 /// the file of the RAM is one that no watch sees.
 #[derive(Default)]
-struct Watch {
+pub(super) struct Watch {
     armed: Mutex<BTreeSet<u64>>,
     log: Mutex<Vec<u64>>,
     /// Runs once, when the next arm starts.
@@ -38,7 +38,7 @@ struct Watch {
 }
 
 impl Watch {
-    fn on(memory: &GuestMemory) -> Arc<Watch> {
+    pub(super) fn on(memory: &GuestMemory) -> Arc<Watch> {
         let watch = Arc::new(Watch::default());
         for region in memory.iter() {
             let (watch, base) = (watch.clone(), region.start_addr().0);
@@ -77,7 +77,7 @@ impl PageWatch for Watch {
 }
 
 /// A write that no watch sees.
-fn write_unseen(memory: &GuestMemory, at: u64, bytes: &[u8]) {
+pub(super) fn write_unseen(memory: &GuestMemory, at: u64, bytes: &[u8]) {
     use std::os::unix::fs::FileExt;
     let region = memory.find_region(GuestAddress(at)).unwrap();
     let file = region.file_offset().unwrap();

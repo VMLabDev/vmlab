@@ -22,10 +22,24 @@
 //! texture in the GPU's page tables without writing its pages. An image
 //! that the cache drops, by a write or for room, leaves its pages armed:
 //! the first write into one later is logged and finds no image.
+//!
+//! Card #3169: an image converted with the hashes of its pages stays at a
+//! write, and only the page is stale. The next lookup arms the stale pages
+//! again and gives those whose hash changed to [`Source::patch`], which makes
+//! the rows that lie on them again, or says that it cannot, and then the
+//! whole image is converted. Each state of an image has a version, by which
+//! the renderer knows what its image on the host GPU holds.
+//!
+//! A store by address, which no watch sees (GD14), puts every image under
+//! suspicion, of each address space, as two can map one page: the lookup that
+//! takes the image next reads all its pages and compares their hashes. An
+//! image that no job takes costs nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 
+use super::sampling::HostImage;
 use super::texture::TEXTURE_SIZE;
 use crate::{PageWatch, WATCH_PAGE};
 
@@ -47,17 +61,20 @@ pub struct Counts {
     pub hits: u64,
     /// Lookups that converted.
     pub conversions: u64,
-    /// Images dropped because the guest wrote one of their pages.
+    /// Lookups that made only the rows on the changed pages again.
+    pub patched: u64,
+    /// Images dropped, or with a page that got stale, because the guest wrote
+    /// one of their pages.
     pub written: u64,
     /// Images dropped because their ranges were other than the lookup's.
     pub moved: u64,
     /// Images dropped for room.
     pub evicted: u64,
-    /// Images dropped because a kernel's image write-back covered their
-    /// pages (GZ16).
+    /// Images dropped, or with a page that got stale, because a kernel's
+    /// image write-back covered their pages (GZ16).
     pub overwritten: u64,
-    /// Images checked by their hash after a kernel's stores (GD14), and
-    /// those of them dropped because the hash differed or was not known.
+    /// Images checked by their hashes after a kernel's stores (GD14), and
+    /// those of them where a hash differed or none was known.
     pub checked: u64,
     pub changed: u64,
     /// Conversions not kept: a range could not be armed, or the image is
@@ -65,16 +82,76 @@ pub struct Counts {
     pub unkept: u64,
 }
 
+/// The states of an image that its next versions still know the way from.
+const MAX_HISTORY: usize = 8;
+
+/// How a texture's bytes come from guest memory ([`TextureCache::lookup`]).
+pub trait Source {
+    /// Read guest physical memory. `false`: not RAM.
+    fn read(&mut self, at: u64, out: &mut [u8]) -> bool;
+    /// The host form, and the hash of each piece of its ranges ([`pieces`]).
+    fn convert(&mut self) -> Result<(Vec<u8>, Vec<u64>), String>;
+    /// Make the rows of `host` again that hold a byte of `stale`, offsets in
+    /// the ranges one behind the other, and give those rows. `None`: the
+    /// texture's rows cannot be made alone, and `host` is as it was.
+    fn patch(
+        &mut self,
+        stale: &[Range<usize>],
+        host: &mut [u8],
+    ) -> Result<Option<Vec<Range<u32>>>, String>;
+}
+
+/// The host form of a texture, and which state of it.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub host: Arc<[u8]>,
+    /// The state, that no other image or other bytes have; `None` for an
+    /// image that the cache does not keep.
+    pub version: Option<u64>,
+    /// The states before it, oldest first, each with the rows that the next
+    /// one made again.
+    pub history: Vec<(u64, Vec<Range<u32>>)>,
+}
+
+impl Found {
+    /// The rows that differ between the state `version` and this one, or
+    /// `None` where any byte may.
+    pub fn rows_since(&self, version: u64) -> Option<Vec<Range<u32>>> {
+        if self.version == Some(version) {
+            return Some(Vec::new());
+        }
+        let from = self.history.iter().position(|(v, _)| *v == version)?;
+        let rows = self.history[from..].iter().flat_map(|(_, rows)| rows);
+        Some(merged(rows.cloned().collect()))
+    }
+}
+
+/// `list` sorted, the ranges that meet as one.
+pub fn merged(mut list: Vec<Range<u32>>) -> Vec<Range<u32>> {
+    list.sort_unstable_by_key(|r| r.start);
+    let mut out: Vec<Range<u32>> = Vec::new();
+    for r in list {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
 struct Image {
     host: Arc<[u8]>,
+    version: u64,
+    history: VecDeque<(u64, Vec<Range<u32>>)>,
     ranges: Vec<(u64, u64)>,
     /// The lookup that used it last, for eviction.
     used: u64,
-    /// The hash of the guest bytes it was converted from (GD14), when the
-    /// converter gave one.
-    hash: Option<u64>,
-    /// A kernel may have stored into its pages by address since: its hash
-    /// is checked at the next [`TextureCache::check`].
+    /// The hash of each piece of the ranges as it was converted from them,
+    /// none when the converter gave none: a write then drops the image.
+    hashes: Vec<u64>,
+    /// The watched pages written since.
+    stale: HashSet<u64>,
+    /// A kernel may have stored into its pages by address since.
     suspect: bool,
 }
 
@@ -86,6 +163,8 @@ pub struct TextureCache {
     bytes: u64,
     limit: u64,
     clock: u64,
+    /// The versions given so far, which go on after a reset.
+    versions: u64,
     counts: Counts,
 }
 
@@ -98,6 +177,7 @@ impl TextureCache {
             bytes: 0,
             limit,
             clock: 0,
+            versions: 0,
             counts: Counts::default(),
         }
     }
@@ -112,39 +192,44 @@ impl TextureCache {
         key: Key,
         ranges: &[(u64, u64)],
         convert: impl FnOnce() -> Result<Vec<u8>, String>,
-    ) -> Result<Arc<[u8]>, String> {
-        self.get_or_convert_hashed(watch, key, ranges, || Ok((convert()?, None)))
+    ) -> Result<Found, String> {
+        self.lookup(watch, key, ranges, &mut Whole(Some(convert)))
     }
 
-    /// [`TextureCache::get_or_convert`] whose `convert` also gives the hash
-    /// of the guest bytes it read ([`hash`]), which GD14's check compares.
-    pub fn get_or_convert_hashed(
+    /// [`TextureCache::get_or_convert`] of a texture whose `source` gives the
+    /// hashes of its pages, so that a write makes only its rows again.
+    pub fn lookup(
         &mut self,
         watch: &dyn PageWatch,
         key: Key,
         ranges: &[(u64, u64)],
-        convert: impl FnOnce() -> Result<(Vec<u8>, Option<u64>), String>,
-    ) -> Result<Arc<[u8]>, String> {
+        source: &mut dyn Source,
+    ) -> Result<Found, String> {
         self.sync(watch);
         self.clock += 1;
-        if let Some(image) = self.images.get_mut(&key) {
-            if image.ranges == ranges {
-                image.used = self.clock;
-                self.counts.hits += 1;
-                return Ok(image.host.clone());
+        if let Some(image) = self.images.get(&key) {
+            if image.ranges != ranges {
+                self.counts.moved += 1;
+                self.remove(&key);
+            } else if let Some(found) = self.up_to_date(watch, &key, source)? {
+                return Ok(found);
+            } else {
+                self.remove(&key);
             }
-            self.counts.moved += 1;
-            self.remove(&key);
         }
         // Every range armed before a byte of it is read.
         let armed = ranges.iter().all(|&(at, len)| watch.arm(at, len));
-        let (host, hash) = convert()?;
+        let (host, hashes) = source.convert()?;
         let host: Arc<[u8]> = host.into();
         self.counts.conversions += 1;
         let size = host.len() as u64;
         if !armed || size > self.limit {
             self.counts.unkept += 1;
-            return Ok(host);
+            return Ok(Found {
+                host,
+                version: None,
+                history: Vec::new(),
+            });
         }
         while self.bytes + size > self.limit {
             let Some(oldest) = self
@@ -162,96 +247,139 @@ impl TextureCache {
             self.pages.entry(page).or_default().push(key);
         }
         self.bytes += size;
-        self.images.insert(
-            key,
-            Image {
-                host: host.clone(),
-                ranges: ranges.to_vec(),
-                used: self.clock,
-                hash,
-                suspect: false,
-            },
-        );
-        Ok(host)
+        self.versions += 1;
+        let image = Image {
+            host,
+            version: self.versions,
+            history: VecDeque::new(),
+            ranges: ranges.to_vec(),
+            used: self.clock,
+            hashes,
+            stale: HashSet::new(),
+            suspect: false,
+        };
+        let found = image.found();
+        self.images.insert(key, image);
+        Ok(found)
     }
 
-    /// Take the log of `watch` and drop every image that a logged page
-    /// belongs to. The count of the images dropped.
-    pub fn sync(&mut self, watch: &dyn PageWatch) -> usize {
-        let mut dropped = 0;
-        for page in watch.take() {
-            let Some(keys) = self.pages.get(&page).cloned() else {
+    /// The image of `key`, which is there, with every changed page's rows
+    /// made again; `None` where it must be converted whole.
+    fn up_to_date(
+        &mut self,
+        watch: &dyn PageWatch,
+        key: &Key,
+        source: &mut dyn Source,
+    ) -> Result<Option<Found>, String> {
+        let image = self.images.get_mut(key).expect("there");
+        image.used = self.clock;
+        let suspect = std::mem::take(&mut image.suspect);
+        let written = std::mem::take(&mut image.stale);
+        if suspect {
+            self.counts.checked += 1;
+        } else if written.is_empty() {
+            self.counts.hits += 1;
+            return Ok(Some(image.found()));
+        }
+        let pieces = pieces(&image.ranges);
+        if image.hashes.len() != pieces.len() {
+            self.counts.changed += u64::from(suspect);
+            return Ok(None);
+        }
+        // Armed before a byte is read; pages that follow one another at once.
+        // A page that is not in the log is armed still.
+        let logged = |at: u64| written.contains(&(at / WATCH_PAGE * WATCH_PAGE));
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for (at, bytes) in pieces.iter().filter(|(at, _)| logged(*at)) {
+            match runs.last_mut() {
+                Some((from, len)) if *from + *len == *at => *len += bytes.len() as u64,
+                _ => runs.push((*at, bytes.len() as u64)),
+            }
+        }
+        if !runs.iter().all(|&(at, len)| watch.arm(at, len)) {
+            return Ok(None);
+        }
+        let mut stale: Vec<Range<usize>> = Vec::new();
+        let mut page = [0u8; WATCH_PAGE as usize];
+        for ((at, bytes), had) in pieces.iter().zip(&mut image.hashes) {
+            if !suspect && !logged(*at) {
                 continue;
-            };
-            for key in keys {
-                if self.remove(&key) {
-                    dropped += 1;
-                }
+            }
+            let page = &mut page[..bytes.len()];
+            if !source.read(*at, page) {
+                return Ok(None);
+            }
+            let now = hash(page);
+            if *had != now {
+                *had = now;
+                stale.push(bytes.clone());
             }
         }
-        self.counts.written += dropped as u64;
-        dropped
+        if stale.is_empty() {
+            self.counts.hits += 1;
+            return Ok(Some(image.found()));
+        }
+        self.counts.changed += u64::from(suspect);
+        let made = source.patch(&stale, Arc::make_mut(&mut image.host));
+        let Ok(Some(rows)) = made else {
+            // After a failure the bytes are of no state.
+            return made.map(|_| None).inspect_err(|_| {
+                self.remove(key);
+            });
+        };
+        self.versions += 1;
+        self.counts.patched += 1;
+        image.history.push_back((image.version, rows));
+        if image.history.len() > MAX_HISTORY {
+            image.history.pop_front();
+        }
+        image.version = self.versions;
+        Ok(Some(image.found()))
     }
 
-    /// Drop every image that holds a byte of the guest physical `ranges`:
-    /// the model wrote them back from a kernel's storage image (GZ16), and
-    /// the watch need not see a write of the model's. The count dropped.
+    /// Take the log of `watch`: a logged page is stale in every image that it
+    /// belongs to, and an image with no hashes goes. The count of the images.
+    pub fn sync(&mut self, watch: &dyn PageWatch) -> usize {
+        let n = self.pages_written(watch.take());
+        self.counts.written += n as u64;
+        n
+    }
+
+    /// As [`TextureCache::sync`], for the guest physical `ranges`: the model
+    /// wrote them back from a kernel's storage image (GZ16), and the watch
+    /// need not see a write of the model's.
     pub fn invalidate(&mut self, ranges: &[(u64, u64)]) -> usize {
-        let mut dropped = 0;
-        for page in pages_of(ranges) {
-            for key in self.pages.get(&page).cloned().unwrap_or_default() {
-                if self.remove(&key) {
-                    dropped += 1;
-                }
-            }
-        }
-        self.counts.overwritten += dropped as u64;
-        dropped
+        let n = self.pages_written(pages_of(ranges));
+        self.counts.overwritten += n as u64;
+        n
     }
 
-    /// GD14: a kernel of the address space `context` held a `store`, which
-    /// the watch does not see when the host GPU writes guest RAM. Every
-    /// image of the context is checked by its hash at the next
-    /// [`TextureCache::check`] of the context.
-    pub fn suspect(&mut self, context: u64) -> usize {
+    fn pages_written(&mut self, pages: Vec<u64>) -> usize {
         let mut n = 0;
-        for (key, image) in self.images.iter_mut() {
-            if key.context == context {
-                image.suspect = true;
-                n += 1;
+        for page in pages {
+            for key in self.pages.get(&page).cloned().unwrap_or_default() {
+                let Some(image) = self.images.get_mut(&key) else {
+                    continue;
+                };
+                if image.hashes.is_empty() {
+                    self.remove(&key);
+                    n += 1;
+                } else {
+                    n += usize::from(image.stale.is_empty());
+                    image.stale.insert(page);
+                }
             }
         }
         n
     }
 
-    /// The images of `context` that a kernel may have changed: each is
-    /// hashed again with `hash` over its ranges, and dropped when the hash
-    /// differs from the one of its conversion or none is known. The count
-    /// dropped.
-    pub fn check(
-        &mut self,
-        context: u64,
-        mut hash: impl FnMut(&[(u64, u64)]) -> Option<u64>,
-    ) -> usize {
-        let suspects: Vec<Key> = self
-            .images
-            .iter()
-            .filter(|(key, image)| key.context == context && image.suspect)
-            .map(|(key, _)| *key)
-            .collect();
-        let mut dropped = 0;
-        for key in suspects {
-            let image = self.images.get_mut(&key).unwrap();
-            image.suspect = false;
-            self.counts.checked += 1;
-            let now = image.hash.and_then(|_| hash(&image.ranges));
-            if now.is_none() || now != image.hash {
-                self.remove(&key);
-                self.counts.changed += 1;
-                dropped += 1;
-            }
+    /// GD14: a kernel or a draw stored to guest memory by address, which the
+    /// watch does not see when the host GPU writes guest RAM. Every image is
+    /// checked by its hashes when a lookup takes it next.
+    pub fn suspect(&mut self) {
+        for image in self.images.values_mut() {
+            image.suspect = true;
         }
-        dropped
     }
 
     /// Drop every image (GD7: a reset or a restore).
@@ -298,9 +426,138 @@ impl TextureCache {
     }
 }
 
+impl Image {
+    fn found(&self) -> Found {
+        Found {
+            host: self.host.clone(),
+            version: Some(self.version),
+            history: self.history.iter().cloned().collect(),
+        }
+    }
+}
+
+/// The [`Source`] of a texture that is only converted whole.
+struct Whole<F>(Option<F>);
+
+impl<F: FnOnce() -> Result<Vec<u8>, String>> Source for Whole<F> {
+    fn read(&mut self, _: u64, _: &mut [u8]) -> bool {
+        false
+    }
+
+    fn convert(&mut self) -> Result<(Vec<u8>, Vec<u64>), String> {
+        let convert = self.0.take().ok_or("a second conversion")?;
+        Ok((convert()?, Vec::new()))
+    }
+
+    fn patch(
+        &mut self,
+        _: &[Range<usize>],
+        _: &mut [u8],
+    ) -> Result<Option<Vec<Range<u32>>>, String> {
+        Ok(None)
+    }
+}
+
 impl Default for TextureCache {
     fn default() -> Self {
         Self::new(CACHE_BYTES)
+    }
+}
+
+/// The ranges cut at the watched pages: where each piece is, and its bytes in
+/// the ranges one behind the other.
+pub fn pieces(ranges: &[(u64, u64)]) -> Vec<(u64, Range<usize>)> {
+    let mut out = Vec::new();
+    let mut done = 0;
+    for &(at, len) in ranges {
+        let mut a = at;
+        while a < at + len {
+            let take = (WATCH_PAGE - a % WATCH_PAGE).min(at + len - a);
+            out.push((a, done..done + take as usize));
+            done += take as usize;
+            a += take;
+        }
+    }
+    out
+}
+
+/// The most bytes of texels that the images on the host GPU take, and the
+/// most of the images (GR8). They hold what the cache's host forms hold.
+pub const MAX_DEVICE_BYTES: u64 = 512 << 20;
+pub const MAX_DEVICE_IMAGES: usize = 1024;
+
+/// An image on the host GPU that holds the state `version` of a texture.
+pub struct DeviceImage<B> {
+    pub key: Key,
+    /// The image and its view: two views of one descriptor are two images.
+    pub image: HostImage,
+    pub version: u64,
+    pub bytes: u64,
+    pub made: B,
+}
+
+/// What the textures of the draws took of the images on the host GPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceCounts {
+    /// The images uploaded whole, in part, and not at all.
+    pub whole: u64,
+    pub rows: u64,
+    pub same: u64,
+    /// The bytes uploaded.
+    pub uploaded: u64,
+}
+
+/// The images on the host GPU of the textures that the cache keeps, the one
+/// used last at the end (card #3169). An image names the state that it holds,
+/// so nothing has to drop one whose texture changed: a job that takes it
+/// uploads the rows since, or all of them.
+pub struct DeviceImages<B> {
+    list: Vec<DeviceImage<B>>,
+    pub counts: DeviceCounts,
+}
+
+impl<B> Default for DeviceImages<B> {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            counts: DeviceCounts::default(),
+        }
+    }
+}
+
+impl<B> DeviceImages<B> {
+    pub fn take(&mut self, key: &Key, image: &HostImage) -> Option<DeviceImage<B>> {
+        let same = |k: &DeviceImage<B>| k.key == *key && k.image == *image;
+        let at = self.list.iter().position(same)?;
+        Some(self.list.remove(at))
+    }
+
+    /// Keep `image`, and give those that go for it.
+    pub fn keep(&mut self, image: DeviceImage<B>) -> Vec<B> {
+        self.list.push(image);
+        let mut out = Vec::new();
+        while self.list.len() > MAX_DEVICE_IMAGES || self.bytes() > MAX_DEVICE_BYTES {
+            out.push(self.list.remove(0).made);
+        }
+        out
+    }
+
+    /// Drop every image (GD7), or those that are not of the job that runs,
+    /// for room on the device.
+    pub fn clear(&mut self) -> Vec<B> {
+        self.list.drain(..).map(|k| k.made).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.list.iter().map(|k| k.bytes).sum()
     }
 }
 
