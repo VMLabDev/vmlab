@@ -36,8 +36,9 @@
 //! `vulkan::stays_on_device`), and a job copies in only the rows that
 //! [`Kept::refresh`] or the store of the job before changed. After the
 //! draws the device compares the attachment with the buffer, writes the texels
-//! that differ into it and flags their rows, and the CPU stores those rows
-//! alone. It compares whole words: a row with no flag is equal byte for byte.
+//! that differ into it and gives the first and the last of each row, and the CPU
+//! stores the texels between them alone. It compares whole words: what is not
+//! between them is equal byte for byte.
 //!
 //! Without a watch (a test, or a host that cannot order it) nothing is kept.
 
@@ -187,6 +188,10 @@ pub struct Counts {
     pub pages: u64,
 }
 
+/// A row of the host form and the texels of it, from the first that a job
+/// changed through the last.
+pub type Span = (usize, Range<usize>);
+
 /// The rows of the host form that a store changed, in order, and those of them
 /// whose bytes a load gives otherwise than the job drew them.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -284,7 +289,8 @@ impl Kept {
             suspect: false,
             counted: false,
         };
-        kept.pack(0..kept.rows());
+        let whole = 0..target.width as usize;
+        kept.pack((0..kept.rows()).map(|n| (n, whole.clone())));
         if let (false, false, Some(m)) = (kept.plain, overwritten, &kept.meta) {
             let found = target.load_meta(&kept.parts[0].span, &m.bytes, &mut kept.packed)?;
             super::vulkan::note_undefined_target_tiles(target.index, m.address, found.undefined);
@@ -314,15 +320,24 @@ impl Kept {
         &self.packed
     }
 
-    /// Make the host form of `rows` from the guest's bytes.
-    fn pack(&mut self, rows: impl Iterator<Item = usize>) {
+    /// The bytes of `span` in the host form.
+    fn of(&self, (n, at): &Span) -> Range<usize> {
         let row = self.row();
+        let texel = row / self.target.width as usize;
+        n * row + at.start * texel..n * row + at.end * texel
+    }
+
+    /// Make the host form of `spans` from the guest's bytes.
+    fn pack(&mut self, spans: impl Iterator<Item = Span>) {
         let mut read = vec![Vec::new(); self.parts.len()];
-        for n in rows {
+        for span in spans {
+            let to = self.of(&span);
+            let (n, at) = span;
             for (part, out) in self.parts.iter().zip(&mut read) {
-                part.target.load_row(&part.rows, n, &part.span, out);
+                part.target
+                    .load_row(&part.rows, n, at.clone(), &part.span, out);
             }
-            let to = &mut self.packed[n * row..(n + 1) * row];
+            let to = &mut self.packed[to];
             match &read[..] {
                 [colour, alpha] => Target::join(colour, alpha, to),
                 _ => to.copy_from_slice(&read[0]),
@@ -333,9 +348,10 @@ impl Kept {
     /// The rows whose bytes in part `part` are among `bytes`.
     fn rows_at(&self, part: usize, bytes: &[Range<usize>]) -> Vec<usize> {
         let rows = &self.parts[part].rows;
+        let whole = 0..self.target.width as usize;
         (0..self.rows())
             .filter(|n| {
-                let row = rows.guest(*n);
+                let row = rows.guest(*n, whole.clone());
                 bytes.iter().any(|b| b.start < row.end && row.start < b.end)
             })
             .collect()
@@ -414,7 +430,8 @@ impl Kept {
         }
         rows.sort_unstable();
         rows.dedup();
-        self.pack(rows.iter().copied());
+        let whole = 0..self.target.width as usize;
+        self.pack(rows.iter().map(|n| (*n, whole.clone())));
         let row = self.row();
         Some(merged(
             rows.iter().map(|n| n * row..(n + 1) * row).collect(),
@@ -426,42 +443,48 @@ impl Kept {
     /// change. The padding stays, and a compressed target's tiles are marked
     /// uncompressed. `drawn` is after it what a load gives, which a format
     /// of fewer bits than its host form rounds. `found` are the rows that
-    /// differ, in order, where the device found them (card #3205); without
-    /// it every row is compared here.
+    /// differ, in order, with their first and last texel that does, where the
+    /// device found them (card #3205); without it every row is compared here.
     pub fn store(
         &mut self,
         users: &mut UserVm,
         slot: u32,
         drawn: &mut [u8],
-        found: Option<Vec<usize>>,
+        found: Option<Vec<Span>>,
         counts: &mut Counts,
     ) -> Result<Stored, String> {
-        let row = self.row();
-        let of = |n: usize| n * row..(n + 1) * row;
         counts.found += u64::from(found.is_some());
-        let rows: Vec<usize> = found.filter(|_| self.plain).unwrap_or_else(|| {
+        let whole = 0..self.target.width as usize;
+        let spans: Vec<Span> = found.filter(|_| self.plain).unwrap_or_else(|| {
             (0..self.rows())
-                .filter(|n| !self.plain || drawn[of(*n)] != self.packed[of(*n)])
+                .map(|n| (n, whole.clone()))
+                .filter(|s| !self.plain || drawn[self.of(s)] != self.packed[self.of(s)])
                 .collect()
         });
+        let of: Vec<Range<usize>> = spans.iter().map(|s| self.of(s)).collect();
         let index = self.target.index;
         let split: Vec<(Vec<u8>, Vec<u8>)> = match self.parts.len() {
-            2 => rows.iter().map(|n| Target::split(&drawn[of(*n)])).collect(),
+            2 => of
+                .iter()
+                .map(|at| Target::split(&drawn[at.clone()]))
+                .collect(),
             _ => Vec::new(),
         };
         for (which, part) in self.parts.iter_mut().enumerate() {
-            let touched = merged(rows.iter().map(|n| part.rows.guest(*n)).collect());
+            let touched = spans.iter().map(|(n, at)| part.rows.guest(*n, at.clone()));
+            let touched = merged(touched.collect());
             let before: Vec<Vec<u8>> = touched
                 .iter()
                 .map(|r| part.span[r.clone()].to_vec())
                 .collect();
-            for (i, n) in rows.iter().enumerate() {
+            for (i, (n, at)) in spans.iter().enumerate() {
                 let from = match split.get(i) {
                     Some((colour, _)) if which == 0 => &colour[..],
                     Some((_, alpha)) => &alpha[..],
-                    None => &drawn[of(*n)],
+                    None => &drawn[of[i].clone()],
                 };
-                part.target.store_row(&part.rows, *n, from, &mut part.span);
+                part.target
+                    .store_row(&part.rows, *n, at.clone(), from, &mut part.span);
             }
             let address = part.target.address;
             let mut dropped = 0;
@@ -504,18 +527,18 @@ impl Kept {
             }
             self.plain = true;
         }
-        self.pack(rows.iter().copied());
+        self.pack(spans.iter().cloned());
         // Of a resolve, `drawn` is a copy.
         let mut rounded = Vec::new();
-        for n in &rows {
-            let (drawn, now) = (&mut drawn[of(*n)], &self.packed[of(*n)]);
+        for ((n, _), at) in spans.iter().zip(of) {
+            let (drawn, now) = (&mut drawn[at.clone()], &self.packed[at]);
             if drawn != now {
                 drawn.copy_from_slice(now);
                 rounded.push(*n);
             }
         }
         Ok(Stored {
-            changed: rows,
+            changed: spans.into_iter().map(|(n, _)| n).collect(),
             rounded,
         })
     }

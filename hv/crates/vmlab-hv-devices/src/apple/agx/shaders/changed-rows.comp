@@ -1,8 +1,8 @@
-// The rows of a render target that a job changed (card #3205): every word of
+// The texels of a render target that a job changed (card #3205): every word of
 // the attachment after the job, through a view of its bytes as unsigned words,
 // against the packed form before it (`Target::packed_size`). A texel that
 // differs goes into the packed form, which is that of the attachment after the
-// pass, and its row is flagged. Compiled with
+// pass, and each row gets the first and the last of them. Compiled with
 // `glslangValidator -V --target-env vulkan1.3 changed-rows.comp -o changed-rows.comp.spv`.
 #version 450
 #extension GL_EXT_buffer_reference : require
@@ -22,7 +22,9 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer Four {
 };
 layout(push_constant) uniform Pass {
     uvec2 held;
-    One flags;
+    // Of each row the texels from the first that differs to the end of the
+    // row, and those from its start through the last.
+    Two spans;
     uint width;
     // The rows of a layer.
     uint height;
@@ -30,32 +32,54 @@ layout(push_constant) uniform Pass {
     uint words;
 } pass;
 
-void main() {
-    uvec3 texel = gl_GlobalInvocationID;
-    if (texel.x >= pass.width || texel.y >= pass.height) {
-        return;
-    }
+shared bool changed[64];
+
+// Whether the texel is another than before, which it is no more after this.
+bool store(uvec3 texel) {
     uvec4 now = texelFetch(after, ivec3(texel), 0);
-    uint row = texel.z * pass.height + texel.y;
-    uint at = row * pass.width + texel.x;
+    uint at = (texel.z * pass.height + texel.y) * pass.width + texel.x;
     if (pass.words == 1) {
         One before = One(pass.held);
         if (before.at[at] == now.x) {
-            return;
+            return false;
         }
         before.at[at] = now.x;
     } else if (pass.words == 2) {
         Two before = Two(pass.held);
         if (before.at[at] == now.xy) {
-            return;
+            return false;
         }
         before.at[at] = now.xy;
     } else {
         Four before = Four(pass.held);
         if (before.at[at] == now) {
-            return;
+            return false;
         }
         before.at[at] = now;
     }
-    atomicOr(pass.flags.at[row], 1u);
+    return true;
+}
+
+void main() {
+    uvec3 texel = gl_GlobalInvocationID;
+    bool inside = texel.x < pass.width && texel.y < pass.height;
+    changed[gl_LocalInvocationIndex] = inside && store(texel);
+    barrier();
+    // One thread for each row of the group.
+    if (gl_LocalInvocationID.x != 0) {
+        return;
+    }
+    uint first = 8;
+    uint through = 0;
+    for (uint x = 0; x < 8; x++) {
+        if (changed[gl_LocalInvocationIndex + x]) {
+            first = min(first, x);
+            through = x + 1;
+        }
+    }
+    if (through != 0) {
+        uint row = texel.z * pass.height + texel.y;
+        atomicMax(pass.spans.at[row].x, pass.width - (texel.x + first));
+        atomicMax(pass.spans.at[row].y, texel.x + through);
+    }
 }

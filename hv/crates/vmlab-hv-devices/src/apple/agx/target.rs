@@ -1069,15 +1069,32 @@ pub struct Rows {
     /// where the row is one run of bytes.
     starts: Vec<usize>,
     columns: Vec<usize>,
-    /// The bytes from the start of a row through its last element.
-    len: usize,
+    element: usize,
 }
 
 impl Rows {
-    /// The bytes of the span among which those of row `n` are: a row of tiles
-    /// also holds those of the rows beside it.
-    pub fn guest(&self, n: usize) -> std::ops::Range<usize> {
-        self.starts[n]..self.starts[n] + self.len
+    /// The bytes of the span among which the elements `at` of row `n` are, one
+    /// or more: a row of tiles also holds those of the rows beside it.
+    pub fn guest(&self, n: usize, at: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        let start = self.starts[n];
+        start + self.offset(at.start)..start + self.offset(at.end - 1) + self.element
+    }
+
+    /// Where element `at` is from the start of its row. The elements of a row
+    /// follow one another in guest memory, in tiles too.
+    fn offset(&self, at: usize) -> usize {
+        match self.columns.is_empty() {
+            true => at * self.element,
+            false => self.columns[at],
+        }
+    }
+
+    /// The start of the elements `at` of row `n` in the span, and their columns.
+    fn part(&self, n: usize, at: std::ops::Range<usize>) -> (usize, &[usize]) {
+        match self.columns.is_empty() {
+            true => (self.starts[n] + at.start * self.element, &[]),
+            false => (self.starts[n], &self.columns[at]),
+        }
     }
 }
 
@@ -1836,7 +1853,7 @@ impl Target {
         let mut rows = Rows {
             starts: Vec::with_capacity(self.height as usize * self.view.layers as usize),
             columns: Vec::new(),
-            len: 0,
+            element: self.element(),
         };
         self.each_row(|_, guest, columns| {
             if rows.starts.is_empty() {
@@ -1844,31 +1861,39 @@ impl Target {
             }
             rows.starts.push(guest);
         });
-        let last = match rows.columns.last() {
-            Some(last) => *last,
-            None => (self.width as usize - 1) * self.element(),
-        };
-        rows.len = last + self.element();
         rows
     }
 
-    /// Row `n` of the packed form, into `row`, from the image's span: a row of
-    /// [`Target::load`].
-    pub fn load_row(&self, rows: &Rows, n: usize, guest: &[u8], row: &mut Vec<u8>) {
-        let element = self.element();
-        row.resize(self.width as usize * element, 0);
-        let guest = &guest[rows.starts[n]..];
-        miptree::gather_row(element as u32, guest, &rows.columns, row);
+    /// The elements `at` of row `n` of the packed form, into `row`, from the
+    /// image's span: a part of a row of [`Target::load`].
+    pub fn load_row(
+        &self,
+        rows: &Rows,
+        n: usize,
+        at: std::ops::Range<usize>,
+        guest: &[u8],
+        row: &mut Vec<u8>,
+    ) {
+        row.resize(at.len() * rows.element, 0);
+        let (start, columns) = rows.part(n, at);
+        miptree::gather_row(rows.element as u32, &guest[start..], columns, row);
         self.format.to_host(row);
     }
 
-    /// Put `packed`, row `n` of the packed form, into the image's span: a row
-    /// of [`Target::store`].
-    pub fn store_row(&self, rows: &Rows, n: usize, packed: &[u8], guest: &mut [u8]) {
+    /// Put `packed`, the elements `at` of row `n` of the packed form, into the
+    /// image's span: a part of a row of [`Target::store`].
+    pub fn store_row(
+        &self,
+        rows: &Rows,
+        n: usize,
+        at: std::ops::Range<usize>,
+        packed: &[u8],
+        guest: &mut [u8],
+    ) {
         let mut row = packed.to_vec();
         self.format.to_guest(&mut row);
-        let guest = &mut guest[rows.starts[n]..];
-        miptree::scatter_row(self.element() as u32, &row, &rows.columns, guest);
+        let (start, columns) = rows.part(n, at);
+        miptree::scatter_row(rows.element as u32, &row, columns, &mut guest[start..]);
     }
 
     /// The bytes of the metadata of the view's layers of a compressed

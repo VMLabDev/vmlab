@@ -2101,9 +2101,10 @@ struct TargetImages {
     attachment: Option<TargetImage>,
     /// The copy that a background program samples: the target before the job.
     before: Option<TargetImage>,
-    /// A flag for each row of the target that says whether the job changed it
-    /// ([`Gpu::find_rows`]).
-    flags: Allocation,
+    /// Two words for each row of the target ([`Gpu::find_rows`]): the texels
+    /// from the first that the job changed to the end of the row, and those
+    /// from its start through the last. Both are 0 where it changed none.
+    spans: Allocation,
 }
 
 impl TargetImages {
@@ -5658,8 +5659,8 @@ impl Gpu {
                 true => Some(TargetImages {
                     attachment: None,
                     before: None,
-                    flags: self
-                        .read_back_buffer(rows * 4)
+                    spans: self
+                        .read_back_buffer(rows * 8)
                         .inspect_err(|_| self.free(&held))?,
                 }),
             };
@@ -5675,7 +5676,7 @@ impl Gpu {
         unsafe {
             self.free(&buffers.held);
             if let Some(images) = &buffers.images {
-                self.free(&images.flags);
+                self.free(&images.spans);
                 for image in images.kept() {
                     self.destroy_target_image(image);
                 }
@@ -5726,10 +5727,15 @@ impl Gpu {
                 return s.kept.store(users, slot, drawn, None, counts).map(drop);
             };
             let rows = target.height as usize * target.view.layers as usize;
-            // SAFETY: the function's contract; the buffer maps a word for each
-            // row.
-            let flags = unsafe { std::slice::from_raw_parts(images.flags.map as *const u32, rows) };
-            let changed = (0..rows).filter(|n| flags[*n] != 0).collect();
+            // SAFETY: the function's contract; the buffer maps two words for
+            // each row.
+            let spans =
+                unsafe { std::slice::from_raw_parts(images.spans.map as *const [u32; 2], rows) };
+            let changed = (0..rows)
+                .zip(spans)
+                .filter(|(_, [_, through])| *through != 0)
+                .map(|(n, [from, through])| (n, (target.width - from) as usize..*through as usize))
+                .collect();
             let stored = s.kept.store(users, slot, drawn, Some(changed), counts)?;
             for (image, rows) in [
                 (&mut images.attachment, &stored.rounded),
@@ -6693,7 +6699,7 @@ impl Gpu {
         }
     }
 
-    /// Find the rows of the attachments `kept` that the pass changed (card
+    /// Find the texels of the attachments `kept` that the pass changed (card
     /// #3205): every word of each against its buffer, which then holds the
     /// attachment as a copy of all of it would leave it.
     ///
@@ -6709,13 +6715,13 @@ impl Gpu {
             targets.iter().zip(kept).filter_map(|(target, s)| {
                 let images = s.buffers.images.as_ref()?;
                 let raw = images.attachment.as_ref()?.raw.as_ref()?;
-                Some((target, &s.buffers.held, &images.flags, raw))
+                Some((target, &s.buffers.held, &images.spans, raw))
             })
         };
         // SAFETY: the function's contract; the buffers are the job's.
         unsafe {
-            for (_, _, flags, _) in passes() {
-                d.cmd_fill_buffer(cb, flags.buffer, 0, vk::WHOLE_SIZE, 0);
+            for (_, _, spans, _) in passes() {
+                d.cmd_fill_buffer(cb, spans.buffer, 0, vk::WHOLE_SIZE, 0);
             }
             // And the copy of the target out of the buffer before the draws.
             let before = vk::MemoryBarrier::default()
@@ -6735,13 +6741,13 @@ impl Gpu {
                 vk::ShaderStageFlags::COMPUTE,
             );
             d.cmd_bind_pipeline(cb, bind, self.rows_pipeline);
-            for (target, held, flags, raw) in passes() {
+            for (target, held, spans, raw) in passes() {
                 let (width, height, layers) = (target.width, target.height, target.view.layers);
                 let texels = width as usize * height as usize * layers as usize;
                 let words = (target.packed_size() / texels / 4) as u32;
                 let mut push = [0u8; ROWS_PUSH_BYTES];
                 push[..8].copy_from_slice(&held.address.to_le_bytes());
-                push[8..16].copy_from_slice(&flags.address.to_le_bytes());
+                push[8..16].copy_from_slice(&spans.address.to_le_bytes());
                 push[16..20].copy_from_slice(&width.to_le_bytes());
                 push[20..24].copy_from_slice(&height.to_le_bytes());
                 push[24..28].copy_from_slice(&words.to_le_bytes());

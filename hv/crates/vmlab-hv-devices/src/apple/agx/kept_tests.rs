@@ -608,7 +608,7 @@ fn large(format: Format) -> Target {
 }
 
 /// Card #3205: a job changes one byte, the last one of a row, and the device
-/// finds that row and no other: its bytes alone are stored. The test shader
+/// finds that texel and no other: its bytes alone are stored. The test shader
 /// draws the same picture each time, so only that byte is another after the
 /// job.
 #[test]
@@ -632,8 +632,7 @@ fn a_changed_last_byte_of_a_row_is_found() {
         let at = GuestAddress(phys(VA + last as u64));
         b.memory.write_obj(drawn[last] ^ 1, at).unwrap();
         let (counts, after) = b.draw(&target, 0x1122_3344);
-        let one = u64::from(stride);
-        assert_eq!((counts.found, counts.written), (1, one), "row {row}");
+        assert_eq!((counts.found, counts.written), (1, 4), "row {row}");
         assert!(after == drawn, "row {row} is in guest memory");
     }
 }
@@ -761,4 +760,34 @@ fn rows_that_guest_memory_rounds_are_loaded_again() {
     assert!(next.uploaded > 0, "the image kept what was drawn");
     let quiet = b.run(SLOT, &target, Program::Preserve);
     assert_eq!((quiet.uploaded, quiet.written), (0, 0));
+}
+
+/// Card #3205: a job changes two texels of some rows of a target that is wide:
+/// those texels and the ones between them are stored, and nothing else of the
+/// row, in the plain layout and in tiles.
+#[test]
+fn the_texels_between_the_first_and_the_last_changed_one_are_stored() {
+    let Some(mut b) = Bench::new() else { return };
+    let mut target = large(Format::Rgba8Unorm);
+    for layout in [Layout::Linear { stride: 512 * 4 }, Layout::GpuTiled] {
+        target.layout = layout;
+        let rows = target.rows();
+        let (_, drawn) = b.draw(&target, 0x1122_3344);
+        for (row, first, last) in [(0, 0, 0), (77, 100, 163), (78, 5, 511), (159, 511, 511)] {
+            for x in [first, last] {
+                let at = rows.guest(row, x..x + 1).start;
+                let to = GuestAddress(phys(VA + at as u64));
+                b.memory.write_obj(drawn[at] ^ 1, to).unwrap();
+            }
+            let (counts, after) = b.draw(&target, 0x1122_3344);
+            assert!(after == drawn, "{layout:?}: row {row} is in guest memory");
+            // In tiles the pages of the watch that change are stored whole.
+            let most = rows.guest(row, first..last + 1).len() as u64;
+            assert!(
+                (4..=most).contains(&counts.written),
+                "{layout:?}: row {row}: {} of {most}",
+                counts.written
+            );
+        }
+    }
 }
