@@ -48,6 +48,7 @@ use vmlab_hv_proto::machine::{
     Machine, MachineDescription, NicModel,
 };
 use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::exec::{Sharing, sharing_from_environment};
 use vmlab_hv_tcg_aarch64::sysreg::CpuModel;
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
@@ -1466,6 +1467,9 @@ pub fn assemble(
         let _ = lines[1].0.set(cpu_lines.fiq);
         vcpus.push(Arc::new(Mutex::new(vcpu)));
     }
+    if sharing_from_environment() == Sharing::All {
+        EmulatedVcpu::share_code(&vcpus, &bus);
+    }
 
     let virt = Arc::new(Virt {
         vcpus: vcpus.clone(),
@@ -1725,7 +1729,7 @@ impl Virt {
         }
         // The CPU is off: its thread is parked, and holds its backend for no
         // longer than that.
-        self.vcpus[id].lock().reset(self.start_state(id, entry, 0));
+        self.vcpus[id].lock().start(self.start_state(id, entry, 0));
         if let Some(apple) = &self.apple {
             apple.cores.start_core(id);
         }
@@ -1983,7 +1987,7 @@ impl Virt {
                 let target = usize::from(cpu);
                 self.vcpus[target]
                     .lock()
-                    .reset(self.start_state(target, entry, context));
+                    .start(self.start_state(target, entry, context));
                 powered[target] = true;
                 drop(powered);
                 shared.wake_parked();

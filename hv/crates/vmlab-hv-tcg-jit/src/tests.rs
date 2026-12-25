@@ -1826,6 +1826,7 @@ impl Looping {
                 frame,
                 tag,
                 key,
+                side_key: key,
                 page_offset: 0x100,
                 sites: true,
                 jumps: true,
@@ -3384,7 +3385,7 @@ fn a_register_call_takes_its_words_in_registers() {
                 dst: 10 + n,
                 a: 1 + n,
                 b: 7 + n % 2,
-                imm: 0,
+                imm: u64::MAX,
             });
         }
         let block = Block {
@@ -3408,6 +3409,120 @@ fn a_register_call_takes_its_words_in_registers() {
         let calls = if fits { (0, 0) } else { (0, 1) };
         assert_eq!((ran.thunk_calls, ran.direct_calls), calls, "fits: {fits}");
     }
+}
+
+/// `fold::<6>`, which leaves another value in every register that the System
+/// V convention lets a function change, as far as compiled code uses them.
+extern "sysv64" fn fold_and_clobber(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> Words {
+    let words = fold::<6>(a, b, c, d, e, f);
+    // SAFETY: it writes only the registers that it names.
+    unsafe {
+        std::arch::asm!(
+            "mov rcx, -2",
+            "mov rsi, -3",
+            "mov rdi, -4",
+            "mov r8, -5",
+            "mov r9, -6",
+            "mov r10, -7",
+            "mov r11, -8",
+            out("rcx") _,
+            out("rsi") _,
+            out("rdi") _,
+            out("r8") _,
+            out("r9") _,
+            out("r10") _,
+            out("r11") _,
+            options(nomem, nostack),
+        );
+    }
+    words
+}
+
+/// Card #3170: a register call with one result while nine words live in the
+/// nine registers of the pool, all of them read after it. Its arguments are
+/// any of these words in any order, so that they move between the argument
+/// registers in chains and in cycles, words of the state that no register
+/// holds, and constants. The function changes every register that it may.
+/// With the defect that one of RSI, RDI and R8 to R11 is not kept, some word
+/// is wrong.
+#[test]
+fn the_words_in_registers_live_across_a_register_call() {
+    const LIVE: u16 = 9;
+    let mut wrong = [0; 6];
+    let forgets = (0..6).map(crate::Defect::CallForgets);
+    for defect in std::iter::once(crate::Defect::None).chain(forgets) {
+        let mut jit = Jit::with_capacity(16 << 20).expect("a code region");
+        jit.seed_defect(defect);
+        SHARED.with_borrow_mut(|other| other.seed_defect(defect));
+        let mut random = Random(0x3170_0001);
+        for round in 0..400 {
+            // Words 1 to 9 are inputs, 10 to 18 the live words, 19 and 20
+            // inputs that only the call reads, 21 and 22 constants, 23 the
+            // result, 24 to 32 what is computed after the call.
+            let mut frame = vec![0u64; 33];
+            (frame[21], frame[22]) = (0x55, 0x1234_5678_9abc_def0);
+            let op = |code, dst, a, b| Op {
+                code,
+                aux: 0,
+                dst,
+                a,
+                b,
+                // The mask of the sum.
+                imm: u64::MAX,
+            };
+            let mut ops: Vec<Op> = (0..LIVE)
+                .map(|n| op(Code::Add, 10 + n, 1 + n, 1 + (n + 1) % LIVE))
+                .collect();
+            let reads: Vec<Slot> = (0..6)
+                .map(|_| match random.below(6) {
+                    0 => 19 + random.below(4) as Slot,
+                    _ => 10 + random.below(LIVE.into()) as Slot,
+                })
+                .collect();
+            ops.push(Op {
+                imm: 0,
+                ..op(Code::Call, 0, 0, 0)
+            });
+            ops.extend((0..LIVE).map(|n| op(Code::Add, 24 + n, 10 + n, 23)));
+            let block = Block {
+                ops,
+                generics: Vec::new(),
+                frame,
+                calls: vec![Effect {
+                    reads: reads.clone(),
+                    writes: vec![23],
+                    registers: Some(Registers {
+                        function: fold_and_clobber as RegisterFn as usize as u64,
+                        args: reads,
+                        results: vec![23],
+                    }),
+                    ..Effect::default()
+                }],
+                leaves: Vec::new(),
+                inputs: (0..LIVE)
+                    .map(|n| (word(1 + n), u32::from(n)))
+                    .chain([(word(19), 9), (word(20), 10)])
+                    .collect(),
+                outputs: (0..LIVE).map(|n| (n.into(), word(24 + n))).collect(),
+                memory: Memory::Thunk,
+                narrow: 0,
+            };
+            let slots: Vec<u128> = (0..11).map(|_| random.value().into()).collect();
+            let mut expected = slots.clone();
+            interpret(&block, &mut expected, &mut []);
+            let mut got = slots;
+            let (code, _, thunk_calls) = compiled(&mut jit, &block, &mut got, 10);
+            assert_eq!((code, thunk_calls), (DONE, 0));
+            match defect {
+                crate::Defect::CallForgets(place) => {
+                    wrong[usize::from(place)] += usize::from(got != expected);
+                }
+                _ => assert_eq!(got, expected, "round {round}: {:?}", block.calls[0].reads),
+            }
+        }
+    }
+    SHARED.with_borrow_mut(|other| other.seed_defect(crate::Defect::None));
+    assert!(wrong.iter().all(|count| *count > 300), "{wrong:?}");
 }
 
 /// `block` with the constant address of most of its loads and stores

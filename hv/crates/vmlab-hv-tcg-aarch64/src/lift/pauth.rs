@@ -303,8 +303,8 @@ pub fn hint(b: &mut Builder, record: Record) -> Option<Lifted> {
 /// each half come from the register slots that `State::refresh` copies them
 /// into (`slot::PAC_IA_LO` on), so the block needs no key for them, and the
 /// work is a pure function of these words (`helpers::pauth::in_words`), a
-/// helper call like any other: compiled code puts the words into the frame,
-/// and the function reads them there. Until card #3133 it was some fifty
+/// helper call whose words compiled code passes in registers (card #3170).
+/// Until card #3133 it was some fifty
 /// operations of the block at each place, a third of the compiled code of a
 /// macOS guest.
 fn inline(

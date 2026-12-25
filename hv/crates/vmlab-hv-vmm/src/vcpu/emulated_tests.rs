@@ -1570,18 +1570,25 @@ fn orr64(rd: u32, rn: u32, rm: u32, shift: u32) -> u32 {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_cpu_in_chained_code_runs_the_code_that_another_cpu_stored() {
-    run_stored_code(1);
+    run_stored_code(1, false);
 }
 
 /// The same with seven runners, the eight CPUs of macos-m1 (card #3131, I1).
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn seven_cpus_in_chained_code_run_the_code_that_another_cpu_stored() {
-    run_stored_code(7);
+    run_stored_code(7, false);
+}
+
+/// The same with one store of blocks for the eight CPUs (card #3145, I1).
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn seven_cpus_that_share_their_blocks_run_the_code_that_another_cpu_stored() {
+    run_stored_code(7, true);
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn run_stored_code(runners: usize) {
+fn run_stored_code(runners: usize, share: bool) {
     const WRITER: u64 = RAM + 0x10_0000;
     const RUNNER: u64 = RAM + 0x11_0000;
     const FUNCTION: u64 = RAM + 0x12_0000;
@@ -1633,6 +1640,10 @@ fn run_stored_code(runners: usize) {
             .unwrap();
     }
     let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(runners + 1));
+    let store = share.then(|| {
+        let mapping = vmlab_hv_tcg::Memory::host_mapping(&bus).unwrap();
+        vmlab_hv_tcg_aarch64::exec::SharedCode::new(64 << 20, runners + 1, mapping).unwrap()
+    });
     // A CPU that stops ends the other: the writer waits for an
     // acknowledgement that a runner that stopped does not give.
     let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1642,6 +1653,7 @@ fn run_stored_code(runners: usize) {
             let bus = bus.clone();
             let shootdown = shootdown.clone();
             let stopped = stopped.clone();
+            let store = store.clone();
             std::thread::spawn(move || {
                 let mut state = State::reset(start);
                 state.set_x(2, FUNCTION);
@@ -1655,6 +1667,9 @@ fn run_stored_code(runners: usize) {
                 cpu.set_jit_counting(true);
                 cpu.set_chaining(true).unwrap();
                 cpu.shootdown = Some((shootdown, id));
+                if let Some(store) = store {
+                    assert!(cpu.share_code(&store, id).unwrap());
+                }
                 let stop = loop {
                     if stopped.load(Ordering::SeqCst) {
                         break None;
@@ -1691,7 +1706,8 @@ fn run_stored_code(runners: usize) {
     for (stop, round, _, counts) in &results[1..] {
         assert_eq!((*stop, *round), (Some(0), rounds), "{counts:?}");
         // The loops ran as compiled code that chains.
-        assert!(counts.chained > rounds, "{counts:?}");
+        assert!(counts.chained + counts.jump_hits > rounds, "{counts:?}");
+        assert_eq!(counts.shared.on, share);
         // A store ends one page, and none of them the whole cache.
         if vmlab_hv_tcg_aarch64::exec::pages_from_environment() {
             assert_eq!(counts.epochs_whole, 0, "{counts:?}");
