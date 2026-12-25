@@ -10,6 +10,7 @@ pub mod artefact;
 pub mod asahi;
 pub mod bootstrap;
 pub mod build;
+pub mod build_manifest;
 pub mod catalog;
 pub mod cli;
 pub mod macos;
