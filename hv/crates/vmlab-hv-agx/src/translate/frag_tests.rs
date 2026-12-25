@@ -14,8 +14,8 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, Class, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, Stage,
-    translate,
+    Bindings, CfBinding, Class, Fold, Nearest, PointCoord, SLOT_POINT_COORD, SLOT_POS,
+    SLOT_PRIMITIVE_ID, Stage, translate,
 };
 
 /// `mov r4, u10`.
@@ -1142,6 +1142,121 @@ fn a_sample_of_unnormalised_coordinates_in_an_array_or_3d_is_over_the_size() {
     assert!(why.contains("views of two kinds"), "{why}");
     let why = run(&["3181400000630f0140000000"], true).unwrap_err();
     assert!(why.contains("divided coordinates"), "{why}");
+}
+
+/// G1182 (card #3196): the coordinates and the explicit level that the host is
+/// asked for by the sample `smpf` of `ts0` through `ss1` at
+/// `at` (`r0` to `r2`), where `nearest` names what is moved. The view is of
+/// 201 by 173 by 13, or of 13 layers.
+fn asked(smpf: &str, at: [u32; 3], nearest: Nearest) -> (Vec<f32>, Option<f32>) {
+    let load = |r: u8, v: u32| {
+        let b = v.to_le_bytes();
+        let d = 1 + 4 * r;
+        format!("62{d:02x}{:02x}{:02x}{:02x}{:02x}", b[0], b[1], b[2], b[3])
+    };
+    let [a, b, c] = [0, 1, 2].map(|i| load(i, at[usize::from(i)]));
+    let program = from_parts(&hex(&[&a, &b, &c, smpf, "8800"]), None).unwrap();
+    let b = Bindings {
+        textures: vec![(0, Class::Float)],
+        samples: 1,
+        nearest,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let sample = |s: &exec::Sample| {
+        if s.kind == exec::SampleKind::Size {
+            return [201, 173, 13, 0];
+        }
+        asked.borrow_mut().push((s.coord.clone(), s.lod));
+        [0; 4]
+    };
+    let env = exec::Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0; 64],
+        fetch: &|_, _, _, _| [0; 4],
+        read: &|_, _, _, _| [0; 4],
+        inputs: &exec::no_inputs,
+        sample: &sample,
+        vertex: [0; 2],
+        push: &[0; 16],
+        memory: &exec::no_memory,
+    };
+    exec::run(&t.spirv, &env).unwrap();
+    let mut asked = asked.into_inner();
+    assert_eq!(asked.len(), 1);
+    asked.pop().unwrap()
+}
+
+/// G1182 (card #3196): a sample through a nearest sampler is at the centre of
+/// the texel that the M1 takes, which is that of the product rounded to a
+/// 32-bit float. The coordinates and texels are measured on the Mac, and
+/// the exact product names the neighbour of each. An axis that is not
+/// named, the layer of an array and the samples the change leaves alone keep
+/// their coordinates.
+#[test]
+fn a_nearest_sample_is_at_the_centre_of_the_texel_of_the_m1() {
+    const PLAIN: &str = "3101400000620f01";
+    const ARRAY: &str = "3101400000630f01";
+    let nearest = |fold, axes| Nearest {
+        samplers: vec![(1, [fold; 3])],
+        textures: vec![(0, axes)],
+    };
+    let y = 0.3f32;
+    for (fold, rows) in [
+        (Fold::Edge, &[(0x3ebf_0b76, 75), (0x3f39_f343, 146)][..]),
+        (
+            Fold::Repeat,
+            &[
+                (0xc01d_4b25, 109),
+                (0xbfc8_98d6, 87),
+                (0xbe55_f85c, 159),
+                (0x3ebf_0b76, 75),
+                (0x3fdd_9ca8, 147),
+                (0x4032_4ef7, 158),
+            ],
+        ),
+        (
+            Fold::Mirror,
+            // The texel in the pair of pictures: 201 less one past the first
+            // is the last of the turned one.
+            &[
+                (0xc012_c93c, 401 - 58),
+                (0xbfc8_98d6, 87),
+                (0xbecb_c7f8, 401 - 79),
+                (0x3ebf_0b76, 75),
+                (0x3fc5_69b6, 401 - 91),
+                (0x4032_4ef7, 158),
+            ],
+        ),
+    ] {
+        for &(u, texel) in rows {
+            let at = [u, y.to_bits(), 3];
+            let (coord, level) = asked(PLAIN, at, nearest(fold, 1));
+            let centre = |t: u32| (t as f32 + 0.5) / 201.0;
+            assert_eq!(coord, [centre(texel), y], "{fold:?} {u:#x}");
+            assert_eq!(level, Some(0.0), "{fold:?} {u:#x}");
+            let (coord, _) = asked(ARRAY, at, nearest(fold, 1));
+            assert_eq!(coord, [centre(texel), y, 3.0], "{fold:?} {u:#x}");
+        }
+    }
+    let at = [0x3ebf_0b76, y.to_bits(), 0.5f32.to_bits()];
+    let plain = [f32::from_bits(at[0]), y];
+    let mut other = nearest(Fold::Edge, 1);
+    other.samplers[0].0 = 0;
+    for (what, n) in [
+        ("another sampler", other),
+        ("an axis of a power of two", nearest(Fold::Edge, 0)),
+        ("a wrap that is not measured", nearest(Fold::Unknown, 7)),
+        ("nothing", Nearest::default()),
+    ] {
+        assert_eq!(asked(PLAIN, at, n).0, plain, "{what}");
+    }
+    // A cube has directions, no places in texels.
+    let cube = asked("3101400000660f01", at, nearest(Fold::Edge, 7)).0;
+    assert_eq!(cube, at.map(f32::from_bits));
 }
 
 /// Card #2929 (GPU YC15): the draw of G41 has one sample at `auto_lod`

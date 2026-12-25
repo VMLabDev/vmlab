@@ -801,6 +801,21 @@ pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
     Some(null)
 }
 
+/// The axes of the first level of the view `t` whose size is not a power of
+/// two, a bit for each, x the lowest ([`vmlab_hv_agx::translate::Nearest`]).
+pub fn odd_axes(t: &Texture) -> u8 {
+    let level = |n: u32| (n >> t.first_level).max(1);
+    let depth = match t.dimension {
+        Dimension::D3 => level(t.shape.layers),
+        _ => 1,
+    };
+    [level(t.shape.width), level(t.shape.height), depth]
+        .iter()
+        .enumerate()
+        .map(|(axis, n)| u8::from(!n.is_power_of_two()) << axis)
+        .sum()
+}
+
 /// The host image of `t`, whose miptree is `tree`, for a program that
 /// samples it as `image`.
 pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImage, String> {

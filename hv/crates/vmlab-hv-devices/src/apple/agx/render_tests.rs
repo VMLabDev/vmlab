@@ -1732,6 +1732,81 @@ fn a_load_of_mesas_background_program_keeps_every_pixel() {
     check_targets_of(&scene, &[0], |x, y, _| pattern(x, y));
 }
 
+/// Card #3205: the copy of the target that a background program loads stays on
+/// the device too. Each job loads what the guest wrote before it, or what the
+/// job before left where the guest wrote nothing: here loads, and a clear.
+#[test]
+fn a_background_program_loads_what_changed_since_the_job_before() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "load");
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let watch = super::kept_tests::Watch::on(&scene.memory);
+    assert!(renderer.watch_slot().set(watch).is_ok());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.stays_from(0);
+    let start = GuestAddress(fuzzing::RAM);
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut ram, start).unwrap();
+    // The programs of the two jobs, on one page.
+    let programs = |scene: &Scene| {
+        let mut page = vec![0u8; uat::PAGE as usize];
+        let at = GuestAddress(more_phys(USC_PAGE));
+        scene.memory.read_slice(&mut page, at).unwrap();
+        page
+    };
+    let clear = programs(&guest_scene(PBE0, "r8g8b8a8_unorm", "clear"));
+    let load = programs(&scene);
+    let mut want = vec![[0u8; 4]; (WIDTH * HEIGHT) as usize];
+    let whole = u64::from(4 * WIDTH * HEIGHT);
+    // The rows that the guest writes before each job, the job, and the bytes
+    // that go into the attachment and the copy at least.
+    let jobs = [
+        (0..HEIGHT, &load, 2 * whole),
+        (0..0, &load, 0),
+        (3..4, &load, u64::from(2 * 4 * WIDTH)),
+        (0..0, &load, 0),
+        (0..0, &clear, 0),
+        // The attachment has the colour, and the copy takes it.
+        (0..0, &load, whole),
+        (60..HEIGHT, &load, u64::from(2 * 4 * WIDTH * (HEIGHT - 60))),
+        (0..0, &load, 0),
+    ];
+    for (job, (rows, program, least)) in jobs.into_iter().enumerate() {
+        for y in rows.clone() {
+            for x in 0..WIDTH {
+                want[(y * WIDTH + x) as usize] = [x as u8, y as u8 ^ 0x33, job as u8, 0x81];
+            }
+        }
+        // The queues as they were before the first job.
+        scene.memory.write_slice(&ram, start).unwrap();
+        write_pages(&scene, USC_PAGE, program);
+        for (y, row) in (0..).zip(want.chunks(WIDTH as usize)) {
+            write_pages(&scene, LINEAR + y * u64::from(STRIDE), row.as_flattened());
+        }
+        if program == &clear {
+            want.fill(COLOUR.map(|c| (c * 255.0).round() as u8));
+        }
+        let before = renderer.target_counts().unwrap();
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "job {job}: {notes:?}");
+        check_targets_of(&scene, &[0], |x, y, _| want[(y * WIDTH + x) as usize]);
+        let now = renderer.target_counts().unwrap();
+        // Both are made by the first job alone.
+        assert_eq!(now.images - before.images, if job == 0 { 2 } else { 0 });
+        // More only for the rows on the pages of the watch of those rows.
+        let page = match rows.len() {
+            0 => 0,
+            _ => u64::from(2 * 4 * WIDTH) * 2 * crate::WATCH_PAGE.div_ceil(u64::from(STRIDE)),
+        };
+        let uploaded = now.uploaded - before.uploaded;
+        assert!(
+            (least..=least + page).contains(&uploaded),
+            "job {job}: {uploaded} of {least}"
+        );
+    }
+}
+
 /// The linear target of [`guest_scene`] as `pattern` fills it.
 fn fill_linear(scene: &Scene, pattern: impl Fn(u32, u32) -> [u8; 4]) {
     let mut bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
@@ -10514,6 +10589,231 @@ fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
                     bytes[at].abs_diff(want) <= 1,
                     "{size:?}: pixel ({x}, {y}) is {}, want {want}",
                     bytes[at]
+                );
+            }
+        }
+    }
+}
+
+/// Where the nearest filter of the M1 takes a texel, measured on the Mac with
+/// the scenes `tie_wrap_*` of `hv/scripts/macos-m1-pictures` (card #3196):
+/// a wrap (its `Wrap S`), an axis (0 to 2) and its size, and coordinates as the
+/// bits of their floats with the texel of each. For all but the last two of
+/// a list (for the depth, all of `clamp`), the exact product names the
+/// neighbour.
+type NearestRows = (u64, usize, u32, &'static [(u32, u32)]);
+const NEAREST_OF_THE_M1: [NearestRows; 9] = [
+    (
+        0,
+        0,
+        201,
+        &[
+            (0x3ebf_0b76, 75),
+            (0x3f39_f343, 146),
+            (0xbfe9_b61a, 0),
+            (0x3fbf_ae7b, 200),
+        ],
+    ),
+    (
+        1,
+        0,
+        201,
+        &[
+            (0xc01d_4b25, 109),
+            (0xbfc8_98d6, 87),
+            (0xbe55_f85c, 159),
+            (0x3ebf_0b76, 75),
+            (0x4032_4ef7, 158),
+            (0xbfec_e53a, 30),
+            (0x3fc2_dd95, 104),
+        ],
+    ),
+    (
+        2,
+        0,
+        201,
+        &[
+            (0xc01e_e2b5, 96),
+            (0xbfc8_98d6, 87),
+            (0xbecb_c7f8, 79),
+            (0x3ebf_0b76, 75),
+            (0x3fc5_69b6, 91),
+            (0x4032_4ef7, 158),
+            (0xbfec_e543, 29),
+            (0x3fc5_69b2, 92),
+        ],
+    ),
+    (
+        0,
+        1,
+        173,
+        &[
+            (0x3e8e_0ecc, 48),
+            (0x3f0f_899e, 97),
+            (0xbfe9_cdab, 0),
+            (0x3fbf_a14b, 172),
+        ],
+    ),
+    (
+        1,
+        1,
+        173,
+        &[
+            (0xc011_6325, 126),
+            (0xbfb9_b603, 95),
+            (0xbe55_1634, 137),
+            (0x3e8e_0ecc, 48),
+            (0x3fe9_cdb0, 143),
+            (0x402f_5a44, 128),
+            (0x3fc2_96f0, 90),
+        ],
+    ),
+    (
+        2,
+        1,
+        173,
+        &[
+            (0xc02c_64a0, 119),
+            (0xbfb9_b603, 95),
+            (0xbec9_3fa5, 67),
+            (0x3e8e_0ecc, 48),
+            (0x3fbc_aba7, 90),
+            (0x402f_5a44, 128),
+            (0x3fc5_8c94, 78),
+        ],
+    ),
+    (
+        0,
+        2,
+        13,
+        &[(0xbf44_ec52, 0), (0x3f31_3b18, 9), (0x400e_c4e9, 12)],
+    ),
+    (
+        1,
+        2,
+        13,
+        &[
+            (0xbe1d_89d9, 11),
+            (0xb300_0000, 0),
+            (0xbfec_4ec9, 1),
+            (0x3fbb_13b8, 6),
+        ],
+    ),
+    (
+        2,
+        2,
+        13,
+        &[
+            (0xc018_9d8a, 4),
+            (0xbec4_ec51, 4),
+            (0x3fe2_7627, 2),
+            (0xbfec_4ecb, 1),
+            (0x3fc4_ec49, 6),
+        ],
+    ),
+];
+
+/// G1182 (card #3196) on a device: the nearest filter takes the texel of the
+/// M1 at the border of two, for each wrap, in a 2D picture, a layer of an array
+/// and a 3D picture. A quad of 2 by 2 pixels samples at one coordinate,
+/// which the uniforms `u12` to `u14` hold, that the preamble loads from 48 on
+/// in the set: `mov r2, u12`, `mov r3, u13`, `mov r4, u14` and Mesa's `smpf` of
+/// `ts0` through `ss1` at `auto_lod`. The picture is as long as the axis asks and 3 wide on the others, and a texel
+/// is its place on that axis.
+#[test]
+fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Miptree, Shape};
+    use super::texture::{Dimension, encode_texture};
+    for (dim, layer) in [(2u8, 0u32), (3, 1), (5, 0)] {
+        for (wrap, axis, n, rows) in NEAREST_OF_THE_M1 {
+            if (axis == 2) != (dim == 5) {
+                continue;
+            }
+            let mut size = [3, 3, 1];
+            size[axis] = n;
+            let layers = if dim == 3 { 2 } else { size[2] };
+            let base = lod_texture(2);
+            let t = super::texture::Texture {
+                dimension: match dim {
+                    2 => Dimension::D2,
+                    3 => Dimension::D2Array,
+                    _ => Dimension::D3,
+                },
+                last_level: 0,
+                shape: Shape {
+                    element: Element::pixel(1),
+                    width: size[0],
+                    height: size[1],
+                    layers,
+                    mipmapped: false,
+                    ..base.shape
+                },
+                ..base
+            };
+            let tree = Miptree::new(t.shape).unwrap();
+            // A layer the sample does not name is 255.
+            let host: Vec<u8> = (0..size[0] * size[1] * layers)
+                .map(|i| {
+                    let at = [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])];
+                    if dim == 3 && at[2] != layer {
+                        255
+                    } else {
+                        at[axis] as u8
+                    }
+                })
+                .collect();
+            let mut texels = vec![0u8; tree.size as usize];
+            tree.to_guest(&host, &mut texels);
+            let sampler = by_name("Sampler").pack(&[
+                ("Maximum LOD", 15 * 64),
+                ("Maximum anisotropy", 1),
+                ("Wrap S", wrap),
+                ("Wrap T", wrap),
+                ("Wrap R", wrap),
+            ]);
+            let code = [
+                &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+                &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+                &[0x7e, 0x11, 0x9c, 0x09, 0x80, 0x00],
+                &[0x31, 0x11, 0x04, 0x00, 0x00, 0x60 | dim, 0x0f, 0x01],
+                &[0x38, 0x00],
+            ]
+            .concat();
+            assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+            // An array does with a coordinate what one picture does.
+            let count = if dim == 3 { 2 } else { rows.len() };
+            for &(u, texel) in &rows[..count] {
+                let mut at = [0.5f32.to_bits(); 3];
+                at[axis] = u;
+                if dim == 3 {
+                    at[2] = layer;
+                }
+                let at: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let scene = lod_scene(2, 0.0, 0);
+                for (va, bytes) in [
+                    (MS_TEXELS, &texels),
+                    (PICK_SET, &encode_texture(&t)),
+                    (PICK_SET + 24, &sampler),
+                    (PICK_SET + 48, &at),
+                    (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+                ] {
+                    scene
+                        .memory
+                        .write_slice(bytes, GuestAddress(more_phys(va)))
+                        .unwrap();
+                }
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+                assert!(notes.is_empty(), "dim {dim}: {notes:?}");
+                assert_eq!(
+                    u32::from(read(&scene, LINEAR, 1)[0]),
+                    texel,
+                    "dim {dim}, axis {axis} of {n}, wrap {wrap}: {} ({u:#010x})",
+                    f32::from_bits(u)
                 );
             }
         }

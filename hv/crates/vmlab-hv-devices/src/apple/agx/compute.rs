@@ -573,6 +573,14 @@ fn translate_kernel(
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
     let extended = draw::extended(kernel.launch.counts.samplers);
+    let samplers = draw::program_samplers(
+        users,
+        job.vm_slot,
+        &kernel.list,
+        &slots,
+        extended,
+        &kernel.program,
+    );
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
         local_bytes,
@@ -585,14 +593,8 @@ fn translate_kernel(
         bound_samplers: draw::bound_samplers(&kernel.list),
         // G523 (card #3046): the module divides the coordinates of these
         // where the view asks for it, as a draw's shader does.
-        pixel_samplers: draw::pixel_samplers(
-            users,
-            job.vm_slot,
-            &kernel.list,
-            &slots,
-            extended,
-            &kernel.program,
-        ),
+        pixel_samplers: draw::pixel_samplers(&samplers),
+        nearest: draw::nearest(&samplers, &slots, &kernel.program),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
