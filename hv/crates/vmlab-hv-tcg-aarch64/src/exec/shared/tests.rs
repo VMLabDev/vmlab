@@ -203,14 +203,19 @@ impl Machine {
 
     /// The CPU `id`, which starts at `BASE`.
     fn cpu(&self, id: usize) -> Cpu<Common> {
-        let mut cpu = self.private_cpu(id);
+        self.cpu_of(id, State::reset(BASE))
+    }
+
+    /// The CPU `id` with `state`.
+    fn cpu_of(&self, id: usize, state: State) -> Cpu<Common> {
+        let mut cpu = self.private_cpu(id, state);
         assert!(cpu.share_code(&self.store, id).unwrap());
         cpu
     }
 
     /// The same with a cache of its own.
-    fn private_cpu(&self, id: usize) -> Cpu<Common> {
-        let mut cpu = Cpu::new(self.memory.handle(), State::reset(BASE));
+    fn private_cpu(&self, id: usize, state: State) -> Cpu<Common> {
+        let mut cpu = Cpu::new(self.memory.handle(), state);
         cpu.set_jit(true).unwrap();
         cpu.set_jit_counting(true);
         cpu.set_superblocks(false);
@@ -637,7 +642,7 @@ fn a_mixed_block_runs_once_and_the_new_code_after_an_isb() {
         let machine = two_calls();
         let cpu = |id| match shared {
             true => machine.cpu(id),
-            false => machine.private_cpu(id),
+            false => machine.private_cpu(id, State::reset(BASE)),
         };
         let (mut first, mut second) = (cpu(0), cpu(1));
         lock(&machine.memory.ram).strike = Some((FUNCTION, FUNCTION, function(2).to_vec()));
@@ -993,4 +998,38 @@ fn cpus_of_two_classes_have_blocks_of_their_own() {
     // Four blocks, and one that joins all of them.
     assert_eq!(machine.records(), 5);
     assert_eq!(cpus[1].jit_counts().shared.published, 1);
+}
+
+/// Card #3170: a pointer is signed and checked by a call that names no block
+/// and no CPU, so the code that one CPU compiled gives another one the same,
+/// with a key of its own.
+#[test]
+fn a_cpu_signs_and_checks_with_the_code_that_another_compiled() {
+    use crate::helpers::pauth::{self, Key, Operation};
+    use crate::sysreg::{self, APPLE_M1_ICESTORM, reg};
+    const POINTER: u64 = 0x0000_7000_1234_5678;
+    // pacia x16, x17 ; mov x1, x16 ; autia x16, x17 ; b .
+    let machine = Machine::new(2, &[0xdac1_0230, 0xaa10_03e1, 0xdac1_1230, 0x1400_0000]);
+    let mut published = Vec::new();
+    for id in 0..2 {
+        let mut cpu = machine.cpu_of(id, State::reset_as(BASE, &APPLE_M1_ICESTORM));
+        let regs = &mut cpu.state.system.regs;
+        regs[sysreg::index("APIAKeyLo_EL1")] = 0x1111 << (8 * id);
+        regs[sysreg::index("APIAKeyHi_EL1")] = 0x2222;
+        regs[reg::SCTLR_EL1] |= 1 << 31;
+        regs[reg::TCR_EL1] = 16 | 16 << 16;
+        cpu.state.refresh();
+        cpu.state.set_x(16, POINTER);
+        cpu.state.set_x(17, 0x77);
+        let (signed, _) = pauth::run(&cpu.state, Operation::Add, Key::Ia, POINTER, 0x77);
+        assert_ne!(signed, POINTER);
+        let stop = cpu.run(100);
+        assert!(matches!(stop, Stop::Budget), "{stop:?}");
+        assert_eq!(cpu.state.pc(), BASE + 12);
+        assert_eq!((cpu.state.x(1), cpu.state.x(16)), (signed, POINTER), "{id}");
+        let counts = cpu.jit_counts();
+        assert!(counts.compiled_runs > 0 && counts.refused == 0, "{id}");
+        published.push(counts.shared.published);
+    }
+    assert!(published[0] > 0 && published[1] == 0, "{published:?}");
 }
