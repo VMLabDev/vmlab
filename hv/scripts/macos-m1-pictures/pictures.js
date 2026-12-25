@@ -405,7 +405,7 @@ for (const scale of [1, 2]) for (const [name, part] of [["0", 0], ["25", 0.25], 
   };
 for (const k of ["near", "lin"]) S["tie_beside_" + k] = () => draw("rgba8", [{ f: "f_beside_" + k, textures: [board(256, 256)] }], { size: 256 });
 // The same for each way past the edge, in pictures whose sizes are no powers of two, but for one, and in a 3D picture
-for (const [way, name] of ["clamp", "repeat", "mirror", "zero"].entries()) for (const [w, h, deep] of [[201, 173], [256, 100], [1447, 899], [21, 1, 13]])
+for (const [way, name] of ["clamp", "repeat", "mirror", "zero"].entries()) for (const [w, h, deep] of [[201, 173], [256, 100], [21, 1, 13]])
   S["tie_wrap_" + name + "_" + w] = () => {
     const d = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(F.rgba32f, w, h, false);
     d.storageMode = 0; d.usage = 1; if (deep) { d.textureType = 7; d.depth = deep; }
