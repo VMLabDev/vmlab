@@ -336,6 +336,11 @@ pub(super) struct Compiled {
     /// CPU with a cache of its own: a record that is shared never changes.
     pub watch: Option<u32>,
     pub class: u32,
+    /// In such a store: the part of the region that the code of the block is
+    /// in, and that the record goes with (macos-m1 card #3146). `epoch` is
+    /// then the number of the block among those that went into parts used
+    /// before, or 0 (`shared::Member::take`).
+    pub part: u32,
     pub instructions: u32,
     /// The runs of the compiled code that K3 checked.
     pub checks: u32,
@@ -543,6 +548,7 @@ impl BlockBox {
             stamp: None,
             watch: None,
             class: 0,
+            part: shared::NO_PART,
             instructions: lifted.instructions,
             checks: 0,
             terminal: lifted.terminal,
