@@ -274,6 +274,7 @@ use vmlab_hv_proto::machine::{
     MachineDescription, Nic, NicAttachment, NicModel, PciAddress, RenderDevice,
 };
 use vmlab_hv_tcg_aarch64::State;
+use vmlab_hv_tcg_aarch64::exec::{Sharing, sharing_from_environment};
 use vmlab_hv_tcg_aarch64::timer::Clock;
 
 use crate::background::Background;
@@ -5371,6 +5372,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 id,
             }));
         }
+    }
+    if model == cpu::Model::AppleM1 && sharing_from_environment() != Sharing::Off {
+        EmulatedVcpu::share_code(&vcpus, &bus);
     }
 
     // What a snapshot keeps besides the CPUs, the clock and RAM (card Z5):
