@@ -510,6 +510,10 @@ fn lap(from: &mut Instant, part: &mut Duration) {
 /// The most kernel pipelines the renderer keeps (GR8, GD7).
 pub const MAX_KERNEL_PIPELINES: usize = 64;
 
+/// A build of a kernel's pipeline that takes longer gets a line at WARN with
+/// its size (card #3180): the thread that made the call stands for that time.
+pub const SLOW_BUILD: Duration = Duration::from_millis(250);
+
 /// The most pages of a context that the fallback of GD4 copies for a compute
 /// job (GR8): 64 MiB.
 pub const MAX_COPY_PAGES: usize = 4096;
@@ -770,8 +774,18 @@ impl<'a> Dispatches<'a> {
                 _ => 0,
             },
         };
+        let started = Instant::now();
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
+        let took = started.elapsed();
+        if took > SLOW_BUILD {
+            log::warn!(
+                "apple/agx: the host's pipeline of the kernel of the launch at {:#x} took {} ms: {} words of SPIR-V",
+                dispatch.at,
+                took.as_millis(),
+                dispatch.spirv.len()
+            );
+        }
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
     }

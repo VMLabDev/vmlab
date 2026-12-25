@@ -194,9 +194,7 @@ impl Tx<'_> {
         }
         let unit = stride * size;
         let offset = match index.kind {
-            Kind::Imm => self
-                .m
-                .constant_u32((index.value as u32).wrapping_mul(unit)),
+            Kind::Imm => self.m.constant_u32((index.value as u32).wrapping_mul(unit)),
             Kind::Reg if ins.modifier("index_zx") == Some(1) => {
                 let v = self.read(&index, 0, false).ok_or("index")?;
                 let unit = self.m.constant_u32(unit);
