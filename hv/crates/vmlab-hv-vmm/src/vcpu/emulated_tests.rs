@@ -705,7 +705,7 @@ fn a_cpu_store_into_a_texture_drops_its_cached_image() {
     let image = cache
         .get_or_convert(&*watch, key, &ranges, || read(&memory))
         .unwrap();
-    assert!(image.iter().all(|&b| b == 1));
+    assert!(image.host.iter().all(|&b| b == 1));
     // A store next to the texture, and a lookup: kept.
     bus.write(TEXTURE + LEN as u64, &[9; 8]).unwrap();
     cache
@@ -716,7 +716,7 @@ fn a_cpu_store_into_a_texture_drops_its_cached_image() {
     let image = cache
         .get_or_convert(&*watch, key, &ranges, || read(&memory))
         .unwrap();
-    assert_eq!(image[0x1800..0x1808], [2; 8]);
+    assert_eq!(image.host[0x1800..0x1808], [2; 8]);
     assert_eq!(cache.counts().written, 1);
     assert_eq!(cache.counts().conversions, 2);
     // Armed again by that conversion: a store into the first page drops it.
