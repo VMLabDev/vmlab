@@ -339,6 +339,45 @@ fn every_form_signs_checks_and_strips_inline_as_the_helper_does() {
     assert!(compiled > 0, "no block ran as compiled code");
 }
 
+/// Card #3170: X0 to X15 are computed before three forms that sign and
+/// check, and read after them, so that their values live in the registers of
+/// the host across the calls. Each gives what the interpreter gives.
+#[test]
+fn the_registers_of_the_guest_live_across_the_calls() {
+    // add xd, xn, xm
+    let add = |d: u32, n: u32, m: u32| 0x8b00_0000 | m << 16 | n << 5 | d;
+    let mut words: Vec<u32> = (0..16).map(|n| add(n, n, (n + 1) % 16)).collect();
+    // PACIA X16, X17 ; PACDB X30, SP ; AUTIA X16, X17
+    words.extend([0xdac1_0230, 0xdac1_0ffe, 0xdac1_1230]);
+    words.extend((0..16).map(|n| add(n, n, (n + 3) % 16)));
+    words.push(HALT);
+    let mut random = Random(0x3170);
+    let mut compiled = 0;
+    for round in 0..200 {
+        let seed = random.0;
+        let values: [u64; 16] = std::array::from_fn(|_| random.next());
+        let run = |mode| {
+            let mut cpu = machine(&mut Random(seed), 1, false, &words, mode);
+            for (n, value) in values.iter().enumerate() {
+                cpu.state.set_x(n as u32, *value);
+            }
+            let stop = cpu.run(100);
+            assert!(matches!(stop, Stop::Budget), "{round} {mode:?}: {stop:?}");
+            let runs = cpu.jit_counts().compiled_runs;
+            let mut x: Vec<u64> = (0..31).map(|n| cpu.state.x(n)).collect();
+            x.push(cpu.state.sp());
+            (x, runs)
+        };
+        let want = run(Mode::Interpreter).0;
+        for mode in [Mode::Jit, Mode::Checked] {
+            let (got, runs) = run(mode);
+            assert_eq!(got, want, "round {round} {mode:?} seed {seed:#x}");
+            compiled += runs;
+        }
+    }
+    assert!(compiled > 0, "no block ran as compiled code");
+}
+
 #[test]
 fn a_sign_and_a_check_round_trip_and_another_modifier_fails() {
     for mode in [Mode::Interpreter, Mode::Jit, Mode::Checked] {
