@@ -615,7 +615,7 @@ impl EmulatedVcpu {
         if jit.shared.on {
             let shared = &jit.shared;
             log::info!(
-                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; {} MiB of records, {} of {} parts free, {} wait for a vCPU, {} dropped; dropped by this one: {}; waits for a free part: {}; {} serializing instructions",
+                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; {} MiB of records, {} of {} parts free, {} wait for a vCPU, {} dropped; dropped by this one: {}; waits for a free part: {}; {} serializing instructions; links: {} made and {} put off by this one, {} cut with their part, {} serializing calls for all",
                 self.id,
                 shared.lookups,
                 shared.published,
@@ -631,6 +631,10 @@ impl EmulatedVcpu {
                 shared.cuts,
                 shared.stops,
                 shared.serialized,
+                jit.links,
+                shared.links_put_off,
+                shared.links_cut,
+                shared.synced,
             );
         }
         if self.wfe.waits > 0 {
