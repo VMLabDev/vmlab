@@ -639,6 +639,12 @@ impl VulkanRenderer {
         }
     }
 
+    /// The time to build a kernel of `spirv` on the open device.
+    #[cfg(test)]
+    pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
+        self.gpu.as_ref().unwrap().time_of_build(spirv).unwrap()
+    }
+
     /// Refuse the next `count` new images of kernels as a host with no memory
     /// for them does; how many of those asked for before were not refused yet.
     #[cfg(test)]

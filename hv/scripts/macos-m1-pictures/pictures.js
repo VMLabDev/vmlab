@@ -173,6 +173,13 @@ kernel void k_group(texture2d<half, access::write> o [[texture(0)]], threadgroup
     uint l [[thread_index_in_threadgroup]]) {
   g[l] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((g[l] + g[l ^ 7] + g[l ^ 56] + g[l ^ 63]) * 0.25h, p);
 }
+// The same with a register as the index of the stores and loads (card #3180). The load at the index named far is past the group's memory and reads 0. An
+// index read as signed takes it from the first half, and an index with another stride takes other places
+kernel void k_index(texture2d<half, access::write> o [[texture(0)]], threadgroup half4 *g [[threadgroup(0)]], uint2 p [[thread_position_in_grid]],
+    uint l [[thread_index_in_threadgroup]], uint2 n [[threads_per_threadgroup]]) {
+  threadgroup half4 *h = g + n.x * n.y; ushort i = ushort(l), j = ushort(l ^ 21), far = ushort(l + 65472);
+  g[i] = 1.0h - wave(p); h[j] = wave(p); threadgroup_barrier(mem_flags::mem_threadgroup); o.write((h[i] + h[ushort(i ^ 7)]) * 0.5h + h[far], p);
+}
 // A kernel whose group fills a block of pixels in tile memory, and one thread writes the whole block into the picture
 struct Cell { half4 c; };
 kernel void k_block(texture2d<half, access::write> o [[texture(0)]], imageblock<Cell> b, uint2 p [[thread_position_in_grid]],
@@ -394,6 +401,7 @@ S.kernel_blur = () => {
   commands(c => { pass(c, [[t, "rgba16f"]], [{ v: "v_inset", f: "f_quads" }]); compute(c, "k_blur", [t, o]); }); return read(o, "rgba16f", 64, 64);
 };
 S.kernel_group = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_group", [t], { group: 512 })); return read(t, "rgba16f", 64, 64); };
+S.kernel_index = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_index", [t], { group: 1024 })); return read(t, "rgba16f", 64, 64); };
 for (const f of ["rgba16f", "rgba8"]) for (const g of [[32, 32], [32, 16], [16, 32], [16, 16], [16, 8], [8, 16], [8, 8], [4, 4]])
   S["kernel_block_" + g.join("x") + "_" + f] = () => { const t = shared(f, 64); commands(c => compute(c, "k_block", [t], { block: g })); return read(t, f, 64, 64); };
 for (const k of ["center", "centroid", "sample"].flatMap(p => [p + "_perspective", p + "_no_perspective"]).concat("flat")) for (const n of [1, 4])
