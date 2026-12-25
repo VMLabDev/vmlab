@@ -53,7 +53,7 @@
 use std::sync::Arc;
 
 use crate::apple::afk::{Afk, AfkState, Service};
-use crate::apple::agx::thread::RenderThread;
+use crate::apple::agx::thread::{RenderThread, WAKE_WAIT};
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
@@ -447,9 +447,11 @@ impl Asc {
     pub fn render_on_a_thread(asc: &Arc<parking_lot::Mutex<Asc>>) -> std::io::Result<()> {
         let gpu = Arc::downgrade(asc);
         let thread = RenderThread::start(move || {
-            if let Some(gpu) = gpu.upgrade() {
-                gpu.lock().poll_firmware();
-            }
+            let Some(gpu) = gpu.upgrade() else {
+                return true;
+            };
+            let free = gpu.try_lock_for(WAKE_WAIT);
+            free.map(|mut gpu| gpu.poll_firmware()).is_some()
         })?;
         if let Some(firmware) = asc.lock().agx_function() {
             firmware.set_thread(thread);

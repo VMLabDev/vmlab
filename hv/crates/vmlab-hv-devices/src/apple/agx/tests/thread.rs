@@ -392,6 +392,68 @@ fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
     );
 }
 
+/// A call that waits for all ready jobs starts the next one itself, while it
+/// holds the lock that the thread's waker needs. In a boot of macOS 13.5 the
+/// two waited for each other for ever (stop G1164, card #3182).
+#[test]
+fn a_call_that_waits_for_two_jobs_ends_both() {
+    let t = beside(nothing());
+    t.vertex_flies();
+    t.kick(pipe::FRAGMENT, 2);
+    let (done, over) = channel();
+    let gpu = t.gpu.clone();
+    // Not a scoped thread: in a failure it never ends.
+    std::thread::spawn(move || {
+        send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+        let _ = done.send(());
+    });
+    eventually("the call has the lock", || t.gpu.is_locked());
+    t.end_job();
+    let entered = t.entered.lock().unwrap();
+    let second = entered.recv_timeout(Duration::from_secs(5));
+    assert_eq!(second.expect("the second job starts").pipe, pipe::FRAGMENT);
+    t.end_job();
+    over.recv_timeout(Duration::from_secs(5))
+        .expect("the call ends after both jobs");
+}
+
+/// The same at the thread alone: with a waker that never gets the lock, each
+/// job that is sent still runs, and the thread ends when it is dropped.
+#[test]
+fn a_waker_that_never_gets_the_lock_holds_up_no_job() {
+    use crate::apple::agx::thread::{Hardware, RenderThread};
+    let (entered, _jobs) = channel();
+    let (release, released) = channel();
+    let mut hardware = Hardware {
+        renderer: Box::new(Stepped {
+            entered,
+            release: released,
+            end: nothing(),
+        }),
+        users: UserVm::new(Scene::new().memory.clone(), fuzzing::TTBS),
+    };
+    let job = Job {
+        pipe: pipe::VERTEX,
+        command: 0,
+        vm_slot: 0,
+        stream: 0,
+        usc_base: 0,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let thread = RenderThread::start(|| false).unwrap();
+    for _ in 0..3 {
+        release.send(Ok(())).unwrap();
+        thread.fly(job.clone(), hardware);
+        let landed = thread.wait();
+        assert!(landed.result.is_ok());
+        hardware = landed.hardware;
+    }
+}
+
 /// A pause waits for the job that runs, whose end is there when it returns.
 /// The next job starts when the machine runs again, whatever polls the GPU.
 #[test]

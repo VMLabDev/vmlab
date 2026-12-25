@@ -11,15 +11,25 @@
 //!
 //! While a job is in the air the firmware has no renderer and no
 //! translations, so nothing beside the thread can use them.
+//!
+//! The waker needs the lock of the ASC, and a call that holds it can wait for
+//! jobs ([`super::Firmware::drain`]): it takes the result of the job by itself,
+//! gives the thread the next one and waits for that. So the thread never waits
+//! for the lock while a job waits for the thread (stop G1164).
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use super::queue::{Job, RenderError, Renderer};
 use super::uat::UserVm;
 
 /// The name of the thread, which the line of a long job gives.
 pub const NAME: &str = "agx-render";
+
+/// How long a waker waits for the lock of the ASC before the thread looks for
+/// a next job.
+pub const WAKE_WAIT: Duration = Duration::from_micros(200);
 
 /// What runs a job: the renderer, and the user contexts' translations.
 pub struct Hardware {
@@ -41,19 +51,31 @@ pub struct RenderThread {
 }
 
 impl RenderThread {
-    /// Start the thread, which calls `wake` after each job.
-    pub fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+    /// Start the thread, which calls `wake` after each job until it says
+    /// `true`: the firmware was told. It says `false` after [`WAKE_WAIT`] when
+    /// another call has the firmware.
+    pub fn start(wake: impl Fn() -> bool + Send + 'static) -> std::io::Result<Self> {
         let (jobs, taken) = channel::<(Job, Hardware)>();
         let (done, landed) = channel();
         let thread = std::thread::Builder::new()
             .name(NAME.into())
             .spawn(move || {
-                for (job, mut hardware) in taken {
+                let mut next = taken.recv().ok();
+                while let Some((job, mut hardware)) = next {
                     let result = hardware.renderer.run(&job, &mut hardware.users);
                     if done.send(Landed { hardware, result }).is_err() {
                         return;
                     }
-                    wake();
+                    next = loop {
+                        // A next job is here: whoever sent it had the hardware
+                        // back, so it knows that this one is done.
+                        match taken.try_recv() {
+                            Ok(job) => break Some(job),
+                            Err(TryRecvError::Disconnected) => return,
+                            Err(TryRecvError::Empty) if wake() => break taken.recv().ok(),
+                            Err(TryRecvError::Empty) => {}
+                        }
+                    };
                 }
             })?;
         Ok(Self {
