@@ -371,9 +371,8 @@ impl Tx<'_> {
     /// varyings that the word at UVS index `at` holds (G464,
     /// [`super::Bindings::uvs_halves`]).
     fn half_varyings(&self, at: u32) -> Option<(u32, u32)> {
-        let (first, count) = self.bindings.uvs_halves?;
-        let k = 2 * at.checked_sub(first)?;
-        (k < count).then(|| (self.bindings.uvs_outputs + k, (count - k).min(2)))
+        let (k, count) = self.bindings.uvs_halves?.of_word(at)?;
+        Some((self.bindings.uvs_outputs + k, count))
     }
 
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {

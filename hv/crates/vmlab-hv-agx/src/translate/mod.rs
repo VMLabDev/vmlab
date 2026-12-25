@@ -102,7 +102,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
-pub use places::Places;
+pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
@@ -312,12 +312,11 @@ pub struct Bindings {
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
     pub uvs_outputs: u32,
-    /// G464 (card #3027): the 16-bit varyings of the draw, as the UVS index
-    /// of the first word that holds them and their count. A word of the UVS
-    /// holds two, the first in its low half. Varying `k` is the host's output
+    /// G464 (card #3027): the 16-bit varyings of the draw, two in a word of
+    /// the UVS. Varying `k` of them is the host's output
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
-    pub uvs_halves: Option<(u32, u32)>,
+    pub uvs_halves: Option<Halves>,
     /// G1181 (card #3195): the places of the words of a draw whose locations
     /// would hold two kinds of interpolation, the same in both programs;
     /// `None` for [`uvs_place`]. A word with no place here is not an output

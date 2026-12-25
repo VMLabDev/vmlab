@@ -219,6 +219,7 @@ fn coefficient_source_2_binds_the_point_coordinate() {
 #[test]
 fn slots_after_the_32_bit_ones_are_16_bit_varyings() {
     use super::draw::{cf_bindings_of, place_half_varyings};
+    use vmlab_hv_agx::translate::Halves;
     // The position's w, two 32-bit components at slot 1 and four halves at 3.
     let mut raw = vec![0u8; 4];
     raw.extend(cf_entry(0, 0, 0, 1, 0x3));
@@ -226,7 +227,11 @@ fn slots_after_the_32_bit_ones_are_16_bit_varyings() {
     raw.extend(cf_entry(0, 3, 3, 4, 0x7));
     let place = |words, first, count| {
         let (mut bindings, _) = cf_bindings_of(&raw).unwrap();
-        place_half_varyings(&mut bindings, false, words, 8, first, count)
+        let halves = Halves {
+            first,
+            counts: [count, 0, 0],
+        };
+        place_half_varyings(&mut bindings, false, words, 8, halves)
             .map(|()| bindings.iter().map(|b| b.slot).collect::<Vec<_>>())
     };
     // A UVS of 8 words: the position, two floats and two words of halves.
