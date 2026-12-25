@@ -507,6 +507,51 @@ fn a_target_that_no_job_takes_holds_each_stale_page_once() {
     }
 }
 
+/// Card #3181: a target that jobs take again and again has its pages counted
+/// once. A write into it is still seen, a page that two targets share stays
+/// until both are gone, and nothing is left of a target that goes.
+#[test]
+fn the_pages_of_a_kept_target_are_counted_once() {
+    let (memory, mut users) = guest();
+    let watch = Watch::on(&memory);
+    let mut list = KeptTargets::default();
+    let mut counts = Counts::default();
+    let layout = Layout::Linear { stride: 64 };
+    // Two targets of 64 rows, a page of guest memory each, and the second
+    // starts in the page of the first.
+    let of = |n: u64| Target::plain(0, Format::Rgba8Unorm, layout, 16, 64, VA + n * 2048);
+    users.begin_job(SLOT).unwrap();
+    let context = users.ttb0(SLOT).unwrap();
+    for n in 0..2 {
+        let kept = Kept::load(&mut users, SLOT, watch.as_ref(), &of(n), false, &mut counts);
+        list.keep(kept.unwrap(), n, 0);
+    }
+    let pages = list.pages().clone();
+    let first = phys(VA) / WATCH_PAGE * WATCH_PAGE;
+    assert_eq!((pages.len(), pages[&first]), (2, 2), "one page is shared");
+    let counted = list.counts.pages;
+    assert_eq!(counted, 3);
+
+    for _ in 0..100 {
+        let (kept, buffer) = list.take(context, &of(0)).unwrap();
+        list.keep(kept, buffer, 0);
+    }
+    assert_eq!(list.counts.pages, counted, "no page is counted again");
+    assert_eq!(*list.pages(), pages);
+
+    assert!(watch.arm(first, WATCH_PAGE));
+    memory.write_obj(1u32, GuestAddress(first)).unwrap();
+    list.sync(watch.as_ref());
+    assert_eq!(list.stale(), 2, "the write is seen for both");
+
+    let (gone, _) = list.take(context, &of(0)).unwrap();
+    list.forget(gone);
+    assert_eq!(list.pages()[&first], 1, "the second target still has it");
+    let (gone, _) = list.take(context, &of(1)).unwrap();
+    list.forget(gone);
+    assert!(list.pages().is_empty());
+}
+
 /// The list has a limit: the target used longest ago goes, and its buffer is
 /// given back.
 #[test]
