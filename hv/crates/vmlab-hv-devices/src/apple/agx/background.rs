@@ -899,8 +899,9 @@ pub fn background(
             }
         }
     }
-    let pixel_samplers =
-        super::draw::pixel_samplers(users, slot, &list, &Default::default(), false, &program);
+    let samplers =
+        super::draw::program_samplers(users, slot, &list, &Default::default(), false, &program);
+    let pixel_samplers = super::draw::pixel_samplers(&samplers);
     let bindings = Bindings {
         planes: false,
         textures,
@@ -939,6 +940,8 @@ pub fn background(
         local_size: [0; 3],
         heap_samplers: 0,
         pixel_samplers,
+        // A background program samples its picture pixel for pixel.
+        nearest: Default::default(),
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
@@ -1097,6 +1100,7 @@ pub fn end_of_tile(
         target_components: Vec::new(),
         heap_samplers: 0,
         pixel_samplers: Vec::new(),
+        nearest: Default::default(),
         bound_samplers: 0,
         local_size: [0; 3],
         images: Vec::new(),

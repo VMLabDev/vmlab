@@ -2649,50 +2649,108 @@ fn slot_va(words: &[TextureWord], n: u32, stride: u64) -> Option<u64> {
         .map(|w| w.buffer.wrapping_add(u64::from(n - w.start) * stride))
 }
 
-/// The sampler state slots that `program` samples through and whose
-/// descriptor takes unnormalised coordinates (card #2918), for
-/// [`Bindings::pixel_samplers`]. A slot that no word names or that does not
-/// read or decode is left out: [`sampled`] refuses it by name.
-pub fn pixel_samplers(
+/// The sampler state slots that `program` samples through, each with its
+/// descriptor. A slot that no word names or that does not read or decode is
+/// left out: [`sampled`] refuses it by name.
+pub fn program_samplers(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
     found: &SlotDescriptors,
     extended: bool,
     program: &vmlab_hv_agx::program::Program,
-) -> Vec<u32> {
+) -> Vec<(u32, texture::Sampler)> {
     let stride = if extended {
         (SAMPLER_SIZE + BORDER_SIZE) as u64
     } else {
         SAMPLER_SIZE as u64
     };
-    let mut slots: Vec<u32> = program
+    let mut slots = program_slots(program, vmlab_hv_agx::isa::Kind::Ss);
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+        .into_iter()
+        .filter_map(|ss| {
+            let mut bytes = [0u8; SAMPLER_SIZE];
+            match found.samplers.get(&ss) {
+                Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
+                None => {
+                    let at = slot_va(&words.samplers, ss, stride)?;
+                    users.read(slot, at, &mut bytes).ok()?;
+                }
+            }
+            Some((ss, texture::decode_sampler(&bytes).ok()?))
+        })
+        .collect()
+}
+
+/// The state slots of `kind` that the instructions of `program` name.
+fn program_slots(
+    program: &vmlab_hv_agx::program::Program,
+    kind: vmlab_hv_agx::isa::Kind,
+) -> Vec<u32> {
+    program
         .preamble
         .iter()
         .flatten()
         .chain(&program.main)
         .flat_map(|i| i.srcs.iter())
-        .filter(|o| o.kind == vmlab_hv_agx::isa::Kind::Ss)
+        .filter(|o| o.kind == kind)
         .map(|o| o.value as u32)
+        .collect()
+}
+
+/// Those of `samplers` that take unnormalised coordinates (card #2918), for
+/// [`Bindings::pixel_samplers`].
+pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
+    let pixel = samplers.iter().filter(|(_, s)| s.pixel_coordinates);
+    pixel.map(|(ss, _)| *ss).collect()
+}
+
+/// The samples of `program` whose texel the module chooses as the M1 does
+/// (G1182, card #3196), for [`Bindings::nearest`]: through those of its
+/// `samplers` whose two filters are nearest, of the views of one level that it
+/// samples and that have an axis whose size is not a power of two.
+pub fn nearest(
+    samplers: &[(u32, texture::Sampler)],
+    found: &SlotDescriptors,
+    program: &vmlab_hv_agx::program::Program,
+) -> translate::Nearest {
+    use texture::{Filter, Wrap};
+    let samplers: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| {
+            (s.magnify, s.minify) == (Filter::Nearest, Filter::Nearest) && !s.pixel_coordinates
+        })
+        .map(|(ss, s)| {
+            let folds = s.wrap.map(|w| match w {
+                Wrap::ClampToEdge | Wrap::ClampToBorder => translate::Fold::Edge,
+                Wrap::Repeat => translate::Fold::Repeat,
+                Wrap::MirroredRepeat => translate::Fold::Mirror,
+                Wrap::MirroredClampToEdge | Wrap::ClampGl => translate::Fold::Unknown,
+            });
+            (*ss, folds)
+        })
         .collect();
-    slots.sort_unstable();
-    slots.dedup();
-    slots.retain(|ss| {
-        let mut bytes = [0u8; SAMPLER_SIZE];
-        match found.samplers.get(ss) {
-            Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
-            None => {
-                let Some(at) = slot_va(&words.samplers, *ss, stride) else {
-                    return false;
-                };
-                if users.read(slot, at, &mut bytes).is_err() {
-                    return false;
-                }
-            }
-        }
-        texture::decode_sampler(&bytes).is_ok_and(|s| s.pixel_coordinates)
-    });
-    slots
+    if samplers.is_empty() {
+        return translate::Nearest::default();
+    }
+    let used = program_slots(program, vmlab_hv_agx::isa::Kind::Ts);
+    let mut textures: Vec<_> = found
+        .textures
+        .iter()
+        .filter(|(ts, _)| **ts >= translate::MEMORY_SLOT || used.contains(ts))
+        .filter_map(|(ts, bytes)| {
+            let t = texture::decode_texture(bytes).ok()?;
+            let odd = sampling::odd_axes(&t);
+            (t.first_level == t.last_level && odd != 0).then_some((*ts, odd))
+        })
+        .collect();
+    textures.sort_unstable();
+    if textures.is_empty() {
+        return translate::Nearest::default();
+    }
+    translate::Nearest { samplers, textures }
 }
 
 /// The samplers of a background program of interface `i` (G41, card
@@ -3162,7 +3220,9 @@ fn build(
     // GZ32c (V11): a level query of a null descriptor reads 0.
     bindings.null_textures = sampling::null_slots(&found.textures);
     bindings.bound_samplers = bound_samplers(&words);
-    bindings.pixel_samplers = pixel_samplers(users, slot, &words, &found, extended, &program);
+    let samplers = program_samplers(users, slot, &words, &found, extended, &program);
+    bindings.pixel_samplers = pixel_samplers(&samplers);
+    bindings.nearest = nearest(&samplers, &found, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // GZ26b3: the spilled render targets a fragment program writes as
