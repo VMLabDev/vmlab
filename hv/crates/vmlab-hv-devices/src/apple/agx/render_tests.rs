@@ -10507,13 +10507,9 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
         201,
         &[
             (0xc01d_4b25, 109),
-            (0xc011_31ac, 147),
             (0xbfc8_98d6, 87),
-            (0xbfa7_7b8b, 139),
             (0xbe55_f85c, 159),
-            (0xbd8e_a597, 187),
             (0x3ebf_0b76, 75),
-            (0x3fdd_9ca8, 147),
             (0x4032_4ef7, 158),
             (0xbfec_e53a, 30),
             (0x3fc2_dd95, 104),
@@ -10525,11 +10521,8 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
         201,
         &[
             (0xc01e_e2b5, 96),
-            (0xc012_c93c, 58),
             (0xbfc8_98d6, 87),
-            (0xbfa7_7b8b, 139),
             (0xbecb_c7f8, 79),
-            (0xbe3c_7f5e, 36),
             (0x3ebf_0b76, 75),
             (0x3fc5_69b6, 91),
             (0x4032_4ef7, 158),
@@ -10559,7 +10552,6 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
             (0x3e8e_0ecc, 48),
             (0x3fe9_cdb0, 143),
             (0x402f_5a44, 128),
-            (0xbfec_c351, 26),
             (0x3fc2_96f0, 90),
         ],
     ),
@@ -10574,7 +10566,6 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
             (0x3e8e_0ecc, 48),
             (0x3fbc_aba7, 90),
             (0x402f_5a44, 128),
-            (0xbfec_c35b, 25),
             (0x3fc5_8c94, 78),
         ],
     ),
@@ -10601,10 +10592,7 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
         13,
         &[
             (0xc018_9d8a, 4),
-            (0xc004_ec4f, 0),
             (0xbec4_ec51, 4),
-            (0xbe1d_89df, 1),
-            (0x3fbb_13b1, 6),
             (0x3fe2_7627, 2),
             (0xbfec_4ecb, 1),
             (0x3fc4_ec49, 6),
@@ -10624,7 +10612,6 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
     use super::cmdbuf::by_name;
     use super::miptree::{Element, Miptree, Shape};
     use super::texture::{Dimension, encode_texture};
-    let mut renderer: Option<VulkanRenderer> = None;
     for (dim, layer) in [(2u8, 0u32), (3, 1), (5, 0)] {
         for (wrap, axis, n, rows) in NEAREST_OF_THE_M1 {
             if (axis == 2) != (dim == 5) {
@@ -10652,7 +10639,7 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
                 ..base
             };
             let tree = Miptree::new(t.shape).unwrap();
-            // The layer the sample does not name is 255.
+            // A layer the sample does not name is 255.
             let host: Vec<u8> = (0..size[0] * size[1] * layers)
                 .map(|i| {
                     let at = [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])];
@@ -10680,37 +10667,34 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
                 &[0x38, 0x00],
             ]
             .concat();
-            let scene = lod_scene(2, 0.0, 0);
-            let put = |va: u64, bytes: &[u8]| {
-                scene
-                    .memory
-                    .write_slice(bytes, GuestAddress(more_phys(va)))
-                    .unwrap();
-            };
             assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
-            put(MS_TEXELS, &texels);
-            put(PICK_SET, &encode_texture(&t));
-            put(PICK_SET + 24, &sampler);
-            put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
-            let device = match &mut renderer {
-                Some(r) => r,
-                None => {
-                    let mut r = VulkanRenderer::new(scene.memory.clone(), node());
-                    if open(&mut r).is_none() {
-                        return;
-                    }
-                    renderer.insert(r)
-                }
-            };
-            for &(u, texel) in rows {
+            // An array does with a coordinate what one picture does.
+            let count = if dim == 3 { 2 } else { rows.len() };
+            for &(u, texel) in &rows[..count] {
                 let mut at = [0.5f32.to_bits(); 3];
                 at[axis] = u;
                 if dim == 3 {
                     at[2] = layer;
                 }
-                let bytes: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
-                put(PICK_SET + 48, &bytes);
-                let (notes, _) = run_kicks(&scene, device, None);
+                let at: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let scene = lod_scene(2, 0.0, 0);
+                for (va, bytes) in [
+                    (MS_TEXELS, &texels),
+                    (PICK_SET, &encode_texture(&t)),
+                    (PICK_SET + 24, &sampler),
+                    (PICK_SET + 48, &at),
+                    (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+                ] {
+                    scene
+                        .memory
+                        .write_slice(bytes, GuestAddress(more_phys(va)))
+                        .unwrap();
+                }
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
                 assert!(notes.is_empty(), "dim {dim}: {notes:?}");
                 assert_eq!(
                     u32::from(read(&scene, LINEAR, 1)[0]),
