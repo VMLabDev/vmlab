@@ -3837,6 +3837,81 @@ fn flat_and_smooth_varyings_of_the_same_four_words_keep_their_kinds() {
     });
 }
 
+/// The bits of `v`, 0 or from 2^-14 to below 2, as a half float, cut off.
+fn half_bits(v: f32) -> u32 {
+    assert!(v == 0.0 || (2.0f32.powi(-14)..2.0).contains(&v), "{v}");
+    (v.to_bits() >> 13).saturating_sub(112 << 10)
+}
+
+/// G1241 (card #3207): three smooth 16-bit values take two words of a vertex, and
+/// the two flat ones start on the third. The high half of the second word is
+/// a value that no pixel may show.
+#[test]
+fn an_odd_count_of_16_bit_varyings_leaves_half_a_word_before_the_next_kind() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, header, pack};
+    const NOBODYS: f32 = 0.5;
+    let scene = flat_and_smooth_scene(&[(2, 1)]);
+    let bytes: Vec<u8> = (0..6)
+        .map(strip_vertex)
+        .flat_map(|([x, y], [red, green, blue, alpha])| {
+            let word = |low, high| half_bits(low) | half_bits(high) << 16;
+            [
+                x.to_bits(),
+                y.to_bits(),
+                word(NOBODYS, blue),
+                word(alpha, NOBODYS),
+                word(red, green),
+                0,
+            ]
+        })
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    write(&scene, COLOURED, &bytes);
+    // One 32-bit slot, the position's w. The smooth values are of the slots 1
+    // to 3, of which the program reads the last two, and the flat ones 4 and 5.
+    let table = pack(
+        "CF binding header",
+        &[
+            ("Number of 32-bit slots", 1),
+            ("Number of coefficient registers", 5),
+        ],
+    );
+    write(&scene, CF_TABLE, &table);
+    let flat = read(&scene, CF_TABLE + 8, 4);
+    let flat = by_name("CF binding").unpack(&flat).unwrap();
+    let entry = [
+        ("Components", 2),
+        ("Shade model", flat.get("Shade model")),
+        ("Base slot", 4),
+        (
+            "Base coefficient register",
+            flat.get("Base coefficient register"),
+        ),
+    ];
+    write(&scene, CF_TABLE + 8, &pack("CF binding", &entry));
+    // The scene's own record, then one of the counts.
+    let counts = RECORDS + 0x200;
+    let record = [
+        header(&[("Varying counts 16", 1)]),
+        pack("Varying Counts", &[("Smooth", 3), ("Flat", 2)]),
+    ]
+    .concat();
+    write(&scene, counts, &record);
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .ppp((counts, record.len() as u64 / 4))
+        .draw(9, 6, 0)
+        .terminate();
+    write(&scene, STREAM, &s.words);
+    check_flat_and_smooth(&scene, |t, weights| {
+        [2, 3].map(|c| (0..3).map(|k| weights[k] * t[k].1[c]).sum())
+    });
+}
+
 /// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
 /// Mesa puts the point size is a varying as any other. The blended scene's
 /// shaders of Mesa's, with our own coefficient binding of four components
