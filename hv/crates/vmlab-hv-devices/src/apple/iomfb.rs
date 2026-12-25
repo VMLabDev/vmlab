@@ -111,15 +111,18 @@
 //!
 //! The fence of a swap (phase macos-m1, card #3178). The 13.5 driver can
 //! submit a swap while the GPU still draws its surface, and says so in the
-//! request ([`scanout::SWAP_FENCED`]). When the GPU is done it calls
+//! request ([`scanout::waits`]). When the GPU is done it calls
 //! `A460` io_fence_notify (the name and the types are T2's) with the ID of
 //! the swap first (mark TR, a trace). The swap goes on the display at that
 //! call and not before it, and the swaps behind it wait, so that they come
-//! in their order. Only a swap on the display is owed a `D589`. Linux sets
-//! no such byte, and its swaps are on the display at `A408`. The 13.5
-//! desktop does so for a window that presents without vsync, and then it
-//! draws all these swaps in one surface, which is on the display already:
-//! a picture can still be torn there, as on a real display.
+//! in their order. Only a swap on the display is owed a `D589`. A swap that
+//! stayed owed and got its `D589` too early made that driver end the fence of
+//! the next one while the GPU still drew it (card #3182), so nothing of a
+//! waiting swap is answered. Linux gives no times, and its swaps are on the
+//! display at `A408`. The 13.5 desktop does so for each window, with vsync
+//! and without it. Without it, it draws all these swaps in one surface, which
+//! is on the display already: a picture can still be torn there, as on a real
+//! display.
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
@@ -669,6 +672,10 @@ struct Fenced {
     /// Its own fence is still to come. Without one it waits for a swap
     /// before it.
     waits: bool,
+    /// The time of the first tick that saw it wait, for
+    /// [`scanout::FENCE_LIMIT_NS`].
+    #[serde(default)]
+    since: Option<u64>,
 }
 
 /// What a snapshot keeps of IOMFB.
@@ -1103,6 +1110,27 @@ impl Iomfb {
         }
     }
 
+    /// A swap whose fence does not come in [`scanout::FENCE_LIMIT_NS`] goes on
+    /// the display without it (card #3182).
+    fn end_long_waits(&mut self, now: u64) {
+        let mut late = false;
+        for next in self.state.fenced.iter_mut().filter(|next| next.waits) {
+            if now.saturating_sub(*next.since.get_or_insert(now)) >= scanout::FENCE_LIMIT_NS {
+                log::warn!(
+                    "{}: swap {} is shown with no fence after {} ms",
+                    self.name,
+                    next.swap.id,
+                    scanout::FENCE_LIMIT_NS / 1_000_000
+                );
+                next.waits = false;
+                late = true;
+            }
+        }
+        if late {
+            self.latch();
+        }
+    }
+
     /// The surfaces set since m1n1's last `SWAP_BEGIN`, which its
     /// `SWAP_END` shows (card Z29); `None` outside a swap.
     pub fn staged(&mut self) -> &mut Option<Vec<(usize, scanout::Layer)>> {
@@ -1451,9 +1479,13 @@ impl Iomfb {
                         false
                     }
                     Some(swap) => {
-                        let waits = input[scanout::SWAP_FENCED] != 0;
+                        let waits = scanout::waits(input);
                         log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
-                        self.state.fenced.push_back(Fenced { swap, waits });
+                        self.state.fenced.push_back(Fenced {
+                            swap,
+                            waits,
+                            since: None,
+                        });
                         self.latch();
                         true
                     }
@@ -1755,6 +1787,7 @@ impl Iomfb {
     /// `D589` ([`Self::resume_conversation`]), and while it is awake only
     /// at the blank of a frame in which the driver made no call.
     pub fn tick(&mut self, rtkit: &mut Rtkit, now: u64) {
+        self.end_long_waits(now);
         if self.state.shmem.is_none() || self.state.owed.is_empty() {
             self.state.blank = None;
             self.state.due = 0;

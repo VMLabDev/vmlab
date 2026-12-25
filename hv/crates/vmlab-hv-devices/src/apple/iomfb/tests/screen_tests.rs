@@ -98,7 +98,7 @@ fn show_fenced(ap: &mut Ap, n: usize) -> u32 {
         clear: false,
     }
     .encode();
-    request[scanout::SWAP_FENCED] = 1;
+    request[scanout::SWAP_TIME] = 1;
     let out = ap.call("A408", &request, 12);
     assert_eq!(le32(&out, 5), 0, "the swap is taken");
     id
@@ -347,4 +347,73 @@ fn a_swap_comes_on_the_display_when_its_surface_is_drawn() {
     ap.call("A467", &[0; 16], 20);
     notify(ap, last);
     assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+}
+
+/// The 13.5 driver gives the time at which the fence was done. Such a swap is
+/// on the display at once, and so is one of Linux, which gives no times.
+#[test]
+fn a_swap_waits_only_while_its_request_has_no_time_of_its_fence() {
+    let request = |time: u8, fence: u8| {
+        let mut request = vec![0; scanout::SUBMIT_SIZE];
+        request[scanout::SWAP_TIME] = time;
+        request[scanout::SWAP_FENCE_TIME] = fence;
+        scanout::waits(&request)
+    };
+    assert!(request(1, 0), "the GPU still draws");
+    assert!(!request(1, 1), "the GPU was done before the submit");
+    assert!(!request(0, 0), "Linux");
+}
+
+/// While the GPU still draws the surface of a swap, the swap before it stays
+/// on the display, and the guest does not hear that it was replaced: the 13.5
+/// driver ends the fence of a swap whose successor is complete (card #3182).
+#[test]
+fn a_swap_that_the_gpu_still_draws_completes_nothing() {
+    let mut guest = Guest::new();
+    guest.shows(0, 1);
+    let ap = guest.ap.clone();
+    let (second, third) = {
+        let ap = &mut ap.lock().unwrap();
+        (show_fenced(ap, 1), show_fenced(ap, 0))
+    };
+    for blank in 2..6 {
+        assert_eq!(guest.picture(), [rgb(COLOURS[0])], "the picture before");
+        let ap = &mut ap.lock().unwrap();
+        ap.asc.tick(blank * FRAME - 1);
+        assert!(completed(ap, blank).is_empty(), "blank {blank}");
+    }
+    draw(&guest.ram, 1, COLOURS[1]);
+    {
+        let ap = &mut ap.lock().unwrap();
+        notify(ap, second);
+        ap.asc.tick(7 * FRAME - 1);
+        assert_eq!(completed(ap, 7), [second], "the third is not drawn");
+    }
+    assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
+    let ap = &mut ap.lock().unwrap();
+    notify(ap, third);
+    ap.asc.tick(9 * FRAME - 1);
+    assert_eq!(completed(ap, 9), [third]);
+}
+
+/// No swap waits without a limit, and a snapshot keeps the time.
+#[test]
+fn a_swap_whose_fence_never_comes_is_shown_after_the_limit() {
+    let mut guest = Guest::new();
+    guest.shows(0, 1);
+    draw(&guest.ram, 1, COLOURS[1]);
+    let ap = guest.ap.clone();
+    let start = 2 * FRAME;
+    {
+        let ap = &mut ap.lock().unwrap();
+        show_fenced(ap, 1);
+        ap.asc.tick(start);
+        ap.asc.tick(start + scanout::FENCE_LIMIT_NS / 2);
+        let saved = ap.asc.save_state().unwrap();
+        ap.asc.restore_state(&saved).unwrap();
+        ap.asc.tick(start + scanout::FENCE_LIMIT_NS - 1);
+    }
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "it still waits");
+    ap.lock().unwrap().asc.tick(start + scanout::FENCE_LIMIT_NS);
+    assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
 }
