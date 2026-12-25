@@ -344,10 +344,13 @@ SRC
   DOC
 
   p <<DOC
-    Today the manifest has one entry: the macOS 13.5 restore image (IPSW)
-    of the Mac mini (M1, 2020), model Macmini9,1, which the user downloads
-    from Apple and puts at `hv/apple-assets/macos/13.5/restore.ipsw`. A
-    later macOS version would be an entry of its own.
+    Today the manifest has two entries, both a restore image (IPSW) of the
+    Mac mini (M1, 2020), model Macmini9,1, which the user downloads from
+    Apple. The one of macOS 13.5, at
+    `hv/apple-assets/macos/13.5/restore.ipsw`, is the one that a template
+    build takes. The one of macOS 27.3.1, `restore-image-27.3.1` at
+    `hv/apple-assets/macos/27.3.1/restore.ipsw`, is for the work on that
+    version, and no template build takes it yet.
   DOC
 
   h3 "macOS on the Apple M1 machine"
