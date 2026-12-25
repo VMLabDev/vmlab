@@ -10615,9 +10615,9 @@ const NEAREST_OF_THE_M1: [NearestRows; 9] = [
 /// G1182 (card #3196) on a device: the nearest filter takes the texel of the
 /// M1 at the border of two, for each wrap, in a 2D picture, a layer of an array
 /// and a 3D picture. A quad of 2 by 2 pixels samples at one coordinate,
-/// which the uniforms `u12` to `u14` hold: `mov r2, u12`, `mov r3, u13`,
-/// `mov r4, u14` and Mesa's `smpf` of `ts0` through `ss1` at `auto_lod`. The
-/// picture is as long as the axis asks and 3 wide on the others, and a texel
+/// which the uniforms `u12` to `u14` hold, that the preamble loads from 48 on
+/// in the set: `mov r2, u12`, `mov r3, u13`, `mov r4, u14` and Mesa's `smpf` of
+/// `ts0` through `ss1` at `auto_lod`. The picture is as long as the axis asks and 3 wide on the others, and a texel
 /// is its place on that axis.
 #[test]
 fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
@@ -10709,7 +10709,7 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
                     at[2] = layer;
                 }
                 let bytes: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
-                put(PICK_UNIFORMS + 48, &bytes);
+                put(PICK_SET + 48, &bytes);
                 let (notes, _) = run_kicks(&scene, device, None);
                 assert!(notes.is_empty(), "dim {dim}: {notes:?}");
                 assert_eq!(
