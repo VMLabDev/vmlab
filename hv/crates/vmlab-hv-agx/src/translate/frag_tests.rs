@@ -14,7 +14,7 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, Class, Fold, Nearest, PointCoord, SLOT_POINT_COORD, SLOT_POS,
+    Bindings, CfBinding, Class, Fold, Halves, Nearest, PointCoord, SLOT_POINT_COORD, SLOT_POS,
     SLOT_PRIMITIVE_ID, Stage, translate,
 };
 
@@ -290,7 +290,10 @@ fn a_16_bit_varying_is_an_input_after_the_words_of_the_uvs() {
     let b = Bindings {
         uvs_varyings: true,
         uvs_outputs: 8,
-        uvs_halves: Some((6, 4)),
+        uvs_halves: Some(Halves {
+            first: 6,
+            counts: [0, 0, 4],
+        }),
         ..bindings(vec![linear(0, 8, 4)])
     };
     let got = run(&b, &[MOV_R4, ITER_R4L, STORE], 0, 0, 0);
