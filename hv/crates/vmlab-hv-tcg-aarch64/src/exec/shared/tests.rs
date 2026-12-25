@@ -1073,7 +1073,10 @@ fn a_full_store_drops_only_the_part_written_longest_ago() {
         let first = there.iter().position(|there| *there).unwrap();
         assert!(there[first..].iter().all(|there| *there), "pass {pass}");
         let left = there.len() - first;
-        assert!((1000..=machine.store.most_entries).contains(&left), "{left}");
+        assert!(
+            (1000..=machine.store.most_entries).contains(&left),
+            "{left}"
+        );
         check_table(&machine.store);
     }
     let counts = cpu.jit_counts().shared;
@@ -1104,9 +1107,7 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     machine
         .memory
         .put(LOOP + 12, &[asm::cbnz(9, -3) | 1 << 31, HVC]);
-    machine
-        .memory
-        .put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
     let mut halted = machine.cpu(8);
     call(&mut halted, BASE + 8 * (BLOCKS - 2));
     assert_eq!(halted.state.x(0), 2);
@@ -1176,9 +1177,7 @@ fn a_cpu_in_a_device_access_keeps_its_part() {
     let machine = Machine::with_region(1 << 20, 2, &main);
     machine.memory.put(BASE + 0x100, &[asm::blr(2), HVC]);
     machine.memory.put(FILL, &chain(BLOCKS));
-    machine
-        .memory
-        .put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
     let mut cpu = machine.cpu(0);
     cpu.state.set_x(2, FUNCTION);
     cpu.state.set_x(5, DATA);
@@ -1250,9 +1249,7 @@ fn a_cpu_that_waits_for_mail_keeps_its_part() {
             call(&mut cpu, BASE);
             cpu.state.x(1)
         });
-        until("the CPU waits", || {
-            place.kept.load(Ordering::SeqCst) == own
-        });
+        until("the CPU waits", || place.kept.load(Ordering::SeqCst) == own);
         assert!(place.is_busy());
         machine.shootdown.set_running(1, false);
         assert_eq!(writer.join().unwrap(), 2);

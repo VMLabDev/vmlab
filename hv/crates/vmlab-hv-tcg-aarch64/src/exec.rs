@@ -4943,7 +4943,9 @@ impl Compiled {
         match jit.compile(&shape) {
             Ok(entry) => {
                 self.code = Some(entry);
-                self.part = jit.part_of(&entry).map_or(shared::NO_PART, |part| part as u32);
+                self.part = jit
+                    .part_of(&entry)
+                    .map_or(shared::NO_PART, |part| part as u32);
                 self.checks = 0;
                 if jit.perf_map() {
                     let label = format!(
