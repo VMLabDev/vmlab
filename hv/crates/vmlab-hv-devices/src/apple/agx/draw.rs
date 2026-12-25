@@ -1595,7 +1595,7 @@ fn read_cf_bindings(
     va: u64,
     count: u32,
     outputs: u32,
-    halves: Option<(u32, u32)>,
+    halves: Option<translate::Halves>,
 ) -> Result<(Vec<translate::CfBinding>, bool), String> {
     if count > MAX_CF_BINDINGS {
         return Err(format!("{count} coefficient bindings"));
@@ -1605,11 +1605,11 @@ fn read_cf_bindings(
         .read(slot, va, &mut raw)
         .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
     let (mut bindings, last) = cf_bindings_of(&raw)?;
-    if let Some((first, count)) = halves {
+    if let Some(halves) = halves {
         let words = cmdbuf::by_name("CF binding header")
             .unpack(&raw[..4])?
             .get("Number of 32-bit slots") as u32;
-        place_half_varyings(&mut bindings, reads_z(&raw)?, words, outputs, first, count)?;
+        place_half_varyings(&mut bindings, reads_z(&raw)?, words, outputs, halves)?;
     }
     Ok((bindings, last))
 }
@@ -1627,9 +1627,8 @@ fn reads_z(raw: &[u8]) -> Result<bool, String> {
 
 /// G464 (card #3027): the 16-bit varyings among `bindings`, moved to the
 /// indices where the vertex module has them (`Bindings::uvs_halves`): after
-/// the `outputs` words of the UVS. `first` is the UVS index of the first word
-/// that holds 16-bit varyings and `count` their number, from the counts of the
-/// draw. A slot is one component, 32-bit ones first, so the header's number of
+/// the `outputs` words of the UVS. `halves` is from the counts of the draw.
+/// A slot is one component, 32-bit ones first, so the header's number of
 /// 32-bit slots `words` says the same. A draw whose two sources differ is
 /// refused, because its colours would be wrong.
 pub fn place_half_varyings(
@@ -1637,9 +1636,9 @@ pub fn place_half_varyings(
     reads_z: bool,
     words: u32,
     outputs: u32,
-    first: u32,
-    count: u32,
+    halves: translate::Halves,
 ) -> Result<(), String> {
+    let (first, count) = (halves.first, halves.count());
     let user_base = 1 + u32::from(reads_z);
     if words + 4 != first + user_base {
         return Err(format!(
@@ -1670,16 +1669,18 @@ pub fn place_half_varyings(
     Ok(())
 }
 
-/// The 16-bit varyings of a draw (G464): the UVS index of the first word that
-/// holds them, after the position and the 32-bit ones, and their count.
-fn half_varyings(ppp: &vdm::PppState) -> Option<(u32, u32)> {
-    let sum = |part| {
-        ppp.part(part).map_or(0, |c| {
-            (c.get("Smooth") + c.get("Flat") + c.get("Linear")) as u32
-        })
+/// The 16-bit varyings of a draw (G464), after the position and the 32-bit
+/// ones.
+fn half_varyings(ppp: &vdm::PppState) -> Option<translate::Halves> {
+    let counts = |part| {
+        let counts = ppp.part(part);
+        ["Smooth", "Flat", "Linear"].map(|kind| counts.map_or(0, |c| c.get(kind) as u32))
     };
-    let count = sum(Part::VaryingCounts16);
-    (count != 0).then(|| (4 + sum(Part::VaryingCounts32), count))
+    let halves = translate::Halves {
+        first: 4 + counts(Part::VaryingCounts32).iter().sum::<u32>(),
+        counts: counts(Part::VaryingCounts16),
+    };
+    (halves.count() != 0).then_some(halves)
 }
 
 /// The bindings by UVS index of a coefficient binding table, its header
@@ -1901,7 +1902,7 @@ type ShaderKey = (
     u64,
     u64,
     (u32, bool),
-    Option<(u32, u32)>,
+    Option<translate::Halves>,
     Option<translate::ZsTests>,
     translate::PositionForm,
     Option<translate::Places>,
@@ -2095,7 +2096,7 @@ fn one(
             let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
             let (bindings, _) =
                 read_cf_bindings(users, slot, at, fs.cf_binding_count, outputs, halves)?;
-            let words = outputs + halves.map_or(0, |(_, count)| count);
+            let words = outputs + halves.map_or(0, |h| h.count());
             translate::Places::of(&bindings, words, layer)?
         }
         _ => None,
@@ -2576,7 +2577,7 @@ enum Link {
         clip: Option<(u32, u32)>,
         outputs: u32,
         /// G464: the 16-bit varyings ([`half_varyings`]).
-        halves: Option<(u32, u32)>,
+        halves: Option<translate::Halves>,
         /// G51: what the draw's `Cull` word makes of the position.
         position: translate::PositionForm,
         /// G1181: where the draw's varyings are ([`translate::Places`]).
@@ -2592,7 +2593,7 @@ enum Link {
         point_coord: translate::PointCoord,
         outputs: u32,
         /// G464: the 16-bit varyings ([`half_varyings`]).
-        halves: Option<(u32, u32)>,
+        halves: Option<translate::Halves>,
         /// GZ33c: the draw's depth and stencil tests ([`zs_tests`]).
         zs_tests: Option<translate::ZsTests>,
         /// G1180: a draw of triangles, whose varyings are planes
