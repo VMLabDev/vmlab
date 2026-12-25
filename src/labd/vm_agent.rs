@@ -3459,7 +3459,7 @@ mod tests {
 
     const HANDSHAKE: Duration = Duration::from_secs(5);
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn legacy_open_survives_slow_uart_but_modern_open_stays_bounded() {
         for legacy in [false, true] {
             let (_dir, path) = mock_agent(true).await;
@@ -3469,13 +3469,19 @@ mod tests {
                 info.agent_version = "agent-legacy=test".into();
                 handle.inner.hello.send_replace(Some(Ok(info)));
             }
+            // Let the real socket handshake finish before Tokio can jump
+            // to a deadline. Only the open and the mock UART delay share
+            // the paused clock.
+            tokio::time::pause();
             let before = tokio::time::Instant::now();
             let result = handle
                 .open_exec(vec!["mock:slow-open".into()], vec![], None, None)
                 .await;
+            let elapsed = before.elapsed();
+            tokio::time::resume();
             if legacy {
                 assert!(result.is_ok());
-                assert!(before.elapsed() >= Duration::from_secs(20));
+                assert!(elapsed >= Duration::from_secs(20));
             } else {
                 let Err(error) = result else {
                     panic!("modern open outlasted its deadline");
@@ -3484,8 +3490,8 @@ mod tests {
                     error.downcast_ref::<AgentChannelInterrupted>(),
                     Some(AgentChannelInterrupted::OpenTimedOut)
                 ));
-                assert!(before.elapsed() >= OPEN_TIMEOUT);
-                assert!(before.elapsed() < Duration::from_secs(20));
+                assert!(elapsed >= OPEN_TIMEOUT);
+                assert!(elapsed < Duration::from_secs(20));
             }
         }
     }
