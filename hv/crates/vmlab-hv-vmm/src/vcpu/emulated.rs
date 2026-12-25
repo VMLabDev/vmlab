@@ -58,6 +58,43 @@ fn shared_code_bytes() -> usize {
         .map_or(SHARED_CODE_BYTES, |bytes| bytes.min(SHARED_CODE_BYTES))
 }
 
+/// Where the compiled code of the vCPUs of a machine is (`share_code`), for
+/// the line of the log at its start (card #3201).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CodeForm {
+    /// In one region of `bytes` for `vcpus` vCPUs.
+    Shared { vcpus: usize, bytes: usize },
+    /// In a region of `bytes` of each vCPU, and why it is not shared where
+    /// that was asked for.
+    Own { bytes: usize, why: Option<String> },
+    /// No vCPU compiles.
+    Interpreter,
+}
+
+impl CodeForm {
+    /// Write the line.
+    pub fn log(&self) {
+        match self {
+            Self::Shared { vcpus, bytes } => log::info!(
+                "compiled code: shared, one region of {} MiB for {vcpus} vCPUs",
+                bytes >> 20
+            ),
+            Self::Own { bytes, why: None } => log::info!(
+                "compiled code: private, a region of {} MiB for each vCPU",
+                bytes >> 20
+            ),
+            Self::Own {
+                bytes,
+                why: Some(why),
+            } => log::warn!(
+                "compiled code: private, a region of {} MiB for each vCPU: {why}",
+                bytes >> 20
+            ),
+            Self::Interpreter => log::info!("compiled code: none, the vCPUs run the interpreter"),
+        }
+    }
+}
+
 /// The longest sleep of a halted vCPU whose timer has no deadline. A wake
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
@@ -333,29 +370,66 @@ impl EmulatedVcpu {
 
     /// Give all of `vcpus`, the vCPUs of one machine on `memory`, one store
     /// and one region of compiled code (macos-m1 card #3145). A vCPU that
-    /// cannot use it keeps its own.
-    pub fn share_code(vcpus: &[Arc<parking_lot::Mutex<Self>>], memory: &GuestBus) {
-        let Some(mapping) = vmlab_hv_tcg::Memory::host_mapping(memory) else {
-            log::warn!("the vCPUs share no compiled code: the host has no straight writes");
-            return;
+    /// cannot use it keeps its own, and all of them do when the host does not
+    /// give the region. Gives the line for the log that names the form.
+    pub fn share_code(vcpus: &[Arc<parking_lot::Mutex<Self>>], memory: &GuestBus) -> CodeForm {
+        Self::share_code_of(vcpus, memory, |mapping| {
+            SharedCode::new(shared_code_bytes(), vcpus.len(), mapping)
+        })
+    }
+
+    /// The form of `vcpus` that share no compiled code.
+    pub fn own_code(vcpus: &[Arc<parking_lot::Mutex<Self>>]) -> CodeForm {
+        let mut regions = vcpus
+            .iter()
+            .filter_map(|vcpu| vcpu.lock().cpu.jit_code_bytes());
+        match regions.next() {
+            Some(bytes) => CodeForm::Own { bytes, why: None },
+            None => CodeForm::Interpreter,
+        }
+    }
+
+    /// `share_code` with the store that `make` gives.
+    pub(super) fn share_code_of(
+        vcpus: &[Arc<parking_lot::Mutex<Self>>],
+        memory: &GuestBus,
+        make: impl FnOnce((u64, u64)) -> std::io::Result<Arc<SharedCode>>,
+    ) -> CodeForm {
+        let own = Self::own_code(vcpus);
+        let CodeForm::Own { bytes, .. } = own else {
+            return own;
         };
-        let store = match SharedCode::new(shared_code_bytes(), vcpus.len(), mapping) {
+        let refused = |why: String| CodeForm::Own {
+            bytes,
+            why: Some(why),
+        };
+        let Some(mapping) = vmlab_hv_tcg::Memory::host_mapping(memory) else {
+            return refused("the host has no straight writes".into());
+        };
+        let store = match make(mapping) {
             Ok(store) => store,
             Err(error) => {
-                log::warn!("the vCPUs share no compiled code: {error}");
-                return;
+                return refused(format!("the host does not give the shared region: {error}"));
             }
         };
         // K3 also looks for a vCPU that runs code of a dropped part.
         if vmlab_hv_tcg_aarch64::exec::jit_check_from_environment() {
             store.poison_parts();
         }
+        let mut sharing = 0;
         for (id, vcpu) in vcpus.iter().enumerate() {
             match vcpu.lock().cpu.share_code(&store, id) {
-                Ok(true) => log::info!("vcpu {id}: VMLAB_HV_JIT_SHARED: shares its compiled code"),
-                Ok(false) => log::warn!("vcpu {id}: keeps compiled code of its own"),
+                Ok(true) => sharing += 1,
+                Ok(false) => log::info!("vcpu {id}: keeps compiled code of its own"),
                 Err(error) => log::warn!("vcpu {id}: keeps compiled code of its own: {error}"),
             }
+        }
+        match sharing {
+            0 => own,
+            vcpus => CodeForm::Shared {
+                vcpus,
+                bytes: store.capacity(),
+            },
         }
     }
 

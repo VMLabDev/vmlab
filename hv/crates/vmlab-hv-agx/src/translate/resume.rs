@@ -14,8 +14,9 @@
 //!   leaves the loop anyway, and the next loop around it saves it.
 //! - **The record** of the thread, in the save area at [`PUSH_SAVE`] by
 //!   the thread's place in the grid: [`SAVED`], the loop by its order in
-//!   the main part, the 128 words of its registers and the words of its
-//!   uniform registers. The thread then sets the word at [`STATUS_SAVED`]
+//!   the main part, the 128 words of its registers, of which only the
+//!   halves that it still reads are written and taken back (`live.rs`), and
+//!   the words of its uniform registers. The thread then sets the word at [`STATUS_SAVED`]
 //!   of the status buffer and stops as one past its budget does: it leaves
 //!   every loop and writes nothing more.
 //! - **The next submission** of the same launch has [`PUSH_RESUME`] set. A
@@ -206,6 +207,26 @@ impl Tx<'_> {
         Some(self.open(go))
     }
 
+    /// The words of a record that a thread saved in the `k`th loop needs:
+    /// the word, whether it holds registers or uniform registers, and its
+    /// low and high half. Of the registers these are the ones that the
+    /// thread still reads (`live.rs`): every other half in the record would
+    /// stay alive through every loop of the kernel (card #3206).
+    fn record_halves(&self, k: u32) -> Vec<(u32, bool, [Option<u16>; 2])> {
+        let live = self.ks.live[k as usize];
+        let registers = (0..REG_HALVES / 2)
+            .map(|w| {
+                let halves = [2 * w as u16, 2 * w as u16 + 1];
+                (w, true, halves.map(|h| live.has(h).then_some(h)))
+            })
+            .filter(|(_, _, halves)| halves.iter().any(Option::is_some));
+        let uniforms = (0..self.iface.uniform_halves / 2).map(|w| {
+            let halves = [2 * w as u16, 2 * w as u16 + 1];
+            (REG_HALVES / 2 + w, false, halves.map(Some))
+        });
+        registers.chain(uniforms).collect()
+    }
+
     /// At the start of each pass through the `k`th loop: the thread that
     /// saved itself in it takes its registers back and runs on.
     pub(super) fn resume_at(&mut self, k: u32) {
@@ -220,21 +241,16 @@ impl Tx<'_> {
         let is = self.m.emit(op::I_EQUAL, &b, &[target, kc]);
         let here = self.m.emit(op::LOGICAL_AND, &b, &[resuming, is]);
         let merge = self.open(here);
-        let sixteen = self.m.constant_u32(16);
-        let unis = self.iface.uniform_halves / 2;
-        for word in 0..REG_HALVES / 2 + unis {
-            let (reg, half) = if word < REG_HALVES / 2 {
-                (true, 2 * word)
-            } else {
-                (false, 2 * (word - REG_HALVES / 2))
-            };
+        for (word, reg, halves) in self.record_halves(k) {
             let at = self.record_word(r, RECORD_HEADER_WORDS + word);
             let v = self.load_word(at);
-            let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, sixteen]);
-            let lo = self.m.emit(op::U_CONVERT, &u16_type(), &[v]);
-            let hi = self.m.emit(op::U_CONVERT, &u16_type(), &[hi]);
-            self.store_half(reg, half as u16, lo);
-            self.store_half(reg, half as u16 + 1, hi);
+            for (n, half) in halves.into_iter().enumerate() {
+                let Some(half) = half else { continue };
+                let n = self.m.constant_u32(16 * n as u32);
+                let h = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, n]);
+                let h = self.m.emit(op::U_CONVERT, &u16_type(), &[h]);
+                self.store_half(reg, half, h);
+            }
         }
         let exec = self.exec.expect("a loop has the flag");
         let yes = self.m.constant_bool(true);
@@ -251,20 +267,16 @@ impl Tx<'_> {
     pub(super) fn save_thread(&mut self, k: u32) {
         let r = self.ks.resume.expect("a kernel that saves");
         let u = u32_type();
-        let sixteen = self.m.constant_u32(16);
-        let unis = self.iface.uniform_halves / 2;
-        for word in 0..REG_HALVES / 2 + unis {
-            let (reg, half) = if word < REG_HALVES / 2 {
-                (true, 2 * word)
-            } else {
-                (false, 2 * (word - REG_HALVES / 2))
-            };
-            let lo = self.load_half(reg, half as u16);
-            let hi = self.load_half(reg, half as u16 + 1);
-            let lo = self.m.emit(op::U_CONVERT, &u, &[lo]);
-            let hi = self.m.emit(op::U_CONVERT, &u, &[hi]);
-            let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[hi, sixteen]);
-            let v = self.m.emit(op::BITWISE_OR, &u, &[lo, hi]);
+        for (word, reg, halves) in self.record_halves(k) {
+            let mut v = self.m.constant_u32(0);
+            for (n, half) in halves.into_iter().enumerate() {
+                let Some(half) = half else { continue };
+                let n = self.m.constant_u32(16 * n as u32);
+                let h = self.load_half(reg, half);
+                let h = self.m.emit(op::U_CONVERT, &u, &[h]);
+                let h = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[h, n]);
+                v = self.m.emit(op::BITWISE_OR, &u, &[v, h]);
+            }
             let at = self.record_word(r, RECORD_HEADER_WORDS + word);
             self.store_word(at, v);
         }

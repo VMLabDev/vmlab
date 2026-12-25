@@ -6112,24 +6112,32 @@ pub fn pages_from_environment() -> bool {
 
 /// Which machines have one store and one region of compiled code for all of
 /// their CPUs (macos-m1 card #3145).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sharing {
-    /// None: each CPU has its own. The default.
+    /// None: each CPU has its own.
     Off,
-    /// Those with CPUs of the model `apple-m1`.
+    /// Those with CPUs of the model `apple-m1`. The default (card #3201).
+    #[default]
     Apple,
     /// The `virt` machine too: for the checks of the store on another guest.
     All,
 }
 
-/// What `VMLAB_HV_JIT_SHARED` asks for: `1`, `on` or `true` for
-/// `Sharing::Apple`, `all` for `Sharing::All`.
-pub fn sharing_from_environment() -> Sharing {
-    match std::env::var("VMLAB_HV_JIT_SHARED").as_deref() {
-        Ok("1" | "on" | "true") => Sharing::Apple,
-        Ok("all") => Sharing::All,
-        _ => Sharing::Off,
+impl Sharing {
+    /// What the value of `VMLAB_HV_JIT_SHARED` asks for: `0`, `off` or `false`
+    /// for `Off`, `all` for `All`, and anything else, or none, the default.
+    fn of(value: Option<&str>) -> Self {
+        match value {
+            Some("0" | "off" | "false") => Self::Off,
+            Some("all") => Self::All,
+            _ => Self::default(),
+        }
     }
+}
+
+/// What `VMLAB_HV_JIT_SHARED` asks for (`Sharing::of`).
+pub fn sharing_from_environment() -> Sharing {
+    Sharing::of(std::env::var("VMLAB_HV_JIT_SHARED").ok().as_deref())
 }
 
 pub fn jit_from_environment() -> bool {
@@ -9434,6 +9442,19 @@ mod tests {
             data[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
         }
         Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE))
+    }
+
+    /// Card #3201: nothing in the environment is the shared store of the
+    /// `apple-m1` alone, and `0` turns it off.
+    #[test]
+    fn the_shared_store_is_on_for_the_apple_m1_until_the_switch_turns_it_off() {
+        for value in [None, Some("1"), Some("on"), Some("true"), Some("")] {
+            assert_eq!(Sharing::of(value), Sharing::Apple, "{value:?}");
+        }
+        for value in ["0", "off", "false"] {
+            assert_eq!(Sharing::of(Some(value)), Sharing::Off, "{value}");
+        }
+        assert_eq!(Sharing::of(Some("all")), Sharing::All);
     }
 
     // add x0, x0, #1 ; subs x1, x1, #1 ; b.ne -8

@@ -1,6 +1,6 @@
 //! One store and one region of compiled code for all vCPUs of a machine
 //! (macos-m1 card #3145, the first half of step B5 of card #3124; the rules
-//! W, F and I are of section 3 of its report). Off unless the owner of the
+//! W, F and I are of section 3 of its report). Used when the owner of the
 //! CPUs gives each of them the same `SharedCode` (`Cpu::share_code`).
 //!
 //! **The table.** A bucket is one line of the host's cache: a word with a
@@ -311,16 +311,16 @@ fn turn(mut done: impl FnMut() -> bool, mut each: impl FnMut(u32)) {
 }
 
 /// `count` empty buckets. The host gives memory for those that are used.
-fn buckets(count: usize) -> Box<[Bucket]> {
-    let layout = Layout::array::<Bucket>(count).expect("a table of at most 64 MiB");
+fn buckets(count: usize) -> std::io::Result<Box<[Bucket]>> {
+    let layout = Layout::array::<Bucket>(count).map_err(std::io::Error::other)?;
     // SAFETY: the layout is not empty, zeros are a valid `Bucket`, and a box
     // of a slice has this layout.
     unsafe {
         let at = std::alloc::alloc_zeroed(layout).cast::<Bucket>();
         if at.is_null() {
-            std::alloc::handle_alloc_error(layout);
+            return Err(std::io::ErrorKind::OutOfMemory.into());
         }
-        Box::from_raw(std::ptr::slice_from_raw_parts_mut(at, count))
+        Ok(Box::from_raw(std::ptr::slice_from_raw_parts_mut(at, count)))
     }
 }
 
@@ -421,7 +421,7 @@ impl SharedCode {
         let most_entries = count * SLOTS / 2;
         Ok(Arc::new(Self {
             memory,
-            table: UnsafeCell::new(buckets(count)),
+            table: UnsafeCell::new(buckets(count)?),
             cpus: (0..cpus).map(|_| Place::default()).collect(),
             signals: Signals {
                 generation: AtomicU64::new(1),
@@ -840,7 +840,11 @@ impl SharedCode {
         let count = self.buckets().len();
         // SAFETY: nothing reads the table (the caller's promise): a vCPU
         // reads it only while it is busy.
-        unsafe { *self.table.get() = buckets(count) };
+        let table = unsafe { &mut *self.table.get() };
+        match buckets(count) {
+            Ok(empty) => *table = empty,
+            Err(_) => table.fill_with(Bucket::default),
+        }
         let mut retired = lock(&self.retired);
         for records in &self.records {
             retired.append(&mut lock(records));

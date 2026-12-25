@@ -39,6 +39,7 @@
 //! loop is defined where the quad runs the loop the same number of times,
 //! as Mesa's loops of a uniform count do.
 
+use super::live::{self, Halves};
 use super::*;
 
 /// A part as the tree the translation emits.
@@ -281,6 +282,9 @@ impl Tx<'_> {
         self.ifs = Some(0);
         self.counts.clear();
         self.part_end = code.last().map(|i| i.offset);
+        if part == "main" && self.ks.resume.is_some() {
+            self.ks.live = live::at_loops(&nodes);
+        }
         self.nodes(&nodes, part)
     }
 
@@ -457,7 +461,17 @@ impl Tx<'_> {
             .emit_void(op::BRANCH_CONDITIONAL, &[active, then, merge]);
         self.m.label(then);
         for ins in run {
+            self.ks.loaded = Halves::default();
+            self.ks.stored = Halves::default();
             self.instr(ins, part)?;
+            debug_assert!(
+                self.ks.resume.is_none()
+                    || live::reads(ins).holds(self.ks.loaded)
+                        && self.ks.stored.holds(live::writes(ins)),
+                "{:?} at {:#x} reads or writes other registers than its operands",
+                ins.op,
+                ins.offset
+            );
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
