@@ -1806,6 +1806,104 @@ fn each_aborted_job_is_said_with_its_reason() {
     );
 }
 
+/// A renderer that stores 16 bytes for each job, as a write-back does.
+struct Stores;
+
+impl Renderer for Stores {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        users
+            .write(job.vm_slot, fuzzing::ATTACHMENT, &[7; 16])
+            .map_err(|f| RenderError::Refused(f.to_string()))
+    }
+}
+
+/// Card #3179, the check of late writes: a line for the end of each job in
+/// ticks of the guest's counter, and one for each write that comes after
+/// it. Those are the two pointers of the work queue, then the event and its
+/// ring's pointer, and no other: a store of a job is before its end.
+#[test]
+fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
+    use super::late::LateWrites;
+    use super::queue::{Engine, QueueState, queue_info};
+    let scene = Scene::new();
+    scene.map_user();
+    scene.write_render_job();
+    let off = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS);
+    assert!(!off.checks_late_writes());
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (lines, tick) = (said.clone(), std::sync::atomic::AtomicU64::new(100));
+    let late = LateWrites::new(
+        Arc::new(move || tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
+        Box::new(move |line| lines.lock().unwrap().push(line)),
+    );
+    let mut vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    vm.late = Some(late.clone());
+    users.late = Some(late);
+    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let mut renderer = Stores;
+    let clock = || 7u64;
+    let fault_info = std::sync::atomic::AtomicU64::new(0);
+    let mut engine = Engine {
+        vm: &vm,
+        users: &mut users,
+        handoff: fuzzing::HANDOFF,
+        renderer: &mut renderer,
+        clock: &clock,
+        notes: Vec::new(),
+        jobs: [0; 3],
+        globals: init.globals,
+        fw_status: init.fw_status,
+        fault_info: &fault_info,
+        said: Vec::new(),
+    };
+    let mut state = QueueState::default();
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    engine.pipe_doorbell(&init.pipes, &mut state, vtx);
+    engine.run(&mut state);
+    assert_eq!(engine.jobs, [1, 0, 0], "{:?}", engine.notes);
+    assert!(engine.send_events(&init.event, &mut state));
+    let end = format!("the vertex job at {:#x}", fuzzing::RUN_VERTEX);
+    let event_state = fuzzing::ring_state(fuzzing::EVENT);
+    let addresses = [
+        fuzzing::VTX_RING_STATE + queue_info::GPU_RPTR,
+        fuzzing::VTX_RING_STATE + queue_info::GPU_DONEPTR,
+        fuzzing::ring_messages(fuzzing::EVENT),
+        event_state + 0x20,
+    ];
+    let all = said;
+    let said = all.lock().unwrap().clone();
+    assert_eq!(said[0], format!("{end} ended at tick 100"), "{said:#?}");
+    assert_eq!(said.len(), 1 + addresses.len(), "{said:#?}");
+    for (n, (line, va)) in said[1..].iter().zip(addresses).enumerate() {
+        assert!(
+            line.starts_with(&format!(
+                "a late write, {} ticks after the end of {end}:",
+                n + 1
+            )) && line.contains(&format!(" at {va:#x} of the kernel's half")),
+            "{line}, wanted {va:#x}"
+        );
+    }
+    // Each kind of store into a user context after the end is named, and
+    // none once the next job began.
+    let late = users.late.clone().unwrap();
+    let store = |users: &mut UserVm| {
+        let (slot, va) = (fuzzing::VM_SLOT, fuzzing::ATTACHMENT);
+        users.write(slot, va, &[1; 4]).unwrap();
+        users.write_bound(slot, va, &[2; 4]).unwrap();
+        users.write_changed(slot, va, &[2; 4], &[3; 4]).unwrap();
+    };
+    let count = |lines: &[String]| {
+        let context = format!("4 bytes at {:#x} of context", fuzzing::ATTACHMENT);
+        lines.iter().filter(|line| line.contains(&context)).count()
+    };
+    store(&mut users);
+    assert_eq!(count(&all.lock().unwrap()), 3);
+    late.begins();
+    store(&mut users);
+    assert_eq!(count(&all.lock().unwrap()), 3);
+}
+
 /// GD8 and reviewer note N3 of #1711: the fragment job's finalize names a
 /// firmware stamp that does not map. Its microsequence fails at the end,
 /// so none of its timestamps is written; the job gives `ChannelError`
