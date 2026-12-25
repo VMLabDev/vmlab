@@ -20,6 +20,8 @@ use std::process::Command;
 const SOURCE: &str = "src/qemu/vk_pci_filter.c";
 const KEEPAWAKE: &str = "src/qemu/gpu_keepawake.c";
 
+#[path = "build/git.rs"]
+mod git;
 #[path = "build/kvm-tests.rs"]
 mod kvm_tests;
 
@@ -100,30 +102,10 @@ fn main() {
 /// can watch; a dirty tree rebuilt without a commit keeps its revision.
 fn stamp_build() {
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    let build = match git_revision() {
+    git::watch_head();
+    let build = match git::git(&["rev-parse", "--short=7", "HEAD"]) {
         Some(rev) => format!("{version}+{rev}"),
         None => version,
     };
     println!("cargo:rustc-env=VMLAB_BUILD={build}");
-}
-
-fn git_revision() -> Option<String> {
-    let git = |args: &[&str]| -> Option<String> {
-        let out = Command::new("git").args(args).output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
-    };
-    let rev = git(&["rev-parse", "--short=7", "HEAD"])?;
-    // `--git-path` answers through a worktree's `.git` file to the real files.
-    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head}");
-    }
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
-        && let Some(path) = git(&["rev-parse", "--git-path", &reference])
-    {
-        println!("cargo:rerun-if-changed={path}");
-    }
-    Some(rev)
 }

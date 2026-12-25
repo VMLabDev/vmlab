@@ -138,6 +138,13 @@ fragment half4 f_other_loop(V v [[stage_in]], half4 d [[color(0)]], constant hal
   ushort2 a = ushort2(v.at.xy) ^ ushort2(8, 3); for (half i = 0; i < c.a * 6; i++) { if (a.x > a.y) a.x = a.x * 3 + 1; else a.y = a.y * 5 + 7; }
   a &= 31; if (all(a == 999)) discard_fragment(); return half4(half2(a) / 32, d.ba);
 }
+// Programs of several samples that load their pixel and run one time a pixel (G621 of card #3153). f_each gives each sample a colour of
+// its own, and f_samples_* read every sample back, side by side
+fragment half4 f_each(V v [[stage_in]], uint s [[sample_id]]) { half4 q = quads(v.uv); half n = half(s); return half4(q.r * (0.25h + n * 0.25h), q.g * (1 - n * 0.25h), 0.125h + n * 0.25h, 1); }
+struct Some { half4 c [[color(0)]]; uint m [[sample_mask]]; };
+fragment Some f_fetch_some(V v [[stage_in]], half4 d [[color(0)]]) { Some o; o.c = half4(d.b, d.r, d.g * 0.5h, d.a); o.m = 5; return o; }
+fragment half4 f_samples_4(V v [[stage_in]], texture2d_ms<half> t [[texture(0)]]) { uint2 p = uint2(v.at.xy); return t.read(p / 2, (p.x & 1) + (p.y & 1) * 2); }
+fragment half4 f_samples_2(V v [[stage_in]], texture2d_ms<half> t [[texture(0)]]) { uint2 p = uint2(v.at.xy); return t.read(p / 2, p.x & 1); }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 // Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
 constexpr sampler texels(coord::pixel, filter::linear, address::clamp_to_edge);
@@ -389,6 +396,14 @@ for (const k of ["one", "two", "mix", "alpha"]) for (const f of ["bgra8", "rgba1
 };
 for (const k of ["place", "half", "loop"]) for (const f of ["bgra8", "rgba16f"])
   S["other_" + k + "_" + f] = () => draw(f, [{ v: "v_inset", f: "f_quads" }, { v: "v_half", f: "f_other_" + k, constants: data(new Uint16Array([0.2, 0.4, 0.6, 0.5].map(half))) }]);
+// The pixels at the border hold one colour, those inside one for each sample. The picture has all samples: 2 by 2 for a pixel (2 samples: the
+// second row is the first again). `some` writes the samples 0 and 2 only, by a sample mask on the output
+for (const n of [4, 2]) for (const k of ["load", "some"]) for (const f of ["bgra8", "rgba16f"])
+  S["own_" + k + "_" + n + "_" + f] = () => {
+    const t = texture(f, 64, 64, { samples: n }), out = shared(f, 128);
+    commands(c => { pass(c, [[t, f]], [{ v: "v_inset", f: "f_each" }, { f: k === "load" ? "f_fetch" : "f_fetch_some" }], { samples: n }); pass(c, [[out, f]], [{ f: "f_samples_" + n, textures: [t] }]); });
+    return read(out, f, 128, 128);
+  };
 S.kernel_block_part = () => { const t = shared("rgba16f", 64); commands(c => compute(c, "k_block_part", [t], { block: [16, 32], threads: [9, 18] })); return read(t, "rgba16f", 64, 64); };
 // Eight pictures of 16 by 12, as an array and as one 3D picture, with another value in each channel of each texel
 for (const [k, type] of [["array", 3], ["3d", 7]]) S["texels_" + k] = () => {

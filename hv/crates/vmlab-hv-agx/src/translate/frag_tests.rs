@@ -1345,3 +1345,169 @@ fn an_i16_load_at_the_own_pixel_of_a_half_float_tile_reads_its_halves() {
     let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
     assert_eq!(out.map(f32::from_bits), texel);
 }
+
+/// G621 (cards #3120 and #3153): a fragment function of our own with four
+/// samples, as Metal compiled it: `c` is the pixel's colour, and the result is
+/// `(c.b, c.r, c.g / 2, c.a)`. It runs one time a pixel: `ld_color_masks` into
+/// `r3`, then load, compute and store one time for each byte of it.
+const OWN_COLOURS: &str = "4800c20048080000590d0000103c800049044001f8180000480c0000\
+    ae9c0060080800407e02460880009686c30002007e18430880007e14840880007e1642088000\
+    7e1a85088000e200000052894e0000007e02c40880007e08c508800020c0f4000000\
+    09024001f018800049044001f83880007e02ce0880009698c30002007e14840880007e1642088000\
+    7e1a850880005289470000002e9000600c0800007e02c40880007e08c50880007e064c088000\
+    20c09a00000009024001f020800049044001f81c8000ae8c0070080800007e0247088000\
+    9698c30002007e14840880007e16420880007e1a850880005289460000007e02c4088000\
+    7e08c50880007e064c08800020c04600000009024001f01c800049184001f81880007e02c6088000\
+    fe16ce088000fe1ccf088000969a8d0002007e148b088000fe168c088000fe188d088000\
+    7e1ace088000d21600000000520e0000000009144001f00480008800";
+/// `ld_color_masks r3, r0l_r0h, 15` of [`OWN_COLOURS`].
+const LD_COLOR_MASKS: &str = "590d0000103c8000";
+
+/// The bindings of a draw with `samples` samples into a target of half floats.
+fn of_samples(samples: u32) -> Bindings {
+    Bindings {
+        samples,
+        half_targets: vec![0],
+        ..bindings(Vec::new())
+    }
+}
+
+/// What the program `main` stores at each sample of a pixel whose sample `s`
+/// holds `(s + 1) * (0.25, 0.5, 0.125, 1)`.
+fn at_each_sample(main: &str, samples: u32) -> Vec<exec::Effects> {
+    let program = from_parts(&hex(&[main]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &of_samples(samples)).unwrap();
+    let read = |_, _, _, s: u32| own_colour(s).map(f32::to_bits);
+    (0..samples)
+        .map(|s| {
+            let env = Env {
+                frag_coord: [5.5, 3.5, 0.5, 1.0],
+                sample_id: s as i32,
+                invocation: [5, 3, 0],
+                uniforms: &[0; 16],
+                fetch: &|_, _, _, _| [0; 4],
+                read: &read,
+                inputs: &input,
+                sample: &exec::no_samples,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
+            };
+            exec::run(&t.spirv, &env).unwrap()
+        })
+        .collect()
+}
+
+fn own_colour(s: u32) -> [f32; 4] {
+    [0.25, 0.5, 0.125, 1.0].map(|c| c * (s + 1) as f32)
+}
+
+/// G621: each sample is computed from its own colour, with four samples and
+/// with two, as on the M1. With the instruction's sample mask at 1, only
+/// sample 0 is, and the others keep the tile, as on the M1.
+#[test]
+fn each_sample_is_computed_from_its_own_colour_and_has_its_own_mask() {
+    let computed = |s| {
+        let [r, g, b, a] = own_colour(s);
+        [b, r, g * 0.5, a]
+    };
+    for samples in [4, 2] {
+        for (s, e) in at_each_sample(OWN_COLOURS, samples).iter().enumerate() {
+            let s = s as u32;
+            assert_eq!(e.outputs[&0].map(f32::from_bits), computed(s), "{s}");
+        }
+        let one = OWN_COLOURS.replacen(LD_COLOR_MASKS, "590d000010048000", 1);
+        for (s, e) in at_each_sample(&one, samples).iter().enumerate() {
+            let s = s as u32;
+            let want = if s == 0 { computed(0) } else { own_colour(s) };
+            assert_eq!(e.outputs[&0].map(f32::from_bits), want, "{s}");
+        }
+    }
+    // The register: the sample's bit in the lowest byte, 0 in the others.
+    // `ld_color_masks r3`, then `st_tile r3, 0, 255, 0, i32, x`.
+    let program = |word: &str| from_parts(&hex(&[word, "090d000210fc0003", "8800"]), None).unwrap();
+    for (word, named) in [(LD_COLOR_MASKS, 15), ("590d000010148000", 5)] {
+        let t = translate(&program(word), Stage::Fragment, &bindings_of_four()).unwrap();
+        for s in 0..4 {
+            let env = Env {
+                frag_coord: [5.5, 3.5, 0.5, 1.0],
+                sample_id: s,
+                invocation: [5, 3, 0],
+                uniforms: &[0; 16],
+                fetch: &|_, _, _, _| [0; 4],
+                read: &|_, _, _, _| [0; 4],
+                inputs: &input,
+                sample: &exec::no_samples,
+                vertex: [0; 2],
+                push: &[],
+                memory: &exec::no_memory,
+            };
+            let e = exec::run(&t.spirv, &env).unwrap();
+            assert_eq!(e.outputs[&0][0], (1 << s) & named, "{word} {s}");
+        }
+    }
+}
+
+fn bindings_of_four() -> Bindings {
+    Bindings {
+        samples: 4,
+        ..bindings(Vec::new())
+    }
+}
+
+/// G621: a sample mask on the output (samples 0 and 2 of four). A function of
+/// our own as Metal compiled it: the result is `(c.b, c.g, c.r, c.a) / 2`.
+#[test]
+fn a_sample_mask_on_the_output_leaves_the_other_samples_of_a_loaded_pixel() {
+    const MAIN: &str = "4800c20048010000c17f85035801000048080000590d0000103c8000\
+        49144001f8180000480c0000ae820060080800407e10460880001688ca0002001686cb000200\
+        1684cc000200168acd000200e200000052894100000020c0be00000009044001f0188000\
+        49144001f80480007e10c10880001688ca0002001686cb0002001684cc000200168acd000200\
+        5289470000002e8200600c08000020c07600000009044001f004800049144001f81c8000\
+        ae820070080800007e10470880001688ca0002001686cb0002001684cc000200168acd000200\
+        52894100000020c03400000009044001f01c800049084001f80480007e10c1088000\
+        1688440002001686850002001684c6000200168ac7000200d21600000000520e00000000\
+        09044001f02080008800";
+    for (s, e) in at_each_sample(MAIN, 4).iter().enumerate() {
+        let [r, g, b, a] = own_colour(s as u32);
+        let mask = e.sample_mask.unwrap();
+        assert_eq!(mask >> s & 1, u32::from(s % 2 == 0), "{s}");
+        if s % 2 == 0 {
+            let got = e.outputs[&0].map(f32::from_bits);
+            assert_eq!(got, [b, g, r, a].map(|c| c * 0.5), "{s}");
+        }
+    }
+}
+
+/// G621: the instruction is refused by name in a tile function (bit 34, and
+/// any stage but a fragment function), with one sample or eight, and with an
+/// operand that the measurement of card #3120 did not have, by its bits.
+#[test]
+fn ld_color_masks_is_refused_in_a_tile_function_and_with_unmeasured_operands() {
+    let why = |word: &str, stage, samples| {
+        let program = from_parts(&hex(&[word, "8800"]), None).unwrap();
+        translate(&program, stage, &of_samples(samples))
+            .unwrap_err()
+            .to_string()
+    };
+    for (word, text) in [
+        ("59010000143c8000", "with bit 34"),
+        ("590c0000103c8000", "bit 8 clear"),
+        ("590d0000303c8000", "bits 36 to 39"),
+        ("590d0000103c8010", "bit 60 or 61"),
+        ("590d0000103c0000", "bit 55 clear"),
+        ("590d0100103c8000", "bits 16 to 21, 58 and 59"),
+        ("590d0000103c8004", "bits 16 to 21, 58 and 59"),
+    ] {
+        let e = why(word, Stage::Fragment, 4);
+        assert!(e.contains("ld_color_masks") && e.contains(text), "{e}");
+    }
+    let e = why("59010000143c8000", Stage::Fragment, 4);
+    assert!(e.contains("tile function"), "{e}");
+    let e = why(LD_COLOR_MASKS, Stage::Kernel, 4);
+    assert!(e.contains("outside a fragment function"), "{e}");
+    for samples in [1, 8] {
+        let e = why(LD_COLOR_MASKS, Stage::Fragment, samples);
+        assert!(e.contains("samples a pixel"), "{e}");
+    }
+}
