@@ -529,11 +529,10 @@ pub fn extract_manifest_boot_set(
     let xml = std::fs::read_to_string(&to).with_context(|| format!("reading {}", to.display()))?;
     std::fs::remove_file(&to).ok();
     let board = build_manifest::Board::read(&xml, device_class)?;
-    let wanted = BOOT_SET.iter().map(|f| (f.key, f.file)).chain(
-        MONITORS
-            .into_iter()
-            .filter(|(key, _)| board.has(key)),
-    );
+    let wanted = BOOT_SET
+        .iter()
+        .map(|f| (f.key, f.file))
+        .chain(MONITORS.into_iter().filter(|(key, _)| board.has(key)));
     let mut taken = Vec::new();
     for (key, name) in wanted {
         let want = board.file(key)?;
@@ -2245,7 +2244,11 @@ pub(crate) mod tests {
             extract_manifest_boot_set(&ipsw, DEVICE_CLASS, &dir.path().join(to))
         };
         assert_eq!(take(&files, "four").unwrap().len(), 4);
-        assert!(BootSet::in_dir(&dir.path().join("four")).missing().is_empty());
+        assert!(
+            BootSet::in_dir(&dir.path().join("four"))
+                .missing()
+                .is_empty()
+        );
 
         files.push((MONITORS[0].0, "Firmware/m1", b"monitor", b"monitor"));
         files.push((MONITORS[1].0, "Firmware/m2", b"second", b"second"));
@@ -2253,7 +2256,10 @@ pub(crate) mod tests {
         assert_eq!(taken[4], (MONITORS[0].1, "Firmware/m1".to_string(), 7));
         let six = dir.path().join("six");
         assert_eq!(std::fs::read(six.join(MONITORS[1].1)).unwrap(), b"second");
-        assert_eq!(std::fs::read(six.join(BOOT_SET[0].file)).unwrap(), bodies[0]);
+        assert_eq!(
+            std::fs::read(six.join(BOOT_SET[0].file)).unwrap(),
+            bodies[0]
+        );
         assert!(!six.join(build_manifest::MEMBER).exists());
 
         let mut changed = files.clone();
@@ -2290,10 +2296,7 @@ pub(crate) mod tests {
                 }
             };
             check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
-            let dest = keep
-                .as_deref()
-                .unwrap_or(out.path())
-                .join(version.name());
+            let dest = keep.as_deref().unwrap_or(out.path()).join(version.name());
             let taken = extract_manifest_boot_set(&image, DEVICE_CLASS, &dest).unwrap();
             for (file, member, size) in &taken {
                 println!("{}: {file} is {member}, {size} bytes", version.name());
