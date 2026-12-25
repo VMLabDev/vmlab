@@ -13,7 +13,10 @@
 //! DCP's scene beside it ([`BootFramebuffer::with_dcp`]), the frame is the
 //! boot framebuffer until the first swap, and from it on the scene that
 //! the swaps left, composed from the surfaces read through `disp0_dart`
-//! (`iomfb/scanout.rs`), in the size of the DCP's mode.
+//! (`iomfb/scanout.rs`), in the size of the DCP's mode. While the surfaces
+//! are read, the swap that replaces them does not complete
+//! (`iomfb/screen.rs`), and when one does not read, the last picture stays
+//! (card #3178).
 //!
 //! Sources: W2, m1n1 v1.9.9 (MIT), `src/kboot.c` (`dt_set_fb`, the formats
 //! of the depths) and `src/fb.c` (what it draws), read for facts; nothing
@@ -22,7 +25,7 @@
 use vm_memory::{Bytes, GuestAddress};
 
 use crate::GuestMemory;
-use crate::apple::iomfb::scanout::{self, Scene};
+use crate::apple::iomfb::scanout::{self, Fetched, Scene};
 use crate::apple::iomfb::{DmaRead, Scanout};
 use crate::display::{Frame, Mode, PixelFormat};
 
@@ -95,8 +98,13 @@ impl BootFramebuffer {
     /// last frame as its damage. A framebuffer that RAM does not hold
     /// shows black.
     pub fn frame(&mut self) -> Frame {
-        if let Some(scene) = self.scene() {
-            return self.composed(&scene);
+        let fetched = self.dcp.as_ref().and_then(|(scanout, read)| {
+            let reading = scanout.read()?;
+            let fetched = scanout::fetch(&reading.scene, read);
+            Some((reading.scene.clone(), fetched))
+        });
+        if let Some((scene, fetched)) = fetched {
+            return self.composed(&scene, &fetched);
         }
         let Geometry {
             base,
@@ -132,10 +140,11 @@ impl BootFramebuffer {
     }
 
     /// The DCP's scene as XRGB8888, with the tiles that changed as damage.
-    fn composed(&mut self, scene: &Scene) -> Frame {
-        let read = self.dcp.as_ref().unwrap().1.clone();
+    /// With a surface that did not read, the last picture of that size
+    /// stays (card #3178).
+    fn composed(&mut self, scene: &Scene, fetched: &Fetched) -> Frame {
         let mut warning = None;
-        let pixels = scanout::compose(scene, &read, &mut |w| {
+        let pixels = scanout::paint(scene, fetched, &mut |w| {
             warning.get_or_insert(w);
         });
         if warning.is_some() && warning != self.composed_warning {
@@ -147,6 +156,11 @@ impl BootFramebuffer {
             height: scene.height,
             stride: scene.width * 4,
             format: PixelFormat::Xrgb8888,
+        };
+        let last = self.cached.as_ref().filter(|last| last.mode == mode);
+        let pixels = match last {
+            Some(last) if fetched.missing() => last.pixels.clone(),
+            _ => pixels,
         };
         let frame = Frame::compare(mode, pixels, self.cached.as_ref(), TILE);
         self.cached = Some(frame.clone());

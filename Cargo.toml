@@ -165,6 +165,14 @@ dbg_macro = "warn"
 [profile.test.package.vmlab-hv-agx]
 opt-level = 2
 
+# Each fresh RISC-V hart analyzes the full model and interprets its reset
+# code. Optimize both steps without sharing mutable state between cases.
+[profile.test.package.vmlab-hv-tcg-ir]
+opt-level = 1
+
+[profile.test.package.vmlab-hv-tcg]
+opt-level = 1
+
 # Cross-crate ThinLTO for the release profile (card #1216): the hot paths of
 # the TCG CPUs cross the crates of the hypervisor (the executor, the JIT, the
 # guest bus), and inlining across them is measured in the 3e design.

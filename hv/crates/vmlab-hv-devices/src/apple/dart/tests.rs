@@ -787,6 +787,11 @@ fn the_display_reads_a_stream_in_bypass_without_the_tables_it_had() {
         None,
         "the tables map no such page"
     );
+    // Card #3178: the host's read is no DART error, the display's own is.
+    assert_eq!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
+    assert!(rig.dart.display_fetch(0, IOVA, PAGE));
+    assert_eq!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
+    assert!(!rig.dart.display_fetch(0, IOVA, PAGE + 1));
     assert_ne!(rig.read(reg::ERROR) & ERROR_FLAG, 0);
 
     rig.write(reg::TCR, TCR_BYPASS);
