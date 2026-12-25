@@ -550,13 +550,13 @@ impl Firmware {
     /// of guest memory.
     pub fn with_late_writes(mut self, late: late::Watch) -> Self {
         self.vm.late.clone_from(&late);
-        self.users.late = late;
+        self.hardware().users.late = late;
         self
     }
 
     /// Whether the check of the late writes is on.
     pub fn checks_late_writes(&self) -> bool {
-        self.vm.late.is_some() || self.users.late.is_some()
+        self.vm.late.is_some() || self.users().late.is_some()
     }
 
     /// Another clock for the time of a call, for a test.

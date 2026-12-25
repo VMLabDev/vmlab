@@ -1812,6 +1812,7 @@ impl Renderer for Stores {
 fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     use super::late::LateWrites;
     use super::queue::{Engine, QueueState, queue_info};
+    use super::thread::Hardware;
     let scene = Scene::new();
     scene.map_user();
     scene.write_render_job();
@@ -1828,14 +1829,22 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     vm.late = Some(late.clone());
     users.late = Some(late);
     let init = initdata::read(&vm, fuzzing::INIT).unwrap();
-    let mut renderer = Stores;
+    let mut hardware = Some(Hardware {
+        renderer: Box::new(Stores),
+        users,
+    });
+    let (mut flight, mut next, mut ran) = (None, None, 0);
     let clock = || 7u64;
     let fault_info = std::sync::atomic::AtomicU64::new(0);
     let mut engine = Engine {
         vm: &vm,
-        users: &mut users,
+        hardware: &mut hardware,
+        thread: None,
+        flight: &mut flight,
+        held: false,
+        next: &mut next,
         handoff: fuzzing::HANDOFF,
-        renderer: &mut renderer,
+        ran: &mut ran,
         clock: &clock,
         notes: Vec::new(),
         jobs: [0; 3],
@@ -1873,6 +1882,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     }
     // Each kind of store into a user context after the end is named, and
     // none once the next job began.
+    let mut users = hardware.unwrap().users;
     let late = users.late.clone().unwrap();
     let store = |users: &mut UserVm| {
         let (slot, va) = (fuzzing::VM_SLOT, fuzzing::ATTACHMENT);
