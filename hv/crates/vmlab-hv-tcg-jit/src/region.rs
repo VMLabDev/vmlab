@@ -130,6 +130,49 @@ unsafe impl Send for Mapping {}
 // SAFETY: as above.
 unsafe impl Sync for Mapping {}
 
+impl Mapping {
+    /// Write the displacement of a jump at `offset`: one store of four bytes.
+    ///
+    /// # Panics
+    /// When the bytes are not inside the views.
+    fn patch(&self, offset: usize, displacement: i32) {
+        assert!(offset < self.len && self.len - offset >= 4);
+        // SAFETY: the bytes are inside the writable view (checked above), and
+        // the callers name those of a jump of theirs. An `asm!`, because the
+        // place is not always at a multiple of 4, and Rust has no other store
+        // of four bytes there that is sure to be one instruction.
+        unsafe {
+            std::arch::asm!(
+                "mov dword ptr [{at}], {displacement:e}",
+                at = in(reg) self.write.add(offset),
+                displacement = in(reg) displacement,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+
+    /// The four bytes at `offset`, by one load: another CPU can write them.
+    ///
+    /// # Panics
+    /// When the bytes are not inside the views.
+    #[inline]
+    fn displacement(&self, offset: usize) -> i32 {
+        assert!(offset < self.len && self.len - offset >= 4);
+        let displacement: i32;
+        // SAFETY: the bytes are inside the writable view (checked above). An
+        // `asm!`, as in `patch`.
+        unsafe {
+            std::arch::asm!(
+                "mov {displacement:e}, dword ptr [{at}]",
+                at = in(reg) self.write.add(offset),
+                displacement = out(reg) displacement,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        displacement
+    }
+}
+
 /// The parts of a region that more than one CPU writes code into.
 pub struct Pool {
     mapping: Arc<Mapping>,
@@ -173,6 +216,41 @@ impl Pool {
         let start = (part << self.part_shift).max(self.floor);
         let end = ((part + 1) << self.part_shift).min(self.mapping.len);
         (start, end)
+    }
+
+    /// The part that holds `address`, a byte of the executable view after the
+    /// floor. `None`: another address.
+    pub fn part_of(&self, address: u64) -> Option<usize> {
+        let offset = usize::try_from(address.checked_sub(self.mapping.exec as u64)?).ok()?;
+        (self.floor..self.mapping.len)
+            .contains(&offset)
+            .then_some(offset >> self.part_shift)
+    }
+
+    /// The generation of the code at `address`, as `Region::generation_of`.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.part_of(address)
+            .map(|part| self.generations[part].load(Ordering::Acquire))
+    }
+
+    /// `Region::patch` for a jump of any part, which other CPUs may run and
+    /// read at the same time.
+    ///
+    /// # Safety
+    /// The four bytes at `address` are the displacement of a jump, inside
+    /// eight aligned bytes. Its part is not given back (`give`) before the
+    /// call is over.
+    pub unsafe fn patch(&self, address: u64, displacement: i32) {
+        self.mapping.patch(
+            address.wrapping_sub(self.mapping.exec as u64) as usize,
+            displacement,
+        );
+    }
+
+    /// `Region::displacement`.
+    pub fn displacement(&self, address: u64) -> i32 {
+        self.mapping
+            .displacement(address.wrapping_sub(self.mapping.exec as u64) as usize)
     }
 
     /// The code of the part `part` is of an older generation from now on. Its
@@ -428,6 +506,11 @@ impl Region {
         self.pool.is_some()
     }
 
+    /// The pool that this is a view of.
+    pub fn pool(&self) -> Option<&Pool> {
+        self.pool.as_deref()
+    }
+
     /// Whether a part can hold `len` bytes of code.
     pub fn holds(&self, len: usize) -> bool {
         len <= 1 << self.part_shift
@@ -535,8 +618,9 @@ impl Region {
     /// the bytes are inside eight aligned bytes (`asm::inside_eight`), a CPU
     /// that runs the jump meanwhile takes the old way or the new one (card
     /// #3130; AMD64 Architecture Programmer's Manual, volume 2, section
-    /// 7.6.1). Today only the thread that runs the code of the region
-    /// writes it, and never while that code runs.
+    /// 7.6.1). A region of one CPU is written by the thread that runs its
+    /// code, and never while that code runs. The jumps of a pool are written
+    /// by `Pool::patch`.
     ///
     /// # Panics
     /// When the bytes are not inside the code in use of one part.
@@ -548,18 +632,7 @@ impl Region {
             (part.start..=part.end).contains(&offset) && offset + 4 <= part.end
         });
         assert!(inside, "a patch outside the code in use");
-        // SAFETY: the bytes are inside the writable view (checked above),
-        // which only the owner writes. An `asm!`, because the place is not
-        // always at a multiple of 4, and Rust has no other store of four
-        // bytes there that is sure to be one instruction.
-        unsafe {
-            std::arch::asm!(
-                "mov dword ptr [{at}], {displacement:e}",
-                at = in(reg) self.write.add(offset),
-                displacement = in(reg) displacement,
-                options(nostack, preserves_flags),
-            );
-        }
+        self.mapping.patch(offset, displacement);
     }
 
     /// The displacement of a jump whose code is in the region: the four
@@ -569,15 +642,8 @@ impl Region {
     /// When the bytes are not inside the region.
     #[inline]
     pub fn displacement(&self, address: u64) -> i32 {
-        let offset = address.wrapping_sub(self.exec as u64) as usize;
-        assert!(offset < self.len && self.len - offset >= 4);
-        let mut bytes = [0; 4];
-        // SAFETY: the bytes are inside the writable view (checked above),
-        // which only the owner writes, and it does not write now.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.write.add(offset), bytes.as_mut_ptr(), bytes.len());
-        }
-        i32::from_le_bytes(bytes)
+        self.mapping
+            .displacement(address.wrapping_sub(self.exec as u64) as usize)
     }
 
     /// Keep the code so far for the whole life of the region: the

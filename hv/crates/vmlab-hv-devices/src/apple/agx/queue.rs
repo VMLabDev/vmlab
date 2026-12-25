@@ -1232,6 +1232,9 @@ impl Engine<'_> {
         if !handoff.try_lock() {
             return Step::Blocked;
         }
+        if let Some(late) = &self.vm.late {
+            late.begins();
+        }
         let result = match self.users.begin_job(vm_slot) {
             Ok(()) => {
                 handoff.set_current_slot(vm_slot);
@@ -1247,6 +1250,10 @@ impl Engine<'_> {
         handoff.set_current_slot(0);
         handoff.unlock();
         let result = result.and_then(|effects| self.apply(effects, fired));
+        if let (Some(late), Ok(())) = (&self.vm.late, &result) {
+            let kind = ["vertex", "fragment", "compute"][pipe_type as usize % 3];
+            late.ends(format!("the {kind} job at {command:#x}"));
+        }
         match result {
             Ok(()) => Step::Done,
             Err(failure) => Step::Failed { retire, failure },
