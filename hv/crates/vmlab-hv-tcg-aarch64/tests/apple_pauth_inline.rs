@@ -359,7 +359,7 @@ fn the_registers_of_the_guest_live_across_the_calls() {
         let run = |mode| {
             let mut cpu = machine(&mut Random(seed), 1, false, &words, mode);
             for (n, value) in values.iter().enumerate() {
-                cpu.state.set_x(n as u32, *value);
+                cpu.state.set_x(n, *value);
             }
             let stop = cpu.run(100);
             assert!(matches!(stop, Stop::Budget), "{round} {mode:?}: {stop:?}");
