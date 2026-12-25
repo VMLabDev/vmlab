@@ -702,9 +702,28 @@ impl Shared {
         self.pool.size()
     }
 
-    /// The parts of the region that were taken since it was emptied.
-    pub fn parts_taken(&self) -> usize {
-        self.pool.taken()
+    /// The parts that the region has, and those that are free.
+    pub fn parts(&self) -> usize {
+        self.pool.parts()
+    }
+
+    pub fn free_parts(&self) -> usize {
+        self.pool.free_parts()
+    }
+
+    /// The code of the part `part` is current no more, for every JIT.
+    pub fn drop_code(&self, part: usize) {
+        self.pool.drop_code(part);
+    }
+
+    /// Give back a dropped part for new code. `poison`: `Pool::give`.
+    ///
+    /// # Safety
+    /// No CPU runs code of the part or holds an address in it, and no JIT
+    /// writes into it.
+    pub unsafe fn give(&self, part: usize, poison: bool) {
+        // SAFETY: the caller's promise.
+        unsafe { self.pool.give(part, poison) };
     }
 
     /// Drop all code.
@@ -716,6 +735,14 @@ impl Shared {
         // SAFETY: the caller's promise.
         unsafe { self.pool.empty() };
     }
+}
+
+/// Make the CPU forget what it read ahead of the instructions to come: bytes
+/// that another CPU wrote before are the ones that run after this (macos-m1
+/// card #3124, D5; AMD64 Architecture Programmer's Manual, volume 2, section
+/// 7.6.1). `CPUID` is a serializing instruction.
+pub fn serialize() {
+    std::hint::black_box(std::arch::x86_64::__cpuid(0));
 }
 
 /// The JIT of one CPU: its code region, the trampoline at the front of it,
@@ -829,9 +856,46 @@ impl Jit {
         }
         self.clear_jumps();
         self.full = false;
-        // The bytes of the region are written anew, and this CPU may have
-        // read the old ones ahead (macos-m1 card #3124, D5).
-        std::hint::black_box(std::arch::x86_64::__cpuid(0));
+    }
+
+    /// The part of the shared region that this JIT writes into, after it took
+    /// one if it had none. `None`: no part is free.
+    pub fn open_part(&mut self) -> Option<usize> {
+        if self.region.open_part().is_none() {
+            self.region.take();
+        }
+        self.region.open_part()
+    }
+
+    /// The part of the shared region that this JIT writes into now.
+    pub fn part(&self) -> Option<usize> {
+        self.region.open_part()
+    }
+
+    /// Whether code that is written now goes into bytes that held other code
+    /// before.
+    pub fn reused(&self) -> bool {
+        self.region.reused()
+    }
+
+    /// Write no more code into the part of now.
+    pub fn close_part(&mut self) {
+        self.region.close();
+    }
+
+    /// The parts that this JIT filled or closed since the last call.
+    pub fn take_closed(&mut self) -> Vec<usize> {
+        self.region.take_closed()
+    }
+
+    /// The generation of the code at `address`, which is in the region.
+    pub fn generation_of(&self, address: u64) -> Option<u64> {
+        self.region.generation_of(address)
+    }
+
+    /// The part of the region that the code of `entry` is in.
+    pub fn part_of(&self, entry: &Entry) -> Option<usize> {
+        self.region.part_of(entry.address)
     }
 
     /// Whether the last `compile` refused its block because no part of the
@@ -1435,6 +1499,9 @@ impl Jit {
             .ok_or(Refused::Size)?;
         let code = &scratch.code;
         self.region.put(base, code);
+        if self.region.reused() {
+            serialize();
+        }
         for (jump, _) in &sites[..labels.len()] {
             debug_assert_eq!(code[*jump as usize], 0xe9, "a `jmp rel32`");
             let displacement = base + u64::from(*jump) + 1;
@@ -1460,7 +1527,8 @@ impl Jit {
     /// Run the block of `entry`, and the blocks that it chains to.
     ///
     /// # Safety
-    /// `entry` is current (`current`). `slots` and `frame` are the register
+    /// `entry` is current (`current`), or was when the CPU last looked and the
+    /// owner of the shared region keeps its part for it. `slots` and `frame` are the register
     /// slots and the frame of the block that `entry` was compiled from, as
     /// many as its shape names, and nothing else reads or writes them while
     /// it runs but the thunk of `context`, which `context.env` serves. The
@@ -1474,7 +1542,9 @@ impl Jit {
         slots: *mut u128,
         frame: *mut u64,
     ) -> u64 {
-        debug_assert!(self.current(entry));
+        // Another CPU can drop a part of a shared region at any moment. The
+        // code stays until this CPU left it.
+        debug_assert!(self.region.is_shared() || self.current(entry));
         // SAFETY: the caller's promise, and the trampoline keeps every
         // register that the ABI asks it to keep.
         unsafe { (self.enter)(context, entry.address, slots, frame) }
