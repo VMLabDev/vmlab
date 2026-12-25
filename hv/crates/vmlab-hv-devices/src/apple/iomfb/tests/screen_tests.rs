@@ -4,7 +4,7 @@
 //! does what the 13.5 kernel does: it unmaps a surface, or draws into it
 //! again, as soon as the swap that replaced it has completed.
 
-use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend as _};
+use vm_memory::{Bytes, GuestAddress};
 
 use super::*;
 use crate::GuestMemory;
@@ -42,7 +42,11 @@ fn map(ram: &GuestMemory, n: usize, mapped: bool) {
     for page in 0..2 {
         let at = PAGE * page;
         let (_, index) = dart::indices(IOVAS[n] + at);
-        let entry = if mapped { dart::pte(PICTURES[n] + at) } else { 0 };
+        let entry = if mapped {
+            dart::pte(PICTURES[n] + at)
+        } else {
+            0
+        };
         ram.write_obj(entry.to_le(), GuestAddress(L2 + 8 * index as u64))
             .unwrap();
     }
@@ -120,8 +124,8 @@ impl Guest {
             height: 32,
             stride: 256,
         };
-        let display = BootFramebuffer::new(ram.clone(), geometry)
-            .with_dcp(ap.asc.scanout().unwrap(), read);
+        let display =
+            BootFramebuffer::new(ram.clone(), geometry).with_dcp(ap.asc.scanout().unwrap(), read);
         Self {
             ram,
             dart,
