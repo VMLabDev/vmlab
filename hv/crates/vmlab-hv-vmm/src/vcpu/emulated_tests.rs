@@ -1646,7 +1646,7 @@ fn run_stored_code(how: Stored) {
         apart,
     } = how;
     // Where the function of the runner `id`, from 1 on, is in the page.
-    let place = |id: usize| if apart { 0x100 * (id as u64 - 1) } else { 0 };
+    let place = move |id: usize| if apart { 0x100 * (id as u64 - 1) } else { 0 };
     const BESIDE: u64 = 0x800;
     const WRITER: u64 = RAM + 0x10_0000;
     const RUNNER: u64 = RAM + 0x11_0000;
