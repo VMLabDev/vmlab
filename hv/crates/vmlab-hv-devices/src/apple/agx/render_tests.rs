@@ -10655,11 +10655,7 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
             // The layer the sample does not name is 255.
             let host: Vec<u8> = (0..size[0] * size[1] * layers)
                 .map(|i| {
-                    let at = [
-                        i % size[0],
-                        i / size[0] % size[1],
-                        i / (size[0] * size[1]),
-                    ];
+                    let at = [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])];
                     if dim == 3 && at[2] != layer {
                         255
                     } else {

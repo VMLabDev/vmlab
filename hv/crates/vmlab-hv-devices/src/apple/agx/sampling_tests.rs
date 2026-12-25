@@ -689,6 +689,48 @@ fn a_sampler_of_unnormalised_coordinates_is_refused_on_an_array_a_cube_and_3d() 
     }
 }
 
+/// G1182 (card #3196): the samples whose texel the module chooses are those
+/// through a sampler whose two filters are nearest, of a view of one level, on
+/// the axes whose size is not a power of two. The program samples `ts0` through
+/// `ss1`.
+#[test]
+fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
+    use super::draw::{SlotDescriptors, nearest};
+    use vmlab_hv_agx::translate::{Fold, Nearest};
+    let code = [0x31, 0x01, 0x40, 0, 0, 0x62, 0x0f, 0x01, 0x88, 0x00];
+    let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+    let of = |s: Sampler, t: Texture| {
+        let mut found = SlotDescriptors::default();
+        found.textures.insert(0, encode_texture(&t));
+        // A slot that the program does not name.
+        found.textures.insert(7, encode_texture(&t));
+        nearest(&[(1, s)], &found, &program)
+    };
+    let mut s = sampler();
+    let flat = texture(shape(201, 64, 1, false), Dimension::D2, 0x28, 0);
+    assert_eq!(of(s, flat), Nearest::default(), "a linear filter");
+    s.minify = Filter::Nearest;
+    let samplers = vec![(1, [Fold::Repeat, Fold::Edge, Fold::Mirror])];
+    let bound = |axes| Nearest {
+        samplers: samplers.clone(),
+        textures: vec![(0, axes)],
+    };
+    assert_eq!(of(s, flat), bound(1));
+    let deep = texture(shape(64, 173, 13, false), Dimension::D3, 0x28, 0);
+    assert_eq!(of(s, deep), bound(6));
+    // The layers of an array are not an axis.
+    let array = texture(shape(64, 64, 13, false), Dimension::D2Array, 0x28, 0);
+    assert_eq!(of(s, array), Nearest::default());
+    // Of 201 by 173 the level 1 is 100 by 86, and the level 7 is 1 by 1.
+    let mut levels = texture(shape(201, 173, 1, true), Dimension::D2, 0x28, 0);
+    levels.last_level = 1;
+    assert_eq!(of(s, levels), Nearest::default(), "two levels");
+    levels.first_level = 1;
+    assert_eq!(of(s, levels), bound(3));
+    (levels.first_level, levels.last_level) = (7, 7);
+    assert_eq!(of(s, levels), Nearest::default());
+}
+
 /// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with
 /// a comparison enabled, as Apple's driver writes the samplers of the
 /// window server's draws (YC10 run s2, YC12 run kyp2: `Never`, 7), in a

@@ -14,8 +14,8 @@ use crate::exec::{self, Env, InputAt, POINT_SIDE, PRIMITIVE_ID};
 use crate::program::from_parts;
 use crate::spirv::{num, op};
 use crate::translate::{
-    Bindings, CfBinding, Class, Fold, Nearest, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, Stage,
-    translate,
+    Bindings, CfBinding, Class, Fold, Nearest, PointCoord, SLOT_POINT_COORD, SLOT_POS,
+    SLOT_PRIMITIVE_ID, Stage, translate,
 };
 
 /// `mov r4, u10`.
