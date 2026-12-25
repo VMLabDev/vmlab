@@ -1545,3 +1545,204 @@ fn rw_on_a_kernels_sample_before_any_image_write_changes_nothing() {
     let why = run(true, Stage::Fragment).err().unwrap();
     assert!(why.contains("rw on a sample outside a kernel"), "{why}");
 }
+
+/// G1002 and G1120 (card #3180): the index of a local memory access counts
+/// its stride (1, 2 or 4 elements), is zero-extended from its register, and
+/// reaches nothing past the memory. The words are those of kernels of our own
+/// as Apple's compiler made them, and the places are where a real M1 wrote or
+/// read with the same base and index.
+#[test]
+fn the_index_of_a_local_memory_access_reaches_the_place_a_real_m1_reaches() {
+    let local = [256, 1, 1];
+    // `prepare`, a barrier, `access`; then thread x reads the word x of the
+    // local memory, or `read` gives r4 instead.
+    let run = |prepare: &[u8], access: &[u8], read: Option<&[u8]>| {
+        let parts: [&[u8]; 13] = [
+            prepare,
+            &[0x68, 0x00],
+            access,
+            &[0x68, 0x00],
+            &GRID_X,
+            &mfsr_r1(51),
+            // iadd r1, 0, ^r1.sx, lsl 2
+            &[0x0e, 0x05, 0x00, 0x20, 0x6c, 0x00, 0x10, 0x00],
+            // lload r4, r1l, 0, i32, x
+            read.unwrap_or(&[0x69, 0x91, 0x02, 0x02, 0x14, 0x00, 0x00, 0x00]),
+            // shl $r1, ^r4, 8
+            &[0xae, 0x05, 0x00, 0x80, 0x2c, 0x08, 0x00, 0x00],
+            &BASE_LO,
+            &BASE_HI,
+            &STORE,
+            &STOP,
+        ];
+        let program = from_parts(&parts.concat(), None).unwrap();
+        let b = Bindings {
+            local_size: local,
+            local_bytes: 1024,
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Kernel, &b).unwrap();
+        let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
+        push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
+        push[4..10].copy_from_slice(&[256, 0, 1, 0, 1, 0]);
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local,
+            limit: None,
+        };
+        let mut m = Memory::new(true);
+        exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap();
+        (0..256u64)
+            .map(|x| m.page[&(DEVICE_PAGE + 4 * x)] >> 8)
+            .collect::<Vec<u32>>()
+    };
+    // The base in r0h, the index in r2l; r1, r3 and r5 to r8 the values.
+    let set = |base: u32, index: u32| {
+        let mut code = [ldimm(0, base << 16), ldimm(2, index)].concat();
+        for r in [1, 3, 5, 6, 7, 8] {
+            code.extend(ldimm(r, 100 + u32::from(r)));
+        }
+        code
+    };
+    let hex = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    // The word, the index, the byte where the M1 wrote first, the values.
+    type Case<'a> = (&'a str, u32, Option<u32>, &'a [u32]);
+    let stores: [Case; 9] = [
+        ("290d01421881", 5, Some(276), &[103]),
+        ("290d01421882", 5, Some(296), &[103]),
+        ("290d01421884", 5, Some(336), &[103]),
+        ("291501423882", 5, Some(296), &[105, 106]),
+        ("29150142f884", 5, Some(336), &[105, 106, 107, 108]),
+        // As -1 it would be the word below the base.
+        ("290d01421881", 0xffff, None, &[]),
+        // In 16 bits it would be the base.
+        ("290d01421881", 0x4000, None, &[]),
+        // An immediate index: `g[-2]` and `g[3]` of a `float2`.
+        ("298501c23781ff03", 0, Some(240), &[101]),
+        ("290501323482", 0, Some(280), &[101]),
+    ];
+    for (word, index, at, values) in stores {
+        let got = run(&set(256, index), &hex(word), None);
+        let mut want = vec![0; 256];
+        if let Some(at) = at {
+            want[at as usize / 4..][..values.len()].copy_from_slice(values);
+        }
+        if word.ends_with("ff03") || word == "290501323482" {
+            // The second component is r2, the index register.
+            want[at.unwrap() as usize / 4 + 1] = index;
+        }
+        assert_eq!(got, want, "{word} at index {index}");
+    }
+    // `latomic _, r1, r2h, r2l, add`, from all 256 threads.
+    let atomic = |index: u32| {
+        let mut code = ldimm(1, 1).to_vec();
+        code.extend(ldimm(2, 256 << 16 | index));
+        run(&code, &hex("19810540188100000200"), None)
+    };
+    let mut want = vec![0; 256];
+    want[276 / 4] = 256;
+    assert_eq!(atomic(5), want);
+    assert_eq!(atomic(0xffff), vec![0; 256]);
+    // A load at the index: thread x stores 7 * x into its word first.
+    let mut fill = mfsr_r1(51).to_vec();
+    // imul r3, $r1.sx, 7
+    fill.extend([0x1e, 0x0d, 0x82, 0x76, 0, 0, 0, 0]);
+    // iadd $r5, 0, $r1.sx, lsl 2, and lstore r3, r5l, 0, i32, x
+    fill.extend([0x8e, 0x15, 0x00, 0x20, 0x68, 0x00, 0x10, 0x00]);
+    fill.extend([0x29, 0x8d, 0x0a, 0x02, 0x14, 0, 0, 0]);
+    for (index, value) in [(5, 7 * 276 / 4), (0xffff, 0)] {
+        let mut access = [ldimm(0, 256 << 16), ldimm(2, index)].concat();
+        // The word of the load, "690501421881", with r4 as its destination.
+        access.extend(hex("691101421881"));
+        let got = run(&fill, &access, Some(&[0x68, 0x00]));
+        assert_eq!(got, vec![value; 256], "a load at index {index}");
+    }
+}
+
+/// `r4 = 3 * x + 7`, `r5 = 60`, then `code` once for each of `steps`, and
+/// `OUT[x] = r4` in the threads that are active: what 32 threads stored, and
+/// how many comparisons `>=` the module has, one of which each `pop_exec`
+/// that computes its count holds. x is in r6: the low half of r0 is the count.
+fn counted(steps: usize, code: &[&[u8]]) -> (Vec<u32>, usize) {
+    let store_r4 = [0x45, 0x21, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00];
+    let code = [
+        &[0xf2, 0x19, 0x10, 0x04][..], // mov $r6, thread_in_grid_x
+        &[0x1e, 0x11, 0x4c, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r6.sx, 3, 7
+        &[0x62, 0x15, 60, 0, 0, 0],    // ldimm r5, 60
+        &BASE_LO,
+        &BASE_HI,
+        &code.concat().repeat(steps),
+        &store_r4,
+        &STOP,
+    ]
+    .concat();
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap();
+    let (mut at, mut compared) = (5, 0);
+    while at < t.spirv.len() {
+        compared += usize::from(t.spirv[at] & 0xffff == u32::from(op::U_GREATER_THAN_EQUAL));
+        at += (t.spirv[at] >> 16) as usize;
+    }
+    let mut m = Memory::new(true);
+    run(&code, [8, 1, 1], [4, 1, 1], [32, 1, 1], &mut m);
+    let words = (0..32u64).map(|x| m.page[&(DEVICE_PAGE + 4 * x)]);
+    (words.collect(), compared)
+}
+
+/// `if r4, r5, 1, ult`: active where `r4 < r5`.
+const IF: [u8; 6] = [0x52, 0x28, 0x48, 0xa2, 0x24, 0x00];
+/// `pop_exec 1` and `pop_exec 2`.
+const POP_1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
+const POP_2: [u8; 6] = [0x52, 0x16, 0, 0, 0, 0];
+/// `imadd r4, ^r4.sx, 32, ^r5.sx`.
+const ADD: [u8; 8] = [0x1e, 0x11, 0xc8, 6, 2, 0xca, 6, 0];
+
+/// Card #3180: a `pop_exec` that takes back what the `if`s before it added
+/// gives `r0l` the value from before them. The module then has no chain of
+/// counts through all `if`s, which RADV's compiler followed one `if` at a
+/// time: the module of 16 steps computes no more counts than that of 1.
+#[test]
+fn a_pop_exec_gives_back_the_count_from_before_its_ifs() {
+    for step in [
+        &[&IF[..], &ADD, &POP_1][..],
+        &[&IF, &IF, &ADD, &POP_1, &POP_1],
+        &[&IF, &IF, &ADD, &POP_2],
+    ] {
+        let (_, one) = counted(1, step);
+        let (got, many) = counted(16, step);
+        assert_eq!(one, many, "{step:x?}");
+        for (x, got) in got.into_iter().enumerate() {
+            let mut v = 3 * x as u32 + 7;
+            while v < 60 {
+                v = v * 32 + 60;
+            }
+            assert_eq!(got, v, "thread {x} of {step:x?}");
+        }
+    }
+}
+
+/// Card #3180: a count that something else than an `if` changed is computed.
+/// A thread that writes 3 into `r0l` inside its `if`, as a `break` does, is
+/// inactive after the `pop_exec` of that `if`, and so it stores nothing.
+#[test]
+fn a_pop_exec_after_a_write_to_the_count_computes_it() {
+    // ldimm r0l, 3
+    let leave = [0x62, 0x00, 3, 0];
+    for step in [
+        &[&IF[..], &leave, &POP_1][..],
+        &[&IF, &IF, &leave, &POP_2],
+        // More taken back than the last `if` added.
+        &[&IF, &leave, &IF, &POP_2],
+    ] {
+        let (got, _) = counted(1, step);
+        for (x, got) in got.into_iter().enumerate() {
+            let v = 3 * x as u32 + 7;
+            assert_eq!(got, if v < 60 { 0 } else { v }, "thread {x} of {step:x?}");
+        }
+    }
+}

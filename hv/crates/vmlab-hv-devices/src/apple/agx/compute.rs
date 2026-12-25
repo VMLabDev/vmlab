@@ -80,7 +80,7 @@
 //! a launch reads from guest memory beside its code (descriptors, textures,
 //! uniforms) is read at each launch as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
@@ -223,6 +223,15 @@ pub trait Dispatcher {
     /// what is recorded and wait, and give the bytes of its probe's buffer
     /// ([`translate::PROBE_BYTES`]).
     fn probe(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<Vec<u8>, String>;
+    /// Whether the device has not built the kernel of `dispatch` yet.
+    fn lacks(&self, _dispatch: &Dispatch) -> bool {
+        false
+    }
+    /// Build the kernels of `kernels` that the device lacks, all at the same
+    /// time (card #3180). What fails is left to the kernel's own launch.
+    fn build(&mut self, _: &mut UserVm, _kernels: &[Dispatch]) -> Result<(), String> {
+        Ok(())
+    }
     /// Drop every host copy of an image and of guest memory the job holds,
     /// so that the next dispatch reads them from guest memory again (GD14,
     /// GZ16b). Called after a wait, with nothing recorded.
@@ -1127,6 +1136,12 @@ fn hold(held: &mut Vec<WrittenImage>, images: impl IntoIterator<Item = WrittenIm
 /// `device` in the order of the stream, and the job ends with a wait, so
 /// that its stamp follows the last dispatch (GD9). The translations come
 /// from `cache` when it holds them (GZ19b).
+///
+/// Card #3180: at the job's first launch with a kernel that the device has
+/// not built, the kernels of the launches after it are built with it, all at
+/// the same time. macOS 13.5 puts hundreds of launches with about 40 new
+/// kernels into one job, and one after the other they held the vCPU that
+/// rang the doorbell for seconds.
 pub fn run(
     job: &Job,
     users: &mut UserVm,
@@ -1144,7 +1159,9 @@ pub fn run(
     // stores by address.
     let mut held: Vec<WrittenImage> = Vec::new();
     let mut stored = false;
-    for launch in launches(job, users)? {
+    let mut built = false;
+    let launches = launches(job, users)?;
+    for (n, launch) in launches.iter().enumerate() {
         // GD10: an indirect launch's words may be the stores of the
         // dispatches before it.
         if pending && !matches!(launch.size, Size::Direct { .. }) {
@@ -1152,12 +1169,12 @@ pub fn run(
             pending = false;
             stored = false;
         }
-        let grid = grid(job, users, &launch)?;
+        let grid = grid(job, users, launch)?;
         if grid.is_empty() {
             continue;
         }
         let before = std::time::Instant::now();
-        let kernel = kernel(job, users, &launch, grid, cache)?;
+        let kernel = kernel(job, users, launch, grid, cache)?;
         let mut dispatch = translate(
             job,
             users,
@@ -1168,6 +1185,12 @@ pub fn run(
         )?;
         // GU35 (GZ33w): the probe form's translation, a part of its pass.
         let probe_form_us = before.elapsed().as_micros();
+        if !built && device.lacks(&dispatch) {
+            built = true;
+            let mut kernels = ahead(job, users, &launches[n + 1..], device, cache);
+            kernels.push(dispatch.clone());
+            device.build(users, &kernels)?;
+        }
         translating += before.elapsed();
         dispatched += 1;
         // GZ28v: a kernel that takes a descriptor at an offset it computes
@@ -1352,6 +1375,38 @@ pub fn run(
         total.saturating_sub(translating).as_micros()
     );
     Ok(())
+}
+
+/// The kernels of `launches`, each once for its local size, as they are
+/// translated now, before the launches ahead of them have run. This is a
+/// guess that only the builds use: [`run`] translates each launch again in
+/// its turn, and a kernel that is another one by then is built there. So a
+/// launch that cannot be read or translated yet is left out, and an indirect
+/// one, whose words the launches before it may write (GD10), too.
+fn ahead(
+    job: &Job,
+    users: &mut UserVm,
+    launches: &[Launch],
+    device: &dyn Dispatcher,
+    cache: &mut KernelCache,
+) -> Vec<Dispatch> {
+    let mut seen = HashSet::new();
+    let mut of = |launch: &Launch| -> Result<Option<Dispatch>, String> {
+        if !matches!(launch.size, Size::Direct { .. }) {
+            return Ok(None);
+        }
+        let grid = grid(job, users, launch)?;
+        if grid.is_empty() || !seen.insert((launch.pipeline, grid.local)) {
+            return Ok(None);
+        }
+        let kernel = kernel(job, users, launch, grid, cache)?;
+        let binds = |f| device.binds_storage(f);
+        translate(job, users, &kernel, &binds, cache, None).map(Some)
+    };
+    launches
+        .iter()
+        .filter_map(|l| of(l).ok().flatten())
+        .collect()
 }
 
 /// The dispatcher of a renderer whose device did not open: the launches
