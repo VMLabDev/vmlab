@@ -5866,7 +5866,10 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
 /// r1 = OUT[x]; r5 += 32 * r1 }; r4 += 32 * r5`. The last r4 goes to `OUT[x]`.
 fn branches(steps: usize, limit: u32) -> Vec<u8> {
     // imadd r<d>, ^r<a>.sx, 32, ^r<d>.sx
-    let add32 = |d: u8, a: u8| [0x1e, 1 | (4 * d), 0xc0 | (2 * a), 6, 2, 0xc0 | (2 * d), 6, 0];
+    let add32 = |d: u8, a: u8| {
+        let (to, from, add) = (1 | (4 * d), 0xc0 | (2 * a), 0xc0 | (2 * d));
+        [0x1e, to, from, 6, 2, add, 6, 0]
+    };
     let ldimm = |n: u8, v: u32| [&[0x62, 1 | (4 * n)][..], &v.to_le_bytes()].concat();
     let store_r4 = [0x45, 0x21, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00];
     let step = [
