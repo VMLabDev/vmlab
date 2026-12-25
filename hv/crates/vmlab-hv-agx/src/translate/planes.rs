@@ -125,7 +125,12 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
 
     // What passes through, a value for each vertex.
     let mut through = vec![(
-        variable(&mut m, num::SC_INPUT, &three(&v4()), &builtin(BUILTIN_POSITION)),
+        variable(
+            &mut m,
+            num::SC_INPUT,
+            &three(&v4()),
+            &builtin(BUILTIN_POSITION),
+        ),
         variable(&mut m, num::SC_OUTPUT, &v4(), &builtin(BUILTIN_POSITION)),
         v4(),
     )];
@@ -280,13 +285,8 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
     }
 
     // The sides from corner 0, and twice the area.
-    let mut side = |v: usize, axis: usize| {
-        m.emit(
-            op::F_SUB,
-            &double,
-            &[corners[v][axis], corners[0][axis]],
-        )
-    };
+    let mut side =
+        |v: usize, axis: usize| m.emit(op::F_SUB, &double, &[corners[v][axis], corners[0][axis]]);
     let (x1, y1, x2, y2) = (side(1, 0), side(1, 1), side(2, 0), side(2, 1));
     let cross = |m: &mut Module, a: Id, b: Id, c: Id, d: Id| {
         let ab = m.emit(op::F_MUL, &Type::Double, &[a, b]);
@@ -427,11 +427,8 @@ impl Tx<'_> {
         let back = self.m.emit(op::I_SUB, &u32_type(), &[bits, one]);
         let bits = self.m.emit(op::SELECT, &u32_type(), &[past, back, bits]);
         let value = self.m.emit(op::BITCAST, &Type::Float, &[bits]);
-        let holds = self
-            .m
-            .emit(op::F_ORD_NOT_EQUAL, &Type::Bool, &[flag, zero]);
-        self.m
-            .emit(op::SELECT, &Type::Float, &[holds, value, host])
+        let holds = self.m.emit(op::F_ORD_NOT_EQUAL, &Type::Bool, &[flag, zero]);
+        self.m.emit(op::SELECT, &Type::Float, &[holds, value, host])
     }
 
     /// The first three floats of the flat input at `location`.

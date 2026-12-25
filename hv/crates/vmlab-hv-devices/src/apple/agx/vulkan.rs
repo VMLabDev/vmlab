@@ -65,8 +65,8 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
-    PLANES_PUSH_BYTES, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
+    Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
+    PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
 };
 use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
 
@@ -9009,8 +9009,9 @@ impl Gpu {
                 let mut push = [0u8; PLANES_PUSH_BYTES as usize];
                 push[..16].copy_from_slice(&out.push);
                 let view = plan.planes_viewport(d);
-                for (to, v) in push[PUSH_VIEWPORT as usize..].chunks_exact_mut(4).zip(view) {
-                    to.copy_from_slice(&v.to_le_bytes());
+                let (words, _) = push[PUSH_VIEWPORT as usize..].as_chunks_mut::<4>();
+                for (to, v) in words.iter_mut().zip(view) {
+                    *to = v.to_le_bytes();
                 }
                 if plan.counts_steps(d) {
                     push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]

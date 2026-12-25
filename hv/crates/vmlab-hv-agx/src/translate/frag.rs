@@ -13,7 +13,9 @@
 //!   `InterpolateAtSample`. GZ30b: a coefficient register named by a
 //!   register (a varying array read at an index the program computes) is
 //!   the bound register whose number the register holds, chosen by
-//!   `OpSelect` among every register the iterator can read. The point
+//!   `OpSelect` among every register the iterator can read. G1180: at a
+//!   pixel's centre in a flat triangle the value is that of the plane the
+//!   real GPU finds ([`super::planes`]), not the host's. The point
 //!   coordinate (coefficient source 2, [`SLOT_POINT_COORD`]) is
 //!   `PointCoord` in a draw of points, and fixed values in any other
 //!   ([`PointCoord`], GZ30e).
