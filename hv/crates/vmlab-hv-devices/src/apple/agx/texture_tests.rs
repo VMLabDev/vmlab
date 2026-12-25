@@ -239,6 +239,66 @@ fn gpu_tiled_every_pixel_size() {
     }
 }
 
+/// G1250 (card #3216): the layouts of Mesa's `ail_make_miptree`
+/// (`mesa-26.3.1`) for every texel size, at sizes that are a multiple of a
+/// tile and at sizes that are not, with one level and all, one layer and three,
+/// plain and compressed. The numbers are the count of the layouts and the
+/// FNV-1a hash of what Mesa gives for them, made with its `layout.c`: the
+/// strides of the layers, and of each level its offset, tile, row, metadata,
+/// whether it is compressed and where its last tile starts.
+#[test]
+fn gpu_tiled_layouts_are_those_of_mesa() {
+    const SIDES: [u32; 39] = [
+        1, 2, 3, 7, 8, 15, 16, 17, 20, 27, 31, 32, 33, 37, 48, 60, 63, 64, 65, 91, 96, 100, 104,
+        127, 128, 129, 150, 173, 200, 201, 252, 255, 256, 257, 300, 512, 777, 1000, 1023,
+    ];
+    for (bytes, mesa) in [
+        (1, (10438, 0x130f_0ce5_e630_1581)),
+        (2, (10438, 0x8d21_209b_0fa2_8e81)),
+        (4, (10438, 0x6707_0d42_9eb2_c445)),
+        (8, (10438, 0x8099_94d2_0e09_cea5)),
+        (16, (10438, 0xa84_701b_551b_7f85)),
+    ] {
+        let (mut hash, mut count) = (0xcbf2_9ce4_8422_2325u64, 0);
+        let mut put = |v: u64| {
+            for b in v.to_le_bytes() {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        let sizes = SIDES.iter().flat_map(|w| SIDES.iter().map(move |h| (*w, *h)));
+        let kinds = (0..8).map(|k| (1 + (k >> 2) * 2, k & 2 != 0, k & 1 != 0));
+        for ((w, h), (layers, mipmapped, compressed)) in
+            sizes.flat_map(|s| kinds.clone().map(move |k| (s, k)))
+        {
+            if compressed && w.min(h) < 16 || mipmapped && w.max(h) == 1 {
+                continue;
+            }
+            let mut s = shape(Tiling::Gpu, Element::pixel(bytes), w, h);
+            (s.layers, s.mipmapped, s.compressed) = (layers, mipmapped, compressed);
+            // Mesa's choice of the descriptor's `Page-aligned layers`.
+            s.page_aligned_layers =
+                mipmapped && layers > 1 && Miptree::new(s).unwrap().layer_stride > PAGE;
+            let t = Miptree::new(s).unwrap();
+            count += 1;
+            put(t.layer_stride);
+            put(t.metadata.as_ref().map_or(0, |m| m.layer_stride));
+            for (l, lv) in t.levels.iter().enumerate() {
+                let (tw, th) = lv.tile;
+                let m = t.metadata.as_ref();
+                put(lv.offset);
+                put(tw.into());
+                put(th.into());
+                put(lv.stride_el.into());
+                put(m.and_then(|m| m.levels.get(l)).map_or(u64::MAX, |m| m.0));
+                put(m.is_some_and(|m| l < m.compressed).into());
+                let last = ((lv.width - 1) / tw * tw, (lv.height - 1) / th * th);
+                put(t.offset(l as u32, 0, last.0, last.1));
+            }
+        }
+        assert_eq!((count, hash), mesa, "{bytes}-byte texels");
+    }
+}
+
 #[test]
 fn gpu_tiled_array_cube_and_3d() {
     let mut s = shape(Tiling::Gpu, RGBA8, 128, 128);

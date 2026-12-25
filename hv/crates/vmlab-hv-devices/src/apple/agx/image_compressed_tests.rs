@@ -723,15 +723,7 @@ fn pack(tree: &Miptree, host: &[u8]) -> (Vec<u8>, Vec<u8>) {
                     .collect();
                 data.resize(256 * n, 0);
                 guest[tile..tile + 256 * n].copy_from_slice(&data);
-                set_word(
-                    tree,
-                    &mut meta,
-                    level,
-                    z,
-                    tx,
-                    ty,
-                    u64::from_le_bytes(modes),
-                );
+                set_word(tree, &mut meta, level, z, tx, ty, u64::from_le_bytes(modes));
             }
         }
     }
@@ -852,11 +844,20 @@ fn a_packed_picture_reads_right_at_every_texel_size() {
             .filter(|(_, texel)| texel.iter().all(|b| *b == 0))
             .map(|(at, _)| at)
             .collect();
-        let found = zero.first().map(|f| (zero.len(), *f, *zero.last().unwrap()));
+        let found = zero
+            .first()
+            .map(|f| (zero.len(), *f, *zero.last().unwrap()));
         assert_eq!(found, zeros, "{width} by {height}");
     }
     for bytes in [1, 2, 4, 8, 16] {
-        for (width, height) in [(256, 100), (200, 100), (27, 27), (37, 91), (100, 37), (64, 64)] {
+        for (width, height) in [
+            (256, 100),
+            (200, 100),
+            (27, 27),
+            (37, 91),
+            (100, 37),
+            (64, 64),
+        ] {
             for (layers, mipmapped) in [(1, false), (1, true), (3, false), (3, true)] {
                 let mut s = shape(bytes, width, height, layers);
                 s.compressed = true;
