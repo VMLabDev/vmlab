@@ -9077,20 +9077,18 @@ impl Gpu {
                 };
                 views.push(made.1);
                 let row = u.host.len() / u.image.extent.1.max(1) as usize;
-                let parts: Vec<(Range<usize>, u64)> = match &rows {
-                    None => vec![0..u.host.len()],
-                    Some(rows) => rows
-                        .iter()
-                        .map(|r| r.start as usize * row..r.end as usize * row)
-                        .collect(),
-                }
-                .into_iter()
-                .map(|part| {
+                let mut parts: Vec<(Range<usize>, u64)> = Vec::new();
+                let mut place = |part: Range<usize>| {
                     let at = size;
                     size += (part.len() as u64).next_multiple_of(16);
-                    (part, at)
-                })
-                .collect();
+                    parts.push((part, at));
+                };
+                match &rows {
+                    None => place(0..u.host.len()),
+                    Some(rows) => rows
+                        .iter()
+                        .for_each(|r| place(r.start as usize * row..r.end as usize * row)),
+                }
                 let counts = &mut self.kept_textures.counts;
                 counts.uploaded += parts.iter().map(|(p, _)| p.len() as u64).sum::<u64>();
                 match &rows {

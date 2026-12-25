@@ -115,7 +115,7 @@ const DRIVER: usize = 0x40_0000;
 impl Bench {
     fn new() -> Option<Bench> {
         let scene = ms_texture_scene(4, 0);
-        assert!(MS_SIDE <= WIDTH);
+        const { assert!(MS_SIDE <= WIDTH) };
         let write = |va: u64, bytes: &[u8]| {
             let at = GuestAddress(more_phys(va));
             scene.memory.write_slice(bytes, at).unwrap();

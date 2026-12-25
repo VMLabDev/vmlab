@@ -362,8 +362,12 @@ fn a_write_makes_the_rows_of_its_page_again_and_no_other() {
     guest.write(0xa7ff, 2);
     let third = guest.check(&mut cache, key(1));
     let version = |f: &Found| f.version.unwrap();
-    assert_eq!(second.rows_since(version(&first)), Some(vec![16..32]));
-    assert_eq!(third.rows_since(version(&second)), Some(vec![64..72]));
+    let rows = |new: &Found, old: &Found| {
+        let rows = new.rows_since(version(old))?;
+        Some(rows.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>())
+    };
+    assert_eq!(rows(&second, &first), Some(vec![(16, 32)]));
+    assert_eq!(rows(&third, &second), Some(vec![(64, 72)]));
     let both = third.rows_since(version(&first));
     assert_eq!(both, Some(vec![16..32, 64..72]));
     assert_eq!(third.rows_since(version(&third)), Some(vec![]));
