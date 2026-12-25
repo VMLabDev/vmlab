@@ -674,6 +674,7 @@ const WRITTEN_AS_32: &[&str] = &["ifind_msb"];
 
 fn bindings() -> Bindings {
     Bindings {
+        planes: false,
         tile_place: None,
         textures: vec![],
         tile: vec![(0, 0)],

@@ -437,6 +437,14 @@ struct Side {
     shootdown: Option<(std::sync::Arc<crate::shootdown::Shootdown>, usize)>,
     /// `Memory::ended_code` when this CPU last told the others.
     ended_code: u64,
+    /// The store that the CPU shares with the others, and the block that it
+    /// runs now, or null: while the CPU waits inside a block it keeps the
+    /// part of that block and no other (macos-m1 card #3146, D4).
+    store: Option<(std::sync::Arc<SharedCode>, usize)>,
+    running: Running,
+    /// Parts of the region were dropped during such a wait: the jump cache
+    /// can lead into them, and is emptied before compiled code goes on.
+    parts_gone: bool,
     /// The counts of `JitCounts::machine`.
     machine: MachineCounts,
     /// An alignment fault of an access that leaves its 4K page, from Device
@@ -557,6 +565,31 @@ impl std::fmt::Display for Waits {
     }
 }
 
+/// `Side::running`.
+struct Running(*const Compiled);
+
+// SAFETY: the pointer names a block while its CPU runs it, and a CPU moves to
+// another thread only between two runs.
+unsafe impl Send for Running {}
+
+/// The `Quiesce` of a device access of a block: the CPU is out of its run loop
+/// (`Away`), and keeps the part of its block alone (`Side::keep_part`).
+struct InDevice<'a> {
+    away: crate::shootdown::Away<'a>,
+    side: &'a Side,
+}
+
+impl vmlab_hv_tcg::Quiesce for InDevice<'_> {
+    fn leave(&mut self) {
+        self.side.keep_part();
+        self.away.leave();
+    }
+
+    fn enter(&mut self) {
+        self.away.enter();
+    }
+}
+
 impl Side {
     /// What an exception return does beside the return itself: the
     /// exclusive mark of the CPU ends, and its event register is set
@@ -591,6 +624,9 @@ impl Side {
             user: false,
             shootdown: None,
             ended_code: 0,
+            store: None,
+            running: Running(std::ptr::null()),
+            parts_gone: false,
             machine: MachineCounts::default(),
             crossed_stage2_device: false,
             event: false,
@@ -679,6 +715,9 @@ impl Side {
         }
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
+        if waited {
+            self.keep_part();
+        }
         let mut spins = 0u32;
         while shootdown.outstanding(id) {
             // Mail of a CPU that waits on this one is taken here.
@@ -692,6 +731,9 @@ impl Side {
                 std::hint::spin_loop();
             }
         }
+        if waited {
+            self.keep_all();
+        }
         let ns = started.elapsed().as_nanos() as u64;
         self.machine.wait_ns += ns;
         let waits = &mut self.machine.waits;
@@ -704,6 +746,26 @@ impl Side {
             Some(Invalidation::Asid(..) | Invalidation::Regime(_)) => waits.asid.add(waited, ns),
             Some(Invalidation::CodePage(_)) => waits.code_page.add(waited, ns),
             None => waits.code_mail.add(waited, ns),
+        }
+    }
+
+    /// The CPU waits inside the block `running`, or inside none: until
+    /// `keep_all` it uses no block and no code but that of this block.
+    #[inline]
+    fn keep_part(&self) {
+        if let Some((store, cpu)) = &self.store {
+            // SAFETY: a block is alive while the CPU runs it, and `running`
+            // names none after that (`Cpu::run_record`).
+            let part = unsafe { self.running.0.as_ref() }.map(|block| block.part);
+            store.keep_part(*cpu, part);
+        }
+    }
+
+    /// The wait of `keep_part` is over.
+    #[inline]
+    fn keep_all(&mut self) {
+        if let Some((store, cpu)) = &self.store {
+            self.parts_gone |= store.keep_all(*cpu);
         }
     }
 
@@ -1114,9 +1176,13 @@ impl Side {
         let Some((shootdown, id)) = &self.shootdown else {
             return memory.read(phys, bytes);
         };
-        let mut away = crate::shootdown::Away::new(shootdown, *id);
+        let mut away = InDevice {
+            away: crate::shootdown::Away::new(shootdown, *id),
+            side: &*self,
+        };
         let result = memory.read_device(phys, bytes, &mut away);
-        if away.left {
+        if away.away.left {
+            self.keep_all();
             self.take_mail();
         }
         result
@@ -1133,9 +1199,13 @@ impl Side {
         let Some((shootdown, id)) = &self.shootdown else {
             return memory.write(phys, bytes);
         };
-        let mut away = crate::shootdown::Away::new(shootdown, *id);
+        let mut away = InDevice {
+            away: crate::shootdown::Away::new(shootdown, *id),
+            side: &*self,
+        };
         let result = memory.write_device(phys, bytes, &mut away);
-        if away.left {
+        if away.away.left {
+            self.keep_all();
             self.take_mail();
         }
         result
@@ -3518,6 +3588,31 @@ struct Env<'a, M> {
     spaces: u64,
     /// `JitCounts::terminal_epoch` of this run.
     epoch_left: u64,
+    /// The JIT that runs the code.
+    jit: *const jit::Jit,
+}
+
+impl<M> Env<'_, M> {
+    /// Before compiled code goes on after a wait: parts of the region that
+    /// the CPUs share were dropped during it, so nothing may go on through an
+    /// entry of the jump cache from before (`Side::keep_part`).
+    ///
+    /// # Safety
+    /// The code of the run waits in the thunk.
+    #[inline(always)]
+    unsafe fn came_back(&mut self) {
+        if self.side.parts_gone {
+            self.side.parts_gone = false;
+            self.clears += 1;
+            // SAFETY: the JIT lives while its code runs, and only its cells
+            // are touched. The context is that of the run, which compiled code
+            // does not hold while it calls.
+            unsafe {
+                (*self.jit).clear_jumps_shared();
+                (*self.jit).tag_context(self.context);
+            }
+        }
+    }
 }
 
 /// The first fields of every `Env`, for `pure_call` and `ordered_call`.
@@ -3699,6 +3794,7 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
     };
     // SAFETY: the caller's promise.
     let from = unsafe { &*tag.cast::<Compiled>() };
+    env.side.running = Running(from);
     let Some((_, trap)) = from.terminal else {
         return 0;
     };
@@ -3890,6 +3986,8 @@ unsafe fn serve_next<M: Memory>(
     fiq: bool,
 ) -> u64 {
     env.side.take_mail();
+    // SAFETY: the caller's promise.
+    unsafe { env.came_back() };
     if env.side.code_written {
         return 0;
     }
@@ -4105,6 +4203,7 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
     }
     // SAFETY: as above: the block is alive while its code runs.
     let compiled = unsafe { &*tag.cast::<Compiled>() };
+    env.side.running = Running(compiled);
     let request = index & !u64::from(u32::MAX);
     let Some(op) = compiled.ops().get((index & u64::from(u32::MAX)) as usize) else {
         env.stop = Some(host(
@@ -4147,6 +4246,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
                     .wrote_watched(env.memory, phys | (at & 0xfff), usize::from(bytes));
                 let changes = env.side.mmu.changes();
                 env.side.tell_code(env.memory);
+                // SAFETY: as above.
+                unsafe { env.came_back() };
                 // Code mail, or an invalidation of the TLB, that the CPU
                 // took while it waited: the links and the jump cache of the
                 // run follow translations that are gone.
@@ -4231,6 +4332,8 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
             compiled.instructions == 1,
         )
     };
+    // SAFETY: as above.
+    unsafe { env.came_back() };
     match done {
         Ok(()) => {
             // A block of one instruction made a store into a page of
@@ -4840,6 +4943,9 @@ impl Compiled {
         match jit.compile(&shape) {
             Ok(entry) => {
                 self.code = Some(entry);
+                self.part = jit
+                    .part_of(&entry)
+                    .map_or(shared::NO_PART, |part| part as u32);
                 self.checks = 0;
                 if jit.perf_map() {
                     let label = format!(
@@ -5004,7 +5110,12 @@ unsafe fn run_chained<M: Memory>(
         clears: 0,
         spaces: 0,
         epoch_left: 0,
+        jit,
     };
+    if std::mem::take(&mut env.side.parts_gone) {
+        jit.clear_jumps_shared();
+        env.clears += 1;
+    }
     let thunk: jit::Thunk = if env.replay.is_some() {
         replay_thunk::<M>
     } else {
@@ -6630,6 +6741,7 @@ impl<M: Memory> Cpu<M> {
         // interpreter keeps every operation, and compiled code what its
         // record holds.
         self.shared = None;
+        self.side.store = None;
         self.unlink_all();
         self.blocks = Cache::new();
         self.singles = Cache::new();
@@ -7842,11 +7954,22 @@ impl<M: Memory> Cpu<M> {
         // The page is watched before its stamp is taken, and the stamp is
         // taken before the code is read: a write that lands after the read
         // moves a stamp that is newer than the one of the block.
-        let watch = self.memory.watch_code(phys);
+        let watched = self.memory.watch_new_code(phys);
+        let watch = watched.map(|(word, _)| word);
         // H11c: no other CPU keeps a write entry of the fast TLB for the
         // page when its code is read. A page that this CPU holds code of
-        // was told before.
-        if self.side.shootdown.is_some() && !self.side.holds_code(phys) {
+        // was told before. Where the CPUs share their blocks, one of them
+        // tells it for all (macos-m1 card #3146, I8): the one that began the
+        // watch. Another one can translate here before every CPU dropped its
+        // write entry. A store through that entry looks at the watch word
+        // after its bytes are written, and ends the code; one that found no
+        // watch yet came before the barrier of the CPU that began it, which
+        // is over when this CPU finds the page watched (`guest_bus`).
+        let told = match watched {
+            Some((_, new)) if self.shared.is_some() => !new,
+            _ => self.side.holds_code(phys),
+        };
+        if self.side.shootdown.is_some() && !told {
             self.side
                 .broadcast(Some(Invalidation::CodePage(phys & !0xfff)));
         }
@@ -8389,6 +8512,7 @@ impl<M: Memory> Cpu<M> {
             terminal,
         };
         let (state, memory, side) = (&mut self.state, &mut self.memory, &mut self.side);
+        side.running = Running(block);
         // SAFETY: the caller's promise.
         let ran = unsafe {
             match member {
@@ -8400,6 +8524,7 @@ impl<M: Memory> Cpu<M> {
                 ),
             }
         };
+        self.side.running = Running(std::ptr::null());
         self.chaining
             .links
             .leave(ran.pending, (self.epoch, self.side.mmu.changes()));
