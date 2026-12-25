@@ -10482,6 +10482,251 @@ fn a_linear_sample_at_unnormalised_coordinates_over_a_whole_target_ends() {
     }
 }
 
+/// Where the nearest filter of the M1 takes a texel, measured on the Mac with
+/// the scenes `tie_wrap_*` of `hv/scripts/macos-m1-pictures` (card #3196):
+/// a wrap (its `Wrap S`), an axis (0 to 2) and its size, and coordinates as the
+/// bits of their floats with the texel of each. For all but the last two of
+/// a list (for the depth, all of `clamp`), the exact product names the
+/// neighbour.
+type NearestRows = (u64, usize, u32, &'static [(u32, u32)]);
+const NEAREST_OF_THE_M1: [NearestRows; 9] = [
+    (
+        0,
+        0,
+        201,
+        &[
+            (0x3ebf_0b76, 75),
+            (0x3f39_f343, 146),
+            (0xbfe9_b61a, 0),
+            (0x3fbf_ae7b, 200),
+        ],
+    ),
+    (
+        1,
+        0,
+        201,
+        &[
+            (0xc01d_4b25, 109),
+            (0xc011_31ac, 147),
+            (0xbfc8_98d6, 87),
+            (0xbfa7_7b8b, 139),
+            (0xbe55_f85c, 159),
+            (0xbd8e_a597, 187),
+            (0x3ebf_0b76, 75),
+            (0x3fdd_9ca8, 147),
+            (0x4032_4ef7, 158),
+            (0xbfec_e53a, 30),
+            (0x3fc2_dd95, 104),
+        ],
+    ),
+    (
+        2,
+        0,
+        201,
+        &[
+            (0xc01e_e2b5, 96),
+            (0xc012_c93c, 58),
+            (0xbfc8_98d6, 87),
+            (0xbfa7_7b8b, 139),
+            (0xbecb_c7f8, 79),
+            (0xbe3c_7f5e, 36),
+            (0x3ebf_0b76, 75),
+            (0x3fc5_69b6, 91),
+            (0x4032_4ef7, 158),
+            (0xbfec_e543, 29),
+            (0x3fc5_69b2, 92),
+        ],
+    ),
+    (
+        0,
+        1,
+        173,
+        &[
+            (0x3e8e_0ecc, 48),
+            (0x3f0f_899e, 97),
+            (0xbfe9_cdab, 0),
+            (0x3fbf_a14b, 172),
+        ],
+    ),
+    (
+        1,
+        1,
+        173,
+        &[
+            (0xc011_6325, 126),
+            (0xbfb9_b603, 95),
+            (0xbe55_1634, 137),
+            (0x3e8e_0ecc, 48),
+            (0x3fe9_cdb0, 143),
+            (0x402f_5a44, 128),
+            (0xbfec_c351, 26),
+            (0x3fc2_96f0, 90),
+        ],
+    ),
+    (
+        2,
+        1,
+        173,
+        &[
+            (0xc02c_64a0, 119),
+            (0xbfb9_b603, 95),
+            (0xbec9_3fa5, 67),
+            (0x3e8e_0ecc, 48),
+            (0x3fbc_aba7, 90),
+            (0x402f_5a44, 128),
+            (0xbfec_c35b, 25),
+            (0x3fc5_8c94, 78),
+        ],
+    ),
+    (
+        0,
+        2,
+        13,
+        &[(0xbf44_ec52, 0), (0x3f31_3b18, 9), (0x400e_c4e9, 12)],
+    ),
+    (
+        1,
+        2,
+        13,
+        &[
+            (0xbe1d_89d9, 11),
+            (0xb300_0000, 0),
+            (0xbfec_4ec9, 1),
+            (0x3fbb_13b8, 6),
+        ],
+    ),
+    (
+        2,
+        2,
+        13,
+        &[
+            (0xc018_9d8a, 4),
+            (0xc004_ec4f, 0),
+            (0xbec4_ec51, 4),
+            (0xbe1d_89df, 1),
+            (0x3fbb_13b1, 6),
+            (0x3fe2_7627, 2),
+            (0xbfec_4ecb, 1),
+            (0x3fc4_ec49, 6),
+        ],
+    ),
+];
+
+/// G1182 (card #3196) on a device: the nearest filter takes the texel of the
+/// M1 at the border of two, for each wrap, in a 2D picture, a layer of an array
+/// and a 3D picture. A quad of 2 by 2 pixels samples at one coordinate,
+/// which the uniforms `u12` to `u14` hold: `mov r2, u12`, `mov r3, u13`,
+/// `mov r4, u14` and Mesa's `smpf` of `ts0` through `ss1` at `auto_lod`. The
+/// picture is as long as the axis asks and 3 wide on the others, and a texel
+/// is its place on that axis.
+#[test]
+fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Miptree, Shape};
+    use super::texture::{Dimension, encode_texture};
+    let mut renderer: Option<VulkanRenderer> = None;
+    for (dim, layer) in [(2u8, 0u32), (3, 1), (5, 0)] {
+        for (wrap, axis, n, rows) in NEAREST_OF_THE_M1 {
+            if (axis == 2) != (dim == 5) {
+                continue;
+            }
+            let mut size = [3, 3, 1];
+            size[axis] = n;
+            let layers = if dim == 3 { 2 } else { size[2] };
+            let base = lod_texture(2);
+            let t = super::texture::Texture {
+                dimension: match dim {
+                    2 => Dimension::D2,
+                    3 => Dimension::D2Array,
+                    _ => Dimension::D3,
+                },
+                last_level: 0,
+                shape: Shape {
+                    element: Element::pixel(1),
+                    width: size[0],
+                    height: size[1],
+                    layers,
+                    mipmapped: false,
+                    ..base.shape
+                },
+                ..base
+            };
+            let tree = Miptree::new(t.shape).unwrap();
+            // The layer the sample does not name is 255.
+            let host: Vec<u8> = (0..size[0] * size[1] * layers)
+                .map(|i| {
+                    let at = [
+                        i % size[0],
+                        i / size[0] % size[1],
+                        i / (size[0] * size[1]),
+                    ];
+                    if dim == 3 && at[2] != layer {
+                        255
+                    } else {
+                        at[axis] as u8
+                    }
+                })
+                .collect();
+            let mut texels = vec![0u8; tree.size as usize];
+            tree.to_guest(&host, &mut texels);
+            let sampler = by_name("Sampler").pack(&[
+                ("Maximum LOD", 15 * 64),
+                ("Maximum anisotropy", 1),
+                ("Wrap S", wrap),
+                ("Wrap T", wrap),
+                ("Wrap R", wrap),
+            ]);
+            let code = [
+                &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+                &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+                &[0x7e, 0x11, 0x9c, 0x09, 0x80, 0x00],
+                &[0x31, 0x11, 0x04, 0x00, 0x00, 0x60 | dim, 0x0f, 0x01],
+                &[0x38, 0x00],
+            ]
+            .concat();
+            let scene = lod_scene(2, 0.0, 0);
+            let put = |va: u64, bytes: &[u8]| {
+                scene
+                    .memory
+                    .write_slice(bytes, GuestAddress(more_phys(va)))
+                    .unwrap();
+            };
+            assert!(tree.size <= uat::PAGE, "{} bytes", tree.size);
+            put(MS_TEXELS, &texels);
+            put(PICK_SET, &encode_texture(&t));
+            put(PICK_SET + 24, &sampler);
+            put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
+            let device = match &mut renderer {
+                Some(r) => r,
+                None => {
+                    let mut r = VulkanRenderer::new(scene.memory.clone(), node());
+                    if open(&mut r).is_none() {
+                        return;
+                    }
+                    renderer.insert(r)
+                }
+            };
+            for &(u, texel) in rows {
+                let mut at = [0.5f32.to_bits(); 3];
+                at[axis] = u;
+                if dim == 3 {
+                    at[2] = layer;
+                }
+                let bytes: Vec<u8> = at.iter().flat_map(|w| w.to_le_bytes()).collect();
+                put(PICK_UNIFORMS + 48, &bytes);
+                let (notes, _) = run_kicks(&scene, device, None);
+                assert!(notes.is_empty(), "dim {dim}: {notes:?}");
+                assert_eq!(
+                    u32::from(read(&scene, LINEAR, 1)[0]),
+                    texel,
+                    "dim {dim}, axis {axis} of {n}, wrap {wrap}: {} ({u:#010x})",
+                    f32::from_bits(u)
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 
