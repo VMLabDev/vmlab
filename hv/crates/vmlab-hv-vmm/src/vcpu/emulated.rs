@@ -380,11 +380,8 @@ impl EmulatedVcpu {
 
     /// The form of `vcpus` that share no compiled code.
     pub fn own_code(vcpus: &[Arc<parking_lot::Mutex<Self>>]) -> CodeForm {
-        let bytes = vcpus.iter().find_map(|vcpu| {
-            let vcpu = vcpu.lock();
-            vcpu.cpu.jit_enabled().then(|| vcpu.cpu.code_bytes())
-        });
-        match bytes {
+        let mut regions = vcpus.iter().filter_map(|vcpu| vcpu.lock().cpu.jit_code_bytes());
+        match regions.next() {
             Some(bytes) => CodeForm::Own { bytes, why: None },
             None => CodeForm::Interpreter,
         }

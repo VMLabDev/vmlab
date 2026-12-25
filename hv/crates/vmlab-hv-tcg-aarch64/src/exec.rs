@@ -6789,12 +6789,6 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
-    /// The bytes of the code region that the JIT has when the CPU shares
-    /// none.
-    pub fn code_bytes(&self) -> usize {
-        self.code_bytes
-    }
-
     pub fn jit_enabled(&self) -> bool {
         self.jit.is_some()
     }

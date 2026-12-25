@@ -2679,7 +2679,7 @@ fn vcpus_keep_code_of_their_own_when_the_host_gives_no_shared_region() {
                 bytes,
                 why: Some(why),
             } if refused => {
-                assert_eq!(*bytes, vcpus[0].lock().cpu().code_bytes());
+                assert_eq!(Some(*bytes), vcpus[0].lock().cpu().jit_code_bytes());
                 assert!(why.contains("shared region"), "{why}");
             }
             CodeForm::Shared { vcpus: 2, bytes } if !refused => assert_eq!(*bytes, 1 << 20),

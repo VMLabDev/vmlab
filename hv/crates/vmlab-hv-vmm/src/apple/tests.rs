@@ -1224,8 +1224,9 @@ fn apple_m1_starts_its_cpus_at_el2_and_the_bring_up_cpu_at_el1() {
     assert_eq!(el(&assembled, 1), (2, sysreg::HCR_E2H));
 }
 
-/// Card #2980: the JIT of an `apple-m1` CPU has a code region that holds the
-/// code of a macOS boot, and the CPU of the bring-up keeps the default.
+/// Card #2980: the JIT of an `apple-m1` CPU that shares no code (card #3201)
+/// has a code region that holds the code of a macOS boot, and the CPU of the
+/// bring-up keeps the default.
 #[test]
 fn apple_m1_gives_its_cpus_the_larger_code_region() {
     let dir = tempfile::tempdir().unwrap();
@@ -1233,7 +1234,16 @@ fn apple_m1_gives_its_cpus_the_larger_code_region() {
     desc.vcpus = 2;
     let bytes = |desc: &MachineDescription| {
         let assembled = assemble(desc).unwrap();
-        let of = |id: usize| assembled.vcpus[id].lock().cpu().jit_code_bytes();
+        let of = |id: usize| {
+            let mut vcpu = assembled.vcpus[id].lock();
+            let cpu = vcpu.cpu();
+            if cpu.shares_code() {
+                // It gets a region of its own.
+                cpu.set_jit(false).unwrap();
+                cpu.set_jit(true).unwrap();
+            }
+            cpu.jit_code_bytes()
+        };
         [of(0), of(1)]
     };
     let bringup = bytes(&desc);
