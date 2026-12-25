@@ -145,6 +145,13 @@ struct Some { half4 c [[color(0)]]; uint m [[sample_mask]]; };
 fragment Some f_fetch_some(V v [[stage_in]], half4 d [[color(0)]]) { Some o; o.c = half4(d.b, d.r, d.g * 0.5h, d.a); o.m = 5; return o; }
 fragment half4 f_samples_4(V v [[stage_in]], texture2d_ms<half> t [[texture(0)]]) { uint2 p = uint2(v.at.xy); return t.read(p / 2, (p.x & 1) + (p.y & 1) * 2); }
 fragment half4 f_samples_2(V v [[stage_in]], texture2d_ms<half> t [[texture(0)]]) { uint2 p = uint2(v.at.xy); return t.read(p / 2, p.x & 1); }
+// A quad whose corners are in pixels of a target of 256, each with its place in the picture, as a scrolled view has them (card #3183)
+vertex V v_place(uint i [[vertex_id]], constant float4 *c [[buffer(0)]]) { V v; v.at = float4(c[i].x / 128 - 1, 1 - c[i].y / 128, 0, 1); v.uv = c[i].zw; return v; }
+fragment float4 f_place(V v [[stage_in]]) { return float4(v.uv, v.at.xy); }
+// Samples near the border of two texels: the column is the distance from it in steps of 1/65536 texel, the row the texel
+static float2 beside(V v) { int2 p = int2(v.at.xy); return float2(p.y + float(p.x - 128) / 65536, p.y + float(p.x - 128) / 4096) / 256; }
+fragment half4 f_beside_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(near, beside(v)); }
+fragment half4 f_beside_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, beside(v)); }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 // Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
 constexpr sampler texels(coord::pixel, filter::linear, address::clamp_to_edge);
@@ -370,6 +377,15 @@ for (const k in ATTRIBUTES) {
       return draw("bgra8", [{ v: "v_attribute", f: "f_half4", vertex: k, corners: corners(), indices, wide: type }]);
     };
 }
+// A checkerboard of single texels whose red and green name the texel, drawn at a part of a pixel: at a scale of 1 and 2, through both
+// filters, and the coordinates themselves. `beside` is a step of 1/1024 to each side of a half
+const board = (w, h) => upload("rgba8", w, h, (x, y, k) => [x, y, (x + y) & 1 ? 255 : 0, 255][k]);
+for (const scale of [1, 2]) for (const [name, part] of [["0", 0], ["25", 0.25], ["50", 0.5], ["75", 0.75], ["below", 0.5 - 1 / 1024], ["above", 0.5 + 1 / 1024]])
+  for (const k of ["near", "lin", "place"]) S["tie_" + k + "_x" + scale + "_" + name] = () => {
+    const [w, h] = [201 / scale | 0, 173 / scale | 0], [x, y] = [23 + part, 41 + part], [r, b] = [x + w * scale, y + h * scale];
+    return draw(k === "place" ? "rgba32f" : "rgba8", [{ v: "v_place", f: "f_" + k, textures: k === "place" ? [] : [board(w, h)], corners: f32(x, b, 0, 1, r, b, 1, 1, x, y, 0, 0, r, y, 1, 0) }], { size: 256 });
+  };
+for (const k of ["near", "lin"]) S["tie_beside_" + k] = () => draw("rgba8", [{ f: "f_beside_" + k, textures: [board(256, 256)] }], { size: 256 });
 S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([0.8, 0.3, 0.2, 1].map(half))) }]);
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
 S.slope = () => draw("rgba16f", [{ f: "f_slope" }]);
