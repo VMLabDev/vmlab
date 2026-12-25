@@ -5301,9 +5301,11 @@ which is what m1n1 writes into the system word of the CPU start block.
   - A write of the counter is acknowledged, dropped and logged. A guest
     sets its clock by the offset, which is kept, also across a reset and a
     snapshot.
-  - The alarm's control, the alarm, the event and the interrupt mask keep
-    what is written. The alarm never fires: no text gives its unit, and no
-    slave of the model triggers a line of the bus.
+  - The PMU compares the enabled alarm with whole seconds of the RTC
+    counter. When the alarm fires, it sets the event bit in the control
+    register. An unmasked alarm can wake a sleeping machine (#3105).
+    An alarm that expires while the machine is awake sets the event bit
+    and cannot wake it from a later sleep (#3118).
   - A register that no text and no property of the tree names reads 0 and
     drops a write, as a register of the controller with no model does. The
     slave acknowledges, and a read has its parity bits. The first read and
@@ -5346,9 +5348,11 @@ started CPU's block after a reset, not 0.
 
 ## What is ready for when the kernel reaches them
 
-- **The RTC.** A driver that reads the counter at `info-rtc` and the
-  offset at `info-clock_offset` by SPMI commands to slave 0xf of
-  `nub-spmi` gets the host's time, and a write of the offset is kept.
+- **The RTC.** A driver reads the counter at `info-rtc` and the offset at
+  `info-clock_offset` by SPMI commands to slave 0xf of `nub-spmi`. To get
+  host time in seconds with the initial offset, it divides the counter
+  by 65536 and the offset by 32768 before adding them. The PMU keeps
+  writes to the offset.
   The controller's AIC line and its notify line work since MC6p.
 - **The start of a CPU.** A guest that starts a CPU by the two words of
   the CPU start block gets it at the reset address of its block, which
@@ -5362,7 +5366,7 @@ What is not known until a trace of the kernel shows it:
 | The 6 registers at `info-rtc` give a 48-bit counter at 65536 Hz, the lowest byte first | D for byte order. Card #3109 established the bus rate | the kernel's clock is wrong if the byte order is reversed |
 | A read of the first register latches the counter | D | a driver that reads the highest byte first gets bytes of two values |
 | A write of the counter is dropped | D | a driver that sets the clock by the counter reads the old time back |
-| The alarm never fires, the event reads what was written | D | a driver that waits for the alarm |
+| The alarm compares whole seconds of the counter and can wake the machine when unmasked | D (#3105, #3118) | a driver that expects an interrupt while the machine is awake |
 | The 16 registers from `info-leg_scrpad` on | D: the tree gives no size | a logged access of 0x9f10 or above |
 | A register with no description reads 0 and drops a write | D | a logged access followed by a stop |
 | `btm`, the second child at slave 0xf, has no register of its own | D: no text | a logged access by its driver |
