@@ -89,6 +89,11 @@ const SRC_RECT: usize = 0x64;
 const DST_RECT: usize = 0xc4;
 const SWAP_ENABLED: usize = 0x104;
 const BG_COLOR: usize = 0x10c;
+/// The byte of the request that says that the swap waits for its fence
+/// (card #3178, stop G1001), the second of the three of `unk_2e2`, which no
+/// open text names. Mark TR: of 4068 swaps of a 13.5 desktop it is set in
+/// the 934 that `A460` named later, and in no other.
+pub const SWAP_FENCED: usize = 0x2e5;
 // The surfaces, each `dcp_surface` and 47 bytes of padding.
 const SURF: usize = 0x468;
 const SURF_SIZE: usize = 0x22c;
@@ -268,7 +273,7 @@ pub fn apply_matrix(matrix: &Matrix, pixels: &mut [u8]) {
 }
 
 /// A swap request as the model reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Swap {
     pub id: u32,
     /// Which surfaces the swap sets (bits 0 to 3) and whether it sets the

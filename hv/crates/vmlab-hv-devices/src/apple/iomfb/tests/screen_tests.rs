@@ -76,6 +76,41 @@ fn show(ap: &mut Ap, n: usize) -> u32 {
     )
 }
 
+/// The same, while the GPU still draws the surface: the request says that the
+/// swap waits for its fence.
+fn show_fenced(ap: &mut Ap, n: usize) -> u32 {
+    let start = ap.call(
+        "A407",
+        &[0; scanout::START_SIZE],
+        scanout::START_SIZE as u32,
+    );
+    let id = le32(&start, 0);
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(scanout::Layer {
+        iova: IOVAS[n],
+        ..layer(scanout::FORMAT_BGRA, WIDTH, HEIGHT, 0, 0)
+    });
+    let mut request = scanout::Swap {
+        id,
+        mask: 1,
+        background: 0,
+        layers,
+        clear: false,
+    }
+    .encode();
+    request[scanout::SWAP_FENCED] = 1;
+    let out = ap.call("A408", &request, 12);
+    assert_eq!(le32(&out, 5), 0, "the swap is taken");
+    id
+}
+
+/// `A460`: the surface of swap `id` is drawn.
+fn notify(ap: &mut Ap, id: u32) {
+    let mut input = vec![0; 0x14];
+    input[..4].copy_from_slice(&id.to_le_bytes());
+    ap.call("A460", &input, 4);
+}
+
 /// The swaps that complete at the blanks up to `blank`, each acked.
 fn completed(ap: &mut Ap, blank: u64) -> Vec<u32> {
     let mut ids = Vec::new();
@@ -263,4 +298,53 @@ fn a_swap_of_a_surface_that_is_not_mapped_faults_without_a_viewer() {
     assert!(guest.faulted(), "the display is on");
     let dart = guest.dart.lock().unwrap();
     assert_eq!(dart.read_register(reg::ERROR_ADDR_LO), IOVAS[1] as u32);
+}
+
+/// G1001: a swap that waits for its fence is not on the display and does not
+/// complete until `A460` names it, and a swap behind it waits too. An `A460`
+/// for another swap changes nothing. A snapshot keeps the wait.
+#[test]
+fn a_swap_comes_on_the_display_when_its_surface_is_drawn() {
+    let mut guest = Guest::new();
+    guest.shows(0, 1);
+    let ap = guest.ap.clone();
+    let second = show_fenced(&mut ap.lock().unwrap(), 1);
+    // The GPU has drawn the upper half.
+    let half = COLOURS[0].repeat((WIDTH * HEIGHT / 2) as usize);
+    let lower = GuestAddress(PICTURES[1] + PAGE);
+    guest.ram.write_slice(&half, lower).unwrap();
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "the picture before it");
+    let third = show(&mut ap.lock().unwrap(), 1);
+    assert_eq!(
+        guest.picture(),
+        [rgb(COLOURS[0])],
+        "the one behind it waits"
+    );
+    {
+        let ap = &mut ap.lock().unwrap();
+        notify(ap, second - 1);
+        ap.asc.tick(3 * FRAME - 1);
+        assert!(completed(ap, 3).is_empty(), "the fence is still to come");
+        assert_eq!(ap.asc.iomfb().unwrap().owed(), 2);
+        let saved = ap.asc.save_state().unwrap();
+        ap.asc.restore_state(&saved).unwrap();
+        assert_eq!(ap.asc.iomfb().unwrap().owed(), 2);
+    }
+
+    draw(&guest.ram, 1, COLOURS[1]);
+    {
+        let ap = &mut ap.lock().unwrap();
+        notify(ap, second);
+        ap.asc.tick(5 * FRAME - 1);
+        assert_eq!(completed(ap, 5), [second, third], "in their order");
+    }
+    assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
+    assert!(!guest.faulted());
+
+    // An abort drops a swap that waits, and its late fence is nothing.
+    let ap = &mut ap.lock().unwrap();
+    let last = show_fenced(ap, 0);
+    ap.call("A467", &[0; 16], 20);
+    notify(ap, last);
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
 }
