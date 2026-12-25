@@ -57,6 +57,12 @@ pub static TRACE_ROWS: &[AppleRow] = &[
     tr("S3_4_C15_C10_1", 4, 15, 10, 1, Access::Rw),
     tr("S3_4_C15_C10_2", 4, 15, 10, 2, Access::Rw),
     tr("S3_4_C15_C10_3", 4, 15, 10, 3, Access::Rw),
+    // Written by the page table monitor of 27.3.1 at its guarded level
+    // (card #3258, G1452), and never by the 13.5 kernel. m1n1 lists the
+    // first with the registers whose use is unknown and only stores it,
+    // and does not name the second.
+    tr("S3_6_C15_C8_5", 6, 15, 8, 5, Access::Rw),
+    tr("S3_1_C15_C8_2", 1, 15, 8, 2, Access::Rw),
     // The two SPRR registers that m1n1's `apple_regs.json` names,
     // `SPRR_UMPRR_EL1` and `SPRR_PMPRR_EL1` (MS1, stops 3 and 4), were
     // rows here until card #2784: they are the mask registers of the
