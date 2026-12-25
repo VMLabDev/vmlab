@@ -291,6 +291,28 @@ fn a_draw_samples_what_a_kernel_stored_into_a_kept_texture() {
     assert_eq!(b.check("after a job that failed").1.checked, 1);
 }
 
+/// Card #3215: the host loses the device while a texture is kept, and the first
+/// job on the next one is a kernel that stores into that texture by address.
+/// The draw after it samples what the kernel stored.
+#[test]
+fn a_draw_samples_what_a_kernel_stored_after_the_device_was_lost() {
+    let Some(mut b) = Bench::new() else { return };
+    b.write(0, &[0x40; BYTES]);
+    b.texture(&encode_texture(&texture(Tiling::Linear, HEIGHT)));
+    b.check("before the device was lost");
+    b.kept.lose_device();
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([200, 1, 1], [64, 1, 1]).barrier().terminate();
+    put_stream(&b.scene, s.words.clone(), &[(a, b.lists[0])]);
+    let mut users = UserVm::new(b.scene.memory.clone(), fuzzing::TTBS);
+    users.begin_job(fuzzing::VM_SLOT).unwrap();
+    b.kept.run(&compute_job(), &mut users).unwrap();
+    let (_, cache) = b.check("after the kernel on the next device");
+    assert_eq!((cache.conversions, cache.patched), (0, 1));
+}
+
 /// A restored snapshot changes guest memory with no write that the watch sees,
 /// and the reset that goes with it drops every image.
 #[test]

@@ -573,17 +573,25 @@ impl VulkanRenderer {
 
     /// A shader stored to guest memory by address (GD14, GZ26b4), behind the
     /// page watch: into `pages`, or into unknown ones after a job that failed.
-    /// Another address space can map the same pages.
+    /// Another address space can map the same pages. They go to the renderer's
+    /// own log: a device has it from its first render on, and the textures
+    /// outlive a device that the host lost.
     fn stored_by_address(&mut self, pages: Option<Vec<u64>>) {
-        let gpu = self.gpu.as_mut();
-        if let (Some(gpu), Some(pages)) = (&gpu, &pages) {
-            gpu.log.stored(pages);
+        if let Some(pages) = pages {
+            self.page_log().stored(&pages);
             return;
         }
         self.cache.suspect();
-        if let Some(gpu) = gpu {
+        if let Some(gpu) = self.gpu.as_mut() {
             gpu.kept_targets.suspect();
         }
+    }
+
+    /// The device goes, as after a job that lost it: the next job opens
+    /// another.
+    #[cfg(test)]
+    pub(super) fn lose_device(&mut self) {
+        self.gpu = None;
     }
 
     /// The pages that `job` stored into by address when its launches' table is
