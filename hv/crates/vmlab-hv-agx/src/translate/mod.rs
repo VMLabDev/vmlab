@@ -958,6 +958,10 @@ struct Tx<'a> {
     /// where every thread that runs is active, `None` once a control flow
     /// instruction leaves the count unknown.
     ifs: Option<u32>,
+    /// The `if`s whose `pop_exec` is still to come, the innermost last: the
+    /// value of `r0l` before each and its nest, while nothing else has
+    /// changed `r0l` since (card #3180, [`Tx::count_back`]).
+    counts: Vec<(Id, u32)>,
     /// A vertex or fragment shader of a draw whose loops count their steps
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
@@ -1112,6 +1116,7 @@ impl<'a> Tx<'a> {
             exec: None,
             loops: 0,
             ifs: Some(0),
+            counts: Vec::new(),
             draw_steps: false,
             point_check: false,
             hoisted: None,
