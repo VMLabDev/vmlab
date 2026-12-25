@@ -514,6 +514,13 @@ pub const MAX_KERNEL_PIPELINES: usize = 64;
 /// its size (card #3180): the thread that made the call stands for that time.
 pub const SLOW_BUILD: Duration = Duration::from_millis(250);
 
+/// A module of more words is built without the host's optimiser (card #3180).
+/// RADV's time for a kernel full of branches grows with the square of them:
+/// for kernels of our own 0.08 s at 40,000 words, 0.35 s at 79,000, 5 s at
+/// 228,000 and 16 s at 302,000, and without the optimiser 0.36 s at 302,000.
+/// The thread that rang the doorbell stands for that time.
+pub const QUICK_FROM_WORDS: usize = 60_000;
+
 /// The most pages of a context that the fallback of GD4 copies for a compute
 /// job (GR8): 64 MiB.
 pub const MAX_COPY_PAGES: usize = 4096;
@@ -525,6 +532,8 @@ pub(super) struct KernelPipeline {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    /// Built without the host's optimiser ([`QUICK_FROM_WORDS`]).
+    pub(super) quick: bool,
 }
 
 /// The dispatches of one compute job, recorded and run on `gpu`.
@@ -2459,6 +2468,7 @@ impl Gpu {
             set_layout: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
+            quick: spirv.len() > self.quick_from,
         };
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -2546,6 +2556,11 @@ impl Gpu {
                 // GZ28y: a part of a split launch names its first group in
                 // the push constants, not with `vkCmdDispatchBase`.
                 let info = vk::ComputePipelineCreateInfo::default()
+                    .flags(if k.quick {
+                        vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
+                    } else {
+                        vk::PipelineCreateFlags::empty()
+                    })
                     .stage(stage)
                     .layout(k.layout);
                 k.pipeline = self
@@ -2562,6 +2577,27 @@ impl Gpu {
                 unsafe { self.destroy_kernel(&k) };
                 Err(why)
             }
+        }
+    }
+
+    /// The time to build a kernel of `spirv` that binds no image, for a test.
+    #[cfg(test)]
+    pub(super) fn time_of_build(&self, spirv: &[u32]) -> VkResult<Duration> {
+        let layout = KernelLayout {
+            images: &[],
+            textures: &[],
+            samplers: &[],
+            heap: 0,
+            table_images: 0,
+            table_samplers: 0,
+        };
+        let started = Instant::now();
+        // SAFETY: handles of this live device; no command uses the pipeline.
+        unsafe {
+            let k = self.kernel_pipeline(spirv, &layout)?;
+            let took = started.elapsed();
+            self.destroy_kernel(&k);
+            Ok(took)
         }
     }
 

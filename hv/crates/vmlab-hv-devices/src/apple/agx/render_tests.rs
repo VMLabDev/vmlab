@@ -5860,6 +5860,112 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
     }
 }
 
+/// A kernel of our own with `steps` selections, each with a store and a load
+/// by address (card #3180), in words of Mesa's compiler: r4 starts at
+/// `3 * x + 7` and r5 at `limit`, and each step is `if r4 < r5 { OUT[x] = r4;
+/// r1 = OUT[x]; r5 += 32 * r1 }; r4 += 32 * r5`. The last r4 goes to `OUT[x]`.
+fn branches(steps: usize, limit: u32) -> Vec<u8> {
+    // imadd r<d>, ^r<a>.sx, 32, ^r<d>.sx
+    let add32 = |d: u8, a: u8| [0x1e, 1 | (4 * d), 0xc0 | (2 * a), 6, 2, 0xc0 | (2 * d), 6, 0];
+    let ldimm = |n: u8, v: u32| [&[0x62, 1 | (4 * n)][..], &v.to_le_bytes()].concat();
+    let store_r4 = [0x45, 0x21, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00];
+    let step = [
+        &[0x52, 0x28, 0x48, 0xa2, 0x24, 0x00][..], // if r4, r5, 1, ult
+        &store_r4,                                 // store r4, dr2, r0.sx, i32, x, a
+        &[0x05, 0x09, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00], // load r1, dr2, r0.sx, i32, x, a
+        &[0x38, 0x00],                             // wait a
+        &add32(5, 1),
+        &[0x52, 0x0e, 0, 0, 0, 0], // pop_exec 1
+        &add32(4, 5),
+    ]
+    .concat();
+    [
+        &[0xf2, 0x01, 0x10, 0x04][..], // mov $r0, thread_in_grid_x
+        &[0x1e, 0x11, 0x40, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r0.sx, 3, 7
+        &ldimm(5, limit),
+        &ldimm(2, OUT_VA as u32),
+        &ldimm(3, (OUT_VA >> 32) as u32),
+        &step.repeat(steps),
+        &store_r4,
+        &[0x88, 0x00], // stop
+    ]
+    .concat()
+}
+
+/// Card #3180: a kernel built without the host's optimiser stores what the
+/// same kernel built with it stores, and only one past the bound is built so.
+#[test]
+fn a_kernel_built_without_the_optimiser_stores_the_same() {
+    use super::cdm_tests::Stream;
+    const STEPS: usize = 18;
+    const LIMIT: u32 = 60;
+    for quick in [false, true] {
+        let scene = Scene::with_memory(memfd_memory());
+        let code = branches(STEPS, LIMIT);
+        let lists = compute_code_into(&scene, &[("branches".to_string(), code, 0)]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        if quick {
+            renderer.quick_from(0);
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([32, 1, 1], [8, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer.run(&compute_job(), &mut users).unwrap();
+        assert_eq!(renderer.quick_kernels(), usize::from(quick));
+        for (x, got) in out_words(&scene, 32).into_iter().enumerate() {
+            let (mut v, mut limit) = (3 * x as u32 + 7, LIMIT);
+            for _ in 0..STEPS {
+                if v < limit {
+                    limit = limit.wrapping_add(v.wrapping_mul(32));
+                }
+                v = v.wrapping_add(limit.wrapping_mul(32));
+            }
+            assert_eq!(got, v, "thread {x}, quick {quick}");
+        }
+    }
+}
+
+/// Card #3180: the time to build a kernel of the size and shape of the one
+/// that held a vCPU for 9.7 s. Each limit is a new module for the driver's
+/// cache on disk.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_build_of_a_kernel_full_of_branches() {
+    use vmlab_hv_agx::{program::from_parts, translate};
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    for steps in [64, 128, 256] {
+        let program = from_parts(&branches(steps, now.subsec_nanos()), None).unwrap();
+        let bindings = translate::Bindings {
+            local_size: [8, 1, 1],
+            ..translate::Bindings::default()
+        };
+        let started = std::time::Instant::now();
+        let t = translate::translate(&program, translate::Stage::Kernel, &bindings).unwrap();
+        let translated = started.elapsed();
+        renderer.quick_from(usize::MAX);
+        let whole = renderer.time_of_build(&t.spirv);
+        renderer.quick_from(vulkan::QUICK_FROM_WORDS);
+        eprintln!(
+            "{steps} steps, {} words: translated in {translated:?}, built in {:?}, with the optimiser {whole:?}",
+            t.spirv.len(),
+            renderer.time_of_build(&t.spirv)
+        );
+    }
+}
+
 /// GZ28f on a device: Mesa's `linear` (`OUT[i] = 3i + 7`) with its value
 /// taken through the thread's stack, the kernel of `vmlab-hv-agx`'s
 /// `tests/stack.rs` in the encoding of Mesa's `agx_pack.c`: `stack_adjust
