@@ -141,6 +141,7 @@ impl Bench {
             loaded: now.loaded - before.loaded,
             taken: now.taken - before.taken,
             read: now.read - before.read,
+            found: now.found - before.found,
             uploaded: now.uploaded - before.uploaded,
             images: now.images - before.images,
             written: now.written - before.written,
@@ -381,7 +382,7 @@ fn forms() -> Vec<(&'static str, Target)> {
         ("half floats", tiled(Format::Rgba16Float, 90, 100)),
         ("compressed", whole),
         ("resolved", resolved),
-        // Card #3205: the images of these stay on the device.
+        // Card #3205: the device finds the rows of these.
         ("large", large(Format::Bgra8Unorm)),
         ("large, two planes", large_planes),
         ("large, half floats", large(Format::Rgba16Float)),
@@ -598,7 +599,7 @@ fn the_target_used_longest_ago_goes_first() {
     assert_eq!(list.clear().len(), MAX_KEPT_TARGETS - 1);
 }
 
-/// A target that stays on the device: 512 by 160 pixels, just over
+/// A target whose changed rows the device finds: 512 by 160 pixels, just over
 /// the least bytes.
 fn large(format: Format) -> Target {
     let target = tiled(format, 512, 160);
@@ -606,10 +607,41 @@ fn large(format: Format) -> Target {
     target
 }
 
-/// Card #3205: a target of several samples, one that takes a mean and a
-/// compressed one are copied in whole, and so is a small one.
+/// Card #3205: a job changes one byte, the last one of a row, and the device
+/// finds that row and no other: its bytes alone are stored. The test shader
+/// draws the same picture each time, so only that byte is another after the
+/// job.
 #[test]
-fn a_target_with_samples_and_a_compressed_one_take_the_whole_way() {
+fn a_changed_last_byte_of_a_row_is_found() {
+    let Some(mut b) = Bench::new() else { return };
+    let stride = 512 * 4;
+    let target = Target::plain(
+        0,
+        Format::Rgba8Unorm,
+        Layout::Linear { stride },
+        512,
+        160,
+        VA,
+    );
+    assert!(stays_on_device(&target, STAYS_FROM_BYTES));
+    let (_, drawn) = b.draw(&target, 0x1122_3344);
+    let (quiet, _) = b.draw(&target, 0x1122_3344);
+    assert_eq!((quiet.found, quiet.written), (1, 0), "no row changed");
+    for row in [0, 1, 77, 158, 159] {
+        let last = (row + 1) * stride as usize - 1;
+        let at = GuestAddress(phys(VA + last as u64));
+        b.memory.write_obj(drawn[last] ^ 1, at).unwrap();
+        let (counts, after) = b.draw(&target, 0x1122_3344);
+        let one = u64::from(stride);
+        assert_eq!((counts.found, counts.written), (1, one), "row {row}");
+        assert!(after == drawn, "row {row} is in guest memory");
+    }
+}
+
+/// Card #3205: a target of several samples, one that takes a mean and a
+/// compressed one go back whole, and so does a small one.
+#[test]
+fn a_target_with_samples_and_a_compressed_one_go_back_whole() {
     let mut samples = large(Format::Bgra8Unorm);
     samples.view.samples = 4;
     assert!(!stays_on_device(&samples, STAYS_FROM_BYTES));
@@ -619,18 +651,20 @@ fn a_target_with_samples_and_a_compressed_one_take_the_whole_way() {
     let mut compressed = large(Format::Bgra8Unorm);
     compressed.view.meta = Some(VA + (compressed.span() as u64).next_multiple_of(PAGE));
     let Some(mut b) = Bench::new() else { return };
-    for (what, target, images) in [
+    for (what, target, found) in [
         ("plain", large(Format::Bgra8Unorm), 1),
         ("resolved", resolved, 0),
         ("compressed", compressed, 0),
     ] {
         assert_eq!(
             stays_on_device(&target, STAYS_FROM_BYTES),
-            images == 1,
+            found == 1,
             "{what}"
         );
-        let counts = b.run(SLOT, &target, Program::Preserve);
-        assert_eq!(counts.images, images, "{what}");
+        for _ in 0..2 {
+            let counts = b.run(SLOT, &target, Program::Preserve);
+            assert_eq!(counts.found, found, "{what}");
+        }
     }
 }
 

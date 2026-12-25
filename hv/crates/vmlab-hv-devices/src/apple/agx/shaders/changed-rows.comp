@@ -1,0 +1,61 @@
+// The rows of a render target that a job changed (card #3205): every word of
+// the attachment after the job, through a view of its bytes as unsigned words,
+// against the packed form before it (`Target::packed_size`). A texel that
+// differs goes into the packed form, which is that of the attachment after the
+// pass, and its row is flagged. Compiled with
+// `glslangValidator -V --target-env vulkan1.3 changed-rows.comp -o changed-rows.comp.spv`.
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform utexture2DArray after;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer One {
+    uint at[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Two {
+    uvec2 at[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Four {
+    uvec4 at[];
+};
+layout(push_constant) uniform Pass {
+    uvec2 held;
+    One flags;
+    uint width;
+    // The rows of a layer.
+    uint height;
+    // The words of a texel: 1, 2 or 4.
+    uint words;
+} pass;
+
+void main() {
+    uvec3 texel = gl_GlobalInvocationID;
+    if (texel.x >= pass.width || texel.y >= pass.height) {
+        return;
+    }
+    uvec4 now = texelFetch(after, ivec3(texel), 0);
+    uint row = texel.z * pass.height + texel.y;
+    uint at = row * pass.width + texel.x;
+    if (pass.words == 1) {
+        One before = One(pass.held);
+        if (before.at[at] == now.x) {
+            return;
+        }
+        before.at[at] = now.x;
+    } else if (pass.words == 2) {
+        Two before = Two(pass.held);
+        if (before.at[at] == now.xy) {
+            return;
+        }
+        before.at[at] = now.xy;
+    } else {
+        Four before = Four(pass.held);
+        if (before.at[at] == now) {
+            return;
+        }
+        before.at[at] = now;
+    }
+    atomicOr(pass.flags.at[row], 1u);
+}

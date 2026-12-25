@@ -34,7 +34,10 @@
 //!
 //! A target of many bytes keeps its images on the device too (card #3205,
 //! `vulkan::stays_on_device`), and a job copies in only the rows that
-//! [`Kept::refresh`] or the store of the job before changed.
+//! [`Kept::refresh`] or the store of the job before changed. After the
+//! draws the device compares the attachment with the buffer, writes the texels
+//! that differ into it and flags their rows, and the CPU stores those rows
+//! alone. It compares whole words: a row with no flag is equal byte for byte.
 //!
 //! Without a watch (a test, or a host that cannot order it) nothing is kept.
 
@@ -173,8 +176,10 @@ pub struct Counts {
     /// The bytes of guest memory read, whole or by page, and those written.
     pub read: u64,
     pub written: u64,
-    /// The bytes copied into the images of the targets that stay on the device
-    /// (card #3205), and how many of these images were made.
+    /// The targets whose changed rows the device found (card #3205).
+    pub found: u64,
+    /// The bytes copied into the images of the targets that the device finds
+    /// the rows of, and how many of these images were made.
     pub uploaded: u64,
     pub images: u64,
     /// The pages counted for the log, once for a target that jobs take
@@ -420,19 +425,25 @@ impl Kept {
     /// rows that differ, and of their bytes the pieces of a watched page that
     /// change. The padding stays, and a compressed target's tiles are marked
     /// uncompressed. `drawn` is after it what a load gives, which a format
-    /// of fewer bits than its host form rounds.
+    /// of fewer bits than its host form rounds. `found` are the rows that
+    /// differ, in order, where the device found them (card #3205); without
+    /// it every row is compared here.
     pub fn store(
         &mut self,
         users: &mut UserVm,
         slot: u32,
         drawn: &mut [u8],
+        found: Option<Vec<usize>>,
         counts: &mut Counts,
     ) -> Result<Stored, String> {
         let row = self.row();
         let of = |n: usize| n * row..(n + 1) * row;
-        let rows: Vec<usize> = (0..self.rows())
-            .filter(|n| !self.plain || drawn[of(*n)] != self.packed[of(*n)])
-            .collect();
+        counts.found += u64::from(found.is_some());
+        let rows: Vec<usize> = found.filter(|_| self.plain).unwrap_or_else(|| {
+            (0..self.rows())
+                .filter(|n| !self.plain || drawn[of(*n)] != self.packed[of(*n)])
+                .collect()
+        });
         let index = self.target.index;
         let split: Vec<(Vec<u8>, Vec<u8>)> = match self.parts.len() {
             2 => rows.iter().map(|n| Target::split(&drawn[of(*n)])).collect(),

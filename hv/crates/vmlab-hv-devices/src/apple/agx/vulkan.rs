@@ -2101,6 +2101,9 @@ struct TargetImages {
     attachment: Option<TargetImage>,
     /// The copy that a background program samples: the target before the job.
     before: Option<TargetImage>,
+    /// A flag for each row of the target that says whether the job changed it
+    /// ([`Gpu::find_rows`]).
+    flags: Allocation,
 }
 
 impl TargetImages {
@@ -2121,6 +2124,15 @@ struct TargetImage {
     usage: vk::ImageUsageFlags,
     layout: vk::ImageLayout,
     stale: Vec<bool>,
+    /// Of an attachment, the view that the pass of its changed rows reads.
+    raw: Option<RawView>,
+}
+
+/// A view of an attachment as unsigned words, in a descriptor set of its own.
+struct RawView {
+    view: vk::ImageView,
+    pool: vk::DescriptorPool,
+    set: vk::DescriptorSet,
 }
 
 impl TargetImage {
@@ -2169,16 +2181,38 @@ impl TargetImage {
 }
 
 /// The least bytes of the host form of a target that stays on the device: the
-/// copies of a smaller one take less time than its images are worth.
+/// CPU compares a smaller one in the time of a dispatch.
 pub(super) const STAYS_FROM_BYTES: usize = 256 << 10;
 
-/// Whether the image of `target` stays on the device from job to job: one of
-/// `from` bytes and more, of one sample and with no metadata. Any other is
-/// copied in whole.
+/// The threads of a group of `shaders/changed-rows.comp` along each axis, one
+/// for each texel.
+const ROWS_GROUP: u32 = 8;
+
+/// The push constants of that pass: two addresses, the texels of a row, the
+/// rows of a layer and the words of a texel.
+const ROWS_PUSH_BYTES: usize = 32;
+
+/// The format of the view of an attachment of `target` as unsigned words, for
+/// the texels of its host form that are 1, 2 or 4 of them.
+fn words_format(target: &Target) -> Option<vk::Format> {
+    let texels = target.width as usize * target.height as usize * target.view.layers as usize;
+    match target.packed_size() / texels {
+        4 => Some(vk::Format::R32_UINT),
+        8 => Some(vk::Format::R32G32_UINT),
+        16 => Some(vk::Format::R32G32B32A32_UINT),
+        _ => None,
+    }
+}
+
+/// Whether the image of `target` stays on the device from job to job and the
+/// device finds the rows that a job changed: one of `from` bytes and more, of
+/// one sample, with no metadata, whose texels are whole words. Any other is
+/// copied in and back whole, and compared on the CPU.
 pub(super) fn stays_on_device(target: &Target, from: usize) -> bool {
     target.view.samples == 1
         && target.view.resolve.is_none()
         && target.view.meta.is_none()
+        && words_format(target).is_some()
         && target.packed_size() >= from
 }
 
@@ -3143,8 +3177,13 @@ pub struct Gpu {
     /// that each is uploaded from and read back into (card #3169), and the
     /// log that says which pages of them were written.
     kept_targets: KeptTargets<TargetBuffers>,
+    /// The pass that finds the rows of a target that a job changed (card
+    /// #3205, `shaders/changed-rows.comp`).
+    rows_set_layout: vk::DescriptorSetLayout,
+    rows_layout: vk::PipelineLayout,
     /// [`STAYS_FROM_BYTES`], less in a test.
     stays_from: usize,
+    rows_pipeline: vk::Pipeline,
     /// The images of the textures kept between the fragment jobs (card #3169).
     kept_textures: DeviceImages<MadeImage>,
     log: Arc<PageLog>,
@@ -3731,6 +3770,8 @@ const LAYERED_VERT: &[u8] = include_bytes!("shaders/layered.vert.spv");
 /// each sample from, and into, a one-sample image of the packed form.
 const SPREAD_FRAG: &[u8] = include_bytes!("shaders/spread.frag.spv");
 const GATHER_FRAG: &[u8] = include_bytes!("shaders/gather.frag.spv");
+/// The rows of a target that a job changed (card #3205).
+const CHANGED_ROWS_COMP: &[u8] = include_bytes!("shaders/changed-rows.comp.spv");
 /// The upload and the read-back of a multisampled depth and stencil
 /// attachment (GZ26b2d): each sample's depth or stencil from, and into, a
 /// one-sample image of the packed form of its buffer.
@@ -4067,7 +4108,10 @@ impl Gpu {
                 kernels: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
                 kept_targets: KeptTargets::default(),
+                rows_set_layout: vk::DescriptorSetLayout::null(),
+                rows_layout: vk::PipelineLayout::null(),
                 stays_from: STAYS_FROM_BYTES,
+                rows_pipeline: vk::Pipeline::null(),
                 kept_textures: DeviceImages::default(),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
@@ -4658,6 +4702,49 @@ impl Gpu {
         &self.imported
     }
 
+    /// The layouts and the pipeline of [`Self::find_rows`] from its module.
+    unsafe fn rows_pass(&mut self, module: vk::ShaderModule) -> VkResult<()> {
+        let ranges = [vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::COMPUTE)
+            .size(ROWS_PUSH_BYTES as u32)];
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let after = [vk::DescriptorSetLayoutBinding::default()
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)];
+            self.rows_set_layout = self
+                .device
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&after),
+                    None,
+                )
+                .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
+            self.rows_layout = self
+                .device
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default()
+                        .set_layouts(&[self.rows_set_layout])
+                        .push_constant_ranges(&ranges),
+                    None,
+                )
+                .map_err(vkerr("vkCreatePipelineLayout"))?;
+            let stage = vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::COMPUTE)
+                .module(module)
+                .name(c"main");
+            let info = vk::ComputePipelineCreateInfo::default()
+                .stage(stage)
+                .layout(self.rows_layout);
+            self.rows_pipeline = self
+                .device
+                .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+                .map_err(|(_, e)| format!("vkCreateComputePipelines: {e}"))?[0];
+            Ok(())
+        }
+    }
+
     unsafe fn shaders(&mut self) -> VkResult<()> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -4720,7 +4807,10 @@ impl Gpu {
                     )
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
             }
-            Ok(())
+            let rows = module(CHANGED_ROWS_COMP)?;
+            let made = self.rows_pass(rows);
+            self.device.destroy_shader_module(rows, None);
+            made
         }
     }
 
@@ -5559,6 +5649,7 @@ impl Gpu {
     ///
     /// The caller frees them ([`Self::free_target`]).
     unsafe fn target_buffers(&self, target: &Target) -> VkResult<TargetBuffers> {
+        let rows = target.height as u64 * u64::from(target.view.layers);
         // SAFETY: the function's contract.
         unsafe {
             let held = self.read_back_buffer(Staged::size(target).max(16) as u64)?;
@@ -5567,6 +5658,9 @@ impl Gpu {
                 true => Some(TargetImages {
                     attachment: None,
                     before: None,
+                    flags: self
+                        .read_back_buffer(rows * 4)
+                        .inspect_err(|_| self.free(&held))?,
                 }),
             };
             Ok(TargetBuffers { held, images })
@@ -5581,10 +5675,25 @@ impl Gpu {
         unsafe {
             self.free(&buffers.held);
             if let Some(images) = &buffers.images {
+                self.free(&images.flags);
                 for image in images.kept() {
-                    self.destroy_made(image.made);
+                    self.destroy_target_image(image);
                 }
             }
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The device does not use the image.
+    unsafe fn destroy_target_image(&self, image: &TargetImage) {
+        // SAFETY: the function's contract.
+        unsafe {
+            if let Some(raw) = &image.raw {
+                self.device.destroy_descriptor_pool(raw.pool, None);
+                self.device.destroy_image_view(raw.view, None);
+            }
+            self.destroy_made(image.made);
         }
     }
 
@@ -5611,12 +5720,17 @@ impl Gpu {
             let drawn = unsafe { std::slice::from_raw_parts_mut(held.map, Staged::size(target)) };
             if target.view.resolve.is_some() {
                 let mut mean = resolved_target(target, s.kept.packed(), drawn, extent, layers);
-                return s.kept.store(users, slot, &mut mean, counts).map(drop);
+                return s.kept.store(users, slot, &mut mean, None, counts).map(drop);
             }
             let Some(images) = images else {
-                return s.kept.store(users, slot, drawn, counts).map(drop);
+                return s.kept.store(users, slot, drawn, None, counts).map(drop);
             };
-            let stored = s.kept.store(users, slot, drawn, counts)?;
+            let rows = target.height as usize * target.view.layers as usize;
+            // SAFETY: the function's contract; the buffer maps a word for each
+            // row.
+            let flags = unsafe { std::slice::from_raw_parts(images.flags.map as *const u32, rows) };
+            let changed = (0..rows).filter(|n| flags[*n] != 0).collect();
+            let stored = s.kept.store(users, slot, drawn, Some(changed), counts)?;
             for (image, rows) in [
                 (&mut images.attachment, &stored.rounded),
                 (&mut images.before, &stored.changed),
@@ -6579,6 +6693,66 @@ impl Gpu {
         }
     }
 
+    /// Find the rows of the attachments `kept` that the pass changed (card
+    /// #3205): every word of each against its buffer, which then holds the
+    /// attachment as a copy of all of it would leave it.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device that records outside a
+    /// rendering, the attachments are in the layout of a sampled image, and
+    /// the draws are waited for.
+    unsafe fn find_rows(&self, cb: vk::CommandBuffer, targets: &[Target], kept: &[Staged]) {
+        use vk::{AccessFlags as A, PipelineStageFlags as S};
+        let d = &self.device;
+        let passes = || {
+            targets.iter().zip(kept).filter_map(|(target, s)| {
+                let images = s.buffers.images.as_ref()?;
+                let raw = images.attachment.as_ref()?.raw.as_ref()?;
+                Some((target, &s.buffers.held, &images.flags, raw))
+            })
+        };
+        // SAFETY: the function's contract; the buffers are the job's.
+        unsafe {
+            for (_, _, flags, _) in passes() {
+                d.cmd_fill_buffer(cb, flags.buffer, 0, vk::WHOLE_SIZE, 0);
+            }
+            // And the copy of the target out of the buffer before the draws.
+            let before = vk::MemoryBarrier::default()
+                .src_access_mask(A::TRANSFER_WRITE | A::TRANSFER_READ)
+                .dst_access_mask(A::SHADER_READ | A::SHADER_WRITE);
+            d.cmd_pipeline_barrier(
+                cb,
+                S::TRANSFER,
+                S::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[before],
+                &[],
+                &[],
+            );
+            let (bind, stage) = (
+                vk::PipelineBindPoint::COMPUTE,
+                vk::ShaderStageFlags::COMPUTE,
+            );
+            d.cmd_bind_pipeline(cb, bind, self.rows_pipeline);
+            for (target, held, flags, raw) in passes() {
+                let (width, height, layers) = (target.width, target.height, target.view.layers);
+                let texels = width as usize * height as usize * layers as usize;
+                let words = (target.packed_size() / texels / 4) as u32;
+                let mut push = [0u8; ROWS_PUSH_BYTES];
+                push[..8].copy_from_slice(&held.address.to_le_bytes());
+                push[8..16].copy_from_slice(&flags.address.to_le_bytes());
+                push[16..20].copy_from_slice(&width.to_le_bytes());
+                push[20..24].copy_from_slice(&height.to_le_bytes());
+                push[24..28].copy_from_slice(&words.to_le_bytes());
+                d.cmd_bind_descriptor_sets(cb, bind, self.rows_layout, 0, &[raw.set], &[]);
+                d.cmd_push_constants(cb, self.rows_layout, stage, 0, &push);
+                let groups = |texels: u32| texels.div_ceil(ROWS_GROUP);
+                d.cmd_dispatch(cb, groups(width), groups(height), layers);
+            }
+        }
+    }
+
     /// G448: copy the textures `uploads` of the job from its texture buffer
     /// into their host images again, which the draws before this one
     /// sampled.
@@ -6700,7 +6874,7 @@ impl Gpu {
                     .get_mut(i)
                     .and_then(|s| s.buffers.images.as_mut())
                     .map(|images| &mut images.attachment);
-                images.push(self.target_image(target, usage, kept)?);
+                images.push(self.target_image(target, usage, kept, true)?);
             }
             // The textures of a background program that loads: a copy of
             // each render target it loads, as guest RAM holds it.
@@ -6737,6 +6911,7 @@ impl Gpu {
                             usage,
                             vk::ImageAspectFlags::COLOR,
                             samples,
+                            None,
                         )?;
                         images.push(made);
                         textures.push((*binding, None, images.len() - 1));
@@ -6748,7 +6923,7 @@ impl Gpu {
                         .filter(|_| first)
                         .and_then(|s| s.buffers.images.as_mut())
                         .map(|images| &mut images.before);
-                    images.push(self.target_image(&targets[at], usage, kept)?);
+                    images.push(self.target_image(&targets[at], usage, kept, false)?);
                     textures.push((*binding, Some(at), images.len() - 1));
                 }
             }
@@ -6778,6 +6953,7 @@ impl Gpu {
                         },
                         host.aspects(),
                         samples,
+                        None,
                     )?;
                     images.push(made);
                     Some(made)
@@ -6807,6 +6983,7 @@ impl Gpu {
                             | vk::ImageUsageFlags::TRANSFER_DST,
                         vk::ImageAspectFlags::COLOR,
                         1,
+                        None,
                     )?;
                     images.push(made);
                 }
@@ -6880,6 +7057,7 @@ impl Gpu {
                             | vk::ImageUsageFlags::TRANSFER_DST,
                         vk::ImageAspectFlags::COLOR,
                         1,
+                        None,
                     )?;
                     images.push(wide);
                     let view = self
@@ -6973,7 +7151,7 @@ impl Gpu {
             let copies_at = images.len();
             for (_, at) in &copies {
                 let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
-                let made = self.image(&targets[*at], usage)?;
+                let made = self.image(&targets[*at], usage, None)?;
                 images.push(made);
             }
             // GZ25d: an attachment for each render target a draw reads
@@ -6994,6 +7172,7 @@ impl Gpu {
                         | vk::ImageUsageFlags::TRANSFER_DST,
                     vk::ImageAspectFlags::COLOR,
                     samples,
+                    None,
                 )?;
                 images.push(made);
             }
@@ -7551,6 +7730,10 @@ impl Gpu {
                 )
                 .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
             let uploaded = std::cell::Cell::new(0);
+            // Whether the device finds the rows of the attachment.
+            let on_device = |staged: &[Staged], at: usize| {
+                staged.get(at).is_some_and(|s| s.buffers.images.is_some())
+            };
             let result = (|| -> VkResult<Rendered> {
                 let d = &self.device;
                 d.begin_command_buffer(
@@ -7748,10 +7931,7 @@ impl Gpu {
                                 let (load, bytes) = kept.copies(&targets[at]);
                                 let old = kept.layout;
                                 // What the job leaves it in.
-                                kept.layout = match image < n {
-                                    true => vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                                    false => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                                };
+                                kept.layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
                                 (load, bytes, old)
                             }
                             (None, Some(at)) => {
@@ -8448,16 +8628,30 @@ impl Gpu {
                     // GZ26b2c: each sample into the one-sample image.
                     self.ms_read_back(cb, images, n, wide_at, last_layout, &ms_passes);
                 } else {
-                    self.barrier(
-                        cb,
-                        &images[..n],
-                        last_layout,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::AccessFlags::TRANSFER_READ,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        vk::PipelineStageFlags::TRANSFER,
-                    );
+                    for (i, image) in images[..n].iter().enumerate() {
+                        let (layout, access, stage) = match on_device(staged, i) {
+                            true => (
+                                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                                vk::AccessFlags::SHADER_READ,
+                                vk::PipelineStageFlags::COMPUTE_SHADER,
+                            ),
+                            false => (
+                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                                vk::AccessFlags::TRANSFER_READ,
+                                vk::PipelineStageFlags::TRANSFER,
+                            ),
+                        };
+                        self.barrier(
+                            cb,
+                            std::slice::from_ref(image),
+                            last_layout,
+                            layout,
+                            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            access,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            stage,
+                        );
+                    }
                 }
                 // GZ9b: the aspects of the depth and stencil attachment the
                 // job stores, into their buffer; GZ26b2d: of a multisampled
@@ -8503,6 +8697,9 @@ impl Gpu {
                     }
                 }
                 for (i, (target, into)) in targets.iter().zip(staging).enumerate() {
+                    if on_device(staged, i) {
+                        continue;
+                    }
                     let (image, region) = if ms {
                         (images[wide_at + i].0, copy_wide(target))
                     } else {
@@ -8516,11 +8713,13 @@ impl Gpu {
                         &[region],
                     );
                 }
+                self.find_rows(cb, targets, staged);
                 // GZ24: and the probe's buffers, which the draws' shaders
                 // write.
                 d.cmd_pipeline_barrier(
                     cb,
                     vk::PipelineStageFlags::TRANSFER
+                        | vk::PipelineStageFlags::COMPUTE_SHADER
                         | vk::PipelineStageFlags::VERTEX_SHADER
                         | vk::PipelineStageFlags::FRAGMENT_SHADER,
                     vk::PipelineStageFlags::HOST,
@@ -8562,7 +8761,12 @@ impl Gpu {
         target: &Target,
         mut usage: vk::ImageUsageFlags,
         kept: Option<&mut Option<TargetImage>>,
+        attachment: bool,
     ) -> VkResult<MadeImage> {
+        let words = words_format(target).filter(|_| attachment && kept.is_some());
+        if words.is_some() {
+            usage |= vk::ImageUsageFlags::SAMPLED;
+        }
         if let Some(Some(had)) = &kept {
             if had.usage.contains(usage) {
                 return Ok(had.made);
@@ -8572,14 +8776,25 @@ impl Gpu {
         }
         // SAFETY: the function's contract; no command uses a kept image.
         let made = unsafe {
-            match self.image(target, usage) {
-                Err(_) if self.drop_kept() => self.image(target, usage)?,
+            match self.image(target, usage, words) {
+                Err(_) if self.drop_kept() => self.image(target, usage, words)?,
                 made => made?,
             }
         };
         let Some(kept) = kept else { return Ok(made) };
         self.kept_targets.counts.images += 1;
+        // SAFETY: as above, and the image is of this format too.
+        let raw = match words.map(|words| unsafe { self.raw_view(made.0, words) }) {
+            Some(Err(why)) => {
+                // SAFETY: no command uses the image.
+                unsafe { self.destroy_made(made) };
+                return Err(why);
+            }
+            Some(Ok(raw)) => Some(raw),
+            None => None,
+        };
         let image = TargetImage {
+            raw,
             made,
             usage,
             layout: vk::ImageLayout::UNDEFINED,
@@ -8587,9 +8802,68 @@ impl Gpu {
         };
         if let Some(had) = kept.replace(image) {
             // SAFETY: as above.
-            unsafe { self.destroy_made(had.made) };
+            unsafe { self.destroy_target_image(&had) };
         }
         Ok(made)
+    }
+
+    /// The view of `image` in the format `words`, in a set for
+    /// [`Self::find_rows`].
+    ///
+    /// # Safety
+    ///
+    /// The image is a sampled one of a list of formats with this one.
+    unsafe fn raw_view(&self, image: vk::Image, words: vk::Format) -> VkResult<RawView> {
+        let d = &self.device;
+        let mut usage = vk::ImageViewUsageCreateInfo::default().usage(vk::ImageUsageFlags::SAMPLED);
+        let sizes = [vk::DescriptorPoolSize::default()
+            .ty(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(1)];
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        unsafe {
+            let view = d
+                .create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D_ARRAY)
+                        .format(words)
+                        .subresource_range(Self::RANGE)
+                        .push_next(&mut usage),
+                    None,
+                )
+                .map_err(vkerr("vkCreateImageView"))?;
+            let pool = d
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .inspect_err(|_| d.destroy_image_view(view, None))
+                .map_err(vkerr("vkCreateDescriptorPool"))?;
+            let layouts = [self.rows_set_layout];
+            let set = d
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(pool)
+                        .set_layouts(&layouts),
+                )
+                .inspect_err(|_| {
+                    d.destroy_descriptor_pool(pool, None);
+                    d.destroy_image_view(view, None);
+                })
+                .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
+            let after = [vk::DescriptorImageInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&after);
+            d.update_descriptor_sets(&[write], &[]);
+            Ok(RawView { view, pool, set })
+        }
     }
 
     /// Destroy the images of a job but those that its targets `staged` keep.
@@ -8624,6 +8898,7 @@ impl Gpu {
         &self,
         target: &Target,
         mut usage: vk::ImageUsageFlags,
+        words: Option<vk::Format>,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
         let samples = target.view.samples;
         if samples > 1 {
@@ -8640,13 +8915,15 @@ impl Gpu {
                 usage,
                 vk::ImageAspectFlags::COLOR,
                 samples,
+                words,
             )
         }
     }
 
     /// A 2D image of `format`, size, `layers` and `samples`, with its
     /// memory and a view of `aspects`, of type 2D array when `array`. A
-    /// multisampled one may be viewed in its raw format too (GZ26b2c).
+    /// multisampled one may be viewed in its raw format too (GZ26b2c), and one
+    /// with `words` in that format.
     #[allow(clippy::too_many_arguments)]
     unsafe fn image_of(
         &self,
@@ -8658,33 +8935,37 @@ impl Gpu {
         usage: vk::ImageUsageFlags,
         aspects: vk::ImageAspectFlags,
         samples: u32,
+        words: Option<vk::Format>,
     ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+        let formats = [format, words.unwrap_or(format)];
+        let mut formats = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
+            let mut info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
+                .mip_levels(1)
+                .array_layers(layers)
+                .samples(sample_count(samples))
+                .flags(if samples > 1 || words.is_some() {
+                    vk::ImageCreateFlags::MUTABLE_FORMAT
+                } else {
+                    vk::ImageCreateFlags::empty()
+                })
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage);
+            if words.is_some() {
+                info = info.push_next(&mut formats);
+            }
             let image = self
                 .device
-                .create_image(
-                    &vk::ImageCreateInfo::default()
-                        .image_type(vk::ImageType::TYPE_2D)
-                        .format(format)
-                        .extent(vk::Extent3D {
-                            width,
-                            height,
-                            depth: 1,
-                        })
-                        .mip_levels(1)
-                        .array_layers(layers)
-                        .samples(sample_count(samples))
-                        .flags(if samples > 1 {
-                            vk::ImageCreateFlags::MUTABLE_FORMAT
-                        } else {
-                            vk::ImageCreateFlags::empty()
-                        })
-                        .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(usage),
-                    None,
-                )
+                .create_image(&info, None)
                 .map_err(vkerr("vkCreateImage"))?;
             let req = self.device.get_image_memory_requirements(image);
             let Some(index) =
@@ -10376,6 +10657,7 @@ impl Gpu {
                 vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
                 vk::ImageAspectFlags::COLOR,
                 1,
+                None,
             )?;
             made.push(wide);
             let mut layers = Vec::with_capacity(h.layers as usize);
@@ -11086,6 +11368,10 @@ impl Drop for Gpu {
             {
                 self.device.destroy_pipeline(*pipeline, None);
             }
+            self.device.destroy_pipeline(self.rows_pipeline, None);
+            self.device.destroy_pipeline_layout(self.rows_layout, None);
+            self.device
+                .destroy_descriptor_set_layout(self.rows_set_layout, None);
             self.device.destroy_pipeline_layout(self.ms_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.ms_set_layout, None);
