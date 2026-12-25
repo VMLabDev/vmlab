@@ -152,6 +152,9 @@ pub struct Kept {
     /// reached any.
     stale: BTreeSet<usize>,
     suspect: bool,
+    /// Its pages are counted in [`KeptTargets::pages`], also while a job has
+    /// it.
+    counted: bool,
 }
 
 /// What the kept targets did, for the log and the tests.
@@ -163,6 +166,9 @@ pub struct Counts {
     /// The bytes of guest memory read, whole or by page, and those written.
     pub read: u64,
     pub written: u64,
+    /// The pages counted for the log, once for a target that jobs take
+    /// again and again.
+    pub pages: u64,
 }
 
 /// The pieces of the pages of `ranges`, which hold part `part`.
@@ -252,6 +258,7 @@ impl Kept {
             armed,
             stale: BTreeSet::new(),
             suspect: false,
+            counted: false,
         };
         kept.pack(0..kept.rows());
         if let (false, false, Some(m)) = (kept.plain, overwritten, &kept.meta) {
@@ -508,7 +515,9 @@ fn changed_pieces(va: u64, before: &[u8], now: &[u8], all: bool) -> Vec<(u64, us
 /// its host form, the one used last at the end.
 pub struct KeptTargets<B> {
     list: Vec<(Kept, B, usize)>,
-    /// For each watched page how many of the targets have it.
+    /// For each watched page how many of the targets have it, those that a
+    /// job took and gives back among them: a full screen has 2,000 to 4,000
+    /// pages, and to count them again took a job about 1 ms (card #3181).
     pages: HashMap<u64, usize>,
     pub counts: Counts,
 }
@@ -552,40 +561,50 @@ impl<B> KeptTargets<B> {
         }
     }
 
-    /// The kept form of `target` in the address space `context`, if any.
+    /// The kept form of `target` in the address space `context`, if any. It
+    /// comes back by [`Self::keep`], or goes by [`Self::forget`].
     pub fn take(&mut self, context: u64, target: &Target) -> Option<(Kept, B)> {
         let same = |k: &Kept| {
             let index = target.index;
             k.context == context && Target { index, ..k.target } == *target
         };
         let at = self.list.iter().position(|(k, ..)| same(k))?;
-        let (mut kept, buffer, _) = self.remove(at);
+        let (mut kept, buffer, _) = self.list.remove(at);
         kept.target = *target;
         Some((kept, buffer))
     }
 
     /// Keep `kept` with `buffer` of `staging` bytes. Gives the buffers that go.
-    pub fn keep(&mut self, kept: Kept, buffer: B, staging: usize) -> Vec<B> {
+    pub fn keep(&mut self, mut kept: Kept, buffer: B, staging: usize) -> Vec<B> {
         if !kept.armed {
+            self.forget(kept);
             return vec![buffer];
         }
-        for p in &kept.pieces {
-            *self
-                .pages
-                .entry(p.at / WATCH_PAGE * WATCH_PAGE)
-                .or_default() += 1;
+        if !std::mem::replace(&mut kept.counted, true) {
+            self.counts.pages += kept.pieces.len() as u64;
+            for p in &kept.pieces {
+                *self
+                    .pages
+                    .entry(p.at / WATCH_PAGE * WATCH_PAGE)
+                    .or_default() += 1;
+            }
         }
         self.list.push((kept, buffer, staging));
         let mut out = Vec::new();
         while self.list.len() > MAX_KEPT_TARGETS || self.bytes() > MAX_KEPT_TARGET_BYTES {
-            out.push(self.remove(0).1);
+            let (gone, buffer, _) = self.list.remove(0);
+            self.forget(gone);
+            out.push(buffer);
         }
         out
     }
 
-    fn remove(&mut self, at: usize) -> (Kept, B, usize) {
-        let gone = self.list.remove(at);
-        for p in &gone.0.pieces {
+    /// `gone` is kept no longer: its pages count no more.
+    pub fn forget(&mut self, gone: Kept) {
+        if !gone.counted {
+            return;
+        }
+        for p in &gone.pieces {
             let page = p.at / WATCH_PAGE * WATCH_PAGE;
             if let Some(n) = self.pages.get_mut(&page) {
                 *n -= 1;
@@ -594,7 +613,6 @@ impl<B> KeptTargets<B> {
                 }
             }
         }
-        gone
     }
 
     /// Drop every target (GD7). Gives their buffers.
@@ -615,6 +633,12 @@ impl<B> KeptTargets<B> {
     #[cfg(test)]
     pub(super) fn stale(&self) -> usize {
         self.list.iter().map(|(k, ..)| k.stale.len()).sum()
+    }
+
+    /// The pages of the targets, each with how many of them have it.
+    #[cfg(test)]
+    pub(super) fn pages(&self) -> &HashMap<u64, usize> {
+        &self.pages
     }
 
     /// The host's bytes that they take.
