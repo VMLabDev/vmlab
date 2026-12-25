@@ -1329,8 +1329,11 @@ fn a_new_page_with_code_is_posted_once_for_the_machine() {
                     scope.spawn(move || {
                         let mut cpu = machine.cpu(id);
                         start.wait();
-                        call(&mut cpu, BASE);
-                        assert_eq!(cpu.state.x(0), 300);
+                        // Each compiles a block of its own first: one that
+                        // takes a block of another knows the page.
+                        let from = id as u64 * 37;
+                        call(&mut cpu, BASE + 8 * from);
+                        assert_eq!(cpu.state.x(0), 300 - from);
                         cpu.jit_counts().machine.code_pages
                     })
                 })
