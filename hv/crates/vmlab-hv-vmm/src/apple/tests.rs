@@ -5328,3 +5328,45 @@ fn the_check_of_late_writes_is_off_until_the_log_filter_asks_for_it() {
         );
     }
 }
+
+/// Card #3201: the vCPUs of an `apple-m1` machine share one store of compiled
+/// code by default, also after a reset. Those of the `virt` machine and of an
+/// apple machine with the CPU model of the bring-up have caches of their own.
+/// (The raspi machines: `raspi/tests.rs`. The riscv64 core has no such store.)
+#[test]
+fn only_the_vcpus_of_an_apple_m1_share_their_compiled_code() {
+    if std::env::var_os("VMLAB_HV_JIT_SHARED").is_some() {
+        eprintln!("SKIP: VMLAB_HV_JIT_SHARED is set");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let shares = |parts: &crate::virt::Assembled| -> Vec<bool> {
+        parts
+            .vcpus
+            .iter()
+            .map(|vcpu| vcpu.lock().cpu().shares_code())
+            .collect()
+    };
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    assert_eq!(shares(&assemble(&desc).unwrap()), [false; 2], "bring-up");
+    desc.cpu_model = Some("apple-m1".into());
+    let apple = assemble(&desc).unwrap();
+    assert_eq!(shares(&apple), [true; 2]);
+    apple.reset().unwrap();
+    assert_eq!(shares(&apple), [true; 2], "after a reset");
+
+    let kernel = dir.path().join("kernel");
+    std::fs::write(&kernel, [0x1f, 0x20, 0x03, 0xd5]).unwrap();
+    let virt: MachineDescription = serde_json::from_value(serde_json::json!({
+        "name": "virt", "arch": "aarch64", "accel": "tcg", "machine": "virt",
+        "vcpus": 2, "memory_mib": 64,
+        "boot": {"kind": "kernel", "kernel": kernel, "initrd": null, "cmdline": ""},
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.path().join("virt.log"),
+    }))
+    .unwrap();
+    let virt =
+        crate::virt::assemble(&virt, &crate::NoDevices, crate::virt::Options::default()).unwrap();
+    assert_eq!(shares(&virt), [false; 2], "virt");
+}

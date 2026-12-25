@@ -1468,7 +1468,7 @@ pub fn assemble(
         vcpus.push(Arc::new(Mutex::new(vcpu)));
     }
     if sharing_from_environment() == Sharing::All {
-        EmulatedVcpu::share_code(&vcpus, &bus);
+        EmulatedVcpu::share_code(&vcpus, &bus).log();
     }
 
     let virt = Arc::new(Virt {
