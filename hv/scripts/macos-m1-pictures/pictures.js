@@ -153,22 +153,23 @@ static float2 beside(V v) { int2 p = int2(v.at.xy); return float2(p.y + float(p.
 fragment half4 f_beside_near(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(near, beside(v)); }
 fragment half4 f_beside_lin(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.sample(lin, beside(v)); }
 // Nearest samples at the floats around the border of two texels, up to three pictures away, for each way past the edge. The row chooses the
-// texel, the column the step of a float from its border, in x and in y. Red is the texel (1 + x + 1024 y, 0 for none), green its layer or depth
-static float around(int n, int size, int step) { return n ? as_type<float>(as_type<int>(float(n) / float(size)) + step) : float(step) / float(1 << 28); }
+// texel, the column the step of a float from its border, in x and in y. way.x is the way, then comes one over each size, so that a product is all
+// that the GPU rounds. Red is the texel (1 + x + 1024 y, 0 for none), green its layer or depth
+static float around(int n, float part, int step) { return n ? as_type<float>(as_type<int>(float(n) * part) + step) : float(step) * 0x1p-28f; }
 template <typename T, typename C> static float4 wrapped(T t, C c, int way) {
   constexpr sampler clamped(filter::nearest, address::clamp_to_edge), again(filter::nearest, address::repeat);
   constexpr sampler turned(filter::nearest, address::mirrored_repeat), zero(filter::nearest, address::clamp_to_zero);
   return way == 0 ? t.sample(clamped, c) : way == 1 ? t.sample(again, c) : way == 2 ? t.sample(turned, c) : t.sample(zero, c);
 }
-static float2 places(V v, float2 size) {
-  int2 p = int2(v.at.xy); int2 n = int2((p.y - 128) * size * 3 / 128);
-  return float2(around(n.x, size.x, p.x % 16 - 8), around(n.y, size.y, p.x / 16 - 8));
+static float2 places(V v, int2 size, float4 way) {
+  int2 p = int2(v.at.xy); int2 n = (p.y - 128) * size * 3 / 128;
+  return float2(around(n.x, way.y, p.x % 16 - 8), around(n.y, way.z, p.x / 16 - 8));
 }
 fragment float4 f_wrap_2d(V v [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 &way [[buffer(0)]]) {
-  float2 c = places(v, float2(t.get_width(), t.get_height())); return float4(wrapped(t, c, way.x).xy, c);
+  float2 c = places(v, int2(t.get_width(), t.get_height()), way); return float4(wrapped(t, c, way.x).xy, c);
 }
 fragment float4 f_wrap_3d(V v [[stage_in]], texture3d<float> t [[texture(0)]], constant float4 &way [[buffer(0)]]) {
-  float2 c = places(v, float2(t.get_width(), t.get_depth())); return float4(wrapped(t, float3(c.x, 0.5, c.y), way.x).xy, c);
+  float2 c = places(v, int2(t.get_width(), t.get_depth()), way); return float4(wrapped(t, float3(c.x, 0.5, c.y), way.x).xy, c);
 }
 kernel void k_image(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { o.write(wave(p) * 0.913h, p); }
 // Samples at coordinates in texels, in a layer of an array and in a 3D picture, past each edge too
@@ -413,7 +414,7 @@ for (const [way, name] of ["clamp", "repeat", "mirror", "zero"].entries()) for (
     for (let i = 0; i < all.length; i += 4) { const j = i >> 2; all[i] = 1 + j % w + 1024 * ((j / w | 0) % h); all[i + 1] = j / (w * h) | 0; }
     const bytes = data(all);
     send(t, "replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:", [u64(0, 0, 0, w, h, deep || 1), u64(0), u64(0), pointer(bytes.bytes), u64(w * 16), u64(w * h * 16)]);
-    return draw("rgba32f", [{ f: deep ? "f_wrap_3d" : "f_wrap_2d", textures: [t], constants: f32(way, 0, 0, 0) }], { size: 256 });
+    return draw("rgba32f", [{ f: deep ? "f_wrap_3d" : "f_wrap_2d", textures: [t], constants: f32(way, 1 / w, 1 / (deep || h), 0) }], { size: 256 });
   };
 S.constant_half4 = () => draw("bgra8", [{ v: "v_inset", f: "f_constant", constants: data(new Uint16Array([0.8, 0.3, 0.2, 1].map(half))) }]);
 S.quad_swap = () => draw("rgba16f", [{ f: "f_quad" }]);
