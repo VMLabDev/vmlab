@@ -29,8 +29,8 @@
 //! ([`Planes`]) beside the host's own varyings, and keeps the host's in a
 //! triangle whose corners differ in w, or that has no area.
 
-use super::frag::CfBinding;
 use super::Tx;
+use super::frag::CfBinding;
 use crate::spirv::{Id, Module, Type, num, op, u32_type};
 
 const MODEL_GEOMETRY: u32 = 3;

@@ -13,7 +13,7 @@
 use super::frag::{CfBinding, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 use super::{UVS_LIMIT, uvs_place};
 
-/// The end of the places that hold no word.
+/// A place that holds no word.
 const NONE: u8 = u8::MAX;
 
 /// The words of a draw whose kinds share a location, at places of their own:
@@ -90,7 +90,10 @@ impl Places {
     /// The location and component of the word at UVS index `index`; `None`
     /// for a word that the fragment program does not bind.
     pub fn place(&self, index: u32) -> Option<(u32, u32)> {
-        let at = self.0.iter().position(|w| *w != NONE && u32::from(*w) == index)?;
+        let at = self
+            .0
+            .iter()
+            .position(|w| *w != NONE && u32::from(*w) == index)?;
         Some(uvs_place(at as u32))
     }
 

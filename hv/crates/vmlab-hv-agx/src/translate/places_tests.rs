@@ -50,7 +50,12 @@ fn the_kinds_of_one_location_get_locations_of_their_own() {
 fn the_places_stay_within_the_locations_of_the_host() {
     // Two and two in each of 31 locations: 16 for each kind.
     let bindings: Vec<CfBinding> = (1..32)
-        .flat_map(|l| [words(4 * l, 2, true, true), words(4 * l + 2, 2, false, false)])
+        .flat_map(|l| {
+            [
+                words(4 * l, 2, true, true),
+                words(4 * l + 2, 2, false, false),
+            ]
+        })
         .collect();
     let places = Places::of(&bindings, UVS_LIMIT, None).unwrap().unwrap();
     assert_eq!(places.end(), 32);
@@ -65,5 +70,8 @@ fn the_places_stay_within_the_locations_of_the_host() {
         words(86, 42, false, false),
     ];
     let why = Places::of(&bindings, UVS_LIMIT, None).unwrap_err();
-    assert!(why.contains("33 locations") && why.contains("G1240"), "{why}");
+    assert!(
+        why.contains("33 locations") && why.contains("G1240"),
+        "{why}"
+    );
 }
