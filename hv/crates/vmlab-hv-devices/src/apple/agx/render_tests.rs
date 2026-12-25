@@ -5864,6 +5864,7 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
 /// by address (card #3180), in words of Mesa's compiler: r4 starts at
 /// `3 * x + 7` and r5 at `limit`, and each step is `if r4 < r5 { OUT[x] = r4;
 /// r1 = OUT[x]; r5 += 32 * r1 }; r4 += 32 * r5`. The last r4 goes to `OUT[x]`.
+/// x is in r6: the low half of r0 is the count of the control flow.
 fn branches(steps: usize, limit: u32) -> Vec<u8> {
     // imadd r<d>, ^r<a>.sx, 32, ^r<d>.sx
     let add32 = |d: u8, a: u8| {
@@ -5871,11 +5872,11 @@ fn branches(steps: usize, limit: u32) -> Vec<u8> {
         [0x1e, to, from, 6, 2, add, 6, 0]
     };
     let ldimm = |n: u8, v: u32| [&[0x62, 1 | (4 * n)][..], &v.to_le_bytes()].concat();
-    let store_r4 = [0x45, 0x21, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00];
+    let store_r4 = [0x45, 0x21, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00];
     let step = [
         &[0x52, 0x28, 0x48, 0xa2, 0x24, 0x00][..], // if r4, r5, 1, ult
-        &store_r4,                                 // store r4, dr2, r0.sx, i32, x, a
-        &[0x05, 0x09, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00], // load r1, dr2, r0.sx, i32, x, a
+        &store_r4,                                 // store r4, dr2, r6.sx, i32, x, a
+        &[0x05, 0x09, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00], // load r1, dr2, r6.sx, i32, x, a
         &[0x38, 0x00],                             // wait a
         &add32(5, 1),
         &[0x52, 0x0e, 0, 0, 0, 0], // pop_exec 1
@@ -5883,8 +5884,8 @@ fn branches(steps: usize, limit: u32) -> Vec<u8> {
     ]
     .concat();
     [
-        &[0xf2, 0x01, 0x10, 0x04][..], // mov $r0, thread_in_grid_x
-        &[0x1e, 0x11, 0x40, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r0.sx, 3, 7
+        &[0xf2, 0x19, 0x10, 0x04][..], // mov $r6, thread_in_grid_x
+        &[0x1e, 0x11, 0x4c, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r6.sx, 3, 7
         &ldimm(5, limit),
         &ldimm(2, OUT_VA as u32),
         &ldimm(3, (OUT_VA >> 32) as u32),
@@ -5895,49 +5896,63 @@ fn branches(steps: usize, limit: u32) -> Vec<u8> {
     .concat()
 }
 
-/// Card #3180: a kernel built without the host's optimiser stores what the
-/// same kernel built with it stores, and only one past the bound is built so.
+/// What thread `x` of [`branches`] stores last.
+fn branched(x: u32, steps: usize, mut limit: u32) -> u32 {
+    let mut v = 3 * x + 7;
+    for _ in 0..steps {
+        if v < limit {
+            limit = limit.wrapping_add(v.wrapping_mul(32));
+        }
+        v = v.wrapping_add(limit.wrapping_mul(32));
+    }
+    v
+}
+
+/// Card #3180, on a device: one job of three launches with a kernel each that
+/// the renderer has not built, all three built at the first launch, and each
+/// launch stores what its own kernel computes from the stores before it. The
+/// last launch takes the first kernel again.
 #[test]
-fn a_kernel_built_without_the_optimiser_stores_the_same() {
+fn the_new_kernels_of_one_job_store_what_they_compute() {
     use super::cdm_tests::Stream;
-    const STEPS: usize = 18;
-    const LIMIT: u32 = 60;
-    for quick in [false, true] {
-        let scene = Scene::with_memory(memfd_memory());
-        let code = branches(STEPS, LIMIT);
-        let lists = compute_code_into(&scene, &[("branches".to_string(), code, 0)]);
-        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-        if open(&mut renderer).is_none() {
-            return;
-        }
-        if quick {
-            renderer.quick_from(0);
-        }
+    let kernels = [(3, 60), (18, 60), (7, 1000)];
+    let code: Vec<_> = kernels
+        .iter()
+        .map(|&(steps, limit)| (format!("branches {steps}"), branches(steps, limit), 0))
+        .collect();
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &code);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    for order in [&[0, 1, 2][..], &[0, 1, 2, 0]] {
         let mut s = Stream::new();
         s.first_barrier();
-        let a = s.words.len();
-        s.direct([32, 1, 1], [8, 1, 1]).barrier().terminate();
-        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
-        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
-        users.bind(fuzzing::VM_SLOT).unwrap();
+        let mut at = Vec::new();
+        for &k in order {
+            at.push((s.words.len(), lists[k]));
+            // Fewer threads each time: a part of each launch's stores stays.
+            s.direct([40 - 8 * at.len() as u32, 1, 1], [8, 1, 1])
+                .barrier();
+        }
+        s.terminate();
+        put_stream(&scene, s.words.clone(), &at);
         renderer.run(&compute_job(), &mut users).unwrap();
-        assert_eq!(renderer.quick_kernels(), usize::from(quick));
+        assert_eq!(renderer.cached_kernels(), Some(3));
         for (x, got) in out_words(&scene, 32).into_iter().enumerate() {
-            let (mut v, mut limit) = (3 * x as u32 + 7, LIMIT);
-            for _ in 0..STEPS {
-                if v < limit {
-                    limit = limit.wrapping_add(v.wrapping_mul(32));
-                }
-                v = v.wrapping_add(limit.wrapping_mul(32));
-            }
-            assert_eq!(got, v, "thread {x}, quick {quick}");
+            let last = order[(3 - x / 8).min(order.len() - 1)];
+            let (steps, limit) = kernels[last];
+            assert_eq!(got, branched(x as u32, steps, limit), "thread {x}");
         }
     }
 }
 
-/// Card #3180: the time to build a kernel of the size and shape of the one
-/// that held a vCPU for 9.7 s. Each limit is a new module for the driver's
-/// cache on disk.
+/// Card #3180: the time to translate and build kernels full of branches, the
+/// shape whose build took 16 s at 128 branches of the Metal compiler's. Each
+/// limit is a new module for the driver's cache on disk.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn time_of_the_build_of_a_kernel_full_of_branches() {
@@ -5957,13 +5972,10 @@ fn time_of_the_build_of_a_kernel_full_of_branches() {
         };
         let started = std::time::Instant::now();
         let t = translate::translate(&program, translate::Stage::Kernel, &bindings).unwrap();
-        let translated = started.elapsed();
-        renderer.quick_from(usize::MAX);
-        let whole = renderer.time_of_build(&t.spirv);
-        renderer.quick_from(vulkan::QUICK_FROM_WORDS);
         eprintln!(
-            "{steps} steps, {} words: translated in {translated:?}, built in {:?}, with the optimiser {whole:?}",
+            "{steps} steps, {} words: translated in {:?}, built in {:?}",
             t.spirv.len(),
+            started.elapsed(),
             renderer.time_of_build(&t.spirv)
         );
     }

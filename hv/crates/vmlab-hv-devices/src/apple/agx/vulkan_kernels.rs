@@ -85,7 +85,8 @@
 //! constants, `vkCmdDispatch`, memory barriers, storage images, copies
 //! between buffers and images).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -104,7 +105,7 @@ use super::super::miptree::{Band, Bands, Miptree};
 use super::super::sampling;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
-use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, on_device, vkerr};
+use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, host_module, on_device, vkerr};
 
 /// The most bytes the storage images of one job take on the host (GR8).
 pub const MAX_JOB_IMAGE_BYTES: usize = 512 << 20;
@@ -507,19 +508,19 @@ fn lap(from: &mut Instant, part: &mut Duration) {
     *from = now;
 }
 
-/// The most kernel pipelines the renderer keeps (GR8, GD7).
-pub const MAX_KERNEL_PIPELINES: usize = 64;
+/// The most kernel pipelines the renderer keeps (GR8, GD7). One job of the
+/// macOS desktop brought about 40 new ones to the 39 it had (card #3180).
+pub const MAX_KERNEL_PIPELINES: usize = 128;
 
 /// A build of a kernel's pipeline that takes longer gets a line at WARN with
 /// its size (card #3180): the thread that made the call stands for that time.
 pub const SLOW_BUILD: Duration = Duration::from_millis(250);
 
-/// A module of more words is built without the host's optimiser (card #3180).
-/// RADV's time for a kernel full of branches grows with the square of them:
-/// for kernels of our own 0.08 s at 40,000 words, 0.35 s at 79,000, 5 s at
-/// 228,000 and 16 s at 302,000, and without the optimiser 0.36 s at 302,000.
-/// The thread that rang the doorbell stands for that time.
-pub const QUICK_FROM_WORDS: usize = 60_000;
+/// The most threads that build the pipelines of one job's kernels at the same
+/// time, and the stack of each: the 2 MiB of a Rust thread are little for a
+/// compiler that recurses through a large kernel (card #3180).
+const BUILD_THREADS: usize = 8;
+const BUILD_STACK: usize = 8 << 20;
 
 /// The most pages of a context that the fallback of GD4 copies for a compute
 /// job (GR8): 64 MiB.
@@ -532,8 +533,6 @@ pub(super) struct KernelPipeline {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
-    /// Built without the host's optimiser ([`QUICK_FROM_WORDS`]).
-    pub(super) quick: bool,
 }
 
 /// The dispatches of one compute job, recorded and run on `gpu`.
@@ -741,62 +740,33 @@ impl<'a> Dispatches<'a> {
         if let Some(k) = self.gpu.kernels.get(&dispatch.spirv) {
             return Ok(*k);
         }
-        if self.gpu.kernels.len() >= MAX_KERNEL_PIPELINES {
-            // GR8: drop the cache (GD7), once no recorded dispatch uses it.
-            use compute::Dispatcher;
-            if self.recorded != 0 {
-                self.wait(users)?;
-            }
-            for old in std::mem::take(&mut self.gpu.kernels).into_values() {
-                // SAFETY: handles of this device that no pending command
-                // uses.
-                unsafe { self.gpu.destroy_kernel(&old) };
-            }
-        }
-        let images: Vec<u32> = dispatch
-            .images
-            .iter()
-            .map(|u| TEXTURE_BINDING + u.slot)
-            .collect();
-        let sampled = &dispatch.sampled;
-        let layout = KernelLayout {
-            images: &images,
-            textures: &sampled
-                .textures
-                .iter()
-                .map(|t| t.binding)
-                .collect::<Vec<_>>(),
-            samplers: &sampled
-                .samplers
-                .iter()
-                .map(|s| s.binding)
-                .collect::<Vec<_>>(),
-            heap: sampled.heap.len() as u32,
-            table_images: match &dispatch.computed {
-                KernelComputed::Table { parts, .. } => {
-                    (parts.textures.len() + usize::from(parts.blank.is_some())) as u32
-                }
-                _ => 0,
-            },
-            table_samplers: match &dispatch.computed {
-                KernelComputed::Table { parts, .. } => parts.samplers.len() as u32,
-                _ => 0,
-            },
-        };
+        // SAFETY: the function's contract.
+        unsafe { self.make_room(users, 1)? };
         let started = Instant::now();
+        let layout = KernelLayout::of(dispatch);
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
-        let took = started.elapsed();
-        if took > SLOW_BUILD {
-            log::warn!(
-                "apple/agx: the host's pipeline of the kernel of the launch at {:#x} took {} ms: {} words of SPIR-V",
-                dispatch.at,
-                took.as_millis(),
-                dispatch.spirv.len()
-            );
-        }
+        slow_build(dispatch, started.elapsed());
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
+    }
+
+    /// Room in the cache of pipelines for `count` more.
+    ///
+    /// GR8: a full cache is dropped (GD7), once no recorded dispatch uses it.
+    unsafe fn make_room(&mut self, users: &mut UserVm, count: usize) -> VkResult<()> {
+        use compute::Dispatcher;
+        if self.gpu.kernels.len() + count <= MAX_KERNEL_PIPELINES {
+            return Ok(());
+        }
+        if self.recorded != 0 {
+            self.wait(users)?;
+        }
+        for old in std::mem::take(&mut self.gpu.kernels).into_values() {
+            // SAFETY: handles of this device that no pending command uses.
+            unsafe { self.gpu.destroy_kernel(&old) };
+        }
+        Ok(())
     }
 
     /// The command buffer, begun when there is none.
@@ -2150,6 +2120,40 @@ impl compute::Dispatcher for Dispatches<'_> {
         unsafe { self.record(users, &dispatch) }
     }
 
+    fn lacks(&self, dispatch: &Dispatch) -> bool {
+        !self.gpu.kernels.contains_key(&dispatch.spirv)
+    }
+
+    fn build(&mut self, users: &mut UserVm, kernels: &[Dispatch]) -> Result<(), String> {
+        let mut seen = HashSet::new();
+        let mut new: Vec<&Dispatch> = kernels
+            .iter()
+            .filter(|d| self.lacks(d) && seen.insert(&d.spirv))
+            .collect();
+        new.truncate(MAX_KERNEL_PIPELINES);
+        // One kernel is built by its launch.
+        if new.len() < 2 {
+            return Ok(());
+        }
+        let started = Instant::now();
+        // SAFETY: see `record`; no thread outlives the call.
+        let built = unsafe {
+            self.make_room(users, new.len())?;
+            self.gpu.builder().build_all(&new)
+        };
+        log::info!(
+            "apple/agx: {} kernels of one job built ahead in {} ms, one after the other {} ms",
+            built.len(),
+            started.elapsed().as_millis(),
+            built.iter().map(|b| b.2).sum::<Duration>().as_millis()
+        );
+        for (n, k, took) in built {
+            slow_build(new[n], took);
+            self.gpu.kernels.insert(new[n].spirv.clone(), k);
+        }
+        Ok(())
+    }
+
     fn probe(&mut self, users: &mut UserVm, dispatch: Dispatch) -> Result<Vec<u8>, String> {
         self.probe_bytes = None;
         self.dispatch(users, dispatch)?;
@@ -2246,18 +2250,226 @@ impl compute::Dispatcher for Dispatches<'_> {
     }
 }
 
+/// What the build of a kernel's pipeline takes of the renderer. Unlike it,
+/// this may go to another thread: Vulkan lets threads create objects of one
+/// device at the same time.
+#[derive(Clone, Copy)]
+struct Builder<'a> {
+    device: &'a ash::Device,
+    fused_fma: bool,
+    float_preserve: bool,
+}
+
+impl Builder<'_> {
+    /// [`Gpu::kernel_pipeline`].
+    unsafe fn build(&self, spirv: &[u32], layout: &KernelLayout) -> VkResult<KernelPipeline> {
+        let host = host_module(spirv, self.fused_fma, self.float_preserve)?;
+        let mut k = KernelPipeline {
+            module: vk::ShaderModule::null(),
+            set_layout: vk::DescriptorSetLayout::null(),
+            layout: vk::PipelineLayout::null(),
+            pipeline: vk::Pipeline::null(),
+        };
+        // SAFETY: the function's contract: handles of this live device and
+        // structures that ash builds.
+        let made = unsafe {
+            (|| -> VkResult<()> {
+                k.module = self
+                    .device
+                    .create_shader_module(
+                        &vk::ShaderModuleCreateInfo::default().code(&host),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
+                let mut bindings = vec![
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(UNIFORM_BINDING)
+                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                        .descriptor_count(1)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                ];
+                let binding = |n: u32, ty: vk::DescriptorType, count: u32| {
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(n)
+                        .descriptor_type(ty)
+                        .descriptor_count(count)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                };
+                // GZ16: the storage image of each image the kernel names.
+                for b in &layout.images {
+                    bindings.push(binding(*b, vk::DescriptorType::STORAGE_IMAGE, 1));
+                }
+                // #1843: the textures it samples, their samplers and the
+                // heap.
+                for b in &layout.textures {
+                    bindings.push(binding(*b, vk::DescriptorType::SAMPLED_IMAGE, 1));
+                }
+                for b in &layout.samplers {
+                    bindings.push(binding(*b, vk::DescriptorType::SAMPLER, 1));
+                }
+                if layout.heap != 0 {
+                    bindings.push(binding(
+                        HEAP_BINDING,
+                        vk::DescriptorType::SAMPLER,
+                        layout.heap,
+                    ));
+                }
+                // GZ28v: the arrays of the table of computed descriptors.
+                if layout.table_images != 0 {
+                    bindings.push(binding(
+                        TABLE_BINDING,
+                        vk::DescriptorType::SAMPLED_IMAGE,
+                        layout.table_images,
+                    ));
+                }
+                if layout.table_samplers != 0 {
+                    bindings.push(binding(
+                        SAMPLER_TABLE_BINDING,
+                        vk::DescriptorType::SAMPLER,
+                        layout.table_samplers,
+                    ));
+                }
+                k.set_layout = self
+                    .device
+                    .create_descriptor_set_layout(
+                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
+                let sets = [k.set_layout];
+                let ranges = [vk::PushConstantRange::default()
+                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                    .size(KERNEL_PUSH_BYTES)];
+                k.layout = self
+                    .device
+                    .create_pipeline_layout(
+                        &vk::PipelineLayoutCreateInfo::default()
+                            .set_layouts(&sets)
+                            .push_constant_ranges(&ranges),
+                        None,
+                    )
+                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let stage = vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::COMPUTE)
+                    .module(k.module)
+                    .name(c"main");
+                // GZ28y: a part of a split launch names its first group in
+                // the push constants, not with `vkCmdDispatchBase`.
+                let info = vk::ComputePipelineCreateInfo::default()
+                    .stage(stage)
+                    .layout(k.layout);
+                k.pipeline = self
+                    .device
+                    .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+                    .map_err(|(_, e)| format!("vkCreateComputePipelines: {e}"))?[0];
+                Ok(())
+            })()
+        };
+        match made {
+            Ok(()) => Ok(k),
+            Err(why) => {
+                // SAFETY: the handles are this device's, or null.
+                unsafe { self.destroy(&k) };
+                Err(why)
+            }
+        }
+    }
+
+    unsafe fn destroy(&self, k: &KernelPipeline) {
+        // SAFETY: the function's contract: handles of this device, or null,
+        // that no pending command uses.
+        unsafe {
+            self.device.destroy_pipeline(k.pipeline, None);
+            self.device.destroy_pipeline_layout(k.layout, None);
+            self.device
+                .destroy_descriptor_set_layout(k.set_layout, None);
+            self.device.destroy_shader_module(k.module, None);
+        }
+    }
+
+    /// The pipelines of `kernels`, built on up to [`BUILD_THREADS`] threads,
+    /// each with the time it took, in no order.
+    unsafe fn build_all(self, kernels: &[&Dispatch]) -> Vec<(usize, KernelPipeline, Duration)> {
+        let next = AtomicUsize::new(0);
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let work = || {
+            let mut built = Vec::new();
+            loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                let Some(d) = kernels.get(n) else {
+                    return built;
+                };
+                let started = Instant::now();
+                // SAFETY: the function's contract.
+                match unsafe { self.build(&d.spirv, &KernelLayout::of(d)) } {
+                    Ok(k) => built.push((n, k, started.elapsed())),
+                    // The launch builds it again, and gives the refusal.
+                    Err(e) => log::debug!("apple/agx: a kernel is not built ahead: {e}"),
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            let threads: Vec<_> = (0..kernels.len().min(BUILD_THREADS).min(cpus))
+                .filter_map(|_| {
+                    let named = std::thread::Builder::new().name("agx-build".into());
+                    named.stack_size(BUILD_STACK).spawn_scoped(s, work).ok()
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap_or_default())
+                .collect()
+        })
+    }
+}
+
 /// The bindings of a kernel's set beside its uniform buffer: its storage
 /// images (GZ16), its sampled images and samplers, and the size of the
 /// array of the sampler heap, 0 for none (#1843).
-pub(super) struct KernelLayout<'a> {
-    pub(super) images: &'a [u32],
-    pub(super) textures: &'a [u32],
-    pub(super) samplers: &'a [u32],
-    pub(super) heap: u32,
+struct KernelLayout {
+    images: Vec<u32>,
+    textures: Vec<u32>,
+    samplers: Vec<u32>,
+    heap: u32,
     /// GZ28v: the sizes of the arrays of a table of computed textures and
     /// samplers, 0 for none.
-    pub(super) table_images: u32,
-    pub(super) table_samplers: u32,
+    table_images: u32,
+    table_samplers: u32,
+}
+
+impl KernelLayout {
+    /// The bindings of `dispatch`'s kernel.
+    fn of(dispatch: &Dispatch) -> KernelLayout {
+        let sampled = &dispatch.sampled;
+        let slot = |u: &ImageUse| TEXTURE_BINDING + u.slot;
+        let (table_images, table_samplers) = match &dispatch.computed {
+            KernelComputed::Table { parts, .. } => (
+                (parts.textures.len() + usize::from(parts.blank.is_some())) as u32,
+                parts.samplers.len() as u32,
+            ),
+            _ => (0, 0),
+        };
+        KernelLayout {
+            images: dispatch.images.iter().map(slot).collect(),
+            textures: sampled.textures.iter().map(|t| t.binding).collect(),
+            samplers: sampled.samplers.iter().map(|s| s.binding).collect(),
+            heap: sampled.heap.len() as u32,
+            table_images,
+            table_samplers,
+        }
+    }
+}
+
+/// A line for a build that took longer than [`SLOW_BUILD`].
+fn slow_build(dispatch: &Dispatch, took: Duration) {
+    if took > SLOW_BUILD {
+        log::warn!(
+            "apple/agx: the host's pipeline of the kernel of the launch at {:#x} took {} ms: {} words of SPIR-V",
+            dispatch.at,
+            took.as_millis(),
+            dispatch.spirv.len()
+        );
+    }
 }
 
 impl Gpu {
@@ -2458,125 +2670,20 @@ impl Gpu {
 
     /// A compute pipeline of the translated kernel `spirv`, with the layout
     /// of a kernel.
-    pub(super) unsafe fn kernel_pipeline(
+    unsafe fn kernel_pipeline(
         &self,
         spirv: &[u32],
         layout: &KernelLayout,
     ) -> VkResult<KernelPipeline> {
-        let mut k = KernelPipeline {
-            module: vk::ShaderModule::null(),
-            set_layout: vk::DescriptorSetLayout::null(),
-            layout: vk::PipelineLayout::null(),
-            pipeline: vk::Pipeline::null(),
-            quick: spirv.len() > self.quick_from,
-        };
-        // SAFETY: the function's contract: handles of this live device and
-        // structures that ash builds.
-        let made = unsafe {
-            (|| -> VkResult<()> {
-                k.module = self
-                    .device
-                    .create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(spirv)?),
-                        None,
-                    )
-                    .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
-                let mut bindings = vec![
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(UNIFORM_BINDING)
-                        .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
-                        .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::COMPUTE),
-                ];
-                let binding = |n: u32, ty: vk::DescriptorType, count: u32| {
-                    vk::DescriptorSetLayoutBinding::default()
-                        .binding(n)
-                        .descriptor_type(ty)
-                        .descriptor_count(count)
-                        .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                };
-                // GZ16: the storage image of each image the kernel names.
-                for b in layout.images {
-                    bindings.push(binding(*b, vk::DescriptorType::STORAGE_IMAGE, 1));
-                }
-                // #1843: the textures it samples, their samplers and the
-                // heap.
-                for b in layout.textures {
-                    bindings.push(binding(*b, vk::DescriptorType::SAMPLED_IMAGE, 1));
-                }
-                for b in layout.samplers {
-                    bindings.push(binding(*b, vk::DescriptorType::SAMPLER, 1));
-                }
-                if layout.heap != 0 {
-                    bindings.push(binding(
-                        HEAP_BINDING,
-                        vk::DescriptorType::SAMPLER,
-                        layout.heap,
-                    ));
-                }
-                // GZ28v: the arrays of the table of computed descriptors.
-                if layout.table_images != 0 {
-                    bindings.push(binding(
-                        TABLE_BINDING,
-                        vk::DescriptorType::SAMPLED_IMAGE,
-                        layout.table_images,
-                    ));
-                }
-                if layout.table_samplers != 0 {
-                    bindings.push(binding(
-                        SAMPLER_TABLE_BINDING,
-                        vk::DescriptorType::SAMPLER,
-                        layout.table_samplers,
-                    ));
-                }
-                k.set_layout = self
-                    .device
-                    .create_descriptor_set_layout(
-                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-                        None,
-                    )
-                    .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
-                let sets = [k.set_layout];
-                let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                    .size(KERNEL_PUSH_BYTES)];
-                k.layout = self
-                    .device
-                    .create_pipeline_layout(
-                        &vk::PipelineLayoutCreateInfo::default()
-                            .set_layouts(&sets)
-                            .push_constant_ranges(&ranges),
-                        None,
-                    )
-                    .map_err(vkerr("vkCreatePipelineLayout"))?;
-                let stage = vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::COMPUTE)
-                    .module(k.module)
-                    .name(c"main");
-                // GZ28y: a part of a split launch names its first group in
-                // the push constants, not with `vkCmdDispatchBase`.
-                let info = vk::ComputePipelineCreateInfo::default()
-                    .flags(if k.quick {
-                        vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
-                    } else {
-                        vk::PipelineCreateFlags::empty()
-                    })
-                    .stage(stage)
-                    .layout(k.layout);
-                k.pipeline = self
-                    .device
-                    .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-                    .map_err(|(_, e)| format!("vkCreateComputePipelines: {e}"))?[0];
-                Ok(())
-            })()
-        };
-        match made {
-            Ok(()) => Ok(k),
-            Err(why) => {
-                // SAFETY: the handles are this device's, or null.
-                unsafe { self.destroy_kernel(&k) };
-                Err(why)
-            }
+        // SAFETY: the function's contract.
+        unsafe { self.builder().build(spirv, layout) }
+    }
+
+    fn builder(&self) -> Builder<'_> {
+        Builder {
+            device: &self.device,
+            fused_fma: self.features.fused_fma,
+            float_preserve: self.features.float_preserve,
         }
     }
 
@@ -2584,9 +2691,9 @@ impl Gpu {
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> VkResult<Duration> {
         let layout = KernelLayout {
-            images: &[],
-            textures: &[],
-            samplers: &[],
+            images: vec![],
+            textures: vec![],
+            samplers: vec![],
             heap: 0,
             table_images: 0,
             table_samplers: 0,
@@ -2602,14 +2709,7 @@ impl Gpu {
     }
 
     pub(super) unsafe fn destroy_kernel(&self, k: &KernelPipeline) {
-        // SAFETY: the function's contract: handles of this device, or null,
-        // that no pending command uses.
-        unsafe {
-            self.device.destroy_pipeline(k.pipeline, None);
-            self.device.destroy_pipeline_layout(k.layout, None);
-            self.device
-                .destroy_descriptor_set_layout(k.set_layout, None);
-            self.device.destroy_shader_module(k.module, None);
-        }
+        // SAFETY: the function's contract.
+        unsafe { self.builder().destroy(k) };
     }
 }

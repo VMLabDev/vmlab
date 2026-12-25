@@ -639,22 +639,6 @@ impl VulkanRenderer {
         }
     }
 
-    /// Build the kernels of more than `words` words without the host's
-    /// optimiser (card #3180).
-    #[cfg(test)]
-    pub(super) fn quick_from(&mut self, words: usize) {
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.quick_from = words;
-        }
-    }
-
-    /// How many of the cached kernels were built without the optimiser.
-    #[cfg(test)]
-    pub(super) fn quick_kernels(&self) -> usize {
-        let quick = |gpu: &Gpu| gpu.kernels.values().filter(|k| k.quick).count();
-        self.gpu.as_ref().map_or(0, quick)
-    }
-
     /// The time to build a kernel of `spirv` on the open device.
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
@@ -3066,8 +3050,6 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
-    /// [`QUICK_FROM_WORDS`], another in a test.
-    quick_from: usize,
     /// The host's time of the submission that the open made (card #3001,
     /// [`Gpu::empty_submission`]).
     first_submission_ns: u64,
@@ -3998,7 +3980,6 @@ impl Gpu {
                 depth_bias2,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
-                quick_from: QUICK_FROM_WORDS,
                 kept_images: kernels::KeptImages::default(),
                 kept_targets: KeptTargets::default(),
                 kept_textures: DeviceImages::default(),
@@ -10810,8 +10791,7 @@ impl Gpu {
 #[path = "vulkan_kernels.rs"]
 mod kernels;
 pub use kernels::{
-    MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, QUICK_FROM_WORDS,
-    RECORD_FROM_BYTES,
+    MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, RECORD_FROM_BYTES,
 };
 
 impl Drop for Gpu {
