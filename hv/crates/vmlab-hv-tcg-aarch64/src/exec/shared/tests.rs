@@ -875,11 +875,17 @@ fn one_block_runs_at_two_addresses_and_a_tlbi_of_one_cpu_leaves_the_other() {
 }
 
 /// A side exit of a superblock goes to the next block through the jump cache:
-/// no jump is linked, and a return to the loop would lift the block again
+/// without links, a return to the loop would lift the block again
 /// each time. It leaves in the context of its block, and the end of this one
-/// in another.
+/// in another. With links it goes through a jump that is linked.
 #[test]
 fn a_side_exit_goes_on_through_the_jump_cache() {
+    for links in [false, true] {
+        side_exits(links);
+    }
+}
+
+fn side_exits(links: bool) {
     let machine = Machine::new(
         1,
         &[
@@ -895,6 +901,7 @@ fn a_side_exit_goes_on_through_the_jump_cache() {
     );
     let mut cpu = machine.cpu(0);
     cpu.set_superblocks(true);
+    cpu.chaining.sites = links;
     cpu.state.slots[slot::SP_EL0] = 0x1000;
     cpu.state.slots[slot::SP_EL1] = 0x2_0000;
     // A round of 8, and one of 5 that takes the side exit, 200 times.
@@ -904,6 +911,7 @@ fn a_side_exit_goes_on_through_the_jump_cache() {
     assert_eq!((cpu.state.x(5), cpu.state.pc()), (400, BASE));
     let counts = cpu.jit_counts();
     assert!(counts.side_exits > 0, "no superblock");
+    assert_eq!(counts.links > 0, links);
     assert_eq!(counts.lifted_again, 0);
     assert!(counts.compiled_runs < 50, "{} runs", counts.compiled_runs);
 }
@@ -1049,6 +1057,30 @@ fn check_table(store: &SharedCode) {
     assert_eq!(store.bytes.load(Ordering::SeqCst), bytes);
     for (bucket, over) in buckets.iter().zip(over) {
         assert_eq!(bucket.word.load(Ordering::SeqCst), over * OVER);
+    }
+    check_links(store, &dropped);
+}
+
+/// Each link of a store that no CPU uses now is a jump of a block that is not
+/// dropped to the first byte of another one, which every CPU may run.
+fn check_links(store: &SharedCode, dropped: &[usize]) {
+    let mut codes = std::collections::BTreeMap::new();
+    for (part, records) in store.records.iter().enumerate() {
+        if dropped.contains(&part) {
+            continue;
+        }
+        for record in lock(records).iter() {
+            if let Some(code) = record.code {
+                codes.insert(code.address, (u64::from(code.bytes), record.epoch));
+            }
+        }
+    }
+    let synced = store.synced.load(Ordering::SeqCst);
+    for (jump, target) in store.code.linked() {
+        let (start, (bytes, _)) = codes.range(..=jump).next_back().expect("a jump of a block");
+        assert!(jump + 5 <= start + bytes, "a jump of no block");
+        let (_, number) = codes.get(&target).expect("a link to a block");
+        assert!(*number <= synced, "a link to bytes that a CPU can have old");
     }
 }
 
@@ -1425,4 +1457,66 @@ fn a_cpu_signs_and_checks_with_the_code_that_another_compiled() {
         published.push(counts.shared.published);
     }
     assert!(published[0] > 0 && published[1] == 0, "{published:?}");
+}
+
+/// A machine with a small region, whose CPU 1 compiles `used` blocks or more,
+/// and what makes it compile about 100 more. CPU 0 runs `chain(3)` at `BASE`.
+fn filling() -> (Machine, impl FnMut(&mut Cpu<Common>)) {
+    const AT: u64 = BASE + 0x1000;
+    const STEP: u64 = 0x400;
+    const PROGRAMS: u64 = 180;
+    let machine = Machine::with_region(1 << 20, 2, &chain(3));
+    for program in 0..PROGRAMS {
+        machine.memory.put(AT + program * STEP, &chain(100));
+    }
+    let mut next = 0;
+    let fill = move |cpu: &mut Cpu<Common>| {
+        cpu.state.set_x(0, 0);
+        call(cpu, AT + next * STEP);
+        assert_eq!(cpu.state.x(0), 100);
+        next = (next + 1) % PROGRAMS;
+    };
+    (machine, fill)
+}
+
+/// D5 for links: a block in a part that was used before gets a link when every
+/// thread ran a serializing instruction since the block was written, and not
+/// before. The blocks run also while that is owed.
+#[test]
+fn a_block_in_a_used_part_gets_a_link_after_every_cpu_serialized() {
+    let (machine, mut fill) = filling();
+    let store = &machine.store;
+    assert!(store.syncs, "the host has membarrier with SYNC_CORE");
+    let (mut cpu, mut filler) = (machine.cpu(0), machine.cpu(1));
+    while store.renewed.load(Ordering::SeqCst) < 1000 {
+        fill(&mut filler);
+    }
+    // The last call was just now, for the time of the test.
+    let later = Instant::now() + Duration::from_secs(1000);
+    lock(&store.syncing).0 = Some(later);
+    let before = cpu.jit_counts().links;
+    for run in 1..=3 {
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(0), 3 * run);
+        let counts = cpu.jit_counts();
+        assert_eq!(counts.links, before);
+        assert_eq!(counts.shared.links_put_off, 3 * run);
+    }
+    lock(&store.syncing).0 = None;
+    let calls = cpu.jit_counts().shared.synced;
+    call(&mut cpu, BASE);
+    let counts = cpu.jit_counts();
+    assert_eq!(
+        (counts.links - before, counts.shared.synced),
+        (3, calls + 1)
+    );
+    assert_eq!(counts.shared.links_put_off, 9);
+    check_table(store);
+    // Every CPU has the links.
+    let mut other = filler;
+    let runs = other.jit_counts().compiled_runs;
+    other.state.set_x(0, 0);
+    call(&mut other, BASE);
+    assert_eq!(other.state.x(0), 3);
+    assert_eq!(other.jit_counts().compiled_runs - runs, 1);
 }
