@@ -1083,46 +1083,62 @@ fn a_full_store_drops_only_the_part_written_longest_ago() {
     assert_eq!((counts.stops.count, counts.emptied), (0, 0), "{counts:?}");
 }
 
-/// D1 to D3, on real code: the region is full again and again while eight CPUs
-/// run, and each dropped part is overwritten before it is used again. Every
-/// block calls one function, whose code is so in an old part and in the jump
-/// cache of each CPU when that part goes. All results are right. A ninth CPU is halted all the time: no part waits for
-/// it, and it holds nothing of before when it runs again. The design names
-/// this test twice: `a_dropped_part_is_reused_after_every_cpu_left_it`, and
-/// `a_halted_cpu_does_not_hold_a_part`.
+/// D1 to D3, on real code: four CPUs run more blocks than the region holds,
+/// again and again, and each dropped part is overwritten before it is used
+/// again. Four others run a loop that calls a function: their code is soon in
+/// the oldest part, and they run it through their jump caches when that part
+/// goes. All results are right. A ninth CPU is halted all the time: no part
+/// waits for it, and it holds nothing of before when it runs again. The design
+/// names this test twice: `a_dropped_part_is_reused_after_every_cpu_left_it`,
+/// and `a_halted_cpu_does_not_hold_a_part`.
 #[test]
 fn a_dropped_part_is_reused_after_every_cpu_left_it() {
-    const BLOCKS: usize = 4000;
-    const PASSES: u64 = 6;
+    const BLOCKS: u64 = 4000;
+    const LOOP: u64 = BASE + 0x8000;
+    const TURNS: u64 = 20_000;
     fails_without_the_wait("a_dropped_part_is_reused_after_every_cpu_left_it");
-    // `blr x2 ; add x0, x0, #1`, again and again.
-    let mut words = [asm::blr(2), asm::add(0, 0, 1)].repeat(BLOCKS);
-    words.push(HVC);
-    let machine = Machine::with_region(1 << 20, 9, &words);
+    let machine = Machine::with_region(1 << 20, 9, &chain(BLOCKS as usize));
+    // blr x2 ; add x0, x0, #1 ; sub x9, x9, #1 ; cbnz x9, -3 ; hvc
+    let turn = [asm::blr(2), asm::add(0, 0, 1), 0xd100_0529];
+    machine.memory.put(LOOP, &turn);
+    machine
+        .memory
+        .put(LOOP + 12, &[asm::cbnz(9, -3) | 1 << 31, HVC]);
     machine
         .memory
         .put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
     let mut halted = machine.cpu(8);
-    halted.state.set_x(2, FUNCTION);
-    call(&mut halted, BASE + 8 * (BLOCKS as u64 - 2));
+    call(&mut halted, BASE + 8 * (BLOCKS - 2));
     assert_eq!(halted.state.x(0), 2);
     let start = Barrier::new(8);
+    let filling = AtomicUsize::new(4);
     let counts: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..8)
             .map(|id| {
-                let (machine, start) = (&machine, &start);
+                let (machine, start, filling) = (&machine, &start, &filling);
                 scope.spawn(move || {
                     let mut cpu = machine.cpu(id);
-                    cpu.state.set_x(2, FUNCTION);
                     start.wait();
-                    for pass in 1..=PASSES {
-                        // Each at another place of the chain.
-                        let from = (id * BLOCKS / 8) as u64;
-                        cpu.state.set_x(0, from);
-                        cpu.state.set_x(1, from);
-                        call(&mut cpu, BASE + 8 * from);
-                        let sums = [cpu.state.x(0), cpu.state.x(1)];
-                        assert_eq!(sums, [BLOCKS as u64; 2], "pass {pass}");
+                    if id < 4 {
+                        for _ in 0..8 {
+                            // Each at another place of the chain.
+                            let from = id as u64 * BLOCKS / 4;
+                            cpu.state.set_x(0, from);
+                            call(&mut cpu, BASE + 8 * from);
+                            assert_eq!(cpu.state.x(0), BLOCKS);
+                        }
+                        filling.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    let started = Instant::now();
+                    while id >= 4
+                        && filling.load(Ordering::SeqCst) > 0
+                        && started.elapsed() < Duration::from_secs(20)
+                    {
+                        for (register, value) in [(0, 0), (1, 0), (2, FUNCTION), (9, TURNS)] {
+                            cpu.state.set_x(register, value);
+                        }
+                        call(&mut cpu, LOOP);
+                        assert_eq!([cpu.state.x(0), cpu.state.x(1)], [TURNS; 2]);
                     }
                     cpu.jit_counts()
                 })
@@ -1137,7 +1153,7 @@ fn a_dropped_part_is_reused_after_every_cpu_left_it() {
     assert_eq!(counts.iter().map(|c| c.shared.emptied).max(), Some(0));
     halted.state.set_x(0, 0);
     call(&mut halted, BASE);
-    assert_eq!(halted.state.x(0), BLOCKS as u64);
+    assert_eq!(halted.state.x(0), BLOCKS);
     check_table(&machine.store);
 }
 
