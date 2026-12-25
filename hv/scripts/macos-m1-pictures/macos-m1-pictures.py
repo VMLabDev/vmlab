@@ -91,6 +91,10 @@ LIMITS = [
     ("curve", 0, 1 / 256, "pow() is not exact in either GPU"),
     ("blur_|texels_|mips|yuv_|colour_matrix|rounded|shadow", 3, 1 / 256,
      "filter weights have 8 bits in both GPUs and are rounded each in its own way, and a blur has five passes"),
+    ("tie_place_", 0, 1 / (1 << 23), "the last step of a coordinate from 0 to 1: the start of a plane in a tile is a float that the two GPUs round one step apart"),
+    ("tie_(near|lin)_x[12]_(50|below|above)$", 255, 0,
+     "at the border of two texels that last step chooses the texel, for a whole column or row. Look at the pictures: no step may run along a diagonal"),
+    ("tie_", 2, 0, "one filter of 8 bits, away from the border: the texel itself is exact"),
     ("ca_", 3, 1 / 128, "passes of Core Animation: a blend, an edge that is smoothed, or a blur, as above"),
 ]
 
