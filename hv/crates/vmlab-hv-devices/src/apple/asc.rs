@@ -350,6 +350,13 @@ impl Asc {
         }
     }
 
+    /// The system log of its RTKit says its shape before it asks for its
+    /// buffer (card #3258, G1457; [`Rtkit::say_syslog_shape_first`]).
+    pub fn saying_syslog_shape_first(mut self, first: bool) -> Self {
+        self.rtkit.say_syslog_shape_first(first);
+        self
+    }
+
     /// The coprocessor runs when the boot hands over (card #2804, YC7 of
     /// MC16): its CPU is started and RTKit parked in `QUIESCED`, as the
     /// SMC's, at the start of the machine and after every reset. Under a

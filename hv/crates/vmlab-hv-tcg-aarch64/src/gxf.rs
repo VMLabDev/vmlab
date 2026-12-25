@@ -1353,7 +1353,11 @@ mod tests {
             let bank = state.gxf.banks[1];
             assert_eq!((bank.spsr & 0xf, bank.aspsr), (0, 1));
             assert_eq!(bank.elr & !7, 0x4_0010);
-            assert_eq!(state.system.regs[reg::ELR_EL2], 0x2000, "not the normal bank");
+            assert_eq!(
+                state.system.regs[reg::ELR_EL2],
+                0x2000,
+                "not the normal bank"
+            );
         }
     }
 }
