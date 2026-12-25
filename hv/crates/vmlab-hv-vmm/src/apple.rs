@@ -2936,7 +2936,9 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 /// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]),
 /// the PMP's device information from the tree's perf domains (card #2871,
 /// [`pmp_device_information`]) and the types of the ANS2's namespaces
-/// ([`namespace_types`]).
+/// ([`namespace_types`]), and the read-only region that the memory
+/// controller holds for a kernel under the page table monitor
+/// ([`kernel_collection::monitors::read_only`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
@@ -2944,6 +2946,7 @@ type Staged = (
     Vec<(u64, usize)>,
     Vec<u8>,
     Vec<(u32, u32)>,
+    Option<(u64, u64)>,
 );
 
 /// The types of the ANS2's namespaces, each the number of a namespace and
@@ -3030,6 +3033,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ))
         }
         Boot::AppleKernelCollection {
@@ -3434,6 +3438,9 @@ fn kernel_collection_images(
     } else {
         kernel_collection::trace_regions(&kc.image, &stage)
     });
+    let read_only = monitors
+        .is_some()
+        .then(|| kernel_collection::monitors::read_only(&stage));
     Ok((
         Images {
             loads: stage.loads,
@@ -3447,6 +3454,7 @@ fn kernel_collection_images(
         remaps,
         device_info,
         namespaces,
+        read_only,
     ))
 }
 
@@ -4506,7 +4514,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types) = images(desc)?;
+    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types, read_only) =
+        images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4629,8 +4638,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The lock block of the memory controller that `/chosen/lock-regs`
     // describes (card #2684, V3p), at the aperture of the reading of a real
-    // M1.
-    let amcc = Arc::new(Mutex::new(AmccLock::new(amcc::M1)));
+    // M1. A kernel under the page table monitor finds the read-only region
+    // of the boot stage in it (card #3258, G1453).
+    let layout = read_only.map_or(amcc::M1, |(start, end)| {
+        amcc::M1.with_region(map::RAM, start, end)
+    });
+    let amcc = Arc::new(Mutex::new(AmccLock::new(layout)));
     let amcc_size = amcc.lock().size();
     place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
 

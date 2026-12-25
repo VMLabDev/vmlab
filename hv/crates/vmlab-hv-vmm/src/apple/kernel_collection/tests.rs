@@ -2039,6 +2039,9 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
     }
     assert_eq!(stage.entry, of("SPTM-ro").0 + 0x8388);
     assert_eq!(of("SPTM-rm"), (of("SPTM-ro").0, 5 * 2 * PAGE));
+    // G1453: the memory controller holds the ranges up to the writable ones.
+    let (start, end) = monitors::read_only(&stage);
+    assert_eq!((start, end), (monitors::REGION, of("SPTM-rw").0));
     assert_eq!(of("slide"), (super::super::map::RAM, 32 << 20));
     assert_eq!(of("TXM-entry"), (0x10004, 0));
     assert_eq!(of("BootKC-entry"), (0x20010, 0));

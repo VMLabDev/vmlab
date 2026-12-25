@@ -319,6 +319,16 @@ pub fn stage(
     })
 }
 
+/// The read-only region of `stage`, from its first byte to the one after
+/// its last: the ranges from `TXM-ro` to `SPTM-rx`, which is the reason for
+/// the order of the layout. The memory controller holds it (G1453).
+pub fn read_only(stage: &Stage) -> (u64, u64) {
+    let of = |name| stage.memory_map.iter().find(|(n, ..)| *n == name);
+    let (_, start, _) = of("TXM-ro").expect("a range of the layout");
+    let (_, last, size) = of("SPTM-rx").expect("a range of the layout");
+    (*start, last + size)
+}
+
 /// The regions of the guest trace of a boot under the monitors: each range
 /// of code of `stage`, at its physical address and at the address that
 /// `virt_base` gives it.
