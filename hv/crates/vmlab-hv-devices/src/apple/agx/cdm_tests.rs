@@ -1102,9 +1102,26 @@ struct Recorder {
     unbound: Vec<ash::vk::Format>,
     /// GZ28v: the keys a probe of the recorder finds.
     probe_keys: Vec<u64>,
+    /// Card #3180: the recorder builds kernels, and has not built any.
+    builds: bool,
 }
 
 impl super::compute::Dispatcher for Recorder {
+    fn lacks(&self, _: &super::compute::Dispatch) -> bool {
+        self.builds
+    }
+
+    fn build(
+        &mut self,
+        _: &mut super::uat::UserVm,
+        kernels: &[super::compute::Dispatch],
+    ) -> Result<(), String> {
+        let mut local: Vec<_> = kernels.iter().map(|d| d.grid.local).collect();
+        local.sort_unstable();
+        self.events.push(format!("build {local:?}"));
+        Ok(())
+    }
+
     fn dispatch(
         &mut self,
         _: &mut super::uat::UserVm,
@@ -1356,6 +1373,77 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
         err.contains(&format!("the CDM stream at {stream:#x}")),
         "{err}"
     );
+}
+
+/// Card #3180: the first launch whose kernel the device lacks has the kernels
+/// of the later launches built with its own, each once and only one time in
+/// the job. A launch that cannot be read or translated yet, here one whose
+/// word list names no shader, is left out, and refuses in its turn, after
+/// the launches before it.
+#[test]
+fn the_new_kernels_of_a_job_are_built_at_its_first_launch() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::queue::{Job, pipe};
+    use super::target::usc;
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        let at = GuestAddress(fuzzing::user_phys(va));
+        scene.memory.write_slice(bytes, at).unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let no_shader = words + 0x80;
+    let code = words + 0x100;
+    let mut list = vec![usc::SHADER, 0];
+    list.extend_from_slice(&((code - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(words, &list);
+    write(no_shader, &[usc::NO_PRESHADER, 0]);
+    write(code, &[0x88, 0x00]); // stop
+    let mut s = Stream::new();
+    s.first_barrier();
+    for (local, words) in [
+        (8, words),
+        (4, words),
+        (8, words),
+        (2, words),
+        (16, no_shader),
+        (1, words),
+    ] {
+        let a = s.words.len();
+        s.direct([16, 1, 1], [local, 1, 1]).barrier();
+        let pipeline = pack("CDM Launch Word 1", &[("Pipeline", words - fuzzing::UVA)]);
+        s.words[a + 4..a + 8].copy_from_slice(&pipeline);
+    }
+    s.terminate();
+    write(stream, &s.words);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut r = Recorder {
+        builds: true,
+        ..Recorder::default()
+    };
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap_err();
+    let built = "build [[1, 1, 1], [2, 1, 1], [4, 1, 1], [8, 1, 1], [8, 1, 1]]";
+    assert_eq!(r.events[0], built);
+    let after: Vec<_> = r.events[1..].iter().map(|e| &e[..8]).collect();
+    assert_eq!(after, ["dispatch"; 4]);
 }
 
 /// GZ19b (F3 of `GZ19-REPORT.md`): a kernel translated once is taken from

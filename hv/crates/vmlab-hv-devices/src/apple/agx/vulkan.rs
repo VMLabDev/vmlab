@@ -65,10 +65,10 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
-    PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
+    Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
+    PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
 };
-use vmlab_hv_agx::translate::{LineParts, LineStage, RectStage};
+use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
 
 use super::background::{self, Background};
 use super::compute;
@@ -627,6 +627,12 @@ impl VulkanRenderer {
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.kept_images.record_from = bytes.unwrap_or(usize::MAX);
         }
+    }
+
+    /// The time to build a kernel of `spirv` on the open device.
+    #[cfg(test)]
+    pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
+        self.gpu.as_ref().unwrap().time_of_build(spirv).unwrap()
     }
 
     /// Refuse the next `count` new images of kernels as a host with no memory
@@ -1852,6 +1858,8 @@ struct DrawPipeline {
     /// and the parts.
     gs: vk::ShaderModule,
     lines: Option<LineParts>,
+    /// The stages that its push constants are for.
+    push_stages: vk::ShaderStageFlags,
     sets: [vk::DescriptorSetLayout; 2],
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
@@ -2425,7 +2433,7 @@ struct DrawBuffers {
     /// table's keys and that of its probe's buffer, then for a draw that
     /// counts its steps the budget of a thread and the address of the
     /// status word (#1889).
-    draw_push: Vec<[u8; STEPS_PUSH_BYTES as usize]>,
+    draw_push: Vec<[u8; PLANES_PUSH_BYTES as usize]>,
     /// #1889: the word a thread of a draw past its budget of steps sets,
     /// mapped, when a draw's shader counts its steps.
     steps_status: Option<*mut u8>,
@@ -2619,6 +2627,8 @@ struct Features {
     /// The quad operations of a subgroup in the fragment stage: the swap of
     /// a quad (G377, `translate::Interface::quad_swaps`).
     quad_swaps: bool,
+    /// `shaderFloat64`: the planes of a draw's varyings (G1180).
+    float64: bool,
     /// `geometryShader`: `PrimitiveId` in a fragment shader, a binding of
     /// coefficient source 3 (GZ30e, `translate::Interface::primitive_id`).
     primitive_id: bool,
@@ -4355,6 +4365,7 @@ impl Gpu {
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 quad_swaps,
                 primitive_id: base.geometry_shader != 0,
+                float64: base.shader_float64 != 0,
                 geometry_components: if base.geometry_shader != 0 {
                     props
                         .limits
@@ -4440,7 +4451,8 @@ impl Gpu {
                 .wide_lines(features.wide_lines.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
                 .shader_image_gather_extended(base.shader_image_gather_extended != 0)
-                .geometry_shader(features.primitive_id);
+                .geometry_shader(features.primitive_id)
+                .shader_float64(features.float64);
             let mut eseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default()
                 .non_seamless_cube_map(true);
             let mut eprovoking =
@@ -5774,6 +5786,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.primitive_id
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].planes.is_some()) =>
+                {
+                    Err(format!(
+                        "a draw of triangles whose varyings are planes, which need geometryShader, which {} lacks (G1180)",
                         self.name
                     ))
                 }
@@ -8958,8 +8979,13 @@ impl Gpu {
                 0
             };
             for d in &plan.draws {
-                let mut push = [0u8; STEPS_PUSH_BYTES as usize];
+                let mut push = [0u8; PLANES_PUSH_BYTES as usize];
                 push[..16].copy_from_slice(&out.push);
+                let view = plan.planes_viewport(d);
+                let (words, _) = push[PUSH_VIEWPORT as usize..].as_chunks_mut::<4>();
+                for (to, v) in words.iter_mut().zip(view) {
+                    *to = v.to_le_bytes();
+                }
                 if plan.counts_steps(d) {
                     push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]
                         .copy_from_slice(&thread_steps.to_le_bytes());
@@ -9297,6 +9323,10 @@ impl Gpu {
             fs: vk::ShaderModule::null(),
             gs: vk::ShaderModule::null(),
             lines: rasterize.lines,
+            push_stages: match fs.planes {
+                Some(_) => PUSH_STAGES | vk::ShaderStageFlags::GEOMETRY,
+                None => PUSH_STAGES,
+            },
             sets: [vk::DescriptorSetLayout::null(); 2],
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
@@ -9422,7 +9452,7 @@ impl Gpu {
                         .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
                 }
                 let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(PUSH_STAGES)
+                    .stage_flags(p.push_stages)
                     .size(push)];
                 let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
                 if push != 0 {
@@ -9454,6 +9484,16 @@ impl Gpu {
                         },
                         &parts,
                     ))
+                } else if let Some(planes) = &fs.planes {
+                    // G1180: the planes of the varyings.
+                    Some(vmlab_hv_agx::translate::flat_triangles(&PlaneStage {
+                        varyings: &vs.varyings,
+                        planes,
+                        clip_distances: vs.clip_distances,
+                        primitive_id: fs.primitive_id,
+                        layer: vs.layer_varying,
+                        wide: self.features.float64,
+                    }))
                 } else {
                     // G61: the fourth corner of each rectangle.
                     rectangles.then(|| {
@@ -9671,7 +9711,7 @@ impl Gpu {
                 d.cmd_push_constants(
                     cb,
                     p.layout,
-                    PUSH_STAGES,
+                    p.push_stages,
                     0,
                     &buffers.draw_push[n][..push as usize],
                 );

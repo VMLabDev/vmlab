@@ -46,6 +46,18 @@ const REGISTER_LINES: usize = 60;
 /// as a jump reaches. Host memory is taken only where code was written.
 const SHARED_CODE_BYTES: usize = 2 << 30;
 
+/// The bytes of the region of `share_code`: `VMLAB_HV_JIT_SHARED_MIB` sets a
+/// smaller one, for the checks of a region that is full all the time (macos-m1
+/// card #3146).
+fn shared_code_bytes() -> usize {
+    std::env::var("VMLAB_HV_JIT_SHARED_MIB")
+        .ok()
+        .and_then(|mib| mib.parse::<usize>().ok())
+        .filter(|mib| *mib > 0)
+        .and_then(|mib| mib.checked_mul(1 << 20))
+        .map_or(SHARED_CODE_BYTES, |bytes| bytes.min(SHARED_CODE_BYTES))
+}
+
 /// The longest sleep of a halted vCPU whose timer has no deadline. A wake
 /// ends the sleep at once, so this bounds only a wake that was lost.
 const IDLE: Duration = Duration::from_millis(100);
@@ -327,13 +339,17 @@ impl EmulatedVcpu {
             log::warn!("the vCPUs share no compiled code: the host has no straight writes");
             return;
         };
-        let store = match SharedCode::new(SHARED_CODE_BYTES, vcpus.len(), mapping) {
+        let store = match SharedCode::new(shared_code_bytes(), vcpus.len(), mapping) {
             Ok(store) => store,
             Err(error) => {
                 log::warn!("the vCPUs share no compiled code: {error}");
                 return;
             }
         };
+        // K3 also looks for a vCPU that runs code of a dropped part.
+        if vmlab_hv_tcg_aarch64::exec::jit_check_from_environment() {
+            store.poison_parts();
+        }
         for (id, vcpu) in vcpus.iter().enumerate() {
             match vcpu.lock().cpu.share_code(&store, id) {
                 Ok(true) => log::info!("vcpu {id}: VMLAB_HV_JIT_SHARED: shares its compiled code"),
@@ -599,7 +615,7 @@ impl EmulatedVcpu {
         if jit.shared.on {
             let shared = &jit.shared;
             log::info!(
-                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; stops to empty it: {}",
+                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; {} MiB of records, {} of {} parts free, {} wait for a vCPU, {} dropped; dropped by this one: {}; waits for a free part: {}; {} serializing instructions",
                 self.id,
                 shared.lookups,
                 shared.published,
@@ -607,7 +623,14 @@ impl EmulatedVcpu {
                 shared.distinct,
                 shared.emptied,
                 shared.claims,
+                shared.record_bytes >> 20,
+                shared.free,
+                shared.parts,
+                shared.leaving,
+                shared.dropped,
+                shared.cuts,
                 shared.stops,
+                shared.serialized,
             );
         }
         if self.wfe.waits > 0 {

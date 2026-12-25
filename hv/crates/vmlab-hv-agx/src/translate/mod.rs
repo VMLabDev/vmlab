@@ -63,6 +63,7 @@ mod kernel;
 mod lines;
 mod memory;
 mod order;
+mod planes;
 mod rects;
 mod residency;
 mod resume;
@@ -99,6 +100,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
@@ -285,6 +287,9 @@ pub struct Bindings {
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
     pub uvs_halves: Option<(u32, u32)>,
+    /// G1180 (card #3183): a fragment program of a draw of triangles, which
+    /// takes the planes of its varyings ([`Planes`]).
+    pub planes: bool,
     /// The local size of a kernel, from its CDM launch (GF21).
     pub local_size: [u32; 3],
     /// The samplers of the job's sampler heap (GD19, GZ23): the size of
@@ -477,6 +482,9 @@ pub struct Interface {
     pub images: Vec<Image>,
     /// The scalar varyings a fragment program reads.
     pub inputs: Vec<Input>,
+    /// G1180: the planes of the varyings that a fragment program reads,
+    /// which [`flat_triangles`] gives it; `None` for none.
+    pub planes: Option<Planes>,
     /// The input attachments `ld_tile` reads, by render target.
     pub attachments: Vec<Image>,
     /// The descriptors the program takes from memory (GZ23): each fills a
@@ -950,6 +958,10 @@ struct Tx<'a> {
     /// where every thread that runs is active, `None` once a control flow
     /// instruction leaves the count unknown.
     ifs: Option<u32>,
+    /// The `if`s whose `pop_exec` is still to come, the innermost last: the
+    /// value of `r0l` before each and its nest, while nothing else has
+    /// changed `r0l` since (card #3180, [`Tx::count_back`]).
+    counts: Vec<(Id, u32)>,
     /// A vertex or fragment shader of a draw whose loops count their steps
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
@@ -1104,6 +1116,7 @@ impl<'a> Tx<'a> {
             exec: None,
             loops: 0,
             ifs: Some(0),
+            counts: Vec::new(),
             draw_steps: false,
             point_check: false,
             hoisted: None,

@@ -3497,6 +3497,233 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
     }
 }
 
+/// The value at pixel (`x`, `y`) of a varying that is `values` at `corners`
+/// (in pixels), as the M1 finds it (card #3183): a plane from the corner
+/// that is the topmost and then the leftmost, its slopes and its value at
+/// the origin of the pixel's tile of 32 by 32 the nearest floats, summed
+/// once and rounded toward zero. The sum of these three fits a double.
+fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
+    let v = values.map(f64::from);
+    let side = |n: usize, axis: usize| corners[n][axis] - corners[0][axis];
+    let area = side(1, 0) * side(2, 1) - side(2, 0) * side(1, 1);
+    let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) / area;
+    let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) / area;
+    let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
+    let from = (0..3)
+        .min_by(|p, q| {
+            let key = |n: &usize| (corners[*n][1], corners[*n][0]);
+            key(p).partial_cmp(&key(q)).unwrap()
+        })
+        .unwrap();
+    let tile = [x, y].map(|p| f64::from(p / 32 * 32));
+    let c = v[from] + a * (tile[0] - corners[from][0]) + b * (tile[1] - corners[from][1]);
+    let c = f64::from(c as f32);
+    let sum = a * (f64::from(x % 32) + 0.5) + b * (f64::from(y % 32) + 0.5) + c;
+    let near = sum as f32;
+    if f64::from(near).abs() > sum.abs() {
+        f32::from_bits(near.to_bits() - 1)
+    } else {
+        near
+    }
+}
+
+/// G1180 and G1004 (card #3183), mark TR: the varyings of a quad of two
+/// triangles are those of the M1's planes, to the last bit. The colour of
+/// the blended scene's shaders, opaque, runs from about -2^20 to 2^20 over
+/// the quad, along x in red, along y in green and along both in blue, so
+/// that a pixel where it is near a half shows the rounding of its sum in
+/// eight bits. The weights of the host's rasteriser give other values, and
+/// another one in each row.
+#[test]
+fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
+    use super::vdm_tests::Stream;
+    let scene = blend_scene(false);
+    let [x0, y0, x1, y1] = [7u32, 5, 90, 64];
+    let colour = |x: u32, y: u32| {
+        let r = (f64::from(x) - 41.5) * 25_000.0 + 0.5;
+        let g = (f64::from(y) - 37.5) * 35_000.0 + 0.5;
+        let b = (f64::from(x) - f64::from(y) - 4.0) * 21_000.0 + 0.5;
+        [r as f32, g as f32, b as f32, 1.0]
+    };
+    let quad = [
+        [(x0, y0), (x1, y0), (x0, y1)],
+        [(x1, y0), (x1, y1), (x0, y1)],
+    ];
+    let bytes: Vec<u8> = quad
+        .iter()
+        .flatten()
+        .flat_map(|&(x, y)| {
+            let at = [
+                x as f32 / WIDTH as f32 * 2.0 - 1.0,
+                y as f32 / HEIGHT as f32 * 2.0 - 1.0,
+            ];
+            at.into_iter().chain(colour(x, y))
+        })
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write(&scene, COLOURED, &bytes);
+    // The scene's record: as `blend_scene_with` counts it.
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .draw(6, 6, 0)
+        .terminate();
+    write(&scene, STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let mut wrong = Vec::new();
+    let mut between = [0; 3];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            // Which side of the diagonal from (x1, y0) to (x0, y1) the
+            // centre is on. None is on it: twice the sum is odd.
+            let (dx, dy) = (2 * (x - x0) + 1, 2 * (y - y0) + 1);
+            let far = dx * (y1 - y0) + dy * (x1 - x0) > 2 * (x1 - x0) * (y1 - y0);
+            let t = quad[usize::from(far)];
+            let corners = t.map(|(x, y)| [f64::from(x), f64::from(y)]);
+            let got = pixel_at(&scene, x, y);
+            for c in 0..3 {
+                let v = m1_plane(corners, t.map(|(x, y)| colour(x, y)[c]), x, y);
+                between[c] += usize::from(v > 0.0 && v < 1.0);
+                let want = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                if got[c].abs_diff(want) > 1 {
+                    wrong.push(format!("({x}, {y}) component {c}: {}, not {want}", got[c]));
+                }
+            }
+        }
+    }
+    assert!(between.iter().all(|n| *n > 40), "{between:?}");
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, the first: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
+}
+
+/// Card #3183: a draw whose varyings are planes has a geometry shader, and a
+/// flat varying is still that of the provoking vertex GL names, the last,
+/// in the triangles of a strip whose winding is turned too. A strip of four
+/// triangles in the blended scene, whose red and green are flat and whose
+/// blue is smooth, the word of the point size (the host has one kind of
+/// interpolation for the four words of a location), with Mesa's `flat_and_smooth` of the corpus of
+/// varyings, its store of 32-bit integers made one of `u8norm`.
+#[test]
+fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, pack};
+    let scene = blend_scene(false);
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/vary.jsonl"
+    ));
+    let p: serde_json::Value = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .find(|p: &serde_json::Value| p["name"] == "flat_and_smooth")
+        .unwrap();
+    let hex = p["code"].as_str().unwrap();
+    let mut code: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    // `st_tile r0_r1_r2_r3, 0, 255, 0`, at 0x2c of the main part: `i32` is 2
+    // in its fourth byte, and `u8norm` 4.
+    assert_eq!(code[0x2c..0x34], [9, 1, 0, 2, 0xf0, 0xfc, 0, 3]);
+    code[0x2f] = 4;
+    write(&scene, FS_CODE, &code);
+    // The preamble reads the uniform of a fan, which is 0.
+    write(&scene, FS_UNIFORMS, &[0; 64]);
+    let uniforms = target::encode_uniform_word(0, 32, FS_UNIFORMS);
+    let preamble = p["preamble_offset"].as_u64().unwrap() as usize;
+    let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
+    write(&scene, FS_WORDS, &list);
+    // W, then red and green of the shade model 2, flat of the last vertex,
+    // then the point size, as the blue and as the alpha.
+    const BLUE: f32 = 0.25;
+    let half = tri_program("pos2_colour").1["point_size"].as_u64().unwrap();
+    let at = VS_UNIFORMS + 2 * half;
+    write(&scene, at, &BLUE.to_bits().to_le_bytes());
+    let raw = [1, 2].map(|n| read(&scene, CF_TABLE + 4 * n, 4));
+    let colour = raw
+        .iter()
+        .map(|raw| by_name("CF binding").unpack(raw).unwrap())
+        .find(|e| e.get("Base slot") != 0)
+        .unwrap();
+    let base = colour.get("Base slot");
+    for (n, (components, shade, slot, register)) in (1..).zip([
+        (1, 3, 0, 0),
+        (2, 2, base, 1),
+        (1, colour.get("Shade model"), base + 4, 3),
+        (1, colour.get("Shade model"), base + 4, 4),
+    ]) {
+        let entry = pack(
+            "CF binding",
+            &[
+                ("Components", components),
+                ("Shade model", shade),
+                ("Base slot", slot),
+                ("Base coefficient register", register),
+            ],
+        );
+        write(&scene, CF_TABLE + 4 * n, &entry);
+    }
+    let word = pack(
+        "Fragment Shader Word 0",
+        &[("Uniform register count", 64), ("CF binding count", 4)],
+    );
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    write(&scene, RECORDS + 4 * (words - 4), &word);
+    let vertex = |n: usize| -> Vertex {
+        let (x, y) = (
+            n as f32 * 0.35 - 0.9,
+            if n.is_multiple_of(2) { -0.8 } else { 0.8 },
+        );
+        ([x, y], [n as f32 * 0.2, 1.0 - n as f32 * 0.2, 0.0, 1.0])
+    };
+    let bytes: Vec<u8> = (0..6)
+        .map(vertex)
+        .flat_map(|(p, c)| p.into_iter().chain(c))
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    write(&scene, COLOURED, &bytes);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .draw(9, 6, 0)
+        .terminate();
+    write(&scene, STREAM, &s.words);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for n in 0..4 {
+        let t = [vertex(n), vertex(n + 1), vertex(n + 2)];
+        let mut inside = 0;
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                if let Some(Some(_)) = cover(&t, x, y) {
+                    inside += 1;
+                    let got = pixel_at(&scene, x, y);
+                    let [red, green, ..] = t[2].1;
+                    let want = [red, green, BLUE, BLUE];
+                    assert!(near(got, want), "triangle {n}, ({x}, {y}): {got:?}");
+                }
+            }
+        }
+        assert!(inside > 100, "triangle {n}: {inside}");
+    }
+}
+
 /// G85 (card #2957), mark TR: in a draw of triangles the UVS word where
 /// Mesa puts the point size is a varying as any other. The blended scene's
 /// shaders of Mesa's, with our own coefficient binding of four components
@@ -5858,6 +6085,127 @@ fn a_ragged_launch_stores_nothing_past_its_global_size() {
     for (i, g) in got.iter().enumerate() {
         let want = if i < 200 { 3 * i as u32 + 7 } else { UNWRITTEN };
         assert_eq!(*g, want, "OUT[{i}]");
+    }
+}
+
+/// A kernel of our own with `steps` selections, each with a store and a load
+/// by address (card #3180), in words of Mesa's compiler: r4 starts at
+/// `3 * x + 7` and r5 at `limit`, and each step is `if r4 < r5 { OUT[x] = r4;
+/// r1 = OUT[x]; r5 += 32 * r1 }; r4 += 32 * r5`. The last r4 goes to `OUT[x]`.
+/// x is in r6: the low half of r0 is the count of the control flow.
+fn branches(steps: usize, limit: u32) -> Vec<u8> {
+    // imadd r<d>, ^r<a>.sx, 32, ^r<d>.sx
+    let add32 = |d: u8, a: u8| {
+        let (to, from, add) = (1 | (4 * d), 0xc0 | (2 * a), 0xc0 | (2 * d));
+        [0x1e, to, from, 6, 2, add, 6, 0]
+    };
+    let ldimm = |n: u8, v: u32| [&[0x62, 1 | (4 * n)][..], &v.to_le_bytes()].concat();
+    let store_r4 = [0x45, 0x21, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00];
+    let step = [
+        &[0x52, 0x28, 0x48, 0xa2, 0x24, 0x00][..], // if r4, r5, 1, ult
+        &store_r4,                                 // store r4, dr2, r6.sx, i32, x, a
+        &[0x05, 0x09, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00], // load r1, dr2, r6.sx, i32, x, a
+        &[0x38, 0x00],                             // wait a
+        &add32(5, 1),
+        &[0x52, 0x0e, 0, 0, 0, 0], // pop_exec 1
+        &add32(4, 5),
+    ]
+    .concat();
+    [
+        &[0xf2, 0x19, 0x10, 0x04][..], // mov $r6, thread_in_grid_x
+        &[0x1e, 0x11, 0x4c, 0x36, 0x00, 0x07, 0x00, 0x00], // imadd r4, r6.sx, 3, 7
+        &ldimm(5, limit),
+        &ldimm(2, OUT_VA as u32),
+        &ldimm(3, (OUT_VA >> 32) as u32),
+        &step.repeat(steps),
+        &store_r4,
+        &[0x88, 0x00], // stop
+    ]
+    .concat()
+}
+
+/// What thread `x` of [`branches`] stores last.
+fn branched(x: u32, steps: usize, mut limit: u32) -> u32 {
+    let mut v = 3 * x + 7;
+    for _ in 0..steps {
+        if v < limit {
+            limit = limit.wrapping_add(v.wrapping_mul(32));
+        }
+        v = v.wrapping_add(limit.wrapping_mul(32));
+    }
+    v
+}
+
+/// Card #3180, on a device: one job of three launches with a kernel each that
+/// the renderer has not built, all three built at the first launch, and each
+/// launch stores what its own kernel computes from the stores before it. The
+/// last launch takes the first kernel again.
+#[test]
+fn the_new_kernels_of_one_job_store_what_they_compute() {
+    use super::cdm_tests::Stream;
+    let kernels = [(3, 60), (18, 60), (7, 1000)];
+    let code: Vec<_> = kernels
+        .iter()
+        .map(|&(steps, limit)| (format!("branches {steps}"), branches(steps, limit), 0))
+        .collect();
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &code);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    for order in [&[0, 1, 2][..], &[0, 1, 2, 0]] {
+        let mut s = Stream::new();
+        s.first_barrier();
+        let mut at = Vec::new();
+        for &k in order {
+            at.push((s.words.len(), lists[k]));
+            // Fewer threads each time: a part of each launch's stores stays.
+            s.direct([40 - 8 * at.len() as u32, 1, 1], [8, 1, 1])
+                .barrier();
+        }
+        s.terminate();
+        put_stream(&scene, s.words.clone(), &at);
+        renderer.run(&compute_job(), &mut users).unwrap();
+        assert_eq!(renderer.cached_kernels(), Some(3));
+        for (x, got) in out_words(&scene, 32).into_iter().enumerate() {
+            let last = order[(3 - x / 8).min(order.len() - 1)];
+            let (steps, limit) = kernels[last];
+            assert_eq!(got, branched(x as u32, steps, limit), "thread {x}");
+        }
+    }
+}
+
+/// Card #3180: the time to translate and build kernels full of branches, the
+/// shape whose build took 16 s at 128 branches of the Metal compiler's. Each
+/// limit is a new module for the driver's cache on disk.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_build_of_a_kernel_full_of_branches() {
+    use vmlab_hv_agx::{program::from_parts, translate};
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    for steps in [64, 128, 256] {
+        let program = from_parts(&branches(steps, now.subsec_nanos()), None).unwrap();
+        let bindings = translate::Bindings {
+            local_size: [8, 1, 1],
+            ..translate::Bindings::default()
+        };
+        let started = std::time::Instant::now();
+        let t = translate::translate(&program, translate::Stage::Kernel, &bindings).unwrap();
+        eprintln!(
+            "{steps} steps, {} words: translated in {:?}, built in {:?}",
+            t.spirv.len(),
+            started.elapsed(),
+            renderer.time_of_build(&t.spirv)
+        );
     }
 }
 

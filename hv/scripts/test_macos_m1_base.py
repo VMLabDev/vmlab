@@ -31,18 +31,22 @@ desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.envi
 if os.environ.get("FAKE_NAME"): open(os.environ["FAKE_NAME"], "a").write(desc.get("apple_pmp_clpc_name", "none") + "\\n")
 open(desc["disks"][0]["path"], "ab").write(b"booted")
 if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
-s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1); c, _ = s.accept()
+s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1)
 typed = []
-def keys():
-    k = socket.socket(socket.AF_UNIX); k.bind(os.path.join(os.path.dirname(desc["ports"][0]["socket"]), "display.sock"))
-    k.listen(1); d = k.accept()[0].makefile("rb"); down = []
+def keys(k):
+    d = k.accept()[0].makefile("rb"); down = []
     while len(head := d.read(8)) == 8:
         size, kind, _ = struct.unpack("<IHH", head); body = d.read(size - 8)
         if kind != 8: continue
         name = body[8:].decode()
         if struct.unpack("<I", body[:4])[0]: down.append(name); typed.append("+".join(down))
         else: down.remove(name)
-if desc.get("usb_keyboard"): threading.Thread(target=keys, daemon=True).start()
+# As in vmlab-hv, the display socket is there before the guest runs, so before its agent answers.
+if desc.get("usb_keyboard"):
+    time.sleep(float(os.environ.get("FAKE_DISPLAY_LATE", 0)))
+    k = socket.socket(socket.AF_UNIX); k.bind(os.path.join(os.path.dirname(desc["ports"][0]["socket"]), "display.sock"))
+    k.listen(1); threading.Thread(target=keys, args=(k,), daemon=True).start()
+c, _ = s.accept()
 def send(kind, channel, body): c.sendall(b"VMLB" + struct.pack("<IBI", len(body), kind, channel) + body)
 buf = b""; n = 0
 while True:
@@ -385,6 +389,14 @@ class Boots(unittest.TestCase):
         self.assertIn("keyboard setup did not finish", why)
         self.assertIn("keyboard is through: False", output)
         self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
+
+    def test_a_display_socket_that_comes_late_is_there_before_the_agent_answers(self):
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        with mock.patch.dict(os.environ, FAKE_DISPLAY_LATE="1"):
+            why, output, _ = self.make_warm("locked")
+        self.assertIn("no boot logged the user in", why)
+        self.assertEqual(output.count("Return are sent"), BASE.LOGINS)
 
     def test_a_login_that_never_comes_leaves_no_warm_disk(self):
         self.assertIsNone(self.make("off"))

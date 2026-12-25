@@ -844,6 +844,10 @@ pub const ATOMIC: EnumTable = &[
 /// The cache coherency of a memory access; the default prints nothing.
 pub const COHERENCY: EnumTable = &[(0, ""), (1, "coherent1"), (2, "coherent2"), (3, "coherent")];
 
+/// The stride of the index of a local memory access, in elements (G1120).
+/// Mesa writes 0, with the index 0.
+pub const STRIDE: EnumTable = &[(0, ""), (1, "stride1"), (2, "stride2"), (4, "stride4")];
+
 /// Where an iterator interpolates.
 pub const INTERPOLATION: EnumTable = &[(0, ""), (1, "sample"), (2, "centroid"), (3, "sample")];
 
@@ -2226,12 +2230,17 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .src(AtomicSource, "64:71 24:27")
             .src(LocalMembase, "16:21 58:59 22:23")
             .src(LocalMemindex, "28:33 48:57 34")
+            // As in `lstore` below: G1002 and G1120.
+            .flag("index_zx", "35")
+            .enumerated("stride", STRIDE, "40:42")
             .enumerated("op", ATOMIC, "24:27")
             .done(),
         Spec::new(Op::Lload, "lload", (6, 8))
             .exact("0:6", "1101001")
-            // G467: bits 40 and 47, as in `lstore` below, in the same kernel.
-            .unread("40 47")
+            // As in `lstore` below: G467, G1002 and G1120.
+            .unread("47")
+            .flag("index_zx", "35")
+            .enumerated("stride", STRIDE, "40:42")
             .dest(Memory, "9:14 60:61 8 36:39")
             .src(LocalMembase, "16:21 58:59 22:23")
             .src(LocalMemindex, "28:33 48:57 34")
@@ -2240,10 +2249,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Lstore, "lstore", (6, 8))
             .exact("0:6", "0101001")
-            // G467 (card #3027, TR, Q9 = O1): bits 40 and 47, after the mask
-            // and before the index, in a kernel of our own with threadgroup
+            // G467 (card #3027, TR, Q9 = O1): bit 47, after the mask and
+            // before the index, in a kernel of our own with threadgroup
             // memory.
-            .unread("40 47")
+            .unread("47")
+            // G1002 (card #3180): bit 35 is set where the index is a
+            // register, and the index is zero-extended. G1120: bits 40 to 42
+            // are its stride, 1, 2 or 4 elements. No public source names
+            // them. Measured on a real M1 with kernels of our own.
+            .flag("index_zx", "35")
+            .enumerated("stride", STRIDE, "40:42")
             .src(Memory, "9:14 60:61 8 36:39")
             .src(LocalMembase, "16:21 58:59 22:23")
             .src(LocalMemindex, "28:33 48:57 34")
@@ -3055,11 +3070,33 @@ mod tests {
     }
 
     #[test]
-    fn bits_40_and_47_of_lload_and_lstore_are_taken_unread() {
-        taken_unread("690410004000", "690410004001", "690410004002", 41);
+    fn bit_47_of_lload_and_lstore_is_taken_unread() {
         taken_unread("690410004000", "690410004080", "690410004040", 46);
-        taken_unread("290410004000", "290410004001", "290410004002", 41);
         taken_unread("290410004000", "290410004080", "290410004040", 46);
+    }
+
+    #[test]
+    fn a_local_memory_access_has_an_index_with_a_stride() {
+        // G1002 and G1120 (card #3180): the words of kernels of our own, a
+        // store, a load and an atomic at a `ushort` index.
+        for (word, stride) in [
+            ("290d01421881", 1),
+            ("290d01421882", 2),
+            ("290d01421884", 4),
+            ("690501421881", 1),
+            ("19810540188100000200", 1),
+        ] {
+            let ins = decode_one(&hex(word), 0).unwrap();
+            let index = ins.srcs.last().unwrap();
+            assert_eq!((index.kind, index.size), (Kind::Reg, 16), "{word}");
+            assert_eq!(ins.modifier("index_zx"), Some(1), "{word}");
+            assert_eq!(ins.modifier("stride"), Some(stride), "{word}");
+        }
+        // A stride that no kernel showed, and the bit after the field.
+        let e = decode_one(&hex("290d01421883"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::InvalidModifier { value: 3, .. }));
+        let e = decode_one(&hex("290d01421889"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 43, .. }), "{e}");
     }
 
     #[test]

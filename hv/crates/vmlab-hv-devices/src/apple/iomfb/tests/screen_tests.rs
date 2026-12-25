@@ -418,28 +418,80 @@ fn a_swap_whose_fence_never_comes_is_shown_after_the_limit() {
     assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
 }
 
+/// A command of one of the driver's threads on `context`, with nothing but its
+/// ack as the DCP's next message: its output.
+fn command(ap: &mut Ap, context: u8, tag: &str, input: &[u8], out_len: u32) -> Vec<u8> {
+    let at = tx_offset(context).unwrap();
+    let mut packet = wire_tag(tag).to_vec();
+    packet.extend_from_slice(&(input.len() as u32).to_le_bytes());
+    packet.extend_from_slice(&out_len.to_le_bytes());
+    packet.extend_from_slice(input);
+    packet.resize(packet.len() + out_len as usize, 0);
+    ap.poke(at, &packet);
+    send(
+        &mut ap.asc,
+        ENDPOINT,
+        msg(context, packet.len() as u32, 0, false),
+    );
+    assert_eq!(ap.answer(), ack(context), "context {context}");
+    ap.peek(at + HEADER + input.len() as u64, out_len as usize)
+}
+
 /// Three threads of the 13.5 driver can have a command open at a time: the
-/// third one goes on context 10. With no answer its caller waits for ever, and
-/// a swap whose `A460` is lost so is never drawn (stop G1162, card #3182).
+/// third one goes on context 10. With no answer its caller waits for ever
+/// (stop G1162, card #3182).
 #[test]
 fn a_third_command_at_a_time_is_answered_on_its_own_context() {
     let mut ap = Ap::new();
     ap.set_shmem();
-    let len = HEADER + 2 * scanout::START_SIZE as u64;
-    let contexts = [CONTEXT_CMD, CONTEXT_OOBCMD, CONTEXT_CMD_3];
-    let places = contexts.map(|context| tx_offset(context).unwrap());
-    let mut packet = wire_tag("A407").to_vec();
-    packet.extend_from_slice(&[(scanout::START_SIZE as u32).to_le_bytes(); 2].concat());
-    packet.extend_from_slice(&[0; scanout::START_SIZE]);
-    for at in places {
-        ap.poke(at, &packet);
-    }
-    let mut ids = vec![];
-    for (context, at) in contexts.into_iter().zip(places) {
-        send(&mut ap.asc, ENDPOINT, msg(context, len as u32, 0, false));
-        assert_eq!(ap.answer(), ack(context), "context {context}");
-        let out = ap.peek(at + HEADER + scanout::START_SIZE as u64, 4);
-        ids.push(le32(&out, 0));
-    }
+    let ids = [CONTEXT_CMD, CONTEXT_OOBCMD, CONTEXT_CMD_3].map(|context| {
+        let input = [0; scanout::START_SIZE];
+        le32(
+            &command(&mut ap, context, "A407", &input, input.len() as u32),
+            0,
+        )
+    });
     assert!(ids.is_sorted_by(|a, b| a + 1 == *b), "{ids:?}");
+}
+
+/// A swap that waits for its fence keeps no call open: commands on all three
+/// contexts are answered at once, and the `A460` that names the swap can come
+/// on any of them (stop G1162, card #3182).
+#[test]
+fn a_swap_that_waits_for_its_fence_holds_up_no_command() {
+    for context in [CONTEXT_CMD, CONTEXT_OOBCMD, CONTEXT_CMD_3] {
+        let mut guest = Guest::new();
+        guest.shows(0, 1);
+        draw(&guest.ram, 1, COLOURS[1]);
+        let ap = guest.ap.clone();
+        let id = show_fenced(&mut ap.lock().unwrap(), 1);
+        for other in [CONTEXT_CMD, CONTEXT_OOBCMD, CONTEXT_CMD_3] {
+            let input = [0; scanout::START_SIZE];
+            command(&mut ap.lock().unwrap(), other, "A407", &input, 0x18);
+        }
+        assert_eq!(guest.picture(), [rgb(COLOURS[0])], "it waits");
+        let mut input = [0; 0x14];
+        input[..4].copy_from_slice(&id.to_le_bytes());
+        command(&mut ap.lock().unwrap(), context, "A460", &input, 4);
+        assert_eq!(guest.picture(), [rgb(COLOURS[1])], "context {context}");
+    }
+}
+
+/// A call that waits for the answer to a callback stays open while a command
+/// on another context comes and gets its own ack (stop G1162, card #3182).
+#[test]
+fn a_command_beside_an_open_callback_ends_only_itself() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let open = ap.callback(message);
+    let depth = ap.asc.iomfb().unwrap().depth();
+    for context in [CONTEXT_OOBCMD, CONTEXT_CMD_3] {
+        command(&mut ap, context, "A411", &[], 4);
+        assert_eq!(ap.asc.iomfb().unwrap().depth(), depth, "context {context}");
+    }
+    ap.ack(&open, &[1]);
+    let next = ap.answer();
+    assert_ne!(ap.callback(next).tag, open.tag, "the next callback");
 }

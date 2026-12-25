@@ -1439,6 +1439,9 @@ impl Engine<'_> {
         if !handoff.try_lock() {
             return Step::Blocked;
         }
+        if let Some(late) = &self.vm.late {
+            late.begins();
+        }
         let mut stream = None;
         if pipe_type == pipe::FRAGMENT {
             stream = state.stream_of(queue.info, vm_slot);
@@ -1501,6 +1504,10 @@ impl Engine<'_> {
             state.streams.push(stream);
         }
         let result = result.and_then(|()| self.apply(run.effects, &mut state.fired));
+        if let (Some(late), Ok(())) = (&self.vm.late, &result) {
+            let kind = ["vertex", "fragment", "compute"][run.pipe_type as usize % 3];
+            late.ends(format!("the {kind} job at {:#x}", run.command));
+        }
         match result {
             Ok(()) => Step::Done,
             Err(failure) => Step::Failed { retire, failure },
