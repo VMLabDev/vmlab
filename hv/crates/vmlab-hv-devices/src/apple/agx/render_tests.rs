@@ -3609,42 +3609,63 @@ fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
 /// Card #3183: a draw whose varyings are planes has a geometry shader, and a
 /// flat varying is still that of the provoking vertex GL names, the last,
 /// in the triangles of a strip whose winding is turned too. A strip of four
-/// triangles in the blended scene, opaque, whose red and green are flat and
-/// whose blue and alpha are smooth.
+/// triangles in the blended scene, whose red and green are flat and whose
+/// blue and alpha are smooth, with Mesa's `flat_and_smooth` of the corpus of
+/// varyings, its store of 32-bit integers made one of `u8norm`.
 #[test]
 fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
     use super::cmdbuf::by_name;
     use super::vdm_tests::{Stream, pack};
     let scene = blend_scene(false);
-    // The entry of the colour in two: its first two components flat of the
-    // last vertex (shade model 2), and its last two as they were.
-    let entries: Vec<_> = (1..=2)
-        .map(|n| {
-            let raw = read(&scene, CF_TABLE + 4 * n, 4);
-            let e = by_name("CF binding").unpack(&raw).unwrap();
-            [
-                "Components",
-                "Shade model",
-                "Base slot",
-                "Base coefficient register",
-            ]
-            .map(|f| (f, e.get(f)))
-        })
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../vmlab-hv-agx/tests/corpus/vary.jsonl"
+    ));
+    let p: serde_json::Value = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .find(|p: &serde_json::Value| p["name"] == "flat_and_smooth")
+        .unwrap();
+    let hex = p["code"].as_str().unwrap();
+    let mut code: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
         .collect();
-    let colour = *entries.iter().find(|e| e[2].1 != 0).unwrap();
-    let place = *entries.iter().find(|e| e[2].1 == 0).unwrap();
-    assert_eq!(colour[0].1, 4);
-    let half = |shade: u64, from: u64| {
-        let [(components, _), (model, _), (slot, s), (register, r)] = colour;
-        [
-            (components, 2),
-            (model, shade),
-            (slot, s + from),
-            (register, r + from),
-        ]
-    };
-    for (n, e) in (1..).zip([place, half(2, 0), half(colour[1].1, 2)]) {
-        write(&scene, CF_TABLE + 4 * n, &pack("CF binding", &e));
+    // `st_tile r0_r1_r2_r3, 0, 255, 0`, at 0x2c of the main part: `i32` is 2
+    // in its fourth byte, and `u8norm` 4.
+    assert_eq!(code[0x2c..0x34], [9, 1, 0, 2, 0xf0, 0xfc, 0, 3]);
+    code[0x2f] = 4;
+    write(&scene, FS_CODE, &code);
+    // The preamble reads the uniform of a fan, which is 0.
+    write(&scene, FS_UNIFORMS, &[0; 64]);
+    let uniforms = target::encode_uniform_word(0, 32, FS_UNIFORMS);
+    let preamble = p["preamble_offset"].as_u64().unwrap() as usize;
+    let list = program_words(&[uniforms], FS_CODE, 0, Some(preamble));
+    write(&scene, FS_WORDS, &list);
+    // W, then the colour in two: red and green of the shade model 2, flat of
+    // the last vertex, and blue and alpha as the scene has them.
+    let raw = [1, 2].map(|n| read(&scene, CF_TABLE + 4 * n, 4));
+    let colour = raw
+        .iter()
+        .map(|raw| by_name("CF binding").unpack(raw).unwrap())
+        .find(|e| e.get("Base slot") != 0)
+        .unwrap();
+    let base = colour.get("Base slot");
+    for (n, (components, shade, slot, register)) in (1..).zip([
+        (1, 3, 0, 0),
+        (2, 2, base, 1),
+        (2, colour.get("Shade model"), base + 2, 3),
+    ]) {
+        let entry = pack(
+            "CF binding",
+            &[
+                ("Components", components),
+                ("Shade model", shade),
+                ("Base slot", slot),
+                ("Base coefficient register", register),
+            ],
+        );
+        write(&scene, CF_TABLE + 4 * n, &entry);
     }
     let word = pack(
         "Fragment Shader Word 0",
