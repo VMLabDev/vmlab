@@ -30,9 +30,10 @@
 //! whole image is converted. Each state of an image has a version, by which
 //! the renderer knows what its image on the host GPU holds.
 //!
-//! A store by address, which no watch sees (GD14), puts every image under
-//! suspicion, of each address space, as two can map one page: the lookup that
-//! takes the image next reads all its pages and compares their hashes. An
+//! A store by address, which no watch sees (GD14), marks its page, and the log
+//! names it at the next lookup (card #3215). A job that failed puts every image
+//! under suspicion, of each address space, as two can map one page: the lookup
+//! that takes the image next reads all its pages and compares their hashes. An
 //! image that no job takes costs nothing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -218,7 +219,7 @@ impl TextureCache {
             }
         }
         // Every range armed before a byte of it is read.
-        let armed = ranges.iter().all(|&(at, len)| watch.arm(at, len));
+        let armed = watch.arm_all(ranges);
         let (host, hashes) = source.convert()?;
         let host: Arc<[u8]> = host.into();
         self.counts.conversions += 1;
@@ -296,7 +297,7 @@ impl TextureCache {
                 _ => runs.push((*at, bytes.len() as u64)),
             }
         }
-        if !runs.iter().all(|&(at, len)| watch.arm(at, len)) {
+        if !watch.arm_all(&runs) {
             return Ok(None);
         }
         let mut stale: Vec<Range<usize>> = Vec::new();

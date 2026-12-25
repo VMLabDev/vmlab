@@ -765,6 +765,7 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[write, then, merge]);
         self.m.label(then);
+        self.mark_written(va);
         let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
         if size == 4 {

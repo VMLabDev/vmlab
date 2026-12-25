@@ -31,6 +31,7 @@ use vmlab_hv_agx::program::{Program, ProgramError, RunDecoder};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
 use super::eot;
+use super::prepared::{Prepared, Taker};
 use super::queue::Fragment;
 use super::shader_cache::ShaderCache;
 use super::target::{self, Format, Target, TileStore, Tilebuffer, UscList};
@@ -60,7 +61,7 @@ pub fn class(format: Format) -> Class {
 /// The background program of a job, translated, with what binds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Background {
-    pub spirv: Vec<u32>,
+    pub spirv: Arc<Vec<u32>>,
     /// The uniform buffer (binding `translate::UNIFORM_BINDING`): the
     /// uniform file's halves as the uniform words fill them, 16-byte
     /// aligned.
@@ -614,7 +615,7 @@ pub(super) fn cached_program(
     list: &UscList,
     what: &str,
     cache: &mut ShaderCache,
-) -> Result<Arc<Program>, String> {
+) -> Result<Arc<Prepared>, String> {
     if let Some((program, false)) = cache.program(users, slot, base, list) {
         return Ok(program);
     }
@@ -640,12 +641,19 @@ pub fn program_or_case(
     what: &str,
     loads: eot::Loads,
     cache: &mut ShaderCache,
-) -> Result<(Program, bool), String> {
+) -> Result<(Arc<Prepared>, bool), String> {
+    // The background program asks for the values of the loads, a draw's shader
+    // keeps them.
+    let taker = match loads {
+        eot::Loads::Values => Taker::Background,
+        eot::Loads::Kept => Taker::Draw,
+    };
+    let case = |case: Program| (Arc::new(Prepared::from(case)).taken_by(taker), true);
     let short = match cache.program(users, slot, base, list) {
-        Some((program, false)) => return Ok((Program::clone(&program), false)),
+        Some((program, false)) => return Ok((program.taken_by(taker), false)),
         Some((long, true)) => {
             let short = format!("{what}: a program past {MAX_CODE:#x} bytes");
-            return reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true));
+            return reached_case(users, slot, &long, list, what, short, loads).map(case);
         }
         None => match program_code_max(users, slot, base, list, what, MAX_CODE) {
             // G473: the background program that stores where a register says
@@ -653,11 +661,10 @@ pub fn program_or_case(
             Ok((program, code)) if loads == eot::Loads::Values && placed_stores(&program) => {
                 let long = cache.keep(program, code, true);
                 let short = format!("{what}: a tile store placed by a register (G473)");
-                return reached_case(users, slot, &long, list, what, short, loads)
-                    .map(|p| (p, true));
+                return reached_case(users, slot, &long, list, what, short, loads).map(case);
             }
             Ok((program, code)) => {
-                return Ok((Program::clone(&cache.keep(program, code, false)), false));
+                return Ok((cache.keep(program, code, false).taken_by(taker), false));
             }
             Err((why, false)) => return Err(why),
             Err((short, true)) => short,
@@ -666,7 +673,7 @@ pub fn program_or_case(
     let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
         .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
     let long = cache.keep(long, code, true);
-    reached_case(users, slot, &long, list, what, short, loads).map(|p| (p, true))
+    reached_case(users, slot, &long, list, what, short, loads).map(case)
 }
 
 /// Whether `program` has an `st_tile` whose samples and tile offset a
@@ -819,7 +826,7 @@ pub fn background(
         target::usc_words(fragment.usc_base, fragment.bg_usc),
         what,
     )?;
-    let (mut program, reached) = program_or_case(
+    let (program, reached) = program_or_case(
         users,
         slot,
         fragment.usc_base,
@@ -840,10 +847,7 @@ pub fn background(
         .filter(|o| o.kind == Kind::Ts)
         .map(|o| o.value as u32)
         .collect();
-    let killed = smpf_kill_unread(&mut program);
-    if killed > 0 {
-        log::debug!("apple/agx: {what}: {killed} smpf with kill taken without it (G24, TR)");
-    }
+    program.log_edits(what);
     let srgb = srgb_in_tile(&program, targets, tile);
     let target_of = |rt: u32| targets.iter().find(|t| t.index == rt);
     let accesses = unstored_accesses(&program, tile).map_err(|why| format!("{what}: {why}"))?;
@@ -955,6 +959,7 @@ pub fn background(
         computed_pbes: Vec::new(),
         computed_loads: Vec::new(),
         count_steps: false,
+        mark_writes: true,
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
@@ -1114,13 +1119,15 @@ pub fn end_of_tile(
         computed_pbes: Vec::new(),
         computed_loads: Vec::new(),
         count_steps: false,
+        mark_writes: false,
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
         uniform_values,
     };
-    let t = match translate::translate(&program, Stage::Compute, &bindings) {
+    let made = cache.translate_store(&program, &bindings);
+    let t = match made.as_ref() {
         Ok(t) => t,
         // A program whose stores are constants is the translation's.
         Err(e) if tile_stores(&program, &halves).is_ok() => return Err(format!("{what}: {e}")),

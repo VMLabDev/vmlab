@@ -4,6 +4,7 @@
 //! `dispatch_tests` names. The program is our own dispatch of
 //! `dispatch_tests`, with enough cases for that length.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use vm_memory::{Bytes, GuestAddress};
@@ -14,7 +15,7 @@ use super::background;
 use super::dispatch_tests::{REACHED, dispatch_of};
 use super::eot::{self, Loads};
 use super::queue::Fragment;
-use super::shader_cache::{Counts, MAX_KEPT, ShaderCache};
+use super::shader_cache::{Counts, MAX_KEPT, MAX_KEPT_STORES, ShaderCache};
 use super::target::{self, Format, Layout, Target, Tilebuffer, usc};
 use super::uat::UserVm;
 use super::write_back_tests::{SLOT, TTBS, VA, guest, write};
@@ -136,7 +137,7 @@ fn a_shader_is_decoded_and_translated_once() {
         ..once
     };
     assert_eq!(counts, twice);
-    assert!(second == first);
+    assert!(Arc::ptr_eq(&second, &first));
 
     // The case after it.
     let put = |va: u64, bytes: &[u8]| {
@@ -162,6 +163,39 @@ fn a_shader_is_decoded_and_translated_once() {
     let (again, counts) = run(&mut users, &mut cache);
     assert_eq!((counts.decoded, counts.translated), (3, 4));
     assert!(again == changed);
+}
+
+/// Card #3215: the end-of-tile program is translated once for the values of its
+/// uniforms, and a refusal is kept as one: here that of the dispatch, which is
+/// no end-of-tile program. Those kept are bounded, apart from the others.
+#[test]
+fn an_end_of_tile_program_is_translated_once_also_when_it_is_refused() {
+    let (memory, mut users, fragment, targets, tile) = job(4);
+    let fragment = Fragment {
+        eot_usc: fragment.bg_usc,
+        ..fragment
+    };
+    let run = |users: &mut UserVm, cache: &mut ShaderCache| {
+        let why = background::end_of_tile(users, SLOT, &fragment, &targets, &tile, cache);
+        let counts = cache.counts();
+        (why.unwrap_err(), counts.stores_made, counts.stores)
+    };
+    let mut cache = ShaderCache::default();
+    let (first, ..) = run(&mut users, &mut cache);
+    assert_eq!(run(&mut users, &mut cache), (first.clone(), 1, 1));
+    for value in 0..MAX_KEPT_STORES as u32 + 1 {
+        let at = users_address(&memory, UNIFORM);
+        memory.write_obj(REACHED + 1 + value, at).unwrap();
+        let (why, made, _) = run(&mut users, &mut cache);
+        assert_eq!(made, 2 + u64::from(value));
+        assert_eq!(why, run(&mut users, &mut ShaderCache::default()).0);
+    }
+    // The first went, and the last stays.
+    let (_, made, kept) = run(&mut users, &mut cache);
+    memory
+        .write_obj(REACHED, users_address(&memory, UNIFORM))
+        .unwrap();
+    assert_eq!(run(&mut users, &mut cache), (first, made + 1, kept));
 }
 
 fn users_address(memory: &GuestMemory, va: u64) -> GuestAddress {

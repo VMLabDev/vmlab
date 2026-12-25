@@ -15,14 +15,18 @@ use std::sync::Arc;
 
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::Program;
-use vmlab_hv_agx::translate::{self, Bindings, Stage, TranslateError, Translation};
+use vmlab_hv_agx::translate::{self, Bindings, Interface, Stage, TranslateError, Translation};
 
 use super::background::{self, Code};
+use super::prepared::Prepared;
 use super::target::UscList;
 use super::uat::{self, UserVm};
 
 /// The most programs, and the most translations, that are kept (GR8).
 pub const MAX_KEPT: usize = 256;
+/// The most translations of end-of-tile programs that are kept: apart from the
+/// others, as their bindings hold the values of the uniforms.
+pub const MAX_KEPT_STORES: usize = 16;
 /// The most host memory that the programs take, and the translations
 /// (GR8): five programs of the length of the generic background program.
 pub const MAX_KEPT_BYTES: usize = 128 << 20;
@@ -58,13 +62,13 @@ impl<T> Kept<T> {
         self.items.back().map(|(_, item)| item)
     }
 
-    fn keep(&mut self, bytes: usize, item: T) {
+    fn keep(&mut self, most: usize, bytes: usize, item: T) {
         if bytes > MAX_KEPT_BYTES {
             return;
         }
         self.items.push_back((bytes, item));
         self.bytes += bytes;
-        while self.items.len() > MAX_KEPT || self.bytes > MAX_KEPT_BYTES {
+        while self.items.len() > most || self.bytes > MAX_KEPT_BYTES {
             let Some((gone, _)) = self.items.pop_front() else {
                 break;
             };
@@ -75,16 +79,37 @@ impl<T> Kept<T> {
 
 struct Decoded {
     code: Code,
-    program: Arc<Program>,
+    program: Arc<Prepared>,
     long: bool,
 }
 
-struct Translated {
-    program: Program,
+struct Translated<T> {
+    program: Arc<Prepared>,
     stage: Stage,
     bindings: Bindings,
-    translation: Translation,
+    made: T,
 }
+
+impl<T> Translated<T> {
+    /// Whether it was made of the same: mostly the very program, which is
+    /// then not read.
+    fn is(&self, program: &Arc<Prepared>, stage: Stage, bindings: &Bindings) -> bool {
+        self.stage == stage
+            && self.bindings == *bindings
+            && (Arc::ptr_eq(&self.program, program) || **self.program == ***program)
+    }
+}
+
+/// A translation, shared with the cache.
+#[derive(Clone, Debug)]
+pub struct Shared {
+    pub spirv: Arc<Vec<u32>>,
+    pub interface: Arc<Interface>,
+}
+
+/// What the translation of an end-of-tile program gives, also a refusal: the
+/// generic one of Apple's driver is refused at each job and run instead.
+pub type StoreMade = Arc<Result<Translation, TranslateError>>;
 
 /// What the cache did, for the tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,13 +120,18 @@ pub struct Counts {
     /// Shaders translated, and translations taken from the cache.
     pub translated: u64,
     pub translations: u64,
+    /// End-of-tile programs translated or refused, and those taken from the
+    /// cache.
+    pub stores_made: u64,
+    pub stores: u64,
 }
 
 /// The shaders of the fragment jobs so far.
 #[derive(Default)]
 pub struct ShaderCache {
     programs: Kept<Decoded>,
-    translations: Kept<Translated>,
+    translations: Kept<Translated<Shared>>,
+    stores: Kept<Translated<StoreMade>>,
     counts: Counts,
 }
 
@@ -115,7 +145,7 @@ impl ShaderCache {
         slot: u32,
         base: u64,
         list: &UscList,
-    ) -> Option<(Arc<Program>, bool)> {
+    ) -> Option<(Arc<Prepared>, bool)> {
         let main = base.wrapping_add(u64::from(list.shader?));
         let preamble = list.preshader.map(|at| base.wrapping_add(u64::from(at)));
         // The first bytes rule out most of the others with one read.
@@ -140,12 +170,17 @@ impl ShaderCache {
 
     /// Keep `program`, decoded from `code`; `long`: it is past
     /// [`MAX_CODE`](background::MAX_CODE).
-    pub fn keep(&mut self, program: Program, code: Code, long: bool) -> Arc<Program> {
+    pub fn keep(&mut self, program: Program, code: Code, long: bool) -> Arc<Prepared> {
         self.counts.decoded += 1;
-        let program = Arc::new(program);
-        let bytes =
-            program_bytes(&program) + code.main.len() + code.preamble.as_ref().map_or(0, Vec::len);
+        // The program as a draw takes it is kept with it; of a long one only
+        // the case that a job reaches is taken.
+        let copies = if long { 1 } else { 2 };
+        let bytes = copies * program_bytes(&program)
+            + code.main.len()
+            + code.preamble.as_ref().map_or(0, Vec::len);
+        let program = Arc::new(Prepared::from(program));
         self.programs.keep(
+            MAX_KEPT,
             bytes,
             Decoded {
                 code,
@@ -161,29 +196,58 @@ impl ShaderCache {
     /// not kept.
     pub fn translate(
         &mut self,
-        program: &Program,
+        program: &Arc<Prepared>,
         stage: Stage,
         bindings: &Bindings,
-    ) -> Result<Translation, TranslateError> {
+    ) -> Result<Shared, TranslateError> {
         let found = self
             .translations
-            .find(|(_, t)| t.stage == stage && t.bindings == *bindings && t.program == *program);
+            .find(|(_, t)| t.is(program, stage, bindings));
         if let Some(t) = found {
             self.counts.translations += 1;
-            return Ok(t.translation.clone());
+            return Ok(t.made.clone());
         }
-        let translation = translate::translate(program, stage, bindings)?;
+        let made = translate::translate(program, stage, bindings)?;
+        let made = Shared {
+            spirv: Arc::new(made.spirv),
+            interface: Arc::new(made.interface),
+        };
         self.counts.translated += 1;
         self.translations.keep(
-            program_bytes(program) + translation.spirv.len() * 4,
+            MAX_KEPT,
+            program_bytes(program) + made.spirv.len() * 4,
             Translated {
                 program: program.clone(),
                 stage,
                 bindings: bindings.clone(),
-                translation: translation.clone(),
+                made: made.clone(),
             },
         );
-        Ok(translation)
+        Ok(made)
+    }
+
+    /// The translation of the end-of-tile `program` with `bindings`, or its
+    /// refusal, which depends on nothing else either.
+    pub fn translate_store(&mut self, program: &Arc<Prepared>, bindings: &Bindings) -> StoreMade {
+        let stage = Stage::Compute;
+        if let Some(t) = self.stores.find(|(_, t)| t.is(program, stage, bindings)) {
+            self.counts.stores += 1;
+            return t.made.clone();
+        }
+        let made: StoreMade = Arc::new(translate::translate(program, stage, bindings));
+        self.counts.stores_made += 1;
+        let words = made.as_ref().as_ref().map_or(0, |t| t.spirv.len());
+        self.stores.keep(
+            MAX_KEPT_STORES,
+            program_bytes(program) + words * 4,
+            Translated {
+                program: program.clone(),
+                stage,
+                bindings: bindings.clone(),
+                made: made.clone(),
+            },
+        );
+        made
     }
 
     /// How many programs and how many translations are kept.
@@ -200,5 +264,6 @@ impl ShaderCache {
     pub fn clear(&mut self) {
         self.programs = Kept::default();
         self.translations = Kept::default();
+        self.stores = Kept::default();
     }
 }
