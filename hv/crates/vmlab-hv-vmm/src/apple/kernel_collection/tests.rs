@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use vmlab_hv_firmware::apple::adt::Node;
 use vmlab_hv_firmware::apple::{adt, boot_set, testing, trust_cache};
 use vmlab_hv_proto::machine::{Boot, MachineDescription};
 
@@ -1440,6 +1441,33 @@ fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
     }
     assembled.reset().unwrap();
     assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
+}
+
+/// Card #3258, G1460: a DART with an address filter has as many slices as
+/// the tree of the boot set has entries for it, and never fewer than the
+/// table says.
+#[test]
+fn the_slices_of_a_filter_are_the_entries_of_the_tree() {
+    use super::super::filter_slices;
+    let tree =
+        |entries: usize| {
+            Node::new("device-tree").with(Node::new("arm-io").with(
+                Node::new("dart-ane").bytes("filter-data-instance-0", &vec![0; 24 * entries]),
+            ))
+        };
+    let of = |tree: &Node| {
+        let slices = filter_slices(tree);
+        assert_eq!(slices.len(), map::IDLE_DART_FILTER_SLICES.len());
+        slices
+            .iter()
+            .find(|(name, _)| *name == "dart-ane")
+            .unwrap()
+            .1
+    };
+    assert_eq!(of(&Node::new("device-tree")), 3);
+    assert_eq!(of(&tree(2)), 3);
+    assert_eq!(of(&tree(3)), 3);
+    assert_eq!(of(&tree(4)), 4);
 }
 
 /// Card #3258, G1458: a boot under the monitors keeps the power manager's

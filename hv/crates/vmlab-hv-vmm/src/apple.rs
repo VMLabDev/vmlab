@@ -1189,6 +1189,29 @@ pub fn dart_remaps(tree: &Node) -> Vec<(u64, usize)> {
     remaps
 }
 
+/// The size of an entry of a node's `filter-data-instance-0` (the form of
+/// m1n1's `src/dapf.c`).
+const FILTER_ENTRY: usize = 24;
+
+/// The slices of the address filter that PARAMS2 says for each node of
+/// [`map::IDLE_DART_FILTER_SLICES`]: the entries that `tree` has for the
+/// node, and at least the count of the table. The tree of 27.3.1 has one
+/// more for `dart-ane` than the 13.5 tree, and its page table monitor
+/// panics where the DART has fewer slices than entries (card #3258,
+/// G1460), as the 13.5 kernel does (card #2768).
+pub fn filter_slices(tree: &Node) -> Vec<(&'static str, u8)> {
+    map::IDLE_DART_FILTER_SLICES
+        .into_iter()
+        .map(|(name, least)| {
+            let entries = tree
+                .at(&format!("/arm-io/{name}"))
+                .and_then(|node| node.property("filter-data-instance-0"))
+                .map_or(0, |data| data.len() / FILTER_ENTRY);
+            (name, least.max(u8::try_from(entries).unwrap_or(u8::MAX)))
+        })
+        .collect()
+}
+
 /// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
 pub const SMKD_PAGES: u64 = 16;
 
@@ -2971,7 +2994,8 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 /// [`pmp_device_information`]) and the types of the ANS2's namespaces
 /// ([`namespace_types`]), and the read-only region that the memory
 /// controller holds for a kernel under the page table monitor
-/// ([`kernel_collection::monitors::read_only`]).
+/// ([`kernel_collection::monitors::read_only`]), and the slices of the
+/// idle DARTs' address filters ([`filter_slices`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
@@ -2980,6 +3004,7 @@ type Staged = (
     Vec<u8>,
     Vec<(u32, u32)>,
     Option<(u64, u64)>,
+    Vec<(&'static str, u8)>,
 );
 
 /// The types of the ANS2's namespaces, each the number of a namespace and
@@ -3067,6 +3092,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 Vec::new(),
                 Vec::new(),
                 None,
+                map::IDLE_DART_FILTER_SLICES.to_vec(),
             ))
         }
         Boot::AppleKernelCollection {
@@ -3417,6 +3443,7 @@ fn kernel_collection_images(
         })
         .transpose()?;
     let remaps = dart_remaps(&adt);
+    let slices = filter_slices(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
     let namespaces = namespace_types(&adt);
     let stage = match &monitors {
@@ -3488,6 +3515,7 @@ fn kernel_collection_images(
         device_info,
         namespaces,
         read_only,
+        slices,
     ))
 }
 
@@ -4558,8 +4586,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types, read_only) =
-        images(desc)?;
+    let (
+        images,
+        node_names,
+        dock_irq,
+        remaps,
+        pmp_device_info,
+        namespace_types,
+        read_only,
+        filter_slices,
+    ) = images(desc)?;
     // A kernel under the monitors, which is one of macOS 27, takes another
     // form of the coprocessors' conversations (card #3258, G1457, G1459).
     let monitored = read_only.is_some();
@@ -5013,10 +5049,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // Each DART of such a node says the lock of CONFIG (card
             // #2775): the kernel compares it with the lock of the filter,
             // and wants the DARTs of one node to agree.
-            if let Some((_, slices)) = map::IDLE_DART_FILTER_SLICES
-                .iter()
-                .find(|(node, _)| *node == name)
-            {
+            if let Some((_, slices)) = filter_slices.iter().find(|(node, _)| *node == name) {
                 dart.set_lock();
                 if n == 0 {
                     dart.set_filter_slices(*slices);
