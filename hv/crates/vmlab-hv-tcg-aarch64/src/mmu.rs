@@ -2271,6 +2271,7 @@ mod tests {
                 privileged: identity,
                 user: reversed,
                 guarded,
+                user_guarded: false,
             });
             for index in 0..16usize {
                 let bit =

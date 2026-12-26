@@ -99,13 +99,51 @@ pub const RING_SIZE: u64 = 0x4000;
 pub const TX_RING: u64 = 0;
 /// Where the DCP's ring to the AP is in the buffer.
 pub const RX_RING: u64 = RING_SIZE;
-/// The ring header: the size of the data at +0, [`RING_FORMAT`] at +4, the
-/// read pointer at +0x40, the write pointer at +0x80.
-pub const RING_HEADER: u64 = 0xc0;
-pub const RING_RPTR: u64 = 0x40;
-pub const RING_WPTR: u64 = 0x80;
-/// The size of a ring's data.
-pub const RING_DATA: u32 = (RING_SIZE - RING_HEADER) as u32;
+/// The layout of a ring, by its step. The header is three steps: the size
+/// of the data at +0 and [`RING_FORMAT`] at +4, the read pointer one step
+/// on, the write pointer two steps on. The data follows, and each entry
+/// starts on a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RingLayout {
+    step: u32,
+}
+
+impl RingLayout {
+    /// The layout of a block a step, which Linux, m1n1 and the 13.5 kernel
+    /// take.
+    pub const BLOCKS: Self = Self { step: BLOCK as u32 };
+    /// The layout of 128 bytes a step, the one of the ring that the
+    /// description in m1n1's `fw/afk/rbep.py` shows (T2 of phase
+    /// macos-m1). The driver of the macOS 27.3.1 kernel compares the size
+    /// of the data with the one of this layout and panics on the other
+    /// (card #3258, G1459).
+    pub const LINES: Self = Self { step: 128 };
+
+    /// The size of the header.
+    pub const fn header(self) -> u64 {
+        3 * self.step as u64
+    }
+
+    /// Where the read pointer is.
+    pub const fn rptr(self) -> u64 {
+        self.step as u64
+    }
+
+    /// Where the write pointer is.
+    pub const fn wptr(self) -> u64 {
+        2 * self.step as u64
+    }
+
+    /// The size of the data.
+    pub const fn data(self) -> u32 {
+        (RING_SIZE - self.header()) as u32
+    }
+
+    /// Where the entry after one that ends at `end` starts.
+    const fn align(self, end: u32) -> u32 {
+        end.div_ceil(self.step) * self.step
+    }
+}
 /// The second word of the ring header, at +4, which the open drivers name
 /// `unk` and never read. The two halves are those of the header that
 /// m1n1's `fw/afk/rbep.py` prints in its description of the layout (T2 of
@@ -199,10 +237,6 @@ pub fn init_ring(kind: u64, offset: u64) -> u64 {
         kind,
         ((offset / BLOCK) << 32) | ((RING_SIZE / BLOCK) << 16) | BUFFER_TAG,
     )
-}
-
-fn align(x: u32) -> u32 {
-    x.div_ceil(BLOCK as u32) * BLOCK as u32
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -367,6 +401,7 @@ pub struct Afk {
     read: DmaRead,
     write: Dma,
     name: String,
+    layout: RingLayout,
 }
 
 impl Afk {
@@ -379,7 +414,13 @@ impl Afk {
             read,
             write,
             name: name.into(),
+            layout: RingLayout::BLOCKS,
         }
+    }
+
+    /// The layout of the rings that the DCP makes from the next buffer on.
+    pub fn set_layout(&mut self, layout: RingLayout) {
+        self.layout = layout;
     }
 
     pub fn endpoint(&self) -> u8 {
@@ -512,8 +553,8 @@ impl Afk {
         }
         log::debug!("{}: the buffer at bus address {iova:#x}", self.name);
         self.state.buffer = Some(iova);
-        let mut header = vec![0; RING_HEADER as usize];
-        header[..4].copy_from_slice(&RING_DATA.to_le_bytes());
+        let mut header = vec![0; self.layout.header() as usize];
+        header[..4].copy_from_slice(&self.layout.data().to_le_bytes());
         header[RING_FORMAT_AT..RING_FORMAT_AT + 4].copy_from_slice(&RING_FORMAT.to_le_bytes());
         if !(self.write_at(TX_RING, &header) && self.write_at(RX_RING, &header)) {
             self.state.buffer = None;
@@ -526,8 +567,8 @@ impl Afk {
     /// Every entry the AP wrote into its ring since the last `SEND`.
     fn drain(&mut self, rtkit: &mut Rtkit, mut iomfb: Option<&mut Iomfb>) {
         // An entry takes a block at least: the ring holds no more.
-        for _ in 0..RING_DATA / BLOCK as u32 {
-            let Some(wptr) = self.pointer(TX_RING, RING_WPTR) else {
+        for _ in 0..self.layout.data() / BLOCK as u32 {
+            let Some(wptr) = self.pointer(TX_RING, self.layout.wptr()) else {
                 return;
             };
             if self.state.rptr == wptr {
@@ -535,20 +576,20 @@ impl Afk {
             }
             let Some((channel, kind, data)) = self.next_entry() else {
                 // A ring the DCP cannot read: it skips to the AP's pointer.
-                self.state.rptr = if wptr < RING_DATA { wptr } else { 0 };
-                self.write_at(TX_RING + RING_RPTR, &self.state.rptr.to_le_bytes());
+                self.state.rptr = if wptr < self.layout.data() { wptr } else { 0 };
+                self.write_at(TX_RING + self.layout.rptr(), &self.state.rptr.to_le_bytes());
                 return;
             };
-            self.write_at(TX_RING + RING_RPTR, &self.state.rptr.to_le_bytes());
+            self.write_at(TX_RING + self.layout.rptr(), &self.state.rptr.to_le_bytes());
             self.entry(rtkit, channel, kind, &data, iomfb.as_deref_mut());
         }
     }
 
     /// The entry at the read pointer, which moves past it.
     fn next_entry(&mut self) -> Option<(u32, u32, Vec<u8>)> {
-        let data = TX_RING + RING_HEADER;
+        let data = TX_RING + self.layout.header();
         let mut rptr = self.state.rptr;
-        if rptr > RING_DATA - QE_HEADER {
+        if rptr > self.layout.data() - QE_HEADER {
             log::warn!("{}: a read pointer {rptr:#x} outside the ring", self.name);
             return None;
         }
@@ -556,14 +597,15 @@ impl Afk {
         // An entry that does not fit before the end is at the start.
         if u32_at(&qe, 0) == QE_MAGIC
             && u64::from(rptr) + u64::from(QE_HEADER) + u64::from(u32_at(&qe, 4))
-                > u64::from(RING_DATA)
+                > u64::from(self.layout.data())
         {
             rptr = 0;
             qe = self.read_at(data, QE_HEADER as usize)?;
         }
         let (magic, size) = (u32_at(&qe, 0), u32_at(&qe, 4));
         if magic != QE_MAGIC
-            || u64::from(rptr) + u64::from(QE_HEADER) + u64::from(size) > u64::from(RING_DATA)
+            || u64::from(rptr) + u64::from(QE_HEADER) + u64::from(size)
+                > u64::from(self.layout.data())
         {
             log::warn!(
                 "{}: an entry at {rptr:#x} of magic {magic:#x} and size {size:#x} is refused",
@@ -572,8 +614,8 @@ impl Afk {
             return None;
         }
         let bytes = self.read_at(data + u64::from(rptr + QE_HEADER), size as usize)?;
-        let mut next = align(rptr + QE_HEADER + size);
-        if next >= RING_DATA {
+        let mut next = self.layout.align(rptr + QE_HEADER + size);
+        if next >= self.layout.data() {
             next = 0;
         }
         self.state.rptr = next;
@@ -863,7 +905,7 @@ impl Afk {
         tag: u16,
         payload: &[u8],
     ) -> bool {
-        let Some(rptr) = self.pointer(RX_RING, RING_RPTR) else {
+        let Some(rptr) = self.pointer(RX_RING, self.layout.rptr()) else {
             return false;
         };
         let epic = (HEADERS + payload.len()) as u32;
@@ -874,8 +916,8 @@ impl Afk {
         // headers and the payload after it. The write pointer never comes
         // to rest on the AP's read pointer, which would read as empty.
         let fits = |end: u32| {
-            let end = align(end);
-            if end >= RING_DATA {
+            let end = self.layout.align(end);
+            if end >= self.layout.data() {
                 rptr != 0
             } else {
                 end != rptr
@@ -883,10 +925,10 @@ impl Afk {
         };
         let place = if wptr < rptr {
             (wptr + total <= rptr && fits(wptr + total)).then_some((wptr, false))
-        } else if wptr + total <= RING_DATA && fits(wptr + total) {
+        } else if wptr + total <= self.layout.data() && fits(wptr + total) {
             Some((wptr, false))
-        } else if wptr + total > RING_DATA
-            && wptr + QE_HEADER <= RING_DATA
+        } else if wptr + total > self.layout.data()
+            && wptr + QE_HEADER <= self.layout.data()
             && total < rptr
             && fits(total)
         {
@@ -898,7 +940,7 @@ impl Afk {
             log::warn!("{}: the ring to the AP is full", self.name);
             return false;
         };
-        let data = RX_RING + RING_HEADER;
+        let data = RX_RING + self.layout.header();
         let mut qe = Vec::with_capacity(QE_HEADER as usize);
         for word in [QE_MAGIC, epic, CHANNEL, kind] {
             qe.extend_from_slice(&word.to_le_bytes());
@@ -928,12 +970,12 @@ impl Afk {
             self.write_at(data + u64::from(at), &entry);
             wptr = at + total;
         }
-        wptr = align(wptr);
-        if wptr >= RING_DATA {
+        wptr = self.layout.align(wptr);
+        if wptr >= self.layout.data() {
             wptr = 0;
         }
         self.state.wptr = wptr;
-        self.write_at(RX_RING + RING_WPTR, &wptr.to_le_bytes());
+        self.write_at(RX_RING + self.layout.wptr(), &wptr.to_le_bytes());
         self.send(rtkit, RECV, u64::from(wptr));
         true
     }

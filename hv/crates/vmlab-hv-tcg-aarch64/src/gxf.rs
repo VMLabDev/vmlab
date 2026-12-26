@@ -134,8 +134,19 @@
 //!   returned through ELR and SPSR of the normal level (D), which held
 //!   the address of an older interrupt. Mark TR: one trace, and no open
 //!   text. `ERETAA` and `ERETAB` follow the same bank (D: no guest runs
-//!   one while guarded). A return whose SPSR names a lower level keeps
-//!   the guarded state as before (D: no guest does it).
+//!   one while guarded).
+//! - **The guarded EL0.** A return of a guarded level whose SPSR names EL0
+//!   keeps the guarded state: EL0 runs guarded. The page table monitor of
+//!   macOS 27.3.1 runs the trusted execution monitor so (phase macos-m1,
+//!   card #3258, G1455). m1n1's emulation of the guarded levels for that
+//!   monitor (`src/hv/hv_sprr.c`, at `1c6e5d891462`) gives the rules: an
+//!   exception from there is taken to the guarded level, through its bank
+//!   and with ASPSR 1, and the rights of EL0 are the GL bits of the EL0
+//!   permission register. The entries of the TLB of the guarded state go at
+//!   each way between the guarded level and its EL0 (D: no cost was
+//!   measured yet). The kernel of 13.5 never returns to a guarded EL0. Ours
+//!   (D): an unprivileged access of the guarded level itself keeps the EL
+//!   bits, as before.
 //!
 //! Marks (S1 of the design): E by m1n1 for the SPRR permissions that it
 //! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
@@ -248,8 +259,12 @@ pub struct Sprr {
     pub privileged: u64,
     /// The register of the EL0 of the regime.
     pub user: u64,
-    /// The privileged level runs guarded: its rights are the GL bits.
+    /// The privileged level runs guarded: its rights are the GL bits. Set
+    /// for its EL0 guarded too, which has the entries of the guarded state.
     pub guarded: bool,
+    /// EL0 runs, and guarded: its rights are the GL bits of its register
+    /// (the module text, "The guarded EL0").
+    pub user_guarded: bool,
 }
 
 impl Sprr {
@@ -263,7 +278,17 @@ impl Sprr {
         } else {
             EL_RIGHTS[privileged]
         };
-        rights | EL_RIGHTS[field(self.user, index)] << 3
+        rights | self.user_rights()[field(self.user, index)] << 3
+    }
+
+    /// The table that gives the rights of EL0.
+    #[inline]
+    fn user_rights(&self) -> &'static [u8; 16] {
+        if self.user_guarded {
+            &GL_RIGHTS
+        } else {
+            &EL_RIGHTS
+        }
     }
 
     /// The right to execute of each index, and no other right: a byte for
@@ -277,7 +302,7 @@ impl Sprr {
             [
                 EL_RIGHTS[privileged],
                 GL_RIGHTS[privileged],
-                EL_RIGHTS[user],
+                self.user_rights()[user],
             ]
             .iter()
             .fold(0, |bits, rights| bits << 1 | rights >> 2 & 1)
@@ -430,12 +455,14 @@ pub fn sprr(state: &State, el2: bool) -> Option<Sprr> {
     } else {
         (perm::EL1, perm::EL0)
     };
-    // Only the current level can be guarded, and only a privileged one.
+    // Only the current level can be guarded, or the EL0 of its regime.
     let level = if el2 { 2 } else { 1 };
+    let el = state.context.el;
     Some(Sprr {
         privileged: gxf.perm[privileged],
         user: gxf.perm[user],
-        guarded: gxf.guarded && state.context.el == level,
+        guarded: gxf.guarded && (el == level || el == 0),
+        user_guarded: gxf.guarded && el == 0,
     })
 }
 
@@ -928,15 +955,16 @@ pub fn return_bank(state: &State) -> Option<&Bank> {
 
 /// Where an exception taken to `target` from the current level goes: `Some`
 /// with the guarded bank of the level when it is taken there, from the
-/// guarded level to itself. An exception to a higher level leaves the
-/// guarded state first (D). Called before the entry changes the level.
+/// guarded level to itself or from its guarded EL0 (G1455 of phase
+/// macos-m1). An exception from a guarded EL1 to EL2 leaves the guarded
+/// state first (D). Called before the entry changes the level.
 pub fn entry_bank(state: &mut State, target: u8) -> Option<usize> {
     if !state.gxf.guarded {
         return None;
     }
     let el = state.context.el;
-    if target == el {
-        return Some(usize::from(el) - 1);
+    if target == el || el == 0 {
+        return Some(usize::from(target) - 1);
     }
     set_guarded(state, false);
     None
@@ -1280,5 +1308,56 @@ mod tests {
         // A state saved before the masks were part of it: masks of 0.
         gxf.mask = [0; 4];
         assert_eq!(Gxf::of_words(&words[..WORDS_BEFORE_MASKS]), Some(gxf));
+    }
+
+    /// G1455 (phase macos-m1, card #3258): a guarded level returns to EL0,
+    /// which runs guarded with the GL bits of its own register, and an
+    /// exception from there comes back through the guarded bank.
+    #[test]
+    fn a_guarded_el0_has_the_guarded_rights_and_traps_to_its_guarded_level() {
+        use crate::exception::{Cause, Exception, Interrupt, enter, exception_return};
+        use crate::sysreg::{APPLE_M1_ICESTORM, HCR_E2H, HCR_TGE, reg};
+        let mut state = State::reset_at_el2(0x1000, &APPLE_M1_ICESTORM);
+        state.system.regs[reg::HCR_EL2] = HCR_E2H | HCR_TGE;
+        state.system.regs[reg::ELR_EL2] = 0x2000;
+        state.gxf.sprr_config = config::EN;
+        state.gxf.gxf_config = GXF_EN;
+        state.gxf.enter[1] = 0x8000;
+        state.gxf.sp_aside[1] = 0x9000;
+        // The index 0 of the EL0 register: nothing for the normal EL0,
+        // read and execute for the guarded one (the value 4).
+        state.gxf.perm[perm::EL20] = 4;
+        assert!(genter(&mut state, 0x1000, 0));
+        let level = sprr(&state, true).unwrap();
+        assert_eq!((level.guarded, level.user_guarded), (true, false));
+        assert_eq!(level.flags(0) >> 3, 0);
+        state.gxf.banks[1].vbar = 0x1_0000;
+        for (cause, offset) in [
+            (Cause::Exception(Exception::SupervisorCall(7)), 0x400),
+            (Cause::Interrupt(Interrupt::Irq), 0x480),
+        ] {
+            state.gxf.banks[1].elr = 0x4_0000;
+            state.gxf.banks[1].spsr = 0;
+            state.gxf.banks[1].aspsr = 0;
+            exception_return(&mut state);
+            assert_eq!((state.context.el, state.pc()), (0, 0x4_0000));
+            assert!(state.gxf.guarded);
+            let el0 = sprr(&state, true).unwrap();
+            assert_eq!((el0.guarded, el0.user_guarded), (true, true));
+            assert_eq!(el0.flags(0) >> 3, 5);
+            assert_ne!(el0.executable(), level.executable());
+            enter(&mut state, cause, 0x4_0010);
+            assert_eq!((state.context.el, state.gxf.guarded), (2, true));
+            assert_eq!(state.pc(), 0x1_0000 + offset);
+            assert_eq!(state.sp(), 0x9000, "the stack pointer of GL2");
+            let bank = state.gxf.banks[1];
+            assert_eq!((bank.spsr & 0xf, bank.aspsr), (0, 1));
+            assert_eq!(bank.elr & !7, 0x4_0010);
+            assert_eq!(
+                state.system.regs[reg::ELR_EL2],
+                0x2000,
+                "not the normal bank"
+            );
+        }
     }
 }
