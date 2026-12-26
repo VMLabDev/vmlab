@@ -862,7 +862,7 @@ fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
             return;
         };
         assert_ne!(imported, [Imported::Udmabuf], "{facts:?}");
-        let refused = renderer.open_with_imported_ram();
+        let refused = renderer.require_imported_ram();
         eprintln!("{facts:?}: guest RAM {imported:?}, {refused:?}");
         if imported == [Imported::HostPointer] {
             assert_eq!(refused, Ok(()));

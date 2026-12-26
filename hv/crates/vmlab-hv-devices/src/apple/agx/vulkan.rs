@@ -665,11 +665,11 @@ impl VulkanRenderer {
         self.udmabuf.clone().unwrap_or_else(Udmabuf::read)
     }
 
-    /// Open the device now and refuse a host GPU that reaches guest RAM by
-    /// copies alone (card #3272): macOS names more pages in a job than the
+    /// Refuse a host GPU that reaches guest RAM by copies alone (card #3272),
+    /// by the import of the open device: macOS names more pages in a job than the
     /// fallback of GD4 copies, so its login window never comes. The refusal
     /// is one line, which a start quotes from the log.
-    pub fn open_with_imported_ram(&mut self) -> Result<(), String> {
+    pub fn require_imported_ram(&mut self) -> Result<(), String> {
         let host = self.udmabuf();
         let largest = self.memory.iter().map(|region| region.len()).max();
         let gpu = self.open()?;
