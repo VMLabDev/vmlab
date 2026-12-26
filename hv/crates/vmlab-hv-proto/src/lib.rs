@@ -21,6 +21,7 @@ pub mod host;
 pub mod machine;
 pub mod net;
 pub mod server;
+pub mod udmabuf;
 
 pub use machine::MachineDescription;
 

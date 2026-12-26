@@ -22,3 +22,15 @@ impl HostFacts {
         self.kvm && self.invariant_tsc && self.stable_tsc
     }
 }
+
+/// What a host GPU does with a pointer into guest RAM, returned as JSON by
+/// `vmlab-hv --probe-gpu-ram <render node>` (card #3272). A GPU that imports
+/// it needs no udmabuf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuRamFacts {
+    /// The Vulkan device's name.
+    pub device: String,
+    pub host_pointer: bool,
+    /// Why the device does not import one.
+    pub why: Option<String>,
+}

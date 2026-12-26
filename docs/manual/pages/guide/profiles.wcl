@@ -118,7 +118,10 @@ is the board's boot framebuffer, on which the kernel writes its console:
 `vmlab vm screenshot` and a viewer show that. With `gpu { mode = "agx" }` on
 the VM the machine has the M1's GPU, and the login window and the desktop
 come to the same screen; [Templates](guide_templates) says what works there
-and what does not. The agent rides the second
+and what does not. The host GPU must import the VM's RAM. Most Linux hosts
+need a raised udmabuf limit for that, and vmlab refuses the VM with the
+commands when it is too low: see [Host configuration](guide_host), which also
+names the GPUs that macOS was shown to work on. The agent rides the second
 serial port as Linux's does; on the guest it serves on the callout node
 Apple's serial driver gives that port. A template on this profile is built
 from the user's restore image (see [Templates](guide_templates)), and a

@@ -181,7 +181,11 @@ and both at once are an error. `pmp_clpc_name` is the PMP device name that
 macOS's CLPC asks for on the M1 machine, exactly 3 printable ASCII characters:
 every `macos-m1` VM on the host gets it, and unset the second CPU cluster stays
 idle, which vmlab-hv logs once at boot. A snapshot records only whether it was
-set; a restore takes it from the host config again.
+set; a restore takes it from the host config again. A block
+`image_key "<release>" "<image>" { key = "…" }`, any number of them, holds the
+key of one encrypted image of a macOS restore image (32 bytes in base64; the
+same labels twice are an error, unknown ones are not). Only a macOS template
+build reads it (§22.9), and vmlab-hv never gets it.
 
 `smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
@@ -4157,6 +4161,15 @@ m1n1, U-Boot and Linux.
   with several checkouts. The recipes refuse to run when `CI` is set, and
   `just ci::apple-assets` fails when a workflow or a gate recipe calls them
   (C2).
+- **The keys of encrypted images (card #3264, TB12, TB16).** The system
+  image and the OS cryptex of macOS 27.3.1 are encrypted. Their keys are in
+  the host config, `host { apple { image_key "27.3.1" "system" { key = "…" }
+  } }`, one block for each release and image. The build asks no server for a
+  key. It checks each key against the header of its image before it writes
+  anything, and refuses a missing one by the name of the image and a wrong
+  one by its field. `scripts/macos-image-keys.pl`, which the user runs on a
+  Mac, gets the restore image and the keys from Apple, one key request for
+  each encrypted image, and writes the file for the host config.
 - **macOS on the M1 (phase macos-m1, card MC14; design A1 to A7).** A
   `board = "j274"` VM or template on the profile `macos-m1` is macOS: it
   boots the macOS boot set its template carries, through vmlab-hv's boot
@@ -4210,7 +4223,15 @@ m1n1, U-Boot and Linux.
   sendkeys`, `mouse-move`, `screenshot` and a viewer work there. The host
   needs a GPU with Vulkan 1.3: validation refuses a host with no render
   node, and vmlab-hv refuses one whose render node has no such Vulkan
-  device before the guest runs. What does not work: the setup of a fresh
+  device before the guest runs. The host GPU must also import the machine's
+  RAM (card #3272), as a udmabuf or by the host pointer. Validation reads
+  `/dev/udmabuf` and `udmabuf.size_limit_mb`, and only where they do not
+  take the RAM asks `vmlab-hv --probe-gpu-ram <render node>` whether the GPU
+  takes a host pointer. With neither, validation and the start refuse the
+  machine, naming the cause, the limit found, the size needed and the
+  commands; a GPU that cannot be asked is a warning, and vmlab-hv's own
+  import before the guest runs decides. A Linux guest runs on copies and
+  gets one warning per start. What does not work: the setup of a fresh
   system ends at its third screen, since the SEP model keeps no keys, so a
   user is made through the agent; a login takes about ten minutes; the
   wallpaper and the user's picture at the login window are not drawn; there

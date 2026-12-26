@@ -231,14 +231,20 @@ impl<'b, 'i> Reader<'b, 'i> {
     /// The block's first label, as a name. A block that needs a label and
     /// has none is an issue.
     pub fn label(&mut self) -> Option<String> {
+        self.label_at(0, "a name label")
+    }
+
+    /// The block's label at `index`, `what` it is for the words of the issue
+    /// that a block without it is.
+    pub fn label_at(&mut self, index: usize, what: &str) -> Option<String> {
         let kind = self.kind();
         match self.block.labels() {
-            Ok(labels) => match labels.first() {
+            Ok(labels) => match labels.get(index) {
                 Some(Value::Utf8(s)) | Some(Value::Ascii(s)) | Some(Value::Identifier(s)) => {
                     Some(s.clone())
                 }
                 _ => {
-                    self.issue(format!("`{kind}` requires a name label"));
+                    self.issue(format!("`{kind}` requires {what}"));
                     None
                 }
             },
