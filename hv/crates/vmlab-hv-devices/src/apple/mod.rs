@@ -30,12 +30,15 @@
 //! discovery, with a table of the endpoints the open texts name.
 //! Card #2784 (macos-m1 MC7b) brings the SPI controller of the NOR flash
 //! and the flash, which holds the NVRAM store.
+//! Card #3283 (macos-m1 sound B1) brings the audio DMA engine, which no
+//! machine has yet.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
 //! device tree `t8103.dtsi` for the addresses and interrupt numbers. Nothing
 //! of them is copied. Each file names what it follows.
 
+pub mod admac;
 pub mod aes;
 pub mod afk;
 pub mod agx;
