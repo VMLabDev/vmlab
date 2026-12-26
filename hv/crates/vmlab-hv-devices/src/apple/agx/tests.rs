@@ -916,11 +916,11 @@ fn the_release_chooses_the_interface_of_27_3_1() {
     assert_eq!(init.version, initdata::Version::V27_3);
     // The model does not know the version words, and one line says that it
     // does not compare them.
-    let logged = |asc: &Asc, words: &str| {
+    let logged = |asc: &mut Asc, words: &str| {
         let lines = &asc.agx_function().unwrap().logged;
         lines.iter().filter(|line| line.contains(words)).count()
     };
-    assert_eq!(logged(&asc, "are not compared"), 1);
+    assert_eq!(logged(&mut asc, "are not compared"), 1);
     assert_eq!((init.fw_status, init.fwctl.state), (0, 0));
     assert_eq!(init.pipes[3][2].state, ring_state(11));
     assert_eq!(init.pipes[3][2].ring, ring_messages(11));
@@ -950,7 +950,7 @@ fn the_release_chooses_the_interface_of_27_3_1() {
     assert_eq!(kread32(&memory, pipe + state::READ_PTR), 0);
     let state = asc.agx_function().unwrap().state();
     assert!(state.queues.idle());
-    assert_eq!(logged(&asc, "a job on a pipe channel of type 0"), 1);
+    assert_eq!(logged(&mut asc, "a job on a pipe channel of type 0"), 1);
 
     // State words that lie apart are not what the model reads.
     let at = RUNTIME + table.pipes + 8;
