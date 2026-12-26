@@ -371,12 +371,38 @@ fn validation_error(root: &Path, issues: config::IssueList) -> ConfigErrors {
 }
 
 fn miette_to_anyhow(e: ConfigErrors) -> anyhow::Error {
+    // The lines after the first of a message are commands to copy (card
+    // #3272), which a wrapped report cuts in two.
+    if e.issues.iter().any(|issue| issue.message.contains('\n')) {
+        return anyhow::anyhow!("{:?}", Unwrapped(e));
+    }
     anyhow::anyhow!("{:?}", miette::Report::new(e))
+}
+
+/// The report of the errors with no line wrapped.
+struct Unwrapped(ConfigErrors);
+
+impl std::fmt::Debug for Unwrapped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let handler = miette::MietteHandlerOpts::new().wrap_lines(false).build();
+        miette::ReportHandler::debug(&handler, &self.0, f)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card #3272: the commands of a refusal stay whole in the report.
+    #[test]
+    fn a_report_does_not_wrap_the_commands_of_a_message() {
+        let command = format!("echo 8192 | sudo tee /{}/size_limit_mb", "long/".repeat(30));
+        let issue = config::Issue::new(format!("the limit is too low\n{command}"));
+        let error = config::diagnostic("", "vmlab.wcl", Path::new("/"), vec![issue]);
+        let shown = miette_to_anyhow(error).to_string();
+        assert!(shown.contains(&command), "{shown}");
+        assert!(shown.contains("the limit is too low"), "{shown}");
+    }
 
     /// A host that knows no profile and no template.
     struct KnowsNothing;
