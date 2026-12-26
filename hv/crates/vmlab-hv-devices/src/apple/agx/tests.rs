@@ -894,6 +894,15 @@ fn the_version_words_choose_the_interface_of_27_3_1() {
     assert!(asc.agx_function().unwrap().state().initialized);
     assert_eq!(kread32(&memory, read), wptr);
 
+    // A job of an interface whose jobs the model does not know stays where it
+    // is, and nothing of it is read as one of 13.5.
+    let pipe = ring_state(0);
+    kwrite(&memory, pipe + state::WRITE_PTR, &1u32.to_le_bytes());
+    send(&mut asc, EP_DOORBELL, 0x84 << MSG_SHIFT);
+    assert_eq!(kread32(&memory, pipe + state::READ_PTR), 0);
+    let state = asc.agx_function().unwrap().state();
+    assert!(state.queues.idle());
+
     // State words that lie apart are not what the model reads.
     let at = RUNTIME + table.pipes + 8;
     kwrite(&memory, at, &(ring_state(0) + 0x18).to_le_bytes());

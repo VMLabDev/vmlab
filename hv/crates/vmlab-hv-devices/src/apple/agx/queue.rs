@@ -978,6 +978,13 @@ impl Engine<'_> {
         if rptr == wptr {
             return;
         }
+        if !self.table.jobs {
+            // GD8: the message stays, and one line says why.
+            self.note(format!(
+                "a job on a pipe channel of type {kind} is not taken: the model does not know the jobs of this firmware interface"
+            ));
+            return;
+        }
         while rptr != wptr {
             let at = ring.ring + u64::from(rptr) * pipe::SIZE;
             match self.pipe_message(at) {

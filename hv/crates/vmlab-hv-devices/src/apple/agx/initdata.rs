@@ -60,6 +60,9 @@ pub struct Table {
     pub event_size: u64,
     /// The size of a device control message.
     pub device_control_size: u64,
+    /// Whether the model knows the pipe messages, the work queues and the
+    /// jobs of the interface (`queue.rs`).
+    pub jobs: bool,
     /// The types of the driver's messages on the doorbell endpoint: a
     /// channel's doorbell, the firmware control channel's and the halt,
     /// where they are known.
@@ -85,6 +88,7 @@ const G13_13_5: Table = Table {
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
     device_control_size: device_control::SIZE,
+    jobs: true,
     tx_doorbell: super::MSG_TX_DOORBELL,
     fwctl_doorbell: Some(super::MSG_FWCTL),
     halt: Some(super::MSG_HALT),
@@ -110,6 +114,9 @@ const G13_27_3: Table = Table {
     initialize: 0x15,
     event_size: 0x48,
     device_control_size: 0x40,
+    // The rings of the pipes have room for messages of 0x18 bytes, where 13.5
+    // has 0x30. No boot has brought one yet, so nothing says what is in it.
+    jobs: false,
     tx_doorbell: 0x84,
     fwctl_doorbell: None,
     halt: None,
