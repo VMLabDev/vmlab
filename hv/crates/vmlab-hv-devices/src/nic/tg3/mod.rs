@@ -31,7 +31,7 @@
 //! - Every register that the model gives no behaviour reads what was last
 //!   written, which makes each block's ENABLE bit read back as the driver
 //!   polls it. Those with behaviour: the MDIO command (`MAC_MI_COM`), done
-//!   at once; the NVRAM arbiter, which grants at once; `NVRAM_CFG1`, whose
+//!   at once; the NVRAM arbiter and the CPMU's mutex, which grant at once; `NVRAM_CFG1`, whose
 //!   vendor field names no part the driver knows, so it runs without NVRAM
 //!   and the device address comes from the tree; the core clock reset of
 //!   `GRC_MISC_CFG`; `GRC_LOCAL_CTRL`'s interrupt set and clear;
@@ -172,6 +172,10 @@ const GRC_LOCAL_CTRL: usize = 0x6808;
 const GRC_LCLCTRL_CLEARINT: u32 = 1 << 1;
 const GRC_LCLCTRL_SETINT: u32 = 1 << 2;
 const NVRAM_CFG1: usize = 0x7014;
+/// The CPMU's mutex: a request bit per agent, and the grant that answers it
+/// and that the agent clears by writing it (`TG3_CPMU_MUTEX_REQ` and `_GNT`).
+pub const CPMU_MUTEX_REQ: usize = 0x365c;
+pub const CPMU_MUTEX_GNT: usize = 0x3660;
 /// The RX CPU's breakpoint register, where the boot code says it waits in
 /// its service loop (`TG3_SBROM_IN_SERVICE_LOOP`), which the driver polls
 /// before it would patch a 57766's firmware.
@@ -706,6 +710,13 @@ impl Tg3 {
                 }
                 self.set(offset, grant);
             }
+            // No other agent asks for the mutex. macOS waits for the grant
+            // for 5 s at each reset (card #3277, stop G1702).
+            CPMU_MUTEX_REQ => {
+                self.set(offset, value);
+                self.set(CPMU_MUTEX_GNT, self.reg(CPMU_MUTEX_GNT) | value);
+            }
+            CPMU_MUTEX_GNT => self.set(offset, self.reg(offset) & !value),
             o if o >= 0x8000 => {}
             _ => self.set(offset, value),
         }

@@ -252,6 +252,12 @@ fn a_core_reset_runs_the_boot_code_and_the_nvram_is_absent() {
     assert_ne!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);
     nic.write(NVRAM_SWARB, 1 << 5);
     assert_eq!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);
+    // tg3_nvram_lock's kind for the CPMU: a request bit is granted at once
+    // and goes with a write of the grant (card #3277, G1702).
+    nic.write(CPMU_MUTEX_REQ, 1 << 12);
+    assert_eq!(nic.read(CPMU_MUTEX_GNT), 1 << 12);
+    nic.write(CPMU_MUTEX_GNT, 1 << 12);
+    assert_eq!(nic.read(CPMU_MUTEX_GNT), 0);
     // tg3_get_57780_nvram_info takes the default case: NO_NVRAM.
     assert_eq!(nic.read(0x7014) & 0x03c0_0003, 0x0300_0000);
     // tg3_validate_rxcpu_state: the boot code waits in its service loop.
