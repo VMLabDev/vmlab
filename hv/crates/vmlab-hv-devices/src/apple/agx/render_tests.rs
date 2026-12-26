@@ -12753,6 +12753,58 @@ fn a_render_in_parts_past_its_deadline_stops_after_its_first_part() {
     );
 }
 
+/// Card #3220 on a device: a job that the firmware stops runs no submission.
+/// A launch ends with `RenderError::Stopped` and a render in parts after its
+/// first part, both with nothing in guest RAM. With the word taken back the
+/// same launch runs.
+#[test]
+fn a_stopped_job_runs_no_further_submission() {
+    use super::cdm_tests::Stream;
+    use super::queue::{RenderError, Stop};
+    use std::sync::atomic::Ordering;
+    let stop = Stop::default();
+    let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+    let mut renderer =
+        VulkanRenderer::new(scene.memory.clone(), node()).with_import(ImportMode::Copy);
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.stop_by(stop.clone());
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([50, 1, 1], [16, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    stop.store(true, Ordering::SeqCst);
+    match renderer.run(&compute_job(), &mut users) {
+        Err(RenderError::Stopped(why)) => assert!(why.contains("the first submission"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
+    stop.store(false, Ordering::SeqCst);
+    renderer.run(&compute_job(), &mut users).unwrap();
+    assert_ne!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
+
+    let scene = raster_scene(false, 1, 63, (0, 0), 0.0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.stop_by(stop.clone());
+    renderer.set_render_part_pixels(Some(37));
+    let len = ((MORE - 1) * uat::PAGE) as usize;
+    let before = read(&scene, LINEAR, len);
+    stop.store(true, Ordering::SeqCst);
+    let (notes, ran) = run_kicks(&scene, &mut renderer, None);
+    assert!(!ran, "the stopped job completed: {notes:?}");
+    assert!(
+        read(&scene, LINEAR, len) == before,
+        "a stopped render wrote guest RAM"
+    );
+}
+
 /// GD32 on a device: with the deadline pinned to zero, a launch whose
 /// threads resume ([`a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission`])
 /// stops after its first submission with `RenderError::Late`: no

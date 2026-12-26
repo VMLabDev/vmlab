@@ -1977,7 +1977,8 @@ impl<'a> Dispatches<'a> {
         // GD32: no submission after the job's first past its deadline.
         // Card #3220: none, the first too, when the firmware halts.
         if self.job_submissions == 0 && !copies {
-            self.gpu.stop_checked("the first submission of the job's launches")?;
+            self.gpu
+                .stop_checked("the first submission of the job's launches")?;
         } else if !copies {
             self.gpu.deadline_checked(&format!(
                 "submission {} of the job's launches",
