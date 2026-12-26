@@ -17,7 +17,7 @@
 //! gives the thread the next one and waits for that. So the thread never waits
 //! for the lock while a job waits for the thread (stop G1164).
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -100,6 +100,15 @@ impl RenderThread {
             Ok(landed) => Some(landed),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => panic!("the render thread ended"),
+        }
+    }
+
+    /// Wait for the job in the air, `most` at most.
+    pub(super) fn wait_for(&self, most: Duration) -> Option<Landed> {
+        match self.landed.recv_timeout(most) {
+            Ok(landed) => Some(landed),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => panic!("the render thread ended"),
         }
     }
 
