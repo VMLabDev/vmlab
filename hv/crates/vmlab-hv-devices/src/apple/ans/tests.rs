@@ -2250,3 +2250,53 @@ fn a_snapshot_in_the_middle_of_the_io_restores_on_a_new_ans_and_a_reset_powers_i
     assert_eq!(rig.reg(UNKNOWN_CTRL), 0, "the chicken bit clear (card Z16)");
     assert_eq!(rig.reg(NVMMU_ASQ_TCB_BASE), 0);
 }
+
+/// Card #3260, stop G1510: MQES is the number that the tree says, and what
+/// it was where the tree says none. 64 is the size of Linux's `apple.c`.
+#[test]
+fn the_controller_offers_the_queue_entries_it_was_given() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.reg(0) & 0xffff, 2047, "MQES without a number");
+    rig.ans = rig.ans.with_queue_entries(None);
+    assert_eq!(rig.reg(0) & 0xffff, 2047);
+    let high = rig.reg(4);
+    rig.ans = rig.ans.with_queue_entries(Some(64));
+    assert_eq!(rig.reg(0) & 0xffff, 64, "the number itself");
+    assert_eq!(rig.reg(0) >> 16, 0x0f01, "the rest of CAP");
+    assert_eq!(rig.reg(4), high);
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    // A completion queue of 66 entries: invalid queue size, 1/02h.
+    let queue = |entries: u32| [1 | (entries - 1) << 16, 3, 0, 0, 0, 0];
+    rig.submit(0, 0, 0x05, 0, (IOCQ, 0), queue(66));
+    assert_eq!(
+        rig.complete(0, 2).map(|(_, status)| status & 0x7ff),
+        Some(0x102)
+    );
+    rig.io_queues(65);
+}
+
+/// Card #3260, stop G1511: the driver of 27.3.1 turns the linear queues on
+/// at 0x13c8 and never writes 0x24908 (a trace of our model). A snapshot
+/// keeps that.
+#[test]
+fn the_second_switch_turns_the_linear_queues_on() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.set(LINEAR_SQ_CTRL, 0);
+    let identify = |rig: &mut Rig| {
+        rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+        rig.complete(0, 2)
+    };
+    assert_eq!(identify(&mut rig), None, "both switches are off");
+    rig.set(COAST_GUARD, COAST_GUARD_EN);
+    assert_eq!(rig.reg(COAST_GUARD), COAST_GUARD_EN);
+    assert_eq!(rig.reg(LINEAR_SQ_CTRL), 0);
+    assert_eq!(identify(&mut rig), Some((0, 0)));
+    let saved = rig.ans.save_state().unwrap();
+    rig.ans.restore_state(&saved).unwrap();
+    assert_eq!(identify(&mut rig), Some((0, 0)), "after a restore");
+    rig.set(COAST_GUARD, 0);
+    assert_eq!(identify(&mut rig), None, "off again");
+}
