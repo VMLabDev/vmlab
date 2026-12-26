@@ -7,6 +7,7 @@ pub mod bootsplash;
 pub mod cmdline;
 pub mod container;
 pub mod firmware;
+pub mod gpu_ram;
 pub mod hostgpu;
 pub mod keepawake;
 pub mod process;

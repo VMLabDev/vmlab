@@ -4210,7 +4210,15 @@ m1n1, U-Boot and Linux.
   sendkeys`, `mouse-move`, `screenshot` and a viewer work there. The host
   needs a GPU with Vulkan 1.3: validation refuses a host with no render
   node, and vmlab-hv refuses one whose render node has no such Vulkan
-  device before the guest runs. What does not work: the setup of a fresh
+  device before the guest runs. The host GPU must also import the machine's
+  RAM (card #3272), as a udmabuf or by the host pointer. Validation reads
+  `/dev/udmabuf` and `udmabuf.size_limit_mb`, and only where they do not
+  take the RAM asks `vmlab-hv --probe-gpu-ram <render node>` whether the GPU
+  takes a host pointer. With neither, validation and the start refuse the
+  machine, naming the cause, the limit found, the size needed and the
+  commands; a GPU that cannot be asked is a warning, and vmlab-hv's own
+  import before the guest runs decides. A Linux guest runs on copies and
+  gets one warning per start. What does not work: the setup of a fresh
   system ends at its third screen, since the SEP model keeps no keys, so a
   user is made through the agent; a login takes about ten minutes; the
   wallpaper and the user's picture at the login window are not drawn; there
