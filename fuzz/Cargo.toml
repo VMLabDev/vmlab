@@ -12,6 +12,11 @@ flate2 = "1"
 libfuzzer-sys = "0.4"
 # The APFS reader (`apple_apfs`) hashes the nodes of a sealed volume.
 sha2 = "0.10"
+# The ciphers of an Apple Encrypted Archive (`apple_aea`).
+aes = "0.8"
+ctr = "0.9"
+hkdf = "0.12"
+hmac = "0.12"
 tempfile = "3"
 # The firmware stage of a Raspberry Pi (`raspi_stage`) is compiled by its path
 # from `vmlab-hv-firmware`, whose other modules pull in the device models; the
@@ -180,6 +185,13 @@ bench = false
 [[bin]]
 name = "apple_udif"
 path = "fuzz_targets/apple_udif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_aea"
+path = "fuzz_targets/apple_aea.rs"
 test = false
 doc = false
 bench = false
