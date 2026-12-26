@@ -260,8 +260,7 @@ impl Channel {
 
     /// The position at the count `now`, if no descriptor ends before.
     fn position_at(&self, now: u64) -> u64 {
-        let frames =
-            u128::from(now.saturating_sub(self.since)) * u128::from(self.rate) / COUNTS;
+        let frames = u128::from(now.saturating_sub(self.since)) * u128::from(self.rate) / COUNTS;
         self.anchor
             .saturating_add((frames as u64).saturating_mul(self.frame()))
     }
@@ -276,7 +275,7 @@ impl Channel {
     /// The end of the descriptor that plays.
     fn end(&self) -> Option<u64> {
         let first = self.descriptors.front()?;
-        Some(self.position - u64::from(self.done) + u64::from(first.length))
+        Some((self.position - u64::from(self.done)).saturating_add(u64::from(first.length)))
     }
 
     /// The count at which the descriptor that plays ends.
@@ -346,12 +345,8 @@ impl Channel {
         }
         if self.reports.len() < SLOTS {
             let time = at | COUNTER_TOP;
-            self.reports.push_back([
-                time as u32,
-                (time >> 32) as u32,
-                0,
-                first.flags & FLAG_ID,
-            ]);
+            self.reports
+                .push_back([time as u32, (time >> 32) as u32, 0, first.flags & FLAG_ID]);
             self.report_ring.put();
         } else {
             self.report_ring.fail();
@@ -366,7 +361,7 @@ impl Channel {
             || self
                 .played
                 .front()
-                .is_some_and(|old| old.from + old.length + KEPT_BYTES < self.position)
+                .is_some_and(|old| old.from.saturating_add(old.length + KEPT_BYTES) < self.position)
         {
             self.played.pop_front();
         }
@@ -476,12 +471,7 @@ fn port(offset: u64, base: u64) -> Option<usize> {
 impl Admac {
     /// The engine `name` on the machine's 24 MHz `counter`, with the memory
     /// that it reaches through its DART stream.
-    pub fn new(
-        name: impl Into<String>,
-        counter: Counter,
-        read: DmaRead,
-        write: DmaWrite,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, counter: Counter, read: DmaRead, write: DmaWrite) -> Self {
         Self {
             name: name.into(),
             state: State::power_on(),
@@ -518,7 +508,11 @@ impl Admac {
     pub fn poll(&mut self) -> Option<u64> {
         self.advance();
         self.drive();
-        self.state.channels.iter().filter_map(Channel::deadline).min()
+        self.state
+            .channels
+            .iter()
+            .filter_map(Channel::deadline)
+            .min()
     }
 
     /// The position of `channel` now, in bytes since the power-on, and
@@ -588,12 +582,13 @@ impl Admac {
         now
     }
 
+    fn pending(&self) -> bool {
+        let mut channels = self.state.channels.iter();
+        channels.any(|channel| channel.raises(OUTPUT))
+    }
+
     fn drive(&mut self) {
-        let level = self
-            .state
-            .channels
-            .iter()
-            .any(|channel| channel.raises(OUTPUT));
+        let level = self.pending();
         if let Some(irq) = &self.irq
             && level != self.level
         {
@@ -773,7 +768,8 @@ impl Snapshot for Admac {
             )));
         }
         self.state = state;
-        self.level = !self.level;
+        // The line may be at any level: drive it in any case.
+        self.level = !self.pending();
         self.drive();
         Ok(())
     }

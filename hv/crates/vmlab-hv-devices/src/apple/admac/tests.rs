@@ -161,7 +161,9 @@ impl Rig {
     fn sound(&self, channel: usize, from: u64, count: usize) -> (Vec<u64>, usize) {
         let mut bytes = vec![0xff; count * FRAME as usize];
         let missing = self.admac.read_sound(channel, from * FRAME, &mut bytes);
-        let frames = bytes.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+        let frames = bytes
+            .chunks(8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()));
         (frames.collect(), missing)
     }
 }
@@ -346,13 +348,18 @@ fn a_record_channel_writes_silence_into_its_buffer_and_nothing_past_it() {
     rig.at(15);
     rig.admac.poll();
     let frame = |rig: &Rig, n: u64| -> u64 {
-        rig.ram.read_obj(GuestAddress(PAGES[0] + n * FRAME)).unwrap()
+        rig.ram
+            .read_obj(GuestAddress(PAGES[0] + n * FRAME))
+            .unwrap()
     };
     assert_eq!([frame(&rig, 24), frame(&rig, 25)], [0, 25]);
     rig.at(20);
     assert_eq!(rig.read(RX_INTSTATE + 4 * OUTPUT as u64), 1);
     assert_eq!(rig.report(1).1, 3);
-    assert_eq!([frame(&rig, 9), frame(&rig, 29), frame(&rig, 30)], [9, 0, 30]);
+    assert_eq!(
+        [frame(&rig, 9), frame(&rig, 29), frame(&rig, 30)],
+        [9, 0, 30]
+    );
 }
 
 #[test]
