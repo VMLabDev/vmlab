@@ -29,6 +29,7 @@ mod lifecycle_tests;
 pub mod machine;
 mod machine_build;
 pub(crate) use machine_build::local_template;
+pub mod macos_network;
 pub mod mount_report;
 pub mod mount_retry;
 pub mod netservices;

@@ -128,6 +128,54 @@ from the user's restore image (see [Templates](guide_templates)), and a
 `j274` VM clones it.
 DOC
 
+  h3 "The network of a macos-m1 machine"
+
+  p <<'DOC'
+One `nic` gives the machine the wired port of the Mac mini, a Broadcom
+BCM57762 with the MAC of the `nic`, and macOS drives it with its own driver.
+A second `nic` is refused by `vmlab validate`. A Linux guest on
+`board = "j274"` has a USB network adapter in place of that port. vmlab
+decides by the profile: a machine that boots a macOS boot set has the port.
+DOC
+
+  code wcl { filename = "vmlab.wcl" source = <<'SRC'
+import <vmlab.wcl>
+
+lab "mac" {
+  segment "lan" {
+    subnet = "10.77.0.0/24"
+  }
+
+  vm "mac" {
+    template = "aarch64/macos"
+    arch = "aarch64"
+    nic {
+      segment = "lan"
+    }
+    share {
+      host = "./src"
+      guest = "/Users/Shared/src"
+    }
+  }
+}
+SRC
+  }
+
+  p <<'DOC'
+Each start has macOS look for new network hardware as soon as the agent
+answers, so a disk that was made without a network gets its network service
+and a DHCP lease with no step by hand. Name resolution, `https`, downloads
+and shared folders were tested on macOS 13.5, on a segment with no way to
+the internet. The network works again after a second start and after the
+restore of an offline snapshot; macOS on the M1 takes no online one. Shares
+mount over SMB: there is no virtio-fs on this machine.
+DOC
+
+  callout "macOS contacts Apple by itself" {
+    kind = :info
+    body = "macOS with an internet connection contacts Apple by itself, without a question to the user. The segment above has no `nat`, so the guest reaches the lab and nothing outside it; `nat = true` on the segment opens the way out."
+  }
+
   p <<'DOC'
 `windows-xp` and `windows-9x` name `agent_transport = "isa-serial"`: their
 guests have no virtio drivers, so the agent channel is a 16550 on COM1 and

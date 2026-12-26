@@ -827,6 +827,31 @@ fn the_removal_line_names_a_node_or_a_property_of_a_node() {
     );
 }
 
+/// Card #3277, stop G1701: the node of the Broadcom function gets the MAC
+/// of the NIC as 6 bytes, which is the size of a filled MAC property on a
+/// real Mac (sizes read with `ioreg` on a J293), whatever the size of the
+/// placeholder. The placeholder here is made up. Without a NIC it stays.
+#[test]
+fn the_node_of_the_broadcom_function_gets_the_mac_of_the_nic() {
+    const NODE: &str = "/arm-io/apcie/pci-bridge2/lan-1gb";
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    arm_io.children.retain(|node| node.name() != Some("apcie"));
+    arm_io.children.push(Node::new("apcie").with(
+        Node::new("pci-bridge2").with(Node::new("lan-1gb").bytes("local-mac-address", &[0; 11])),
+    ));
+    let mut with_nic = inputs();
+    with_nic.ethernet0 = Some([0x52, 0x54, 0, 1, 2, 3]);
+    let filled = fill(&tree, &with_nic).unwrap();
+    assert_eq!(
+        property(&filled.tree, NODE, "local-mac-address"),
+        [0x52, 0x54, 0, 1, 2, 3]
+    );
+    assert_eq!(inputs().ethernet0, None);
+    let filled = fill(&tree, &inputs()).unwrap();
+    assert_eq!(property(&filled.tree, NODE, "local-mac-address"), [0; 11]);
+}
+
 #[test]
 fn the_network_function_gives_ethernet0_and_a_tree_without_chosen_is_refused() {
     let mut tree = made_up_tree();
