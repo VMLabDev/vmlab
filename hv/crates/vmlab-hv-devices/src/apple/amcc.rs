@@ -131,7 +131,18 @@
 //!   trace shows a read after such a write, and no text says what a real
 //!   M1 answers. The words are part of the snapshot. A snapshot from
 //!   before this card has none and restores the reading.
-//! - The CTRR limits are not part of the range and stay 0 at reset (Q5).
+//! - The CTRR limits are not part of the range and stay 0 at reset (Q5),
+//!   but for a kernel under the page table monitor (below).
+//!
+//! **The limits of a boot under the page table monitor** (card #3258,
+//! G1453). The monitor of 27.3.1 reads the lower and the upper limit of
+//! each plane, before it writes any, and gives the CPU's own CTRR range
+//! those bounds: with limits of 0 that range is the first page of RAM and
+//! holds none of the monitor. So the boot stage sets them, as iBoot does on a real
+//! Mac, through [`Layout::with_region`]. m1n1 (T2, `hv/amcc.py`,
+//! `VirtualAMCC`) gives the rule: a limit counts pages of `page-size-shift`
+//! from the start of RAM, and the upper one names the last page of the
+//! range. The enable and the lock stay 0 for the guest to write.
 
 use std::collections::BTreeSet;
 
@@ -278,9 +289,11 @@ pub struct Layout {
     pub cache_status: Field,
     /// The counts of the ways that are on, which follow the enable.
     pub cache_counts: CacheCounts,
-    /// `amcc-ctrr-a`: `lower-limit-reg-offset` and `-mask` (no value).
+    /// `amcc-ctrr-a`: `lower-limit-reg-offset` and `-mask`. The value, which
+    /// the tree does not name, is that at reset: 0, or the boot stage's
+    /// ([`Layout::with_region`]).
     pub lower_limit: Field,
-    /// `upper-limit-reg-offset` and `-mask` (no value).
+    /// `upper-limit-reg-offset` and `-mask`, with a value as above.
     pub upper_limit: Field,
     /// `enable-reg-offset`, `-mask` and `-value`.
     pub enable: Field,
@@ -291,6 +304,17 @@ pub struct Layout {
     /// Words of each plane that hold these values at reset and keep what
     /// is written (card #2730). No property of the tree describes them.
     pub plane_words: PlaneWords,
+}
+
+impl Layout {
+    /// The layout whose limits hold, at each reset, the bytes from `start`
+    /// up to `end` of a RAM that starts at `ram`.
+    pub fn with_region(mut self, ram: u64, start: u64, end: u64) -> Self {
+        let page = |address: u64| ((address - ram) >> self.page_size_shift) as u32;
+        self.lower_limit.value = page(start);
+        self.upper_limit.value = page(end - 1);
+        self
+    }
 }
 
 /// The reading of a real M1 (J293, macOS 26.6 25G72, `ioreg`, 2026-12-17).
@@ -498,7 +522,14 @@ impl State {
     fn reset(layout: &Layout) -> Self {
         let planes = layout.plane_count as usize;
         Self {
-            planes: vec![Plane::default(); planes],
+            planes: vec![
+                Plane {
+                    lower: layout.lower_limit.value & layout.lower_limit.mask,
+                    upper: layout.upper_limit.value & layout.upper_limit.mask,
+                    ..Plane::default()
+                };
+                planes
+            ],
             broadcast: 0,
             plane_words: vec![layout.plane_words.words.to_vec(); planes],
             cache: vec![layout.cache_status.value & layout.cache_status.mask; planes],

@@ -98,6 +98,8 @@ use vmlab_hv_tcg_aarch64::gxf;
 
 use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, IbootMemory, PAGE, framebuffer_base, map};
 
+pub mod monitors;
+
 /// Where the layout starts: 16 MiB into RAM, as the m1n1 hypervisor starts
 /// its guest 16 MiB into its region (T2).
 pub const REGION: u64 = map::RAM + (16 << 20);

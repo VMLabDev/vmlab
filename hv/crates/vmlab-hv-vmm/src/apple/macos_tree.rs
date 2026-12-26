@@ -269,7 +269,8 @@ pub enum Source {
     SegmentNames,
     /// V3x: the two entries of `segment-ranges`, [`segment_ranges`].
     SegmentRanges,
-    /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
+    /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer. Nothing under the
+    /// monitors.
     StreamIdCount,
     /// V3ae: 1 as a 32-bit integer, where the machine has the GPU and so
     /// the segments of V3x.
@@ -297,7 +298,8 @@ pub enum Source {
     /// template that no row names.
     LoadedRegion(bool),
     /// V3y: the bytes of another property of the same node, by its name.
-    /// A node without that property gets nothing.
+    /// A node without that property gets nothing, and none does under the
+    /// monitors.
     Sibling(&'static str),
     /// V3aa: 1 as a 32-bit integer, on a coprocessor that every machine
     /// has and that runs when the boot hands over.
@@ -1049,6 +1051,28 @@ pub const FILLS: &[Fill] = &[
     // `running` as well it waits for a message of the coprocessor that no
     // text names, and panics. Ours, marked TR: the J293 was not read.
     row("V3ab", PMP_NUB, "pre-loaded", Always, Source::Running),
+    // V3ag: the rest of what iBoot leaves on that nub, on a boot under the
+    // monitors only (card #3258, stop G1458). The driver of the 27.3.1
+    // kernel refuses a coprocessor that is `pre-loaded` and no more, with
+    // and without its segments: iBoot must have loaded the firmware. With
+    // the segments and `running` it resumes the coprocessor, whose CPU is
+    // the machine's model. The names are those of V3z, and m1n1 names the
+    // segments among the properties of this nub (T2). Ours, marked TR.
+    row("V3ag", PMP_NUB, "running", Always, Source::Loaded(Iop::Pmp)),
+    row(
+        "V3ag",
+        PMP_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Pmp),
+    ),
+    row(
+        "V3ag",
+        PMP_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Pmp),
+    ),
     // V3ac: the nubs of the two display coprocessors as iBoot leaves
     // them (card #2804, YC7 of MC16). iBoot loads the DCP's firmware as it
     // loads the NVMe coprocessor's (T2: m1n1 reserves the DCP's firmware
@@ -1255,6 +1279,8 @@ pub enum Iop {
     Dcp,
     /// The second DCP, `dcpext` (V3ac).
     Dcpext,
+    /// The power manager's coprocessor (V3ag).
+    Pmp,
 }
 
 /// The memory that the boot stage keeps for a coprocessor that iBoot
@@ -1659,6 +1685,9 @@ pub struct Inputs<'a> {
     /// The memory of the firmware of the DCP and of the second DCP, in
     /// that order (V3ac); `None` where the machine has none.
     pub dcp_firmware: Option<[LoadedFirmware; 2]>,
+    /// The memory of the power manager's firmware, on a boot under the
+    /// monitors (V3ag).
+    pub pmp_firmware: Option<LoadedFirmware>,
     /// The identifier of the system volume on the machine's `apple_nvme`
     /// disk, read from the disk at each start and kept nowhere; `None`
     /// where the machine has no such disk or the disk has no container
@@ -1675,6 +1704,9 @@ pub struct Inputs<'a> {
     /// without one is headless, and the rows of [`REMOVALS`] of
     /// [`When::NoGpu`] apply to it (card #2859).
     pub gpu: bool,
+    /// Whether the kernel runs under the monitors, as one of macOS 27 does
+    /// (card #3258).
+    pub monitored: bool,
     /// The machine's vCPUs: CPU `n` of the machine is the tree's CPU of
     /// `cpu-id` `n`, and the row of [`When::CpuBeyondVcpus`] takes the
     /// CPUs at or above this count out (card #2886).
@@ -1691,6 +1723,7 @@ impl Inputs<'_> {
             Iop::Ans => self.ans_firmware,
             Iop::Dcp => self.dcp_firmware.map(|[dcp, _]| dcp),
             Iop::Dcpext => self.dcp_firmware.map(|[_, dcpext]| dcpext),
+            Iop::Pmp => self.pmp_firmware,
         }
     }
 }
@@ -1724,6 +1757,9 @@ pub enum When {
     /// node is `*`, each child of its parent whose `cpu-id` is the
     /// machine's vCPU count ([`Inputs::vcpus`]) or above (card #2886).
     CpuBeyondVcpus,
+    /// On a boot under the monitors ([`Inputs::monitored`]), a kernel of
+    /// macOS 27 (card #3258).
+    Monitored,
 }
 
 impl When {
@@ -1735,6 +1771,7 @@ impl When {
             // The fill takes only the CPUs at or above the count: a tree
             // that names no more CPUs than the machine has loses none.
             When::CpuBeyondVcpus => true,
+            When::Monitored => inputs.monitored,
         }
     }
 }
@@ -1753,6 +1790,13 @@ const AUDIO_REASON: &str = "the machine has no model of the audio DMA controller
      (G363). Each converter has a control node on its I2C bus and a data node below its I2S \
      cluster, and both go: with the data node alone gone the driver of the control node waits \
      for it without end and holds the registry busy";
+
+/// The reason of the four rows of the type C ports' PCIe (G1463, card
+/// #3258).
+const TYPE_C_PCIE_REASON: &str = "the machine has nothing behind the PCIe hosts of its type C \
+     ports, and no model of the 64 streams of their DARTs: the DART driver of macOS 27 holds \
+     them for DARTs of 16 streams and panics on the 64 of the tree, and the driver of the \
+     ports takes no other count (G1463)";
 
 /// The reason of the row of the CPUs that the machine lacks (MS5f, card
 /// #2886, S36 of `MS5-REPORT.md`).
@@ -1813,6 +1857,10 @@ const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, 
 /// the data nodes alone gone, five boots of five ended with the busy
 /// timeout of the registry, held by a converter's control node. The
 /// clusters stay and their drivers start as before.
+///
+/// The rows of [`When::Monitored`] are G1463 of card #3258: the PCIe hosts
+/// of the two type C ports and their DARTs go on a boot under the monitors.
+/// The 13.5 kernel keeps the four, with the fills of V3y.
 ///
 /// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
 /// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
@@ -1930,6 +1978,34 @@ pub const REMOVALS: &[Removal] = &[
         properties: &[],
         reason: AUDIO_REASON,
         when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec0",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec1",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dart-apciec0",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dart-apciec1",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
     },
     Removal {
         parent: "/cpus",
@@ -2333,7 +2409,14 @@ fn value(
             inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
             cstring(SEGMENT_NAMES)
         }
-        Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::StreamIdCount => {
+            // The driver of the 27.3.1 kernel takes the 64 of the file and
+            // no other count (card #3258, G1461).
+            if inputs.monitored {
+                return None;
+            }
+            STREAM_ID_COUNT.to_le_bytes().to_vec()
+        }
         Source::GpuLoaded => {
             inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
             1u32.to_le_bytes().to_vec()
@@ -2375,7 +2458,13 @@ fn value(
             let (base, length) = inputs.ans_firmware.map_or((0, 0), |f| f.region);
             (if size { length } else { base }).to_le_bytes().to_vec()
         }
-        Source::Sibling(name) => root.at(path)?.property(name)?.to_vec(),
+        Source::Sibling(name) => {
+            // The list goes with the count (V3y).
+            if inputs.monitored {
+                return None;
+            }
+            root.at(path)?.property(name)?.to_vec()
+        }
         Source::Running => 1u32.to_le_bytes().to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,

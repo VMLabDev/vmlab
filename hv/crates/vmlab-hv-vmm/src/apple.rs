@@ -1189,6 +1189,29 @@ pub fn dart_remaps(tree: &Node) -> Vec<(u64, usize)> {
     remaps
 }
 
+/// The size of an entry of a node's `filter-data-instance-0` (the form of
+/// m1n1's `src/dapf.c`).
+const FILTER_ENTRY: usize = 24;
+
+/// The slices of the address filter that PARAMS2 says for each node of
+/// [`map::IDLE_DART_FILTER_SLICES`]: the entries that `tree` has for the
+/// node, and at least the count of the table. The tree of 27.3.1 has one
+/// more for `dart-ane` than the 13.5 tree, and its page table monitor
+/// panics where the DART has fewer slices than entries (card #3258,
+/// G1460), as the 13.5 kernel does (card #2768).
+pub fn filter_slices(tree: &Node) -> Vec<(&'static str, u8)> {
+    map::IDLE_DART_FILTER_SLICES
+        .into_iter()
+        .map(|(name, least)| {
+            let entries = tree
+                .at(&format!("/arm-io/{name}"))
+                .and_then(|node| node.property("filter-data-instance-0"))
+                .map_or(0, |data| data.len() / FILTER_ENTRY);
+            (name, least.max(u8::try_from(entries).unwrap_or(u8::MAX)))
+        })
+        .collect()
+}
+
 /// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
 pub const SMKD_PAGES: u64 = 16;
 
@@ -1209,6 +1232,12 @@ pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 /// MC16): numbers of ours. The nubs have no region. No Apple firmware
 /// runs (KX2), so each is reserved and zeros.
 pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
+
+/// The pages of the code segment and the data segment of the power
+/// manager's firmware that the fills of V3ag name (card #3258, G1458), on
+/// a boot under the monitors only: numbers of ours. No Apple firmware runs
+/// (KX2), so each is reserved and zeros.
+pub const PMP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
@@ -1232,6 +1261,9 @@ pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 /// - the two segments of the DCP's firmware and then of the second DCP's
 ///   (V3ac), zeros and in no entry of `pmap-io-ranges`.
 ///
+/// Under the monitors ([`IbootMemory::under_monitors`]) the two segments
+/// of the power manager's firmware (V3ag) are below all of it.
+///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1253,6 +1285,9 @@ pub struct IbootMemory {
     /// The memory of the firmware of the DCP and of the second DCP (V3ac):
     /// two segments each, and no region.
     pub dcp_firmware: [macos_tree::LoadedFirmware; 2],
+    /// The memory of the power manager's firmware (V3ag): two segments and
+    /// no region, on a boot under the monitors only.
+    pub pmp_firmware: Option<macos_tree::LoadedFirmware>,
 }
 
 impl IbootMemory {
@@ -1309,7 +1344,28 @@ impl IbootMemory {
             gpu_firmware,
             ans_firmware: macos_tree::LoadedFirmware { code, data, region },
             dcp_firmware,
+            pmp_firmware: None,
         })
+    }
+
+    /// The layout of a boot under the monitors: the one of [`Self::of`]
+    /// with the power manager's firmware below it, so that no address of a
+    /// boot without monitors moves (card #3258, G1458).
+    pub fn under_monitors(ram: u64) -> Option<Self> {
+        let mut memory = Self::of(ram)?;
+        let pages: u64 = PMP_FIRMWARE_PAGES.iter().sum();
+        let code = memory.base.checked_sub(pages * PAGE)?;
+        if code < map::RAM {
+            return None;
+        }
+        let [code_size, data_size] = PMP_FIRMWARE_PAGES.map(|pages| pages * PAGE);
+        memory.base = code;
+        memory.pmp_firmware = Some(macos_tree::LoadedFirmware {
+            code: (code, code_size),
+            data: (code + code_size, data_size),
+            region: (0, 0),
+        });
+        Some(memory)
     }
 
     /// The GPU's regions as the fills of V3w name them on `/arm-io/sgx`:
@@ -2024,6 +2080,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             sep_firmware,
             device_tree,
             root_ramdisk,
+            monitors,
             cmdline,
             ..
         } => {
@@ -2040,6 +2097,15 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             ];
             if let Some(tree) = device_tree {
                 files.push(("device_tree", tree));
+            }
+            if let Some(monitors) = monitors {
+                files.push(("monitors sptm", &monitors.sptm));
+                files.push(("monitors txm", &monitors.txm));
+                if root_ramdisk.is_some() {
+                    return Err(invalid(
+                        "root_ramdisk is not built for a kernel with monitors (card #3258)",
+                    ));
+                }
             }
             // A RAM disk root (B6a) adds its argument to the command line.
             let cmdline = match root_ramdisk {
@@ -2926,7 +2992,10 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 /// interrupt, the boot remaps of the display's DARTs ([`dart_remaps`]),
 /// the PMP's device information from the tree's perf domains (card #2871,
 /// [`pmp_device_information`]) and the types of the ANS2's namespaces
-/// ([`namespace_types`]).
+/// ([`namespace_types`]), and the read-only region that the memory
+/// controller holds for a kernel under the page table monitor
+/// ([`kernel_collection::monitors::read_only`]), and the slices of the
+/// idle DARTs' address filters ([`filter_slices`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
@@ -2934,6 +3003,8 @@ type Staged = (
     Vec<(u64, usize)>,
     Vec<u8>,
     Vec<(u32, u32)>,
+    Option<(u64, u64)>,
+    Vec<(&'static str, u8)>,
 );
 
 /// The types of the ANS2's namespaces, each the number of a namespace and
@@ -3020,6 +3091,8 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
+                map::IDLE_DART_FILTER_SLICES.to_vec(),
             ))
         }
         Boot::AppleKernelCollection {
@@ -3028,6 +3101,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
             sep_firmware,
             device_tree,
             root_ramdisk,
+            monitors,
             cmdline,
             ..
         } => kernel_collection_images(
@@ -3040,6 +3114,9 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 root_ramdisk: root_ramdisk
                     .as_ref()
                     .map(|root| (root.image.as_path(), root.trust_cache.as_path())),
+                monitors: monitors
+                    .as_ref()
+                    .map(|monitors| (monitors.sptm.as_path(), monitors.txm.as_path())),
             },
             cmdline,
             kernel_collection::random_slide(),
@@ -3063,6 +3140,9 @@ struct BootSet<'a> {
     /// The RAM disk of a RAM disk root and its trust cache (B6a); without
     /// it the boot stage loads no RAM disk.
     root_ramdisk: Option<(&'a std::path::Path, &'a std::path::Path)>,
+    /// The page table monitor and the trusted execution monitor (card
+    /// #3258), for a kernel that runs under them.
+    monitors: Option<(&'a std::path::Path, &'a std::path::Path)>,
 }
 
 /// Fill `bytes` from the host's random source. Without one the bytes stay
@@ -3270,6 +3350,7 @@ fn kernel_collection_images(
         sep_firmware,
         device_tree,
         root_ramdisk,
+        monitors,
     } = files;
     let read = |name: &str,
                 path: &std::path::Path,
@@ -3281,6 +3362,31 @@ fn kernel_collection_images(
     let file = read_boot_file("kernelcache", kernelcache, MAX_MACHO)?;
     let kc = boot_set::kernel_collection(&file)
         .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
+    // The kernel file says whether it runs under the monitors (card #3258).
+    let monitored = kernel_collection::monitors::wants_monitors(&kc.image);
+    if monitored != monitors.is_some() {
+        return Err(invalid(format!(
+            "kernelcache {}: {}",
+            kernelcache.display(),
+            if monitored {
+                "this kernel runs under the page table monitor and the trusted execution \
+                 monitor, and the boot names no `monitors`"
+            } else {
+                "this kernel runs under no monitor, and the boot names `monitors`"
+            }
+        )));
+    }
+    let monitors = match monitors {
+        None => None,
+        Some((sptm, txm)) => {
+            let image = |name: &str, path: &std::path::Path| {
+                let file = read_boot_file(name, path, MAX_MACHO)?;
+                boot_set::monitor(&file)
+                    .map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
+            };
+            Some((image("monitors sptm", sptm)?, image("monitors txm", txm)?))
+        }
+    };
     // The trust cache region holds the trust cache of the root (B1): with
     // a RAM disk root the one of the RAM disk, and the one of the system
     // volume is not loaded.
@@ -3318,7 +3424,7 @@ fn kernel_collection_images(
     )?;
     let (adt, node_names) = match device_tree {
         Some(path) => {
-            let filled = user_tree(desc, path, seed)?;
+            let filled = user_tree(desc, path, monitored, seed)?;
             let names = macos_tree::address_names(&filled);
             (filled, names)
         }
@@ -3337,18 +3443,36 @@ fn kernel_collection_images(
         })
         .transpose()?;
     let remaps = dart_remaps(&adt);
+    let slices = filter_slices(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
     let namespaces = namespace_types(&adt);
-    let stage = kernel_collection::stage(
-        &kc.image,
-        &trust,
-        &sep,
-        &ramdisk,
-        &adt,
-        desc.memory_mib << 20,
-        cmdline,
-        slide,
-    )
+    let stage = match &monitors {
+        None => kernel_collection::stage(
+            &kc.image,
+            &trust,
+            &sep,
+            &ramdisk,
+            &adt,
+            desc.memory_mib << 20,
+            cmdline,
+            slide,
+        ),
+        Some((sptm, txm)) => {
+            let mut keys = [[0; kernel_collection::monitors::KEY]; 2];
+            keys.iter_mut().for_each(|key| seed(key));
+            kernel_collection::monitors::stage(
+                &kc.image,
+                sptm,
+                txm,
+                &trust,
+                &sep,
+                &adt,
+                desc.memory_mib << 20,
+                cmdline,
+                &keys,
+            )
+        }
+    }
     .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
     log::info!(
         "apple: the boot stage enters the kernel collection {} ({}, {} files, {} bytes{}) at \
@@ -3369,7 +3493,14 @@ fn kernel_collection_images(
     for (name, address, size) in &stage.memory_map {
         log::info!("apple: memory-map {name} at {address:#x}, {size:#x} bytes");
     }
-    crate::guest_trace::set_regions(kernel_collection::trace_regions(&kc.image, &stage));
+    crate::guest_trace::set_regions(if monitors.is_some() {
+        kernel_collection::monitors::trace_regions(&stage)
+    } else {
+        kernel_collection::trace_regions(&kc.image, &stage)
+    });
+    let read_only = monitors
+        .is_some()
+        .then(|| kernel_collection::monitors::read_only(&stage));
     Ok((
         Images {
             loads: stage.loads,
@@ -3383,6 +3514,8 @@ fn kernel_collection_images(
         remaps,
         device_info,
         namespaces,
+        read_only,
+        slices,
     ))
 }
 
@@ -3454,6 +3587,7 @@ fn boot_volume(
 fn user_tree(
     desc: &MachineDescription,
     path: &std::path::Path,
+    monitored: bool,
     seed: fn(&mut [u8]),
 ) -> Result<Node, VmmError> {
     let failed = |e: String| invalid(format!("device_tree {}: {e}", path.display()));
@@ -3464,8 +3598,12 @@ fn user_tree(
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
     let panic =
         panic_base(ram).ok_or_else(|| failed("RAM has no room for the panic region".into()))?;
-    let iboot = IbootMemory::of(ram)
-        .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
+    let iboot = if monitored {
+        IbootMemory::under_monitors(ram)
+    } else {
+        IbootMemory::of(ram)
+    }
+    .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
     let (pt_regions, io_ranges) = (iboot.pt_regions(), iboot.io_ranges());
     let gpu_regions = iboot.gpu_regions();
     let boot = boot_volume(desc);
@@ -3502,6 +3640,11 @@ fn user_tree(
         }
         None => None,
     };
+    if monitored {
+        log::warn!(
+            "apple: the tree says no loaded firmware for the two display coprocessors: their model speaks the interface of macOS 13.5 and not the one of this kernel, so the machine has no display (G1462)"
+        );
+    }
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -3521,12 +3664,17 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
-        // Both display coprocessors are on every machine of the path.
-        dcp_firmware: Some(iboot.dcp_firmware),
+        // Both display coprocessors are on every machine of the path. Their
+        // model speaks the interface of 13.5, and the driver of 27.3.1
+        // panics on a firmware whose interface is another (card #3258,
+        // G1462): under the monitors no firmware is loaded in them.
+        dcp_firmware: (!monitored).then_some(iboot.dcp_firmware),
+        pmp_firmware: iboot.pmp_firmware,
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         cryptex_ticket,
         gpu: has_agx(desc),
+        monitored,
         vcpus: desc.vcpus,
         seed,
     };
@@ -3732,6 +3880,7 @@ fn display_parts(
     remaps: &[(u64, usize)],
     lead: &Lead,
     unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
+    monitored: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
@@ -3828,7 +3977,8 @@ fn display_parts(
     }
     let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
-        .leading_with(lead.clone());
+        .leading_with(lead.clone())
+        .under_monitors(monitored);
     if let Some(fetch) = fetch {
         dcp = dcp.fetching_with(fetch);
     }
@@ -3860,7 +4010,7 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(aic, second, lead, iboot.is_some(), place, files)?;
+    second_dcp(aic, second, lead, iboot.is_some(), monitored, place, files)?;
     Ok((dcp, surfaces))
 }
 
@@ -3871,17 +4021,20 @@ fn display_parts(
 /// (`display_parts`, card #2757). Our own ADT of the m1n1 path does not
 /// name the coprocessor, so m1n1 and Linux find it only through a tree
 /// that does.
+#[allow(clippy::too_many_arguments)]
 fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
     bus: DisplayDma,
     lead: &Lead,
     handover: bool,
+    monitored: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
     let (dma, read) = (bus.write(), bus.read());
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
-        .leading_with(lead.clone());
+        .leading_with(lead.clone())
+        .under_monitors(monitored);
     if handover {
         dcpext = dcpext.running_at_handover();
     }
@@ -4442,7 +4595,19 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types) = images(desc)?;
+    let (
+        images,
+        node_names,
+        dock_irq,
+        remaps,
+        pmp_device_info,
+        namespace_types,
+        read_only,
+        filter_slices,
+    ) = images(desc)?;
+    // A kernel under the monitors, which is one of macOS 27, takes another
+    // form of the coprocessors' conversations (card #3258, G1457, G1459).
+    let monitored = read_only.is_some();
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4565,8 +4730,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The lock block of the memory controller that `/chosen/lock-regs`
     // describes (card #2684, V3p), at the aperture of the reading of a real
-    // M1.
-    let amcc = Arc::new(Mutex::new(AmccLock::new(amcc::M1)));
+    // M1. A kernel under the page table monitor finds the read-only region
+    // of the boot stage in it (card #3258, G1453).
+    let layout = read_only.map_or(amcc::M1, |(start, end)| {
+        amcc::M1.with_region(map::RAM, start, end)
+    });
+    let amcc = Arc::new(Mutex::new(AmccLock::new(layout)));
     let amcc_size = amcc.lock().size();
     place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
 
@@ -4838,6 +5007,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &remaps,
         &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &desc.apple_dcp_endpoints,
+        monitored,
         &mut place,
         &mut display_files,
     )?;
@@ -4888,10 +5058,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // Each DART of such a node says the lock of CONFIG (card
             // #2775): the kernel compares it with the lock of the filter,
             // and wants the DARTs of one node to agree.
-            if let Some((_, slices)) = map::IDLE_DART_FILTER_SLICES
-                .iter()
-                .find(|(node, _)| *node == name)
-            {
+            if let Some((_, slices)) = filter_slices.iter().find(|(node, _)| *node == name) {
                 dart.set_lock();
                 if n == 0 {
                     dart.set_filter_slices(*slices);
@@ -5108,7 +5275,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             agx::SGX_SIZE,
             Arc::new(Mutex::new(Sgx::with_fault(firmware.fault_register()))),
         )?;
-        let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions));
+        let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions))
+            .under_monitors(monitored);
         gpu.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)
         }));
@@ -5183,7 +5351,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         format!("apple/smc@{:x}", map::SMC),
         Smc::new(sram, map::SMC_SRAM, pmic.clone()),
         smc_dma,
-    );
+    )
+    .under_monitors(monitored);
     smc.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(&aic, map::SMC_IRQ + n)
     }));
@@ -5205,7 +5374,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             }),
             map::PMP_SRAM + pmp::INFO_PAGE,
             pmp_device_info,
-        );
+        )
+        .under_monitors(monitored);
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
         }));
@@ -5254,7 +5424,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         )
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
         .with_recorder(Some(ans::recorder::Recorder::from_env()))
-        .with_namespace_types(namespace_types);
+        .with_namespace_types(namespace_types)
+        .under_monitors(monitored);
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));

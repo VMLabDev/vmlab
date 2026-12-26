@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use vmlab_hv_firmware::apple::adt::Node;
 use vmlab_hv_firmware::apple::{adt, boot_set, testing, trust_cache};
 use vmlab_hv_proto::machine::{Boot, MachineDescription};
 
@@ -56,6 +57,7 @@ fn files(dir: &Path) -> super::super::BootSet<'static> {
         sep_firmware: leak("sep-firmware"),
         device_tree: None,
         root_ramdisk: None,
+        monitors: None,
     }
 }
 
@@ -522,7 +524,7 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq, _, device_info, _) =
+    let (images, names, irq, _, device_info, ..) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
@@ -1441,6 +1443,62 @@ fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
     assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
 }
 
+/// Card #3258, G1460: a DART with an address filter has as many slices as
+/// the tree of the boot set has entries for it, and never fewer than the
+/// table says.
+#[test]
+fn the_slices_of_a_filter_are_the_entries_of_the_tree() {
+    use super::super::filter_slices;
+    let tree =
+        |entries: usize| {
+            Node::new("device-tree").with(Node::new("arm-io").with(
+                Node::new("dart-ane").bytes("filter-data-instance-0", &vec![0; 24 * entries]),
+            ))
+        };
+    let of = |tree: &Node| {
+        let slices = filter_slices(tree);
+        assert_eq!(slices.len(), map::IDLE_DART_FILTER_SLICES.len());
+        slices
+            .iter()
+            .find(|(name, _)| *name == "dart-ane")
+            .unwrap()
+            .1
+    };
+    assert_eq!(of(&Node::new("device-tree")), 3);
+    assert_eq!(of(&tree(2)), 3);
+    assert_eq!(of(&tree(3)), 3);
+    assert_eq!(of(&tree(4)), 4);
+}
+
+/// Card #3258, G1458: a boot under the monitors keeps the power manager's
+/// firmware below the regions of the boot stage, and moves none of them.
+#[test]
+fn a_boot_under_the_monitors_keeps_the_power_managers_firmware_below() {
+    use super::super::IbootMemory;
+    let plain = IbootMemory::of(RAM).unwrap();
+    let monitored = IbootMemory::under_monitors(RAM).unwrap();
+    let pmp = monitored.pmp_firmware.unwrap();
+    assert_eq!(pmp.code, (plain.base - 3 * PAGE, PAGE));
+    assert_eq!(pmp.data, (plain.base - 2 * PAGE, 2 * PAGE));
+    assert_eq!(monitored.base, pmp.code.0);
+    assert_eq!(
+        IbootMemory {
+            base: plain.base,
+            pmp_firmware: None,
+            ..monitored.clone()
+        },
+        plain
+    );
+    // The bytes that the stage loads are those of the plain layout.
+    let bytes = |memory: &IbootMemory| memory.loads(RAM).remove(0);
+    let (at, all) = bytes(&monitored);
+    let (plain_at, rest) = bytes(&plain);
+    assert_eq!((at, plain_at), (monitored.base, plain.base));
+    let (low, high) = all.split_at(3 * PAGE as usize);
+    assert!(low.iter().all(|byte| *byte == 0));
+    assert!(high == rest);
+}
+
 /// Card #2804 (YC7 of MC16): under a macOS kernel collection the DCP runs
 /// when the boot hands over, and it reaches memory through the tables of
 /// its DART as they are at each access. The 13.5 kernel maps RTKit's
@@ -1883,4 +1941,237 @@ fn the_gpus_coprocessor_is_in_the_map_of_a_kernel_collection_without_a_declared_
     assert!(!super::super::has_gpu_coprocessor(&linux));
     assert!(map_of(&linux, "/arm-io/sgx").is_none());
     assert!(map_of(&linux, "/arm-io/gfx-asc").is_none());
+}
+
+/// A made-up Mach-O of the segments `names`, each a page filled with its
+/// number from `first` on and one more page of zeros, entered `entry`
+/// bytes past its base.
+fn made_up_image(first: u8, names: &[&str], entry: u64) -> macho::Image {
+    macho::Image {
+        filetype: 2,
+        segments: names
+            .iter()
+            .zip(first..)
+            .enumerate()
+            .map(|(index, (name, fill))| macho::Segment {
+                name: name.to_string(),
+                vmaddr: LINK + index as u64 * 2 * PAGE,
+                vmsize: 2 * PAGE,
+                bytes: vec![fill; PAGE as usize],
+            })
+            .collect(),
+        entry: LINK + entry,
+        entries: Vec::new(),
+    }
+}
+
+/// The made-up kernel, page table monitor and trusted execution monitor,
+/// with the segments of the real ones by name.
+fn monitored() -> [macho::Image; 3] {
+    [
+        made_up_image(
+            0x10,
+            &[
+                "__TEXT",
+                "__DATA_CONST",
+                "__DATA_SPTM",
+                "__TEXT_EXEC",
+                "__TEXT_BOOT_EXEC",
+                "__PRELINK_INFO",
+                "__DATA",
+                "__LINKEDIT",
+            ],
+            0x20010,
+        ),
+        made_up_image(
+            0x20,
+            &["__TEXT", "__TEXT_EXEC", "__LAST", "__DATA", "__LINKEDIT"],
+            0x9234,
+        ),
+        made_up_image(
+            0x30,
+            &[
+                "__TEXT",
+                "__TEXT_EXEC",
+                "__TEXT_BOOT_EXEC",
+                "__DATA",
+                "__LINKEDIT",
+            ],
+            0x10004,
+        ),
+    ]
+}
+
+/// Card #3258 (stop G1450): a kernel for the monitors is laid out as T2's
+/// loader does it, the tree names every range, and the first CPU enters the
+/// page table monitor.
+#[test]
+fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_first() {
+    use super::monitors::{self, KEY, KEY_NAMES};
+    let dir = tempfile::tempdir().unwrap();
+    let tree = super::super::tree(&description(dir.path(), "apple-m1"));
+    let [kernel, sptm, txm] = monitored();
+    assert!(monitors::wants_monitors(&kernel));
+    assert!(!monitors::wants_monitors(&sptm));
+    let keys = [[1; KEY], [2; KEY]];
+    let trust = testing::trust_cache_module(2, 4);
+    let sep = vec![0x5e; 0x5000];
+    let stage =
+        monitors::stage(&kernel, &sptm, &txm, &trust, &sep, &tree, RAM, "-v", &keys).unwrap();
+    let names: Vec<&str> = stage.memory_map.iter().map(|(name, ..)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "TXM-ro",
+            "TXM-rx",
+            "TXM-bx",
+            "TrustCache",
+            "BootKC-rx",
+            "BootKC-bx",
+            "BootKC-ro",
+            "BootKC-rs",
+            "DeviceTree",
+            "SPTM-ro",
+            "SPTM-rx",
+            "SPTM-rw",
+            "SPTM-le",
+            "CL4-dummypage",
+            "TXM-rw",
+            "TXM-le",
+            "BootKC-rw",
+            "BootKC-le",
+            "SEPFW",
+            "BootArgs",
+            "slide",
+            "TXM-entry",
+            "TXM-virt",
+            "BootKC-entry",
+            "BootKC-virt",
+            "SPTM-rm",
+            "CL4-entry",
+            "CL4-virt",
+            "CL4-rx",
+            "CL4-ro",
+            "CL4-rw",
+            "CL4-le",
+        ]
+    );
+    // The ranges follow each other on pages from 32 MiB into RAM on.
+    let mut at = monitors::REGION;
+    assert_eq!(at - super::super::map::RAM, 32 << 20);
+    for (name, start, size) in &stage.memory_map[..20] {
+        assert_eq!(*start, at, "{name}");
+        at += size.next_multiple_of(PAGE);
+    }
+    assert_eq!(stage.args.top_of_kernel_data, at);
+    // G1451: up to the tree no range ends inside a page, the trust cache
+    // too, whose module here has far less than one.
+    for pair in stage.memory_map[..13].windows(2) {
+        assert_eq!(pair[0].1 + pair[0].2, pair[1].1, "{}", pair[1].0);
+    }
+    let of = |name: &str| {
+        let (_, at, size) = stage.memory_map.iter().find(|m| m.0 == name).unwrap();
+        (*at, *size)
+    };
+    // Each range holds its segments: their bytes, then their zeros.
+    for (name, fill, segments) in [
+        ("BootKC-ro", 0x10, 2),
+        ("BootKC-rs", 0x12, 1),
+        ("BootKC-rx", 0x13, 1),
+        ("BootKC-bx", 0x14, 1),
+        ("BootKC-rw", 0x15, 2),
+        ("BootKC-le", 0x17, 1),
+        ("SPTM-ro", 0x20, 1),
+        ("SPTM-rx", 0x21, 1),
+        ("SPTM-rw", 0x22, 2),
+        ("SPTM-le", 0x24, 1),
+        ("TXM-ro", 0x30, 1),
+        ("TXM-rx", 0x31, 1),
+        ("TXM-bx", 0x32, 1),
+        ("TXM-rw", 0x33, 1),
+        ("TXM-le", 0x34, 1),
+    ] {
+        let (at, size) = of(name);
+        assert_eq!(size, segments * 2 * PAGE, "{name}");
+        let bytes = load(&stage, at);
+        for segment in 0..segments {
+            let from = (segment * 2 * PAGE) as usize;
+            assert_eq!(bytes[from], fill + segment as u8, "{name}");
+            assert_eq!(bytes[from + PAGE as usize], 0, "{name}");
+        }
+    }
+    assert_eq!(stage.entry, of("SPTM-ro").0 + 0x9234);
+    assert_eq!(of("SPTM-rm"), (of("SPTM-ro").0, 5 * 2 * PAGE));
+    // G1453: the memory controller holds the ranges up to the writable ones.
+    let (start, end) = monitors::read_only(&stage);
+    assert_eq!((start, end), (monitors::REGION, of("SPTM-rw").0));
+    // G1454: the names of the kernel that the J274 has no file for.
+    assert_eq!((of("CL4-entry"), of("CL4-virt")), ((0, 0), (0, 0)));
+    for name in ["CL4-rx", "CL4-ro"] {
+        assert_eq!(of(name), (of("DeviceTree").0, 0));
+    }
+    for name in ["CL4-rw", "CL4-le"] {
+        assert_eq!(of(name), (of("CL4-dummypage").0, 0));
+    }
+    assert_eq!(of("slide"), (super::super::map::RAM, 32 << 20));
+    assert_eq!(of("TXM-entry"), (0x10004, 0));
+    assert_eq!(of("BootKC-entry"), (0x20010, 0));
+    // The boot arguments are of revision 3 and name the tree.
+    let args = load(&stage, stage.boot_args);
+    assert_eq!(args, stage.args.encode_revision_3().unwrap());
+    assert_eq!(stage.args.virt_base, KVA_BASE);
+    assert_eq!(
+        stage.args.devtree - stage.args.virt_base,
+        of("DeviceTree").0 - stage.args.phys_base
+    );
+    let read = adt::decode_foreign(load(&stage, of("DeviceTree").0))
+        .unwrap()
+        .root;
+    let map = read.at("/chosen/memory-map").unwrap();
+    for (name, at, size) in &stage.memory_map {
+        let mut value = at.to_le_bytes().to_vec();
+        value.extend(size.to_le_bytes());
+        assert_eq!(map.property(name), Some(value.as_slice()), "{name}");
+    }
+    for (name, key) in KEY_NAMES.iter().zip(&keys) {
+        let node = read.at("/chosen/hibernation").unwrap();
+        assert_eq!(node.property(name), Some(key.as_slice()));
+    }
+    // No property of the local policy is written.
+    assert_eq!(
+        read.at("/chosen/asmb").map(|n| n.properties.len()),
+        tree.at("/chosen/asmb").map(|n| n.properties.len())
+    );
+    // The trace names code by its range, at both addresses.
+    let regions = monitors::trace_regions(&stage);
+    let code = regions.iter().find(|r| r.name == "BootKC-rx").unwrap();
+    assert_eq!(
+        code.start - KVA_BASE,
+        of("BootKC-rx").0 - stage.args.phys_base
+    );
+
+    // A file without a segment of the layout is refused by its name.
+    let mut cut = sptm.clone();
+    cut.segments.remove(1);
+    let error = monitors::stage(&kernel, &cut, &txm, &trust, &sep, &tree, RAM, "", &keys);
+    let error = error.unwrap_err();
+    assert!(
+        error.contains("page table monitor") && error.contains("__TEXT_EXEC"),
+        "{error}"
+    );
+}
+
+/// The kernel file decides (card #3258): a boot that names monitors for a
+/// kernel without them is refused, so the boot set of 13.5 keeps its stage.
+#[test]
+fn monitors_are_refused_for_a_kernel_that_runs_under_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let mut set = files(dir.path());
+    set.monitors = Some((set.kernelcache, set.kernelcache));
+    let error = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("runs under no monitor"), "{error}");
 }
