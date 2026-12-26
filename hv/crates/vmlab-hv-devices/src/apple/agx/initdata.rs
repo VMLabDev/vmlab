@@ -107,7 +107,7 @@ const G13_13_5: Table = Table {
 /// its own and 0x10 apart, where 13.5 names the state once. The space
 /// between the rings gives the size of a message.
 const G13_27_3: Table = Table {
-    // G1971: a page table monitor panics at any other, and says this one.
+    // G1971, TR: the page table monitor of this release takes no other.
     magic: 0x4b1d_0000_0000_0003,
     ver_info: None,
     fw_status: None,
