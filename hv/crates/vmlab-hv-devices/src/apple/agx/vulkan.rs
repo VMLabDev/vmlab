@@ -46,14 +46,16 @@
 //! fallback (`vulkan_kernels.rs`).
 //!
 //! The Vulkan objects are caches (GD7): the device, the import and the
-//! pipelines live as long as the renderer, the images and the table of a
-//! job only for the job. Nothing of them is in a snapshot.
+//! pipelines live as long as the renderer. What a job is done with waits for
+//! a later one within a limit ([`super::spares`]). Nothing of them is in a
+//! snapshot.
 //!
 //! Sources: the Vulkan 1.3 specification; `GZ1-REPORT.md` and its probe
 //! `measure/gz1/gz1probe.c` (ours) for the import; the Linux UAPI
 //! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::ops::Range;
@@ -81,6 +83,7 @@ use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
 use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
+use super::spares::{self, Spares};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, DeviceImage, DeviceImages, Found, TextureCache};
@@ -745,6 +748,39 @@ impl VulkanRenderer {
         }
     }
 
+    /// The buffers that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn spare_buffers(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        let spares = gpu.spare_buffers.borrow();
+        (spares.entries().count(), spares.taken)
+    }
+
+    /// Fill each buffer that waits for a job with `byte`.
+    #[cfg(test)]
+    pub(super) fn fill_spare_buffers(&mut self, byte: u8) {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        for (_, buffer, _) in gpu.spare_buffers.get_mut().entries() {
+            // SAFETY: the mapping holds as many bytes, and no command uses a
+            // buffer that waits.
+            unsafe { std::ptr::write_bytes(buffer.map, byte, buffer.bytes as usize) };
+        }
+    }
+
+    /// The bytes of a buffer as a job of `size` bytes takes it, which is given
+    /// back.
+    #[cfg(test)]
+    pub(super) fn taken_buffer(&mut self, size: u64, read_back: bool) -> Vec<u8> {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        // SAFETY: the mapping holds the bytes, and no command uses them.
+        unsafe {
+            let buffer = gpu.mapped_buffer(size, read_back).unwrap();
+            let bytes = std::slice::from_raw_parts(buffer.map, buffer.bytes as usize).to_vec();
+            gpu.free(&buffer);
+            bytes
+        }
+    }
+
     /// The time to build a kernel of `spirv` on the open device.
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
@@ -1046,6 +1082,7 @@ impl Renderer for VulkanRenderer {
                 gpu.drop_kept_images();
                 gpu.drop_kept_targets();
                 gpu.drop_kept_textures();
+                gpu.drop_spares();
             }
         }
     }
@@ -1948,11 +1985,15 @@ struct Window {
 }
 
 /// A buffer with its memory and, when host-visible, its mapping.
+#[derive(Clone, Copy)]
 struct Allocation {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     map: *mut u8,
     address: u64,
+    /// Its size, and whether the host reads it back.
+    bytes: u64,
+    read_back: bool,
 }
 
 /// The address table of a job (GD4) and the copies of GD4's fallback: the
@@ -3350,6 +3391,9 @@ pub struct Gpu {
     rows_pipeline: vk::Pipeline,
     /// The images of the textures kept between the fragment jobs (card #3169).
     kept_textures: DeviceImages<MadeImage>,
+    /// The buffers that no job uses, by their size and whether the host reads
+    /// them back (card #3455).
+    spare_buffers: RefCell<Spares<(u64, bool), Allocation>>,
     log: Arc<PageLog>,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
@@ -4314,6 +4358,10 @@ impl Gpu {
                 stays_from: STAYS_FROM_BYTES,
                 rows_pipeline: vk::Pipeline::null(),
                 kept_textures: DeviceImages::default(),
+                spare_buffers: RefCell::new(Spares::new(
+                    spares::MAX_SPARE_BUFFER_BYTES,
+                    spares::MAX_SPARES,
+                )),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
@@ -5336,7 +5384,29 @@ impl Gpu {
         unsafe { self.mapped_buffer(size, true) }
     }
 
+    /// The buffer of an earlier job, filled with zeros, or a new one. On a
+    /// refusal what waits for a job is given up, and the host asked again.
     unsafe fn mapped_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
+        let spare = spares::buffer_size(size);
+        let bytes = spare.unwrap_or(size);
+        // SAFETY: the function's contract, and no command uses a buffer that
+        // an earlier job gave back; its mapping holds `bytes`.
+        unsafe {
+            if spare.is_some() {
+                let had = self.spare_buffers.borrow_mut().take(&(bytes, read_back));
+                if let Some(had) = had {
+                    std::ptr::write_bytes(had.map, 0, bytes as usize);
+                    return Ok(had);
+                }
+            }
+            match self.new_buffer(bytes, read_back) {
+                Err(_) if self.drop_spares() => self.new_buffer(bytes, read_back),
+                made => made,
+            }
+        }
+    }
+
+    unsafe fn new_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -5366,6 +5436,8 @@ impl Gpu {
                 memory,
                 map: std::ptr::null_mut(),
                 address: 0,
+                bytes: size,
+                read_back,
             };
             let made = (|| -> VkResult<()> {
                 self.device
@@ -5381,7 +5453,7 @@ impl Gpu {
             match made {
                 Ok(()) => Ok(allocation),
                 Err(why) => {
-                    self.free(&allocation);
+                    self.destroy_buffer(&allocation);
                     Err(why)
                 }
             }
@@ -5404,7 +5476,34 @@ impl Gpu {
         }
     }
 
+    /// Give a buffer back, for a later job. No command uses it.
     unsafe fn free(&self, allocation: &Allocation) {
+        let (key, bytes) = ((allocation.bytes, allocation.read_back), allocation.bytes);
+        let gone = match spares::buffer_size(bytes) {
+            Some(size) if size == bytes => {
+                let mut spares = self.spare_buffers.borrow_mut();
+                spares.keep(key, *allocation, bytes)
+            }
+            _ => vec![*allocation],
+        };
+        for gone in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.destroy_buffer(gone) };
+        }
+    }
+
+    /// Destroy what waits for a later job: whether there was any.
+    unsafe fn drop_spares(&self) -> bool {
+        let buffers = self.spare_buffers.borrow_mut().clear();
+        for buffer in &buffers {
+            // SAFETY: the function's contract: no command uses what an earlier
+            // job gave back.
+            unsafe { self.destroy_buffer(buffer) };
+        }
+        !buffers.is_empty()
+    }
+
+    unsafe fn destroy_buffer(&self, allocation: &Allocation) {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -9154,8 +9253,8 @@ impl Gpu {
         unsafe {
             self.drop_kept_textures();
             self.drop_kept_targets();
+            self.drop_spares() || any
         }
-        any
     }
 
     /// A 2D image of `target`'s format, size, layers and samples, with its
@@ -11628,6 +11727,7 @@ impl Drop for Gpu {
             self.drop_kept_images();
             self.drop_kept_targets();
             self.drop_kept_textures();
+            self.drop_spares();
             for pipeline in self
                 .pipelines
                 .values()
