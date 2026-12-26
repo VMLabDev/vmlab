@@ -509,6 +509,17 @@ impl Hypervisor for VmlabHv {
         self.binary.display().to_string()
     }
 
+    fn gpu_ram(
+        &self,
+        machine: &crate::qemu::gpu_ram::Machine,
+        render: Result<crate::qemu::hostgpu::RenderPlan>,
+    ) -> crate::qemu::gpu_ram::Verdict {
+        use crate::qemu::gpu_ram::{Verdict, judge_on_host};
+        render.map_or(Verdict::Imports, |render| {
+            judge_on_host(machine, &self.binary, &render)
+        })
+    }
+
     fn guest_asset(&self, arch: &str) -> Result<GuestAsset> {
         crate::guest_asset::ensure_guest_asset(arch)
     }

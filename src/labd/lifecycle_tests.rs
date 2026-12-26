@@ -5652,6 +5652,54 @@ async fn a_macos_m1_vm_takes_the_pmp_clpc_name_from_the_host_config() {
     }
 }
 
+/// Card #3272: a host GPU that cannot import the machine's RAM stops macOS
+/// before anything is launched, by the reason, and a Linux guest is warned
+/// once per start, in the output of the start and not in the log alone.
+#[tokio::test]
+async fn a_gpu_that_cannot_import_the_ram_refuses_macos_and_warns_linux() {
+    use crate::qemu::gpu_ram::Verdict;
+    const MAC: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "macos-m1" board = "j274" disk = 10GiB gpu { mode = "agx" } }"#;
+    const ASAHI: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB gpu { mode = "agx" } }"#;
+    for (decl, verdict, refused, warnings) in [
+        (MAC, Verdict::Refused("the limit is 64 MiB".into()), true, 0),
+        (ASAHI, Verdict::Warned("the limit is 64 MiB".into()), false, 1),
+        (ASAHI, Verdict::Imports, false, 0),
+    ] {
+        let dirs = Dirs::new();
+        let (vm, hv) = vm(
+            &dirs,
+            decl,
+            Script {
+                gpu_ram: Some(verdict),
+                ..Script::healthy()
+            },
+        );
+        let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+        let lab = Arc::new(TestLab::new(events)) as Arc<dyn LabServices>;
+        let m: Arc<dyn Machine> = vm.clone();
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: crate::scripting::OutputSink = {
+            let said = said.clone();
+            Arc::new(move |line| said.lock().unwrap().push(line))
+        };
+        // A host without a GPU fails the Linux start later, for the lack of
+        // a render node: the warning is out by then.
+        let started = m.start(lab, Some(&sink)).await;
+        let limit = "the limit is 64 MiB";
+        if refused {
+            let error = format!("{:#}", started.unwrap_err());
+            assert!(error.contains(limit), "{error}");
+            assert!(hv.launched_clpc_names().is_empty(), "nothing is launched");
+        } else if let Err(error) = started {
+            assert!(!format!("{error:#}").contains(limit), "{error:#}");
+        }
+        let said = said.lock().unwrap();
+        let found = said.iter().filter(|line| line.contains(limit)).count();
+        assert_eq!(found, warnings, "{said:?}");
+        vm.stop(true).await.expect("stop");
+    }
+}
+
 /// A guest reset on vmlab-hv happens in place (PRD §22): the same process
 /// runs on, so to the lab it is one run — no second start, no exit, no second
 /// `ready` — but readiness drops while the guest reboots and comes back once

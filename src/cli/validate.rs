@@ -47,7 +47,39 @@ pub(crate) fn host_config(
     loaded.context("the host config is unreadable")
 }
 
+impl HostContext {
+    /// Whether the host GPU of `vm` imports its RAM (card #3272). A GPU that
+    /// does not resolve is refused by `check_host_gpu`.
+    fn gpu_ram(&self, vm: &crate::qemu::ResolvedVm) -> crate::qemu::gpu_ram::Verdict {
+        use crate::qemu::gpu_ram::{Machine, Verdict, judge_on_host};
+        let Some(machine) = Machine::of(vm) else {
+            return Verdict::Imports;
+        };
+        let render = crate::qemu::hostgpu::render_plan(
+            vm.gpu.as_ref(),
+            Some(&vm.arch),
+            &self.host,
+            &crate::qemu::hostgpu::Sysfs::host(),
+            &crate::paths::data_dir(),
+            crate::config::hypervisor::HypervisorKind::Vmlab,
+        );
+        let Ok(render) = render else {
+            return Verdict::Imports;
+        };
+        let binary = self.host.vmlab_hv.as_deref();
+        let binary = binary.unwrap_or(Path::new(crate::labd::hypervisor::vmlab_hv::BINARY));
+        judge_on_host(&machine, binary, &render)
+    }
+}
+
 impl ValidationContext for HostContext {
+    fn check_gpu_ram(&self, vm: &crate::qemu::ResolvedVm) -> Result<(), String> {
+        match self.gpu_ram(vm) {
+            crate::qemu::gpu_ram::Verdict::Refused(why) => Err(why),
+            _ => Ok(()),
+        }
+    }
+
     fn container_virtiofsd(&self) -> crate::labd::share_plan::HostVirtiofsd {
         crate::labd::share_plan::HostVirtiofsd::of(crate::qemu::virtiofsd::found().as_ref())
     }
@@ -206,6 +238,9 @@ pub fn cmd_validate() -> Result<()> {
     for warning in gpu_warnings(&file, |_| true) {
         eprintln!("WARNING: {warning}");
     }
+    for warning in gpu_ram_warnings(&file) {
+        eprintln!("WARNING: {warning}");
+    }
     for line in nocow_notes(&file) {
         println!("{line}");
     }
@@ -217,6 +252,22 @@ pub fn cmd_validate() -> Result<()> {
         file.lab.segments.len()
     );
     Ok(())
+}
+
+/// The warning of each VM whose GPU the host cannot give the machine's RAM
+/// (card #3272), or cannot say so. A start gives it from the lab daemon, so
+/// `up` does not say it here as well.
+fn gpu_ram_warnings(file: &crate::config::LabFile) -> Vec<String> {
+    let Ok(ctx) = HostContext::at(&file.root) else {
+        return Vec::new();
+    };
+    let vms = file.lab.vms.iter();
+    vms.filter_map(|vm| config::validate::vm_hardware(vm, &ctx)?.ok())
+        .filter_map(|hardware| match ctx.gpu_ram(&hardware) {
+            crate::qemu::gpu_ram::Verdict::Warned(why) => Some(why),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What `up` will do to each machine's disk directory on btrfs (PRD §7.1,

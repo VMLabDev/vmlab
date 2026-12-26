@@ -16,11 +16,13 @@ use vmlab_hv_vmm::{VmHandle, builder, control, diagnostics, vm::ExitReason};
 
 use crate::devices::DeviceSet;
 
-const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --probe";
+const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --probe\n       vmlab-hv --probe-gpu-ram <render node>";
 
 enum Invocation {
     Run(Args),
     Probe,
+    /// What a host GPU does with a pointer into guest RAM (card #3272).
+    ProbeGpuRam(PathBuf),
 }
 
 struct Args {
@@ -36,6 +38,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
     let mut control = None;
     let mut paused = false;
     let mut probe = false;
+    let mut probe_gpu_ram = None;
     let mut trace = None;
     let mut argv = argv;
     while let Some(arg) = argv.next() {
@@ -44,6 +47,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--control" => control = Some(next_value(&mut argv, &arg)?),
             "--paused" => paused = true,
             "--probe" => probe = true,
+            "--probe-gpu-ram" => probe_gpu_ram = Some(next_value(&mut argv, &arg)?),
             "--trace" => {
                 let spec = next_value(&mut argv, &arg)?;
                 let spec = spec.to_string_lossy();
@@ -59,11 +63,13 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    if probe {
-        if machine.is_some() || control.is_some() || paused || trace.is_some() {
-            return Err("--probe cannot be combined with machine arguments".into());
-        }
-        return Ok(Invocation::Probe);
+    if probe || probe_gpu_ram.is_some() {
+        let runs = machine.is_some() || control.is_some() || paused || trace.is_some();
+        return match (probe_gpu_ram, probe, runs) {
+            (None, _, false) => Ok(Invocation::Probe),
+            (Some(node), false, false) => Ok(Invocation::ProbeGpuRam(node)),
+            _ => Err("a probe cannot be combined with other arguments".into()),
+        };
     }
     Ok(Invocation::Run(Args {
         machine: machine.ok_or("missing --machine")?,
@@ -92,10 +98,17 @@ mod args_tests {
             vec!["--probe", "--machine", "unused"],
             vec!["--probe", "--control", "unused"],
             vec!["--probe", "--unknown"],
+            vec!["--probe-gpu-ram"],
+            vec!["--probe-gpu-ram", "/dev/dri/renderD128", "--probe"],
+            vec!["--probe-gpu-ram", "/dev/dri/renderD128", "--paused"],
             vec![],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }
+        assert!(matches!(
+            parse(&["--probe-gpu-ram", "/dev/dri/renderD128"]),
+            Ok(Invocation::ProbeGpuRam(node)) if node == Path::new("/dev/dri/renderD128")
+        ));
         assert!(matches!(
             parse(&[
                 "--machine",
@@ -209,19 +222,13 @@ fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Invocation::Run(args)) => args,
         Ok(Invocation::Probe) => {
-            return match vmlab_hv_vmm::host::probe() {
-                Ok(facts) => {
-                    println!(
-                        "{}",
-                        serde_json::to_string(&facts).expect("serialize host facts")
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    log::error!("host probe: {error}; exit_reason=startup_error exit_code=2");
-                    ExitCode::from(ProcessExitReason::StartupError.exit_code())
-                }
-            };
+            let facts = vmlab_hv_vmm::host::probe();
+            return print_facts(facts.map(|facts| serde_json::to_string(&facts)));
+        }
+        Ok(Invocation::ProbeGpuRam(node)) => {
+            use vmlab_hv_devices::apple::agx::vulkan::{Gpu, Node};
+            let facts = Gpu::probe_host_pointer(&Node::Render(node));
+            return print_facts(facts.map(|facts| serde_json::to_string(&facts)));
         }
         Err(message) => {
             log::error!("{message}\n{USAGE}; exit_reason=startup_error exit_code=2");
@@ -276,6 +283,20 @@ fn main() -> ExitCode {
         diagnostics::report::finish_report(report);
     }
     ExitCode::from(code)
+}
+
+/// Print the facts of a probe, or log why there are none.
+fn print_facts(facts: Result<serde_json::Result<String>, impl std::fmt::Display>) -> ExitCode {
+    match facts {
+        Ok(json) => {
+            println!("{}", json.expect("serialize host facts"));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            log::error!("host probe: {error}; exit_reason=startup_error exit_code=2");
+            ExitCode::from(ProcessExitReason::StartupError.exit_code())
+        }
+    }
 }
 
 fn read_machine(path: &PathBuf, control: &std::path::Path) -> Result<MachineDescription, String> {

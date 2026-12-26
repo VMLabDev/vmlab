@@ -63,12 +63,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use ash::vk;
-use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
+use vm_memory::{
+    FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress,
+};
 use vmlab_hv_agx::translate::{
     self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
     PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
 };
 use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
+use vmlab_hv_proto::host::GpuRamFacts;
+use vmlab_hv_proto::udmabuf::{self, Udmabuf};
 
 use super::background::{self, Background};
 use super::compute;
@@ -418,6 +422,8 @@ pub struct VulkanRenderer {
     memory: GuestMemory,
     node: Node,
     mode: ImportMode,
+    /// The host's udmabuf facts of a test; read at the open without them.
+    udmabuf: Option<Udmabuf>,
     program: Program,
     gpu: Option<Gpu>,
     /// The device that opens for the first job.
@@ -528,6 +534,7 @@ impl VulkanRenderer {
             memory,
             node,
             mode: ImportMode::Auto,
+            udmabuf: None,
             program: Program::Guest,
             gpu: None,
             opening: None,
@@ -645,6 +652,37 @@ impl VulkanRenderer {
     pub fn with_import(mut self, mode: ImportMode) -> Self {
         self.mode = mode;
         self
+    }
+
+    /// The host's udmabuf facts in place of those it reads, for a test.
+    #[cfg(test)]
+    pub(super) fn with_udmabuf(mut self, facts: Udmabuf) -> Self {
+        self.udmabuf = Some(facts);
+        self
+    }
+
+    fn udmabuf(&self) -> Udmabuf {
+        self.udmabuf.clone().unwrap_or_else(Udmabuf::read)
+    }
+
+    /// Open the device now and refuse a host GPU that reaches guest RAM by
+    /// copies alone (card #3272): macOS names more pages in a job than the
+    /// fallback of GD4 copies, so its login window never comes. The refusal
+    /// is one line, which a start quotes from the log.
+    pub fn open_with_imported_ram(&mut self) -> Result<(), String> {
+        let host = self.udmabuf();
+        let largest = self.memory.iter().map(|region| region.len()).max();
+        let gpu = self.open()?;
+        if !gpu.imported.contains(&Imported::Copy) {
+            return Ok(());
+        }
+        let fixes = udmabuf::fixes(&host.problems(largest.unwrap_or(0)));
+        Err(format!(
+            "{} cannot import the machine's RAM: {}. {}",
+            gpu.name,
+            gpu.import_failures.join("; "),
+            fixes.join(" ")
+        ))
     }
 
     /// One of the fixed programs, for a test.
@@ -858,7 +896,7 @@ impl VulkanRenderer {
         if self.gpu.is_none() {
             let opened = match self.opening.take() {
                 Some(opening) => opening.finish(),
-                None => Gpu::open(&self.node, &self.memory, self.mode),
+                None => Gpu::open(&self.node, &self.memory, self.mode, &self.udmabuf()),
             };
             match opened {
                 Ok(mut gpu) => {
@@ -980,7 +1018,8 @@ impl Renderer for VulkanRenderer {
             return;
         }
         let (node, memory, mode) = (self.node.clone(), self.memory.clone(), self.mode);
-        self.opening = Opening::start(move || Gpu::open(&node, &memory, mode));
+        let udmabuf = self.udmabuf();
+        self.opening = Opening::start(move || Gpu::open(&node, &memory, mode, &udmabuf));
     }
 
     fn reset(&mut self) {
@@ -3232,6 +3271,8 @@ pub struct Gpu {
     fence: vk::Fence,
     name: String,
     imported: Vec<Imported>,
+    /// Why each way that was tried imported a region not.
+    import_failures: Vec<String>,
     windows: Vec<Window>,
     memories: Vec<vk::DeviceMemory>,
     vert: vk::ShaderModule,
@@ -4075,7 +4116,12 @@ impl Gpu {
     }
 
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
-    pub fn open(node: &Node, memory: &GuestMemory, mode: ImportMode) -> VkResult<Self> {
+    pub fn open(
+        node: &Node,
+        memory: &GuestMemory,
+        mode: ImportMode,
+        udmabuf: &Udmabuf,
+    ) -> VkResult<Self> {
         #[cfg(test)]
         test_drivers::pin(node)?;
         // SAFETY: the loader is called with structures ash builds and with
@@ -4083,7 +4129,7 @@ impl Gpu {
         // or by Drop.
         unsafe {
             let (entry, instance) = Self::instance()?;
-            Self::device(entry, instance, node, memory, mode)
+            Self::device(entry, instance, node, memory, (mode, udmabuf))
         }
     }
 
@@ -4109,28 +4155,36 @@ impl Gpu {
         }
     }
 
-    /// Whether the renderer can open the device of `node`, before a machine
-    /// runs (card #3019): the device is there and has what GH1 and GH2 ask.
-    /// Nothing of the guest is touched, and the device is closed again.
-    pub fn check(node: &Node) -> VkResult<()> {
-        // SAFETY: handles of this instance; the instance is destroyed on
-        // failure, and otherwise neither it nor its entry is dropped.
-        unsafe {
-            let (entry, instance) = Self::instance()?;
-            match Self::select(&instance, node) {
-                Ok(selected) => {
-                    selected.device.destroy_device(None);
-                    // The drivers stay loaded for the open that follows: to
-                    // unload one under its own threads can crash (#2322).
-                    std::mem::forget((entry, instance));
-                    Ok(())
-                }
-                Err(why) => {
-                    instance.destroy_instance(None);
-                    Err(why)
-                }
+    /// Whether the device of `node` imports a pointer into guest RAM, tried
+    /// on a small memfd (card #3272): with no machine, for a user who asks
+    /// before a start. Where a driver takes a mapping of a memfd at all, it
+    /// takes one of any size.
+    pub fn probe_host_pointer(node: &Node) -> VkResult<GpuRamFacts> {
+        const BYTES: usize = 2 << 20;
+        // SAFETY: memfd_create with a NUL-terminated name; the descriptor
+        // is owned by the File from here.
+        let file = unsafe {
+            let fd = libc::memfd_create(c"vmlab-gpu-ram".as_ptr(), libc::MFD_CLOEXEC);
+            if fd < 0 {
+                return Err(format!("memfd_create: {}", std::io::Error::last_os_error()));
             }
-        }
+            std::fs::File::from_raw_fd(fd)
+        };
+        file.set_len(BYTES as u64)
+            .map_err(|e| format!("sizing the memfd: {e}"))?;
+        let ranges = [(GuestAddress(0), BYTES, Some(FileOffset::new(file, 0)))];
+        let memory = GuestMemory::from_ranges_with_files(ranges)
+            .map_err(|e| format!("mapping the memfd: {e}"))?;
+        let gpu = Self::open(node, &memory, ImportMode::HostPointer, &Udmabuf::read())?;
+        let facts = GpuRamFacts {
+            device: gpu.name.clone(),
+            host_pointer: gpu.imported == [Imported::HostPointer],
+            why: gpu.import_failures.first().cloned(),
+        };
+        // To unload a driver under its own threads can crash (#2322), and
+        // the process ends after this.
+        std::mem::forget(gpu);
+        Ok(facts)
     }
 
     /// The device on `instance`, which this owns from here: on an error
@@ -4140,7 +4194,7 @@ impl Gpu {
         instance: ash::Instance,
         node: &Node,
         memory: &GuestMemory,
-        mode: ImportMode,
+        (mode, udmabuf): (ImportMode, &Udmabuf),
     ) -> VkResult<Self> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -4195,6 +4249,7 @@ impl Gpu {
                 device,
                 name,
                 imported: Vec::new(),
+                import_failures: Vec::new(),
                 windows: Vec::new(),
                 memories: Vec::new(),
                 vert: vk::ShaderModule::null(),
@@ -4273,7 +4328,8 @@ impl Gpu {
                     .map_err(vkerr("vkCreateFence"))?;
                 gpu.timestamps(family)?;
                 gpu.shaders()?;
-                gpu.import(memory, mode, dmabuf, host_pointer, host_align, window);
+                let udmabuf = dmabuf.then_some(udmabuf);
+                gpu.import(memory, mode, udmabuf, host_pointer, host_align, window);
                 gpu.first_submission_ns = gpu.empty_submission()?;
                 Ok(())
             })();
@@ -4989,7 +5045,7 @@ impl Gpu {
         &mut self,
         memory: &GuestMemory,
         mode: ImportMode,
-        dmabuf: bool,
+        udmabuf: Option<&Udmabuf>,
         host_pointer: bool,
         host_align: u64,
         window: u64,
@@ -4998,20 +5054,34 @@ impl Gpu {
             let guest = region.start_addr().0;
             let size = region.len();
             let mut how = Imported::Copy;
-            if mode == ImportMode::Auto && dmabuf {
-                // SAFETY: the region is of guest RAM, which outlives the
-                // renderer.
-                match unsafe { self.import_udmabuf(region, window) } {
-                    Ok(()) => how = Imported::Udmabuf,
-                    Err(why) => log::info!("apple/agx: RAM at {guest:#x} by udmabuf: {why}"),
+            let mut failed = Vec::new();
+            if mode == ImportMode::Auto {
+                match udmabuf {
+                    // SAFETY: the region is of guest RAM, which outlives
+                    // the renderer.
+                    Some(host) => match unsafe { self.import_udmabuf(region, host, window) } {
+                        Ok(()) => how = Imported::Udmabuf,
+                        Err(why) => failed.push(format!("by udmabuf: {why}")),
+                    },
+                    None => failed.push("by udmabuf: the device imports no dma-buf".into()),
                 }
             }
-            if how == Imported::Copy && mode != ImportMode::Copy && host_pointer {
-                // SAFETY: as above.
-                match unsafe { self.import_host(region, host_align, window) } {
-                    Ok(()) => how = Imported::HostPointer,
-                    Err(why) => log::info!("apple/agx: RAM at {guest:#x} by host pointer: {why}"),
+            if how == Imported::Copy && mode != ImportMode::Copy {
+                if host_pointer {
+                    // SAFETY: as above.
+                    match unsafe { self.import_host(region, host_align, window) } {
+                        Ok(()) => how = Imported::HostPointer,
+                        Err(why) => failed.push(format!("by host pointer: {why}")),
+                    }
+                } else {
+                    failed.push("by host pointer: the device imports none".into());
                 }
+            }
+            for why in &failed {
+                log::info!("apple/agx: RAM at {guest:#x} {why}");
+            }
+            if how == Imported::Copy {
+                self.import_failures.extend(failed);
             }
             log::debug!("apple/agx: RAM at {guest:#x}, {size:#x} bytes: {how:?}");
             self.imported.push(how);
@@ -5112,12 +5182,22 @@ impl Gpu {
         vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS)
     }
 
-    unsafe fn import_udmabuf(&mut self, region: &crate::GuestRegion, window: u64) -> VkResult<()> {
+    unsafe fn import_udmabuf(
+        &mut self,
+        region: &crate::GuestRegion,
+        host: &Udmabuf,
+        window: u64,
+    ) -> VkResult<()> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
             let file = region.file_offset().ok_or("the region has no memfd")?;
             let size = region.len();
+            // The ioctl answers `Invalid argument` for more than the limit.
+            let problems = host.problems(size);
+            if !problems.is_empty() {
+                return Err(udmabuf::causes(&problems));
+            }
             let fd = udmabuf(file.file().as_raw_fd(), file.start(), size)?;
             let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
             let api = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);
