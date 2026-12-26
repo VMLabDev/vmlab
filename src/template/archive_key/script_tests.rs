@@ -226,7 +226,7 @@ impl Mac {
         let host = HostConfig::parse(&std::fs::read_to_string(&path).unwrap(), name).unwrap();
         assert_eq!(host.apple.image_keys.len(), 2);
         let keys = Keys {
-            release: RELEASE,
+            release: Version::V27_3_1,
             host: &host.apple,
         };
         let [system, os] = &self.archives;
