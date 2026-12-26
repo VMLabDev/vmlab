@@ -863,13 +863,17 @@ fn k6_a_loop_of_stores_into_data_keeps_its_blocks_with_the_jit_on() {
 }
 
 /// macos-m1 card #3218: a data page 65,536 pages after a page of code has the
-/// same bit in the filter of the pages of code. Its first store fills the write
-/// table all the same, and the others hit.
+/// same bit in the filter of the pages of code. The load brings the page into
+/// the TLB of the CPU, so that the first store finds it there. That store fills
+/// the write table all the same, and the others hit.
 #[test]
 fn a_store_into_a_page_that_shares_a_filter_bit_with_code_fills_its_entry() {
     const FILTER: u64 = 1 << (16 + 12);
-    // str x1, [x0], #8 ; subs x1, x1, #1 ; b.ne -8
-    let mut cpu = flat_of(FILTER as usize + 0x1000, &[0xf800_8401, 0xf100_0421, 0x54ff_ffc1]);
+    // ldr x2, [x0] ; str x1, [x0], #8 ; subs x1, x1, #1 ; b.ne -8
+    let mut cpu = flat_of(
+        FILTER as usize + 0x1000,
+        &[ldr(2, 0), 0xf800_8401, 0xf100_0421, 0x54ff_ffc1],
+    );
     cpu.state.set_x(0, RAM + FILTER);
     cpu.state.set_x(1, 100);
     assert!(matches!(cpu.run(u64::MAX), Stop::Hypercall { .. }));
@@ -878,7 +882,7 @@ fn a_store_into_a_page_that_shares_a_filter_bit_with_code_fills_its_entry() {
     cpu.memory.read(RAM + FILTER + 99 * 8, &mut bytes).unwrap();
     assert_eq!(u64::from_le_bytes(bytes), 1);
     let counts = cpu.jit_counts();
-    assert_eq!((counts.tlb_accesses, counts.tlb_misses), (100, 1));
+    assert_eq!((counts.tlb_accesses, counts.tlb_misses), (101, 2));
 }
 
 /// H7a and H7b at 14 bits (phase-aarch64-v8x K3, card Y7): on `vmlab-v8.5`
