@@ -2016,8 +2016,19 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
     let keys = [[1; KEY], [2; KEY]];
     let trust = testing::trust_cache_module(2, 4);
     let sep = vec![0x5e; 0x5000];
-    let stage =
-        monitors::stage(&kernel, &sptm, &txm, &trust, &sep, &tree, RAM, "-v", &keys).unwrap();
+    let stage = monitors::stage(
+        &kernel,
+        &sptm,
+        &txm,
+        &trust,
+        &sep,
+        &[],
+        &tree,
+        RAM,
+        "-v",
+        &keys,
+    )
+    .unwrap();
     let names: Vec<&str> = stage.memory_map.iter().map(|(name, ..)| *name).collect();
     assert_eq!(
         names,
@@ -2153,12 +2164,53 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
     // A file without a segment of the layout is refused by its name.
     let mut cut = sptm.clone();
     cut.segments.remove(1);
-    let error = monitors::stage(&kernel, &cut, &txm, &trust, &sep, &tree, RAM, "", &keys);
+    let error = monitors::stage(
+        &kernel,
+        &cut,
+        &txm,
+        &trust,
+        &sep,
+        &[],
+        &tree,
+        RAM,
+        "",
+        &keys,
+    );
     let error = error.unwrap_err();
     assert!(
         error.contains("page table monitor") && error.contains("__TEXT_EXEC"),
         "{error}"
     );
+}
+
+/// Card #3267: a RAM disk root of a kernel with monitors is a range of its own
+/// before the boot arguments, and nothing else of the layout has another name.
+#[test]
+fn a_ram_disk_root_under_the_monitors_lies_before_the_boot_arguments() {
+    use super::monitors::{self, KEY};
+    let dir = tempfile::tempdir().unwrap();
+    let tree = super::super::tree(&description(dir.path(), "apple-m1"));
+    let [kernel, sptm, txm] = monitored();
+    let keys = [[1; KEY], [2; KEY]];
+    let trust = testing::trust_cache_module(2, 4);
+    let sep = vec![0x5e; 0x5000];
+    let names = |ramdisk: &[u8]| -> Vec<(&'static str, u64)> {
+        let stage = monitors::stage(
+            &kernel, &sptm, &txm, &trust, &sep, ramdisk, &tree, RAM, "-v", &keys,
+        );
+        let map = stage.unwrap().memory_map;
+        map.iter().map(|(name, _, size)| (*name, *size)).collect()
+    };
+    let without = names(&[]);
+    let mut with = names(&[7; 0x6000]);
+    let at = with
+        .iter()
+        .position(|(name, _)| *name == RAMDISK)
+        .expect("the RAM disk has a range");
+    assert_eq!((with[at - 1].0, with[at + 1].0), ("SEPFW", "BootArgs"));
+    assert!(with.remove(at).1 >= 0x6000);
+    let only = |list: &[(&'static str, u64)]| list.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+    assert_eq!(only(&with), only(&without));
 }
 
 /// The kernel file decides (card #3258): a boot that names monitors for a

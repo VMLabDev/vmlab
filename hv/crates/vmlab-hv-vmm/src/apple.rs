@@ -2102,11 +2102,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             if let Some(monitors) = monitors {
                 files.push(("monitors sptm", &monitors.sptm));
                 files.push(("monitors txm", &monitors.txm));
-                if root_ramdisk.is_some() {
-                    return Err(invalid(
-                        "root_ramdisk is not built for a kernel with monitors (card #3258)",
-                    ));
-                }
             }
             // A RAM disk root (B6a) adds its argument to the command line.
             let cmdline = match root_ramdisk {
@@ -3481,6 +3476,7 @@ fn kernel_collection_images(
                 txm,
                 &trust,
                 &sep,
+                &ramdisk,
                 &adt,
                 desc.memory_mib << 20,
                 cmdline,
