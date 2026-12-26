@@ -1893,3 +1893,31 @@ fn the_counter_alias_reads_the_machine_counter_with_the_virtual_offset() {
     // Not a register of the CPU of the bring-up.
     assert_eq!(cores(1).mrs(0, CNTVCT_ALIAS), None);
 }
+
+/// The registers that the page table monitor of 27.3.1 writes at its
+/// guarded level (card #3258, G1452): each keeps what was written, on both
+/// core types.
+#[test]
+fn the_registers_of_the_page_table_monitor_keep_what_is_written() {
+    use vmlab_hv_tcg_aarch64::sysreg::encoding;
+    let line = Arc::new(Line::default());
+    let fiq = || Arc::new(CoreFiq::new(line.clone()));
+    let m1 = Cores::with_model(
+        Model::AppleM1,
+        (0..5).map(|_| fiq()).collect(),
+        Arc::new(|| 0),
+    );
+    let mut state = State::reset_at_el2(0x8_0000_4000, model(0));
+    state.gxf.guarded = true;
+    for (op1, crm, op2) in [(6, 8, 5), (1, 8, 2), (6, 15, 1)] {
+        let register = encoding(3, op1, 15, crm, op2);
+        for id in [0, 4] {
+            assert!(m1.has_row(id, register), "{}", encoding_name(register));
+            m1.register(id, &state, register, Some(0x51 + id as u64));
+            assert_eq!(
+                m1.register(id, &state, register, None),
+                Some(0x51 + id as u64)
+            );
+        }
+    }
+}

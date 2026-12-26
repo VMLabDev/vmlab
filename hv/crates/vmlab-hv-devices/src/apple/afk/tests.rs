@@ -178,16 +178,27 @@ fn rd32(memory: &Memory, at: u64) -> u32 {
 }
 
 /// A ring as the AP holds it (`struct afk_ringbuffer`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Ring {
     /// The bus address of its header.
     header: u64,
     bufsz: u32,
+    layout: RingLayout,
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self {
+            header: 0,
+            bufsz: 0,
+            layout: RingLayout::BLOCKS,
+        }
+    }
 }
 
 impl Ring {
     fn data(&self) -> u64 {
-        self.header + RING_HEADER
+        self.header + self.layout.header()
     }
 }
 
@@ -218,6 +229,7 @@ struct Endpoint {
 struct Ap {
     asc: Asc,
     memory: Memory,
+    layout: RingLayout,
 }
 
 impl Ap {
@@ -234,7 +246,23 @@ impl Ap {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x30_0000]));
         let mut asc = dcp_with(&memory, display);
         boot_rtkit(&mut asc);
-        Self { asc, memory }
+        Self {
+            asc,
+            memory,
+            layout: RingLayout::BLOCKS,
+        }
+    }
+
+    /// The AP of a kernel under the monitors (card #3258).
+    fn under_monitors() -> Self {
+        let memory: Memory = Arc::new(Mutex::new(vec![0; 0x30_0000]));
+        let mut asc = dcp_with(&memory, true).under_monitors(true);
+        boot_rtkit(&mut asc);
+        Self {
+            asc,
+            memory,
+            layout: RingLayout::LINES,
+        }
     }
 
     /// The AP of a DCP with the endpoints of `unserved` (card YC4), each
@@ -245,7 +273,11 @@ impl Ap {
         let mut apps = DCP_ENDPOINTS.to_vec();
         apps.extend(unserved.iter().map(|ep| ep.number()));
         boot_rtkit_with(&mut asc, &apps);
-        Self { asc, memory }
+        Self {
+            asc,
+            memory,
+            layout: RingLayout::BLOCKS,
+        }
     }
 
     fn endpoint(ep: u8) -> Endpoint {
@@ -302,8 +334,16 @@ impl Ap {
                     assert!(base + size <= BUFFER_SIZE);
                     let header = e.buffer + base;
                     let bufsz = rd32(&self.memory, header);
-                    assert_eq!(u64::from(bufsz) + RING_HEADER, size, "afk_init_rxtx");
-                    let ring = Ring { header, bufsz };
+                    assert_eq!(
+                        u64::from(bufsz) + self.layout.header(),
+                        size,
+                        "afk_init_rxtx"
+                    );
+                    let ring = Ring {
+                        header,
+                        bufsz,
+                        layout: self.layout,
+                    };
                     if kind == INIT_TX {
                         e.tx = ring;
                     } else {
@@ -368,8 +408,8 @@ impl Ap {
     /// `afk_recv`: the next entry of the DCP's ring, or `None`.
     fn recv(&mut self, e: &Endpoint) -> Option<Epic> {
         let ring = e.rx;
-        let mut rptr = rd32(&self.memory, ring.header + RING_RPTR);
-        let wptr = rd32(&self.memory, ring.header + RING_WPTR);
+        let mut rptr = rd32(&self.memory, ring.header + ring.layout.rptr());
+        let wptr = rd32(&self.memory, ring.header + ring.layout.wptr());
         if rptr == wptr {
             return None;
         }
@@ -387,11 +427,15 @@ impl Ap {
             ring.data() + u64::from(rptr) + 16,
             size as usize,
         );
-        let mut next = (rptr + 16 + size).div_ceil(64) * 64;
+        let mut next = ring.layout.align(rptr + 16 + size);
         if next == ring.bufsz {
             next = 0;
         }
-        wr(&self.memory, ring.header + RING_RPTR, &next.to_le_bytes());
+        wr(
+            &self.memory,
+            ring.header + ring.layout.rptr(),
+            &next.to_le_bytes(),
+        );
         assert_eq!(data[0], 2, "the EPIC header's version");
         assert_eq!(
             u32_at(&data, 16) as usize,
@@ -421,8 +465,8 @@ impl Ap {
         payload: &[u8],
     ) {
         let ring = e.tx;
-        let rptr = rd32(&self.memory, ring.header + RING_RPTR);
-        let mut wptr = rd32(&self.memory, ring.header + RING_WPTR);
+        let rptr = rd32(&self.memory, ring.header + ring.layout.rptr());
+        let mut wptr = rd32(&self.memory, ring.header + ring.layout.wptr());
         let epic = 40 + payload.len() as u32;
         let total = 16 + epic;
         let mut qe = Vec::new();
@@ -455,11 +499,15 @@ impl Ap {
         body[32..34].copy_from_slice(&tag.to_le_bytes());
         body.extend_from_slice(payload);
         wr(&self.memory, ring.data() + u64::from(wptr), &body);
-        wptr = (wptr + body.len() as u32).div_ceil(64) * 64;
+        wptr = ring.layout.align(wptr + body.len() as u32);
         if wptr == ring.bufsz {
             wptr = 0;
         }
-        wr(&self.memory, ring.header + RING_WPTR, &wptr.to_le_bytes());
+        wr(
+            &self.memory,
+            ring.header + ring.layout.wptr(),
+            &wptr.to_le_bytes(),
+        );
         send(&mut self.asc, e.ep, (SEND << 48) | u64::from(wptr));
     }
 
@@ -752,7 +800,23 @@ fn the_uuid_of_the_display_is_the_start_of_its_edid() {
 
 #[test]
 fn both_rings_wrap_and_every_command_is_answered() {
-    let mut ap = Ap::new();
+    rings_wrap(Ap::new());
+}
+
+/// Card #3258, G1459: under the monitors the rings have the layout of 128
+/// bytes a step, whose numbers are those of the ring in m1n1's
+/// `fw/afk/rbep.py` for a ring of its size, and they wrap as the others.
+#[test]
+fn both_rings_wrap_in_the_layout_of_a_kernel_under_the_monitors() {
+    let layout = RingLayout::LINES;
+    assert_eq!(
+        (layout.rptr(), layout.wptr(), layout.header(), layout.data()),
+        (0x80, 0x100, 0x180, 0x3e80)
+    );
+    rings_wrap(Ap::under_monitors());
+}
+
+fn rings_wrap(mut ap: Ap) {
     let mut system = ap.start(SYSTEM_ENDPOINT);
     // Each command and each reply takes two blocks: three hundred of them
     // go round each ring more than once, through the second queue entry at
@@ -821,11 +885,15 @@ fn an_entry_without_its_magic_is_skipped() {
     // Garbage at the AP's write pointer, and SEND.
     let ring = dpav.tx;
     wr(&ap.memory, ring.data(), &[0xaa; 64]);
-    wr(&ap.memory, ring.header + RING_WPTR, &64u32.to_le_bytes());
+    wr(
+        &ap.memory,
+        ring.header + ring.layout.wptr(),
+        &64u32.to_le_bytes(),
+    );
     send(&mut ap.asc, DPAV_ENDPOINT, (SEND << 48) | 64);
     assert_eq!(poll(&mut ap.asc), vec![]);
     assert_eq!(
-        rd32(&ap.memory, ring.header + RING_RPTR),
+        rd32(&ap.memory, ring.header + ring.layout.rptr()),
         64,
         "the DCP skips to the write pointer"
     );
@@ -1422,14 +1490,14 @@ fn each_ring_header_names_the_format_of_its_entries() {
     let mut ap = Ap::new();
     let e = ap.start(SYSTEM_ENDPOINT);
     for ring in [e.tx, e.rx] {
-        assert_eq!(rd32(&ap.memory, ring.header), RING_DATA);
+        assert_eq!(rd32(&ap.memory, ring.header), ring.layout.data());
         let format = rd32(&ap.memory, ring.header + RING_FORMAT_AT as u64);
         assert_eq!((format & 0xffff, format >> 16), (6, 7));
         // Nothing else is in the first block of the header.
         assert!(rd(&ap.memory, ring.header + 8, 56).iter().all(|b| *b == 0));
     }
     assert_eq!(rd32(&ap.memory, e.rx.data()), QE_MAGIC);
-    assert_ne!(rd32(&ap.memory, e.rx.header + RING_WPTR), 0);
+    assert_ne!(rd32(&ap.memory, e.rx.header + e.rx.layout.wptr()), 0);
 }
 
 /// Stop D13 of card #2821: an announce with properties names the location

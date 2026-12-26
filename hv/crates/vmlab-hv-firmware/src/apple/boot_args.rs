@@ -19,6 +19,11 @@
 /// line with the NUL.
 pub const REVISION: u16 = 2;
 pub const CMDLINE_LEN: usize = 608;
+/// The revision of a kernel that runs under the page table monitor, and
+/// the length of its command line with the NUL (card #3258; m1n1's
+/// `BootArgs_r3`, and the published `BOOT_LINE_LENGTH` of 1024).
+pub const REVISION_3: u16 = 3;
+pub const CMDLINE_LEN_3: usize = 1024;
 /// The version field: 2, as with the revision.
 pub const VERSION: u16 = 2;
 
@@ -35,10 +40,9 @@ const CMDLINE: usize = 112;
 /// The command line where the published kernel reads it: right after the
 /// length of the tree.
 const CMDLINE_KERNEL: usize = DEVTREE_SIZE + 4;
-const BOOT_FLAGS: usize = CMDLINE + CMDLINE_LEN;
-const MEM_SIZE_ACTUAL: usize = BOOT_FLAGS + 8;
-/// The size of the structure.
-pub const SIZE: usize = MEM_SIZE_ACTUAL + 8;
+/// The size of the structure of [`REVISION`]: its command line and the two
+/// fields after it.
+pub const SIZE: usize = CMDLINE + CMDLINE_LEN + 16;
 
 /// The framebuffer that the boot stage hands over: none until N23.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,26 +82,40 @@ impl BootArgs {
     /// The bytes of the structure as m1n1 reads it. Fails on a command
     /// line that does not fit with its NUL.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        self.encode_with(CMDLINE)
+        self.encode_with(REVISION, CMDLINE, CMDLINE_LEN)
     }
 
     /// The bytes of the structure as the published kernel reads it: the
     /// command line right after the length of the tree (card MC6y). The
     /// last byte of its 608 is then the NUL, as in the other layout.
     pub fn encode_for_kernel(&self) -> Result<Vec<u8>, String> {
-        self.encode_with(CMDLINE_KERNEL)
+        self.encode_with(REVISION, CMDLINE_KERNEL, CMDLINE_LEN)
     }
 
-    fn encode_with(&self, cmdline_at: usize) -> Result<Vec<u8>, String> {
-        if self.cmdline.len() >= CMDLINE_LEN || self.cmdline.contains('\0') {
+    /// The bytes of the structure of [`REVISION_3`], in the kernel's
+    /// layout: the longer command line moves the two fields after it.
+    pub fn encode_revision_3(&self) -> Result<Vec<u8>, String> {
+        self.encode_with(REVISION_3, CMDLINE_KERNEL, CMDLINE_LEN_3)
+    }
+
+    fn encode_with(
+        &self,
+        revision: u16,
+        cmdline_at: usize,
+        cmdline_len: usize,
+    ) -> Result<Vec<u8>, String> {
+        if self.cmdline.len() >= cmdline_len || self.cmdline.contains('\0') {
             return Err(format!(
                 "the command line of the boot arguments is at most {} bytes with no NUL",
-                CMDLINE_LEN - 1
+                cmdline_len - 1
             ));
         }
-        let mut out = vec![0u8; SIZE];
+        // The two fields are 8-aligned, after either place of the line.
+        let boot_flags = CMDLINE + cmdline_len;
+        let mem_size_actual = boot_flags + 8;
+        let mut out = vec![0u8; mem_size_actual + 8];
         let mut put = |at: usize, bytes: &[u8]| out[at..at + bytes.len()].copy_from_slice(bytes);
-        put(0, &REVISION.to_le_bytes());
+        put(0, &revision.to_le_bytes());
         put(2, &VERSION.to_le_bytes());
         put(VIRT_BASE, &self.virt_base.to_le_bytes());
         put(PHYS_BASE, &self.phys_base.to_le_bytes());
@@ -121,8 +139,8 @@ impl BootArgs {
         put(DEVTREE, &self.devtree.to_le_bytes());
         put(DEVTREE_SIZE, &self.devtree_size.to_le_bytes());
         put(cmdline_at, self.cmdline.as_bytes());
-        put(BOOT_FLAGS, &self.boot_flags.to_le_bytes());
-        put(MEM_SIZE_ACTUAL, &self.mem_size_actual.to_le_bytes());
+        put(boot_flags, &self.boot_flags.to_le_bytes());
+        put(mem_size_actual, &self.mem_size_actual.to_le_bytes());
         Ok(out)
     }
 }
@@ -210,6 +228,36 @@ mod tests {
         let bytes = long.encode_for_kernel().unwrap();
         assert_eq!(bytes[108 + CMDLINE_LEN - 2], b'y');
         assert_eq!(&bytes[108 + CMDLINE_LEN - 1..720], &[0; 5]);
+    }
+
+    /// Card #3258: revision 3 has a command line of 1024 bytes, and the two
+    /// fields after it move by the difference; all before it stays.
+    #[test]
+    fn revision_3_has_the_longer_command_line() {
+        let args = BootArgs {
+            virt_base: 0xffff_fe00_0000_0000,
+            cmdline: "z".repeat(CMDLINE_LEN_3 - 1),
+            boot_flags: 9,
+            mem_size_actual: 0x3_0000_0000,
+            ..BootArgs::default()
+        };
+        assert!(args.encode_for_kernel().is_err());
+        let bytes = args.encode_revision_3().unwrap();
+        assert_eq!(bytes.len(), 736 + 1024 - 608);
+        assert_eq!(&bytes[..4], &[3, 0, 2, 0]);
+        assert_eq!((bytes[108], bytes[108 + 1022]), (b'z', b'z'));
+        assert_eq!(&bytes[108 + 1023..1136], &[0; 5]);
+        assert_eq!(u64_at(&bytes, 1136), 9);
+        assert_eq!(u64_at(&bytes, 1144), args.mem_size_actual);
+        let short = BootArgs {
+            cmdline: "-v".into(),
+            ..args
+        };
+        let (old, new) = (
+            short.encode_for_kernel().unwrap(),
+            short.encode_revision_3().unwrap(),
+        );
+        assert_eq!(old[2..720], new[2..720]);
     }
 
     #[test]

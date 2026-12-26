@@ -17,7 +17,8 @@ The codes of this document (`T`, `M`, `L`, `V`, `P`, `H`, `K`, `E`, `B`,
 `Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`,
 `TD`, `BD`, `AW`, `BR` of the addition of MC10, `YD`, `YA`, `YC`, `YU`,
 `YR` of the addition of MC16, and `YT`, `YH`, `YA`, `YS`, `YC`, `YR`,
-`YU`, `YP`, `YL`, `YQ` of the addition of MC17) are stable. `YA`, `YC`,
+`YU`, `YP`, `YL`, `YQ` of the addition of MC17, and `TB`, `TS`, `TU`,
+`TF` of the addition of card #3171) are stable. `YA`, `YC`,
 `YU` and `YR` are used by both MC16 and MC17 with two meanings: each is
 local to its section, and outside the two sections it is written with
 the section's name. `S1` to `S12` are the questions of the card, and
@@ -372,12 +373,13 @@ DP1 may start it for its breakpoints (MQ11).
   | V3v | 28 more entries of `/defaults` `pmap-io-ranges` | MC6v (the kernel's pmap must know the regions of V3u as I/O ranges, T3 `pmap_compute_io_rgns`) | Ours, in the form and with the counts, sizes and flag words **read on the J293**: 8 `RVBR`, 8 `CPMU`, 1 `SMKD`, 6 `CARV` and 5 `GUAT`, appended only where the tree does not name the address (`macos_tree::IBOOT_IO_RANGES`; card #2757, MC6-REPORT.md "MC6v"). |
   | V3w | The GPU's regions on `/arm-io/sgx`: `-base` and `-size` of `gpu-region`, `gfx-shared-region`, `gfx-shared-l2-region`, `gfx-handoff` and `gfx-data`, of `gfx-data-shared-ro` and `gfx-data-shared-rw`, and of `rtkit-private-vm-region`, and `ttbat-phys-addr-base` | MC17's YA1 and YU2 (the 13.5 file has `sgx` with none of the 17 names), T2 (`hw/uat.py`, `agx/__init__.py`, `kboot_gpu.c`: what three of the regions and the firmware's address space are), T1 "AGX" | Ours, in the form **read on the J293** (card #2765): the five regions are the five `GUAT` entries of V3v in their order, 1, 16, 1, 1 and 69 pages, in RAM that the boot stage takes out of `mem_size`; the two `shared` regions a base and a size of 0; the firmware's address space T1's and T2's value (E), the same on the J293; `ttbat-phys-addr-base` the address of `gpu-region` in 16K pages. Not written: `gptbat-ready`, `perf-state-count`, `perf-state-table-count` and `perf-states` (MS7-REPORT.md "GPU YC2", G5). The GPU's model reads its three regions where the rows name them (`apple::IbootMemory::agx_regions`). |
   | V3x | The segments of the GPU coprocessor's firmware: `segment-names` and `segment-ranges` on `/arm-io/gfx-asc` | MC17's YA1 and YA2 (the 13.5 file has the node with neither), T2 (`src/adt.h`, `struct adt_segment_ranges`) | Ours, in the form **read on the J293** (card #2765): two segments of 19 and 69 pages, the second the region `gfx-data`, each at one physical and remapped address, one after the other from the start of the firmware's address space, the last word 1 and 0. The first is 19 pages of zeros that the boot stage takes out of `mem_size`, in no entry of `pmap-io-ranges`. No Apple firmware runs (KX2, ST6), so both name memory of ours (`macos_tree::segment_ranges`). |
-  | V3y | The count and the list of stream ids of the DARTs of the two PCIe controllers that the machine does not have: `sid-count` and `sids` on `/arm-io/dart-apciec0` and `/arm-io/dart-apciec1` | MC6x's W3 and MC6y (a trace: the 13.5 kernel's DART driver compares the count of the node with a count that it takes from the DART and panics where they differ, and its panic names the hardware's count as 16; card #2775 found no register of the DART model that changes that count) | Ours, marked TR: 16 (`macos_tree::STREAM_ID_COUNT`), 4 bytes, written only where the node has the property. No reading of a real M1 stands behind it: the J293 reading (Q36) replaces or confirms it. `sids` of the two nodes becomes the node's own `sids-a0`, where the node has both: with the count alone the driver fails a check of its own on the list (stop Y5 of MC6y), and the file has the list in the form of this count there, beside a `sid-count-a0` that is this count. No byte of the list is in the repo. `sid-count-a0` and `sids-a0` stay as the file has them. It turns no check off (ST5): the kernel's comparison runs and passes. |
+  | V3y | The count and the list of stream ids of the DARTs of the two PCIe controllers that the machine does not have: `sid-count` and `sids` on `/arm-io/dart-apciec0` and `/arm-io/dart-apciec1` | MC6x's W3 and MC6y (a trace: the 13.5 kernel's DART driver compares the count of the node with a count that it takes from the DART and panics where they differ, and its panic names the hardware's count as 16; card #2775 found no register of the DART model that changes that count) | Ours, marked TR: 16 (`macos_tree::STREAM_ID_COUNT`), 4 bytes, written only where the node has the property. No reading of a real M1 stands behind it: the J293 reading (Q36) replaces or confirms it. `sids` of the two nodes becomes the node's own `sids-a0`, where the node has both: with the count alone the driver fails a check of its own on the list (stop Y5 of MC6y), and the file has the list in the form of this count there, beside a `sid-count-a0` that is this count. No byte of the list is in the repo. `sid-count-a0` and `sids-a0` stay as the file has them. It turns no check off (ST5): the kernel's comparison runs and passes. Not written under the monitors: the driver of the 27.3.1 kernel takes the 64 of the file and no other count (card #3258, G1461). There the two PCIe hosts of the type C ports and their DARTs go out of the tree in memory, `REMOVALS` with `When::Monitored` (G1463) |
   | V3ab | `pre-loaded` on `/arm-io/pmp/iop-pmp-nub`, the nub of the power manager's coprocessor (PMP) | GPU YC3 (card #2802, stop G1): a trace of blocked threads shows the GPU's driver, the JPEG and ANE drivers and the CLPC sleeping in the 13.5 power manager driver for the whole boot, and RTBuddy of the PMP started but never starting the coprocessor | Ours, marked TR: 1 as a 32-bit integer, where the tree has the nub; the file of the J274 has neither flag, and the J293 was not read. With it RTBuddy starts the PMP's CPU and boots RTKit; with `running` as well it waits for a message of the coprocessor that no text names and panics ("PMP not started"). The machine has the PMP under a kernel collection (`Asc::pmp`, `apple/pmp.rs`), at the first `reg` of the node on the AIC lines 511 to 514 in a row, which V4 checks; the tree lists them as 512, 511, 514, 513. No Apple firmware runs (KX2): the conversation on endpoint 0x20 is ours, from T2's `fw/pmp.py`. |
   | V3ac | `pre-loaded`, `running`, `segment-names` and `segment-ranges` on `/arm-io/dcp/iop-dcp-nub` and `/arm-io/dcpext/iop-dcpext-nub`, the nubs of the two display coprocessors | Display YC7 (card #2804, stop D1): RTBuddy of the 13.5 kernel starts the DCP's driver and never its mailbox without them, and with `pre-loaded` alone it panics where it takes the firmware over | Ours, marked TR: the names are those of V3z, which rest on the J293's nub of the ANS2; T2 m1n1 reserves the DCP's firmware from `segment-ranges` of the nub. 1 as a 32-bit integer for the two flags; the segments are 1 and 2 pages of zeros for each DCP that the boot stage keeps in IbootMemory (`DCP_FIRMWARE_PAGES`) and maps from bus address 0 of stream 0 of the DCP's DART. No Apple firmware runs (KX2). |
   | V3ad | The GPU's operating points on `/arm-io/sgx`: `perf-states`, `perf-state-count`, `perf-state-table-count` and `gpu-num-perf-states` | GPU YC4 (card #2806, stop G2): a trace of the 13.5 kernel shows Apple's GPU driver asking `sgx` for `gpu-num-perf-states`, `perf-state-table-count`, `perf-states` and `perf-states-sram`, loading one entry of the table more than that count, and panicking in its firmware's setup where its base state is past the count. The file of the J274 holds a table of zeros and a count below the base state, which is 3 where the tree has no `gpu-perf-base-pstate` (T2, `proxyclient/m1n1/agx/initdata.py`) | Ours, in the form **read on the J293** (card #2806, counts and sizes only): `perf-states` of 8 bytes for each point (T2's `struct perf_state`, a frequency in Hz and a voltage in mV), `perf-state-count` the count of points, `gpu-num-perf-states` one less (the first point is the GPU off), `perf-state-table-count` 1, and neither `perf-states-sram` nor `gpu-perf-base-pstate`. The points are the seven of the m1n1 path (`apple::GPU_PERF_STATES`), measured on no chip. Written where the machine has the GPU (`macos_tree::gpu_perf_states`). |
   | V3ae | The nub of the GPU's coprocessor as iBoot leaves it: `pre-loaded`, `segment-names` and `segment-ranges` on `/arm-io/gfx-asc/iop-gfx-nub` | GPU YC4 (card #2806, stop G3): the 13.5 firmware kext of the GPU panics at its start because the firmware "was not loaded by iBoot"; with `pre-loaded` alone RTBuddy fails a check in its load of the firmware; with the three it resumes the coprocessor | Ours, in the form **read on the J293** (card #2806, names and sizes only): `pre-loaded` of 4 bytes with the value 1, the names and the 64 bytes of ranges that V3x writes on `gfx-asc`, and no `running`. Written where the machine has the GPU and the tree has the nub. No Apple firmware runs (KX2, ST6): the CPU that RTBuddy starts is the model's. **Every machine under a kernel collection has the GPU's `sgx` and coprocessor** (GPU YC4b, card #2829, stop G7), with or without `gpu = "agx"`: the fills of V3w, V3x, V3ad and V3ae never looked at the description, so without the device RTBuddy started a coprocessor that was not there, waited 20 s and panicked. Without `gpu = "agx"` the firmware model has the renderer that draws nothing and opens no host device. |
   | V3af | Reduced Security with the board's cryptex ticket: `lp-smb0` and `lp-spih` in `/chosen/asmb` | Question 42 of card #3092, answered by the operator on 2026-12-24; T1 and the Apple Platform Security guide, pages 37 and 42 (a Mac in Reduced Security takes the ticket for a board, and the kernel compares the hash of the ticket); T3 (`bsd/kern/kern_csr.c`: a boolean of the node is a 32-bit integer) | Written only for a machine whose disk has the board's ticket of the user's 13.5 restore image (`macos_tree::Inputs::cryptex_ticket`): 1 as a 32-bit integer, and the SHA-384 of the ticket file, computed from the disk at each start. A disk without the ticket gets neither. See the decision below. |
+  | V3ag | `running`, `segment-names` and `segment-ranges` on `/arm-io/pmp/iop-pmp-nub`, on a boot under the monitors (macOS 27) only | Card #3258, stop G1458: the 27.3.1 kernel refuses a coprocessor whose nub says `pre-loaded` and no more, with and without the segments; with the three it resumes the PMP. T2 (`kboot.c`, the list of the properties of this nub that Linux does not get, names the segments) | Ours, marked TR: the names of V3z, two segments of 1 and 2 pages below the regions of the boot stage, zeros (KX2). The 13.5 kernel gets none of the three |
 
 - **V3q, the decision (Q8 of `MC6-REPORT.md`, answered O2).** On
   2026-12-17 the operator answered Q8 with O2, in the narrowed form that
@@ -842,6 +844,9 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   GPU's renderer holds between jobs is in it and a restore of a VM of vmlab
   is proven (`reports/card-3019.md`). A `gpu { mode = "agx" }` on a VM was
   refused until card #3019.
+  *Card #3171 replaces this rule for a template that names a user: the build
+  then boots with the GPU. The new text is in the section "The finished
+  template", part 1. It holds when card #3172 has built it.*
 - **A8. Speed.** Three facts and one unknown.
   - The emulator ran a Debian boot at 279 million instructions per second
     (`3e:` J9), and Linux on this machine reached its shell after 12.6
@@ -2586,6 +2591,400 @@ model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
   (beside MD2).
 - **YQ3. File YC1 and YC2 now?** Both are S, YC1 may remove MS7 from the
   path (YU1), and YC2 needs no boot. Recommended: yes.
+
+## The finished template: one build that ends with a user who can log in (card #3171)
+
+Written 2026-12-26. This section is a design. It builds nothing. Card #3172
+builds it, card #3264 builds the field of TB12 and the public script, and
+card #3173 makes the folder in vmlab-templates.
+
+**The aim.** One `vmlab template build` of macOS 27.3.1 gives a template
+whose clone starts at the login window, with a user who can log in. 13.5
+builds in the same way and stays the regression check.
+
+**What there is today.** The build of the profile `macos-m1` ends with the
+composed disk and boots no VM. The first boot, the user, the first login and
+the settling are done by hand with `hv/scripts/macos-m1-base.py` (verbs
+`make`, `user`, `warm`), and a store entry was made by hand from its disk
+(`reports/card-3059.md`).
+
+`TB` is a decision, `TS` a step to build, `TU` an open point that another
+card shows, `TF` a finding. *Measured* names a report or a file on helios.
+*est.* is an estimate. Everything measured in a boot below is of 13.5: on
+2026-12-26 no boot of 27.3.1 has reached its root disk.
+
+### The template file
+
+```wcl
+import <vmlab.wcl>
+
+template "macos" {
+  arch    = "aarch64"
+  version = "27.3.1"
+  board   = "j274"
+  profile = "macos-m1"
+
+  source "image" { path = "restore.ipsw" }
+  gpu { mode = "agx" }
+  login "user" { user = "lab" password = "choose-one" }
+}
+```
+
+### 1. The rule: when the build boots, and what it refuses
+
+- **TB1. A `login` makes the build boot.** With one `login` and a
+  `gpu { mode = "agx" }` the build composes the disk, boots it and ends with
+  the user. With neither, it composes the disk and boots nothing, as today.
+  One without the other is refused by name, and the refusal says which block
+  to add. The build without a boot stays because a host without a GPU can
+  still make it, and the tests on made-up files use it.
+- **TB2. A clone does not inherit the `gpu` block.** That is the rule of PRD
+  §6.1 for each template: the block can name a GPU of the building host, and
+  a clone can run on another one. The record of the template keeps the
+  `login`, so validation can tell that a clone needs a GPU. A VM without
+  `gpu { mode = "agx" }` on a template with a `login` gets a warning with the
+  line to add. It is no refusal: such a VM runs and its agent answers, but
+  its window server aborts about every 36 s (`reports/card-3050.md`).
+
+**The new text of A7**, for #3172 to put in its place:
+
+> **A7. Refusals:** `m1n1` with a macOS template, a registry source, a push
+> (A3), a `display` (the board has no display device to choose), a `gpu {}`
+> of another mode than `agx`, and an online snapshot, until what the GPU's
+> renderer holds between jobs is in it and a restore of a VM of vmlab is
+> proven (`reports/card-3019.md`). On a template also: a `gpu {}` without a
+> `login` or a `login` without a `gpu {}`, more than one `login`, a
+> `provision`, a `playbook` or a `nic` without a `login`, a `variant`, a
+> layered source, and a `version` that names no release that the build
+> knows. A template with a `login` boots its build VM with the GPU. A clone
+> inherits no `gpu {}`.
+
+**The new text of PRD §22.9, "macOS on the M1"**, in place of the
+sentence "The composed disk is the template's disk; no build VM boots." and of
+the part "a `gpu {}` on a macOS template" of the list of refusals:
+
+> Without a `login` the composed disk is the template's disk and no build VM
+> boots. With one `login` and `gpu { mode = "agx" }` the build boots the
+> disk: it lets the first-boot work end, makes the declared account as an
+> administrator, logs it in once and seals the disk after an ordered
+> shutdown. A clone then starts at the login window. The build VM of these
+> steps has no network. The build refuses a host without a usable GPU
+> before it composes the disk. A clone inherits no `gpu {}`, and a VM
+> without one on such a template gets a warning. The template's `version`
+> names the macOS release, 13.5 or 27.3.1. The encrypted images of 27.3.1
+> need their keys in the host config (`image_key` in `host { apple { … } }`).
+> The build asks no server for a key, and refuses without one by the name of
+> the image.
+
+Two refusals of the list are new and need a reason. A `variant` is refused
+because nobody has tried its build on this machine. A `provision`, a
+`playbook` or a `nic` without a `login` is ignored without a word today
+(**TF1**, `src/template/build.rs:1200`: the macOS path returns before the
+steps).
+
+### 2. The steps
+
+- **TB3. The steps are code of the product, not a provision script in the
+  template file.** The provision steps cannot do three things that are
+  needed. `exec` in wscript takes no standard input, so a password would
+  stand in the arguments of a command. Wscript has no PBKDF2 for the
+  password hash. A script cannot tell a guest that panicked from one that is
+  slow. Each template file would also carry its own copy of about 300 lines.
+- **TB4. What is reused.** The synthetic build lab and `LabRuntime::up`, the
+  second runtime on the same disk (the verification boot does this today),
+  the hook `pre_provision`, `agent_install::verify`, `VmAgent::exec` with its
+  standard input, `Display::type_text`, `Machine::reset_watch`,
+  `shutdown_for_seal`, `qimg::create_linked_clone` and `seal_base`. New is
+  one module, `src/template/macos_setup.rs`, with the guest steps and the
+  judgement of a boot.
+- **TB5. Two boots, and a third for the steps of the user.** The script has
+  three boots. The account does not need one of its own: it goes into the
+  first boot, after the settling. The login needs a new boot, as in the
+  script, so that the login window starts with the user in place. A template
+  with a `provision` or `playbook` gets a third boot, which is the build boot
+  of each other template, unchanged. A fault in a step of the user then does not cost the
+  first two boots. That the account can follow the settling in one boot is
+  not measured (TU5). If it cannot, B1 is split into two boots.
+
+| Step | In the script | In the build | It is over when |
+|---|---|---|---|
+| P0 | none | the checks of the host, the image and the keys (sections 4, 7, 8) | each check passed |
+| P1 | the composer by hand | `macos::prepare`, then the disk as the qcow2 `stage-0` | the composer ends without an error |
+| B1.1 | `AWAKE` | turn the guest's sleep off with `pmset` | the guest shows both settings when they are read back |
+| B1.2 | `first_boot` | wait for the end of the first-boot work | in 4 samples in a row, 20 s apart, no process name but the 8 of the script's list uses 0.25 of a CPU |
+| B1.3 | `ACCOUNT` | the record, the password, the home, the check | each of the four ends with 0. The check: the right password opens the account, a wrong one does not, and the user is an administrator |
+| B2.1 | `first_login` | type the password into the login window | the console belongs to the user. Typed first 120 s after the agent's answer, then each 60 s, five times at most |
+| B2.2 | `DESKTOP` | wait for the desktop | the Dock and the Finder of the user run |
+| B2.3 | `keyboard_type` | the window for the type of the keyboard | its process has ended and macOS has the type of a keyboard |
+| B2.4 | `first_boot` | wait for the end of the first-login work | the rule of B1.2, or 60 s before the limit of the boot. The disk is good in both cases, and the log says which it was |
+| each boot, last | `REPORTS`, `DOWN` | count and remove the problem reports about the window server, then the ordered shutdown | the count command ends with 0, and TB6 accepts the end |
+| B3 | none | the steps of the user | as in each other build |
+| seal | by hand | `seal_base`: one flat disk, the boot set, the record, the mark | the store has published the version |
+
+- **TB6. When a boot counts.** All four must be true: the build gave the
+  order to shut down, the guest powered itself off, vmlab-hv ended with 0,
+  and the console has no panic. This is `clean_end` of the script. Each boot
+  runs on a new overlay on the disk of the last good boot (`stage-0`,
+  `stage-1`, ...). A boot that counts makes its overlay the next stage. Any
+  other end removes the overlay, so no boot starts from the disk of a guest
+  that was cut off.
+
+**What happens when something goes wrong**
+
+| Event | How the build sees it | What it does |
+|---|---|---|
+| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
+| the guest hangs | no end after 3,000 s of a boot, the limit of the script | as a panic |
+| the agent is silent for minutes (F2 of `card-3059.md`) | a single `exec` ends with no answer | asks again until the limit of the boot. Silence alone is no failure |
+| `vmlab template stop` | the cancel token, which each wait listens to | ends the VM by force, removes the work folder, installs nothing |
+| the disk of the host gets full | a look at the free space with each sample, at least each 20 s: less than 5 GiB | ends the VM and the build, and names the file system. No new try |
+| a real sync of the disk fails after a boot | the error of the sync (TB7) | the boot does not count. No new try |
+| a step of the user fails in B3 | as today | the build fails, as each other build. No new try |
+
+The build installs into the store with one rename at the end, so no event
+above leaves a half template there. The logs of a failed boot are in the
+work folder, which goes away with the build. So the build puts the last
+lines of vmlab-hv's own log into its error. It never puts the console of the
+guest there, which is text of Apple's kernel (C2).
+
+- **S30** (four full vCPUs against a clock, `reports/card-3064.md`) comes
+  with load on the host, 90 to 140 s after the start. The new try is the
+  answer. The error of a third S30 says that the host was busy.
+- **TB7, for S40.** S40 is a flush of the disk that takes the host longer
+  than the guest waits (`reports/card-3047.md`). In the boots of a build,
+  vmlab-hv answers a flush when the data is with the kernel of the host, and
+  the build makes one real sync after each boot. A crash of the host can then
+  damage the disk of a build, and a build does not outlive such a crash
+  anyway. The store syncs the sealed files before it publishes them, as
+  today. The policy is a property of the machine of a build. It is no
+  setting of the guest, and no clone or lab VM can ask for it. The lab of
+  #3059 worked in this way with a preloaded library. The step is separate
+  (TS7): without it the build works, with more tries on a slow disk.
+- **The keyboard window (F3 of `card-3059.md`).** B2.3 answers it with keys,
+  as `warm` does. A login from the disk does not show it again (boot b2
+  there). A login without this answer does not count.
+- **The keys that the SEP model does not keep** (`reports/card-3021.md`).
+  `sysadminctl` and `passwd` cannot set a password on this machine. So B1.3
+  writes the record with `dscl` and the hash with `dsimport`, the guest's own
+  tools, as the script does, and sets the flag that the setup assistant is
+  done. What stays broken is said in the manual: the user cannot change the
+  password in the guest, and the setup assistant cannot be used.
+- **No saved VM.** The template holds a disk and boot files, and no memory
+  or CPU state. The build takes no snapshot of a running machine.
+- **TB8. No network in B1 and B2.** The machine of these boots has no
+  network card, as in the script. So the guest asks nothing of a server in
+  its first boot and its first login. B3 has the `nic` that the template
+  declares, and none when it declares none.
+
+### 3. The user
+
+- **TB9. The template names the user with the `login` block of PRD §19.2**,
+  as a template can today. Exactly one. `user` is 1 to 31 characters:
+  a lower-case letter, then lower-case letters, digits, `_` or `-`.
+  `password` is required, 1 to 64 characters that vmlab can type on a US
+  keyboard (`keymap::char_keys`). The account is an administrator with the
+  user number 501, as in the script. There is no automatic login. There is
+  no default name or password: a build without them is TB1's build without
+  a boot.
+- As for each template with a `login`, the record in the store holds the
+  password in plain text and `m.logins()` gives it to a script. It is a
+  password for a test machine. The manual says so.
+- **The password is in no log.** The build makes the hash on the host
+  (PBKDF2 with SHA-512, a random salt) and gives the hash and the password to
+  the guest on the standard input of the command, never in its arguments,
+  because an error of `exec` repeats the arguments. The log has the name of
+  the step and its exit code, and never what the tools of the guest printed.
+  The typed keys are in no log. Inside the guest the check of B1.3 has the
+  password in the arguments of `dscl` while it runs. The test: a build on the
+  fake machine with a marked password, once for each step that fails, then a
+  search for the password and its hash in the build log, the events, the
+  errors and the files of the work folder.
+
+### 4. What the host needs
+
+| What | How much | What the build does without it |
+|---|---|---|
+| a GPU | a render node with Vulkan 1.3 | refuses by name before it composes (TB10) |
+| memory | 8 GiB for the guest. The process had 16.0 GiB at the desktop (measured, `reports/card-3125.md`) | below 20 GiB available: one warning, since a slow guest is what brings S30 |
+| disk | 60 GB free in the work folder (*est.*: the disk of 27.3.1 has 20 GB, the overlays and the sealed copy the rest) | refuses with the free and the needed size. When the store is on another file system, 30 GB there |
+| time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 331 s to compose, the rest not known | nothing |
+| `smc_osk` | not needed. It is for the Intel machine | nothing |
+| `pmp_clpc_name` | may stay empty | one warning, then the build goes on (TB11) |
+| the image keys | for 27.3.1 only, section 8 | refuses |
+
+- **TB10. The GPU is asked before the first boot and before the disk.** Two
+  things can be missing. A host without a render node is refused by
+  `hostgpu::render_plan`, as for a VM. A render node without Vulkan 1.3 is
+  refused today by vmlab-hv when the machine starts, which is after minutes
+  of composing. So `vmlab-hv --probe` learns to run that same check
+  (`HostGpu::check`) for a render node, and the build calls it in P0. There
+  is one rule and one text for both.
+- **TB11. Without `pmp_clpc_name`** the guest uses four of its eight vCPUs.
+  In the boots of `reports/card-3008.md` a system service then missed its
+  first time limit in 4 of 5 boots, against 1 of 5 with the name. So a build
+  without it is slower and may need more tries.
+
+### 5. The mark `apple-derived`
+
+- **TB13.** Nothing new is needed for the result. `seal_base` sets the mark
+  for each build of this profile, as a field of the record and as a file
+  beside it, before the version is in the store. The build with boots ends in
+  the same `seal_base`. A variant is refused (A7), and a layered build too.
+  When a later card allows them, both take the mark from the version that
+  they stand on, which the code does today.
+- **A clone** is an overlay on the disk in the store, and its mark is that of
+  the version behind it. `vmlab template push` and `export` take versions of
+  the store only. The export of a worktree reads the version behind the disk
+  and refuses it (`src/labd/worktree/export.rs`).
+- **The test.** One build on made-up files, through the real seal, with a
+  `login`. Then: the record and the file are there, also after the record is
+  written again. `export` refuses and leaves no file. `push` to a listener on
+  127.0.0.1 refuses, and the listener has counted no connection. The export
+  of a worktree with a clone refuses. The same push is shown once in #3172
+  with the real template.
+- **What the mark does not stop:** a user who copies the disk out of the
+  store with another tool. No check of vmlab sees that.
+
+### 6. The steps to build it
+
+Each step is one commit with its tests. S fits into one card with others, M
+is about one card. All tests use made-up files, and `just ci::check` runs
+them. Only TS9 boots macOS.
+
+| Step | What | Test | Size | After |
+|---|---|---|---|---|
+| TS0 | card #3264: the field `image_key`, the public script, `archive_key.rs` out of the product | in #3264, and section 8 | M | this design |
+| TS1 | the rules of A7, the `login` of TB9, the warning of TB2, the release of TB14 | one row for each refusal with its text. The build without a `login` gives the same record as before | S | none |
+| TS2 | the build takes 27.3.1: the image of the release, its boot set of six files into the store, the keys from the host configuration | made-up images of both forms. A missing monitor, a changed file, a wrong image, a missing key and a wrong key are each refused by name, and no disk file exists then | M | TS0, #3258, #3259 |
+| TS3 | P0: the probe of TB10, the free space, the memory | a host with no render node, one whose probe fails, too little space, little memory | S | TS1 |
+| TS4 | the boots: stages, overlays, the judgement of TB6, the new tries, a full disk, a stop | the fake hypervisor ends in each way of the table of section 2. After each: the number of tries, no overlay left, nothing in the store | M | TS1 |
+| TS5 | B1: sleep, settling, account, the reports | a fake agent answers with samples and exit codes. The rule of the settling gets the samples of the script's own tests. The search for the password of section 3 | M | TS4 |
+| TS6 | B2: login, desktop, keyboard window | the fake display records the keys: the second try, five tries without a login, the window that comes late, the window that never comes | M | TS5 |
+| TS7 | the flush policy of TB7 | the device answers a flush while a held sync is open, only with the policy on. A failed real sync does not count as a good boot. A lab VM cannot ask for it | S | TS4 |
+| TS8 | the test of the mark of section 5 | itself | S | TS1 |
+| TS9 | by hand on helios: one build of 27.3.1 and one of 13.5, two clones of the first, the refusals of #3172, then PRD, manual and the guide of the template skill | the list "Done when" of #3172 | M | all, #3260 to #3262, #3267 |
+
+That is more than one card can hold well: five steps of size M beside TS0.
+The recommended cut for #3172 is TS1 to TS3 and TS8 first, then TS4 to TS7,
+then TS9. The first two parts need no boot of 27.3.1, so they can start as
+soon as #3264, #3258 and #3259 are in `next`. Only TS9 waits for #3262.
+
+`hv/scripts/macos-m1-base.py` stays for the test disks of the cards. Its
+steps and those of the module are then two copies. TS5 takes the scripts
+that run in the guest out of the Python file into files that both read.
+
+### 7. The version
+
+- **TB14. `version` of the template names the release.** It is `13.5` or
+  `27.3.1`, or one of them with a build number behind it (`27.3.1.2`), as
+  the build counter writes it. Any other text is refused with the list of
+  the releases. There is no default, since `version` is required. 13.7.8
+  has no restore image and is refused as a template.
+- **The image must be the image of that release.** The build looks up the
+  release in `hv/apple-assets/MANIFEST.toml` (`restore-image` for 13.5,
+  `restore-image-27.3.1`), compares the size and, after the check of the
+  keys, the SHA-256 of the whole file. When the file is the image of another
+  known release, the refusal names both. The function of #3259 for 27.3.1,
+  `prepare_by_manifest`, does not check the whole image (note N1 of its
+  review). TS2 adds the check.
+- **The boot set.** 13.5: the table `BOOT_SET` with four files. 27.3.1: the
+  build manifest inside the image names the files of the J274, with a digest
+  for each (#3258). It has six files, the four and the two monitors. The
+  store must know that a 27.3.1 template needs six: `install_with` checks the
+  files by the release that the version names. At a boot vmlab-hv chooses by
+  the kernel file, not by the version (#3258).
+- **TB15. The restore image may lie outside the template folder.**
+  **TF2:** today the build refuses a `source` path that is absolute or that
+  leads out of the folder over a link (`src/template/build/assets.rs`). But
+  `just apple-assets::link` makes such a link, so a build from a linked
+  image is refused. That is concluded from the code and was not run. For
+  this one source the path may be absolute or a link. The rule protects
+  against a template that takes a file of the user which it does not name.
+  Here the file is one of the two images of the manifest, or it is refused.
+- **Where the keys are during a build:** only in the memory of the
+  supervisor, from the reading of the host configuration to the end of the
+  composer. The build writes them into no file, not in the work folder, not
+  beside the image and not in the record. So there is nothing to remove. The
+  system image is read in place, and no decrypted copy of it is on the disk
+  (#3259). The composed disk holds the decrypted system, as the disk of 13.5
+  does.
+
+### 8. The keys in the host configuration
+
+- **TB12. One block `image_key` for each encrypted image**, in
+  `host { apple { ... } }`, with the release and the name of the image as
+  its two labels:
+
+```wcl
+import <vmlab-host.wcl>
+
+host {
+  apple {
+    image_key "27.3.1" "system"     { key = "<44 characters>" }
+    image_key "27.3.1" "os-cryptex" { key = "<44 characters>" }
+  }
+}
+```
+
+- **The form.** `key` is the key of the archive: 32 bytes (the size that the
+  reader `apple/aea.rs` takes) in base64, so 44 characters. The name of the
+  image is one of vmlab's own: `system` for the key `OS` of the build
+  manifest, `os-cryptex` for `Cryptex1,SystemOS`. A later image gets a new
+  name in the table of the build. The block may stand any number of times.
+  The same two labels twice are an error. A release or a name that this
+  vmlab does not know is no error, so that a file from a newer script loads.
+- **A secret like the other two values.** Optional, no default, a type whose
+  `Debug` is redacted. An error of the parser names the labels and the rule
+  that is broken, and never the text. The keys are in no log, snapshot,
+  template, event or `--json` output, and they do not go to vmlab-hv. A new
+  key marks a running lab daemon `host_stale`, as each change of the host
+  configuration does.
+- **How a key is tied to its image.** The labels say where to look. The image
+  itself decides: the header of each archive has a check value that only its
+  own key fulfils. So a key under the wrong label, or of another build of the
+  same release, is found before one byte of the image is used.
+- **The order in P0**, the cheap checks first: the size of the image, the
+  build manifest, which images the disk needs and which of them are
+  encrypted, a key for each, each key against the header of its archive, and
+  then the SHA-256 of the file. 13.5 has no encrypted image and asks for no
+  key.
+
+| Case | The words of the refusal |
+|---|---|
+| no key | `macOS 27.3.1: the image "os-cryptex" is encrypted, and the host configuration has no key for it (host.apple.image_key "27.3.1" "os-cryptex"). Run <script> on a Mac, and see <page of the manual>` |
+| wrong key | `macOS 27.3.1: the key in host.apple.image_key "27.3.1" "system" does not open the image "system". It is the key of another image, or the file is damaged: check it with just apple-assets::verify, then run <script> on a Mac` |
+
+  When more than one key is missing, one refusal names them all. `<script>`
+  is one constant in the code, which #3264 sets to the path of its public
+  script, and a test checks that the file is there.
+- **TB16. The key request goes out of the product.** From
+  `src/template/archive_key.rs` (#3259) go: the request, its rules for
+  addresses and redirects, the folder `keys` beside the image and the reading
+  of a key from there. `Keys::of` becomes a look into the host configuration.
+  The unwrapping of a key goes too, because the field holds the key itself.
+  #3264 may keep the unwrapping as a part of its script or of its tests. If
+  its script can only hand over the wrapped form, `image_key` gets a second
+  attribute beside `key`, and the unwrapping stays in the product for it. The
+  labels and both refusals stay the same. The test: a build
+  without a key fails before anything is composed, and the code that sent the
+  request is gone, so no part of the build can send one.
+- On helios the two keys of #3259 lie in the folder `keys` beside the image.
+  #3264 compares with them, puts them into the private host configuration and
+  removes the folder.
+
+### What other cards still have to show
+
+| Code | Open point | Card | What changes here |
+|---|---|---|---|
+| TU1 | 27.3.1 does not reach its root: the SART driver stops the kernel after about 5 s (G1500). The value it wants was not found | #3260 | nothing, but no build of 27.3.1 before it |
+| TU2 | the display coprocessor of 27.3.1 (G1462) and the login window | #3267, #3260 | the times of B2.1 |
+| TU3 | the GPU driver of 27.3.1 | #3261 | without it there is no first login |
+| TU4 | the steps for the account and the first login on 27.3.1: the form of the hash that `dsimport` takes, the flags of the setup assistant, other windows after the login, the keys of B2.3, the process list of B1.2 | #3262 | each difference is a row for the release in the module, and 13.5 keeps its own |
+| TU5 | the account in the same boot as the settling | #3172 | two boots or three |
+| TU6 | the time, the memory and the disk space of a build of 27.3.1 | #3262, #3172 | the numbers of section 4 |
+| TU7 | 27.3.1 without `pmp_clpc_name` | #3262, #3172 | the warning of TB11 |
+| TU8 | G1003, a panic while a program animates. Its cause is not known. B1 and B2 start no such program | a card of its own | the new try is the only answer |
+| TU9 | if a clone of 27.3.1 asks for the third cryptex, which the disk does not have (#3259) | #3260 | the composer, and perhaps a third name in `image_key` |
 
 ## How to read again
 
