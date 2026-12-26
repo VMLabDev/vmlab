@@ -36,6 +36,9 @@ pub enum Version {
 /// runtime pointers and the channels.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Table {
+    /// The number that the driver and the firmware each write into the
+    /// handoff.
+    pub magic: u64,
     /// The version words that the init data must have. `None` where the model
     /// does not know them: it takes any and says so.
     pub ver_info: Option<[u16; 4]>,
@@ -76,6 +79,7 @@ pub struct Table {
 
 /// G13 at 13.5, from the sources above.
 const G13_13_5: Table = Table {
+    magic: super::uat::MAGIC,
     ver_info: Some(VER_INFO),
     fw_status: Some(init::FW_STATUS),
     pipes: runtime::PIPES,
@@ -103,6 +107,8 @@ const G13_13_5: Table = Table {
 /// its own and 0x10 apart, where 13.5 names the state once. The space
 /// between the rings gives the size of a message.
 const G13_27_3: Table = Table {
+    // G1971: a page table monitor panics at any other, and says this one.
+    magic: 0x4b1d_0000_0000_0003,
     ver_info: None,
     fw_status: None,
     pipes: 0x20,

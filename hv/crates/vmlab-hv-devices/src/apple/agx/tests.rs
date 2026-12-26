@@ -480,7 +480,7 @@ fn the_firmware_takes_the_handoff_lock_only_when_the_ap_gives_it() {
     // The AP holds it with the turn its own: the firmware steps back and
     // writes nothing.
     memory.write_obj(1u8, at(handoff::LOCK_AP)).unwrap();
-    assert!(!handoff.write_magic());
+    assert!(!handoff.write_magic(MAGIC));
     assert_eq!(memory.read_obj::<u8>(at(handoff::LOCK_FW)).unwrap(), 0);
     assert_eq!(handoff.read_u64(handoff::MAGIC_FW), 0);
     // The AP holds it and gave the turn to the firmware (its unlock sets
@@ -490,7 +490,7 @@ fn the_firmware_takes_the_handoff_lock_only_when_the_ap_gives_it() {
     assert_eq!(memory.read_obj::<u8>(at(handoff::LOCK_FW)).unwrap(), 0);
     // The AP unlocks: the magic goes in.
     memory.write_obj(0u8, at(handoff::LOCK_AP)).unwrap();
-    assert!(handoff.write_magic());
+    assert!(handoff.write_magic(MAGIC));
     assert_eq!(handoff.read_u64(handoff::MAGIC_FW), MAGIC);
 }
 

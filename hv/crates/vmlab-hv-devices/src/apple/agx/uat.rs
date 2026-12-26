@@ -652,7 +652,8 @@ impl UserVm {
 }
 
 /// The number that the driver and the firmware each write into the
-/// handoff when they are there.
+/// handoff when they are there, at 13.5. Each interface has its own
+/// ([`super::initdata::Table::magic`]).
 pub const MAGIC: u64 = 0x4b1d_0000_0000_0002;
 
 /// The fields of the handoff (`struct Handoff` of `mmu.rs`).
@@ -756,15 +757,15 @@ impl<'a> Handoff<'a> {
         self.store_u8(handoff::LOCK_FW, 0);
     }
 
-    /// The firmware says it is there: [`MAGIC`] in its field, under the
+    /// The firmware says it is there: `magic` in its field, under the
     /// lock. `false` when the lock was not to be had.
-    pub fn write_magic(&self) -> bool {
+    pub fn write_magic(&self, magic: u64) -> bool {
         if !self.try_lock() {
             return false;
         }
         let _ = self
             .memory
-            .write_obj(MAGIC, GuestAddress(self.base + handoff::MAGIC_FW));
+            .write_obj(magic, GuestAddress(self.base + handoff::MAGIC_FW));
         self.unlock();
         true
     }
