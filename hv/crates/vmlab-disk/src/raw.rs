@@ -12,6 +12,7 @@ pub struct RawImage {
     pub(crate) path: PathBuf,
     size: u64,
     read_only: bool,
+    pub(crate) syncs: crate::Syncs,
 }
 
 impl RawImage {
@@ -26,6 +27,7 @@ impl RawImage {
             path: path.to_path_buf(),
             size,
             read_only,
+            syncs: crate::Syncs::default(),
         })
     }
 }
@@ -95,7 +97,7 @@ impl DiskImage for RawImage {
     fn flush(&mut self) -> Result<()> {
         if !self.read_only {
             self.file.flush()?;
-            self.file.sync_data()?;
+            self.syncs.run(&self.file)?;
         }
         Ok(())
     }
@@ -105,9 +107,10 @@ impl DiskImage for RawImage {
             return Ok(crate::FlushStep::Done);
         }
         self.file.flush()?;
-        Ok(crate::FlushStep::Sync(crate::SyncJob::file(
-            self.file.try_clone()?,
-        )))
+        let (file, syncs) = (self.file.try_clone()?, self.syncs.clone());
+        Ok(crate::FlushStep::Sync(crate::SyncJob::new(move || {
+            syncs.run(&file)
+        })))
     }
 
     fn writer(&self) -> Result<Option<crate::ImageWriter>> {

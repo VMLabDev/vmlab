@@ -2713,7 +2713,7 @@ struct DrawBuffers {
     indices: vk::Buffer,
     /// Where each indexed draw's indices are, by draw.
     index_offsets: Vec<u64>,
-    /// The device addresses of the address table and of eight zero bytes.
+    /// The device addresses of the address table and of sixteen zero bytes.
     push: [u8; 16],
     /// GZ10d: the buffer the textures are uploaded from, each texture's
     /// image, and for each shader of the plan the view of each texture it
@@ -3328,6 +3328,9 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    /// The pipelines of the modules that resume saved threads
+    /// (`compute::Resuming`), by their SPIR-V (card #3221, GD7: a cache).
+    resuming: HashMap<Vec<u32>, kernels::KernelPipeline>,
     /// The host's time of the submission that the open made (card #3001,
     /// [`Gpu::empty_submission`]).
     first_submission_ns: u64,
@@ -4303,6 +4306,7 @@ impl Gpu {
                 depth_bias2,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
+                resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
                 kept_targets: KeptTargets::default(),
                 rows_set_layout: vk::DescriptorSetLayout::null(),
@@ -11655,7 +11659,7 @@ impl Drop for Gpu {
             for p in self.draws.values() {
                 self.destroy_draw(p);
             }
-            for k in self.kernels.values() {
+            for k in self.kernels.values().chain(self.resuming.values()) {
                 self.destroy_kernel(k);
             }
             for window in &self.windows {

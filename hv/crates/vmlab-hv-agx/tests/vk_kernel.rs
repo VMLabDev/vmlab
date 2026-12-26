@@ -259,7 +259,7 @@ const PAGE: u64 = 1 << 14;
 const SET: u64 = 0x0000_0012_3456_0000;
 const ROOT: u64 = SET + PAGE;
 const OUT: u64 = SET + 2 * PAGE;
-/// The device addresses of the address table, of its eight zero bytes and
+/// The device addresses of the address table, of its sixteen zero bytes and
 /// of the first page.
 const TABLE: u64 = 0x1000_0000;
 const ZERO: u64 = 0x2000_0000;
@@ -334,7 +334,7 @@ impl DeviceMemory for Device {
                 (e >> 32) as u32
             });
         }
-        if (ZERO..ZERO + 8).contains(&a) {
+        if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
         }
         let (k, w) = self.at(a)?;

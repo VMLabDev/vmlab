@@ -193,6 +193,7 @@ pub async fn build_template(
             version: &version,
             control: &control,
             macos: None,
+            boots: Default::default(),
         },
     )
     .await;
@@ -840,7 +841,7 @@ fn notify_built(control: &BuildControl, lab: &str, meta: &TemplateMeta, variant:
 
 /// Forward the synthetic build lab's `playbook.*` events — config-weave's
 /// step stream — to the caller, who would otherwise never see them.
-fn bridge_playbook_events(
+pub(super) fn bridge_playbook_events(
     events_tx: &tokio::sync::broadcast::Sender<crate::proto::Event>,
     on_event: Option<BuildEvent>,
 ) {
@@ -925,7 +926,7 @@ async fn list_registry_versions(repo: &str) -> Result<Vec<String>> {
 /// A build lab served for inspection (PRD §6.1): its control socket bound,
 /// and a watch that announces the VM once QEMU's display socket exists.
 /// Dropping it closes the socket and tells the caller the VM is gone.
-struct Inspection {
+pub(super) struct Inspection {
     _server: Option<crate::labd::build_lab::BuildLabServer>,
     watch: tokio::task::JoinHandle<()>,
     announced: Arc<std::sync::atomic::AtomicBool>,
@@ -936,7 +937,7 @@ impl Inspection {
     /// Serve `runtime`'s lab and watch for `vm`'s display. A build whose lab
     /// name a running daemon already holds is not inspectable by name, and
     /// says so rather than taking the socket from that lab.
-    async fn open(
+    pub(super) async fn open(
         runtime: &Arc<crate::labd::lab::LabRuntime>,
         vm: &crate::labd::vm::VmInstance,
         gui: bool,
@@ -1103,7 +1104,11 @@ pub fn builds_dir() -> PathBuf {
 
 pub(crate) const BUILD_RUNTIME_FILE: &str = "runtime-dir";
 
-fn prepare_build_lab(work: &Path, source: &str, label: &str) -> Result<crate::config::LabFile> {
+pub(super) fn prepare_build_lab(
+    work: &Path,
+    source: &str,
+    label: &str,
+) -> Result<crate::config::LabFile> {
     let lab = crate::config::load_lab_source(source, label, work)
         .map_err(|e| anyhow::anyhow!("internal {label} lab invalid: {e:?}"))?;
     let runtime = crate::paths::runtime_dir();
@@ -1192,7 +1197,7 @@ pub(crate) fn sweep_workdirs_with(dir: &Path, reap: impl Fn(&Path) -> bool) -> u
         .count()
 }
 
-async fn run_build(
+pub(super) async fn run_build(
     def: &TemplateDef,
     root: &Path,
     work: &Path,
@@ -1247,14 +1252,32 @@ async fn run_build(
             .context("the macOS build step panicked")?
         })
         .await?;
-        // The composed disk is the template's disk: no build VM boots it
-        // (macOS boots at MS5), and the seal keeps the boot set beside it.
+        // Without a `login` the composed disk is the template's disk. With
+        // one the build boots it, and the last good boot leaves the disk
+        // (TB1). The seal keeps the boot set beside it.
+        let disk = if def.logins.is_empty() {
+            prepared.disk
+        } else {
+            let setup = super::macos_setup::Setup {
+                def,
+                hw: &hw,
+                root,
+                work,
+                profiles,
+                log,
+                control: run.control,
+                boot_set: prepared.boot,
+                agent_version: &agent_version,
+                rig: run.boots,
+            };
+            setup.run(&prepared.disk).await?
+        };
         let meta = seal_base(
             def,
             &hw,
             root,
             work,
-            &prepared.disk,
+            &disk,
             store,
             log,
             version,
@@ -1853,14 +1876,16 @@ fn refuse_backed_source(src: &Path) -> Result<()> {
     Ok(())
 }
 
-struct BuildRun<'a> {
-    version: &'a str,
-    control: &'a BuildControl,
+pub(super) struct BuildRun<'a> {
+    pub(super) version: &'a str,
+    pub(super) control: &'a BuildControl,
     /// The macOS step, when not [`super::macos::prepare`]: a test's.
-    macos: Option<super::macos::Prepare>,
+    pub(super) macos: Option<super::macos::Prepare>,
+    /// The clock and the host of the boots of a macOS build.
+    pub(super) boots: super::macos_setup::Rig,
 }
 
-async fn cancelable<T, E>(
+pub(super) async fn cancelable<T, E>(
     cancel: &tokio_util::sync::CancellationToken,
     future: impl std::future::Future<Output = std::result::Result<T, E>>,
 ) -> Result<T>
@@ -1912,7 +1937,7 @@ pub(crate) fn build_lab_name(arch: &str, name: &str) -> String {
 /// still picks up a later edit to the profile it names. A field neither layer
 /// declares stays `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct EffectiveHardware {
+pub(super) struct EffectiveHardware {
     profile: Option<String>,
     cpus: Option<u32>,
     memory: Option<u64>,
@@ -2340,7 +2365,7 @@ fn check_spec_hardware(
 /// boot then does. A `host_gpu` this host lacks warns here as a lab's does.
 /// A pick this host refuses is left to the start, which refuses with the
 /// same words; nothing is said for a build with no `gpu {}`.
-fn log_build_gpu(
+pub(super) fn log_build_gpu(
     spec: &BuildSpec<'_>,
     arch: &str,
     hypervisor: crate::config::hypervisor::HypervisorKind,
@@ -2477,7 +2502,7 @@ fn source_origin(source: &TemplateSource) -> Option<String> {
 
 /// What a rendered build lab boots with — the only thing that differs between
 /// the renders below, all of which describe the same machine.
-enum BuildBoot<'a> {
+pub(super) enum BuildBoot<'a> {
     /// The build proper: everything the build attaches *to do the build with*
     /// — the template's extra disks and media, the installer's `cdrom`, the
     /// VMLAB bootstrap ISO folder in `guest_iso`, and its provisions and
@@ -2513,11 +2538,11 @@ fn synth_lab(
 /// What a build VM is rendered from besides its hardware: the template's own
 /// attachments and steps for the base build, a variant's for a variant build
 /// (§6.6). Both describe one machine of one architecture.
-struct BuildSpec<'a> {
+pub(super) struct BuildSpec<'a> {
     arch: &'a str,
     /// The primary disk's size. A variant build boots an overlay that already
     /// has the base's size, so this only has to agree with it.
-    disk: u64,
+    pub(super) disk: u64,
     gui: bool,
     nested: bool,
     qemu_args: &'a [String],
@@ -2526,7 +2551,10 @@ struct BuildSpec<'a> {
     /// and so never sealed into the metadata — a clone's GPU is the lab's
     /// choice.
     gpu: Option<&'a crate::config::model::Gpu>,
-    nics: &'a [crate::config::model::Nic],
+    pub(super) nics: &'a [crate::config::model::Nic],
+    /// A build that declares no `nic` gets one on NAT, to install packages
+    /// through. The boots of a macOS build do not (phase macos-m1, TB8).
+    pub(super) nat_by_default: bool,
     extra_disks: &'a [crate::config::model::DiskBlock],
     media: &'a [crate::config::model::Media],
     provisions: &'a [crate::config::model::Provision],
@@ -2535,7 +2563,7 @@ struct BuildSpec<'a> {
 
 impl<'a> BuildSpec<'a> {
     /// The base build: everything the template block declares.
-    fn base(def: &'a TemplateDef) -> Self {
+    pub(super) fn base(def: &'a TemplateDef) -> Self {
         Self {
             arch: &def.arch,
             disk: def.disk.unwrap_or(20 << 30),
@@ -2544,6 +2572,7 @@ impl<'a> BuildSpec<'a> {
             qemu_args: &def.qemu_args,
             gpu: def.gpu.as_ref(),
             nics: &def.nics,
+            nat_by_default: true,
             extra_disks: &def.extra_disks,
             media: &def.media,
             provisions: &def.provisions,
@@ -2569,6 +2598,7 @@ impl<'a> BuildSpec<'a> {
             } else {
                 &v.nics
             },
+            nat_by_default: true,
             extra_disks: &[],
             media: &v.media,
             provisions: &v.provisions,
@@ -2577,7 +2607,7 @@ impl<'a> BuildSpec<'a> {
     }
 }
 
-fn synth_spec_lab(
+pub(super) fn synth_spec_lab(
     def: &BuildSpec<'_>,
     hw: &EffectiveHardware,
     lab_name: &str,
@@ -2744,7 +2774,9 @@ fn synth_spec_lab(
     // rewritten to NAT. Builds with no NICs declared get internet egress by
     // default (agent/package install).
     if def.nics.is_empty() {
-        writeln!(s, "    nic {{ nat = true }}").unwrap();
+        if def.nat_by_default {
+            writeln!(s, "    nic {{ nat = true }}").unwrap();
+        }
     } else {
         for n in def.nics {
             let mut attrs = String::from("nat = true");
@@ -2991,6 +3023,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
                 version: "13.5.0",
                 control: &control,
                 macos: Some(prepare),
+                boots: Default::default(),
             },
         )
         .await
@@ -3031,8 +3064,8 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
     }
 
     /// A made-up template of 27.3.1 with a `login`, built through the real
-    /// seal into a store under `dir`: only the restore image, its keys and
-    /// the agent are the test's own, and no build VM boots.
+    /// seal into a store under `dir`: only the restore image, its keys, the
+    /// agent and the machine that boots are the test's own.
     pub(crate) async fn made_up_macos_version(dir: &Path) -> TemplateStore {
         use crate::template::macos::tests::{LaterImage, made_up_asset, manifest_ipsw};
         use crate::template::macos::{self, Files, ReleaseImage, Version};
@@ -3045,8 +3078,8 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         let known = [made_up_asset(Version::V27_3_1, &bytes)];
         let def = def(r#"import <vmlab.wcl>
             template "mac" { arch = "aarch64" version = "27.3.1" board = "j274" profile = "macos-m1"
-              disk = 3074MiB source "image" { path = "restore.ipsw" } gpu { mode = "agx" }
-              login "user" { user = "lab" password = "made-up" } }"#);
+              disk = 3074MiB source "image" { path = "restore.ipsw" }
+              login "user" { user = "lab" password = "vmlab123!" } }"#);
         let prepare: macos::Prepare = std::sync::Arc::new(move |def, root, work, log| {
             let image = ReleaseImage {
                 release: Version::V27_3_1,
@@ -3061,10 +3094,13 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         let store = TemplateStore::new(dir.join("templates"));
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
         let log: crate::scripting::OutputSink = std::sync::Arc::new(|_| {});
+        use crate::template::macos_setup::tests as boots;
+        let (_hv, _selected) = boots::select(&Default::default(), Vec::new());
         let run = super::BuildRun {
             version: "27.3.1.0",
             control: &super::BuildControl::default(),
             macos: Some(prepare),
+            boots: boots::rig(),
         };
         super::run_build(&def, &root, &work, &store, &profiles, &log, run)
             .await

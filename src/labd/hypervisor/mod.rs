@@ -454,6 +454,10 @@ pub trait Hypervisor: Send + Sync + 'static {
 /// than a container, which vmlab-hv runs differently. QEMU runs no machine
 /// (phase 3d C16), so there is no other production adapter.
 pub fn for_machine(host: &crate::config::host::HostConfig, vm: bool) -> Arc<dyn Hypervisor> {
+    #[cfg(test)]
+    if let Some(fake) = testing::selected() {
+        return fake;
+    }
     if vm {
         Arc::new(VmlabHv::for_vm(
             host.vmlab_hv.clone(),
@@ -461,6 +465,37 @@ pub fn for_machine(host: &crate::config::host::HostConfig, vm: bool) -> Arc<dyn 
         ))
     } else {
         Arc::new(VmlabHv::new(host.vmlab_hv.clone()))
+    }
+}
+
+/// A hypervisor of the test's own for the machines that the code under test
+/// builds by itself, as a template build does.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{Arc, Hypervisor};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static FAKE: RefCell<Option<Arc<dyn Hypervisor>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn selected() -> Option<Arc<dyn Hypervisor>> {
+        FAKE.with_borrow(Clone::clone)
+    }
+
+    /// Every machine that this thread builds runs on `fake`, until the guard
+    /// goes.
+    pub(crate) fn select(fake: Arc<dyn Hypervisor>) -> Selected {
+        FAKE.set(Some(fake));
+        Selected
+    }
+
+    pub(crate) struct Selected;
+
+    impl Drop for Selected {
+        fn drop(&mut self) {
+            FAKE.set(None);
+        }
     }
 }
 

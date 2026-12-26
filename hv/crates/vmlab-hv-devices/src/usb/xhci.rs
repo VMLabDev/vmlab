@@ -10,7 +10,7 @@ use crate::{
 };
 
 use super::{
-    PointerEvent, SetupPacket, Tablet, UsbDevice, UsbSpeed, UsbTransfer,
+    OutData, PointerEvent, SetupPacket, Tablet, UsbDevice, UsbSpeed, UsbTransfer,
     ring::{BusMemory, Dma, DmaMemory, Pop, Ring, Trb, read, write},
     state::{Reader, Writer, invalid},
 };
@@ -44,13 +44,23 @@ const PBA: usize = 0x3800;
 /// 5.4.2).
 const CMD_SAVE: u32 = 1 << 8;
 const CMD_RESTORE: u32 = 1 << 9;
+/// Enable Wrap Event of the command register (xHCI 5.4.1).
+const CMD_WRAP_EVENT: u32 = 1 << 10;
+/// The bits of the microframe index that MFINDEX shows (xHCI 5.5.1).
+const MFINDEX_BITS: u32 = 14;
 const STS_RESTORE_ERROR: u32 = 1 << 10;
 const SUCCESS: u32 = 1;
 const BABBLE: u32 = 3;
 const USB_TRANSACTION_ERROR: u32 = 4;
 const TRB_ERROR: u32 = 5;
 const STALL: u32 = 6;
+const RING_UNDERRUN: u32 = 14;
+const RING_OVERRUN: u32 = 15;
 const CONTEXT_ERROR: u32 = 19;
+const MISSED_SERVICE: u32 = 23;
+/// The furthest an isochronous TD can be ahead, in microframes: half the
+/// range of a TRB's Frame ID, and one interval of the longest endpoint.
+const ISO_AHEAD: i32 = (1 << 13) + (1 << 15);
 const BUDGET: usize = 256;
 /// The TRBs one `poll` reads from the command ring, and again from all the
 /// transfer rings together, Link TRBs included. The per-ring limits bound
@@ -76,6 +86,56 @@ struct Endpoint {
     kicked: bool,
     service_counter: u32,
     service_clock: Instant,
+    /// The microframe of the next isochronous TD, while the controller
+    /// times this endpoint ([`UsbDevice::timed_iso`]) and its ring has not
+    /// run dry.
+    iso_next: Option<u32>,
+}
+
+/// When the isochronous TD at the dequeue pointer is served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IsoTime {
+    Now,
+    Later,
+    /// Its frame had passed when the guest queued it.
+    Missed,
+}
+
+/// The data of an OUT TD, read from the guest as the device asks for it.
+struct TdData<'a> {
+    mem: &'a Dma,
+    trbs: &'a [(u64, Trb)],
+    /// What was read of the first TRB in `trbs`.
+    offset: usize,
+}
+
+impl OutData for TdData<'_> {
+    fn read(&mut self, mut out: &mut [u8]) -> Result<(), DeviceError> {
+        while !out.is_empty() {
+            let Some((_, t)) = self.trbs.first() else {
+                return Err(DeviceError::Other("USB transfer has no more data".into()));
+            };
+            let n = (t.length() - self.offset).min(out.len());
+            let (part, rest) = out.split_at_mut(n);
+            if t.control & 64 != 0 {
+                part.copy_from_slice(&t.parameter.to_le_bytes()[self.offset..self.offset + n]);
+            } else if n != 0 {
+                let addr = t
+                    .parameter
+                    .checked_add(self.offset as u64)
+                    .ok_or_else(invalid)?;
+                addr.checked_add(n as u64).ok_or_else(invalid)?;
+                self.mem.dma_read(addr, part)?;
+            }
+            self.offset += n;
+            if self.offset == t.length() {
+                self.trbs = &self.trbs[1..];
+                self.offset = 0;
+            }
+            out = rest;
+        }
+        Ok(())
+    }
 }
 
 impl Default for Endpoint {
@@ -86,6 +146,7 @@ impl Default for Endpoint {
             kicked: false,
             service_counter: 0,
             service_clock: Instant::now(),
+            iso_next: None,
         }
     }
 }
@@ -164,6 +225,8 @@ struct ControllerState {
     command_running: bool,
     slots: Vec<Slot>,
     mfindex: u32,
+    /// How often MFINDEX had wrapped at the last poll.
+    wraps: u32,
     interrupters: Vec<Interrupter>,
     /// What Controller Save State kept, for each interrupter.
     saved: Option<Vec<EventPlace>>,
@@ -460,6 +523,7 @@ impl XhciController {
             command_running: false,
             slots: vec![Slot::default(); SLOTS + 1],
             mfindex: 0,
+            wraps: 0,
             interrupters: vec![Interrupter::default(); INTERRUPTERS],
             saved: None,
         };
@@ -932,6 +996,7 @@ impl XhciController {
             }
         }
         self.interrupter = 0;
+        self.report_wrap();
         self.reads = POLL_READS;
         if self.state.command_running && self.commands().is_err() {
             self.dma_error();
@@ -1068,6 +1133,12 @@ impl XhciController {
                 if ep == 0 || e.context[0] & 7 == 0 {
                     return Ok((12, slot));
                 }
+                // The packets whose time came since the last poll have gone
+                // over the bus before the command.
+                if kind == 15 && e.iso_next.is_some() {
+                    self.serve(slot, ep, false)?;
+                }
+                let e = &self.state.slots[slot].endpoints[ep];
                 // Review usb-2.md F15: a transfer the backend has finished
                 // and the poll has not collected yet completes its TD here.
                 // The device moved those bytes, so the guest gets them in a
@@ -1097,11 +1168,13 @@ impl XhciController {
                     15 => {
                         e.context[0] = (e.context[0] & !7) | 3;
                         e.kicked = false;
+                        e.iso_next = None;
                     }
                     16 if e.context[0] & 7 != 3 => return Ok((CONTEXT_ERROR, slot)),
                     16 => {
                         e.ring = Ring::new(t.parameter);
                         e.kicked = false;
+                        e.iso_next = None;
                     }
                     _ => unreachable!(),
                 }
@@ -1290,6 +1363,58 @@ impl XhciController {
         self.store_slot(slot)?;
         Ok(SUCCESS)
     }
+    /// When the isochronous TD that starts with `trb` is served, for an
+    /// endpoint whose timing the controller keeps (xHCI 4.11.2.5). A TD
+    /// with SIA takes the interval after the one before it, or the next
+    /// boundary when it is the first. One without names its frame. A TD
+    /// that follows the one before it is served however late this poll
+    /// comes: the guest queued it in time.
+    fn iso_time(&mut self, slot: usize, ep: usize, trb: Trb) -> IsoTime {
+        let now = self.microframes();
+        let endpoint = &mut self.state.slots[slot].endpoints[ep];
+        let interval = 1u32 << ((endpoint.context[0] >> 16) & 255).min(15);
+        let align = |at: u32| at.wrapping_add(interval - 1) & !(interval - 1);
+        let next = endpoint.iso_next;
+        let at = if trb.control & (1 << 31) != 0 {
+            next.unwrap_or_else(|| align(now.wrapping_add(1)))
+        } else {
+            let from = next.unwrap_or_else(|| now.wrapping_add(8)) >> 3;
+            let ahead = ((trb.control >> 20) & 0x7ff).wrapping_sub(from) & 0x7ff;
+            match next {
+                _ if ahead >= 0x400 => return IsoTime::Missed,
+                // One of the intervals inside the frame that is on.
+                Some(next) if ahead == 0 => next,
+                _ => align(from.wrapping_add(ahead) << 3),
+            }
+        };
+        if (now.wrapping_sub(at) as i32) < 0 {
+            endpoint.iso_next = Some(at);
+            return IsoTime::Later;
+        }
+        endpoint.iso_next = Some(at.wrapping_add(interval));
+        IsoTime::Now
+    }
+    /// The ring of a timed isochronous endpoint had no TD at its time: the
+    /// guest is told, and the endpoint waits for a doorbell (xHCI 4.10.3.1).
+    fn iso_ran_dry(&mut self, slot: usize, ep: usize) {
+        let now = self.microframes();
+        let target = self.state.slots[slot].context[2] >> 22;
+        let endpoint = &mut self.state.slots[slot].endpoints[ep];
+        if endpoint
+            .iso_next
+            .is_none_or(|next| (now.wrapping_sub(next) as i32) < 0)
+        {
+            return;
+        }
+        endpoint.iso_next = None;
+        endpoint.kicked = false;
+        let code = if ep & 1 == 0 {
+            RING_UNDERRUN
+        } else {
+            RING_OVERRUN
+        };
+        self.transfer_event((slot, ep), 0, target, code, 0, false);
+    }
     fn transfers(&mut self, slot: usize, ep: usize) -> Result<Served, DeviceError> {
         self.serve(slot, ep, false)
     }
@@ -1322,6 +1447,7 @@ impl XhciController {
             }
             let interrupt = matches!((endpoint.context[1] >> 3) & 7, 3 | 7);
             let interval = (endpoint.context[0] >> 16) & 15;
+            let max_packet = endpoint.context[1] >> 16;
             let mut ring = ahead.unwrap_or(endpoint.ring);
             let mut td = Vec::new();
             let control = ep == 1;
@@ -1348,6 +1474,9 @@ impl XhciController {
                 return Ok(Served::Cut);
             }
             if td.is_empty() {
+                if !stopping {
+                    self.iso_ran_dry(slot, ep);
+                }
                 break;
             }
             if !finished {
@@ -1441,8 +1570,22 @@ impl XhciController {
                     continue;
                 }
             }
+            let timed = iso
+                && enabled
+                && td[0].1.kind() == 5
+                && routed(&mut self.devices, port, route).is_some_and(|d| d.timed_iso());
+            let missed = if timed && !stopping {
+                match self.iso_time(slot, ep, td[0].1) {
+                    IsoTime::Later => break,
+                    IsoTime::Now => false,
+                    IsoTime::Missed => true,
+                }
+            } else {
+                false
+            };
             let pending = if ahead.is_none()
                 && enabled
+                && !timed
                 && !input
                 && !stopping
                 && (setup.is_some() || (!control && bus_transfer))
@@ -1452,7 +1595,7 @@ impl XhciController {
                 None
             };
             let mut data = Vec::new();
-            if enabled && !input && !stopping && pending.is_none() {
+            if enabled && !timed && !input && !stopping && pending.is_none() {
                 for &(_, t) in &buffers {
                     if t.control & 64 != 0 {
                         data.extend_from_slice(&t.parameter.to_le_bytes()[..t.length()]);
@@ -1496,10 +1639,18 @@ impl XhciController {
                 } else if !bus_transfer {
                     UsbTransfer::Ack(vec![])
                 } else {
-                    if td.iter().any(|(_, t)| t.kind() == 5) {
+                    if missed {
+                        UsbTransfer::Nak
+                    } else if timed && !input {
+                        let mut data = TdData {
+                            mem: &self.mem,
+                            trbs: &buffers,
+                            offset: 0,
+                        };
+                        d.iso_out(address, length, &mut data)?
+                    } else if td.iter().any(|(_, t)| t.kind() == 5) {
                         // One isochronous TD is the data of one service
                         // interval, whatever the endpoint's packet size.
-                        let max_packet = endpoint.context[1] >> 16;
                         d.transfer_iso(address, &data, length, max_packet)
                     } else {
                         d.transfer(address, &data, length)
@@ -1515,6 +1666,9 @@ impl XhciController {
                 endpoint.service_clock = Instant::now();
             }
             let (cc, actual) = match outcome {
+                _ if missed => (MISSED_SERVICE, 0),
+                // The interval is over: a timed device moved nothing in it.
+                UsbTransfer::Nak if timed && !stopping => (SUCCESS, 0),
                 UsbTransfer::Nak if iso && !stopping && td[0].1.kind() == 5 => {
                     queued =
                         routed(&mut self.devices, port, route).map_or(0, |d| d.iso_depth(address));
@@ -1633,12 +1787,41 @@ impl XhciController {
         });
         self.interrupter = previous;
     }
+    /// Tell a guest that asked for it that MFINDEX went back to 0, which it
+    /// does each 2.048 s (xHCI 4.14.2). A guest that counts frames from the
+    /// register alone cannot see it: macOS ends the stream of a sound
+    /// device there (card #3409, stop G1890). After a long pause of the
+    /// machine one event stands for all the wraps that nobody saw.
+    fn report_wrap(&mut self) {
+        let wraps = self.microframes() >> MFINDEX_BITS;
+        if wraps == self.state.wraps {
+            return;
+        }
+        self.state.wraps = wraps;
+        if self.get(CMD) & CMD_WRAP_EVENT != 0 {
+            self.event(Trb {
+                parameter: 0,
+                status: SUCCESS << 24,
+                control: 39 << 10,
+            });
+        }
+    }
+    /// Let `count` microframes pass.
+    #[cfg(test)]
+    pub(super) fn pass_microframes(&mut self, count: u32) {
+        self.state.mfindex = self.state.mfindex.wrapping_add(count);
+    }
+    /// The microframe index of the guest's MFINDEX register.
     fn microframe(&self) -> u32 {
+        self.microframes() & ((1 << MFINDEX_BITS) - 1)
+    }
+    /// The same count, which does not wrap each two seconds.
+    fn microframes(&self) -> u32 {
         self.state.mfindex.wrapping_add(if self.get(CMD) & 1 != 0 {
             (self.clock.elapsed().as_micros() / 125) as u32
         } else {
             0
-        }) & 0x3fff
+        })
     }
     fn read_reg(&self, off: usize) -> u32 {
         match off {
@@ -1744,7 +1927,7 @@ impl XhciController {
                         self.restore_controller();
                     }
                 }
-                let mf = self.microframe();
+                let mf = self.microframes();
                 self.set(CMD, merged & 0xc0d);
                 self.state.mfindex = mf;
                 self.clock = Instant::now();
@@ -2057,7 +2240,8 @@ impl Snapshot for XhciController {
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
         let s = &self.state;
-        let mut w = Writer(b"VHVXHC04".to_vec());
+        let mut w = Writer(b"VHVXHC05".to_vec());
+        let now = self.microframes();
         w.bytes(&s.pci);
         for &v in &s.regs {
             w.u64(u64::from(v));
@@ -2077,6 +2261,11 @@ impl Snapshot for XhciController {
                 ep.ring.save(&mut w);
                 w.u64(u64::from(ep.kicked));
                 w.u64(u64::from(ep.service_remaining()));
+                w.u64(u64::from(ep.iso_next.is_some()));
+                if let Some(next) = ep.iso_next {
+                    let ahead = (next.wrapping_sub(now) as i32).clamp(-ISO_AHEAD, ISO_AHEAD);
+                    w.u64((ahead + ISO_AHEAD) as u64);
+                }
             }
         }
         w.u64(u64::from(self.microframe()));
@@ -2116,11 +2305,12 @@ impl Snapshot for XhciController {
         let mut r = Reader(bytes);
         let version = r.take(8)?;
         // 03 added what is left of an endpoint's service interval, 04 what
-        // Controller Save State kept.
+        // Controller Save State kept, 05 the time of the next isochronous TD.
         let version = match version {
             b"VHVXHC02" => 2,
             b"VHVXHC03" => 3,
             b"VHVXHC04" => 4,
+            b"VHVXHC05" => 5,
             _ => return Err(invalid()),
         };
         let mut state = Self::initial_state();
@@ -2151,12 +2341,23 @@ impl Snapshot for XhciController {
                         return Err(invalid());
                     }
                 }
+                if version >= 5 && r.bool()? {
+                    // From the frame index, which is read below.
+                    let ahead = r.u32()?;
+                    if ahead > 2 * ISO_AHEAD as u32 {
+                        return Err(invalid());
+                    }
+                    ep.iso_next = Some(ahead.wrapping_sub(ISO_AHEAD as u32));
+                }
                 if matches!((ep.context[1] >> 3) & 7, 3 | 7) && (ep.context[0] >> 16) & 255 > 15 {
                     return Err(invalid());
                 }
             }
         }
         state.mfindex = r.u32()? & 0x3fff;
+        for ep in state.slots.iter_mut().flat_map(|s| &mut s.endpoints) {
+            ep.iso_next = ep.iso_next.map(|ahead| state.mfindex.wrapping_add(ahead));
+        }
         for intr in &mut state.interrupters {
             intr.event_segment = usize::try_from(r.u64()?).map_err(|_| invalid())?;
             intr.event_index = r.u32()?;

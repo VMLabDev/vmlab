@@ -464,14 +464,10 @@ impl Tx<'_> {
             self.ks.loaded = Halves::default();
             self.ks.stored = Halves::default();
             self.instr(ins, part)?;
-            debug_assert!(
-                self.ks.resume.is_none()
-                    || live::reads(ins).holds(self.ks.loaded)
-                        && self.ks.stored.holds(live::writes(ins)),
-                "{:?} at {:#x} reads or writes other registers than its operands",
-                ins.op,
-                ins.offset
-            );
+            if self.ks.resume.is_some() {
+                live::checked(ins, self.ks.loaded, self.ks.stored)
+                    .map_err(|w| outside(ins, part, w))?;
+            }
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
@@ -503,9 +499,9 @@ impl Tx<'_> {
     /// through its whole optimisation loop once for each `if` of a part, a
     /// time that grows with the square of their count.
     fn count_back(&mut self, ins: &Instr, before: Id) -> Option<Id> {
-        // #1912: a node of a kernel that saves itself is in a selection of
-        // its own, and a value of one is not defined in the next.
-        if self.ks.resume.is_some() {
+        // #1912: in a module with a way back a node is in a selection of its
+        // own, and a value of one is not defined in the next.
+        if self.ks.resume.is_some_and(|r| r.way.is_some()) {
             return None;
         }
         let nest = ins.immediate("nest").unwrap_or(0) as u32;

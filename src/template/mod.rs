@@ -15,6 +15,7 @@ pub mod build_manifest;
 pub mod catalog;
 pub mod cli;
 pub mod macos;
+mod macos_setup;
 pub mod meta;
 pub mod oci_bridge;
 pub mod qimg;

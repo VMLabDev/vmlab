@@ -9,6 +9,12 @@ zero-filled silence. Ring overflow retires whole oldest periods. The ring uses
 atomic payload bytes, period-end metadata, and a post-copy compare-and-swap so
 an overwrite cannot publish torn PCM to the consumer.
 
+`PlaybackSink::write_period_with` lets a device fill the space in the ring
+itself, so PCM goes from guest memory into the ring with one copy (the USB
+sound device). The PipeWire backend writes in place until its ring drops a
+period for the first time. From then on, and in the other backends, the period
+goes through a buffer.
+
 Each direction creates its connection, mainloop, and stream on its worker.
 Capture starts only through `open_capture`; creating a host never opens a
 microphone. The device caller enforces the machine's microphone opt-in.
