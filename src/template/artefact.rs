@@ -257,7 +257,7 @@ fn byte_budget(max_bytes: u64, free: Option<u64>) -> u64 {
 }
 
 /// The free space of the filesystem that holds `dir`, when it can be read.
-fn free_space(dir: &Path) -> Option<u64> {
+pub(super) fn free_space(dir: &Path) -> Option<u64> {
     let stat = nix::sys::statvfs::statvfs(dir).ok()?;
     Some((stat.blocks_available() as u64).saturating_mul(stat.fragment_size() as u64))
 }

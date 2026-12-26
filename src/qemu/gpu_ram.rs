@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use vmlab_hv_proto::host::GpuRamFacts;
+use vmlab_hv_proto::host::{GpuRamAnswer, GpuRamFacts};
 use vmlab_hv_proto::udmabuf::{self, Udmabuf};
 
 use super::hostgpu::RenderPlan;
@@ -35,6 +35,16 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// A macOS machine with the M1's GPU that no lab declares: the build VM
+    /// of a template.
+    pub fn macos(name: &str, memory: u64) -> Self {
+        Self {
+            name: name.into(),
+            macos: true,
+            memory,
+        }
+    }
+
     /// `None` for a VM without `gpu { mode = "agx" }`.
     pub fn of(vm: &ResolvedVm) -> Option<Self> {
         vm.gpu
@@ -116,6 +126,14 @@ pub fn judge_on_host(machine: &Machine, binary: &Path, render: &RenderPlan) -> V
     })
 }
 
+/// Ask the vmlab-hv at `binary` about the GPU of the `render` plan. `Err` is
+/// also its answer for a GPU that cannot render the M1's jobs, in the words
+/// of a start.
+pub fn ask(binary: &Path, render: &RenderPlan) -> Result<GpuRamFacts, String> {
+    let gpu = render.gpu.as_ref().ok_or("the host has no render node")?;
+    probe(binary, &gpu.render_node, &render.env)
+}
+
 /// Ask the vmlab-hv at `binary` what the GPU of `node` does with a pointer
 /// into guest RAM, in the environment a start gives it.
 fn probe(binary: &Path, node: &Path, env: &ChildEnv) -> Result<GpuRamFacts, String> {
@@ -156,12 +174,13 @@ fn probe(binary: &Path, node: &Path, env: &ChildEnv) -> Result<GpuRamFacts, Stri
     }
     // The one line fits the pipe, so the child never waited for a reader.
     let stdout = child.stdout.take().expect("piped");
-    serde_json::from_reader(stdout).map_err(|e| {
+    let answer: GpuRamAnswer = serde_json::from_reader(stdout).map_err(|e| {
         format!(
             "{} --probe-gpu-ram answered no facts: {e}",
             binary.display()
         )
-    })
+    })?;
+    answer
 }
 
 #[cfg(test)]

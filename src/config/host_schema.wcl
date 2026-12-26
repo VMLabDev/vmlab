@@ -83,6 +83,8 @@ type HostApple {
   smc_osk: utf8?
   @doc("PMP device name that macOS's CLPC asks for on the M1 machine, from your own Mac or restore image: exactly 3 printable ASCII characters; every macos-m1 VM on this host gets it; no default, and unset the second CPU cluster stays idle")
   pmp_clpc_name: utf8?
+  @doc("A value of the display firmware of macOS 27.3.1 on the M1 machine; it may stay empty, and 27.3.1 then has no display; macOS 13.5 needs none; no default")
+  dcp_interface: utf8?
   @doc("The key of one encrypted image of a macOS restore image; any number of blocks")
   @children("image_key") image_keys: list<HostAppleImageKey>
 }

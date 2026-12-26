@@ -836,14 +836,16 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   without one is refused before the guest runs.
 - **A7. Refusals:** `m1n1` with a macOS template, a registry source, a push
   (A3), a `display` (the board has no display device to choose), a `gpu {}`
-  of another mode than `agx`, a `gpu {}` on a template (its build boots no
-  VM, and a clone inherits none), and an online snapshot, until what the
-  GPU's renderer holds between jobs is in it and a restore of a VM of vmlab
-  is proven (`reports/card-3019.md`). A `gpu { mode = "agx" }` on a VM was
-  refused until card #3019.
-  *Card #3171 replaces this rule for a template that names a user: the build
-  then boots with the GPU. The new text is in the section "The finished
-  template", part 1. It holds when card #3172 has built it.*
+  of another mode than `agx`, and an online snapshot, until what the GPU's
+  renderer holds between jobs is in it and a restore of a VM of vmlab is
+  proven (`reports/card-3019.md`). A `gpu { mode = "agx" }` on a VM was
+  refused until card #3019. On a template also: a `gpu {}` without a `login`
+  or a `login` without a `gpu {}`, more than one `login`, a `login` that
+  breaks TB9, a `provision`, a `playbook` or a `nic` without a `login`, a
+  `variant`, a layered source, and a `version` that names no release that
+  the build knows (card #3274). A clone inherits no `gpu {}`.
+  *The build of a template with a `login` is refused until TS4 to TS7 of
+  "The finished template" are built: nothing boots its build VM yet.*
 - **A8. Speed.** Three facts and one unknown.
   - The emulator ran a Debian boot at 279 million instructions per second
     (`3e:` J9), and Linux on this machine reached its shell after 12.6
@@ -2639,7 +2641,8 @@ template "macos" {
   line to add. It is no refusal: such a VM runs and its agent answers, but
   its window server aborts about every 36 s (`reports/card-3050.md`).
 
-**The new text of A7**, for #3172 to put in its place:
+**The new text of A7**, for #3172 to put in its place (card #3274 did, but
+for the boot of the build VM, which TS4 to TS7 bring):
 
 > **A7. Refusals:** `m1n1` with a macOS template, a registry source, a push
 > (A3), a `display` (the board has no display device to choose), a `gpu {}`
@@ -2654,7 +2657,8 @@ template "macos" {
 
 **The new text of PRD §22.9, "macOS on the M1"**, in place of the
 sentence "The composed disk is the template's disk; no build VM boots." and of
-the part "a `gpu {}` on a macOS template" of the list of refusals:
+the part "a `gpu {}` on a macOS template" of the list of refusals (card
+#3274 wrote what holds without the boots; the rest comes with TS4 to TS7):
 
 > Without a `login` the composed disk is the template's disk and no build VM
 > boots. With one `login` and `gpu { mode = "agx" }` the build boots the
@@ -2773,7 +2777,8 @@ guest there, which is text of Apple's kernel (C2).
 
 - **TB9. The template names the user with the `login` block of PRD §19.2**,
   as a template can today. Exactly one. `user` is 1 to 31 characters:
-  a lower-case letter, then lower-case letters, digits, `_` or `-`.
+  a lower-case letter, then lower-case letters, digits, `_` or `-`. The names
+  of the accounts that macOS brings, such as `root`, are refused (#3274).
   `password` is required, 1 to 64 characters that vmlab can type on a US
   keyboard (`keymap::char_keys`). The account is an administrator with the
   user number 501, as in the script. There is no automatic login. There is
@@ -2809,9 +2814,11 @@ guest there, which is text of Apple's kernel (C2).
   things can be missing. A host without a render node is refused by
   `hostgpu::render_plan`, as for a VM. A render node without Vulkan 1.3 is
   refused today by vmlab-hv when the machine starts, which is after minutes
-  of composing. So `vmlab-hv --probe` learns to run that same check
-  (`HostGpu::check`) for a render node, and the build calls it in P0. There
-  is one rule and one text for both.
+  of composing. So the build asks vmlab-hv in P0. *Built in card #3274 with
+  `vmlab-hv --probe-gpu-ram <render node>` of card #3272, which opens the
+  Vulkan device as a start does and gives the same words when it cannot, so
+  `--probe` did not change. The same answer says whether the GPU imports
+  the machine's RAM.*
 - **TB11. Without `pmp_clpc_name`** the guest uses four of its eight vCPUs.
   In the boots of `reports/card-3008.md` a system service then missed its
   first time limit in 4 of 5 boots, against 1 of 5 with the name. So a build
@@ -2868,10 +2875,13 @@ that run in the guest out of the Python file into files that both read.
 
 ### 7. The version
 
-- **TB14. `version` of the template names the release.** It is `13.5` or
-  `27.3.1`, or one of them with a build number behind it (`27.3.1.2`), as
-  the build counter writes it. Any other text is refused with the list of
-  the releases. There is no default, since `version` is required. 13.7.8
+- **TB14. `version` of the template names the release.** It is exactly
+  `13.5` or `27.3.1`. The build counter does not need a number in the file:
+  it puts its own behind the declared text (`27.3.1.2`), and that is the
+  version in the store (card #3274, which corrected this decision: before,
+  it allowed a build number in the file too). `--version` may pin the
+  release or the release with a number. Any other text is refused with the
+  list of the releases. There is no default, since `version` is required. 13.7.8
   has no restore image and is refused as a template.
 - **The image must be the image of that release.** The build looks up the
   release in `hv/apple-assets/MANIFEST.toml` (`restore-image` for 13.5,

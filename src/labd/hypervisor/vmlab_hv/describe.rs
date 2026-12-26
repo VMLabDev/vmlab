@@ -15,13 +15,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
-use vmlab_hv_proto::machine::AppleRootRamDisk;
 use vmlab_hv_proto::machine::{
     Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
     DiskBus, DiskFormat, Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource,
     GpuMode, HyperV, Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks,
     SerialPort, SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
 };
+use vmlab_hv_proto::machine::{AppleMonitors, AppleRootRamDisk};
 
 use crate::config::model::GpuMode as VmGpuMode;
 
@@ -225,6 +225,7 @@ pub(crate) fn container(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -917,6 +918,7 @@ pub(crate) fn vm(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1177,6 +1179,7 @@ fn virt(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1388,6 +1391,7 @@ fn riscv_virt(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1468,9 +1472,16 @@ fn macos_boot(
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
         root_ramdisk,
-        // No template has the boot set of a kernel with monitors yet (#3258).
-        monitors: None,
-        release: None,
+        monitors: set
+            .monitors
+            .clone()
+            .map(|[sptm, txm]| AppleMonitors { sptm, txm }),
+        // The GPU model chooses its interface by it (card #3261). Without
+        // it the files are of 13.5.
+        release: match set.release {
+            crate::template::macos::Version::V13_5 => None,
+            later => Some(later.name().to_string()),
+        },
         cmdline: String::new(),
     })
 }
@@ -1638,6 +1649,8 @@ fn board_machine(
     // macOS alone: a secret of the user's, which the launch hands over
     // through the private pipe (`MachineDescription::has_secrets`).
     let apple_pmp_clpc_name = macos.then(|| paths.apple_pmp_clpc_name.clone()).flatten();
+    // The value that the display driver of 27.3.1 asks for (card #3267).
+    let apple_dcp_interface = macos.then(|| paths.apple_dcp_interface.clone()).flatten();
     // Card #3019: with the GPU, Apple's display driver runs, and it needs
     // the two lists of the display coprocessor. Without it the machine is
     // the one it was: the boot framebuffer with the kernel's console.
@@ -1722,6 +1735,7 @@ fn board_machine(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name,
+        apple_dcp_interface,
     })
 }
 
@@ -2592,19 +2606,28 @@ mod tests {
         // not hold it. "ZZZ" is a placeholder of ours, not the real name.
         let named = VmPaths {
             apple_pmp_clpc_name: Some(vmlab_hv_proto::machine::ApplePmpName::new("ZZZ")),
+            // Card #3267: so does the value of the display firmware.
+            apple_dcp_interface: Some(vmlab_hv_proto::machine::AppleDcpInterface::new("12345678")),
             ..paths.clone()
         };
         assert!(!format!("{named:?}").contains("ZZZ"));
+        assert!(!format!("{named:?}").contains("12345678"));
         let d = vm("l", &r, &named, QemuAccel::Tcg, &roms()).unwrap();
         assert_eq!(
             d.apple_pmp_clpc_name.as_ref().map(|n| n.expose()),
             Some("ZZZ")
         );
+        assert_eq!(d.apple_dcp_interface, named.apple_dcp_interface);
         assert!(d.has_secrets());
         assert!(
             !serde_json::to_string(&d.redacted())
                 .unwrap()
                 .contains("ZZZ")
+        );
+        assert!(
+            !serde_json::to_string(&d.redacted())
+                .unwrap()
+                .contains("12345678")
         );
 
         let both = VmPaths {
@@ -2618,6 +2641,29 @@ mod tests {
             err.contains("not an m1n1 Mach-O") && err.contains("A7"),
             "{err}"
         );
+
+        // The two monitors of a 27.3.1 template go with the set.
+        let release = crate::template::macos::Version::V27_3_1;
+        let six = crate::template::macos::BootSet::of_release(dir.path(), release);
+        let paths_of_six = VmPaths {
+            macos_boot: Some(six.clone()),
+            ..paths.clone()
+        };
+        let boot = |paths| vm("l", &r, paths, QemuAccel::Tcg, &roms()).map(|d| d.boot);
+        let err = boot(&paths_of_six).unwrap_err().to_string();
+        assert!(err.contains("macos-sptm.im4p, "), "{err}");
+        let [sptm, txm] = six.monitors.clone().unwrap();
+        for file in [&sptm, &txm] {
+            std::fs::write(file, b"made up").unwrap();
+        }
+        let Boot::AppleKernelCollection {
+            monitors, release, ..
+        } = boot(&paths_of_six).unwrap()
+        else {
+            panic!("no kernel collection");
+        };
+        assert_eq!(monitors, Some(AppleMonitors { sptm, txm }));
+        assert_eq!(release.as_deref(), Some("27.3.1"));
 
         std::fs::remove_file(&set.sep_firmware).unwrap();
         let err = vm("l", &r, &paths, QemuAccel::Tcg, &roms())

@@ -238,7 +238,7 @@ use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
 use vmlab_hv_devices::apple::dockchannel::{self, DockChannelUart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
-use vmlab_hv_devices::apple::iomfb::lead::Lead;
+use vmlab_hv_devices::apple::iomfb::{self, lead::Lead};
 use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
@@ -2021,6 +2021,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{name}` is not a part of the Apple M1 machine yet"
         )));
     }
+    dcp_interface(desc)?;
     // The callbacks the DCP leads with (phase macos-m1, card YC2 of MC16).
     Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?;
     validate_display(desc)?;
@@ -2102,11 +2103,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             if let Some(monitors) = monitors {
                 files.push(("monitors sptm", &monitors.sptm));
                 files.push(("monitors txm", &monitors.txm));
-                if root_ramdisk.is_some() {
-                    return Err(invalid(
-                        "root_ramdisk is not built for a kernel with monitors (card #3258)",
-                    ));
-                }
             }
             // A RAM disk root (B6a) adds its argument to the command line.
             let cmdline = match root_ramdisk {
@@ -3176,6 +3172,48 @@ struct BootSet<'a> {
     monitors: Option<(&'a std::path::Path, &'a std::path::Path)>,
 }
 
+/// The interface that the display coprocessors speak and its checksum (card
+/// #3267), by the release that the boot set names and never by a guess: `None`
+/// where the machine then has no display. A release that the model has no table
+/// of is refused by name.
+fn dcp_interface(
+    desc: &MachineDescription,
+) -> Result<Option<(&'static iomfb::Table, u32)>, VmmError> {
+    let Boot::AppleKernelCollection {
+        release, monitors, ..
+    } = &desc.boot
+    else {
+        return Ok(Some((&iomfb::V13_5, 0)));
+    };
+    let value = match &desc.apple_dcp_interface {
+        None => None,
+        // The value is never in an error.
+        Some(value) => Some(value.number().ok_or_else(|| {
+            invalid(format!(
+                "apple_dcp_interface is set and is not a hexadecimal number of at most {} digits",
+                vmlab_hv_proto::machine::AppleDcpInterface::DIGITS
+            ))
+        })?),
+    };
+    let table = match release.as_deref() {
+        None if monitors.is_some() => return Ok(None),
+        // The releases of 13 have one interface.
+        None | Some("13.7.8") => &iomfb::V13_5,
+        Some(release) => iomfb::table_of(release).map_err(invalid)?,
+    };
+    // The interface with a checksum is the one of the kernels with monitors.
+    if table.checksum != monitors.is_some() {
+        return Err(invalid(format!(
+            "the boot set is said to be of macOS {}, and its monitors say another release",
+            release.as_deref().unwrap_or(table.version)
+        )));
+    }
+    Ok(match (table.checksum, value) {
+        (false, _) => Some((table, 0)),
+        (true, value) => value.map(|value| (table, value)),
+    })
+}
+
 /// Fill `bytes` from the host's random source. Without one the bytes stay
 /// zeros, with a warning.
 fn random_bytes(bytes: &mut [u8]) {
@@ -3498,6 +3536,7 @@ fn kernel_collection_images(
                 txm,
                 &trust,
                 &sep,
+                &ramdisk,
                 &adt,
                 desc.memory_mib << 20,
                 cmdline,
@@ -3673,10 +3712,16 @@ fn user_tree(
         }
         None => None,
     };
-    if monitored {
-        log::warn!(
-            "apple: the tree says no loaded firmware for the two display coprocessors: their model speaks the interface of macOS 13.5 and not the one of this kernel, so the machine has no display (G1462)"
-        );
+    let dcp = dcp_interface(desc)?;
+    match dcp {
+        Some((table, _)) if monitored => log::info!(
+            "apple: the two display coprocessors speak the interface of macOS {}",
+            table.version
+        ),
+        Some(_) => {}
+        None => log::warn!(
+            "apple: the tree says no loaded firmware for the two display coprocessors, so the machine has no display (G1462): the boot names no release, or the host configuration has no `dcp_interface` for it"
+        ),
     }
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
@@ -3697,11 +3742,11 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
-        // Both display coprocessors are on every machine of the path. Their
-        // model speaks the interface of 13.5, and the driver of 27.3.1
-        // panics on a firmware whose interface is another (card #3258,
-        // G1462): under the monitors no firmware is loaded in them.
-        dcp_firmware: (!monitored).then_some(iboot.dcp_firmware),
+        // Both display coprocessors are on every machine of the path. The
+        // driver of 27.3.1 panics on a firmware whose interface is another
+        // (card #3258, G1462): without the interface of the boot set no
+        // firmware is loaded in them.
+        dcp_firmware: dcp.is_some().then_some(iboot.dcp_firmware),
         pmp_firmware: iboot.pmp_firmware,
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
@@ -3911,6 +3956,7 @@ fn display_parts(
     ram_size: u64,
     iboot: Option<&IbootMemory>,
     remaps: &[(u64, usize)],
+    interface: (&'static iomfb::Table, u32),
     lead: &Lead,
     unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
     monitored: bool,
@@ -4010,6 +4056,7 @@ fn display_parts(
     }
     let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
+        .speaking(interface.0, interface.1)
         .leading_with(lead.clone())
         .under_monitors(monitored);
     if let Some(fetch) = fetch {
@@ -4043,7 +4090,16 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(aic, second, lead, iboot.is_some(), monitored, place, files)?;
+    second_dcp(
+        aic,
+        second,
+        interface,
+        lead,
+        iboot.is_some(),
+        monitored,
+        place,
+        files,
+    )?;
     Ok((dcp, surfaces))
 }
 
@@ -4058,6 +4114,7 @@ fn display_parts(
 fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
     bus: DisplayDma,
+    interface: (&'static iomfb::Table, u32),
     lead: &Lead,
     handover: bool,
     monitored: bool,
@@ -4066,6 +4123,7 @@ fn second_dcp(
 ) -> Result<(), VmmError> {
     let (dma, read) = (bus.write(), bus.read());
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
+        .speaking(interface.0, interface.1)
         .leading_with(lead.clone())
         .under_monitors(monitored);
     if handover {
@@ -5050,6 +5108,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         ram_size,
         iboot.as_ref(),
         &remaps,
+        dcp_interface(desc)?.unwrap_or((&iomfb::V13_5, 0)),
         &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &desc.apple_dcp_endpoints,
         monitored,
@@ -5302,11 +5361,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             if matches!(desc.boot, Boot::AppleKernelCollection { .. })
                 && matches!(node, RenderNode::Render(_))
             {
-                renderer.open().map_err(|why| {
-                    VmmError::Other(format!(
-                        "the Apple M1's GPU needs a host GPU with Vulkan 1.3: {why}"
-                    ))
-                })?;
+                renderer
+                    .open()
+                    .map_err(|why| VmmError::Other(agx::vulkan::no_host_gpu(&why.to_string())))?;
                 renderer.require_imported_ram().map_err(|why| {
                     VmmError::Other(format!(
                         "macOS shows no login window without its RAM in the host GPU: {why}"
