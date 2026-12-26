@@ -16,7 +16,15 @@ pub(super) async fn check(
 ) -> Result<()> {
     let mut folders = Vec::new();
     if build_base {
-        if let TemplateSource::Iso(ArtefactSource::Path { path, .. })
+        // The restore image of macOS may lie anywhere (TB15 of phase
+        // macos-m1): the build takes only the image that its manifest names,
+        // so a template cannot read another file of the user by it.
+        if crate::config::model::is_macos_m1(def.board, def.profile.as_deref()) {
+            if let TemplateSource::Image(ArtefactSource::Path { path, .. }) = &def.source {
+                let full = root.join(path);
+                ensure!(full.is_file(), "source path {} must be a file", full.display());
+            }
+        } else if let TemplateSource::Iso(ArtefactSource::Path { path, .. })
         | TemplateSource::Qcow2(ArtefactSource::Path { path, .. })
         | TemplateSource::Image(ArtefactSource::Path { path, .. }) = &def.source
         {

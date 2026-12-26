@@ -61,7 +61,7 @@ pub fn template_boot_logo(dir: &Path) -> Option<PathBuf> {
 /// The macOS boot set a version directory carries, when the effective
 /// metadata says it is macOS on the Apple M1 machine (phase macos-m1, A2).
 pub fn template_macos(dir: &Path, meta: &TemplateMeta) -> Option<super::macos::BootSet> {
-    is_macos(meta).then(|| super::macos::BootSet::in_dir(dir))
+    is_macos(meta).then(|| super::macos::BootSet::of_version(dir, &meta.version))
 }
 
 /// Whether a version's effective metadata is macOS on the Apple M1 machine
@@ -646,10 +646,10 @@ impl TemplateStore {
             .into_iter()
             .chain(template_vars(Path::new(""), meta))
             .chain(
-                is_macos(meta)
-                    .then_some(super::macos::BOOT_SET.map(|f| PathBuf::from(f.file)))
-                    .into_iter()
-                    .flatten(),
+                template_macos(Path::new(""), meta)
+                    .iter()
+                    .flat_map(|set| set.files())
+                    .map(Path::to_path_buf),
             )
             .chain(
                 meta.variants
@@ -2172,37 +2172,45 @@ mod tests {
     /// directory that lacks one is refused by its name.
     #[test]
     fn a_macos_install_keeps_the_boot_set_and_refuses_without_it() {
-        let (_tmp, store) = new_store();
-        let mut m = meta("aarch64", "macos", "13.5");
-        m.board = Some(crate::config::model::Board::J274);
-        m.profile = Some("macos-m1".into());
-        let staged = |leave_out: Option<&str>| {
-            fs::create_dir_all(store.root()).unwrap();
-            let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
-            fs::write(staging.join(DISK_FILE), b"disk").unwrap();
-            for f in super::super::macos::BOOT_SET {
-                if Some(f.file) != leave_out {
-                    fs::write(staging.join(f.file), f.key).unwrap();
+        use super::super::macos::{BOOT_SET, MONITORS};
+        let four = BOOT_SET.map(|f| f.file);
+        let six = [&four[..], &MONITORS.map(|m| m.1)].concat();
+        // A release whose kernel runs under the monitors needs them too.
+        for (version, files, without) in [
+            ("13.5", &four[..], "macos-devicetree.im4p"),
+            ("27.3.1.0", &six, "macos-txm.im4p"),
+        ] {
+            let (_tmp, store) = new_store();
+            let mut m = meta("aarch64", "macos", version);
+            m.board = Some(crate::config::model::Board::J274);
+            m.profile = Some("macos-m1".into());
+            let staged = |leave_out: Option<&str>| {
+                fs::create_dir_all(store.root()).unwrap();
+                let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+                fs::write(staging.join(DISK_FILE), b"disk").unwrap();
+                for file in files.iter().filter(|f| Some(**f) != leave_out) {
+                    fs::write(staging.join(file), file).unwrap();
                 }
+                staging
+            };
+
+            let err = store
+                .install(&staged(Some(without)), &m, false)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(without), "{err}");
+            assert!(!store.version_dir("aarch64", "macos", version).exists());
+
+            store.install(&staged(None), &m, false).unwrap();
+            let dir = store.version_dir("aarch64", "macos", version);
+            let set = template_macos(&dir, &m).unwrap();
+            assert!(set.missing().is_empty(), "{:?}", set.missing());
+            assert_eq!(set.files().len(), files.len());
+            for file in files {
+                assert_eq!(&fs::read_to_string(dir.join(file)).unwrap(), file);
             }
-            staging
-        };
-
-        let err = store
-            .install(&staged(Some("macos-devicetree.im4p")), &m, false)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("macos-devicetree.im4p"), "{err}");
-        assert!(!store.version_dir("aarch64", "macos", "13.5").exists());
-
-        store.install(&staged(None), &m, false).unwrap();
-        let dir = store.version_dir("aarch64", "macos", "13.5");
-        let set = template_macos(&dir, &m).unwrap();
-        assert!(set.missing().is_empty(), "{:?}", set.missing());
-        for f in super::super::macos::BOOT_SET {
-            assert_eq!(fs::read_to_string(dir.join(f.file)).unwrap(), f.key);
+            assert_eq!(template_m1n1(&dir, &m), None);
         }
-        assert_eq!(template_m1n1(&dir, &m), None);
     }
 
     // ---- compare_versions ---------------------------------------------------

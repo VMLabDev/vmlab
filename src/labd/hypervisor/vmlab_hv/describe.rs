@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
-use vmlab_hv_proto::machine::AppleRootRamDisk;
+use vmlab_hv_proto::machine::{AppleMonitors, AppleRootRamDisk};
 use vmlab_hv_proto::machine::{
     Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
     DiskBus, DiskFormat, Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource,
@@ -1468,8 +1468,7 @@ fn macos_boot(
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
         root_ramdisk,
-        // No template has the boot set of a kernel with monitors yet (#3258).
-        monitors: None,
+        monitors: set.monitors.clone().map(|[sptm, txm]| AppleMonitors { sptm, txm }),
         cmdline: String::new(),
     })
 }
@@ -2616,6 +2615,25 @@ mod tests {
             err.contains("not an m1n1 Mach-O") && err.contains("A7"),
             "{err}"
         );
+
+        // The two monitors of a 27.3.1 template go with the set.
+        let release = crate::template::macos::Version::V27_3_1;
+        let six = crate::template::macos::BootSet::of_release(dir.path(), release);
+        let paths_of_six = VmPaths {
+            macos_boot: Some(six.clone()),
+            ..paths.clone()
+        };
+        let boot = |paths| vm("l", &r, paths, QemuAccel::Tcg, &roms()).map(|d| d.boot);
+        let err = boot(&paths_of_six).unwrap_err().to_string();
+        assert!(err.contains("macos-sptm.im4p, "), "{err}");
+        let [sptm, txm] = six.monitors.clone().unwrap();
+        for file in [&sptm, &txm] {
+            std::fs::write(file, b"made up").unwrap();
+        }
+        let Boot::AppleKernelCollection { monitors, .. } = boot(&paths_of_six).unwrap() else {
+            panic!("no kernel collection");
+        };
+        assert_eq!(monitors, Some(AppleMonitors { sptm, txm }));
 
         std::fs::remove_file(&set.sep_firmware).unwrap();
         let err = vm("l", &r, &paths, QemuAccel::Tcg, &roms())

@@ -1765,7 +1765,8 @@ async fn seal_base(
     // beside the disk (phase macos-m1, A2; F4 of the review of MC14): the
     // boot stage of every clone reads it there.
     if hw.is_macos() {
-        super::macos::BootSet::in_dir(&work.join("boot-set")).seal_into(&staging)?;
+        super::macos::BootSet::of_version(&work.join("boot-set"), version)
+            .seal_into(&staging)?;
     }
     anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     store
@@ -3271,7 +3272,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         };
         let nic = refused_build(&mac("nic { nat = true }"), None).await;
         assert!(nic.contains("a `nic` has no use"), "{nic}");
-        let media = refused_build(&mac(r#"media "iso" { from = "m" }"#), None).await;
+        let media = refused_build(&mac(r#"media { kind = "iso" from = "m" }"#), None).await;
         assert!(media.contains("no drive for media"), "{media}");
         for pinned in ["27.3.1", "1"] {
             let err = refused_build(&mac(""), Some(pinned)).await;
@@ -3279,6 +3280,34 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         }
         let err = refused_build(&mac(""), Some("13.5.7")).await;
         assert!(err.contains("restore.ipsw"), "{err}");
+    }
+
+    /// TF2 of phase macos-m1: the restore image may be a link out of the
+    /// template folder, as `just apple-assets::link` makes it, or an
+    /// absolute path. No other template may name such a source.
+    #[tokio::test]
+    async fn a_macos_restore_image_may_lie_outside_the_template_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("template");
+        std::fs::create_dir(&root).unwrap();
+        let image = tmp.path().join("restore.ipsw");
+        std::fs::write(&image, b"made up").unwrap();
+        std::os::unix::fs::symlink(&image, root.join("linked.ipsw")).unwrap();
+        for path in ["linked.ipsw", image.to_str().unwrap()] {
+            let named = |board: &str| {
+                def(&format!(
+                    r#"import <vmlab.wcl>
+                    template "mac" {{ arch = "aarch64" version = "13.5" {board}
+                      source "image" {{ path = "{path}" }} }}"#
+                ))
+            };
+            let mac = named(r#"board = "j274" profile = "macos-m1""#);
+            super::assets::check(&mac, &root, true, &[]).await.unwrap();
+            let read = crate::template::macos::restore_image_of(&mac, &root).unwrap();
+            assert_eq!(std::fs::read(read).unwrap(), b"made up");
+            let pi = named(r#"board = "pi4b" profile = "raspios""#);
+            assert!(super::assets::check(&pi, &root, true, &[]).await.is_err());
+        }
     }
 
     #[tokio::test]

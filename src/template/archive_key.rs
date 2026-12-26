@@ -20,6 +20,7 @@ use vmlab_hv_firmware::apple::{
     apfs::Source,
 };
 
+use super::macos::Version;
 use crate::config::host::{AppleHost, AppleImageKey};
 
 /// The script that gets the keys, and the restore image, on a Mac.
@@ -44,19 +45,19 @@ pub const IMAGES: [(&str, &str); 3] = [
 /// The keys of the images of one release, in the host configuration.
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
-    /// The release, as the first label names it.
-    pub release: &'a str,
+    /// The release, whose name is the first label.
+    pub release: Version,
     pub host: &'a AppleHost,
 }
 
 impl Keys<'_> {
     /// The block of the key of `image`, for the words.
     fn field(&self, image: &str) -> String {
-        format!("host.apple.image_key {:?} {image:?}", self.release)
+        format!("host.apple.image_key {:?} {image:?}", self.release.name())
     }
 
     fn of(&self, image: &str) -> Option<&AppleImageKey> {
-        let name = (self.release.to_string(), image.to_string());
+        let name = (self.release.name().to_string(), image.to_string());
         self.host.image_keys.get(&name)
     }
 
@@ -92,7 +93,7 @@ impl Keys<'_> {
         format!(
             "macOS {}: the {image} {} {is} encrypted, and the host configuration has {key} ({}). \
              Run {SCRIPT} on a Mac, and see {MANUAL}",
-            self.release,
+            self.release.name(),
             names.join(" and "),
             fields.join(", ")
         )
@@ -107,10 +108,11 @@ impl Keys<'_> {
         Aea::open(src, key.expose()).map_err(|e| {
             anyhow!(
                 "macOS {}: the key in {} does not open the image {image:?}: {e}. It is the key of \
-                 another image, or the file is damaged: check it with just apple-assets::verify, \
-                 then run {SCRIPT} on a Mac",
-                self.release,
-                self.field(image)
+                 another image, or the file is damaged: check it with just apple-assets::verify \
+                 {}, then run {SCRIPT} on a Mac",
+                self.release.name(),
+                self.field(image),
+                self.release.restore_image().unwrap_or_default()
             )
         })
     }
@@ -302,7 +304,7 @@ pub(crate) mod tests {
         let images: [(&str, &dyn Source); 3] =
             [(SYSTEM, &system), (OS_CRYPTEX, &os), (APP_CRYPTEX, &plain)];
         let check = |host: &AppleHost| {
-            let release = "27.3.1";
+            let release = Version::V27_3_1;
             Keys { release, host }.check(&images)
         };
         check(&host("27.3.1", &[(SYSTEM, one), (OS_CRYPTEX, two)])).unwrap();
@@ -329,7 +331,7 @@ pub(crate) mod tests {
         let err = format!("{err:?}");
         for want in [
             "the key in host.apple.image_key \"27.3.1\" \"system\" does not open",
-            "just apple-assets::verify",
+            "just apple-assets::verify restore-image-27.3.1, ",
             SCRIPT,
         ] {
             assert!(err.contains(want), "{err}");
