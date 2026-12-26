@@ -127,6 +127,7 @@ pub mod eot;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
+pub mod hold;
 pub mod image;
 #[cfg(test)]
 mod image_address_tests;
@@ -474,6 +475,20 @@ impl Firmware {
     /// Another renderer in place of the one that draws nothing.
     pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
         self.hardware().renderer = renderer;
+        self
+    }
+
+    /// The renderer holds jobs back by the orders in the file `order`
+    /// ([`hold`]), when there is one.
+    pub fn with_hold(mut self, order: Option<std::path::PathBuf>) -> Self {
+        if let Some(order) = order {
+            let hardware = self.hardware();
+            let inner = std::mem::replace(
+                &mut hardware.renderer,
+                Box::new(NullRenderer::default()),
+            );
+            hardware.renderer = Box::new(hold::Held::new(inner, order));
+        }
         self
     }
 

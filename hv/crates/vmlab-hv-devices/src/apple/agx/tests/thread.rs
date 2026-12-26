@@ -759,3 +759,46 @@ fn a_fragment_job_without_such_a_barrier_takes_the_oldest_stream_of_its_context(
     assert_eq!(take(9, 1), None);
     assert_eq!(take(9, 2), Some(1));
 }
+
+/// Card #3220: the debug switch holds the next job of the pipe that its order
+/// names, for the time that it names, once. A job of another pipe leaves the
+/// order, and past the deadline a held job is late.
+#[test]
+fn an_order_in_the_file_holds_one_job_of_its_pipe() {
+    use crate::apple::agx::hold::Held;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("order");
+    let seen = Seen::default();
+    let mut held = Held::new(Box::new(seen.clone()), file.clone());
+    held.deadline = Duration::from_millis(100);
+    let mut users = UserVm::new(Scene::new().memory.clone(), fuzzing::TTBS);
+    let mut run = |pipe: u32| {
+        let job = Job {
+            pipe,
+            command: 0,
+            vm_slot: 0,
+            stream: 0,
+            usc_base: 0,
+            attachments: Vec::new(),
+            fragment: None,
+            sampler_heap: 0,
+            sampler_count: 0,
+            layers: 1,
+        };
+        let started = Instant::now();
+        (held.run(&job, &mut users), started.elapsed())
+    };
+    std::fs::write(&file, "compute 60\n").unwrap();
+    assert!(run(pipe::VERTEX).0.is_ok() && file.exists());
+    let (result, took) = run(pipe::COMPUTE);
+    assert!(result.is_ok() && took >= Duration::from_millis(60));
+    assert!(!file.exists());
+    for wrong in ["compute", "blitter 60", "compute -1"] {
+        std::fs::write(&file, wrong).unwrap();
+        assert!(run(pipe::COMPUTE).0.is_ok() && file.exists(), "{wrong}");
+    }
+    assert_eq!(seen.0.lock().unwrap().len(), 5);
+    std::fs::write(&file, "compute 60000").unwrap();
+    assert!(matches!(run(pipe::COMPUTE).0, Err(RenderError::Late(_))));
+    assert_eq!(seen.0.lock().unwrap().len(), 5);
+}
