@@ -51,7 +51,10 @@ fn made_up_pages_come_back_with_the_length_of_the_method() {
     // Zero: the header and the tags.
     assert_eq!(round_trip(&[0; PAGE]), Some(FIXED_BYTES));
     // One value: one new word and 4095 places.
-    assert_eq!(round_trip(&of(|_| 0xdead_beef)), Some(FIXED_BYTES + 4 + 2048));
+    assert_eq!(
+        round_trip(&of(|_| 0xdead_beef)),
+        Some(FIXED_BYTES + 4 + 2048)
+    );
     // A value below 1024 is in the zero of the dictionary at the start: one
     // word of lower bits, and a place for every word.
     assert_eq!(round_trip(&of(|_| 5)), Some(FIXED_BYTES + 2048 + 4));
@@ -66,7 +69,8 @@ fn made_up_pages_come_back_with_the_length_of_the_method() {
     for (byte, letter) in text.iter_mut().zip(words.iter().cycle()) {
         *byte = *letter;
     }
-    assert!(round_trip(&text).is_some());
+    // Letters differ in their upper bits too: nearly every word is new.
+    assert_eq!(round_trip(&text), None);
     assert!(round_trip(&page()).is_some());
 }
 
@@ -99,7 +103,10 @@ fn the_parts_are_where_the_form_puts_them() {
     let mut data = [0; PAGE];
     assert_eq!(compress(&page, &mut data), Some(FIXED_BYTES + 12));
     let end = FIXED as u32;
-    assert_eq!([0, 1, 2].map(|at| word_at(&data, at)), [end + 1, end + 2, end + 3]);
+    assert_eq!(
+        [0, 1, 2].map(|at| word_at(&data, at)),
+        [end + 1, end + 2, end + 3]
+    );
     // The tags 2, 3, 1 in the bytes 0 to 2, and the entry 20 (4 of the
     // second word) in the bits 2 and 3 of its byte 0.
     assert_eq!(word_at(&data, 3), 0x0001_0302);

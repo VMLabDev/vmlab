@@ -119,7 +119,10 @@ fn a_page_goes_out_and_comes_back() {
         assert_eq!(machine.bytes(TARGET, data.len()), data);
         // Nothing after the data is written.
         let rest = PAGE - data.len();
-        assert_eq!(machine.bytes(TARGET + data.len() as u64, rest), vec![0xee; rest]);
+        assert_eq!(
+            machine.bytes(TARGET + data.len() as u64, rest),
+            vec![0xee; rest]
+        );
 
         let mut machine = Machine::new(&[EXPAND, SMC], jit);
         // The data is aligned to 64 bytes and not to a page.

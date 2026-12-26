@@ -184,9 +184,9 @@ pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Option<usize> {
         put(out, new + index, word);
     }
     for (index, lows) in lows[..partial].chunks(3).enumerate() {
-        let word = (0..)
-            .zip(lows)
-            .fold(0, |word, (entry, low)| word | u32::from(*low) << (entry * 10));
+        let word = (0..).zip(lows).fold(0, |word, (entry, low)| {
+            word | u32::from(*low) << (entry * 10)
+        });
         put(out, places_end + index, word);
     }
     Some(end * 4)

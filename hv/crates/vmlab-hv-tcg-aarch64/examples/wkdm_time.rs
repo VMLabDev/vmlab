@@ -58,11 +58,23 @@ fn main() {
         ("random", noise),
     ] {
         let parts: [(u64, &[u8]); 1] = [(PAGE_AT, &page)];
-        time(&format!("wkdmc {name}"), 0x0020_0820, PAGE_AT, DATA_AT, &parts);
+        time(
+            &format!("wkdmc {name}"),
+            0x0020_0820,
+            PAGE_AT,
+            DATA_AT,
+            &parts,
+        );
         let mut data = [0; PAGE];
         if let Some(count) = compress(&page, &mut data) {
             let parts: [(u64, &[u8]); 1] = [(DATA_AT, &data[..count])];
-            time(&format!("wkdmd {name}"), 0x0020_0c20, DATA_AT, PAGE_AT, &parts);
+            time(
+                &format!("wkdmd {name}"),
+                0x0020_0c20,
+                DATA_AT,
+                PAGE_AT,
+                &parts,
+            );
         }
     }
 }

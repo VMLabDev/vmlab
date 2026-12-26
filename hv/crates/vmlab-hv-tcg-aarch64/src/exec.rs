@@ -7825,10 +7825,7 @@ impl<M: Memory> Cpu<M> {
     /// exception that it takes. The whole source is read before a byte is
     /// written, and nothing is written before every page of the destination
     /// is found to take it: a call that faults can run again.
-    fn page_compression(
-        &mut self,
-        form: crate::wkdm::Form,
-    ) -> Result<Result<(), Exception>, Stop> {
+    fn page_compression(&mut self, form: crate::wkdm::Form) -> Result<Result<(), Exception>, Stop> {
         use crate::wkdm::{self, Form, PAGE};
         let register = |n: u8| match n {
             31 => 0,
