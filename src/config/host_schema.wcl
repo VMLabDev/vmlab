@@ -83,6 +83,21 @@ type HostApple {
   smc_osk: utf8?
   @doc("PMP device name that macOS's CLPC asks for on the M1 machine, from your own Mac or restore image: exactly 3 printable ASCII characters; every macos-m1 VM on this host gets it; no default, and unset the second CPU cluster stays idle")
   pmp_clpc_name: utf8?
+  @doc("The key of one encrypted image of a macOS restore image; any number of blocks")
+  @children("image_key") image_keys: list<HostAppleImageKey>
+}
+
+// The key of one encrypted image of a macOS restore image (card #3264), as
+// scripts/macos-image-keys.pl writes it on a Mac. A release or an image that
+// this vmlab does not know is no error; the same two labels twice are one.
+@block("image_key")
+type HostAppleImageKey {
+  @doc("The macOS release, e.g. `27.3.1`; the first label")
+  @inline(0) release: utf8
+  @doc("The image, by vmlab's name for it: `system`, `os-cryptex` or `app-cryptex`; the second label")
+  @inline(1) image: utf8
+  @doc("The key of the image: 32 bytes in base64, 44 characters; a secret; no default")
+  key: utf8
 }
 
 // The default hypervisor per machine kind (PRD §22): keyed by kind because
