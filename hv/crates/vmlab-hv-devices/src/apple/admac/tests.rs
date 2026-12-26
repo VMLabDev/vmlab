@@ -174,6 +174,22 @@ fn time(report: (u64, u32)) -> u64 {
     (report.0 & !COUNTER_TOP) - START
 }
 
+/// What the driver of macOS waits for after a stop (card #3335).
+#[test]
+fn a_channel_that_does_not_run_says_so_in_its_control_register() {
+    let mut rig = Rig::new();
+    for (channel, start, stop) in [(0, TX_EN, TX_EN_CLR), (3, RX_EN, RX_EN_CLR)] {
+        rig.setup(channel);
+        assert_eq!(rig.channel(channel, CHANNEL_CONTROL), CONTROL_STOPPED);
+        rig.write(start, 1 << (channel / 2));
+        // The driver writes back what it read.
+        rig.set_channel(channel, CHANNEL_CONTROL, CONTROL_STOPPED);
+        assert_eq!(rig.channel(channel, CHANNEL_CONTROL), 0);
+        rig.write(stop, 1 << (channel / 2));
+        assert_eq!(rig.channel(channel, CHANNEL_CONTROL), CONTROL_STOPPED);
+    }
+}
+
 #[test]
 fn a_descriptor_ends_at_its_time_with_a_report_and_an_interrupt() {
     let mut rig = Rig::new();
