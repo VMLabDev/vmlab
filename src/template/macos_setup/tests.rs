@@ -24,6 +24,12 @@ pub(crate) struct Mac {
     state: Mutex<State>,
     /// The boots, from 1, that write a panic to their console.
     panics: Vec<usize>,
+    /// The script, by its name, that ends with 3.
+    fails: Option<&'static str>,
+    /// The scripts, by name, that get no answer the first time.
+    silent: Vec<&'static str>,
+    /// The loads that the samples show first, one for each pair of them.
+    loads: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -32,6 +38,11 @@ struct State {
     /// The backing file of the disk of each boot.
     from: Vec<String>,
     nics: Vec<usize>,
+    /// The name of each script that ran, in order.
+    ran: Vec<&'static str>,
+    /// What came over the standard input of each script that got some.
+    stdin: Vec<String>,
+    samples: usize,
 }
 
 impl Mac {
@@ -61,8 +72,53 @@ impl fake::Guest for Mac {
         std::fs::write(console, format!("{CONSOLE}\n{panic}\n")).unwrap();
     }
 
-    fn exec(&self, argv: &[String], _stdin: &[u8]) -> Option<(i32, String)> {
+    fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)> {
+        if argv[0].starts_with("/bin/sh") {
+            return self.script(argv, stdin);
+        }
         Some((i32::from(argv.iter().any(|a| a == "/fail")), String::new()))
+    }
+}
+
+/// What the tools of the guest print, which no message may repeat.
+const PRINTED: &str = "a line of a tool";
+
+impl Mac {
+    fn script(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)> {
+        let [_, _, text, _, arguments @ ..] = argv else {
+            panic!("a script of the build");
+        };
+        let all = [guest::AWAKE, guest::SAMPLE, guest::REPORTS];
+        let mut all = all.iter().chain(&guest::ACCOUNT);
+        let script = all.find(|s| s.text == text).expect("a known script");
+        let mut state = self.state();
+        let first = !state.ran.contains(&script.name);
+        state.ran.push(script.name);
+        if !stdin.is_empty() {
+            assert_eq!(arguments, ["lab"]);
+            state.stdin.push(String::from_utf8(stdin.to_vec()).unwrap());
+        }
+        if first && self.silent.contains(&script.name) {
+            return None;
+        }
+        if self.fails == Some(script.name) {
+            return Some((3, PRINTED.into()));
+        }
+        let output = match script.name {
+            "sample" => {
+                state.samples += 1;
+                let n = state.samples;
+                let used: f64 = self.loads.iter().take(n - 1).map(|load| load * 20.0).sum();
+                let (minutes, seconds) = (used as u64 / 60, used % 60.0);
+                format!(
+                    "{}\nPID TIME COMM\n1 {minutes}:{seconds:05.2} /x/one\n",
+                    1000 + 20 * n
+                )
+            }
+            "reports" => "  11 309\n   1 409\n".into(),
+            _ => PRINTED.into(),
+        };
+        Some((0, output))
     }
 }
 
@@ -73,6 +129,8 @@ fn times() -> Times {
         limit: Duration::from_secs(20),
         shutdown: Duration::from_secs(10),
         ask: Duration::from_millis(20),
+        sample: Duration::from_millis(5),
+        command: Duration::from_millis(500),
     }
 }
 
@@ -82,6 +140,9 @@ pub(crate) fn rig() -> Rig {
         free: Arc::new(|_| None),
     }
 }
+
+/// The marked password of the tests. It needs Shift.
+const PASSWORD: &str = "vmlab123!";
 
 /// Every machine of this thread is a made-up Mac, until the guard goes.
 pub(crate) fn select(mac: &Arc<Mac>, runs: Vec<Run>) -> (Arc<FakeHypervisor>, Selected) {
@@ -106,6 +167,7 @@ struct Build {
     mac: Arc<Mac>,
     hv: Arc<FakeHypervisor>,
     log: Arc<Mutex<String>>,
+    events: Arc<Mutex<String>>,
     end: Result<(), String>,
 }
 
@@ -157,7 +219,7 @@ impl Build {
             r#"import <vmlab.wcl>
             template "mac-{}-{number}" {{ arch = "aarch64" version = "13.5" board = "j274"
               profile = "macos-m1" source "image" {{ path = "restore.ipsw" }}
-              login "user" {{ user = "lab" password = "vmlab123!" }} {} }}"#,
+              login "user" {{ user = "lab" password = "{PASSWORD}" }} {} }}"#,
             std::process::id(),
             case.blocks
         );
@@ -190,7 +252,12 @@ impl Build {
         let text = Arc::new(Mutex::new(String::new()));
         let sink = text.clone();
         let log: OutputSink = Arc::new(move |line| sink.lock().unwrap().push_str(&line));
+        let events = Arc::new(Mutex::new(String::new()));
+        let heard = events.clone();
         let control = BuildControl {
+            on_event: Some(Arc::new(move |event| {
+                heard.lock().unwrap().push_str(&format!("{event:?}"));
+            })),
             cancel: case.cancel,
             ..Default::default()
         };
@@ -207,6 +274,7 @@ impl Build {
             mac,
             hv,
             log: text,
+            events,
             end: end.map(drop).map_err(|e| format!("{e:#}")),
         }
     }
@@ -504,4 +572,88 @@ fn a_panic_is_found_across_two_looks_and_after_a_cut() {
     assert!(!console.panicked());
     std::fs::write(&path, "panic(cpu 0").unwrap();
     assert!(console.panicked());
+}
+
+/// TS5: the steps of the first boot in their order, and each of the account
+/// with the hash of the record and the password on its standard input. The
+/// samples decide when the work is over: a busy one starts the count again.
+#[tokio::test]
+async fn the_first_boot_settles_and_makes_the_account() {
+    let build = Build::of(Case {
+        mac: Mac {
+            loads: vec![1.0, 0.1, 0.1, 0.1, 0.25, 0.2, 0.24, 0.0, 0.1],
+            silent: vec!["sample", "home"],
+            ..Mac::default()
+        },
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()));
+    let state = build.mac.state();
+    let ran: Vec<_> = state.ran.iter().filter(|s| **s != "sample").collect();
+    let account = ["record", "password", "home", "home", "check"];
+    let first = [&["no sleep"], &account[..], &["reports"]].concat();
+    assert_eq!(ran[..first.len()], first.iter().collect::<Vec<_>>()[..]);
+    // Nine pairs of samples have the load of the list.
+    assert_eq!(state.samples, 10);
+    for stdin in &state.stdin {
+        let lines: Vec<_> = stdin.split('\n').collect();
+        assert_eq!(lines[1..], [PASSWORD, ""]);
+        assert_eq!(lines[0], state.stdin[0].split('\n').next().unwrap());
+    }
+    assert_eq!(state.stdin.len(), account.len());
+    let log = build.log.lock().unwrap().clone();
+    assert!(log.contains("11 problem reports of type 309"), "{log}");
+}
+
+/// TS5, the test of TB9: whichever step fails, its name and its code are in
+/// the error, and the password, its hash and what the tools of the guest
+/// printed are in no log, event, error or file of the work folder.
+#[tokio::test]
+async fn no_step_that_fails_shows_the_password() {
+    for step in ["no sleep", "record", "password", "home", "check", "reports"] {
+        let build = Build::of(Case {
+            mac: Mac {
+                fails: Some(step),
+                ..Mac::default()
+            },
+            ..Case::default()
+        })
+        .await;
+        let error = build.end.clone().unwrap_err();
+        let wanted = format!("the step \"{step}\" in the guest ended with 3");
+        assert_eq!(error.matches(&wanted).count(), 3, "{error}");
+        assert_eq!(build.hv.starts(), 3);
+        assert!(!build.installed() && build.left().is_empty());
+        build.keeps_the_password(&error);
+    }
+    // Nor does a build that ends well.
+    let build = Build::of(Case::default()).await;
+    assert!(build.installed());
+    build.keeps_the_password("");
+}
+
+impl Build {
+    /// Search for the password, its hash and the words of the guest.
+    fn keeps_the_password(&self, error: &str) {
+        let state = self.mac.state();
+        let hash = state.stdin.first().map(|s| s.split('\n').next().unwrap());
+        let mut places = vec![
+            ("the error".to_string(), error.as_bytes().to_vec()),
+            ("the log".into(), self.log.lock().unwrap().clone().into()),
+            (
+                "the events".into(),
+                self.events.lock().unwrap().clone().into(),
+            ),
+        ];
+        for file in walk(&self.dir.path().join("work")) {
+            places.push((file.display().to_string(), std::fs::read(&file).unwrap()));
+        }
+        for (place, bytes) in places {
+            for secret in [Some(PASSWORD), hash, Some(PRINTED)].into_iter().flatten() {
+                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                assert!(!found, "{place} has {secret:?}");
+            }
+        }
+    }
 }

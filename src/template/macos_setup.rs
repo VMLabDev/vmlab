@@ -10,6 +10,8 @@
 //! with 0 and the console has no panic (TB6). Any other end removes the
 //! overlay, so no boot starts from the disk of a guest that was cut off.
 
+mod guest;
+
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +34,7 @@ use crate::labd::events::EventLog;
 use crate::labd::lab::LabRuntime;
 use crate::labd::machine::Machine;
 use crate::labd::vm::{PowerState, TemplateParts, VmInstance};
+use crate::labd::vm_agent::ExecOutput;
 use crate::proto::Event;
 use crate::scripting::OutputSink;
 
@@ -59,6 +62,10 @@ pub(super) struct Times {
     pub shutdown: Duration,
     /// Between two questions to an agent that did not answer.
     pub ask: Duration,
+    /// Between two samples of the guest's load.
+    pub sample: Duration,
+    /// The most that one command takes, where its script allows more.
+    pub command: Duration,
 }
 
 impl Default for Times {
@@ -68,6 +75,8 @@ impl Default for Times {
             limit: Duration::from_secs(3000),
             shutdown: Duration::from_secs(240),
             ask: Duration::from_secs(2),
+            sample: Duration::from_secs(20),
+            command: Duration::MAX,
         }
     }
 }
@@ -132,6 +141,14 @@ impl From<anyhow::Error> for Fault {
     }
 }
 
+/// The account that the build makes, as the guest gets it.
+struct Account {
+    user: String,
+    /// The hash of the record and the password, one line each: the standard
+    /// input of each step. No message holds it (TB9).
+    stdin: Vec<u8>,
+}
+
 /// The build that boots.
 pub(super) struct Setup<'a> {
     pub def: &'a TemplateDef,
@@ -156,16 +173,32 @@ impl Setup<'_> {
         super::qimg::convert_build_disk(disk, &stage, cancel).await?;
         // The overlays stand on the qcow2, and the composed disk is large.
         std::fs::remove_file(disk).with_context(|| format!("removing {}", disk.display()))?;
+        let account = self.account().await?;
         let mut boots = vec![Stage::FirstBoot, Stage::FirstLogin];
         if !self.def.provisions.is_empty() || !self.def.playbooks.is_empty() {
             boots.push(Stage::Steps);
         }
         for (number, boot) in boots.into_iter().enumerate() {
             let made = self.stage(number + 1);
-            self.until_good(boot, &stage, &made).await?;
+            self.until_good(boot, &account, &stage, &made).await?;
             stage = made;
         }
         Ok(stage)
+    }
+
+    /// The account of the template's `login`, its hash made on the host.
+    async fn account(&self) -> Result<Account> {
+        let login = self.def.logins.first().context("a template with a login")?;
+        let password = login.password.clone().context("a login with a password")?;
+        let hash = tokio::task::spawn_blocking({
+            let password = password.clone();
+            move || guest::record_hash(&password, &rand::random())
+        });
+        let hash = hash.await.context("making the hash of the password")?;
+        Ok(Account {
+            user: login.user.clone(),
+            stdin: format!("{hash}\n{password}\n").into_bytes(),
+        })
     }
 
     fn stage(&self, number: usize) -> PathBuf {
@@ -174,7 +207,13 @@ impl Setup<'_> {
 
     /// Run `boot` on overlays over `from` until one counts, which becomes
     /// `made`.
-    async fn until_good(&self, boot: Stage, from: &Path, made: &Path) -> Result<()> {
+    async fn until_good(
+        &self,
+        boot: Stage,
+        account: &Account,
+        from: &Path,
+        made: &Path,
+    ) -> Result<()> {
         let name = boot.name();
         let mut tries = Vec::new();
         for number in 1..=TRIES {
@@ -186,7 +225,7 @@ impl Setup<'_> {
             // The cause of a bad end came at that time. To end the VM after it
             // takes a while.
             let mut took = Duration::ZERO;
-            let end = self.boot(boot, from, made, began, &mut took).await;
+            let end = self.boot(boot, account, from, made, began, &mut took).await;
             let hv_log = vm_dir.join("logs/vmlab-hv.log");
             let hv_log = crate::labd::vm::tail_file(&hv_log, LOG_LINES).unwrap_or_default();
             let after = took.as_secs();
@@ -243,6 +282,7 @@ impl Setup<'_> {
     async fn boot(
         &self,
         boot: Stage,
+        account: &Account,
         from: &Path,
         made: &Path,
         began: Instant,
@@ -298,7 +338,7 @@ impl Setup<'_> {
             answered: Arc::new(AtomicBool::new(false)),
             steps: boot == Stage::Steps,
         };
-        let end = self.play(boot, &runtime, &vm, &mut watch).await;
+        let end = self.play(boot, account, &runtime, &vm, &mut watch).await;
         *took = began.elapsed();
         if end.is_err() {
             let _ = runtime.down(&[], true).await;
@@ -318,6 +358,7 @@ impl Setup<'_> {
     async fn play(
         &self,
         boot: Stage,
+        account: &Account,
         runtime: &Arc<LabRuntime>,
         vm: &Arc<VmInstance>,
         watch: &mut Watch<'_>,
@@ -332,8 +373,95 @@ impl Setup<'_> {
             vm: vm.clone(),
             times: self.rig.times.clone(),
         };
-        watch.during(guest.answers()).await?;
+        watch
+            .during(async {
+                guest.answers().await?;
+                (self.log)("macos-m1: the agent answered\n".into());
+                self.no_sleep(&guest).await?;
+                if boot == Stage::FirstBoot {
+                    self.settle(&guest).await?;
+                    self.make_account(&guest, account).await?;
+                }
+                self.remove_reports(&guest).await
+            })
+            .await?;
         self.shut_down(&guest, watch).await
+    }
+
+    /// B1.1: turn the sleep of the guest off.
+    async fn no_sleep(&self, guest: &Guest) -> Result<(), Fault> {
+        self.step(guest, &guest::AWAKE, &[], None).await.map(drop)
+    }
+
+    /// B1.2: wait until no process of the guest works any more. A guest that
+    /// never gets there runs into the limit of the boot.
+    async fn settle(&self, guest: &Guest) -> Result<(), Fault> {
+        let mut loads = Vec::new();
+        let mut before: Option<guest::Sample> = None;
+        while !guest::settled(&loads) {
+            let next = Instant::now() + self.rig.times.sample;
+            let output = guest.run(&guest::SAMPLE, &[], None).await;
+            if let Some(sample) = guest::Sample::parse(&String::from_utf8_lossy(&output.stdout)) {
+                if let Some(before) = &before {
+                    let load = sample.busiest_since(before);
+                    let processes = sample.processes();
+                    (self.log)(format!(
+                        "macos-m1: {processes} processes, the busiest uses {load} CPUs\n"
+                    ));
+                    loads.push(load);
+                }
+                before = Some(sample);
+            }
+            tokio::time::sleep_until(next).await;
+        }
+        (self.log)("macos-m1: macOS is through its work\n".into());
+        Ok(())
+    }
+
+    /// B1.3: the record, the password, the home and the check of them.
+    async fn make_account(&self, guest: &Guest, account: &Account) -> Result<(), Fault> {
+        for script in &guest::ACCOUNT {
+            let stdin = Some(account.stdin.clone());
+            self.step(guest, script, &[&account.user], stdin).await?;
+        }
+        Ok(())
+    }
+
+    /// Count the problem reports about the window server and remove them.
+    async fn remove_reports(&self, guest: &Guest) -> Result<(), Fault> {
+        let output = self.step(guest, &guest::REPORTS, &[], None).await?;
+        // The lines are a count and a type. Only numbers go into the log.
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let numbers: Vec<u32> = line.split(' ').filter_map(|w| w.parse().ok()).collect();
+            if let [count, kind] = numbers[..] {
+                (self.log)(format!(
+                    "macos-m1: {count} problem reports of type {kind} about the window server \
+                     are removed\n"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Run a script that must end with 0. The log and the error have its
+    /// name and its code, and never what it printed.
+    async fn step(
+        &self,
+        guest: &Guest,
+        script: &guest::Script,
+        arguments: &[&str],
+        stdin: Option<Vec<u8>>,
+    ) -> Result<ExecOutput, Fault> {
+        let (name, output) = (script.name, guest.run(script, arguments, stdin).await);
+        let code = output.exit_code;
+        (self.log)(format!("macos-m1: the step \"{name}\" ended with {code}\n"));
+        match code {
+            0 => Ok(output),
+            _ => Err(Fault::Again(format!(
+                "the step \"{name}\" in the guest ended with {code}"
+            ))),
+        }
     }
 
     /// The order to shut down, and the end that makes the boot count.
@@ -596,6 +724,36 @@ impl Guest {
             if self.vm.agent().await.is_ok() {
                 return Ok(());
             }
+            tokio::time::sleep(self.times.ask).await;
+        }
+    }
+
+    /// Run a script, again while the agent gives no answer: each one can run
+    /// twice. The error of a command repeats its arguments, so it goes
+    /// nowhere.
+    async fn run(
+        &self,
+        script: &guest::Script,
+        arguments: &[&str],
+        stdin: Option<Vec<u8>>,
+    ) -> ExecOutput {
+        let most = Duration::from_secs(script.seconds).min(self.times.command);
+        loop {
+            if let Ok(agent) = self.vm.agent().await
+                && let Ok(output) = agent
+                    .exec(
+                        script.argv(arguments),
+                        Vec::new(),
+                        None,
+                        stdin.clone(),
+                        most,
+                        None,
+                    )
+                    .await
+            {
+                return output;
+            }
+            self.vm.clear_agent_failure().await;
             tokio::time::sleep(self.times.ask).await;
         }
     }

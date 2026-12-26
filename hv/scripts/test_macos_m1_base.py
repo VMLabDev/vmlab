@@ -61,10 +61,11 @@ while True:
         m = json.loads(buf[13:13 + ln]); buf = buf[13 + ln:]
         if m["cmd"] == "hello": send(0, 0, json.dumps({{"features": []}}).encode())
         if m["cmd"] != "open_exec": continue
-        if "pmset" in m["argv"][-1]:
+        said = m["argv"][2]
+        if "pmset" in said:
             code = int(end == "sleeps")
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
-        if "DiagnosticReports" in m["argv"][-1]:
+        if "DiagnosticReports" in said:
             send(1, m["id"], b"  11 309\\n   1 409\\n")
             code = int(end == "reports stay")
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
@@ -73,22 +74,22 @@ while True:
             if end == "hang": time.sleep(60)
             if end in ("off", "no window", "stuck window"): print("the SMC powers the machine off", flush=True)
             sys.exit(0)
-        if "KeyboardSetupAssistant" in m["argv"][-1]:
+        if "KeyboardSetupAssistant" in said:
             # The window takes its keys after the first page is there, so the first round of them is lost.
             through = end != "stuck window" and typed.count("slash") >= 2 and typed[-4:] == ["ret", "z", "slash", "ret"]
             if through: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
             # Without -ww, ps of macOS cuts its lines at 79 columns, and the end of this path is not in them.
-            seen = "ps -axww" in m["argv"][-1] and end != "no window" and not through
-            code = int(not seen) if m["argv"][-1].startswith("ps") else int(not through)
+            seen = "ps -axww" in said and end != "no window" and not through
+            code = int(not through) if "keyboardtype" in said or "launchctl" in said else int(not seen)
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
-        if "/dev/console" in m["argv"][-1] or "pgrep" in m["argv"][-1]:
+        if "/dev/console" in said or "pgrep" in said:
             # The login window takes the second password: the first comes before it is there.
             done = end != "locked" and typed.count("ret") >= 2
             if done: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": int(not done)}}).encode()); continue
-        if "lab" in m["argv"][-1]:
+        if m["argv"][-1] == "lab":
             send(1, m["id"], b"a secret line")
-            code = int(end == "refused" and "authonly" in m["argv"][-1])
+            code = int(end == "refused" and "authonly" in said)
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": code}}).encode()); continue
         n += 1
         text = "%d\\nPID TIME COMM\\n1 0:%02d.00 one\\n" % (1000 + 20 * n, 20 * min(n, 3) - 1)
@@ -250,7 +251,7 @@ class Boots(unittest.TestCase):
         self.assertIn("no boot made a base", self.make("reports stay"))
         # The script itself, on a folder of the test.
         reports = self.root / "reports"
-        script = BASE.REPORTS[-1].replace("/Library/Logs/DiagnosticReports", str(reports))
+        script = BASE.REPORTS[2].replace("/Library/Logs/DiagnosticReports", str(reports))
         run = lambda: subprocess.run(["sh", "-c", script], capture_output=True, text=True)
         self.assertEqual((run().returncode, run().stdout), (0, ""))
         (reports / "Retired").mkdir(parents=True)
@@ -408,7 +409,7 @@ class Boots(unittest.TestCase):
 
     def test_the_scripts_of_the_account_are_shell(self):
         for name, _, script in BASE.ACCOUNT:
-            self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0, name)
+            self.assertEqual(subprocess.run(["sh", "-n", "-c", script[2]]).returncode, 0, name)
 
     def test_a_guest_that_was_cut_off_leaves_no_disk(self):
         self.args.tries = 2
