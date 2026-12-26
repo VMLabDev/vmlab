@@ -2007,6 +2007,383 @@ fn lse_atomics_lose_no_increment_and_keep_the_lock_on_eight_cpus_of_the_jit() {
     lse_stress(8, true);
 }
 
+// ---- the doubts of card #3288 -----------------------------------------------
+//
+// What a guest with several CPUs could see of an atomic that compiled code
+// makes (card #3217) in another way than of one that the thunk makes: the
+// order of the accesses around it, a permission that another CPU takes away,
+// and the exclusives and the pairs of other CPUs on the same bytes.
+
+/// The rounds of the tests of card #3288, from `VMLAB_HV_ATOMIC_ROUNDS`.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn atomic_rounds() -> u64 {
+    std::env::var("VMLAB_HV_ATOMIC_ROUNDS")
+        .ok()
+        .and_then(|rounds| rounds.parse().ok())
+        .unwrap_or(20_000)
+}
+
+/// Run a CPU of `vmlab-v8.5` with the JIT and chaining for each program and
+/// its registers, all at once, and give what each ended with. `setup` changes
+/// the state that each starts from. A program ends with `HVC #0`, and `HVC #1`
+/// says that it saw what it must not see.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn atomics_on_cpus(
+    memory: &GuestMemory,
+    cpus: Vec<(Vec<u32>, Vec<(usize, u64)>)>,
+    setup: fn(&mut State),
+) -> Vec<(State, vmlab_hv_tcg_aarch64::exec::JitCounts)> {
+    const CODE: u64 = RAM + 0x10_0000;
+    let count = cpus.len();
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), count).unwrap();
+    assert!(bus.writes_straight());
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(count));
+    let start = Arc::new(std::sync::Barrier::new(count));
+    // A CPU that saw a wrong value ends the others, which can wait for it.
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let threads: Vec<_> = cpus
+        .into_iter()
+        .enumerate()
+        .map(|(id, (program, registers))| {
+            let code = CODE + 0x1000 * id as u64;
+            memory
+                .write_slice(&asm::bytes(&program), GuestAddress(code))
+                .unwrap();
+            let (bus, shootdown) = (bus.clone(), shootdown.clone());
+            let (start, stopped) = (start.clone(), stopped.clone());
+            std::thread::spawn(move || {
+                let mut state = State::reset_as(code, &vmlab_hv_tcg_aarch64::sysreg::V8_5);
+                for (register, value) in registers {
+                    state.set_x(register, value);
+                }
+                setup(&mut state);
+                state.refresh();
+                let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus, state);
+                cpu.set_jit(true).unwrap();
+                cpu.set_jit_counting(true);
+                cpu.set_chaining(true).unwrap();
+                cpu.shootdown = Some((shootdown, id));
+                start.wait();
+                let stop = loop {
+                    if stopped.load(Ordering::SeqCst) {
+                        break None;
+                    }
+                    match cpu.run(1 << 20) {
+                        vmlab_hv_tcg_aarch64::Stop::Budget => {}
+                        vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate, .. } => {
+                            break Some(immediate);
+                        }
+                        other => {
+                            stopped.store(true, Ordering::SeqCst);
+                            panic!("cpu {id}: {other:?}");
+                        }
+                    }
+                };
+                if stop != Some(0) {
+                    stopped.store(true, Ordering::SeqCst);
+                }
+                let counts = cpu.jit_counts();
+                (stop, cpu.state, counts)
+            })
+        })
+        .collect();
+    let ended: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    for (id, (stop, state, _)) in ended.iter().enumerate() {
+        let registers: Vec<_> = (0..12).map(|n| state.x(n)).collect();
+        assert_ne!(*stop, Some(1), "cpu {id} saw a wrong value: {registers:x?}");
+    }
+    ended
+        .into_iter()
+        .map(|(stop, state, counts)| {
+            assert_eq!(stop, Some(0));
+            (state, counts)
+        })
+        .collect()
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn double(memory: &GuestMemory, at: u64) -> u64 {
+    let mut word = [0u8; 8];
+    memory.read_slice(&mut word, GuestAddress(at)).unwrap();
+    u64::from_le_bytes(word)
+}
+
+/// `LDAR Xt, [Xn]`.
+fn ldar64(rt: u32, rn: u32) -> u32 {
+    0xc8df_fc00 | rn << 5 | rt
+}
+
+/// `SWPAL Xs, Xt, [Xn]`.
+fn swpal64(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xf8e0_8000 | rs << 16 | rn << 5 | rt
+}
+
+/// `B.LO` to an offset in instructions.
+fn b_lo(offset: i32) -> u32 {
+    0x5400_0003 | ((offset as u32) & 0x7ffff) << 5
+}
+
+/// Store buffering: each of two CPUs swaps its flag of a round in with release
+/// and then loads the flag of the other with acquire. The two are in the order
+/// of the program, so one of the loads sees a flag.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn an_atomic_with_release_is_seen_before_a_later_load_with_acquire() {
+    const ROUNDS: u64 = 20_000;
+    const TURNS: [u64; 2] = [RAM + 0x2000, RAM + 0x2040];
+    const FLAGS: [u64; 2] = [RAM + 0x3_0000, RAM + 0x6_0000];
+    const LOADED: [u64; 2] = [RAM + 0x9_0000, RAM + 0xc_0000];
+    // `ADD Xd, Xn, Xm, LSL #3`.
+    let index = |rd: u32, rn: u32, rm: u32| 0x8b00_0c00 | rm << 16 | rn << 5 | rd;
+    let program = vec![
+        asm::add(6, 6, 1),     // 0 the next round
+        index(10, 0, 6),       // 1
+        index(11, 1, 6),       // 2
+        index(12, 2, 6),       // 3
+        str64(6, 4),           // 4 my turn
+        ldr64(7, 5),           // 5 wait for the other
+        cmp64(7, 6),           // 6
+        b_lo(-2),              // 7
+        swpal64(8, 13, 10) & !(1 << 23), // 8 swpl x8, x13, [x10]
+        ldar64(9, 11),         // 9
+        str64(9, 12),          // 10
+        cmp64(6, 3),           // 11
+        b_cond(true, -12),     // 12
+        asm::hvc(0),           // 13
+    ];
+    for _ in 0..4 {
+        let memory = ram();
+        let cpus = [0, 1].map(|me| {
+            let other = 1 - me;
+            let registers = vec![
+                (0, FLAGS[me]),
+                (1, FLAGS[other]),
+                (2, LOADED[me]),
+                (3, ROUNDS),
+                (4, TURNS[me]),
+                (5, TURNS[other]),
+                (8, 1),
+            ];
+            (program.clone(), registers)
+        });
+        let ended = atomics_on_cpus(&memory, cpus.into(), |_| {});
+        for (_, counts) in ended {
+            assert!(counts.machine.atomics < ROUNDS / 10, "{counts:?}");
+        }
+        let blind = (1..=ROUNDS)
+            .filter(|round| LOADED.iter().all(|at| double(&memory, at + round * 8) == 0))
+            .count();
+        assert_eq!(blind, 0, "rounds where no CPU saw the flag of the other");
+    }
+}
+
+/// Message passing: one CPU stores a number and then adds to a flag with
+/// release, and seven read the flag with an atomic with acquire and then load
+/// the number, which is never behind the flag.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_store_before_an_atomic_with_release_is_seen_after_one_with_acquire() {
+    let rounds = 10 * atomic_rounds();
+    let writer = vec![
+        asm::add(6, 6, 1),          // 0
+        str64(6, 11),               // 1 the number
+        ldadd64(1, 31, 10) | 1 << 22, // 2 ldaddl x1, xzr, [x10]
+        cmp64(6, 3),                // 3
+        b_cond(true, -4),           // 4
+        asm::hvc(0),                // 5
+    ];
+    let reader = vec![
+        ldadd64(31, 7, 10) | 1 << 23, // 0 ldadda xzr, x7, [x10]
+        ldr64(8, 11),               // 1
+        cmp64(8, 7),                // 2
+        b_lo(4),                    // 3
+        cmp64(7, 3),                // 4
+        b_cond(true, -5),           // 5
+        asm::hvc(0),                // 6
+        asm::hvc(1),                // 7
+    ];
+    let memory = ram();
+    let registers = vec![(1, 1), (3, rounds), (10, RAM + 0x2000), (11, RAM + 0x2040)];
+    let cpus = (0..8)
+        .map(|id| {
+            let program = if id == 0 { &writer } else { &reader };
+            (program.clone(), registers.clone())
+        })
+        .collect();
+    atomics_on_cpus(&memory, cpus, |_| {});
+    assert_eq!(double(&memory, RAM + 0x2000), rounds);
+}
+
+/// Eight CPUs change one pair of words at once, two with each kind of access:
+/// an exclusive pair of instructions on one word, `LDADD` on each word, `CASP`
+/// on both, and an exclusive pair of instructions on both. No change is lost.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn atomics_exclusives_and_pairs_on_the_same_words_lose_nothing() {
+    const PAIR: u64 = RAM + 0x2000;
+    let rounds = atomic_rounds();
+    // `CASPAL Xs, Xs+1, Xt, Xt+1, [Xn]`.
+    let caspal = |rs: u32, rt: u32, rn: u32| 0x4860_fc00 | rs << 16 | rn << 5 | rt;
+    let programs = [
+        vec![
+            ldaxr64(5, 1),
+            asm::add(5, 5, 1),
+            stlxr64(6, 5, 1),
+            cbnz32(6, -3),
+            sub64(2, 2, 1),
+            asm::cbnz(2, -5),
+            asm::hvc(0),
+        ],
+        vec![
+            ldadd64(10, 5, 1),
+            ldadd64(10, 5, 3),
+            sub64(2, 2, 1),
+            asm::cbnz(2, -3),
+            asm::hvc(0),
+        ],
+        vec![
+            ldr64(4, 1),         // 0
+            ldr64(5, 3),         // 1
+            orr64(8, 31, 4, 0),  // 2
+            orr64(9, 31, 5, 0),  // 3
+            asm::add(6, 4, 1),   // 4
+            asm::add(7, 5, 1),   // 5
+            caspal(4, 6, 1),     // 6
+            cmp64(4, 8),         // 7
+            b_cond(true, -6),    // 8 another value: again with it
+            cmp64(5, 9),         // 9
+            b_cond(true, -8),    // 10
+            sub64(2, 2, 1),      // 11
+            asm::cbnz(2, -12),   // 12
+            asm::hvc(0),         // 13
+        ],
+        vec![
+            ldxp64(7, 8, 1),
+            asm::add(7, 7, 1),
+            asm::add(8, 8, 2),
+            stxp64(6, 7, 8, 1),
+            cbnz32(6, -4),
+            sub64(2, 2, 1),
+            asm::cbnz(2, -6),
+            asm::hvc(0),
+        ],
+    ];
+    let memory = ram();
+    let registers = vec![(1, PAIR), (2, rounds), (3, PAIR + 8), (10, 1)];
+    let cpus = (0..8)
+        .map(|id| (programs[id % 4].clone(), registers.clone()))
+        .collect();
+    atomics_on_cpus(&memory, cpus, |_| {});
+    // Two CPUs of each kind: 1 + 1 + 1 + 1 and 0 + 1 + 1 + 2 a round.
+    assert_eq!(double(&memory, PAIR), 8 * rounds);
+    assert_eq!(double(&memory, PAIR + 8), 8 * rounds);
+}
+
+/// Seven CPUs add to a counter in a page while another one takes the right to
+/// write from it and gives it back, by an atomic on the descriptor and a `TLBI`
+/// of the page. From the `DSB` after the `TLBI` on, no atomic of another CPU
+/// reaches the page: the counter stands still. An atomic that faults has
+/// changed nothing, and its handler runs it again: the count is exact.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn no_atomic_writes_a_page_after_another_cpu_took_the_right_from_it() {
+    const TABLES: u64 = RAM + 0x18_0000;
+    const DATA: u64 = RAM + 0x2000;
+    const STOP: u64 = RAM + 0x3000;
+    /// Where the page of the counter is mapped, away from the RAM.
+    const VA: u64 = 1 << 39;
+    const LEAF: u64 = TABLES + 0x5000;
+    const DSB_ISH: u32 = 0xd503_3b9f;
+    /// AF, inner shareable, a page; and AP[2], no write.
+    const PAGE: u64 = DATA | 1 << 10 | 3 << 8 | 3;
+    const NO_WRITE: u64 = PAGE | 1 << 7;
+    let memory = ram();
+    let rounds = atomic_rounds() / 10;
+    for (at, entry) in [
+        // The RAM at its own address, as one block.
+        (TABLES, (TABLES + 0x1000) | 3),
+        (TABLES + 0x1008, (TABLES + 0x2000) | 3),
+        (TABLES + 0x2000, RAM | 1 << 10 | 3 << 8 | 1),
+        // The page of the counter.
+        (TABLES + 8, (TABLES + 0x3000) | 3),
+        (TABLES + 0x3000, (TABLES + 0x4000) | 3),
+        (TABLES + 0x4000, LEAF | 3),
+        (LEAF, PAGE),
+    ] {
+        memory
+            .write_slice(&u64::to_le_bytes(entry), GuestAddress(at))
+            .unwrap();
+    }
+    // A fault: count it, and run the instruction again.
+    memory
+        .write_slice(
+            &asm::bytes(&[asm::add(20, 20, 1), asm::ERET]),
+            GuestAddress(VECTORS + VECTOR_SYNC),
+        )
+        .unwrap();
+    // `TLBI VAE1IS, X3`.
+    let shoot = [DSB_ISH, 0xd508_8323, DSB_ISH, asm::ISB];
+    let wait = |rounds: u16| [asm::movz(7, rounds, 0), sub64(7, 7, 1), asm::cbnz(7, -1)];
+    let mut owner = vec![swpal64(2, 4, 0)];
+    owner.extend(shoot);
+    owner.push(ldr64(5, 10));
+    owner.extend(wait(200));
+    owner.extend([ldr64(6, 10), cmp64(5, 6)]);
+    let wrong = owner.len();
+    owner.push(asm::NOP);
+    owner.push(swpal64(1, 4, 0));
+    owner.extend(shoot);
+    owner.extend(wait(200));
+    owner.push(sub64(14, 14, 1));
+    owner.push(asm::cbnz(14, -(owner.len() as i32)));
+    owner.extend([str64(15, 11), asm::hvc(0), asm::hvc(1)]);
+    owner[wrong] = b_cond(true, (owner.len() - 1 - wrong) as i32);
+    let worker = vec![
+        ldadd64(1, 2, 10),
+        ldadd64(1, 31, 10),
+        asm::add(21, 21, 2),
+        ldr64(3, 11),
+        asm::cbnz(3, 2),
+        asm::b(-5),
+        asm::hvc(0),
+    ];
+    let mut cpus = vec![(
+        owner,
+        vec![
+            (0, LEAF),
+            (1, PAGE),
+            (2, NO_WRITE),
+            (3, VA >> 12),
+            (10, VA + 0x40),
+            (11, STOP),
+            (14, rounds),
+            (15, 1),
+        ],
+    )];
+    cpus.resize(8, (worker, vec![(1, 1), (10, VA + 0x40), (11, STOP)]));
+    let ended = atomics_on_cpus(&memory, cpus, |state| {
+        use vmlab_hv_tcg_aarch64::sysreg::{reg, sctlr};
+        let regs = &mut state.system.regs;
+        regs[reg::VBAR_EL1] = VECTORS;
+        regs[reg::TTBR0_EL1] = TABLES;
+        regs[reg::TTBR1_EL1] = TABLES;
+        regs[reg::TCR_EL1] = 16 | 16 << 16 | 2 << 30 | 2 << 32;
+        regs[reg::MAIR_EL1] = 0xff;
+        regs[reg::SCTLR_EL1] |= sctlr::M;
+    });
+    let workers = &ended[1..];
+    let sum = |of: fn(&(State, vmlab_hv_tcg_aarch64::exec::JitCounts)) -> u64| -> u64 {
+        workers.iter().map(of).sum()
+    };
+    let added = sum(|(state, _)| state.x(21));
+    let faults = sum(|(state, _)| state.x(20));
+    let thunk = sum(|(_, counts)| counts.machine.atomics);
+    println!("{added} atomics, {thunk} of the thunk, {faults} faults");
+    assert!(faults > rounds, "{faults} faults");
+    assert!(thunk < added / 2, "{thunk} of {added} atomics in the thunk");
+    assert_eq!(double(&memory, DATA + 0x40), added);
+}
+
 // ---- the test VM ------------------------------------------------------------
 
 /// `STRB Wt, [Xn]`.
