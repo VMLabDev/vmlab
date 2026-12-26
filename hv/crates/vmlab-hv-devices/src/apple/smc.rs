@@ -56,6 +56,8 @@
 //! **Under the 27.3.1 kernel of macOS** (G1863, card #3408) the SMC has
 //! three more keys. None of them comes from Linux:
 //!
+//! | Key | Type | Size | What |
+//! |---|---|---|---|
 //! | `aDC#` | `ui32` | 4 | The count of measuring channels, little-endian: 1. |
 //! | `aDC?` | `ui32` | 4 | The description of a channel: a message that writes the channel's number and reads the number of the key that holds its value. |
 //! | `TP8d` | `ioft` | 8 | The value of channel 0, a temperature of the PMU. |
@@ -65,7 +67,7 @@
 //! key that our answer names, and then reads that key again and again.
 //! With these answers the clock service of that release starts, and the
 //! window server, which waits for it, goes on. D: that there is one
-//! channel, and the value of `TP8d`. The guest asks for `TP8d` because our
+//! channel, the types of `aDC#` and `aDC?`, and the value of `TP8d`. The guest asks for `TP8d` because our
 //! answer names it: the boot shows that the guest goes on with this name,
 //! and not that a real SMC gives it to channel 0. The type `ioft` is one of
 //! the two types of a sensor that Linux's hwmon driver knows.
