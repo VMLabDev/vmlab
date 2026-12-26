@@ -161,7 +161,34 @@ ci_test hv-gate binary: fixture-second / jit-second
                     self.assertEqual(ci_test.main(), 0)
                     execute.assert_not_called()
 
-    def test_fast_partition_runs_doctests_and_slow_skips_them(self):
+    def test_hv_revision_inputs_cover_production_files_and_local_crates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            executable = root / "vmlab-hv"
+            messages = [
+                {"reason": "build-script-executed", "out_dir": str(root / "out"),
+                 "env": [["VMLAB_HV_GIT_REV", "revision"]]},
+                {"reason": "compiler-artifact", "package_id": "path+file:///local",
+                 "manifest_path": str(root / "local/Cargo.toml")},
+            ]
+            executable.with_suffix(".d").write_text(
+                f"{executable}: {root}/local/src/nested/data {root}/out/generated.rs "
+                f"{root}/tests/outside.txt {root}/hwref/DSDT\n")
+            watches = ["local/src", "local/Cargo.toml", "tests/outside.txt", "hwref/DSDT"]
+            for omitted in [None, *watches]:
+                with self.subTest(omitted=omitted):
+                    (root / "output").write_text("".join(
+                        f"cargo:rerun-if-changed={root / name}\n"
+                        for name in watches if name != omitted))
+                    if omitted is None:
+                        ci_test.check_hv_revision_inputs(messages, executable)
+                    else:
+                        with self.assertRaises(SystemExit) as error:
+                            ci_test.check_hv_revision_inputs(messages, executable)
+                        self.assertIn(str(root / omitted), str(error.exception).splitlines())
+
+    @patch.object(ci_test, "check_hv_revision_inputs")
+    def test_fast_partition_runs_doctests_and_slow_skips_them(self, check_inputs):
         runner_key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
 
         def build(command, text):
@@ -196,6 +223,7 @@ ci_test hv-gate binary: fixture-second / jit-second
                 runner = popen.call_args_list[0].kwargs["env"][runner_key]
                 self.assertEqual(shlex.split(runner)[-2:], ["--run", partition])
                 if partition == "fast":
+                    check_inputs.assert_called_once()
                     self.assertEqual(popen.call_count, 2)
                     self.assertEqual(popen.call_args.args[0], [
                         "cargo", "test", "--no-fail-fast", "--workspace", "--exclude", "vmlab", "--doc"])
