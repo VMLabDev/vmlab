@@ -681,7 +681,7 @@ impl VulkanRenderer {
             "{} cannot import the machine's RAM: {}. {}",
             gpu.name,
             gpu.import_failures.join("; "),
-            fixes.join(" ")
+            fixes.join("; ")
         ))
     }
 

@@ -216,6 +216,72 @@ SRC
 The setting is off by default.
 DOC
 
+  h3 "The host GPU of an Apple M1 machine"
+
+  p <<'DOC'
+A `board = "j274"` VM with `gpu { mode = "agx" }` renders from its own RAM, so
+vmlab-hv imports that RAM into the host GPU. Most drivers, AMD's and Intel's
+in Mesa among them, take it only as a udmabuf. Linux limits the size of one
+udmabuf, by default to 64 MiB, and the machine has 8 or 16 GiB. NVIDIA's driver
+takes the RAM by its address and needs no udmabuf. See what your host allows:
+DOC
+
+  code bash {
+    source = <<'SRC'
+ls -l /dev/udmabuf
+cat /sys/module/udmabuf/parameters/size_limit_mb
+SRC
+  }
+
+  p <<'DOC'
+The limit must be at least the RAM of the VM in MiB: 8192 for 8 GiB. Raise it
+now with the first command, and for each later start of the host with the
+second:
+DOC
+
+  code bash {
+    source = <<'SRC'
+echo 8192 | sudo tee /sys/module/udmabuf/parameters/size_limit_mb
+echo 'w /sys/module/udmabuf/parameters/size_limit_mb - - - - 8192' | sudo tee /etc/tmpfiles.d/udmabuf.conf
+SRC
+  }
+
+  p <<'DOC'
+On a host without systemd, add `udmabuf.size_limit_mb=8192` to the kernel's
+command line instead. An `options` line in `/etc/modprobe.d` does nothing,
+because the driver is built into the kernel. A host with no `/dev/udmabuf` needs a
+kernel with `CONFIG_UDMABUF=y`, and your user must be able to open the device,
+which on most distributions belongs to the group `kvm`.
+DOC
+
+  p <<'DOC'
+When neither way works, vmlab-hv copies the pages of each GPU job, up to 64 MiB
+of them. A Linux guest is slower that way and some of its jobs are not drawn:
+the start prints one warning, and so does `vmlab validate`. macOS shows no
+login window at all, so `vmlab validate` and `vmlab up` refuse it, with the
+limit they found, the size the VM needs and the commands above. `validate`
+starts Vulkan only on a host whose udmabuf does not take the RAM, to ask the
+GPU whether it takes the address. When it cannot ask, it warns and the start
+decides.
+DOC
+
+  p <<'DOC'
+macOS 13.5 was shown to work on these host GPUs:
+DOC
+
+  table {
+    rows:
+      | "Host GPU" | "What was shown" |
+      | "AMD Radeon of a Ryzen 9 9950X (Mesa RADV)" | "the desktop, in many starts and long runs, with a raised limit" |
+      | "Intel Iris Xe of a Raptor Lake-P (Mesa)" | "the desktop, in one start, with the limit at 16384. With the default of 64 there was no login window" |
+      | "NVIDIA GeForce RTX 4060 (driver 615.71.09)" | "the desktop, in one start, by the address. The limit was raised in that start too, and a start with the default was not tried" |
+  }
+
+  p <<'DOC'
+Applications, Safari and long runs were not tried on the Intel and the NVIDIA
+GPU. No other GPU was tried.
+DOC
+
   h3 "The viewer"
 
   p <<'DOC'
