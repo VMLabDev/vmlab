@@ -659,6 +659,14 @@ pub enum Boot {
         /// of 13.5, takes none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         monitors: Option<AppleMonitors>,
+        /// The macOS release that the files are of, as Apple writes it
+        /// (`27.3.1`; card #3261). No file of the boot set names it. The GPU
+        /// model chooses its firmware interface by it, and refuses the
+        /// guest's driver for a release that it has no interface of. Without
+        /// it, the files are of 13.5; with `monitors`, which 13.5 does not
+        /// have, the release is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
         /// The command line of the boot arguments.
         #[serde(default)]
         cmdline: String,

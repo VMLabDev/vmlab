@@ -398,6 +398,9 @@ pub struct Firmware {
     clock: Clock,
     regions: Regions,
     state: FirmwareState,
+    /// The interface that the guest's driver speaks, or the release that the
+    /// model has no interface of.
+    interface: Result<initdata::Version, String>,
     fault: FaultRegister,
     /// What is added to the clock so that the timestamps carry on after a
     /// restore.
@@ -448,6 +451,7 @@ impl Firmware {
             clock: host_clock(),
             regions,
             state: FirmwareState::default(),
+            interface: Ok(initdata::Version::default()),
             fault: FaultRegister::default(),
             clock_offset: 0,
             logged: BTreeSet::new(),
@@ -470,6 +474,14 @@ impl Firmware {
     /// Another renderer in place of the one that draws nothing.
     pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
         self.hardware().renderer = renderer;
+        self
+    }
+
+    /// The interface of the macOS release `release` in place of the one of
+    /// 13.5 (card #3261). A release that the model has no table of gets its
+    /// init data refused by that name.
+    pub fn with_release(mut self, release: &str) -> Self {
+        self.interface = initdata::Version::of_release(release).ok_or_else(|| release.to_string());
         self
     }
 
@@ -805,9 +817,13 @@ impl Firmware {
     /// [`Self::receive`], inside a call that is timed already.
     fn take(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
         let mut ring = self.look();
-        // Before the init data the interface is not known: 13.5.
-        let init = self.state.init.as_ref();
-        let table = init.map(|init| init.version).unwrap_or_default().table();
+        // A snapshot's init data names its own interface.
+        let version = match (&self.state.init, &self.interface) {
+            (Some(init), _) => init.version,
+            (None, Ok(version)) => *version,
+            (None, Err(_)) => initdata::Version::default(),
+        };
+        let table = version.table();
         match (ep, msg_type(msg)) {
             (EP_FIRMWARE, MSG_INIT) => {
                 // Card YC4, stop G5: Apple's driver of 13.5 puts
@@ -844,11 +860,30 @@ impl Firmware {
         }
     }
 
+    /// The init data at the kernel VA `address` by the interface of the
+    /// guest's release, or why the model refuses it.
+    fn read_init(&self, address: u64) -> Result<InitData, String> {
+        match &self.interface {
+            Ok(version) => {
+                initdata::read(&self.vm, address, *version).map_err(|refusal| refusal.to_string())
+            }
+            Err(release) => Err(format!(
+                "the model has no GPU firmware interface of macOS {release}"
+            )),
+        }
+    }
+
     /// The init message: the init data's kernel VA in its low 44 bits.
     fn init(&mut self, msg: u64) {
         let address = kernel_va(msg);
-        match initdata::read(&self.vm, address) {
+        match self.read_init(address) {
             Ok(init) => {
+                if init.version.table().ver_info.is_none() {
+                    self.once(format!(
+                        "the version words of the init data are not compared: the model does not know those of {:?}",
+                        init.version
+                    ));
+                }
                 log::info!(
                     "{}: the init data of {:?} at {address:#x}: device control at {:#x}, events at {:#x}",
                     self.id,

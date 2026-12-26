@@ -21,13 +21,9 @@ use super::uat::{Fault, KernelVm};
 /// the driver writes them, and a model of another version refuses.
 pub const VER_INFO: [u16; 4] = [0x6ba0, 0x1f28, 0x601, 0xb0];
 
-/// The four version words that Apple's driver of 27.3.1 writes at the same
-/// place (card #3261, G1560, mark TR).
-pub const VER_INFO_27_3: [u16; 4] = [0x4c8, 0x8396, 0x8342, 0xc8a];
-
-/// The interfaces of the GPU firmware that the model speaks. The version
-/// words of the init data choose one, and a guest with other words is
-/// refused by name. A snapshot from before card #3261 names none: 13.5.
+/// The interfaces of the GPU firmware that the model speaks. The macOS
+/// release of the boot set chooses one ([`Version::of_release`]). A snapshot
+/// from before card #3261 names none: 13.5.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Version {
     #[default]
@@ -39,7 +35,9 @@ pub enum Version {
 /// runtime pointers and the channels.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Table {
-    pub ver_info: [u16; 4],
+    /// The version words that the init data must have. `None` where the model
+    /// does not know them: it takes any and says so.
+    pub ver_info: Option<[u16; 4]>,
     /// The firmware status in the init data, where the interface has one.
     pub fw_status: Option<u64>,
     /// In the runtime pointers: the channels to the firmware, each
@@ -76,7 +74,7 @@ pub struct Table {
 
 /// G13 at 13.5, from the sources above.
 const G13_13_5: Table = Table {
-    ver_info: VER_INFO,
+    ver_info: Some(VER_INFO),
     fw_status: Some(init::FW_STATUS),
     pipes: runtime::PIPES,
     tx_size: RING,
@@ -102,7 +100,7 @@ const G13_13_5: Table = Table {
 /// its own and 0x10 apart, where 13.5 names the state once. The space
 /// between the rings gives the size of a message.
 const G13_27_3: Table = Table {
-    ver_info: VER_INFO_27_3,
+    ver_info: None,
     fw_status: None,
     pipes: 0x20,
     tx_size: 0x20,
@@ -125,8 +123,6 @@ const G13_27_3: Table = Table {
 };
 
 impl Version {
-    pub const ALL: [Version; 2] = [Version::V13_5, Version::V27_3];
-
     pub fn table(self) -> &'static Table {
         match self {
             Version::V13_5 => &G13_13_5,
@@ -134,9 +130,13 @@ impl Version {
         }
     }
 
-    /// The interface whose version words these are.
-    pub fn of(ver: [u16; 4]) -> Option<Version> {
-        Self::ALL.into_iter().find(|v| v.table().ver_info == ver)
+    /// The interface of the macOS release `release`, where the model has it.
+    pub fn of_release(release: &str) -> Option<Version> {
+        match release {
+            "13.5" => Some(Version::V13_5),
+            "27.3.1" => Some(Version::V27_3),
+            _ => None,
+        }
     }
 }
 
@@ -378,21 +378,22 @@ fn tx(
     Ok(Ring { state, ring, count })
 }
 
-/// The init data at the kernel VA `address`, or why the model refuses it.
-pub fn read(vm: &KernelVm, address: u64) -> Result<InitData, Refusal> {
+/// The init data of the interface `version` at the kernel VA `address`, or
+/// why the model refuses it.
+pub fn read(vm: &KernelVm, address: u64, version: Version) -> Result<InitData, Refusal> {
     let fault = |what: &'static str, at: u64| move |f| Refusal::Fault(what, at, f);
     let mut ver = [0u16; 4];
     for (n, word) in ver.iter_mut().enumerate() {
         let at = address + init::VER_INFO + 2 * n as u64;
         *word = vm.read_u16(at).map_err(fault("the init data", at))?;
     }
-    let Some(version) = Version::of(ver) else {
+    let table = version.table();
+    if table.ver_info.is_some_and(|known| known != ver) {
         return Err(Refusal::Value(
             "the version of the init data",
-            format!("{ver:#x?}, not G13 at 13.5 or 27.3.1"),
+            format!("{ver:#x?}, not G13 at 13.5"),
         ));
-    };
-    let table = version.table();
+    }
     let page_size = vm
         .read_u16(address + init::UAT_PAGE_SIZE)
         .map_err(fault("the init data", address))?;

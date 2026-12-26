@@ -1470,6 +1470,7 @@ fn macos_boot(
         root_ramdisk,
         // No template has the boot set of a kernel with monitors yet (#3258).
         monitors: None,
+        release: None,
         cmdline: String::new(),
     })
 }
@@ -2560,6 +2561,7 @@ mod tests {
                 stop_at_unknown: false,
                 root_ramdisk: None,
                 monitors: None,
+                release: None,
                 cmdline: String::new(),
             }
         );

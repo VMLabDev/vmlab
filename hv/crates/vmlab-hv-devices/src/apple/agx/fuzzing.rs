@@ -251,7 +251,7 @@ impl Scene {
 
     /// The init data as the firmware reads it.
     pub fn init_data(&self) -> Result<initdata::InitData, initdata::Refusal> {
-        initdata::read(&KernelVm::new(self.memory.clone(), TTBS), INIT)
+        initdata::read(&KernelVm::new(self.memory.clone(), TTBS), INIT, initdata::Version::V13_5)
     }
 
     /// `TxChannel::put` of the driver on the device control channel.
@@ -478,7 +478,7 @@ pub fn one(data: &[u8]) {
         }
     }
     let vm = KernelVm::new(scene.memory.clone(), TTBS);
-    let Ok(init) = initdata::read(&vm, INIT) else {
+    let Ok(init) = initdata::read(&vm, INIT, initdata::Version::V13_5) else {
         return;
     };
     let mut parts = EngineParts::new(&scene.memory, Box::new(NullRenderer::default()));
