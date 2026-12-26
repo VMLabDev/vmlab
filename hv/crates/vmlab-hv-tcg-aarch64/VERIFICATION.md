@@ -3198,7 +3198,10 @@ card Y5 take as their input.
   it runs on the Rust path of `exec.rs` (`Access16::Atomic`), which compiled
   code calls as it calls that path for the exclusives. That is the helper of
   the design. The acquire and release forms are the plain ones, because
-  every access of a CPU is in order already. An atomic asks for the
+  each atomic is a locked instruction of the host, a full barrier. The plain
+  accesses of a CPU are not all in order: an x86 host lets a load go ahead of
+  an earlier store of another address, so `STLR`, `DMB` and `DSB` need a fence
+  of the host (cards #1522, #3288 and #3410). An atomic asks for the
   alignment of its whole size on every memory, the pair of `CASP` too (no
   LSE2, N10). Its permission and its faults are those of a store, also for a
   compare that fails and writes nothing. It keeps the exclusive mark of its
@@ -4705,7 +4708,8 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   block goes on: no block end and no trap. The load-only and store-only
   kinds (`ishld`, `ishst`, ...), `NSH`, `SSBB`, `PSSBB` and `ISB` stay free
   (`system::orders_store_load`, test
-  `only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host`).
+  `only_the_barriers_that_order_a_store_before_a_load_fence_the_host`). Card
+  #3410 gave the store-only `DSB` its fence.
 - **The test.** `tests/litmus.rs`: the store-buffering test (SB) on two
   CPUs on two host threads, 20,000 rounds with a turn handshake before
   each, over a test RAM that hands its data pages out as host pages, so
