@@ -66,7 +66,8 @@ fn main() {
             &parts,
         );
         let mut data = [0; PAGE];
-        if let Some(count) = compress(&page, &mut data) {
+        let count = compress(&page, &mut data).bytes();
+        if count != 0 {
             let parts: [(u64, &[u8]); 1] = [(DATA_AT, &data[..count])];
             time(
                 &format!("wkdmd {name}"),

@@ -5,7 +5,7 @@
 use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_aarch64::oracle::asm;
 use vmlab_hv_tcg_aarch64::sysreg::{self, APPLE_M1_FIRESTORM, V8_5_EL2, reg};
-use vmlab_hv_tcg_aarch64::wkdm::{self, FIXED_BYTES, PAGE, fuzzing};
+use vmlab_hv_tcg_aarch64::wkdm::{self, PAGE, fuzzing};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 const RAM: u64 = 0x4000_0000;
@@ -100,8 +100,14 @@ impl Machine {
 
 fn compressed(page: &[u8; PAGE]) -> Vec<u8> {
     let mut data = [0; PAGE];
-    let count = wkdm::compress(page, &mut data).expect("it gets smaller");
+    let count = wkdm::compress(page, &mut data).bytes();
+    assert_ne!(count, 0, "it gets smaller");
     data[..count].to_vec()
+}
+
+/// The result for data of `count` bytes: its blocks of 64 bytes, less one.
+fn blocks(count: usize) -> u64 {
+    count as u64 / 64 - 1
 }
 
 #[test]
@@ -114,7 +120,7 @@ fn a_page_goes_out_and_comes_back() {
         machine.write(TARGET, &[0xee; PAGE]);
         // The lower bits of both addresses are ignored.
         assert_eq!(machine.run(SOURCE + 0x3fff, TARGET + 63), END, "jit {jit}");
-        assert_eq!(machine.0.state.x(0), data.len() as u64);
+        assert_eq!(machine.0.state.x(0), blocks(data.len()));
         assert_eq!(machine.0.state.x(1), TARGET + 63);
         assert_eq!(machine.bytes(TARGET, data.len()), data);
         // Nothing after the data is written.
@@ -129,7 +135,7 @@ fn a_page_goes_out_and_comes_back() {
         machine.write(SOURCE + 0x1fc0, &data);
         machine.write(TARGET, &[0xee; PAGE]);
         assert_eq!(machine.run(SOURCE + 0x1fc1, TARGET + 1), END, "jit {jit}");
-        assert_eq!(machine.0.state.x(0), data.len() as u64);
+        assert_eq!(machine.0.state.x(0), blocks(data.len()));
         assert_eq!(machine.bytes(TARGET, PAGE), page);
         // The pages beside it are as they were.
         assert_eq!(machine.bytes(TARGET - 16, 16), [0; 16]);
@@ -147,14 +153,20 @@ fn what_gives_no_page_writes_nothing_and_says_so() {
     for (index, word) in noise.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         *word = (index as u32 + 1).wrapping_mul(0x9e37_79b1).to_le_bytes();
     }
-    for word in [COMPRESS, EXPAND] {
+    // Noise does not get smaller and is no data, and a page of one value has
+    // none.
+    for (word, bytes, status, refused) in [
+        (COMPRESS, noise, 0xff, 1),
+        (EXPAND, noise, 1 << 12, 1),
+        (COMPRESS, [0x5a; PAGE], 1 << 8, 0),
+    ] {
         let mut machine = Machine::new(&[word, SMC], true);
-        machine.write(SOURCE, &noise);
+        machine.write(SOURCE, &bytes);
         machine.write(TARGET, &[0xee; PAGE]);
         assert_eq!(machine.run(SOURCE, TARGET), END);
-        assert_eq!(machine.0.state.x(0), u64::MAX);
+        assert_eq!(machine.0.state.x(0), status);
         assert_eq!(machine.bytes(TARGET, PAGE), [0xee; PAGE]);
-        assert_eq!(machine.0.pages_refused, 1);
+        assert_eq!(machine.0.pages_refused, refused);
     }
 }
 
@@ -162,8 +174,11 @@ fn what_gives_no_page_writes_nothing_and_says_so() {
 /// fault at level 3 is 0x07, a permission fault there 0x0f.
 #[test]
 fn a_fault_names_its_address_and_changes_nothing() {
-    let page = [0; PAGE];
+    // A page of 17 blocks.
+    let mut page = [0; PAGE];
+    page[0] = 1;
     let data = compressed(&page);
+    assert_eq!(data.len(), 1088);
     for jit in [false, true] {
         // The page to compress has a hole.
         let mut machine = Machine::new(&[COMPRESS, SMC], jit);
@@ -172,6 +187,7 @@ fn a_fault_names_its_address_and_changes_nothing() {
         assert_eq!(machine.0.state.x(0), HOLED);
         // The compressed data goes on into a page that takes no store.
         let mut machine = Machine::new(&[COMPRESS, SMC], jit);
+        machine.write(SOURCE, &page);
         machine.write(READ_ONLY - 1024, &[0xee; 1024]);
         assert_eq!(machine.run(SOURCE, READ_ONLY - 1024), SAME);
         assert_eq!(machine.fault(), (0x9600_004f, READ_ONLY));
@@ -194,7 +210,6 @@ fn a_fault_names_its_address_and_changes_nothing() {
         assert_eq!(machine.bytes(GUARDED, 0x1000), [0xee; 0x1000]);
         assert_eq!(machine.0.pages_expanded, 0);
     }
-    assert_eq!(data.len(), FIXED_BYTES);
 }
 
 #[test]

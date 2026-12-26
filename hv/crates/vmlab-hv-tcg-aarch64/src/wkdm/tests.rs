@@ -23,15 +23,43 @@ fn random(seed: u64) -> impl FnMut() -> u64 {
     }
 }
 
+/// Compress and expand: the bytes that the header gives. `None`: no data.
 fn round_trip(page: &[u8; PAGE]) -> Option<usize> {
     let mut data = [0xee; PAGE];
-    let packed = compress(page, &mut data)?;
+    let Packed::Data(packed) = compress(page, &mut data) else {
+        return None;
+    };
+    let used = length(&data).expect("a header");
+    assert_eq!(packed, used.next_multiple_of(64));
+    assert!(data[used..packed].iter().all(|byte| *byte == 0));
     // Bytes after the data change nothing.
     data[packed..].fill(0x77);
     let mut back = [0x5a; PAGE];
-    assert_eq!(expand(&data, &mut back), Some(packed));
+    assert_eq!(expand(&data, &mut back), Some(used));
     assert!(back == *page, "the page comes back");
-    Some(packed)
+    Some(used)
+}
+
+/// The bits that the kernel of macOS 13.5 took from a result (card #3485).
+#[test]
+fn the_result_has_the_blocks_the_mark_and_the_code() {
+    for (bytes, status) in [(64, 0), (1088, 16), (PAGE - 64, 254)] {
+        assert_eq!(Packed::Data(bytes).status(), status);
+    }
+    // A length that ends inside a block counts the whole block.
+    assert_eq!(Packed::Data(1036).status(), 16);
+    assert_eq!(Packed::Value.status(), 0x100);
+    assert_eq!((Packed::Full.status() + 1) * 64, PAGE as u64);
+    assert_eq!(Packed::Wrong.status() >> 12, 1);
+}
+
+#[test]
+fn a_page_of_one_value_has_no_data() {
+    for value in [0, 5, 0xdead_beef] {
+        assert_eq!(compress(&of(|_| value), &mut [0; PAGE]), Packed::Value);
+        let but_one = of(|index| value ^ u32::from(index == 4095));
+        assert!(round_trip(&but_one).is_some());
+    }
 }
 
 #[test]
@@ -48,16 +76,15 @@ fn the_words_name_the_registers() {
 
 #[test]
 fn made_up_pages_come_back_with_the_length_of_the_method() {
-    // Zero: the header and the tags.
-    assert_eq!(round_trip(&[0; PAGE]), Some(FIXED_BYTES));
-    // One value: one new word and 4095 places.
+    // One value but for a zero: one new word and 4094 places.
+    let but_one = |value| of(move |index| if index == 9 { 0 } else { value });
     assert_eq!(
-        round_trip(&of(|_| 0xdead_beef)),
+        round_trip(&but_one(0xdead_beef)),
         Some(FIXED_BYTES + 4 + 2048)
     );
     // A value below 1024 is in the zero of the dictionary at the start: one
-    // word of lower bits, and a place for every word.
-    assert_eq!(round_trip(&of(|_| 5)), Some(FIXED_BYTES + 2048 + 4));
+    // word of lower bits, and a place for every other word.
+    assert_eq!(round_trip(&but_one(5)), Some(FIXED_BYTES + 2048 + 4));
     // Words that differ in their lower bits alone: 4096 of those, three to a
     // word, less the first, which is new.
     assert_eq!(
@@ -82,11 +109,11 @@ fn a_page_that_does_not_get_smaller_is_refused_at_the_border() {
         *bytes = next().to_le_bytes();
     }
     assert_eq!(round_trip(&noise), None);
-    // New words only, then zeros: 3836 of them fit in front of the end of
-    // the page, and one more does not.
+    // New words only, then zeros: 3821 of them end with the last block but
+    // one of a page, and one more does not fit.
     let new = |count: u32| of(move |index| if index < count { (index + 1) << 18 } else { 0 });
-    assert_eq!(round_trip(&new(3836)), Some(PAGE - 4));
-    assert_eq!(round_trip(&new(3837)), None);
+    assert_eq!(round_trip(&new(3821)), Some(PAGE - 64));
+    assert_eq!(compress(&new(3822), &mut [0; PAGE]), Packed::Full);
 }
 
 /// The bits of a small page, worked out by hand from the description.
@@ -101,7 +128,8 @@ fn the_parts_are_where_the_form_puts_them() {
         _ => 0,
     });
     let mut data = [0; PAGE];
-    assert_eq!(compress(&page, &mut data), Some(FIXED_BYTES + 12));
+    assert_eq!(compress(&page, &mut data), Packed::Data(1088));
+    assert_eq!(length(&data), Some(FIXED_BYTES + 12));
     let end = FIXED as u32;
     assert_eq!(
         [0, 1, 2].map(|at| word_at(&data, at)),
@@ -119,8 +147,8 @@ fn the_parts_are_where_the_form_puts_them() {
 #[test]
 fn wrong_data_is_refused() {
     let mut good = [0; PAGE];
-    let packed = compress(&page(), &mut good).expect("it gets smaller");
-    let end = (packed / 4) as u32;
+    assert!(matches!(compress(&page(), &mut good), Packed::Data(_)));
+    let end = word_at(&good, 2);
     let [new, places] = [0, 1].map(|at| word_at(&good, at));
     let refused = |changes: &[(usize, u32)]| {
         let mut data = good;
