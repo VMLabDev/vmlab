@@ -168,6 +168,16 @@ pub const TYPE_NOTIFY: u32 = 0;
 pub const TYPE_COMMAND: u32 = 3;
 pub const TYPE_REPLY: u32 = 4;
 pub const TYPE_NOTIFY_ACK: u32 = 8;
+/// The power messages of the 27.3.1 kernel (G1864, card #3408): an entry of
+/// [`TYPE_NOTIFY`] without EPIC headers, three words long: 0, the length of
+/// the rest, and the message. The kernel sends `POWER_SLEEP` to an endpoint
+/// of a DCP that no client holds, about a minute after its start, and holds
+/// the DCP driver until `POWER_SLEEP_ACK` comes. `POWER_WAKE` takes the
+/// endpoint up again and has its own answer.
+pub const POWER_SLEEP: u32 = 2;
+pub const POWER_SLEEP_ACK: u32 = 3;
+pub const POWER_WAKE: u32 = 4;
+pub const POWER_WAKE_ACK: u32 = 5;
 /// The categories of a sub header.
 pub const CAT_REPORT: u8 = 0x00;
 pub const CAT_NOTIFY: u8 = 0x10;
@@ -225,6 +235,20 @@ pub const EPIC_LOCATION: &str = "External";
 
 fn kind(msg: u64) -> u64 {
     msg >> 48
+}
+
+/// The body of a power message.
+fn power_body(message: u32) -> [u8; 12] {
+    let mut body = [0; 12];
+    body[4..8].copy_from_slice(&4u32.to_le_bytes());
+    body[8..].copy_from_slice(&message.to_le_bytes());
+    body
+}
+
+/// The power message in the body of an entry.
+fn power_message(body: &[u8]) -> Option<u32> {
+    let message = u32_at(body.get(..12)?, 8);
+    (body == power_body(message)).then_some(message)
 }
 
 fn message(kind: u64, rest: u64) -> u64 {
@@ -518,10 +542,13 @@ impl Afk {
                     &self.service.announce(),
                 );
             }
-            SEND if !self.state.started => {
+            SEND | RECV if !self.state.started => {
                 log::warn!("{}: SEND before START", self.name);
             }
-            SEND => self.drain(rtkit, iomfb),
+            // The 27.3.1 kernel rings with the type of `RECV` and has its
+            // write pointer in bits 47 to 16 (G1864, card #3408, mark TR).
+            // The pointer in the ring says the same.
+            SEND | RECV => self.drain(rtkit, iomfb),
             SHUTDOWN => {
                 // The service goes first with a teardown report on its
                 // channel (card Z27): the driver's teardown forgets the
@@ -631,6 +658,21 @@ impl Afk {
         data: &[u8],
         iomfb: Option<&mut Iomfb>,
     ) {
+        if (channel, kind) == (CHANNEL, TYPE_NOTIFY)
+            && let Some(asked) = power_message(data)
+        {
+            let answer = match asked {
+                POWER_SLEEP => POWER_SLEEP_ACK,
+                POWER_WAKE => POWER_WAKE_ACK,
+                other => {
+                    log::warn!("{}: the power message {other} is not known", self.name);
+                    return;
+                }
+            };
+            log::info!("{}: the power message {asked}, answered", self.name);
+            self.enqueue(rtkit, TYPE_NOTIFY, &power_body(answer));
+            return;
+        }
         if data.len() < HEADERS {
             log::warn!("{}: an entry of {} bytes is refused", self.name, data.len());
             return;
@@ -905,11 +947,32 @@ impl Afk {
         tag: u16,
         payload: &[u8],
     ) -> bool {
+        let mut epic_header = [0u8; EPIC_HEADER];
+        epic_header[0] = 2;
+        epic_header[1..3].copy_from_slice(&self.state.seq.to_le_bytes());
+        let mut sub = [0u8; SUB_HEADER];
+        sub[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        sub[4] = 4;
+        sub[5] = category;
+        sub[6..8].copy_from_slice(&subtype.to_le_bytes());
+        sub[16..18].copy_from_slice(&tag.to_le_bytes());
+        if category == CAT_REPLY {
+            sub[20..24].copy_from_slice(&(payload.len() as u32).saturating_sub(4).to_le_bytes());
+        }
+        let posted = self.enqueue(rtkit, kind, &[&epic_header[..], &sub, payload].concat());
+        if posted {
+            self.state.seq = self.state.seq.wrapping_add(1);
+        }
+        posted
+    }
+
+    /// `body` as an entry of `kind` in the ring to the AP, and the doorbell.
+    fn enqueue(&mut self, rtkit: &mut Rtkit, kind: u32, body: &[u8]) -> bool {
         let Some(rptr) = self.pointer(RX_RING, self.layout.rptr()) else {
             return false;
         };
-        let epic = (HEADERS + payload.len()) as u32;
-        let total = QE_HEADER + epic;
+        let size = body.len() as u32;
+        let total = QE_HEADER + size;
         let mut wptr = self.state.wptr;
         // Where the entry goes: at the write pointer, or, when it does not
         // fit before the end, a second queue entry at the start with the
@@ -942,26 +1005,11 @@ impl Afk {
         };
         let data = RX_RING + self.layout.header();
         let mut qe = Vec::with_capacity(QE_HEADER as usize);
-        for word in [QE_MAGIC, epic, CHANNEL, kind] {
+        for word in [QE_MAGIC, size, CHANNEL, kind] {
             qe.extend_from_slice(&word.to_le_bytes());
         }
         let mut entry = qe.clone();
-        let mut epic_header = [0u8; EPIC_HEADER];
-        epic_header[0] = 2;
-        epic_header[1..3].copy_from_slice(&self.state.seq.to_le_bytes());
-        self.state.seq = self.state.seq.wrapping_add(1);
-        entry.extend_from_slice(&epic_header);
-        let mut sub = [0u8; SUB_HEADER];
-        sub[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-        sub[4] = 4;
-        sub[5] = category;
-        sub[6..8].copy_from_slice(&subtype.to_le_bytes());
-        sub[16..18].copy_from_slice(&tag.to_le_bytes());
-        if category == CAT_REPLY {
-            sub[20..24].copy_from_slice(&(payload.len() as u32).saturating_sub(4).to_le_bytes());
-        }
-        entry.extend_from_slice(&sub);
-        entry.extend_from_slice(payload);
+        entry.extend_from_slice(body);
         if wrapped {
             self.write_at(data + u64::from(at), &qe);
             self.write_at(data, &entry);
