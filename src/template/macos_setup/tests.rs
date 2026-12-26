@@ -30,7 +30,18 @@ pub(crate) struct Mac {
     silent: Vec<&'static str>,
     /// The loads that the samples show first, one for each pair of them.
     loads: Vec<f64>,
+    /// macOS works without an end after the login.
+    restless: bool,
+    /// The passwords that come before the login window can take one.
+    logins_lost: usize,
+    /// The looks at the window for the type of the keyboard before it comes.
+    window_late: usize,
+    /// The rounds of keys that this window does not take.
+    rounds_lost: usize,
 }
+
+/// Something that never comes.
+const NEVER: usize = usize::MAX;
 
 #[derive(Default)]
 struct State {
@@ -43,6 +54,19 @@ struct State {
     /// What came over the standard input of each script that got some.
     stdin: Vec<String>,
     samples: usize,
+    /// The keys of each boot, those pressed together with a `+`.
+    keys: Vec<Vec<String>>,
+    window_looks: usize,
+}
+
+impl State {
+    /// How often this boot got `keys`, one after the other.
+    fn typed(&self, keys: &[&str]) -> usize {
+        let Some(typed) = self.keys.last() else {
+            return 0;
+        };
+        typed.windows(keys.len()).filter(|w| *w == keys).count()
+    }
 }
 
 impl Mac {
@@ -58,6 +82,9 @@ impl fake::Guest for Mac {
         };
         let mut state = self.state();
         state.boots += 1;
+        state.samples = 0;
+        state.window_looks = 0;
+        state.keys.push(Vec::new());
         let backing = crate::template::store::qcow2_backing_file(&paths.primary_disk).unwrap();
         let name = Path::new(&backing.unwrap()).file_name().unwrap().to_owned();
         state.from.push(name.into_string().unwrap());
@@ -78,6 +105,11 @@ impl fake::Guest for Mac {
         }
         Some((i32::from(argv.iter().any(|a| a == "/fail")), String::new()))
     }
+
+    fn keys(&self, keys: &[&str]) {
+        let mut state = self.state();
+        state.keys.last_mut().unwrap().push(keys.join("+"));
+    }
 }
 
 /// What the tools of the guest print, which no message may repeat.
@@ -88,7 +120,16 @@ impl Mac {
         let [_, _, text, _, arguments @ ..] = argv else {
             panic!("a script of the build");
         };
-        let all = [guest::AWAKE, guest::SAMPLE, guest::REPORTS];
+        let all = [
+            guest::AWAKE,
+            guest::SAMPLE,
+            guest::REPORTS,
+            guest::LOGGED_IN,
+            guest::DESKTOP,
+            guest::KEYBOARD_RUNS,
+            guest::KEYBOARD_FRONT,
+            guest::KEYBOARD_DONE,
+        ];
         let mut all = all.iter().chain(&guest::ACCOUNT);
         let script = all.find(|s| s.text == text).expect("a known script");
         let mut state = self.state();
@@ -104,11 +145,29 @@ impl Mac {
         if self.fails == Some(script.name) {
             return Some((3, PRINTED.into()));
         }
+        let logged_in = state.typed(&LOGIN) > self.logins_lost;
+        let window = state.window_looks >= self.window_late;
+        let through = window && state.typed(&WINDOW) > self.rounds_lost;
+        let not = |shown: bool| Some((i32::from(!shown), PRINTED.to_string()));
         let output = match script.name {
+            "login" | "desktop" => return not(logged_in),
+            "keyboard window" => {
+                state.window_looks += 1;
+                return not(window && !through);
+            }
+            "keyboard type" => return not(through),
             "sample" => {
                 state.samples += 1;
                 let n = state.samples;
-                let used: f64 = self.loads.iter().take(n - 1).map(|load| load * 20.0).sum();
+                let restless = self.restless && state.boots == 2;
+                let load = |n| {
+                    if restless {
+                        1.0
+                    } else {
+                        self.loads.get(n).copied().unwrap_or(0.0)
+                    }
+                };
+                let used: f64 = (0..n - 1).map(|n| load(n) * 20.0).sum();
                 let (minutes, seconds) = (used as u64 / 60, used % 60.0);
                 format!(
                     "{}\nPID TIME COMM\n1 {minutes}:{seconds:05.2} /x/one\n",
@@ -131,6 +190,14 @@ fn times() -> Times {
         ask: Duration::from_millis(20),
         sample: Duration::from_millis(5),
         command: Duration::from_millis(500),
+        login_from: Duration::ZERO,
+        login_again: Duration::from_millis(60),
+        poll: Duration::from_millis(5),
+        key: Duration::ZERO,
+        window: Duration::from_millis(400),
+        window_draws: Duration::from_millis(20),
+        window_page: Duration::ZERO,
+        kept: Duration::from_secs(19),
     }
 }
 
@@ -144,17 +211,44 @@ pub(crate) fn rig() -> Rig {
 /// The marked password of the tests. It needs Shift.
 const PASSWORD: &str = "vmlab123!";
 
+/// The keys of one login: over what the field holds, then the password, its
+/// `!` with Shift and 1, and Return.
+const LOGIN: [&str; 12] = [
+    "meta_l+a",
+    "backspace",
+    "v",
+    "m",
+    "l",
+    "a",
+    "b",
+    "1",
+    "2",
+    "3",
+    "shift+1",
+    "ret",
+];
+
+/// The keys of one round for the window that asks for the type of the
+/// keyboard.
+const WINDOW: [&str; 4] = ["ret", "z", "slash", "ret"];
+
 /// Every machine of this thread is a made-up Mac, until the guard goes.
 pub(crate) fn select(mac: &Arc<Mac>, runs: Vec<Run>) -> (Arc<FakeHypervisor>, Selected) {
-    select_with(mac, runs, true)
+    select_with(mac, runs, true, false)
 }
 
-fn select_with(mac: &Arc<Mac>, runs: Vec<Run>, agent: bool) -> (Arc<FakeHypervisor>, Selected) {
+fn select_with(
+    mac: &Arc<Mac>,
+    runs: Vec<Run>,
+    agent: bool,
+    vmlab_hv: bool,
+) -> (Arc<FakeHypervisor>, Selected) {
     let hv = FakeHypervisor::new(Script {
         agent,
         runs,
         guest: Some(Played(mac.clone())),
-        vmlab_hv: true,
+        vmlab_hv,
+        capabilities: fake::Capabilities::all(),
         emulator_binary: Some("/bin/true".into()),
         ..Script::default()
     });
@@ -176,6 +270,9 @@ struct Case {
     mac: Mac,
     runs: Vec<Run>,
     agent: bool,
+    /// The machine speaks the control protocol of vmlab-hv, which alone
+    /// tells of a reset. It takes no keys.
+    vmlab_hv: bool,
     /// The blocks of the template beside the `login`.
     blocks: String,
     rig: Rig,
@@ -188,6 +285,7 @@ impl Default for Case {
             mac: Mac::default(),
             runs: Vec::new(),
             agent: true,
+            vmlab_hv: false,
             blocks: String::new(),
             rig: rig(),
             cancel: CancellationToken::new(),
@@ -246,7 +344,7 @@ impl Build {
         let lab = build_lab_name(&def.arch, &def.name);
         let sockets = crate::paths::lab_runtime_dir_in(&crate::paths::runtime_dir(), &lab);
         let mac = Arc::new(case.mac);
-        let (hv, _selected) = select_with(&mac, case.runs, case.agent);
+        let (hv, _selected) = select_with(&mac, case.runs, case.agent, case.vmlab_hv);
         let store = TemplateStore::new(dir.path().join("templates"));
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
         let text = Arc::new(Mutex::new(String::new()));
@@ -345,6 +443,7 @@ async fn each_boot_stands_on_the_disk_of_the_last_good_one() {
 #[tokio::test]
 async fn a_boot_that_does_not_end_well_gets_three_tries() {
     let soon = Duration::from_millis(60);
+    // No sample comes in the time of these boots.
     let short = |limit, shutdown| Rig {
         times: Times {
             limit,
@@ -381,6 +480,7 @@ async fn a_boot_that_does_not_end_well_gets_three_tries() {
                     ignores_agent_shutdown: true,
                     ..Run::guest_resets(soon, long)
                 }],
+                vmlab_hv: true,
                 ..Case::default()
             },
         ),
@@ -595,7 +695,7 @@ async fn the_first_boot_settles_and_makes_the_account() {
     let first = [&["no sleep"], &account[..], &["reports"]].concat();
     assert_eq!(ran[..first.len()], first.iter().collect::<Vec<_>>()[..]);
     // Nine pairs of samples have the load of the list.
-    assert_eq!(state.samples, 10);
+    assert_eq!(state.samples, 10, "in each of the two boots");
     for stdin in &state.stdin {
         let lines: Vec<_> = stdin.split('\n').collect();
         assert_eq!(lines[1..], [PASSWORD, ""]);
@@ -603,6 +703,7 @@ async fn the_first_boot_settles_and_makes_the_account() {
     }
     assert_eq!(state.stdin.len(), account.len());
     let log = build.log.lock().unwrap().clone();
+    assert!(log.contains("macOS is through its work"), "{log}");
     assert!(log.contains("11 problem reports of type 309"), "{log}");
 }
 
@@ -656,4 +757,84 @@ impl Build {
             }
         }
     }
+}
+
+/// TS6: the password goes over what the field holds, again while the console
+/// is not the user's, and the window for the type of the keyboard gets its
+/// keys until macOS has an answer. A password can have a character that
+/// needs Shift.
+#[tokio::test]
+async fn the_first_login_types_the_password_and_answers_the_keyboard_window() {
+    let cases = [
+        // The second password opens the window, and the first round is lost.
+        (1, 0, 1, [&LOGIN[..], &LOGIN, &WINDOW, &WINDOW].concat()),
+        // The window comes late.
+        (0, 5, 0, [&LOGIN[..], &WINDOW].concat()),
+    ];
+    for (logins_lost, window_late, rounds_lost, keys) in cases {
+        let build = Build::of(Case {
+            mac: Mac {
+                logins_lost,
+                window_late,
+                rounds_lost,
+                ..Mac::default()
+            },
+            ..Case::default()
+        })
+        .await;
+        assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+        let state = build.mac.state();
+        assert_eq!(state.keys[1], keys);
+        assert!(state.keys[0].is_empty(), "no key in the first boot");
+        assert!(build.installed());
+    }
+}
+
+/// TS6: a login that never comes, and a window that never comes or never
+/// goes, make a try that does not count. The password is typed five times.
+#[tokio::test]
+async fn a_login_without_its_window_does_not_count() {
+    let lost = |logins_lost, window_late, rounds_lost| Mac {
+        logins_lost,
+        window_late,
+        rounds_lost,
+        ..Mac::default()
+    };
+    for (mac, cause, logins) in [
+        (lost(NEVER, 0, 0), "typed 5 times", LOGINS),
+        (lost(0, NEVER, 0), "the keyboard did not come", 1),
+        (lost(0, 0, NEVER), "the keyboard stayed open", 1),
+    ] {
+        let build = Build::of(Case {
+            mac,
+            ..Case::default()
+        })
+        .await;
+        let error = build.end.clone().unwrap_err();
+        assert!(error.contains("did not get through the first login"));
+        assert_eq!(error.matches(cause).count(), TRIES, "{error}");
+        assert_eq!(build.mac.state().typed(&LOGIN), logins);
+        assert_eq!(build.mac.state().boots, 1 + TRIES);
+        assert_eq!(build.stages(), ["stage-0.qcow2", "stage-1.qcow2"]);
+        assert!(build.left().is_empty() && !build.installed());
+        build.keeps_the_password(&error);
+    }
+}
+
+/// TS6: the work after the login may go on until the boot has to end, and
+/// the log says so. The disk is good.
+#[tokio::test]
+async fn the_work_after_the_login_may_go_on() {
+    let build = Build::of(Case {
+        mac: Mac {
+            restless: true,
+            ..Mac::default()
+        },
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()));
+    let log = build.log.lock().unwrap().clone();
+    assert!(log.contains("macOS still works after the login"), "{log}");
+    assert!(build.installed());
 }

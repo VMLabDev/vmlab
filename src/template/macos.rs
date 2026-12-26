@@ -1851,15 +1851,6 @@ pub fn prepare(
     for warning in warnings.with_context(in_template)? {
         log(format!("warning: macos-m1: {warning}\n"));
     }
-    if let Some(login) = def.logins.first() {
-        bail!(
-            "template \"{}\": this vmlab composes the disk of macOS, but does not boot it yet to \
-             make the account of `login \"{}\"` — remove the `login` and the `gpu {{}}` for a \
-             template without a user",
-            def.name,
-            login.label
-        );
-    }
     let release = Version::declared(&def.version).with_context(|| {
         format!(
             "template \"{}\": version = \"{}\" names no macOS release: {}",

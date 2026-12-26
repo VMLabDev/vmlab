@@ -30,6 +30,7 @@ use super::build::{
 };
 use super::macos::BootSet;
 use crate::config::model::TemplateDef;
+use crate::labd::display::Display;
 use crate::labd::events::EventLog;
 use crate::labd::lab::LabRuntime;
 use crate::labd::machine::Machine;
@@ -43,6 +44,8 @@ const BUILD_VM: &str = "build";
 /// The boots of one stage: a panic from load on the host ends one of them
 /// (S30, `reports/card-3064.md`).
 const TRIES: usize = 3;
+/// How often the build types the password into the login window.
+const LOGINS: usize = 5;
 /// The free space below which the build ends: a guest that writes to a full
 /// file system fails in ways that no message names.
 const LEAST_FREE: u64 = 5 << 30;
@@ -66,6 +69,24 @@ pub(super) struct Times {
     pub sample: Duration,
     /// The most that one command takes, where its script allows more.
     pub command: Duration,
+    /// From the agent's answer to the first password: the login window draws
+    /// within 85 s of it (card #3018), and the agent cannot see it.
+    pub login_from: Duration,
+    /// Between two passwords, while the console is not the user's.
+    pub login_again: Duration,
+    /// Between two looks at the state of the guest.
+    pub poll: Duration,
+    /// Between two keys.
+    pub key: Duration,
+    /// The most that the window for the type of the keyboard takes to come,
+    /// and to go. It came 174 s after the desktop on a busy host.
+    pub window: Duration,
+    /// From the start of its program to the first page.
+    pub window_draws: Duration,
+    /// Between two of its pages.
+    pub window_page: Duration,
+    /// The part of the limit of a boot that is kept for its shutdown.
+    pub kept: Duration,
 }
 
 impl Default for Times {
@@ -77,6 +98,14 @@ impl Default for Times {
             ask: Duration::from_secs(2),
             sample: Duration::from_secs(20),
             command: Duration::MAX,
+            login_from: Duration::from_secs(120),
+            login_again: Duration::from_secs(60),
+            poll: Duration::from_secs(3),
+            key: Duration::from_millis(100),
+            window: Duration::from_secs(480),
+            window_draws: Duration::from_secs(20),
+            window_page: Duration::from_secs(5),
+            kept: Duration::from_secs(60),
         }
     }
 }
@@ -338,7 +367,9 @@ impl Setup<'_> {
             answered: Arc::new(AtomicBool::new(false)),
             steps: boot == Stage::Steps,
         };
-        let end = self.play(boot, account, &runtime, &vm, &mut watch).await;
+        let end = self
+            .play(boot, account, &runtime, &vm, &mut watch, began)
+            .await;
         *took = began.elapsed();
         if end.is_err() {
             let _ = runtime.down(&[], true).await;
@@ -362,6 +393,7 @@ impl Setup<'_> {
         runtime: &Arc<LabRuntime>,
         vm: &Arc<VmInstance>,
         watch: &mut Watch<'_>,
+        began: Instant,
     ) -> Result<(), Fault> {
         if boot == Stage::Steps {
             return self.steps(runtime, vm, watch).await;
@@ -379,8 +411,14 @@ impl Setup<'_> {
                 (self.log)("macos-m1: the agent answered\n".into());
                 self.no_sleep(&guest).await?;
                 if boot == Stage::FirstBoot {
-                    self.settle(&guest).await?;
+                    self.settle(&guest, None).await?;
                     self.make_account(&guest, account).await?;
+                } else {
+                    let times = &self.rig.times;
+                    self.log_in(&guest, account).await?;
+                    self.keyboard_type(&guest, account).await?;
+                    let until = began + times.limit.saturating_sub(times.kept);
+                    self.settle(&guest, Some(until)).await?;
                 }
                 self.remove_reports(&guest).await
             })
@@ -393,13 +431,22 @@ impl Setup<'_> {
         self.step(guest, &guest::AWAKE, &[], None).await.map(drop)
     }
 
-    /// B1.2: wait until no process of the guest works any more. A guest that
-    /// never gets there runs into the limit of the boot.
-    async fn settle(&self, guest: &Guest) -> Result<(), Fault> {
+    /// B1.2 and B2.4: wait until no process of the guest works any more. The
+    /// first boot has to get there, or it runs into its limit. The work after
+    /// a login may go on `until` a time, and the disk is good all the same.
+    async fn settle(&self, guest: &Guest, until: Option<Instant>) -> Result<(), Fault> {
         let mut loads = Vec::new();
         let mut before: Option<guest::Sample> = None;
         while !guest::settled(&loads) {
             let next = Instant::now() + self.rig.times.sample;
+            if until.is_some_and(|until| next > until) {
+                (self.log)(
+                    "macos-m1: macOS still works after the login, and the time of the boot is \
+                     over: the disk is good without the end of that work\n"
+                        .into(),
+                );
+                return Ok(());
+            }
             let output = guest.run(&guest::SAMPLE, &[], None).await;
             if let Some(sample) = guest::Sample::parse(&String::from_utf8_lossy(&output.stdout)) {
                 if let Some(before) = &before {
@@ -425,6 +472,89 @@ impl Setup<'_> {
             self.step(guest, script, &[&account.user], stdin).await?;
         }
         Ok(())
+    }
+
+    /// B2.1 and B2.2: type the password into the login window, and wait for
+    /// the desktop of the user.
+    async fn log_in(&self, guest: &Guest, account: &Account) -> Result<(), Fault> {
+        let times = &self.rig.times;
+        let password = self.def.logins.first().and_then(|l| l.password.as_deref());
+        let password = password.context("a login with a password")?;
+        tokio::time::sleep(times.login_from).await;
+        let mut number = 0;
+        loop {
+            number += 1;
+            // Over what the field holds. An error of the keyboard can name a
+            // character, so it stays out of the message.
+            let typed = async {
+                let display = guest.display()?;
+                let key = u64::try_from(times.key.as_millis())?;
+                for chord in ["meta-a", "backspace"] {
+                    display.send_keys(chord).await?;
+                    tokio::time::sleep(times.key).await;
+                }
+                display.type_text(&format!("{password}\n"), key).await
+            };
+            let sent = typed.await.is_ok();
+            (self.log)(format!(
+                "macos-m1: the password is typed, time {number} of {LOGINS}{}\n",
+                if sent {
+                    ""
+                } else {
+                    ", but not all keys were taken"
+                }
+            ));
+            let until = Instant::now() + times.login_again;
+            if guest.shows(&guest::LOGGED_IN, account, until).await {
+                break;
+            }
+            if number == LOGINS {
+                return Err(Fault::Again(format!(
+                    "the user was not logged in after the password was typed {LOGINS} times"
+                )));
+            }
+        }
+        (self.log)("macos-m1: the user is logged in\n".into());
+        // The limit of the boot ends this wait.
+        while !guest.shows(&guest::DESKTOP, account, Instant::now()).await {
+            tokio::time::sleep(times.poll).await;
+        }
+        (self.log)("macos-m1: the desktop is there\n".into());
+        Ok(())
+    }
+
+    /// B2.3: answer the window that asks for the type of the USB keyboard.
+    /// macOS shows it in each login until it has an answer.
+    async fn keyboard_type(&self, guest: &Guest, account: &Account) -> Result<(), Fault> {
+        let times = &self.rig.times;
+        let comes = Instant::now() + times.window;
+        if !guest.shows(&guest::KEYBOARD_RUNS, account, comes).await {
+            return Err(Fault::Again(
+                "the window for the type of the keyboard did not come".into(),
+            ));
+        }
+        tokio::time::sleep(times.window_draws).await;
+        let goes = Instant::now() + times.window;
+        while Instant::now() < goes {
+            guest
+                .run(&guest::KEYBOARD_FRONT, &[&account.user], None)
+                .await;
+            for key in guest::KEYBOARD_KEYS {
+                tokio::time::sleep(times.window_page).await;
+                // A key that is lost is one more round.
+                if let Ok(display) = guest.display() {
+                    let _ = display.type_text(key, 0).await;
+                }
+            }
+            let until = Instant::now() + times.window_draws;
+            if guest.shows(&guest::KEYBOARD_DONE, account, until).await {
+                (self.log)("macos-m1: macOS has the type of the keyboard\n".into());
+                return Ok(());
+            }
+        }
+        Err(Fault::Again(
+            "the window for the type of the keyboard stayed open".into(),
+        ))
     }
 
     /// Count the problem reports about the window server and remove them.
@@ -726,6 +856,26 @@ impl Guest {
             }
             tokio::time::sleep(self.times.ask).await;
         }
+    }
+
+    /// Whether `script` ends with 0 for the user of `account`, asked again
+    /// `until` a time.
+    async fn shows(&self, script: &guest::Script, account: &Account, until: Instant) -> bool {
+        loop {
+            let output = self.run(script, &[&account.user], None).await;
+            if output.exit_code == 0 {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            tokio::time::sleep(self.times.poll).await;
+        }
+    }
+
+    fn display(&self) -> Result<Display> {
+        let display = self.vm.clone().display();
+        display.context("the build VM has no display")
     }
 
     /// Run a script, again while the agent gives no answer: each one can run

@@ -3079,7 +3079,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         let def = def(r#"import <vmlab.wcl>
             template "mac" { arch = "aarch64" version = "27.3.1" board = "j274" profile = "macos-m1"
               disk = 3074MiB source "image" { path = "restore.ipsw" }
-              login "user" { user = "lab" password = "made-up" } }"#);
+              login "user" { user = "lab" password = "vmlab123!" } }"#);
         let prepare: macos::Prepare = std::sync::Arc::new(move |def, root, work, log| {
             let image = ReleaseImage {
                 release: Version::V27_3_1,

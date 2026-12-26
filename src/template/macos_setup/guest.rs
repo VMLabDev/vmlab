@@ -38,6 +38,17 @@ pub(super) const ACCOUNT: [Script; 4] = [
     script!("account-home", "home", 300),
     script!("account-check", "check", 240),
 ];
+pub(super) const LOGGED_IN: Script = script!("login-done", "login", 60);
+pub(super) const DESKTOP: Script = script!("desktop", "desktop", 60);
+/// The window for the type of the USB keyboard: whether its program runs,
+/// how it comes to the front, and whether macOS has its answer.
+pub(super) const KEYBOARD_RUNS: Script = script!("keyboard-runs", "keyboard window", 60);
+pub(super) const KEYBOARD_FRONT: Script = script!("keyboard-front", "keyboard front", 60);
+pub(super) const KEYBOARD_DONE: Script = script!("keyboard-done", "keyboard type", 60);
+/// The answers of that window (card #3032): Return for its first page, the
+/// key right of the left Shift, the key left of the right Shift, and Return
+/// for the type that macOS found. Each is a text to type.
+pub(super) const KEYBOARD_KEYS: [&str; 4] = ["\n", "z", "/", "\n"];
 
 impl Script {
     /// The command that runs it with `arguments`.
@@ -58,8 +69,8 @@ const ROUNDS: u32 = 60_000;
 /// property list with a PBKDF2 hash with SHA-512 (TB9).
 pub(super) fn record_hash(password: &str, salt: &[u8; 32]) -> String {
     let mut entropy = [0; 128];
-    for (number, block) in (1u32..).zip(entropy.chunks_exact_mut(64)) {
-        block.copy_from_slice(&pbkdf2_block(password.as_bytes(), salt, number));
+    for (number, block) in (1u32..).zip(entropy.as_chunks_mut::<64>().0) {
+        *block = pbkdf2_block(password.as_bytes(), salt, number);
     }
     base64::engine::general_purpose::STANDARD.encode(record(&entropy, salt))
 }
