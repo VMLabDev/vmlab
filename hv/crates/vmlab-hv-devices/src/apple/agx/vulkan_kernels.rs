@@ -641,7 +641,7 @@ impl<'a> Dispatches<'a> {
         unsafe {
             if let Some(table) = self.table.take() {
                 self.marked.extend(table.stored().unwrap_or_default());
-                self.gpu.free_table(&table);
+                self.gpu.free_table(table);
             }
         }
     }
@@ -697,10 +697,8 @@ impl<'a> Dispatches<'a> {
             for allocation in self.held.drain(..) {
                 self.gpu.free(&allocation);
             }
-            for (image, view, memory) in self.textures.drain(..) {
-                self.gpu.device.destroy_image_view(view, None);
-                self.gpu.device.destroy_image(image, None);
-                self.gpu.device.free_memory(memory, None);
+            for made in self.textures.drain(..) {
+                self.gpu.destroy_made(made);
             }
             for sampler in self.samplers.drain(..) {
                 self.gpu.device.destroy_sampler(sampler, None);
@@ -1338,7 +1336,8 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {
-            let made = self.gpu.sampled_image(image)?;
+            // Never one of an earlier job, as nothing writes it.
+            let (made, _) = self.gpu.new_sampled_image(image)?;
             self.textures.push(made);
             let range = vk::ImageSubresourceRange {
                 aspect_mask: image.aspect(),
