@@ -360,11 +360,12 @@ fn a_hub_with_a_stream_that_plays_comes_back_from_a_snapshot() {
     let server = Server::default();
     let mut saved = hub(Some(&server));
     // Configured, with its port 4 powered and reset.
-    for request in [CONFIGURE, [0x23, 3, 8, 0, 4, 0, 0, 0], [0x23, 3, 4, 0, 4, 0, 0, 0]] {
-        assert_eq!(
-            saved.control(setup(request), &[]),
-            UsbTransfer::Ack(vec![])
-        );
+    for request in [
+        CONFIGURE,
+        [0x23, 3, 8, 0, 4, 0, 0, 0],
+        [0x23, 3, 4, 0, 4, 0, 0, 0],
+    ] {
+        assert_eq!(saved.control(setup(request), &[]), UsbTransfer::Ack(vec![]));
     }
     let play = |hub: &mut Hub, packet: u8| {
         let device = hub.port_device(4).expect("the sound device");

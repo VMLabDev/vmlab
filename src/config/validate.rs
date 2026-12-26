@@ -7041,10 +7041,7 @@ lab "l" { vm "other" { template = "x86_64/t"
                 ),
             );
             let said = es.iter().filter(|e| e.contains("a sound card")).count();
-            assert!(
-                said == 1 && es.iter().any(|e| e.contains(words)),
-                "{es:#?}"
-            );
+            assert!(said == 1 && es.iter().any(|e| e.contains(words)), "{es:#?}");
         }
         // Card #3277: the machine has one Ethernet port, so one `nic`.
         let es = vm(

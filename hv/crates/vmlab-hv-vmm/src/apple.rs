@@ -2263,8 +2263,7 @@ fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
         return true;
     }
     usb_nics(desc).nth(port).is_some()
-        || (port == 0
-            && (desc.usb_keyboard || desc.tablet.is_some() || desc.audio.is_some()))
+        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some() || desc.audio.is_some()))
 }
 
 /// The type C port with a USB host on its cable (phase macos-m1 MC6p, card

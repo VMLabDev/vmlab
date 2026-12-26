@@ -607,12 +607,18 @@ fn a_description_of_the_boot_set_is_checked() {
         format!("{:?}", super::super::model_map(&good))
     );
     refused(sound(serde_json::json!({"device": "hda"})), "is `usb`");
-    refused(sound(serde_json::json!({"device": "virtio_snd"})), "is `usb`");
+    refused(
+        sound(serde_json::json!({"device": "virtio_snd"})),
+        "is `usb`",
+    );
     refused(
         sound(serde_json::json!({"pci": {"bus": 0, "device": 9, "function": 0}})),
         "with no pci",
     );
-    refused(sound(serde_json::json!({"microphone": true})), "no microphone");
+    refused(
+        sound(serde_json::json!({"microphone": true})),
+        "no microphone",
+    );
     // Another machine refuses the boot.
     let mut virt = good.clone();
     virt.machine = vmlab_hv_proto::machine::Machine::Virt;
