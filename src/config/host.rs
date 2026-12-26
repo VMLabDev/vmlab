@@ -534,7 +534,7 @@ impl HostConfig {
                     let mut k = Reader::new(&block, a.issues());
                     let release = k.label_at(0, "the macOS release as its first label");
                     let image = k.label_at(1, "the name of the image as its second label");
-                    let key = k.string("key");
+                    let key = k.required_string("key");
                     let (Some(release), Some(image)) = (release, image) else {
                         continue;
                     };
