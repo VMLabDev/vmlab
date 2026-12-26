@@ -52,6 +52,13 @@
 //!   ([`Engine::resume`]). Then the faulted job retires: its stamps get
 //!   their values and its slot fires, which completes it with the error
 //!   the driver gave it. Its queue moves on, and so do the others.
+//! - The driver **asks for a halt** while a job runs too long for it (card
+//!   #3220). It waits only a short time (`HALT_ENTER_TIMEOUT` of `gpu.rs`),
+//!   so the renderer stops the job ([`Stop`]), which gives `ChannelError` as
+//!   a refused one, and the firmware halts. The driver's `RecoverChannel`
+//!   wakes the firmware and takes the job off its queue. Mark TR: no source
+//!   says what Apple's firmware answers. Apple's driver of 13.5 does not
+//!   resume a halt with no event, and panics at a `Timeout`.
 //! - A job that the model **refuses** gives `ChannelError` (`Aborted`)
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
@@ -414,8 +421,6 @@ pub struct Retire {
 pub enum HaltCause {
     Fault,
     Timeout,
-    /// The driver asked for the halt while the job ran (card #3220).
-    Request,
 }
 
 /// The firmware halted on a job, and waits for the driver's `resume`.
@@ -793,9 +798,7 @@ enum Failure {
     },
     /// The job ran too long: the firmware halts with `Timeout`.
     Timeout,
-    /// The firmware stopped the job for the halt that the driver asked for.
-    Stopped,
-    /// Refused by GD8: `ChannelError`.
+    /// Refused by GD8, or stopped by a halt: `ChannelError`.
     Refused(String),
 }
 
@@ -1824,12 +1827,8 @@ impl Engine<'_> {
                 ));
                 Err(Failure::Timeout)
             }
-            Err(RenderError::Stopped(why)) => {
-                self.said.push(format!(
-                    "a job of pipe {pipe_type} at {command:#x} after {took} ns on the host: {why}"
-                ));
-                Err(Failure::Stopped)
-            }
+            // The answer that the driver recovers from (card #3220).
+            Err(RenderError::Stopped(why)) => Err(Failure::Refused(why)),
         }
     }
 
@@ -1952,7 +1951,6 @@ impl Engine<'_> {
                 );
                 HaltCause::Fault
             }
-            Failure::Stopped => HaltCause::Request,
             _ => HaltCause::Timeout,
         };
         let pending = self.pend(retire);
@@ -1967,24 +1965,20 @@ impl Engine<'_> {
             self.note(format!("the firmware status does not map: {f}"));
         }
         let event = match cause {
-            HaltCause::Fault => Some(Event::Fault),
+            HaltCause::Fault => Event::Fault,
             HaltCause::Timeout => {
                 state.timeouts = state.timeouts.wrapping_add(1);
-                Some(Event::Timeout {
+                Event::Timeout {
                     counter: state.timeouts,
                     slot: retire.slot,
-                })
+                }
             }
-            // The driver knows: it asked.
-            HaltCause::Request => None,
         };
         self.said.push(format!(
             "the firmware halts on a job of pipe {} with {cause:?} (slot {}, value {:#x})",
             queue.pipe, retire.slot, retire.value
         ));
-        if let Some(event) = event {
-            self.push_event(state, event);
-        }
+        self.push_event(state, event);
         state.halt = Some(Halt {
             cause,
             retire,
@@ -2032,7 +2026,7 @@ impl Engine<'_> {
     /// driver's `resume`, or at its next kick of a pipe or of the firmware
     /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
     /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR).
+    /// (run h7, mark TR). A job that ran is stopped before this (card #3220).
     pub fn halt_on_request(&mut self, state: &mut QueueState) {
         if state.halt.is_some() {
             self.said
@@ -2058,8 +2052,8 @@ impl Engine<'_> {
         }
     }
 
-    /// A kick of a pipe or of the firmware while the firmware is halted at
-    /// the driver's request: it clears `halted` and goes on, so the kicked
+    /// A kick of a pipe or of the firmware, or a `RecoverChannel`, while the
+    /// firmware is halted at the driver's request: it clears `halted` and goes on, so the kicked
     /// work runs (card #2860, mark TR). A halt on a job waits for
     /// `resume` as before.
     pub fn wake(&mut self, state: &mut QueueState) {

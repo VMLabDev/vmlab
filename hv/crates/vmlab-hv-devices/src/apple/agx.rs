@@ -104,10 +104,12 @@
 //!   the stream of the vertex job that its barrier names
 //!   ([`QueueState::stream_of`]).
 //! - **A doorbell** notes its queue and starts nothing.
-//! - **A `DestroyContext` of the job's context, a halt on request, a stop of
-//!   the CPU, a sleep, the power domain, the init message**: first every job
-//!   that is ready ends, inside the call, as when the vCPU ran them
-//!   ([`Firmware::drain`]).
+//! - **A `DestroyContext` of the job's context, a stop of the CPU, a sleep, the
+//!   power domain, the init message**: first every job that is ready ends,
+//!   inside the call, as when the vCPU ran them ([`Firmware::drain`]).
+//! - **A halt on request**: the job in the air ends or is stopped before its
+//!   next submission, inside the call, and no other starts
+//!   ([`Firmware::stop_job`], card #3220).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -238,7 +240,8 @@ pub const MSG_FWCTL: u64 = 0x84;
 /// The driver asks the firmware to halt (card #2860, GPU YC4c): on 0x21,
 /// m1n1's `HaltMsg` and Asahi's `MSG_HALT` ("Halt the firmware (?)").
 /// Apple's driver of 13.5 sends it 5 s after a job of its gave
-/// `ChannelError` (run g7, mark TR).
+/// `ChannelError` (run g7, mark TR), and 5 s after a job started that still
+/// runs (card #3220). It panics when the halt takes too long.
 pub const MSG_HALT: u64 = 0x85;
 /// The one message the driver takes from the firmware: on 0x20.
 pub const MSG_RX_DOORBELL: u64 = 0x42;
@@ -1080,6 +1083,7 @@ impl Firmware {
                     match read() {
                         Ok((pipe_type, queue, value)) => {
                             ring_ap |= self.with_engine(|engine, state, _| {
+                                engine.wake(&mut state.queues);
                                 engine.recover_channel(&mut state.queues, pipe_type, queue, value);
                                 engine.run(&mut state.queues);
                             });
