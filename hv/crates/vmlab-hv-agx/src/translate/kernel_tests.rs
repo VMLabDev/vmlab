@@ -11,7 +11,7 @@ use crate::program::from_parts;
 use crate::spirv::num;
 use crate::translate::{
     Bindings, DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_MOST, PAGE,
-    PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP, translate,
+    PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// `mov $r0, thread_in_grid_x`.
@@ -116,8 +116,21 @@ fn run_part(
     base: [u32; 3],
     memory: &mut Memory,
 ) {
+    run_with(code, &bindings(local), groups, global, base, memory);
+}
+
+/// [`run_part`] with the bindings given.
+fn run_with(
+    code: &[u8],
+    bindings: &Bindings,
+    groups: [u32; 3],
+    global: [u32; 3],
+    base: [u32; 3],
+    memory: &mut Memory,
+) {
+    let local = bindings.local_size;
     let program = from_parts(code, None).unwrap();
-    let t = translate(&program, Stage::Kernel, &bindings(local)).unwrap();
+    let t = translate(&program, Stage::Kernel, bindings).unwrap();
     let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
     push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
     for (c, g) in global.into_iter().enumerate() {
@@ -321,6 +334,58 @@ fn a_store_of_eight_or_sixteen_bits_writes_its_bytes_and_keeps_the_rest() {
                 want,
                 "size {size}, word {k}"
             );
+        }
+    }
+}
+
+/// Card #3215: with [`Bindings::mark_writes`] each kind of store by address
+/// sets the bit of the page that it writes and of no other, and none for a
+/// page that does not map. Four threads store one behind the other from a
+/// place at the end of a page, whose second level is the second of the table.
+#[test]
+fn each_store_by_address_marks_the_page_that_it_writes() {
+    /// `atomic _, r0, dr2, r1.sx, add, coherent1, a`.
+    const ATOMIC: [u8; 8] = [0x15, 0x00, 0x24, 0x84, 0x00, 0x50, 0x00, 0x00];
+    const MARKS: u64 = 0x3000_0000;
+    const NEXT_PAGE: u64 = 0x6000_0000;
+    let second = TABLE_TOP + TABLE_HEAD + TABLE_SECOND;
+    let word = MARKS + TABLE_SECOND / 8;
+    for (what, store, size) in [
+        ("32 bits", STORE, 4),
+        ("16 bits", store_of(2), 2),
+        ("8 bits", store_of(1), 1),
+        ("an atomic", ATOMIC, 4),
+    ] {
+        for (first, next_maps, want) in [
+            (0, true, 0b01),
+            (PAGE - 2 * size, true, 0b11),
+            (PAGE - 2 * size, false, 0b01),
+            (PAGE, true, 0b10),
+        ] {
+            let mut table = vec![0u64; (second + TABLE_SECOND) as usize];
+            table[TABLE_MARKS as usize] = MARKS;
+            table[(OUT >> 25) as usize & (TABLE_TOP as usize - 1)] = TABLE + 8 * second;
+            table[second as usize] = DEVICE_PAGE;
+            table[second as usize + 1] = if next_maps { NEXT_PAGE } else { 0 };
+            let words = |at: u64, bytes: u64| (0..bytes / 4).map(move |i| (at + 4 * i, 0));
+            let mut m = Memory {
+                table,
+                page: words(DEVICE_PAGE, PAGE)
+                    .chain(words(NEXT_PAGE, PAGE))
+                    .chain(words(MARKS, TABLE_SECOND / 4))
+                    .collect(),
+                writes: 0,
+            };
+            let mut base = BASE_LO;
+            base[2..].copy_from_slice(&(first as u32).to_le_bytes());
+            let mut bindings = bindings([4, 1, 1]);
+            bindings.mark_writes = true;
+            let code = kernel(80, store, base);
+            run_with(&code, &bindings, [1; 3], [4, 1, 1], [0; 3], &mut m);
+            for (at, _) in words(MARKS, TABLE_SECOND / 4) {
+                let want = if at == word { want } else { 0 };
+                assert_eq!(m.page[&at], want, "{what} from {first:#x}, word {at:#x}");
+            }
         }
     }
 }

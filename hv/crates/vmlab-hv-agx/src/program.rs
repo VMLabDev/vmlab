@@ -48,7 +48,7 @@ pub enum ProgramError {
 
 /// A program of the GPU: the preamble, run once for a draw to fill uniform
 /// registers, and the main program, run for each thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     pub preamble: Option<Vec<Instr>>,
     pub main: Vec<Instr>,

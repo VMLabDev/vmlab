@@ -710,6 +710,7 @@ fn bindings() -> Bindings {
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
+        mark_writes: false,
         uniform_values: Vec::new(),
     }
 }

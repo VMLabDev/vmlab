@@ -202,7 +202,7 @@ fn the_blank_image_of_an_empty_table_is_one_zero_texel_of_the_tables_type() {
 pub(super) fn shader(push: bool, computed: bool) -> Shader {
     Shader {
         planes: None,
-        spirv: vec![u32::from(computed)],
+        spirv: vec![u32::from(computed)].into(),
         uniforms: Vec::new(),
         textures: Vec::new(),
         samplers: Vec::new(),

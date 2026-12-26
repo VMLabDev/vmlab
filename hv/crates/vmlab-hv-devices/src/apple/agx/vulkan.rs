@@ -65,7 +65,7 @@ use std::sync::{Arc, OnceLock};
 use ash::vk;
 use vm_memory::{GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress};
 use vmlab_hv_agx::translate::{
-    Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
+    self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET,
     PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
 };
 use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
@@ -199,17 +199,24 @@ pub const MAX_TABLE_PAGES: usize = 1 << 20;
 pub const TABLE_TOP: usize = 1 << (uat::VA_BITS - 25);
 /// Entries of a second level: the pages of 32 MiB.
 pub const TABLE_SECOND: usize = 2048;
+/// The words between the two levels, the first of them the device address of
+/// the marks (card #3215, `translate::TABLE_MARKS`).
+pub const TABLE_HEAD: usize = translate::TABLE_HEAD as usize;
 
 /// The address table of GD4 as words: [`TABLE_TOP`] entries, each 0 or
 /// the device address of a second level of [`TABLE_SECOND`] entries, each
 /// 0 or the device address of a page. `base` is where the table is: the
-/// second levels follow the first in the order of their chunks.
+/// second levels follow the first, and the [`TABLE_HEAD`] words behind it, in
+/// the order of their chunks. `marks` is where the shaders mark the pages that
+/// they store into, 0 for a job whose shaders store nothing by address.
 pub fn address_table(
     pages: &[(u64, u64)],
     base: u64,
+    marks: u64,
     mut device: impl FnMut(u64, u64) -> Option<u64>,
 ) -> Vec<u64> {
-    let mut table = vec![0u64; TABLE_TOP];
+    let mut table = vec![0u64; TABLE_TOP + TABLE_HEAD];
+    table[translate::TABLE_MARKS as usize] = marks;
     let mut chunks: HashMap<usize, usize> = HashMap::new();
     for &(va, pa) in pages {
         let Some(address) = device(va, pa) else {
@@ -225,6 +232,40 @@ pub fn address_table(
         table[at + ((va >> 14) as usize & (TABLE_SECOND - 1))] = address;
     }
     table
+}
+
+/// The guest physical address of each page that `marks`, the words behind
+/// [`translate::TABLE_MARKS`], say a shader stored into, with the `table` at
+/// `base` that the shaders had and the `pages` it was made of, in the order of
+/// their addresses in the context.
+pub fn marked_pages(table: &[u64], base: u64, pages: &[(u64, u64)], marks: &[u32]) -> Vec<u64> {
+    let marked: Vec<usize> = marks
+        .iter()
+        .enumerate()
+        .flat_map(|(word, bits)| {
+            let set = (0..32).filter(move |bit| bits >> bit & 1 != 0);
+            set.map(move |bit| 32 * word + bit)
+        })
+        .collect();
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let first = base + 8 * (TABLE_TOP + TABLE_HEAD) as u64;
+    let mut chunks = vec![None; marks.len() * 32 / TABLE_SECOND];
+    for (chunk, second) in table[..TABLE_TOP].iter().enumerate() {
+        if *second != 0 {
+            chunks[((second - first) / 8) as usize / TABLE_SECOND] = Some(chunk);
+        }
+    }
+    marked
+        .into_iter()
+        .filter_map(|entry| {
+            let chunk = chunks[entry / TABLE_SECOND]? as u64;
+            let va = (chunk << 25) + ((entry % TABLE_SECOND) as u64 * uat::PAGE);
+            let at = pages.binary_search_by_key(&va, |(va, _)| *va).ok()?;
+            Some(pages[at].1)
+        })
+        .collect()
 }
 
 /// What the address table gives for `va`, as the test shader looks it up:
@@ -531,12 +572,40 @@ impl VulkanRenderer {
     }
 
     /// A shader stored to guest memory by address (GD14, GZ26b4), behind the
-    /// page watch. Another address space can map the same pages.
-    fn stored_by_address(&mut self) {
+    /// page watch: into `pages`, or into unknown ones after a job that failed.
+    /// Another address space can map the same pages. They go to the renderer's
+    /// own log: a device has it from its first render on, and the textures
+    /// outlive a device that the host lost.
+    fn stored_by_address(&mut self, pages: Option<Vec<u64>>) {
+        if let Some(pages) = pages {
+            self.page_log().stored(&pages);
+            return;
+        }
         self.cache.suspect();
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.kept_targets.suspect();
         }
+    }
+
+    /// The device goes, as after a job that lost it: the next job opens
+    /// another.
+    #[cfg(test)]
+    pub(super) fn lose_device(&mut self) {
+        self.gpu = None;
+    }
+
+    /// The pages that `job` stored into by address when its launches' table is
+    /// freed behind them, as before a launch that takes the job's images
+    /// again (card #3215).
+    #[cfg(test)]
+    pub(super) fn stored_before_a_new_table(&mut self, job: &Job, users: &mut UserVm) -> Vec<u64> {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        let mut device = kernels::Dispatches::new(gpu, job.vm_slot);
+        compute::run(job, users, &mut device, &mut self.kernels).unwrap();
+        compute::Dispatcher::forget_images(&mut device);
+        let pages = device.stored();
+        device.release();
+        pages
     }
 
     /// Whether a device opens on a thread of its own, for a test.
@@ -946,15 +1015,17 @@ impl VulkanRenderer {
             let result = compute::run(job, users, &mut device, &mut self.kernels);
             let written = std::mem::take(&mut device.written);
             let stores = device.stores;
+            let pages = result.is_ok().then(|| device.stored());
             let parts = device.release();
             log::debug!("apple/agx: the host's time of a compute job: {parts}");
             self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
-            // again, and after a kernel's store every texture, of each
-            // address space (G1020), is checked by its hash at its next use.
+            // again, and so are the pages that its kernels stored into. After
+            // a job that failed every texture, of each address space (G1020),
+            // is checked by its hash at its next use.
             self.cache.invalidate(&written);
             if stores {
-                self.stored_by_address();
+                self.stored_by_address(pages);
             }
             return result;
         }
@@ -1229,7 +1300,8 @@ impl VulkanRenderer {
         let stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         if stores {
-            self.stored_by_address();
+            let pages = self.gpu.as_mut().unwrap().stored.take();
+            self.stored_by_address(pages);
         }
         let gpu = self.gpu.as_ref().unwrap();
         let timing = Timing {
@@ -1838,9 +1910,39 @@ struct Table {
     table: Allocation,
     copies: Option<Allocation>,
     copied: Vec<(u64, u64)>,
+    /// The marks of the pages that the job's shaders store into by address
+    /// (card #3215), with the words of the table and the pages it was made of.
+    marks: Option<Marks>,
     /// Sixteen zero bytes, the page of an address that maps nothing, for
     /// a translated background program that takes the table (GZ26b3).
     zero: Option<Allocation>,
+}
+
+struct Marks {
+    buffer: Allocation,
+    words: Vec<u64>,
+    pages: Vec<(u64, u64)>,
+}
+
+impl Table {
+    /// The guest physical address of each page that the shaders stored into,
+    /// `None` where nothing marks them.
+    ///
+    /// # Safety
+    ///
+    /// The device wrote the marks and does no more.
+    unsafe fn stored(&self) -> Option<Vec<u64>> {
+        let Marks {
+            buffer,
+            words,
+            pages,
+        } = self.marks.as_ref()?;
+        let count = (words.len() - TABLE_TOP - TABLE_HEAD) / 32;
+        // SAFETY: the function's contract; the buffer maps a bit for each
+        // entry of the second levels.
+        let marks = unsafe { std::slice::from_raw_parts(buffer.map as *const u32, count) };
+        Some(marked_pages(words, self.table.address, pages, marks))
+    }
 }
 
 /// The Vulkan objects of a translated background program (GD7: cached).
@@ -1871,14 +1973,18 @@ struct DrawPipeline {
     pipeline: vk::Pipeline,
 }
 
+/// What a [`GuestPipeline`] is found by: the program, the formats of the
+/// attachments, whether they have layers, and their samples.
+type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
+
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
 /// restart, the push constants, the last vertex as the provoking one, the
 /// probe, the samples of the attachments (GZ26b2c) and the polygon mode
 /// (GZ31k).
 type DrawKey = (
-    Vec<u32>,
-    Vec<u32>,
+    Arc<Vec<u32>>,
+    Arc<Vec<u32>>,
     Vec<vk::Format>,
     (vk::Format, vk::Format),
     Topology,
@@ -3159,7 +3265,7 @@ pub struct Gpu {
     zs_pipelines: HashMap<(vk::Format, vk::Format, u32, ZsPass), vk::Pipeline>,
     /// The pipelines of translated background programs, by their SPIR-V,
     /// attachment formats, layers and samples (GD7: a cache).
-    guest: HashMap<(Vec<u32>, Vec<vk::Format>, bool, u32), GuestPipeline>,
+    guest: HashMap<GuestKey, GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
@@ -3193,6 +3299,9 @@ pub struct Gpu {
     /// tile (GZ9b).
     local_read: bool,
     features: Features,
+    /// The pages that the last render's shaders stored into by address, once it
+    /// ended without an error (card #3215).
+    stored: Option<Vec<u64>>,
     /// The time of the last job's write-back to guest RAM (GU3).
     write_back_ns: u64,
     /// GU35 (GZ33w): of the last render, the time of making its draws'
@@ -4118,6 +4227,7 @@ impl Gpu {
                 limits,
                 local_read,
                 features,
+                stored: None,
                 write_back_ns: 0,
                 pipeline_ns: 0,
                 run_ns: 0,
@@ -5168,6 +5278,9 @@ impl Gpu {
             if let Some(copies) = &table.copies {
                 self.free(copies);
             }
+            if let Some(marks) = &table.marks {
+                self.free(&marks.buffer);
+            }
             if let Some(zero) = &table.zero {
                 self.free(zero);
             }
@@ -5393,13 +5506,15 @@ impl Gpu {
 
     /// The address table of the job's context, in a host-visible buffer:
     /// a page's device address is its imported RAM's, or, for a page of
-    /// RAM that is not imported and that the job names, its copy's.
+    /// RAM that is not imported and that the job names, its copy's. With
+    /// `stores` it has the marks of the pages that the job stores into.
     unsafe fn table(
         &self,
         users: &UserVm,
         slot: u32,
         copy: impl Fn(u64) -> bool,
         limit: usize,
+        stores: bool,
     ) -> VkResult<Table> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -5450,9 +5565,18 @@ impl Gpu {
             // address, which the first level holds.
             let chunks: std::collections::BTreeSet<u64> =
                 pages.iter().map(|(va, _)| va >> 25).collect();
-            let words = TABLE_TOP + chunks.len() * TABLE_SECOND;
-            let table = match self.host_buffer(words as u64 * 8) {
-                Ok(table) => table,
+            let words = TABLE_TOP + TABLE_HEAD + chunks.len() * TABLE_SECOND;
+            let made = self.host_buffer(words as u64 * 8).and_then(|table| {
+                let bytes = (chunks.len() * TABLE_SECOND / 8).max(16);
+                let marks = stores.then(|| self.read_back_buffer(bytes as u64));
+                let marks = marks.transpose().inspect_err(|_| self.free(&table))?;
+                if let Some(marks) = &marks {
+                    std::ptr::write_bytes(marks.map, 0, bytes);
+                }
+                Ok((table, marks))
+            });
+            let (table, marks) = match made {
+                Ok(made) => made,
                 Err(why) => {
                     if let Some(copies) = &copies {
                         self.free(copies);
@@ -5460,7 +5584,8 @@ impl Gpu {
                     return Err(why);
                 }
             };
-            let words = address_table(&pages, table.address, |va, pa| {
+            let at = marks.as_ref().map_or(0, |m| m.address);
+            let words = address_table(&pages, table.address, at, |va, pa| {
                 self.device_address(pa).or_else(|| {
                     let copies = copies.as_ref()?;
                     let n = copied.iter().position(|(c, _)| *c == va)?;
@@ -5472,6 +5597,11 @@ impl Gpu {
                 table,
                 copies,
                 copied,
+                marks: marks.map(|buffer| Marks {
+                    buffer,
+                    words,
+                    pages,
+                }),
                 zero: None,
             })
         }
@@ -5496,6 +5626,7 @@ impl Gpu {
         textures: &Textures,
         pass: Pass<'_>,
     ) -> Result<(), String> {
+        self.stored = None;
         self.write_back_ns = 0;
         self.pipeline_ns = 0;
         self.run_ns = 0;
@@ -5801,7 +5932,7 @@ impl Gpu {
         unsafe {
             let tables = match program {
                 Program::Test { word } => {
-                    match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1) {
+                    match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1, false) {
                         Ok(tables) => Some(tables),
                         Err(why) => {
                             return Err(why);
@@ -5826,8 +5957,9 @@ impl Gpu {
                             self.name
                         ));
                     }
+                    let stores = bg.is_some_and(|b| b.push) || plan.is_some_and(|p| p.stores());
                     let made = self
-                        .table(users, slot, |_| true, kernels::MAX_COPY_PAGES)
+                        .table(users, slot, |_| true, kernels::MAX_COPY_PAGES, stores)
                         .and_then(|mut t| match self.host_buffer(16) {
                             Ok(zero) => {
                                 std::ptr::write_bytes(zero.map, 0, 16);
@@ -6493,6 +6625,9 @@ impl Gpu {
                 _ => result,
             };
             if let Some(tables) = &tables {
+                if result.is_ok() {
+                    self.stored = tables.stored();
+                }
                 self.free_table(tables);
             }
             result

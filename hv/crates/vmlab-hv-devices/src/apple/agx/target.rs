@@ -1973,7 +1973,7 @@ impl Target {
                     if word != solid {
                         // G449: a packed tile, its subtiles to their places.
                         let mut tile = guest
-                            .get(from..from + miptree::tile_bytes(bytes as u32))
+                            .get(miptree::tile_in(from, guest.len(), bytes as u32))
                             .filter(|_| self.view.samples == 1)
                             .map(<[u8]>::to_vec)
                             .unwrap_or_default();

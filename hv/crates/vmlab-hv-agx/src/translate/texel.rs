@@ -1635,6 +1635,7 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[present, then, merge]);
         self.m.label(then);
+        self.mark_written(va);
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
         let scope = self.u(SCOPE_DEVICE);

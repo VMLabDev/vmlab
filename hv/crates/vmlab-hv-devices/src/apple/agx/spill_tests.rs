@@ -723,7 +723,9 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap().0;
+    let images = storage_images(&found, &program.clone().into(), "the test")
+        .unwrap()
+        .0;
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [1, 0],
@@ -882,7 +884,9 @@ fn store_after(
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap().0;
+    let images = storage_images(&found, &program.clone().into(), "the test")
+        .unwrap()
+        .0;
     let bindings = Bindings {
         samples: 1,
         address_images: images,
@@ -1070,7 +1074,9 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap().0;
+    let images = storage_images(&found, &program.clone().into(), "the test")
+        .unwrap()
+        .0;
     assert_eq!(images.iter().map(|a| a.slot).collect::<Vec<_>>(), [0]);
     bindings.address_images = images;
     let t = translate(&program, Stage::Vertex, &bindings).unwrap();
@@ -1227,7 +1233,7 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let (images, compressed) = storage_images(&found, &program, "the test").unwrap();
+    let (images, compressed) = storage_images(&found, &program.clone().into(), "the test").unwrap();
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [MEMORY_SLOT, MEMORY_SLOT + 1]
@@ -1241,7 +1247,8 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
     squeezed
         .textures
         .insert(MEMORY_SLOT + 1, descriptor(SECOND, Some(META)));
-    let (same, compressed) = storage_images(&squeezed, &program, "the test").unwrap();
+    let (same, compressed) =
+        storage_images(&squeezed, &program.clone().into(), "the test").unwrap();
     assert_eq!(same[0], images[0]);
     assert_eq!(same[1].slot, MEMORY_SLOT + 1);
     assert_eq!(compressed.len(), 1);
@@ -1252,7 +1259,12 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
     assert!(!compressed[0].image.shape.compressed);
     // N2 of GZ31t: a slot of the memory form with no descriptor is named
     // as such, not as a state slot.
-    let e = storage_images(&SlotDescriptors::default(), &program, "the test").unwrap_err();
+    let e = storage_images(
+        &SlotDescriptors::default(),
+        &program.clone().into(),
+        "the test",
+    )
+    .unwrap_err();
     assert!(
         e.contains(&format!(
             "a storage image loaded in the memory form (slot {MEMORY_SLOT}), whose descriptor no trace read"
@@ -1356,7 +1368,9 @@ fn a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes() {
             classes: Vec::new(),
             samplers: HashMap::new(),
         };
-        let images = storage_images(&found, &program, "the test").unwrap().0;
+        let images = storage_images(&found, &program.clone().into(), "the test")
+            .unwrap()
+            .0;
         assert!(images.is_empty(), "{access}");
         let bindings = Bindings {
             samples: 1,
@@ -1400,9 +1414,9 @@ fn image_slots_passes_on_an_error_of_the_computed_slots() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let e = storage_images(&found, &program, "the test").unwrap_err();
+    let e = storage_images(&found, &program.clone().into(), "the test").unwrap_err();
     assert!(e.starts_with("the test: ") && e.contains(why), "{e}");
-    let e = written_images(&Bindings::default(), &program).unwrap_err();
+    let e = written_images(&Bindings::default(), &program.clone().into()).unwrap_err();
     assert!(e.contains(why), "{e}");
 }
 
