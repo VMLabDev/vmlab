@@ -662,3 +662,68 @@ fn a_snapshot_in_a_stream_goes_on_in_another_controller() {
     }
     assert!(device.restore_state(&good[..20]).is_err());
 }
+
+/// Card #3430, G1902: a player of macOS once waited for ever. A guest that
+/// lets its rings run dry, queues late, and stops in the middle still hears
+/// of each packet that it did not take back itself.
+#[test]
+fn a_stream_that_starves_and_stops_at_any_time_reports_each_packet() {
+    let mut seed = 0x3430_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for _ in 0..12 {
+        let server = Server::default();
+        let mut d = playing(&server);
+        // The TDs queued so far, and those of them with no event yet.
+        let (mut queued, mut waiting) = (0, Vec::new());
+        for _ in 0..16 {
+            for _ in 0..random(6) {
+                let at = OUT_RING + queued * 16;
+                d.trb(at, SOUND, 192, ISOCH | IOC | SIA);
+                waiting.push(at);
+                queued += 1;
+            }
+            ring(&mut d, 2);
+            std::thread::sleep(Duration::from_micros(random(5000)));
+            d.hc.poll();
+            if random(3) != 0 {
+                continue;
+            }
+            // Stop Endpoint and Set TR Dequeue Pointer.
+            for (kind, parameter) in [(15, 0), (16, (OUT_RING + queued * 16) | 1)] {
+                d.trb(
+                    d.command,
+                    parameter,
+                    0,
+                    (kind << 10) | (d.slot << 24) | (2 << 16),
+                );
+                d.command += 16;
+                d.write(0x2000, 0);
+            }
+            let mut answers = 0;
+            while answers < 2 {
+                let event = Trb::read(&d.mem, d.event).unwrap();
+                d.event(event.kind());
+                if event.kind() == 33 {
+                    assert_eq!(event.status >> 24, 1);
+                    answers += 1;
+                }
+            }
+            waiting.clear();
+        }
+        let end = Instant::now() + Duration::from_secs(1);
+        while !waiting.is_empty() {
+            assert!(Instant::now() < end, "no event for {waiting:x?}");
+            d.hc.poll();
+            while Trb::read(&d.mem, d.event).unwrap().control & 1 == 1 {
+                let event = d.event(32);
+                waiting.retain(|at| *at != event.parameter);
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+}
