@@ -247,11 +247,23 @@ fn a_core_reset_runs_the_boot_code_and_the_nvram_is_absent() {
     assert_eq!(nic.read(GRC_MISC_CFG) & GRC_MISC_CFG_CORECLK_RESET, 0);
     assert_eq!(nic.read(MAC_ADDR_0_HIGH), 0x5254);
     assert_eq!(nic.read(MAC_ADDR_0_HIGH + 4), 0x0021_8401);
+    // tg3_power_down_prepare waits for it in the ASF status word too (card
+    // #3277, G1703).
+    assert_eq!(
+        nic.read_mem(SRAM_ASF_STATUS_MBOX as u32),
+        !FIRMWARE_MBOX_MAGIC1
+    );
     // tg3_nvram_lock: the arbiter grants at once, and lets go.
     nic.write(NVRAM_SWARB, SWARB_REQ_SET1);
     assert_ne!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);
     nic.write(NVRAM_SWARB, 1 << 5);
     assert_eq!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);
+    // tg3_nvram_lock's kind for the CPMU: a request bit is granted at once
+    // and goes with a write of the grant (card #3277, G1702).
+    nic.write(CPMU_MUTEX_REQ, 1 << 12);
+    assert_eq!(nic.read(CPMU_MUTEX_GNT), 1 << 12);
+    nic.write(CPMU_MUTEX_GNT, 1 << 12);
+    assert_eq!(nic.read(CPMU_MUTEX_GNT), 0);
     // tg3_get_57780_nvram_info takes the default case: NO_NVRAM.
     assert_eq!(nic.read(0x7014) & 0x03c0_0003, 0x0300_0000);
     // tg3_validate_rxcpu_state: the boot code waits in its service loop.
@@ -402,8 +414,7 @@ fn a_received_frame_lands_in_a_standard_buffer_with_its_return_descriptor() {
     let mut good = frame.clone();
     crate::nic::tg3::l4_checksum(&mut good);
     let mut ip = good.clone();
-    let l = layers(&ip).unwrap();
-    ip_checksum(&mut ip, &l);
+    ipv4_header_checksum(&mut ip);
     assert!(nic.dev.receive(&ip));
     // The status block waits for the end of the batch.
     let before = nic.status();
@@ -573,6 +584,67 @@ fn a_link_change_is_reported_in_the_status_block_and_mac_status() {
     nic.write(SND_PROD_MBOX_0, 1);
     assert!(nic.dev.link().take_sent().is_empty());
     assert_eq!(nic.status()[4] >> 16, 1, "but consumed");
+}
+
+/// Card #3277, stop G1705: macOS leaves the checksum of the IPv4 header to
+/// the chip (`TXD_FLAG_IP_CSUM`), also of a frame that is no TCP or UDP. A
+/// frame without the flag and an IPv6 frame go out as they are.
+#[test]
+fn the_ip_header_checksum_is_filled_when_the_descriptor_asks_for_it() {
+    let mut nic = Nic::new();
+    nic.rings();
+    let tcp = tcp_frame(MAC, PEER, b"to the peer", 0x18);
+    let mut icmp = tcp.clone();
+    icmp[14 + 9] = 1;
+    let mut v6 = tcp.clone();
+    v6[12..14].copy_from_slice(&[0x86, 0xdd]);
+    let both = TXD_FLAG_IP_CSUM | TXD_FLAG_TCPUDP_CSUM;
+    let cases = [
+        (&tcp, both),
+        (&icmp, TXD_FLAG_IP_CSUM),
+        (&icmp, 0),
+        (&v6, TXD_FLAG_IP_CSUM),
+    ];
+    for (i, (frame, flags)) in cases.iter().enumerate() {
+        let at = BUFFERS + 0x800 * i as u64;
+        nic.mem.write_slice(frame, GuestAddress(at)).unwrap();
+        nic.put_tx(i as u64, at, frame.len(), TXD_FLAG_END | flags, 0);
+    }
+    nic.write(SND_PROD_MBOX_0, cases.len() as u32);
+    let sent = nic.dev.link().take_sent();
+    assert_eq!(sent.len(), cases.len());
+    assert!(checksums_verify(&sent[0]));
+    assert_eq!(fold(ones_sum(0, &sent[1][14..34])), 0xffff);
+    assert_eq!(sent[1][34..], icmp[34..], "nothing but the header");
+    assert_eq!((&sent[2], &sent[3]), (&icmp, &v6));
+}
+
+/// Card #3277, stop G1704: the driver of macOS restarts the negotiation of
+/// the PHY and waits for the link event that ends it, and polls nothing.
+/// The event also comes after a restore that falls between the two.
+#[test]
+fn a_restarted_negotiation_ends_in_a_link_event() {
+    let mut nic = Nic::new();
+    nic.rings();
+    nic.write(MAC_STATUS, MAC_STATUS_LNKSTATE_CHANGED);
+    let tag = nic.status()[1];
+    nic.mdio(0, Some(0x1340));
+    assert_eq!(nic.status()[1], tag, "not inside the write");
+    let now = Instant::now();
+    assert!(nic.dev.poll_timers(now).is_some_and(|at| at > now));
+    let saved = nic.dev.save_state().unwrap();
+    assert_eq!(nic.dev.poll_timers(now + NEGOTIATION), None);
+    assert_eq!(nic.status()[1], tag + 1);
+    assert_ne!(nic.status()[0] & SD_STATUS_LINK_CHG, 0);
+    assert_ne!(nic.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+    let mut other = Nic::new();
+    other.dev.restore_state(&saved).unwrap();
+    assert_eq!(other.dev.poll_timers(Instant::now()), None);
+    assert_ne!(other.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+    // Without a cable nothing answers the negotiation.
+    nic.dev.link_changed(false);
+    nic.mdio(0, Some(0x1340));
+    assert_eq!(nic.dev.poll_timers(Instant::now()), None);
 }
 
 #[test]

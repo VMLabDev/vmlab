@@ -538,7 +538,7 @@ the redacted description: it is never on an argv or in a file.
 
 - **Agent.** `vmlab-agent` built for `x86_64-apple-darwin` rides virtio-serial `vmlab.agent.0`, seen in the guest as `/dev/cu.vmlab.agent.0`, and runs as root under launchd (§7.4).
 - **Boot identity** (§10.3) is `kern.bootsessionuuid`, read with `/usr/sbin/sysctl -n kern.bootsessionuuid`.
-- **Shares** (§7.5) ride SMB: `mkdir -p <guest path>`, then `/sbin/mount_smbfs [-o rdonly] //<user>@<gateway>/<share> <guest path>`, with `/usr/bin/expect` answering the password prompt over a private terminal and no dialect named — the client negotiates SMB 2/3. A share declared `transport = "virtiofs"` is reported unmountable (*"macOS guests have no virtiofs client — mount it over smb instead"*), not attempted; `auto` never chooses it.
+- **Shares** (§7.5) ride SMB: `mkdir -p <guest path>`, then `/sbin/mount_smbfs [-o rdonly] //<user>@<gateway>/<share> <guest path>`, with `/usr/bin/expect` answering the password prompt over a private terminal and no dialect named — the client negotiates SMB 2/3. The mount runs through `sudo -u` as the account at the screen, else the first account with a UID of 501 or more, because macOS serves an SMB mount only to its owner and to root; that account gets an empty mount point, and a mount point with another owner's files stays root's, as does its share. A share declared `transport = "virtiofs"` is reported unmountable (*"macOS guests have no virtiofs client — mount it over smb instead"*), not attempted; `auto` never chooses it.
 - **Logins** (§19.2) follow Linux's rules: the agent is root, so a `login {}` needs no `password`, and `elevated` is a validation error.
 - **Playbooks** need `guest_bin` (§5.1): config-weave ships no macOS binary for vmlab to push, so validation refuses a macOS `playbook {}` that names none. The guest directory defaults to `/var/lib/vmlab/weave`, as on Linux.
 - **Shared apps** (§20) are refused by name: macOS serves none of the protocols vmlab carries.
@@ -4053,8 +4053,8 @@ m1n1, U-Boot and Linux.
   VM's m1n1 Mach-O; the VM's one disk is the namespace of the ANS2, the
   machine's internal storage, carrying an online snapshot's machine state;
   its NIC is the LAN7800's network function as a USB adapter in type C
-  port 0 on the plain stream socket (the Mac mini's own wired port is a
-  Broadcom function that vmlab-hv does not model); the boot framebuffer on
+  port 0 on the plain stream socket (a macOS machine has the Mac mini's own
+  wired port, see "The network of a macOS machine"); the boot framebuffer on
   `display.sock` and `vnc.sock`, with a USB keyboard and tablet in type C
   port 0; the first serial port as the serial log; and the agent on the
   second serial port (`com2`, `serial@235208000`, AIC IRQ 607), which the
@@ -4208,6 +4208,21 @@ m1n1, U-Boot and Linux.
   template, and an online snapshot, until what the GPU's renderer holds
   between jobs is in it and a restore of such a VM is proven. A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).
+- **The network of a macOS machine (phase macos-m1, card #3277).** The one
+  `nic` of a `macos-m1` machine is the Mac mini's own wired port, vmlab-hv's
+  `bcm57762`, and macOS drives it with its own driver. `describe.rs` decides
+  by the boot: a machine that boots the macOS boot set of its template gets
+  the Broadcom port, and a `j274` machine that boots an m1n1 Mach-O keeps
+  the LAN7800, so an online snapshot of a Linux guest restores as before. The
+  port has the MAC of the `nic`, also in the device tree. A second `nic` is
+  refused by validation, and a machine with no `nic` has no port. At the
+  first handshake of the agent in a start vmlab runs `networksetup
+  -detectnewhardware` in the guest (`labd/macos_network.rs`), because macOS
+  asks for a lease only on a port with a network service and a disk made
+  without a network has none. Shares ride SMB (§7.5). macOS guards network
+  volumes by its privacy settings: the user allows each program once in a
+  dialog, and the agent, so `vmlab exec` and provisions, is refused. vmlab
+  does not change that setting.
 - **The display of a macOS machine (phase macos-m1, MS6, card YC9).** The
   description's display is the board's boot framebuffer (`apple-boot-fb`),
   1024 by 768, as on every `j274` machine: the kernel writes its console

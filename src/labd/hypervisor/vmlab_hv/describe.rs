@@ -1491,7 +1491,8 @@ fn macos_boot(
 /// its internal storage; its boot is the stage that loads the VM's m1n1
 /// Mach-O in place of iBoot (B3), with the payloads appended to it; its CPU
 /// is `apple-m1` at EL2, where the chip starts; its NIC is the LAN7800 in
-/// type C port 0 (Z14); its display the boot framebuffer with a USB
+/// type C port 0 (Z14), and the Mac mini's own Broadcom port when it boots
+/// a macOS boot set (card #3277); its display the boot framebuffer with a USB
 /// keyboard and tablet beside the adapter (Z17); the console is its first
 /// serial port and the agent rides the second (`com2`), which the guest's
 /// tree names in `/chosen/vmlab,agent-uart`. Its clock is the host's,
@@ -1608,6 +1609,7 @@ fn board_machine(
         read_only: false,
         vmstate: board.snapshots(),
     }];
+    let macos = matches!(boot, Boot::AppleKernelCollection { .. });
     let nics = match paths.nics.as_slice() {
         [] => Vec::new(),
         [nic] => {
@@ -1620,7 +1622,7 @@ fn board_machine(
             // The board's NIC is a 1500-byte Ethernet, as an emulated pc
             // NIC is: a NAT segment's jumbo MTU is not described for it.
             vec![Nic {
-                model: board.nic_model(),
+                model: board.nic_model(macos),
                 rom: None,
                 pci: None,
                 mac: nic.mac.to_string(),
@@ -1635,7 +1637,6 @@ fn board_machine(
     // The CLPC's PMP device name from the host config (card #2915), for
     // macOS alone: a secret of the user's, which the launch hands over
     // through the private pipe (`MachineDescription::has_secrets`).
-    let macos = matches!(boot, Boot::AppleKernelCollection { .. });
     let apple_pmp_clpc_name = macos.then(|| paths.apple_pmp_clpc_name.clone()).flatten();
     // Card #3019: with the GPU, Apple's display driver runs, and it needs
     // the two lists of the display coprocessor. Without it the machine is
@@ -2565,6 +2566,20 @@ mod tests {
                 cmdline: String::new(),
             }
         );
+        // Card #3277: a macOS guest gets the Mac mini's own port, with the
+        // MAC of the `nic`, where a Linux guest keeps the LAN7800 (the
+        // test above). Without a `nic` the description has none.
+        let [nic] = d.nics.as_slice() else {
+            panic!("{:?}", d.nics)
+        };
+        assert_eq!((nic.model, nic.pci), (NicModel::Bcm57762, None));
+        assert_eq!(nic.mac, paths.nics[0].mac.to_string());
+        let no_nic = VmPaths {
+            nics: Vec::new(),
+            ..paths.clone()
+        };
+        let d0 = vm("l", &r, &no_nic, QemuAccel::Tcg, &roms()).unwrap();
+        assert!(d0.nics.is_empty());
         let [port] = d.ports.as_slice() else {
             panic!("{:?}", d.ports)
         };
