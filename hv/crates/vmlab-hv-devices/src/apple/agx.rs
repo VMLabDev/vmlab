@@ -162,6 +162,7 @@ mod probe_set_tests;
 pub mod queue;
 pub mod sampling;
 pub mod shader_cache;
+pub mod spares;
 pub mod sparse;
 #[cfg(test)]
 mod sparse_tests;
@@ -1191,6 +1192,8 @@ mod page_overlap_tests;
 mod render_tests;
 #[cfg(test)]
 mod sampling_tests;
+#[cfg(test)]
+mod spares_tests;
 #[cfg(test)]
 mod target_tests;
 #[cfg(test)]
