@@ -242,8 +242,34 @@ fn the_feedback_keeps_the_queue_at_its_fill() {
     assert!(feedback(384).abs_diff(NOMINAL) <= 5);
     let low = feedback(300);
     assert!(low > NOMINAL + 100 && low - NOMINAL <= limit, "{low}");
-    let high = feedback(5000);
+    let high = feedback(1000);
     assert!(high < NOMINAL - 100 && NOMINAL - high <= limit, "{high}");
+}
+
+#[test]
+fn a_sound_server_that_stands_still_leaves_no_long_queue_behind() {
+    let server = Server::default();
+    let mut device = UsbAudio::new("s", Arc::new(server.clone()));
+    ask(&mut device, CONFIGURE);
+    wait(&mut device, PLAY);
+    // The queue in frames, and whether it gets the next packet. Its limit
+    // is 512 frames.
+    for (frames, takes) in [
+        (1024, true),
+        (1025, false),
+        (1024, false),
+        (385, false),
+        (384, true),
+        (1024, true),
+    ] {
+        let mut state = server.0.lock().unwrap();
+        state.queued = frames * 4;
+        let before = state.periods;
+        drop(state);
+        assert_eq!(device.transfer(1, &[1; 192], 192), UsbTransfer::Out(192));
+        let after = server.0.lock().unwrap().periods;
+        assert_eq!(after - before, usize::from(takes), "{frames}");
+    }
 }
 
 /// A controller with the sound device in root port 6, its stream on. The

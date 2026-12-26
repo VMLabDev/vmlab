@@ -116,6 +116,15 @@ pub struct UsbAudio {
     /// The mean fill of the sink's queue, in 1/256 frames.
     fill: Option<i64>,
     feedback: u32,
+    /// The sound server fell behind, and packets are left out until the
+    /// queue is at its fill again.
+    skipping: bool,
+}
+
+/// The mean fill of a queue with the limit `limit`, in bytes: the middle
+/// between the limit and what a callback that takes half of it leaves.
+fn fill_target(limit: usize) -> usize {
+    limit * 3 / 4
 }
 
 impl UsbAudio {
@@ -128,12 +137,14 @@ impl UsbAudio {
             output: Output::Closed,
             fill: None,
             feedback: NOMINAL as u32,
+            skipping: false,
         }
     }
 
     fn open(&mut self) {
         self.fill = None;
         self.feedback = NOMINAL as u32;
+        self.skipping = false;
         let (tx, rx) = channel();
         let host = self.host.clone();
         let started = thread::Builder::new()
@@ -185,6 +196,30 @@ impl UsbAudio {
             });
     }
 
+    /// Whether the queue of the sink takes a packet now. The sound server
+    /// can stand still, or come seconds after the start of a stream, and
+    /// the feedback would need a minute to take the delay of a full queue
+    /// away. So a queue of twice its limit gets no more until it is at its
+    /// fill again.
+    fn takes(&mut self) -> bool {
+        let Output::Open(sink) = &self.output else {
+            return false;
+        };
+        let Some(limit) = sink.queue_limit_bytes() else {
+            return true;
+        };
+        let queued = sink.queued_bytes();
+        if self.skipping {
+            self.skipping = queued > fill_target(limit);
+            // The mean holds the fill of the time before.
+            self.fill = None;
+        } else if queued > 2 * limit {
+            log::warn!("USB sound: the sound server is behind, {queued} bytes wait: packets are left out");
+            self.skipping = true;
+        }
+        !self.skipping
+    }
+
     /// Follow the queue of the sink: ask the guest for a little more than
     /// the nominal rate when its mean fill is low, for less when it is high.
     fn follow(&mut self) {
@@ -194,8 +229,7 @@ impl UsbAudio {
         let Some(limit) = sink.queue_limit_bytes() else {
             return;
         };
-        // Between the queue's limit and what a callback of half of it leaves.
-        let target = (limit / FRAME * 3 / 4) as i64 * 256;
+        let target = (fill_target(limit) / FRAME) as i64 * 256;
         let now = (sink.queued_bytes() / FRAME) as i64 * 256;
         let mean = self.fill.unwrap_or(target);
         let mean = mean + (now - mean) / MEAN_PACKETS;
@@ -338,6 +372,7 @@ impl UsbDevice for UsbAudio {
         // Half a frame at the end of a packet is no sound.
         let whole = length / FRAME * FRAME;
         if whole != 0
+            && self.takes()
             && let Output::Open(sink) = &mut self.output
         {
             sink.write_period_with(whole, &mut |out| data.read(out))?;
