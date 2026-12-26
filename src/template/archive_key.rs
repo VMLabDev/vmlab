@@ -170,8 +170,9 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
         let answer = client.get(url).send().await?.error_for_status()?;
         ensure!(
             answer.status() == reqwest::StatusCode::OK,
-            "the server answered {}",
-            answer.status()
+            "the server answered {}{}, and the build follows no redirect",
+            answer.status(),
+            moved_to(url, answer.headers().get("location").and_then(|l| l.to_str().ok()))
         );
         let mut body = Vec::new();
         let mut stream = answer.bytes_stream();
@@ -192,6 +193,16 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
         .block_on(get)
         .map_err(hide)
         .with_context(|| format!("the request to {HOST}"))
+}
+
+/// Where the header `location` of an answer to `url` sends the caller, for
+/// the words: the scheme and the host only, since the rest may name the key.
+fn moved_to(url: &str, location: Option<&str>) -> String {
+    location
+        .and_then(|l| reqwest::Url::parse(url).ok()?.join(l).ok())
+        .map_or_else(String::new, |l| {
+            format!(" to {}://{}", l.scheme(), l.host_str().unwrap_or("?"))
+        })
 }
 
 /// The key that `response` holds, wrapped for the private key in the PEM
@@ -431,6 +442,17 @@ pub(crate) mod tests {
         let archive = seal(b"x", &[1; aea::KEY], &Plan::default());
         let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
         assert!(err.contains(RESPONSE_FIELD), "{err}");
+    }
+
+    #[test]
+    fn a_redirect_is_named_by_its_host_only() {
+        for (location, want) in [
+            (None, ""),
+            (Some("https://a.example/secret?x"), " to https://a.example"),
+            (Some("/secret"), " to https://wkms-public.apple.com"),
+        ] {
+            assert_eq!(moved_to(URL, location), want);
+        }
     }
 
     /// An answer that gives no key is refused, nothing is kept, and the
