@@ -630,7 +630,7 @@ pub type Leave = Arc<dyn Fn() + Send + Sync>;
 /// `APCTL_EL1` (W1 "System Registers": bit 0 "Apple Mode"; XNU
 /// 6153.141.1 `osfmk/arm64/proc_reg.h`, `APCTL_EL1_AppleMode`), the
 /// control of Apple's pointer authentication. Under `apple-m1` its bit 0
-/// decides what SCTLR's EnIA, EnDA and EnDB enable (phase macos-m1, card
+/// decides what SCTLR's EnIA, EnIB, EnDA and EnDB enable (phase macos-m1, card
 /// #2836, S27): see [`Cores::hook`]. Its other bits are stored.
 pub const APCTL: u16 = vmlab_hv_tcg_aarch64::stored::APCTL;
 /// The registers of this file that the thunk of compiled code reads
@@ -1012,8 +1012,8 @@ impl Cores {
     ///
     /// **The Apple mode of pointer authentication (card #2836, S27).** A
     /// write of `APCTL_EL1` under `apple-m1` gives the CPU its bit 0: while
-    /// it is set, SCTLR's EnIA, EnDA and EnDB enable their keys at EL0
-    /// alone, and above EL0 the three keys are on
+    /// it is set, SCTLR's EnIA, EnIB, EnDA and EnDB enable their keys at
+    /// EL0 alone, and above EL0 the four keys are on
     /// (`State::pac_el0_enables`). XNU 6153.141.1 says so for the chips
     /// with `APSTS_EL1`, which the M1 is one of: it sets the mode at the
     /// start of each core (`osfmk/arm64/start.s`), and the code that
@@ -1024,8 +1024,11 @@ impl Cores {
     /// switches the user address space and runs on. macOS 13.5 does that
     /// from its guarded level and checks a pointer with the key DA right
     /// after it (MC6-REPORT.md, MC12k). Mark D: that the mode makes the
-    /// three keys on above EL0 where SCTLR never enabled them, and that
-    /// EnIB stays an enable of every level; no guest is known to tell.
+    /// four keys on above EL0 where SCTLR never enabled them; no guest is
+    /// known to tell. EnIB is one of the four since card #3408 (G1861): the
+    /// page table monitor of macOS 27.3.1 clears it with the other three
+    /// for a user address space, and then returns to an address that it
+    /// signed before (TR, a boot on our model).
     /// Without the mode, as m1n1 and Linux leave it, SCTLR's bits enable
     /// every level, as the architecture says. Which key the kernel level
     /// and EL0 compute with (the kernel key, bits 1 and 4) is not
