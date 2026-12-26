@@ -8,14 +8,16 @@
 //! registers, and a job of them took three times as long.
 //!
 //! The analysis runs backwards over the tree of `flow.rs` for one thread
-//! and keeps two sets for each point, since an instruction does nothing for
-//! an inactive thread: what a thread reads later that is active here, and
-//! what one reads later that is inactive here. An instruction takes what it
-//! writes out of the first set and adds what it reads. After a control flow
-//! instruction a thread can be either, so both sets become the union. An
+//! and keeps a set for each value of the counter `r0l`: what a thread with
+//! that count reads later. An instruction does nothing for an inactive
+//! thread, so it changes only the set of count 0: it takes out what it
+//! writes and adds what it reads. A control flow instruction gives a thread
+//! another count, as the top of `flow.rs` has it, so the set of a count
+//! before it is that of the count after it, or the union of the two that its
+//! condition chooses from. So a value that a nested `if` alone uses is not
+//! kept for the threads that the outer one turned off (card #3221). An
 //! active thread at the end of a loop's body goes back to its start, an
-//! inactive one leaves. `r0l`, the counter that every control flow
-//! instruction reads and writes, is always in the set.
+//! inactive one leaves. `r0l` itself is always in the set.
 
 use super::flow::Node;
 use crate::isa::{Instr, Kind, Op, Operand};
@@ -98,11 +100,64 @@ pub(super) fn checked(ins: &Instr, loaded: Halves, stored: Halves) -> Result<(),
     Ok(())
 }
 
-/// What a thread reads later that is active, and that is inactive, here.
+/// The counts of `r0l` with a set of their own. The last one stands for every
+/// higher count too: deeper nests keep more registers than they need.
+const COUNTS: usize = 24;
+
+/// What a thread reads later, by its count of `r0l` here.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Later {
-    active: Halves,
-    inactive: Halves,
+struct Later([Halves; COUNTS]);
+
+impl Later {
+    /// What a thread with one of `counts` reads.
+    fn any(&self, counts: std::ops::RangeInclusive<usize>) -> Halves {
+        let last = COUNTS - 1;
+        let counts = *counts.start().min(&last)..=*counts.end().min(&last);
+        self.0[counts].iter().fold(Halves::default(), |a, b| a.or(*b))
+    }
+
+    fn at(&self, count: usize) -> Halves {
+        self.any(count..=count)
+    }
+
+    /// The sets before an instruction that runs for an active thread.
+    fn before_run(&mut self, ins: &Instr) {
+        // A write of `r0l`, a break, leaves the thread with any count.
+        let after = if writes(ins).has(0) {
+            self.any(0..=COUNTS - 1)
+        } else {
+            self.0[0]
+        };
+        self.0[0] = after.without(writes(ins)).or(reads(ins));
+    }
+
+    /// The sets before a control flow instruction.
+    fn before_flow(&self, ins: &Instr) -> Later {
+        let nest = ins.immediate("nest").unwrap_or(0);
+        let nest = usize::try_from(nest).unwrap_or(COUNTS).min(COUNTS);
+        let condition = reads(ins);
+        let set = |count: usize| match ins.op {
+            Op::IfIcmp | Op::IfFcmp if count == 0 => self.any(0..=1).or(condition),
+            Op::IfIcmp | Op::IfFcmp => self.at(count + nest),
+            Op::ElseIcmp | Op::ElseFcmp if count == 0 => self.at(nest),
+            Op::ElseIcmp | Op::ElseFcmp if count == 1 => self.any(0..=1).or(condition),
+            Op::WhileIcmp | Op::WhileFcmp if count < nest => {
+                self.at(0).or(self.at(nest)).or(condition)
+            }
+            // The last count stands for all those that the pop leaves there
+            // or takes to a lower one.
+            Op::PopExec if count == COUNTS - 1 => {
+                self.any(count.saturating_sub(nest)..=count)
+            }
+            Op::PopExec => self.at(count.saturating_sub(nest)),
+            Op::ElseIcmp | Op::ElseFcmp | Op::WhileIcmp | Op::WhileFcmp | Op::UpdateExec => {
+                self.at(count)
+            }
+            // No other instruction changes the count: any set is enough.
+            _ => self.any(0..=COUNTS - 1).or(condition),
+        };
+        Later(std::array::from_fn(set))
+    }
 }
 
 /// The halves that a thread reads after the start of a pass through each
@@ -123,27 +178,15 @@ fn before(nodes: &[Node], first: usize, after: Later, out: &mut [Halves]) -> Lat
     let mut next = first + super::resume::count_loops(nodes) as usize;
     for node in nodes.iter().rev() {
         match node {
-            Node::Run(run) => {
-                for ins in run.iter().rev() {
-                    later.active = later.active.without(writes(ins)).or(reads(ins));
-                }
-            }
-            Node::Flow(ins) => {
-                let both = later.active.or(later.inactive).or(reads(ins));
-                later = Later {
-                    active: both,
-                    inactive: both,
-                };
-            }
+            Node::Run(run) => run.iter().rev().for_each(|ins| later.before_run(ins)),
+            Node::Flow(ins) => later = later.before_flow(ins),
             Node::Loop(body) => {
                 next -= 1 + super::resume::count_loops(body) as usize;
                 loop {
-                    let end = Later {
-                        active: out[next],
-                        inactive: later.inactive,
-                    };
+                    let mut end = later;
+                    end.0[0] = out[next];
                     let start = before(body, next + 1, end, out);
-                    let grown = out[next].or(start.active);
+                    let grown = out[next].or(start.0[0]);
                     if grown == out[next] {
                         later = start;
                         break;
