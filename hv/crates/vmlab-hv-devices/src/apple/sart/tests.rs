@@ -74,3 +74,21 @@ fn a_snapshot_keeps_the_entries_and_a_reset_empties_them() {
     assert!(!other.allows(0x8_2000_0000, 1));
     assert_eq!(read(&mut other, CONFIG + 60), 0);
 }
+
+/// Card #3260, stop G1500: the kernel of 27.3.1 reads three words, the
+/// offsets of a trace of our model. The value is ours.
+#[test]
+fn the_throttle_words_limit_nothing_and_are_there_under_the_monitors_only() {
+    let mut plain = Sart::new("sart");
+    let mut sart = Sart::new("sart").under_monitors(true);
+    for offset in [0x8014, 0x801c, 0x8024] {
+        assert_eq!(read(&mut sart, offset), u32::MAX, "{offset:#x}");
+        assert_eq!(read(&mut plain, offset), 0, "{offset:#x} without monitors");
+    }
+    for offset in [0x8010, 0x8018, 0x8020, 0x802c] {
+        assert_eq!(read(&mut sart, offset), 0, "{offset:#x}");
+    }
+    sart.reset().unwrap();
+    assert_eq!(read(&mut sart, 0x8014), u32::MAX, "after a reset");
+    assert!(!sart.allows(0x8_1000_0000, 0x10), "no entry of the list");
+}
