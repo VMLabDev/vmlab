@@ -380,7 +380,7 @@ guest exercises it (D7).
   | A5a | `genter`, `gexit` | With GXF (N22). | E: m1n1, when `AIDR_EL1` says GXF |
   | A5b | `at_as1elx` (translate an address) | With GXF: W1 says it gives what `PAR_EL1` gives. | D |
   | A5c | `sdsb` (four forms) | A barrier, as `SB`. W1 says iBoot uses one. | D |
-  | A5d | `wkdmc`, `wkdmd` (page compression) | Built (card #3485, `vmlab-hv-tcg-aarch64/src/wkdm.rs`). `AIDR_EL1` says present. | D for the form of the data and the result. macOS uses it, Linux does not |
+  | A5d | `wkdmc`, `wkdmd` (page compression) | Built (card #3485, `vmlab-hv-tcg-aarch64/src/wkdm.rs`). `AIDR_EL1` says present. | D for the form of the data. TR for the size in the result of `wkdmc`. macOS uses it, Linux does not |
   | A5e | `MUL53` | Not built. `AIDR_EL1` says absent. | D, and no guest |
   | A5f | AMX (the matrix instructions) | Built as the M1 has it (card #2974, `vmlab-hv-tcg-aarch64/src/amx.rs`). `AIDR_EL1` says present. | E: the same results as an M1 for our own program. macOS uses it, Linux does not |
 

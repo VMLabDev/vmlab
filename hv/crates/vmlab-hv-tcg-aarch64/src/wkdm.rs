@@ -7,7 +7,7 @@
 //!   rD, `0x00200c00 | rD << 5 | rS` expands the data at rS into the page at
 //!   rD. The page is aligned to its size and the compressed data to 64
 //!   bytes; the lower bits of both addresses are ignored. A result comes
-//!   back in rS ([`status`]).
+//!   back in rS ([`Packed::status`]).
 //! - **The method** is WKdm: a dictionary of 16 words, all zero at the
 //!   start, and for each word of the page a tag of two bits. 0: the word is
 //!   zero. 1: its upper 22 bits are those of a word of the dictionary. 2: it
