@@ -81,7 +81,7 @@
 //! uniforms) is read at each launch as before.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
@@ -158,6 +158,9 @@ pub struct Dispatch {
     /// themselves past their budget and resume in the next submission
     /// (`translate::Interface::resume_bytes`); 0 when they cannot.
     pub resume_bytes: u32,
+    /// Card #3221: the module of the submissions that resume them, of a
+    /// kernel with [`resume_bytes`](Self::resume_bytes).
+    pub resuming: Option<Arc<Resuming>>,
     /// The kernel samples at a texel offset it computes, outside a gather
     /// (GZ28c, `translate::Interface::sample_offsets`): it needs the
     /// host's `VK_KHR_maintenance8`.
@@ -170,6 +173,54 @@ pub struct Dispatch {
     /// (rung 2 of GD18): this is its probe, or its real form with the
     /// table of what the probe found.
     pub computed: KernelComputed,
+}
+
+/// Card #3221: the second module of a kernel whose threads save themselves,
+/// which alone has the way back into their loops
+/// (`translate::Bindings::resumes`). It is translated when a thread first
+/// saved itself, which few kernels do.
+#[derive(Debug)]
+pub struct Resuming {
+    program: Arc<Prepared>,
+    bindings: Bindings,
+    resume_bytes: u32,
+    spirv: OnceLock<Result<Vec<u32>, String>>,
+}
+
+impl Resuming {
+    /// The second module of `program`, whose first one was translated with
+    /// `bindings` and writes records of `resume_bytes`.
+    fn new(program: &Arc<Prepared>, bindings: &Bindings, resume_bytes: u32) -> Resuming {
+        let bindings = Bindings {
+            resumes: true,
+            ..bindings.clone()
+        };
+        Resuming {
+            program: Arc::clone(program),
+            bindings,
+            resume_bytes,
+            spirv: OnceLock::new(),
+        }
+    }
+
+    /// Its SPIR-V, translated at the first call.
+    pub fn spirv(&self) -> Result<&[u32], String> {
+        let made = self.spirv.get_or_init(|| {
+            let t = translate::translate(&self.program, Stage::Kernel, &self.bindings)
+                .map_err(|e| e.to_string())?;
+            if t.interface.resume_bytes != self.resume_bytes {
+                return Err("the module that resumes its threads reads other records than the first one writes (G1431)".into());
+            }
+            Ok(t.spirv)
+        });
+        made.as_deref().map_err(Clone::clone)
+    }
+}
+
+impl PartialEq for Resuming {
+    fn eq(&self, other: &Resuming) -> bool {
+        **self.program == **other.program && self.bindings == other.bindings
+    }
 }
 
 /// How a launch takes the descriptors at offsets its kernel computes
@@ -312,6 +363,7 @@ struct CachedKernel {
     program: Arc<Prepared>,
     bindings: Bindings,
     translation: Translation,
+    resuming: Option<Arc<Resuming>>,
 }
 
 /// The translated kernels of the jobs so far (GZ19b, F3 of
@@ -366,13 +418,15 @@ impl KernelCache {
 
     /// The translation of `program` as a kernel with `bindings`, its code
     /// at `code`: from the cache when it holds one of the same program and
-    /// bindings there, else translated and kept. A refusal is not kept.
+    /// bindings there, else translated and kept. A refusal is not kept. With
+    /// it the module that resumes the kernel's threads, where they can save
+    /// themselves.
     pub fn translate(
         &mut self,
         code: CodeAddress,
         program: &Arc<Prepared>,
         bindings: &Bindings,
-    ) -> Result<Translation, translate::TranslateError> {
+    ) -> Result<(Translation, Option<Arc<Resuming>>), translate::TranslateError> {
         let same = |c: &CachedKernel| {
             &c.bindings == bindings
                 && (Arc::ptr_eq(&c.program, program) || **c.program == ***program)
@@ -383,10 +437,12 @@ impl KernelCache {
             .and_then(|v| v.iter().find(|c| same(c)))
         {
             self.counts.hits += 1;
-            return Ok(c.translation.clone());
+            return Ok((c.translation.clone(), c.resuming.clone()));
         }
         self.counts.misses += 1;
         let t = translate::translate(program, Stage::Kernel, bindings)?;
+        let record = t.interface.resume_bytes;
+        let resuming = (record != 0).then(|| Arc::new(Resuming::new(program, bindings, record)));
         if self.len >= MAX_CACHED_KERNELS {
             self.by_code.clear();
             self.len = 0;
@@ -395,9 +451,10 @@ impl KernelCache {
             program: Arc::clone(program),
             bindings: bindings.clone(),
             translation: t.clone(),
+            resuming: resuming.clone(),
         });
         self.len += 1;
-        Ok(t)
+        Ok((t, resuming))
     }
 
     /// How many translations are kept.
@@ -833,7 +890,7 @@ fn translate_kernel(
             }
         }
     }
-    let t = cache
+    let (t, resuming) = cache
         .translate(
             code_address(job.usc_base, &kernel.list),
             &kernel.program,
@@ -913,6 +970,7 @@ fn translate_kernel(
         exchange_bytes: i.exchange_bytes,
         sampled,
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
+        resuming,
         sample_offsets: i.sample_offsets,
         decompress,
         computed,

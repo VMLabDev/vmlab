@@ -691,6 +691,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 computed_loads: Vec::new(),
                 count_steps: data.get(1).is_some_and(|b| b & 1 != 0),
                 mark_writes: data.get(1).is_some_and(|b| b & 2 != 0),
+                resumes: data.get(1).is_some_and(|b| b & 4 != 0),
                 imageblock: None,
                 point_coord: Default::default(),
                 null_textures: Vec::new(),

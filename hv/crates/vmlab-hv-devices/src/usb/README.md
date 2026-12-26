@@ -117,10 +117,23 @@ are limited to 1 MiB and 256 TRBs per TD. Invalid DMA or cyclic Link walks
 halt the controller with USBSTS.HCE, recoverable through HCRST.
 
 Optional streams are not advertised. Isochronous TDs are carried for
-passthrough backends (`transfer_iso`, IN and OUT). USB hubs are
+passthrough backends (`transfer_iso`, IN and OUT) and for a built-in device
+that the controller times (`UsbDevice::timed_iso`, next section). USB hubs are
 outside the built-in tablet path, and unsupported endpoint contexts and
-commands return errors. Host passthrough lives in `usb/host` (next
-section).
+commands return errors. Host passthrough lives in `usb/host`.
+
+## Sound device
+
+`UsbAudio` (`audio.rs`) is a playback device of USB Audio Class 2.0: two
+channels of 16 bits at 48,000 Hz, one packet each millisecond, asynchronous
+with a feedback endpoint. No machine attaches it yet. The reasons and the
+numbers are in section 10 of `hv/docs/plans/phase-macos-m1/SOUND.md`.
+
+The controller times such a device by MFINDEX. A TD runs at its Frame ID, or
+with SIA at the interval after the one before it. A TD whose time has passed ends
+with Missed Service Error, and a ring without a TD reports Ring Underrun or
+Overrun one time. Stop Endpoint first serves the packets that are due. A guest
+that sets USBCMD.EWE gets the MFINDEX Wrap Event each 2.048 s.
 
 ## Host passthrough
 

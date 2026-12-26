@@ -61,7 +61,7 @@ impl Memory {
                 (e >> 32) as u32
             });
         }
-        if (ZERO..ZERO + 8).contains(&a) {
+        if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
         }
         if (DEVICE_PAGE..DEVICE_PAGE + PAGE).contains(&a) {

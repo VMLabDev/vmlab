@@ -1,6 +1,10 @@
 # Sound of macOS on the M1 machine: from the DMA buffer of the guest into PipeWire (card #3270)
 
-**What is built:** models of the Mac mini's own sound hardware for the headphone jack (the audio DMA engine, the I2S blocks, the headphone codec),
+**The plan since card #3409 is a USB sound device of our own (section 10).** macOS 13.5 plays a tone of 20 s through it with its own USB driver, and it arrives whole in PipeWire.
+**The way through Apple's own sound hardware (sections 1 to 9) stands still** at the FIFO of the I2S switch. Its models stay in the tree, and no machine has them.
+The rest of this file up to section 9 is the design of that way. The latency target and the decisions of the operator hold for both.
+
+**What that way builds:** models of the Mac mini's own sound hardware for the headphone jack (the audio DMA engine, the I2S blocks, the headphone codec),
 so that Apple's own drivers play and no driver of ours is in the guest. PipeWire's callback reads the DMA buffer of the guest itself.
 **Target latency:** a sound of the guest is at the monitor of the PipeWire node after 30 ms (median, quiet host), and after 45 ms while Doom runs.
 **Copies:** 1, from guest memory to the buffer of PipeWire. The HDA of the x86 machines makes 3.
@@ -23,8 +27,8 @@ commit `1c6e5d891462`). A path without another name below is in one of the two, 
 
 | | Way | Driver in the guest | Cost | Use |
 |---|---|---|---|---|
-| O1 | Emulate the sound hardware of the J274 | Apple's | 6 cards | **Recommended, and what this file designs** |
-| O2 | A USB Audio Class device on the xHCI that the machine has for its keyboard | Apple's USB audio driver, which macOS brings **[M: its kext is on the real Mac]** | About 3 cards **[G]**. One isochronous transfer for each ms, so about 1,000 more USB transfers a second on emulated CPUs, and the buffers of the USB driver on top | **The fallback, chosen by the operator**, when step B1 or B2 of section 8 fails |
+| O1 | Emulate the sound hardware of the J274 | Apple's | 6 cards | **Stands still** since cards #3283 and #3335. Sections 1 to 9 design it |
+| O2 | A USB Audio Class device on the xHCI that the machine has for its keyboard | Apple's USB audio driver, which macOS brings **[M: its kext is on the real Mac]** | About 3 cards **[G]**. One isochronous transfer for each ms, so about 1,000 more USB transfers a second on emulated CPUs, and the buffers of the USB driver on top | **The plan**, chosen by the operator as the way when step B1 or B2 of section 8 fails. Section 10 |
 | O3 | A sound driver of our own | Ours | About 6 cards **[G]**, and one more for each macOS version. It must be signed and allowed in the guest, which changes a security setting of the machine | Only when O1 and O2 both fail, and only by a decision of the operator |
 
 ### 1.2 The parts
@@ -238,6 +242,8 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 
 ## 8. The build steps (point 8)
 
+**These steps stand still.** The cards that come next are in section 10.6.
+
 13.5 comes first, 27.3.1 last. Each step is one card.
 
 | | Card | Ends when | Boots | What would show that the direction is wrong |
@@ -275,3 +281,90 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 | R3 | macOS does not accept the plug, so it has no output at all | Closed for 13.5 by B2 (card #3284). Open for 27.3.1 until B6. O2 stays the way out |
 | R4 | macOS measures the clock of the device and does not accept its correction | The limit gets smaller, or the correction moves into PipeWire's own rate converter (`pw_stream` rate control), at some CPU cost and no extra copy of ours |
 | R5 | The callback reads guest memory while the guest writes there | Harmless for the host. The worst case is a click |
+
+## 10. The USB sound device (card #3409)
+
+`UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. No machine of the repo has it yet, and
+`audio = true` stays refused for the J274 until card U2 of section 10.6. How it was found is in [reports/card-3409.md](reports/card-3409.md).
+
+### 10.1 What the device is, and why
+
+| | Choice | Reason |
+|---|---|---|
+| Class | USB Audio Class 2.0, high speed | The hub of the built-in keyboard is a high-speed hub. A device of class 1.0 at full speed behind it would need split transactions, which our hub does not have |
+| Format | 2 channels, 48,000 Hz, 16 bits (`S16_LE`) | The PipeWire backend carries it as it is, so nothing is converted |
+| Packets | One each millisecond, 48 frames, 192 bytes, and 49 frames at most | At 0.125 ms the emulated CPUs would serve 8,000 packets a second. Longer packets add delay, and macOS keeps 1.5 packets more distance (section 10.4) |
+| Speed | Asynchronous, with a feedback endpoint | The frame clock of USB and the clock of the sound server are two clocks. The device asks for a frame more or less, and nothing is dropped, repeated or converted. Section 10.5 says what macOS makes of it |
+| Volume | None in the device | macOS then uses its own |
+| Name | "vmlab USB Audio", with the numbers of the built-in tablet and keyboard | The project has no USB vendor number |
+
+Sources: "Universal Serial Bus Device Class Definition for Audio Devices" 2.0, its "Audio Data Formats" and "Terminal Types", and USB 2.0, all of USB-IF.
+
+### 10.2 The way of a sample
+
+1. macOS writes the mixed sound into buffers in guest memory and queues them on the isochronous ring of the controller.
+2. The controller serves each packet at its time (`Xhci::iso_time`, `usb/xhci.rs`). The device has the sink read the packet from guest memory into its queue (`iso_out`, `usb/audio.rs`; `write_period_with`,
+   `audio/pipewire.rs`; `push_with`, `audio/ring.rs`). **This is copy 1.**
+3. The callback of PipeWire takes the frames from the queue into the buffer of PipeWire (`pop_max`, `audio/ring.rs`). **This is copy 2.**
+
+There is no thread of ours between the two. The packet is served by the thread that serves the controller already, and copy 2 runs in the callback.
+
+**Why the second copy.** A packet is done for macOS when the controller says so, and macOS may then use its buffer again. The callback of PipeWire comes each 5.3 ms or later, so the frames must stay somewhere until
+then. **One copy is possible** when the callback reads the queued packets from guest memory itself and the controller reports them done after that. macOS queues 29 to 64 packets ahead and its data is final 12 ms before the packet
+is due (median, 4.4 ms at least), so there is time for it. The cost: the clock that macOS sees then hangs on the callback. The copy itself is 192 KB a second, so it is not worth that for its CPU time. It can be worth it for the queue of 13 ms.
+
+### 10.3 What was changed around it
+
+- **The xHCI** serves the timed endpoints of a built-in device by the frame clock, reports the wrap of its frame index (without it macOS restarted the stream each 2.048 s), and serves the packets that are due before it stops an endpoint.
+- **The emulated CPU** runs the vector operations `FADD`, `FSUB`, `FMUL`, `FMLA` and `FMLS` on the FMA unit of the host, where result and flags are the same as those of SoftFloat. The sound thread of macOS filters each frame with them.
+  It took 12 to 15 ms for a buffer of 10.67 ms, so most of the sound was lost. It takes 5.8 ms now (median, 8.2 ms at most of 249).
+
+### 10.4 Numbers [M]
+
+macOS 13.5, no GPU, 8 CPUs, on helios with a load of 17 to 30 on 32 CPUs. Spotlight of the guest was working all the time.
+
+| | |
+|---|---|
+| Packets | 1,000.0 a second, 192 bytes each, one TRB each, an interrupt asked for each |
+| How far ahead macOS queues | 29 to 64 packets, median 47. It queues lists of 32 |
+| When the data of a packet is final | 12.3 ms before its time (median), 4.4 ms at least |
+| Buffer of a program | 512 frames, called 11.2 to 11.5 ms (mean) before the time of its first frame |
+| Distance that macOS keeps to the device | 1.5 packets and one frame: 73 frames for packets of 0.125 to 1 ms, 145 for 2 ms, 289 for 4 ms. The kind of clocking and the lock delay change nothing |
+| Queue of the sink | 640 frames (median), 13.3 ms |
+| CPU of the host | 3.89 CPUs without sound, 4.36 with it (two windows of 25 s each): **0.5 CPU for sound**, nearly all of it on the emulated CPUs. The thread of the controller took 0.036 without and 0.049 with sound, the callback 0.004 |
+
+**Latency, computed from these numbers and not measured with a click:**
+
+| Stage | ms |
+|---|---|
+| The program waits for the next buffer (half of 512 frames) | 5.3 |
+| From the call of the program to the time of the frame at the device | 11.4 |
+| The packet is served at its end | 1.0 |
+| Queue of the sink | 13.3 |
+| One quantum of PipeWire, 256 frames | 5.3 |
+| **Sum** | **36.3** |
+
+**The target of 30 ms is missed by about 6 ms today and can be reached:** the queue is the only large part that is ours, and at 6 ms the sum is 29 ms. The packets come evenly enough for that: 99.9 % of 222,714 were served within
+1 ms of their time, and the last of them 2.9 ms after it. At a load of 32 some came up to 7 ms late. **45 ms with Doom leaves 15 ms more for the queue.** Whether the sound thread keeps its cycles while Doom runs is not measured, and this decides it.
+
+### 10.5 What is open
+
+- **A tone is not whole each time.** Of the tones of 20 s, 4 of 12 arrived whole in start 5 and 2 of 15 in start 6. In start 5 they were whole more often after the first 5 minutes, and in start 6 they were not: the last 8 all failed. macOS often stops the stream and
+  starts it again.
+- **A tone hung once,** in start 6: the player of the guest waited for ever after 5 s, and the next tone played. The cause is open.
+- **macOS did not follow the feedback.** Each packet had 48 frames while the device asked for 1,000 millionths more. In these tests both clocks were the clock of the host. With a real sound card they differ, and a queue of 640 frames is then empty or full after some minutes.
+- **The fill that the device aims for** is 3/4 of the limit of the sink, and the limit was 2,048 frames in these runs. The queue never reached it, because macOS does not follow. Card U4 has to choose the fill from the numbers and not from the limit.
+- Not tested: 27.3.1, Doom, a real sound card, a pause, sleep, and a snapshot of a running stream with macOS. Save and restore have unit tests.
+
+### 10.6 The cards that follow
+
+| | Card | Ends when | Boots |
+|---|---|---|---|
+| U2 | **The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
+| U3 | **Breaks.** Why macOS restarts the stream, and why a lost cycle is followed by more. First candidates: a flag helper that computes each vector operation twice, and completions that come late. Also why a player hung once | 20 tones of 20 s in a row whole, from the first minute after a boot | 5 |
+| U4 | **The two clocks.** Make macOS follow the feedback, or let PipeWire correct the rate | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
+| U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |
+| U6 | **Breaks under load.** Doom with sound, 60 s. The priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs | 5 |
+| U7 | **27.3.1**, and the operator listens (T7) | The same numbers as 13.5 | 3 |
+
+U2 and U3 come first. U4 has to be done before a user plays through a real sound card for longer than some minutes.

@@ -25,6 +25,8 @@ use super::fp::vector::{self as fpv, Mask};
 use super::fp::{self, Binary as FpBinary, DOUBLE, Format, HALF, SINGLE, Unary as FpUnary};
 use super::softfloat::Rounding;
 #[cfg(target_arch = "x86_64")]
+mod float;
+#[cfg(target_arch = "x86_64")]
 pub mod native;
 use vmlab_hv_tcg_ir::native::{Effects, Helper, HelperFn};
 
@@ -805,13 +807,13 @@ fn whole(code: Code, bits: u32, lanes: u32, a: u128, b: u128) -> u128 {
 }
 
 fn run(args: &[u128]) -> (u128, u8) {
-    eval(
-        Code::decode(args[0] as u64),
-        args[1],
-        args[2],
-        args[3],
-        args[4] as u32,
-    )
+    let code = Code::decode(args[0] as u64);
+    let (a, b, c, fpcr) = (args[1], args[2], args[3], args[4] as u32);
+    #[cfg(target_arch = "x86_64")]
+    if let Some(answer) = float::run(code, a, b, c, fpcr) {
+        return answer;
+    }
+    eval(code, a, b, c, fpcr)
 }
 
 fn helper_value(args: &[u128]) -> u128 {

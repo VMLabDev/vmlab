@@ -207,13 +207,21 @@ pub(super) struct KernelState {
 /// The variables of a kernel whose threads save themselves (#1912).
 #[derive(Clone, Copy)]
 pub(super) struct Resume {
+    /// The device address of the thread's record.
+    pub(super) record: Id,
+    /// The way back of a saved thread, in the module of a submission that
+    /// resumes ([`Bindings::resumes`](super::Bindings)).
+    pub(super) way: Option<Way>,
+}
+
+/// The variables of a thread that goes on where it saved itself.
+#[derive(Clone, Copy)]
+pub(super) struct Way {
     /// The thread is on its way to the loop it saved itself in: it runs
     /// nothing until that loop's pass starts.
     pub(super) resuming: Id,
     /// That loop, by its order in the main part.
     pub(super) target: Id,
-    /// The device address of the thread's record.
-    pub(super) record: Id,
 }
 
 /// What a special register of GF23 is in a kernel.
@@ -678,19 +686,37 @@ impl Tx<'_> {
         if let Some(f) = packed {
             return self.store_packed(&f, &value, element, mask);
         }
-        let mut n: u16 = 0;
+        let mut parts = Vec::new();
         for c in 0..4u64 {
             if mask & (1 << c) == 0 {
                 continue;
             }
+            let n = parts.len() as u16;
+            parts.push((c, self.read(&value, n, false).ok_or("value")?));
+        }
+        if parts.len() != usize::from(value.count) {
+            return Err("the mask and the registers differ".into());
+        }
+        // The components one after another, whole words of them.
+        let first = parts.first().map_or(0, |p| p.0);
+        let runs = parts.iter().zip(first..).all(|(p, c)| p.0 == c);
+        let bytes = parts.len() as u64 * size;
+        let each = if runs && bytes >= 4 && bytes.is_multiple_of(4) && parts.len() > 1 {
+            let k = self.m.constant_u64(first * size);
+            let start = self.m.emit(op::I_ADD, &w, &[element, k]);
+            let values: Vec<Id> = parts.iter().map(|p| p.1).collect();
+            Some(self.store_span(start, &values, size))
+        } else {
+            None
+        };
+        for (c, v) in parts {
             let k = self.m.constant_u64(c * size);
             let va = self.m.emit(op::I_ADD, &w, &[element, k]);
-            let v = self.read(&value, n, false).ok_or("value")?;
             self.device_store(va, v, size);
-            n += 1;
         }
-        if n != u16::from(value.count) {
-            return Err("the mask and the registers differ".into());
+        if let Some(merge) = each {
+            self.m.emit_void(op::BRANCH, &[merge]);
+            self.m.label(merge);
         }
         Ok(())
     }
@@ -729,6 +755,101 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Write `values`, elements of `size` bytes that fill whole words, from
+    /// the GPU address `start` with one walk of the address table and one
+    /// store, where the address is a multiple of four and the words are all
+    /// in one page (card #3221). The block left open is the one for
+    /// every other address, which writes element by element and then branches
+    /// to the label given back.
+    fn store_span(&mut self, start: Id, values: &[Id], size: u64) -> Id {
+        let w = u64_type();
+        let u = u32_type();
+        let b = Type::Bool;
+        let count = values.len() as u64 * size / 4;
+        let c0 = self.m.constant_u64(0);
+        let three = self.m.constant_u64(3);
+        let k14 = self.m.constant_u64(14);
+        let k = self.m.constant_u64(4 * (count - 1));
+        let low = self.m.emit(op::BITWISE_AND, &w, &[start, three]);
+        let aligned = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
+        let last = self.m.emit(op::I_ADD, &w, &[start, k]);
+        let differ = self.m.emit(op::BITWISE_XOR, &w, &[start, last]);
+        let pages = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[differ, k14]);
+        let same = self.m.emit(op::I_EQUAL, &b, &[pages, c0]);
+        let whole = self.m.emit(op::LOGICAL_AND, &b, &[aligned, same]);
+        let one = self.m.id();
+        let each = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[whole, one, each]);
+        self.m.label(one);
+        let (at, present) = self.device_address(start);
+        let write = self.may_write(present);
+        let then = self.m.id();
+        let done = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[done, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[write, then, done]);
+        self.m.label(then);
+        // All its words are in the page of the first.
+        self.mark_written(start);
+        let mask = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
+        let words: Vec<Id> = values
+            .chunks((4 / size) as usize)
+            .map(|elements| {
+                let mut word = elements[0];
+                if size < 4 {
+                    word = self.m.emit(op::BITWISE_AND, &u, &[word, mask]);
+                }
+                for (n, v) in elements.iter().enumerate().skip(1) {
+                    let shift = self.m.constant_u32(8 * size as u32 * n as u32);
+                    let v = self.m.emit(op::BITWISE_AND, &u, &[*v, mask]);
+                    let v = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[v, shift]);
+                    word = self.m.emit(op::BITWISE_OR, &u, &[word, v]);
+                }
+                word
+            })
+            .collect();
+        let (t, value) = match words[..] {
+            [word] => (u, word),
+            _ => {
+                let t = Type::Vector(Box::new(u), words.len() as u32);
+                let value = self.m.emit(op::COMPOSITE_CONSTRUCT, &t, &words);
+                (t, value)
+            }
+        };
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
+        self.m
+            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        self.m.emit_void(op::BRANCH, &[done]);
+        self.m.label(done);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(each);
+        merge
+    }
+
+    /// `write`, for an invocation whose writes count: one inside the global
+    /// size, and of a fragment program one whose sample passed its tests.
+    fn may_write(&mut self, write: Id) -> Id {
+        let b = Type::Bool;
+        let write = match self.ks.active {
+            Some(var) => {
+                let a = self.m.emit(op::LOAD, &b, &[var]);
+                self.m.emit(op::LOGICAL_AND, &b, &[write, a])
+            }
+            None => write,
+        };
+        // GZ33r (C8 of GZ33c): a fragment program whose tests kill its
+        // samples (`frag::plain_writes_tested`) writes only for a sample
+        // that passed them so far.
+        match self.plain_write_passed() {
+            Some(passed) => self.m.emit(op::LOGICAL_AND, &b, &[write, passed]),
+            None => write,
+        }
+    }
+
     /// Write the low `size` bytes of `value` at the GPU address `va`
     /// through the address table, when it maps and is a multiple of
     /// `size`: a 32-bit store, or for one or two bytes an atomic AND and OR
@@ -745,20 +866,7 @@ impl Tx<'_> {
         let low = self.m.emit(op::BITWISE_AND, &w, &[va, misaligned]);
         let aligned = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
         let write = self.m.emit(op::LOGICAL_AND, &b, &[present, aligned]);
-        let write = match self.ks.active {
-            Some(var) => {
-                let a = self.m.emit(op::LOAD, &b, &[var]);
-                self.m.emit(op::LOGICAL_AND, &b, &[write, a])
-            }
-            None => write,
-        };
-        // GZ33r (C8 of GZ33c): a fragment program whose tests kill its
-        // samples (`frag::plain_writes_tested`) writes only for a sample
-        // that passed them so far.
-        let write = match self.plain_write_passed() {
-            Some(passed) => self.m.emit(op::LOGICAL_AND, &b, &[write, passed]),
-            None => write,
-        };
+        let write = self.may_write(write);
         let then = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);

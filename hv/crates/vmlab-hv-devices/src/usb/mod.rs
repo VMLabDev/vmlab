@@ -6,6 +6,7 @@
 //! `usb/README.md` beside this module.
 
 mod attached;
+mod audio;
 pub mod dwc2;
 pub mod dwc3;
 #[cfg(any(test, fuzzing))]
@@ -20,6 +21,7 @@ mod tablet;
 mod uhci;
 mod xhci;
 pub use attached::Attached;
+pub use audio::UsbAudio;
 pub use host::HostUsbDevice;
 pub use hub::{Hub, HubIdentity, LAN7515_HUB, LAN9514_HUB};
 pub use keyboard::{KEYBOARD_PORT, KEYBOARD_REPORT_DESCRIPTOR, Keyboard};
@@ -76,6 +78,24 @@ pub enum UsbTransfer {
     TransactionError,
 }
 
+/// The data of one OUT transfer, still in the memory of the guest.
+pub trait OutData {
+    /// Read the next `out.len()` bytes. More than the transfer has left,
+    /// or memory that the guest does not have, is an error.
+    fn read(&mut self, out: &mut [u8]) -> Result<(), DeviceError>;
+}
+
+impl OutData for &[u8] {
+    fn read(&mut self, out: &mut [u8]) -> Result<(), DeviceError> {
+        let (data, rest) = self
+            .split_at_checked(out.len())
+            .ok_or_else(|| DeviceError::Other("USB transfer has no more data".into()))?;
+        out.copy_from_slice(data);
+        *self = rest;
+        Ok(())
+    }
+}
+
 /// Port backend seam for future host USB passthrough. Endpoint addresses
 /// have the USB direction bit, not the xHCI endpoint-context index.
 /// Implementations must not block. Physical backends can refuse snapshots
@@ -115,6 +135,25 @@ pub trait UsbDevice: Snapshot {
     ) -> UsbTransfer {
         let _ = packet_size;
         self.transfer(endpoint, data, max_length)
+    }
+    /// Whether the controller times this device's isochronous transfers: it
+    /// completes one TD in each service interval, by its own frame count.
+    /// A device that the host's bus times itself (passthrough) says no.
+    fn timed_iso(&self) -> bool {
+        false
+    }
+    /// One isochronous OUT TD of `length` bytes of a device that the
+    /// controller times. The device reads the bytes to where it keeps them,
+    /// so no copy of the controller stands between.
+    fn iso_out(
+        &mut self,
+        endpoint: u8,
+        length: usize,
+        data: &mut dyn OutData,
+    ) -> Result<UsbTransfer, DeviceError> {
+        let mut bytes = vec![0; length];
+        data.read(&mut bytes)?;
+        Ok(self.transfer(endpoint, &bytes, length))
     }
     /// Number of consecutive iso TDs already accepted, including the head.
     /// Zero disables lookahead for synchronous backends.
