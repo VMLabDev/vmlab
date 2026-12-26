@@ -422,6 +422,11 @@ impl Channel {
             self.reports.clear();
             self.report_word = 0;
             self.done = 0;
+            // The rest of a descriptor that was playing is never played, and
+            // the next one starts here.
+            if let Some(last) = self.played.back_mut() {
+                last.length = last.length.min(self.position - last.from);
+            }
             (self.descriptor_ring, self.report_ring) = (Ring::default(), Ring::default());
             (self.descriptor_ring.count, self.report_ring.count) = counts;
         }

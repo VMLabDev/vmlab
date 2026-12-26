@@ -324,6 +324,31 @@ fn a_stop_in_the_middle_keeps_the_rest_and_a_reset_drops_it() {
 }
 
 #[test]
+fn a_new_sound_after_a_stop_and_a_reset_follows_the_part_that_was_played() {
+    let mut rig = Rig::new();
+    rig.setup(0);
+    rig.descriptor(0, IOVA, 100, FLAG_NOTIFY);
+    rig.write(TX_EN, 1);
+    rig.at(40);
+    rig.write(TX_EN_CLR, 1);
+    rig.set_channel(0, CHANNEL_CONTROL, CONTROL_RESET_RINGS);
+    rig.set_channel(0, CHANNEL_CONTROL, 0);
+    assert_eq!(rig.sound(0, 0, 40), ((0..40).collect(), 0));
+
+    // It starts at the position 40, inside the range of the old descriptor.
+    rig.descriptor(0, IOVA + 200 * FRAME, 100, FLAG_NOTIFY);
+    rig.at(500);
+    rig.write(TX_EN, 1);
+    rig.at(550);
+    assert_eq!(rig.admac.position(0), (90 * FRAME, true));
+    assert_eq!(rig.sound(0, 40, 50), ((200..250).collect(), 0));
+    rig.at(600);
+    assert_eq!(time(rig.report(0)), 600 * TICKS);
+    let both = (0..40).chain(200..300).collect();
+    assert_eq!(rig.sound(0, 0, 140), (both, 0));
+}
+
+#[test]
 fn a_page_that_is_not_mapped_is_silence_and_no_error_of_the_dart() {
     let mut rig = Rig::new();
     rig.setup(0);
