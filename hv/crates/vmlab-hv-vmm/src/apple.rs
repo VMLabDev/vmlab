@@ -5403,7 +5403,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             vmstate: disk.vmstate,
             image: image.clone(),
         });
-        let sart = Arc::new(Mutex::new(Sart::new("apple/sart")));
+        let sart = Arc::new(Mutex::new(
+            Sart::new("apple/sart").under_monitors(monitored),
+        ));
         place(map::SART, sart::SIZE, sart.clone())?;
         files.push(sart.clone());
         let mut ans = Ans::new(
