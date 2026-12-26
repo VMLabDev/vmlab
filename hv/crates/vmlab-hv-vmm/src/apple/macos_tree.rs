@@ -2329,8 +2329,7 @@ fn value(
             bytes.resize(existing.map_or(6, <[u8]>::len).max(6), 0);
             bytes
         }
-        // 6 bytes, as the filled property of a real Mac has: the
-        // placeholder of the restore image is longer.
+        // The size of a MAC, whatever the size of the placeholder.
         Source::EthernetMac => inputs.ethernet0?.to_vec(),
         Source::Framebuffer => one_reg(inputs.framebuffer),
         Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
