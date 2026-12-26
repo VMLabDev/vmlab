@@ -161,7 +161,7 @@ page cmd_app {
     one to one, which is the sharpest picture. On a guest with more than one
     monitor, a window on any monitor takes the pointer.
   DOC
-  p <<DOC
+  p <<'DOC'
     A file dropped on a host window (on an X11 desktop: the viewer gets no
     drops on Wayland) is copied into a new folder of the console user's,
     `Downloads\vmlab-drops\<session>-<time>`, and dropped on the guest
