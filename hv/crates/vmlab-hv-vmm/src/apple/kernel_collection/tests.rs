@@ -574,6 +574,33 @@ fn a_description_of_the_boot_set_is_checked() {
         *cmdline = "x".repeat(boot_args::CMDLINE_LEN);
     }
     refused(long, "at most 607 bytes");
+    // The sound card (card #3429): the USB device, which plays only.
+    let sound = |change: serde_json::Value| {
+        let mut audio = serde_json::json!({
+            "device": "usb", "node_name": "vmlab.l.mac", "node_description": "vmlab l/mac",
+        });
+        audio
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let mut desc = good.clone();
+        desc.audio = Some(serde_json::from_value(audio).unwrap());
+        desc
+    };
+    let with = sound(serde_json::json!({}));
+    crate::builder::validate(&with).unwrap();
+    // It is in no node of the tree: the checks of the tree are the same.
+    assert_eq!(
+        format!("{:?}", super::super::model_map(&with)),
+        format!("{:?}", super::super::model_map(&good))
+    );
+    refused(sound(serde_json::json!({"device": "hda"})), "is `usb`");
+    refused(sound(serde_json::json!({"device": "virtio_snd"})), "is `usb`");
+    refused(
+        sound(serde_json::json!({"pci": {"bus": 0, "device": 9, "function": 0}})),
+        "with no pci",
+    );
+    refused(sound(serde_json::json!({"microphone": true})), "no microphone");
     // Another machine refuses the boot.
     let mut virt = good.clone();
     virt.machine = vmlab_hv_proto::machine::Machine::Virt;
