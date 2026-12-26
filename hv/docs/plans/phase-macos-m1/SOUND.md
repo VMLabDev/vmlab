@@ -6,8 +6,8 @@ so that Apple's own drivers play and no driver of ours is in the guest. PipeWire
 **Copies:** 1, from guest memory to the buffer of PipeWire. The HDA of the x86 machines makes 3.
 **Cards:** 6. The first two answer the two unknowns that can stop the plan: a clock check in Apple's DMA driver, and a plug that macOS accepts.
 **Decided by the operator:** the headphones are the only output, a USB sound device is the fallback, and the latency target is the one above (section 1.5).
-**What the boots showed:** with models behind the sound nodes, macOS 13.5 loads its sound drivers. It lists no headphones yet. When the speaker was
-there too, as a probe, macOS chose it, and the first sound ended in a kernel panic. No tone has been heard yet.
+**What the boots showed:** with models behind the sound nodes, macOS 13.5 loads its sound drivers. With the codec model of step B2 (card #3284) it lists the headphones as its
+default output, without the speaker. When the speaker was there too, as a probe, macOS chose it, and the first sound ended in a kernel panic. No tone has been heard yet.
 
 Card #3270 built nothing. Marks: **[M]** our own measurement for this card, **[D]** taken from a document or from code, with the place,
 **[G]** a guess that a build step must test. What was run is in [reports/card-3270.md](reports/card-3270.md).
@@ -37,7 +37,7 @@ property on `/product/audio` that only 27.3.1 has, `supports-audio-mix` **[M]**.
 | I2S clusters `0x2_3840_0000` and their switch `0x2_3830_0000`, AIC lines 619 to 624 | `sound/soc/apple/mca.c`, `hw/mca.py` | **New** |
 | Clock generator of the sample rate (NCO), `0x2_3b04_4000` | `drivers/clk/clk-apple-nco.c` | A plain register file (`hv/crates/vmlab-hv-vmm/src/apple.rs:4807`). Enough until a boot shows that the rate must be read from it |
 | Speaker amplifier TAS5770L, one, I2C bus 1 address `0x31` | `t8103-j274.dts`, `sound/soc/codecs/tas2770.c`, `experiments/speaker_amp.py` | Not built. A scratch model of it is used in step B1 only |
-| Headphone codec CS42L83, I2C bus 2 address `0x48`, interrupt on pin 183 | `t8103-j274.dts`, `sound/soc/codecs/cs42l42.c`, `cs42l83-i2c.c`, `hv/trace_codecs.py` | **New** |
+| Headphone codec CS42L83, I2C bus 2 address `0x48`, interrupt on pin 183 | `t8103-j274.dts`, `sound/soc/codecs/cs42l42.c`, `cs42l83-i2c.c`, and the data sheet of the CS42L42 (DS1083F8) | The model is built (`apple/cs42l83.rs`, card #3284). No machine has it until step B3 |
 | I2C controllers | | Yes. A chip is an `I2cTarget` (`hv/crates/vmlab-hv-devices/src/apple/i2c.rs:109`) |
 | GPIO pins with interrupts, AIC lines | | Yes (`Pinctrl::open_drain`, `Aic::irq_line`) |
 | DART of the audio DMA (`dart-sio`, stream 2) | `t8103.dtsi` | Yes. Only stream 1 is on at power-on. Stream 2 must be on too, by `set_streams_enabled_at_power_on` (`apple/dart.rs:317`) |
@@ -56,7 +56,8 @@ channel names in the boot]**. The I2S blocks use the first. **The model has 24 c
 - All drivers attach: 3 I2S clusters, the switch, the two DMA controllers, the amplifier, the codec and its headset button. `coreaudiod` stays alive.
 - With the codec nodes and without the speaker nodes, macOS lists no output, and `afplay` ends with an error.
 - With the speaker nodes too, it lists one: "Mac mini Speakers", 2 channels, 48,000 Hz, the default output.
-- The scratch codec said "a headphone is plugged in". The driver ran its detection and read the plug type, and still no headphone output came.
+- The scratch codec said "a headphone is plugged in". The driver ran its detection and read the plug type, and still no headphone output came. **Answered by card #3284:** after the plug type the driver
+  starts a measurement at `0x1b74` and waits for its end at `0x1b7c`. The scratch codec never reported that end. With it, macOS lists "External Headphones" (section 8, B2).
 - At the first sound, the DMA driver stops all channels, changes one control register (offset `0x10`, with no public name), and reads the counter
   of the engine 8 times. Then the kernel panics on a check that the driver's clock scale is at least 1. No descriptor was written before that. This is the panic in the
   sound path that card #3002 saw (G363) and that made us take the nodes out.
@@ -71,9 +72,8 @@ channel names in the boot]**. The I2S blocks use the first. **The model has 24 c
 | O5 | Speaker | The amplifier as a register file | Not built. Its nodes stay out of the tree. A scratch model serves step B1 as a probe |
 | O6 | Display (HDMI) | The SIO coprocessor as an RTKit model, its DMA protocol, and the sound endpoint of the display coprocessor | Not planned |
 
-The headphones give true stereo with no filter for a speaker, and they need no calibration values. The price is one more unknown. The scratch codec reported a plug, and macOS
-still listed no headphones (section 1.3), with the speaker nodes and without them. The public sources describe the detection of the codec (`cs42l42.c`, `hv/trace_codecs.py`), but not
-what Apple's driver concludes from it. Step B2 answers this, before the machine is built.
+The headphones give true stereo with no filter for a speaker, and they need no calibration values. The one unknown was the plug, and step B2 has answered it: macOS 13.5
+lists the headphones as its default output, with 2 channels and without the speaker nodes **[M, card #3284]**.
 
 **Why the speaker is still in step B1.** The clock check is reached only when macOS has an output. Today only the speaker nodes give it one. So B1 boots with the scratch amplifier and the speaker nodes of this
 card's probe. Both stay on helios and go into no commit. B1 commits the model of the DMA engine only, which the headphones use in the same way. In B1 and B2 the I2S blocks
@@ -248,7 +248,12 @@ of no use for O2 if both fail, so it starts after B1.
 another entry of the clock table; it measures the counter against the time of the kernel and wants another rate. A trace of the real Mac's accesses to these registers, names and offsets
 only, is allowed and settles it if the three ideas fail.
 
-**In B2**, the ideas are, in this order: the scratch codec raised its interrupts in a simple way, and the driver waits for the plug event of the public order (tip sense, then the end of the detection); the driver reads the registers
+**B2 has passed (card #3284, 2 of 6 boots).** The order that decided it, in register numbers of the public driver (`0x1b7b` and `0x1b7c` are the second place of its `0x1309` and `0x130a`):
+the tip sense (level in `0x1b77`, event in `0x1b7b`), the automatic detection (`0x1120`, its end in `0x1308`, the type in `0x1124`), then the bias and the short detector (`0x1b74`), and the end of the measurement
+that follows (`0x1b7c`, with the level in `0x1b78`). The last step has no public description. The ring sense (`0x130f`) is reported too, but macOS lists the headphones without it.
+The model needs a call of `poll` at its `deadline` for the debounce of the ring sense, and a reset by pin 11 of `pinctrl_nub`: step B3 wires both.
+
+The ideas of B2 were, in this order: the scratch codec raised its interrupts in a simple way, and the driver waits for the plug event of the public order (tip sense, then the end of the detection); the driver reads the registers
 for the headset button (`0x1b70` to `0x1b7c`) after the plug type, and the default values there mean "no plug"; `coreaudiod` offers the headphones only after some other node is there. A last test puts the
 speaker nodes back as a probe. If macOS lists the headphones only with them, the choice "headphones only" cannot hold as it is, and the operator gets that question before B3.
 
@@ -258,6 +263,6 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 |---|---|---|
 | R1 | The clock check of the DMA driver (section 1.3) | B1, first |
 | R2 | A thread of macOS is late on emulated CPUs, by more than `D` | Measured in B5. `D` grows |
-| R3 | macOS does not accept the plug, so it has no output at all | B2, at the start, with O2 as the way out. There is no other output to fall back to |
+| R3 | macOS does not accept the plug, so it has no output at all | Closed for 13.5 by B2 (card #3284). Open for 27.3.1 until B6. O2 stays the way out |
 | R4 | macOS measures the clock of the device and does not accept its correction | The limit gets smaller, or the correction moves into PipeWire's own rate converter (`pw_stream` rate control), at some CPU cost and no extra copy of ours |
 | R5 | The callback reads guest memory while the guest writes there | Harmless for the host. The worst case is a click |

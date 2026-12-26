@@ -228,12 +228,14 @@ fn the_measurement_of_the_contact_ends_with_an_event_each_time() {
     let mut bus = Bus::new();
     bus.linux_init();
     bus.write(DET_INT2_MASK, !CONTACT_DONE);
-    bus.write(MISC_DET_CTL, 0x80);
+    bus.write(MISC_DET_CTL, CONTACT_START);
     assert!(!bus.irq(), "the short detector does not run");
+    // Normal mode, bias 2.7 V, level detector on (DS 7.9.5).
+    let normal = 3 << 3 | 3 << 1;
     for _ in 0..2 {
-        bus.write(MISC_DET_CTL, 0x1e);
+        bus.write(MISC_DET_CTL, normal);
         assert!(!bus.irq());
-        bus.write(MISC_DET_CTL, 0x9e);
+        bus.write(MISC_DET_CTL, normal | CONTACT_START);
         assert!(bus.irq());
         assert_eq!(bus.read(VP_INT_STATUS2) & CONTACT_DONE, CONTACT_DONE);
         assert!(!bus.irq());
