@@ -764,6 +764,12 @@ pub struct Disk {
     /// writable disk sets this when the machine supports online snapshots.
     #[serde(default)]
     pub vmstate: bool,
+    /// Whoever made this image syncs it after the machine ended, and throws
+    /// it away when the host or that sync fails. vmlab-hv then answers a
+    /// flush of the guest when the data is with the kernel of the host.
+    /// Only the build of a macOS template sets it (phase macos-m1, TB7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub synced_by_maker: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
