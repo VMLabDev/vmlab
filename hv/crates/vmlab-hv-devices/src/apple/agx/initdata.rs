@@ -15,6 +15,7 @@
 //! The model reads the rings' addresses and the buffer manager's control
 //! pointers, and none of the power, thermal and performance tables (GX1).
 
+use super::jobs::{JOBS_13_5, JOBS_27_3, Jobs};
 use super::uat::{Fault, KernelVm};
 
 /// The four version words at the start of the init data of G13 at 13.5:
@@ -59,13 +60,14 @@ pub struct Table {
     pub event_size: u64,
     /// The size of a device control message.
     pub device_control_size: u64,
-    /// Whether the model knows the pipe messages, the work queues and the
-    /// jobs of the interface (`queue.rs`).
-    pub jobs: bool,
+    /// The pipe messages, the work queues and the jobs.
+    pub jobs: &'static Jobs,
     /// The types of the driver's messages on the doorbell endpoint: a
-    /// channel's doorbell, the firmware control channel's and the halt,
-    /// where they are known.
+    /// channel's doorbell, the doorbell of the pipes alone where the interface
+    /// has one, the firmware control channel's and the halt, where they are
+    /// known.
     pub tx_doorbell: u64,
+    pub pipe_doorbell: Option<u64>,
     pub fwctl_doorbell: Option<u64>,
     pub halt: Option<u64>,
     /// The driver's request to sleep in the globals, where it is known.
@@ -87,8 +89,9 @@ const G13_13_5: Table = Table {
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
     device_control_size: device_control::SIZE,
-    jobs: true,
+    jobs: &JOBS_13_5,
     tx_doorbell: super::MSG_TX_DOORBELL,
+    pipe_doorbell: None,
     fwctl_doorbell: Some(super::MSG_FWCTL),
     halt: Some(super::MSG_HALT),
     sleep_request: Some(globals::SLEEP_REQUEST),
@@ -113,10 +116,10 @@ const G13_27_3: Table = Table {
     initialize: 0x15,
     event_size: 0x48,
     device_control_size: 0x40,
-    // The rings of the pipes have room for messages of 0x18 bytes, where 13.5
-    // has 0x30. No boot has brought one yet, so nothing says what is in it.
-    jobs: false,
+    jobs: &JOBS_27_3,
     tx_doorbell: 0x84,
+    // The driver rings it after a pipe message, with the number of the pipe.
+    pipe_doorbell: Some(0x83),
     fwctl_doorbell: None,
     halt: None,
     sleep_request: None,

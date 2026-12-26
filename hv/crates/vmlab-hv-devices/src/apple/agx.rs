@@ -148,6 +148,7 @@ pub mod initdata;
 pub mod interchange;
 #[cfg(test)]
 mod interchange_tests;
+pub mod jobs;
 pub mod kept;
 pub mod late;
 pub mod miptree;
@@ -902,6 +903,11 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if kind == table.tx_doorbell => {
                 ring |= self.doorbell(msg & 0xffff_ffff_ffff)
+            }
+            (EP_DOORBELL, kind)
+                if Some(kind) == table.pipe_doorbell && msg & 0xffff_ffff_ffff <= 0xf =>
+            {
+                ring |= self.doorbell(msg & 0xf)
             }
             (EP_DOORBELL, kind) if Some(kind) == table.fwctl_doorbell => {
                 ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))

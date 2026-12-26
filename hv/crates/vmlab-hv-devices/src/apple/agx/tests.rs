@@ -19,6 +19,7 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{IrqLine, Resettable, Snapshot};
 
+mod jobs_27;
 mod thread;
 
 const RAM: u64 = 0x8_0000_0000;
@@ -941,16 +942,6 @@ fn the_release_chooses_the_interface_of_27_3_1() {
     send(&mut asc, EP_DOORBELL, doorbell(0x84));
     assert!(asc.agx_function().unwrap().state().initialized);
     assert_eq!(kread32(&memory, read), wptr);
-
-    // A job of an interface whose jobs the model does not know stays where it
-    // is, and nothing of it is read as one of 13.5.
-    let pipe = ring_state(0);
-    kwrite(&memory, pipe + state::WRITE_PTR, &1u32.to_le_bytes());
-    send(&mut asc, EP_DOORBELL, 0x84 << MSG_SHIFT);
-    assert_eq!(kread32(&memory, pipe + state::READ_PTR), 0);
-    let state = asc.agx_function().unwrap().state();
-    assert!(state.queues.idle());
-    assert_eq!(logged(&mut asc, "a job on a pipe channel of type 0"), 1);
 
     // State words that lie apart are not what the model reads.
     let at = RUNTIME + table.pipes + 8;
