@@ -64,7 +64,7 @@ fn texture(tiling: Tiling, height: u32) -> Texture {
 }
 
 /// The textures of the test: linear, tiled, and the two planes of G162.
-fn textures() -> Vec<(&'static str, Vec<u8>, u32)> {
+pub(super) fn textures() -> Vec<(&'static str, Vec<u8>, u32)> {
     let planes = super::texture_tests::xr_planes(WIDTH, 80, OUT_VA, OUT_VA + 0x3000);
     assert_eq!(
         super::texture::decode_texture(&planes).unwrap().channels,
@@ -100,23 +100,23 @@ fn the_program_of_the_kept_textures_disassembles_as_it_is_said_to() {
     assert!(text.contains("imadd    $r3, ^r3.sx, 4, ^r2.sx"), "{text}");
 }
 
-struct Bench {
-    scene: Scene,
+pub(super) struct Bench {
+    pub(super) scene: Scene,
     watch: Arc<Watch>,
-    kept: VulkanRenderer,
+    pub(super) kept: VulkanRenderer,
     /// Without a watch it keeps nothing.
     fresh: VulkanRenderer,
     lists: Vec<u64>,
     /// The queues and the rings of the firmware as the driver left them, for
     /// each job to be the first.
-    driver: Vec<u8>,
+    pub(super) driver: Vec<u8>,
 }
 
 /// The bytes at the start of the RAM that hold them.
 const DRIVER: usize = 0x40_0000;
 
 impl Bench {
-    fn new() -> Option<Bench> {
+    pub(super) fn new() -> Option<Bench> {
         let scene = ms_texture_scene(4, 0);
         const { assert!(MS_SIDE <= WIDTH) };
         let write = |va: u64, bytes: &[u8]| {
@@ -144,7 +144,7 @@ impl Bench {
         })
     }
 
-    fn texture(&self, descriptor: &[u8]) {
+    pub(super) fn texture(&self, descriptor: &[u8]) {
         let at = GuestAddress(more_phys(PICK_SET));
         self.scene.memory.write_slice(descriptor, at).unwrap();
     }
@@ -154,7 +154,7 @@ impl Bench {
         self.scene.memory.write_slice(bytes, at).unwrap();
     }
 
-    fn picture(scene: &Scene, driver: &[u8], renderer: &mut VulkanRenderer) -> Vec<u8> {
+    pub(super) fn picture(scene: &Scene, driver: &[u8], renderer: &mut VulkanRenderer) -> Vec<u8> {
         let start = GuestAddress(fuzzing::RAM);
         scene.memory.write_slice(driver, start).unwrap();
         let (notes, ran) = run_kicks(scene, renderer, None);
