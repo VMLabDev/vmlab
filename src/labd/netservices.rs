@@ -17,8 +17,11 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 
-use crate::config::model::{L4Proto, MacAddr};
-use crate::net::frame::{ETHERTYPE_IPV4, EthView, IPPROTO_TCP, Ipv4View, TcpView, eth_build};
+use crate::config::model::{BlockRule, L4Proto, MacAddr, SinkholeRule};
+use crate::net::dns::{DNS_PORT, DnsRespondCtx, DnsServer, DnsZone};
+use crate::net::frame::{
+    ETHERTYPE_IPV4, EthView, IPPROTO_TCP, IPPROTO_UDP, Ipv4View, TcpView, UdpView, eth_build,
+};
 use crate::net::gateway::GatewayHandle;
 use crate::net::nat::guard::{FlowKind, HostServices};
 use crate::net::nat::{HostGuard, NatConfig, NatEngine};
@@ -107,41 +110,9 @@ impl SegmentServices {
         let rules = Arc::new(Mutex::new(RuleSet::new()));
         let gw_mac = gateway.gw_mac();
 
-        // L3 rules: evaluate every guest frame addressed to the gateway MAC
-        // (i.e. routed off-segment). Replies travel back out the ingress
-        // port wrapped in ethernet (gateway → guest).
         let hook_rules = rules.clone();
         switch.set_ingress_hook(Box::new(move |_port, class, frame| {
-            if !matches!(class, PortClass::Guest { .. }) {
-                return HookAction::Pass;
-            }
-            let Some(eth) = EthView::parse(frame) else {
-                return HookAction::Pass;
-            };
-            if eth.dst_mac() != gw_mac || eth.ethertype() != ETHERTYPE_IPV4 {
-                return HookAction::Pass;
-            }
-            let guest_mac = eth.src_mac();
-            let ipv4 = eth.payload();
-            let verdict = {
-                let rs = hook_rules.lock_recover();
-                rs.eval_from(Some(guest_mac), ipv4)
-            };
-            match verdict {
-                Verdict::Pass => HookAction::Pass,
-                Verdict::Drop { reply } => {
-                    let replies = reply
-                        .map(|ip| vec![wrap_eth(gw_mac, guest_mac, &ip)])
-                        .unwrap_or_default();
-                    HookAction::Inject {
-                        forward: None,
-                        reply: replies,
-                    }
-                }
-                Verdict::Rewrite(ip) => {
-                    HookAction::Replace(eth_build(gw_mac, guest_mac, ETHERTYPE_IPV4, &ip))
-                }
-            }
+            apply_rules(&hook_rules, gw_mac, class, frame)
         }));
 
         // A segment without egress still needs the engine for the host
@@ -184,6 +155,127 @@ impl SegmentServices {
             host_services,
             forwards: Mutex::new(Vec::new()),
         })
+    }
+}
+
+/// The L3 rules on one ingress frame: every guest frame addressed to the
+/// gateway MAC (i.e. routed off-segment) is evaluated. Replies travel back
+/// out the ingress port wrapped in ethernet (gateway → guest).
+fn apply_rules(
+    rules: &Mutex<RuleSet>,
+    gw_mac: MacAddr,
+    class: &PortClass,
+    frame: &[u8],
+) -> HookAction {
+    if !matches!(class, PortClass::Guest { .. }) {
+        return HookAction::Pass;
+    }
+    let Some(eth) = EthView::parse(frame) else {
+        return HookAction::Pass;
+    };
+    if eth.dst_mac() != gw_mac || eth.ethertype() != ETHERTYPE_IPV4 {
+        return HookAction::Pass;
+    }
+    let guest_mac = eth.src_mac();
+    let verdict = rules
+        .lock_recover()
+        .eval_from(Some(guest_mac), eth.payload());
+    match verdict {
+        Verdict::Pass => HookAction::Pass,
+        Verdict::Drop { reply } => HookAction::Inject {
+            forward: None,
+            reply: reply
+                .map(|ip| vec![wrap_eth(gw_mac, guest_mac, &ip)])
+                .unwrap_or_default(),
+        },
+        Verdict::Rewrite(ip) => {
+            HookAction::Replace(eth_build(gw_mac, guest_mac, ETHERTYPE_IPV4, &ip))
+        }
+    }
+}
+
+/// Apply `sinkholes` and `blocks` to this lab's machines on a global segment
+/// (PRD §9.9). Another daemon serves that segment, possibly on another host,
+/// and knows no lab file, so the lab's own switch enforces them before the
+/// trunk: a refused query or packet never leaves it. `gw_mac` is the MAC of
+/// the segment's gateway behind the trunk.
+pub fn install_global_rules<'a>(
+    switch: &Switch,
+    gw_mac: MacAddr,
+    sinkholes: impl IntoIterator<Item = &'a SinkholeRule>,
+    blocks: &[BlockRule],
+) {
+    let mut zone = DnsZone::new("");
+    let mut sunk = false;
+    for sink in sinkholes {
+        zone.add_sinkhole(&sink.pattern, sink.mode);
+        sunk = true;
+    }
+    if !sunk && blocks.is_empty() {
+        return;
+    }
+    let dns = DnsServer::new(zone);
+    let mut rules = RuleSet::new();
+    for block in blocks {
+        rules.add_block(block.clone());
+    }
+    let rules = Mutex::new(rules);
+    switch.set_ingress_hook(Box::new(move |_port, class, frame| {
+        if !matches!(class, PortClass::Guest { .. }) {
+            return screen_dns_answer(&dns, gw_mac, frame);
+        }
+        match apply_rules(&rules, gw_mac, class, frame) {
+            HookAction::Pass => {}
+            refused => return refused,
+        }
+        let to_gateway = EthView::parse(frame).is_some_and(|eth| eth.dst_mac() == gw_mac);
+        match to_gateway
+            .then(|| dns.sinkhole_reply(frame, gw_mac))
+            .flatten()
+        {
+            Some(reply) => HookAction::Inject {
+                forward: None,
+                reply: vec![Bytes::from(reply)],
+            },
+            None => HookAction::Pass,
+        }
+    }));
+}
+
+/// Hold a DNS answer of the gateway `gw_mac` against the sinkholes of `dns`,
+/// as a lab segment's gateway does with its upstream's: an alias that leads
+/// into a sinkhole is answered as the sinkholed name, and an answer that
+/// cannot be read is dropped.
+fn screen_dns_answer(dns: &DnsServer, gw_mac: MacAddr, frame: &[u8]) -> HookAction {
+    let Some(eth) = EthView::parse(frame)
+        .filter(|eth| eth.src_mac() == gw_mac && eth.ethertype() == ETHERTYPE_IPV4)
+    else {
+        return HookAction::Pass;
+    };
+    let Some(ip) = Ipv4View::parse(eth.payload()).filter(|ip| ip.proto() == IPPROTO_UDP) else {
+        return HookAction::Pass;
+    };
+    let Some(udp) = UdpView::parse(ip.payload()).filter(|udp| udp.src_port() == DNS_PORT) else {
+        return HookAction::Pass;
+    };
+    let answer = udp.payload();
+    // An answer repeats its question, which is all the screening reads of a
+    // query.
+    match dns.screen_upstream(answer, answer) {
+        Some(same) if same == answer => HookAction::Pass,
+        Some(refusal) => {
+            let respond = DnsRespondCtx {
+                client_mac: eth.dst_mac(),
+                server_mac: gw_mac,
+                client_ip: ip.dst(),
+                server_ip: ip.src(),
+                client_port: udp.dst_port(),
+            };
+            respond
+                .build_frame(&refusal)
+                .map_or(HookAction::Drop, HookAction::Replace)
+        }
+        None => HookAction::Drop,
     }
 }
 

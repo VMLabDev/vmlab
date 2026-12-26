@@ -44,6 +44,7 @@ SCENARIOS = [
     "raspi",
     "asahi",
     "network",
+    "example_macos_lines",
     "containers",
     "container_workdir",
     "snapshots",

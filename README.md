@@ -191,6 +191,7 @@ Worked examples under `examples/`, all built and run end-to-end:
 | `winsrv-desktop/` | The smallest useful lab — console access and `gui = true` (PRD §11) |
 | `alpine-arm64/` | An emulated aarch64 guest on an x86 host, NAT + SSH forward |
 | `riscv64-ubuntu/` | An emulated riscv64 guest (needs `qemu-system-riscv64` ≥ 8.1 and riscv64 UEFI firmware) |
+| `macos-m1/` | macOS on the emulated Apple M1 machine, with the `sinkhole` and `block` lines that keep it away from the servers of Apple |
 | `peer-a/` + `peer-b/` | Cross-instance L2 peering: a `global` segment with `connect {}` bridging two supervisors over a PSK-authenticated trunk (PRD §9.2) — `just peer-demo` |
 
 ## CLI

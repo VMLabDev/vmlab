@@ -146,6 +146,7 @@ FEATURES: dict[str, str] = {
     "net.l3.redirect": "`redirect` rules",
     "net.mtu": "segment `mtu`",
     "net.global": "`global = true` segments shared between labs",
+    "net.example.macos-m1": "the `sinkhole` and `block` lines of examples/macos-m1 on Linux guests, against stand-ins",
     "net.peer": "cross-host `connect {}` trunks between supervisors",
     "net.fastpath": "`vmlab fastpath` reports the selected tier",
     "net.fastpath.kernel": "the afxdp / sockmap kernel tiers",
@@ -281,7 +282,8 @@ _GROUPS: dict[str, list[str]] = {
         "agent.update", "agent.repair", "login.default", "login.user", "login.password", "net.dhcp",
         "net.static-ip", "net.dns.records", "net.dns.sinkhole", "net.dns.verb", "net.nat", "net.nat.bulk",
         "net.isolated", "net.forward", "net.forward.bind", "net.forward.provisioned", "port.verb",
-        "net.routes", "net.l3.block", "net.l3.redirect", "net.mtu", "net.global", "snapshot.vm.online",
+        "net.routes", "net.l3.block", "net.l3.redirect", "net.mtu", "net.global", "net.example.macos-m1",
+        "snapshot.vm.online",
         "snapshot.vm.offline", "snapshot.lab", "snapshot.list-delete", "snapshot.clock.set",
     ],
     "2b": [

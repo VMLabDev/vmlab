@@ -1069,6 +1069,8 @@ Two enforcement layers, declared in WCL and **mutable at runtime from wscript sc
   - **block** — drop, answering with ICMP unreachable / TCP RST where feasible so guests fail fast.
   - **redirect** — DNAT: traffic to X[:port] rewritten to Y[:port], with the daemon maintaining the connection state to rewrite return traffic.
 
+On a global segment (§9.2) a lab's sinkholes and block rules hold for that lab's own machines: another daemon serves the segment, so the lab daemon enforces them on its own switch, before the trunk. `record` and `redirect` have no effect there.
+
 Evaluation order: redirect rules before block rules; within a layer, most-specific match wins; ties broken by declaration order. The full resolution algorithm must be specified precisely in the implementation design doc.
 
 An IP fragment carries no port a rule can trust. A TCP or UDP fragment is dropped, with no reply, when a rule with a port covers its destination address and protocol; port-less rules match a fragment as any packet.
