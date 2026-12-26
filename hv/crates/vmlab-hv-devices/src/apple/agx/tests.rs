@@ -1654,6 +1654,22 @@ fn a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick() {
     assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
 }
 
+/// Card #3220: the pipes of the last priority have the doorbells 0xc to 0xe.
+/// One of them wakes a firmware that the driver halted, as each other kick,
+/// and its job runs.
+#[test]
+fn a_doorbell_of_the_last_priority_wakes_the_firmware_and_runs_its_job() {
+    let (mut asc, scene, seen) = gpu_with_job();
+    send(&mut asc, EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+    let halted = || scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED);
+    assert_eq!(halted(), 1);
+    scene.kick_at(3, pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut asc, 3 << 2 | u64::from(pipe::VERTEX));
+    assert_eq!(halted(), 0);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 1);
+}
+
 /// P3 (card #2867, GPU YC5): Apple's driver of 13.5 rings the vertex
 /// doorbell of a render and then writes the pipe message of its fragment
 /// queue with no doorbell (measured: the doorbells 0x10 and 0x0, and one
