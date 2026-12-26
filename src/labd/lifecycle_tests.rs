@@ -2136,7 +2136,7 @@ async fn a_seal_fails_when_the_guest_does_not_power_off_by_itself() {
 /// loaded host) is still asked to shut down on its open connection, and the
 /// seal ends at the agent rung. Before, the stop took one unanswered ping
 /// for no agent, skipped to the next rung and refused to seal at the quit.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_seal_asks_an_agent_that_is_slow_to_answer_its_ping() {
     let dirs = Dirs::new();
     let (vm, hv) = vm(
@@ -2404,6 +2404,9 @@ async fn a_seal_right_after_the_first_handshake_asks_the_agent() {
     start_vm(&vm, cbs).await.expect("start");
     // Between two probes of the readiness poller, as the build's verify is.
     tokio::time::sleep(Duration::from_millis(2600)).await;
+    // The scripted boot delay is over. Let the socket handshake and
+    // shutdown run without auto-advancing their deadlines.
+    tokio::time::resume();
     vm.agent().await.expect("the agent answers its handshake");
     assert!(!vm.is_agent_up().await, "the poller has not seen it yet");
 
@@ -2476,10 +2479,9 @@ async fn a_workload_container_is_ready_once_its_entrypoint_runs() {
 /// that its own handle kept open, so each start left one task, one socket and
 /// one reference to the instance for the life of the daemon.
 ///
-/// Time is paused, so the test has no wall-clock limit: the run's tasks poll
-/// on timers, and the clock moves only when every task is blocked. An hour of
-/// that clock is far past every poll interval of a run.
-#[tokio::test(start_paused = true)]
+/// Keep real time through the control socket exchange. After exit, an hour
+/// of virtual time is far past every poll interval of a run.
+#[tokio::test]
 async fn a_stopped_container_run_holds_the_instance_no_longer() {
     for force in [true, false] {
         let dirs = Dirs::new();
@@ -2518,12 +2520,14 @@ async fn a_stopped_container_run_holds_the_instance_no_longer() {
             ctr.stop(force).await.expect("stop");
             assert_eq!(observed.exit().await.reason, StopReason::Requested);
 
+            tokio::time::pause();
             for _ in 0..3600 {
                 if Arc::strong_count(&ctr) == before {
                     break;
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
+            tokio::time::resume();
             assert_eq!(
                 Arc::strong_count(&ctr),
                 before,

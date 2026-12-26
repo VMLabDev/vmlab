@@ -560,30 +560,38 @@ mod tests {
         let sock = dir.path().join("vmlabd.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let shutdown = async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut line = String::new();
-            BufReader::new(&mut stream)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
-            let reply = crate::proto::Message::Resp {
-                id: req["id"].as_u64().unwrap(),
-                ok: None,
-                err: Some("vmlabd is shutting down".into()),
-                code: Some(crate::proto::ErrorCode::Conflict),
-            };
-            let line = serde_json::to_string(&reply).unwrap() + "\n";
-            stream.write_all(line.as_bytes()).await.unwrap();
+            use crate::proto::Message;
+
+            // A second ping proves the client waited and reconnected. Keep
+            // real time throughout: a write does not mean the reader ran.
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut line = String::new();
+                BufReader::new(&mut stream)
+                    .read_line(&mut line)
+                    .await
+                    .unwrap();
+                let Message::Req { id, cmd, .. } = serde_json::from_str(&line).unwrap() else {
+                    panic!("expected a ping");
+                };
+                assert_eq!(cmd, "ping");
+                let reply = Message::Resp {
+                    id,
+                    ok: None,
+                    err: Some("vmlabd is shutting down".into()),
+                    code: Some(crate::proto::ErrorCode::Conflict),
+                };
+                let line = serde_json::to_string(&reply).unwrap() + "\n";
+                stream.write_all(line.as_bytes()).await.unwrap();
+            }
         };
-        let probe = existing_supervisor(&sock);
+        let probe = tokio::time::timeout(SUPERVISOR_WAIT, existing_supervisor(&sock));
         tokio::pin!(probe);
         tokio::select! {
             _ = &mut probe => panic!("probe finished before shutdown"),
             () = shutdown => {}
         }
-        tokio::time::pause();
-        let result = probe.await;
+        let result = probe.await.expect("probe did not finish after shutdown");
         assert!(result.unwrap().is_none());
     }
 

@@ -2204,7 +2204,7 @@ mod tests {
         assert!(slot.failed_at.lock().await.is_none());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_connect_keeps_a_legacy_connection_that_runs_a_command() {
         use std::sync::atomic::{AtomicBool, Ordering};
         for (version, os) in [
