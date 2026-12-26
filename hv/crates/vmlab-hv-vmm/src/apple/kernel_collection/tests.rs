@@ -1986,7 +1986,7 @@ fn monitored() -> [macho::Image; 3] {
         made_up_image(
             0x20,
             &["__TEXT", "__TEXT_EXEC", "__LAST", "__DATA", "__LINKEDIT"],
-            0x8388,
+            0x9234,
         ),
         made_up_image(
             0x30,
@@ -2100,7 +2100,7 @@ fn a_kernel_with_monitors_is_laid_out_in_their_order_and_entered_through_the_fir
             assert_eq!(bytes[from + PAGE as usize], 0, "{name}");
         }
     }
-    assert_eq!(stage.entry, of("SPTM-ro").0 + 0x8388);
+    assert_eq!(stage.entry, of("SPTM-ro").0 + 0x9234);
     assert_eq!(of("SPTM-rm"), (of("SPTM-ro").0, 5 * 2 * PAGE));
     // G1453: the memory controller holds the ranges up to the writable ones.
     let (start, end) = monitors::read_only(&stage);
