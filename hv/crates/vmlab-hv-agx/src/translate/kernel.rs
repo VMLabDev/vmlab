@@ -207,13 +207,21 @@ pub(super) struct KernelState {
 /// The variables of a kernel whose threads save themselves (#1912).
 #[derive(Clone, Copy)]
 pub(super) struct Resume {
+    /// The device address of the thread's record.
+    pub(super) record: Id,
+    /// The way back of a saved thread, in the module of a submission that
+    /// resumes ([`Bindings::resumes`](super::Bindings)).
+    pub(super) way: Option<Way>,
+}
+
+/// The variables of a thread that goes on where it saved itself.
+#[derive(Clone, Copy)]
+pub(super) struct Way {
     /// The thread is on its way to the loop it saved itself in: it runs
     /// nothing until that loop's pass starts.
     pub(super) resuming: Id,
     /// That loop, by its order in the main part.
     pub(super) target: Id,
-    /// The device address of the thread's record.
-    pub(super) record: Id,
 }
 
 /// What a special register of GF23 is in a kernel.

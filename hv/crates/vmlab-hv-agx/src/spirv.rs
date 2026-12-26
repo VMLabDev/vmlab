@@ -167,6 +167,7 @@ pub mod num {
     pub const SC_OUTPUT: u32 = 3;
     pub const SC_PRIVATE: u32 = 6;
     pub const DEC_BLOCK: u32 = 2;
+    pub const DEC_NON_WRITABLE: u32 = 24;
     pub const DEC_ARRAY_STRIDE: u32 = 6;
     pub const DEC_BUILTIN: u32 = 11;
     pub const DEC_NO_CONTRACTION: u32 = 42;
@@ -241,6 +242,9 @@ pub enum Type {
     /// A struct with one member of the given type at offset 0, decorated as
     /// a uniform block.
     Block(Box<Type>),
+    /// A [`Type::Block`] whose member no invocation writes (`NonWritable`),
+    /// so that a host may read it once for several loads.
+    ReadOnly(Box<Type>),
     /// An image: `dim` is a SPIR-V `Dim`, `depth` marks the image of a
     /// depth comparison.
     Image {
@@ -602,7 +606,7 @@ impl Module {
                 let n = self.constant_u32(*n);
                 vec![e, n]
             }
-            Type::Block(e) => vec![self.ty(e)],
+            Type::Block(e) | Type::ReadOnly(e) => vec![self.ty(e)],
             Type::Image {
                 sampled_type,
                 dim,
@@ -641,7 +645,7 @@ impl Module {
             Type::Float | Type::Double => op::TYPE_FLOAT,
             Type::Vector(..) => op::TYPE_VECTOR,
             Type::Array(..) => op::TYPE_ARRAY,
-            Type::Block(..) => op::TYPE_STRUCT,
+            Type::Block(..) | Type::ReadOnly(..) => op::TYPE_STRUCT,
             Type::Image { .. } | Type::Subpass { .. } => op::TYPE_IMAGE,
             Type::Sampler => op::TYPE_SAMPLER,
             Type::SampledImage(..) => op::TYPE_SAMPLED_IMAGE,
@@ -656,13 +660,20 @@ impl Module {
         }
         words.extend(operands);
         inst(&mut self.globals, opcode, &words);
-        if let Type::Block(e) = t {
+        if let Type::Block(e) | Type::ReadOnly(e) = t {
             inst(&mut self.annotations, op::DECORATE, &[id, num::DEC_BLOCK]);
             inst(
                 &mut self.annotations,
                 op::MEMBER_DECORATE,
                 &[id, 0, num::DEC_OFFSET, 0],
             );
+            if let Type::ReadOnly(_) = t {
+                inst(
+                    &mut self.annotations,
+                    op::MEMBER_DECORATE,
+                    &[id, 0, num::DEC_NON_WRITABLE],
+                );
+            }
             if let Type::Array(inner, _) = e.as_ref() {
                 let array = self.ty(e);
                 let stride = match inner.as_ref() {

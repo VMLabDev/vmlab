@@ -499,9 +499,9 @@ impl Tx<'_> {
     /// through its whole optimisation loop once for each `if` of a part, a
     /// time that grows with the square of their count.
     fn count_back(&mut self, ins: &Instr, before: Id) -> Option<Id> {
-        // #1912: a node of a kernel that saves itself is in a selection of
-        // its own, and a value of one is not defined in the next.
-        if self.ks.resume.is_some() {
+        // #1912: in a module with a way back a node is in a selection of its
+        // own, and a value of one is not defined in the next.
+        if self.ks.resume.is_some_and(|r| r.way.is_some()) {
             return None;
         }
         let nest = ins.immediate("nest").unwrap_or(0) as u32;

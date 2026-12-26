@@ -395,6 +395,10 @@ pub struct Bindings {
     /// words that the address table names ([`TABLE_MARKS`]), so that the
     /// renderer knows which pages the module wrote.
     pub mark_writes: bool,
+    /// Card #3221: the module of a submission that resumes the threads that
+    /// the one before it saved (`resume.rs`). The module of a launch's first
+    /// submission can save its threads and has no way back into a loop.
+    pub resumes: bool,
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,

@@ -511,6 +511,8 @@ fn lap(from: &mut Instant, part: &mut Duration) {
 /// The most kernel pipelines the renderer keeps (GR8, GD7). One job of the
 /// macOS desktop brought about 40 new ones to the 39 it had (card #3180).
 pub const MAX_KERNEL_PIPELINES: usize = 128;
+/// The same for the pipelines that resume saved threads (card #3221).
+const MAX_RESUMING_PIPELINES: usize = 32;
 
 /// A build of a kernel's pipeline that takes longer gets a line at WARN with
 /// its size (card #3180): the thread that made the call stands for that time.
@@ -772,6 +774,37 @@ impl<'a> Dispatches<'a> {
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
         slow_build(dispatch, started.elapsed());
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
+        Ok(k)
+    }
+
+    /// The pipeline that resumes the threads which a submission of
+    /// `dispatch` saved (card #3221), from its cache or made. Its set and
+    /// push constants are those of the first one. The caller has waited for
+    /// every submission and recorded nothing since, so a full cache is
+    /// dropped at once.
+    unsafe fn resuming_pipeline(&mut self, dispatch: &Dispatch) -> VkResult<KernelPipeline> {
+        let what = |e: String| format!("the launch at {:#x}: {e}", dispatch.at);
+        let resuming = dispatch.resuming.as_ref();
+        let resuming =
+            resuming.ok_or_else(|| what("no module resumes its saved threads (G1431)".into()))?;
+        let spirv = resuming.spirv().map_err(what)?;
+        if let Some(k) = self.gpu.resuming.get(spirv) {
+            return Ok(*k);
+        }
+        if self.gpu.resuming.len() >= MAX_RESUMING_PIPELINES {
+            for old in std::mem::take(&mut self.gpu.resuming).into_values() {
+                // SAFETY: handles of this device that no pending command uses.
+                unsafe { self.gpu.destroy_kernel(&old) };
+            }
+        }
+        let started = Instant::now();
+        // SAFETY: the function's contract.
+        let k = unsafe {
+            self.gpu
+                .kernel_pipeline(spirv, &KernelLayout::of(dispatch))?
+        };
+        slow_build(dispatch, started.elapsed());
+        self.gpu.resuming.insert(spirv.to_vec(), k);
         Ok(k)
     }
 
@@ -1834,7 +1867,8 @@ impl<'a> Dispatches<'a> {
                     push[64..72].copy_from_slice(&1u64.to_le_bytes());
                     // The budget the last submission sized.
                     push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
-                    self.record_part(k, set, &push, part, dispatch.at, true)?;
+                    let back = self.resuming_pipeline(dispatch)?;
+                    self.record_part(back, set, &push, part, dispatch.at, true)?;
                     (took, saved) = self.submit_part()?;
                     // Counted once it ran: a late job stops before it (GD32).
                     self.gpu.resumes += 1;
