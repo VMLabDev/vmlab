@@ -210,7 +210,7 @@ fn a_kernel_stores_into_the_page_that_an_entry_names_now() {
         return;
     }
     let mut users = UserVm::new(memory.clone(), fuzzing::TTBS);
-    let mut run = || {
+    let mut run = |renderer: &mut VulkanRenderer| {
         users.begin_job(fuzzing::VM_SLOT).unwrap();
         renderer.stored_before_a_new_table(&compute_job(), &mut users)
     };
@@ -224,15 +224,19 @@ fn a_kernel_stores_into_the_page_that_an_entry_names_now() {
         fuzzing::RAM + fuzzing::RAM_BYTES as u64 - PAGE,
     );
     let before = page(old);
-    assert_eq!(run(), [old]);
+    assert_eq!(run(&mut renderer), [old]);
     let stored = page(old);
     assert!(stored != before);
     memory.write_slice(&before, GuestAddress(old)).unwrap();
     memory.write_slice(&before, GuestAddress(new)).unwrap();
     let entry = entry_of(&memory, fuzzing::USER_L2, OUT_VA, 0);
     memory.write_obj(new | 3, GuestAddress(entry)).unwrap();
-    assert_eq!(run(), [new]);
+    assert_eq!(run(&mut renderer), [new]);
     assert!(page(new) == stored && page(old) == before);
     let (waiting, taken) = renderer.kept_tables();
     assert_eq!((waiting, taken), (1, 1));
+    // The marks of this job are in another buffer than those of the job before,
+    // and the kept table names the new one.
+    assert_eq!(renderer.without_spare_buffers(&mut run), [new]);
+    assert_eq!(renderer.kept_tables(), (1, 2));
 }

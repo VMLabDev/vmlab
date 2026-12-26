@@ -781,6 +781,26 @@ impl VulkanRenderer {
         }
     }
 
+    /// What `run` gives while the buffers that wait are held back, so that no
+    /// job of it takes one of them.
+    #[cfg(test)]
+    pub(super) fn without_spare_buffers<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let none = || Spares::new(spares::MAX_SPARE_BUFFER_BYTES, spares::MAX_SPARES);
+        let held = |renderer: &mut Self, spares| {
+            let gpu = renderer.gpu.as_mut().expect("the device is open");
+            gpu.spare_buffers.replace(spares)
+        };
+        let waiting = held(self, none());
+        let result = run(self);
+        let mut made = held(self, waiting);
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        for buffer in made.clear() {
+            // SAFETY: no command uses a buffer that waits.
+            unsafe { gpu.destroy_buffer(&buffer) };
+        }
+        result
+    }
+
     /// The images that wait for a job, and how many were taken so far.
     #[cfg(test)]
     pub(super) fn spare_images(&self) -> (usize, u64) {
