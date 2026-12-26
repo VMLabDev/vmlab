@@ -101,7 +101,9 @@ impl Keys<'_> {
     /// What the archive `src`, the image `image`, holds, read through its
     /// key.
     pub fn open<'s>(&self, image: &str, src: &'s dyn Source) -> Result<Aea<'s>> {
-        let key = self.of(image).ok_or_else(|| anyhow!(self.missing(&[image])))?;
+        let key = self
+            .of(image)
+            .ok_or_else(|| anyhow!(self.missing(&[image])))?;
         Aea::open(src, key.expose()).map_err(|e| {
             anyhow!(
                 "macOS {}: the key in {} does not open the image {image:?}: {e}. It is the key of \

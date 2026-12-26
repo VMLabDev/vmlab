@@ -71,7 +71,9 @@ struct Ran {
 impl Mac {
     /// A Mac with an image whose first archive names the key file `url`.
     fn new(url: &str) -> Mac {
-        let noise: Vec<u8> = (0..1u32 << 20).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        let noise: Vec<u8> = (0..1u32 << 20)
+            .map(|i| (i.wrapping_mul(i) >> 7) as u8)
+            .collect();
         let (os, os_pem) = wrapped(&noise, KEYS[0], url);
         let sys_url = "https://wkms-public.apple.com/fcs-keys/sys";
         let (sys, sys_pem) = wrapped(b"a made-up cryptex", KEYS[1], sys_url);
@@ -200,7 +202,9 @@ impl Mac {
                 assert!(request.starts_with("-q"), "{request}");
                 assert_eq!(value(request, "user-agent").as_deref(), Some(""));
                 assert_eq!(value(request, "proto").as_deref(), Some("=https"));
-                for option in ["cookie", "header", "referer", "user ", "location", "insecure"] {
+                for option in [
+                    "cookie", "header", "referer", "user ", "location", "insecure",
+                ] {
                     let has = request.lines().any(|l| l.starts_with(option));
                     assert!(!has, "{request}");
                 }
@@ -252,7 +256,12 @@ fn the_script_gets_the_image_and_a_config_that_opens_it() {
         ran.said
     );
     assert!(!run.join(OUT).exists() && !run.join(IMAGE).exists());
-    assert_eq!(std::fs::metadata(run.join(format!("{IMAGE}.part"))).unwrap().len(), 5000);
+    assert_eq!(
+        std::fs::metadata(run.join(format!("{IMAGE}.part")))
+            .unwrap()
+            .len(),
+        5000
+    );
 
     let ran = mac.run(&[RELEASE], None);
     assert!(ran.ok, "{}", ran.said);
@@ -277,13 +286,21 @@ fn the_script_gets_the_image_and_a_config_that_opens_it() {
     let before = std::fs::read(run.join(OUT)).unwrap();
     for args in [&[RELEASE][..], &["--keys-only", RELEASE]] {
         let ran = mac.run(args, None);
-        assert!(!ran.ok && ran.said.contains("overwrites no file"), "{}", ran.said);
+        assert!(
+            !ran.ok && ran.said.contains("overwrites no file"),
+            "{}",
+            ran.said
+        );
     }
     assert!(std::fs::read(run.join(OUT)).unwrap() == before);
     assert_eq!(mac.requests().len(), requests.len());
 
     let ran = mac.run(&["--out", "again.wcl", RELEASE], None);
-    assert!(ran.ok && ran.said.contains("is there already"), "{}", ran.said);
+    assert!(
+        ran.ok && ran.said.contains("is there already"),
+        "{}",
+        ran.said
+    );
     mac.check_keys("again.wcl");
     assert_eq!(mac.requests().len(), requests.len() + 4);
 
@@ -291,11 +308,19 @@ fn the_script_gets_the_image_and_a_config_that_opens_it() {
     changed[1000] ^= 1;
     std::fs::write(run.join(IMAGE), &changed).unwrap();
     let ran = mac.run(&["--out", "third.wcl", RELEASE], None);
-    assert!(!ran.ok && ran.said.contains("published SHA-256"), "{}", ran.said);
+    assert!(
+        !ran.ok && ran.said.contains("published SHA-256"),
+        "{}",
+        ran.said
+    );
     assert!(std::fs::read(run.join(IMAGE)).unwrap() == changed);
     std::fs::write(run.join(IMAGE), &changed[1..]).unwrap();
     let ran = mac.run(&["--out", "third.wcl", RELEASE], None);
-    assert!(!ran.ok && ran.said.contains("the published image has"), "{}", ran.said);
+    assert!(
+        !ran.ok && ran.said.contains("the published image has"),
+        "{}",
+        ran.said
+    );
     assert!(!run.join("third.wcl").exists());
 }
 
@@ -309,8 +334,9 @@ fn a_run_for_the_keys_alone_reads_a_small_part_of_the_image() {
     mac.check_keys(OUT);
     assert_eq!(std::fs::read_dir(mac.path("run")).unwrap().count(), 1);
     let requests = mac.requests();
-    let (image, keys): (Vec<_>, Vec<_>) =
-        requests.iter().partition(|r| r.0.ends_with("_Restore.ipsw"));
+    let (image, keys): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|r| r.0.ends_with("_Restore.ipsw"));
     assert_eq!(keys.len(), 4);
     let read: u64 = image
         .iter()
@@ -318,7 +344,11 @@ fn a_run_for_the_keys_alone_reads_a_small_part_of_the_image() {
         .map(|(first, last)| last - first + 1)
         .sum();
     assert!(read < mac.image.len() as u64 / 2, "{read}");
-    assert!(ran.said.contains(&format!("Read {read} of the")), "{}", ran.said);
+    assert!(
+        ran.said.contains(&format!("Read {read} of the")),
+        "{}",
+        ran.said
+    );
 }
 
 /// Each refusal has its reason, leaves no file with keys, and sends no
@@ -367,7 +397,10 @@ fn the_script_refuses_by_name_and_writes_nothing() {
         let mac = Mac::new(url);
         mac.refuses(keys_only, "No request was made");
         let all = mac.requests();
-        assert!(all.iter().all(|r| r.0.ends_with("_Restore.ipsw")), "{url:?}");
+        assert!(
+            all.iter().all(|r| r.0.ends_with("_Restore.ipsw")),
+            "{url:?}"
+        );
     }
 }
 
@@ -381,9 +414,17 @@ fn an_image_that_is_not_encrypted_gives_no_file() {
         [Vec::new(), Vec::new()],
     );
     let ran = mac.run(&["--keys-only", RELEASE], None);
-    assert!(ran.ok && ran.said.contains("no encrypted image"), "{}", ran.said);
+    assert!(
+        ran.ok && ran.said.contains("no encrypted image"),
+        "{}",
+        ran.said
+    );
     assert_eq!(std::fs::read_dir(mac.path("run")).unwrap().count(), 0);
-    assert!(mac.requests().iter().all(|r| r.0.ends_with("_Restore.ipsw")));
+    assert!(
+        mac.requests()
+            .iter()
+            .all(|r| r.0.ends_with("_Restore.ipsw"))
+    );
 }
 
 /// The table of the releases in the script is the manifest's, and its table

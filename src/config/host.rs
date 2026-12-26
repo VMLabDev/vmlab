@@ -932,7 +932,10 @@ mod tests {
             ("99.9", "system", [0x33; 32]),
             ("27.3.1", "made-up", [0x44; 32]),
         ];
-        let blocks: String = keys.iter().map(|k| block(k.0, k.1, &base64(&k.2))).collect();
+        let blocks: String = keys
+            .iter()
+            .map(|k| block(k.0, k.1, &base64(&k.2)))
+            .collect();
         let host = parse(&blocks).unwrap();
         assert_eq!(host.apple.image_keys.len(), keys.len());
         for (release, image, key) in &keys {
@@ -954,7 +957,8 @@ mod tests {
         ] {
             let error = format!("{:?}", parse(&block("27.3.1", "system", &bad)).unwrap_err());
             assert!(
-                error.contains("host.apple.image_key \"27.3.1\" \"system\": `key` must be 32 bytes"),
+                error
+                    .contains("host.apple.image_key \"27.3.1\" \"system\": `key` must be 32 bytes"),
                 "{error}"
             );
             assert!(bad.is_empty() || !error.contains(&bad), "{error}");
@@ -962,7 +966,10 @@ mod tests {
 
         let twice = block("27.3.1", "system", &good).repeat(2);
         let error = format!("{:?}", parse(&twice).unwrap_err());
-        assert!(error.contains("\"27.3.1\" \"system\" is there twice"), "{error}");
+        assert!(
+            error.contains("\"27.3.1\" \"system\" is there twice"),
+            "{error}"
+        );
         assert!(!error.contains(&good));
         for bad in [
             format!("image_key \"27.3.1\" {{ key = \"{good}\" }}"),
