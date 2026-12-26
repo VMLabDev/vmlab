@@ -169,6 +169,7 @@ impl PipeWireHost {
         let endpoint = Endpoint {
             shared,
             join: Some(join),
+            dropped: false,
         };
         match rx.recv_timeout(START_TIMEOUT + LOOP_TIMEOUT) {
             Ok(Ok(())) => Ok(endpoint),
@@ -211,6 +212,9 @@ struct Shared {
 struct Endpoint {
     shared: Arc<Shared>,
     join: Option<JoinHandle<()>>,
+    /// The ring dropped a period, so no period is written in place again
+    /// (the contract of [`SpscRing::push_with`]).
+    dropped: bool,
 }
 
 #[derive(Default)]
@@ -324,6 +328,7 @@ impl PlaybackSink for Endpoint {
                 .fetch_add(pcm.len(), Ordering::Relaxed);
             let dropped = self.shared.ring.push_drop_oldest(pcm);
             if dropped != 0 {
+                self.dropped = true;
                 log::warn!("PipeWire overrun dma_offset={offset} dropped_bytes={dropped}");
             }
             log::debug!(target: "vmlab_hv_devices::audio::pipewire::dma",
@@ -332,6 +337,27 @@ impl PlaybackSink for Endpoint {
             log::debug!(target: "vmlab_hv_devices::audio::pipewire::dma",
                 "PipeWire discard bytes={} reason=worker_stopped", pcm.len());
         }
+    }
+
+    fn write_period_with(
+        &mut self,
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), DeviceError>,
+    ) -> Result<(), DeviceError> {
+        if self.dropped || !self.shared.alive.load(Ordering::Acquire) {
+            let mut pcm = vec![0; len];
+            fill(&mut pcm)?;
+            self.write_period(&pcm);
+            return Ok(());
+        }
+        // SAFETY: the sink is not Clone and this takes it by `&mut`, so
+        // there is one producer. `dropped` is false: the ring lost nothing.
+        if unsafe { self.shared.ring.push_with(len, fill)? } {
+            self.shared.submitted.fetch_add(len, Ordering::Relaxed);
+        } else {
+            log::warn!("PipeWire overrun refused_bytes={len}");
+        }
+        Ok(())
     }
 
     fn latency_bytes(&self) -> usize {
@@ -691,6 +717,7 @@ mod tests {
                 submitted: AtomicUsize::new(0),
             }),
             join: None,
+            dropped: false,
         };
         assert_eq!(sink.queued_bytes(), 0);
         assert_eq!(sink.queue_limit_bytes(), Some(QUEUE_FRAMES * 4));

@@ -78,6 +78,20 @@ pub trait PlaybackSink: Send {
     /// Hand one period of interleaved PCM to the host. `pcm.len()` is a
     /// whole number of frames; the call never blocks.
     fn write_period(&mut self, pcm: &[u8]);
+    /// As [`PlaybackSink::write_period`] for `len` bytes that `fill` writes,
+    /// in one or more pieces in order. A sink with a queue hands out the
+    /// queue itself, so the PCM is not copied on the way. When `fill` fails
+    /// the period is dropped and its error returned.
+    fn write_period_with(
+        &mut self,
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), DeviceError>,
+    ) -> Result<(), DeviceError> {
+        let mut pcm = vec![0; len];
+        fill(&mut pcm)?;
+        self.write_period(&pcm);
+        Ok(())
+    }
     /// Host-side PCM bytes accepted but not yet audible.
     fn latency_bytes(&self) -> usize;
     /// PCM waiting for the host callback, excluding downstream graph latency.

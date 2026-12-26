@@ -101,7 +101,7 @@ All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vm
 
 **Segment trunks.** A lab daemon attaches to a supervisor-hosted global segment over a frame-forwarding trunk connection (unix socket locally). The **same trunk protocol over TCP** is what connects two supervisors for cross-host segments (§9.2) — one mechanism, two transports. A frame on a trunk carries the class of the switch port it entered the segment on (service, guest, or isolated guest), so the switch at the far end applies port isolation (§9.1) to it as to a frame of its own ports.
 
-**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 10 seconds for `ping` and `version` together. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`.
+**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 60 seconds for `ping` and `version` together and reports the wait once on stderr after 10 seconds. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`. A newly spawned supervisor still has 10 seconds to answer its first ping.
 
 The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
 
@@ -4204,7 +4204,8 @@ m1n1, U-Boot and Linux.
   `OS` member kept in place, the data volume with the firmlink targets and
   the agent with its launch description, the Preboot volume with the
   files of the boot set under `restore/`, and an empty VM volume, behind a
-  GPT. The composed disk is the template's disk; no build VM boots. The
+  GPT. Without a `login` the composed disk is the template's disk, and
+  no build VM boots. The
   `OS` member is a UDIF disk image (MU18), which the composer reads through
   its UDIF reader, decoding chunks as it reads, and refuses by name a chunk
   kind it does not read. A part of the composer that is not built is
@@ -4224,12 +4225,28 @@ m1n1, U-Boot and Linux.
   password the build could not make or type, a `provision`, a `playbook` or
   a `nic` without a `login`, a `variant`, a layered source, and a `version`
   that names no release. The build applies the same rules as validation.
-  **A `login` with `gpu { mode = "agx" }` is for a build that boots macOS
-  and makes the account. This vmlab does not have that build yet:** it
-  accepts the two blocks, asks the host for a GPU that can draw the login
-  window, for the space and, with a warning, for the memory, and then
-  refuses, naming the `login`. A clone inherits no `gpu {}`, and a VM
-  without one on a template with a `login` gets a warning. macOS 27.3.1 does
+  **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
+  (`template/macos_setup.rs`, card #3275). Before it composes the disk it
+  asks the host for a GPU that can draw the login window, for the space and,
+  with a warning, for the memory and for `pmp_clpc_name`. The first boot lets
+  the first-boot work of macOS end and makes the declared account as an
+  administrator. The second boot logs the account in once and answers the
+  window for the type of the keyboard. Neither has a network. A template with
+  a `provision` or a `playbook` gets a third boot for them, with the `nic`
+  that it declares. Each boot runs on an overlay of the disk of the last good
+  boot and ends with an ordered shutdown. One that panics, ends too early or
+  exceeds its limit of 50 minutes is thrown away and tried again, three tries
+  for each boot; a failed step of the user ends the build. The limit of the
+  third boot ends when the agent answers. A panic shows as a reset of the
+  guest that vmlab did not ask for and that no script waited for with
+  `wait_rebooted`; under the steps of the user it is one more try too. A clone starts at
+  the login window. The user of the template cannot change the password in
+  the guest, and the setup assistant cannot be used. In these boots alone
+  vmlab-hv answers a flush of the guest before the host has synced the disk:
+  the build syncs the disk after the boot, and a failed sync ends the build.
+  No setting asks for that, and no VM of a lab gets it. A clone inherits no
+  `gpu {}`, and a VM without one on a template with a `login` gets a
+  warning. macOS 27.3.1 does
   not reach its login window on this machine yet: the kernel mounts its
   disk and stops at the key store of the SEP (`reports/card-3260.md`). A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).

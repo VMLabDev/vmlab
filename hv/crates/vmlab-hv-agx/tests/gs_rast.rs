@@ -97,7 +97,7 @@ const COLORS: [[f32; 4]; 4] = [
     [1.0, 1.0, 0.0, 1.0],
 ];
 
-/// The device addresses of the address table of GD4, of its eight zero
+/// The device addresses of the address table of GD4, of its sixteen zero
 /// bytes and of the guest memory below 32 MiB, page for page
 /// (`translate::vertex`).
 const TABLE: u64 = 0x1000_0000;
@@ -124,7 +124,7 @@ fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
             (e >> 32) as u32
         });
     }
-    if (ZERO..ZERO + 8).contains(&a) {
+    if (ZERO..ZERO + 16).contains(&a) {
         return Some(0);
     }
     // A load reads the word after each component too (a component at an

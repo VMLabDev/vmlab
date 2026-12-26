@@ -19,7 +19,13 @@
 //!   the words of its uniform registers. The thread then sets the word at [`STATUS_SAVED`]
 //!   of the status buffer and stops as one past its budget does: it leaves
 //!   every loop and writes nothing more.
-//! - **The next submission** of the same launch has [`PUSH_RESUME`] set. A
+//! - **The next submission** of the same launch has [`PUSH_RESUME`] set and
+//!   runs a second module of the kernel, which alone has the way back
+//!   ([`Bindings::resumes`](super::Bindings)). Few launches need it, and it
+//!   is slow: a loop that can be entered with the values of a record keeps
+//!   the host from seeing what is the same for all threads or in all
+//!   passes. In the text recognition job of macOS it took 0.26 s of 2.12 s
+//!   on the GPU though no thread saved itself (card #3221). A
 //!   thread whose record is not [`SAVED`] returns at once: it finished in
 //!   an earlier submission. A saved thread clears its record, runs the
 //!   preamble, which writes only uniform registers, and then runs nothing
@@ -39,7 +45,7 @@
 
 use super::kernel::{
     PUSH_GLOBAL, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, Resume, SAVED,
-    STATUS_SAVED,
+    STATUS_SAVED, Way,
 };
 use super::{REG_HALVES, Tx, alu::u64_type, flow::Node};
 use crate::spirv::{Id, Type, num, op, u16_type, u32_type};
@@ -108,8 +114,8 @@ impl Tx<'_> {
     }
 
     /// At the start of a kernel that can save its threads, after the guard
-    /// of the global size: the address of the thread's record, and in a
-    /// submission that resumes, the return of a thread that saved nothing
+    /// of the global size: the address of the thread's record, and in the
+    /// module of a submission that resumes, the return of a thread that saved nothing
     /// and the loop of one that did.
     pub(super) fn resume_prologue(&mut self) {
         let w = u64_type();
@@ -117,15 +123,6 @@ impl Tx<'_> {
         let b = Type::Bool;
         let c0 = self.m.constant_u64(0);
         let record = self.m.variable_init(num::SC_PRIVATE, &w, c0);
-        let no = self.m.constant_bool(false);
-        let resuming = self.m.variable_init(num::SC_PRIVATE, &b, no);
-        let z = self.m.constant_u32(0);
-        let target = self.m.variable_init(num::SC_PRIVATE, &u, z);
-        let r = Resume {
-            resuming,
-            target,
-            record,
-        };
         // The thread's place: x + X * (y + Y * z), in threads of the grid.
         let mut at = None;
         for c in (0..3).rev() {
@@ -148,6 +145,18 @@ impl Tx<'_> {
         let save = self.push_word(PUSH_SAVE);
         let address = self.m.emit(op::I_ADD, &w, &[save, offset]);
         self.m.emit_void(op::STORE, &[record, address]);
+        if !self.bindings.resumes {
+            self.ks.resume = Some(Resume { record, way: None });
+            return;
+        }
+        let no = self.m.constant_bool(false);
+        let resuming = self.m.variable_init(num::SC_PRIVATE, &b, no);
+        let z = self.m.constant_u32(0);
+        let target = self.m.variable_init(num::SC_PRIVATE, &u, z);
+        let r = Resume {
+            record,
+            way: Some(Way { resuming, target }),
+        };
         let resume = self.push_word(PUSH_RESUME);
         let asked = self.m.emit(op::I_NOT_EQUAL, &b, &[resume, c0]);
         let has = self.m.emit(op::I_NOT_EQUAL, &b, &[save, c0]);
@@ -177,8 +186,8 @@ impl Tx<'_> {
     /// that is not a loop runs not at all: the selection's merge, which
     /// [`Tx::close`] takes after the node.
     pub(super) fn unless_resuming(&mut self) -> Option<Id> {
-        let r = self.ks.resume?;
-        let resuming = self.m.emit(op::LOAD, &Type::Bool, &[r.resuming]);
+        let way = self.ks.resume?.way?;
+        let resuming = self.m.emit(op::LOAD, &Type::Bool, &[way.resuming]);
         let run = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[resuming]);
         Some(self.when(run))
     }
@@ -193,11 +202,11 @@ impl Tx<'_> {
     /// while the thread is on its way, it is entered only when the
     /// thread's loop is one of these.
     pub(super) fn enter_on_way(&mut self, lo: u32, hi: u32) -> Option<Id> {
-        let r = self.ks.resume?;
+        let way = self.ks.resume?.way?;
         let b = Type::Bool;
-        let resuming = self.m.emit(op::LOAD, &b, &[r.resuming]);
+        let resuming = self.m.emit(op::LOAD, &b, &[way.resuming]);
         let not = self.m.emit(op::LOGICAL_NOT, &b, &[resuming]);
-        let target = self.m.emit(op::LOAD, &u32_type(), &[r.target]);
+        let target = self.m.emit(op::LOAD, &u32_type(), &[way.target]);
         let lo = self.m.constant_u32(lo);
         let hi = self.m.constant_u32(hi);
         let above = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[target, lo]);
@@ -233,10 +242,13 @@ impl Tx<'_> {
         let Some(r) = self.ks.resume else {
             return;
         };
+        let Some(way) = r.way else {
+            return;
+        };
         let b = Type::Bool;
         let u = u32_type();
-        let resuming = self.m.emit(op::LOAD, &b, &[r.resuming]);
-        let target = self.m.emit(op::LOAD, &u, &[r.target]);
+        let resuming = self.m.emit(op::LOAD, &b, &[way.resuming]);
+        let target = self.m.emit(op::LOAD, &u, &[way.target]);
         let kc = self.m.constant_u32(k);
         let is = self.m.emit(op::I_EQUAL, &b, &[target, kc]);
         let here = self.m.emit(op::LOGICAL_AND, &b, &[resuming, is]);
@@ -256,7 +268,7 @@ impl Tx<'_> {
         let yes = self.m.constant_bool(true);
         self.m.emit_void(op::STORE, &[exec, yes]);
         let no = self.m.constant_bool(false);
-        self.m.emit_void(op::STORE, &[r.resuming, no]);
+        self.m.emit_void(op::STORE, &[way.resuming, no]);
         self.close(merge);
         self.known.clear();
     }

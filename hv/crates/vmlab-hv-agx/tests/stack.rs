@@ -141,7 +141,7 @@ impl DeviceMemory for Paged {
             return Some(entry(a, DEVICE));
         }
         if (TABLE..TABLE + 8 * (TABLE_TOP + TABLE_SECOND)).contains(&a)
-            || (ZERO..ZERO + 8).contains(&a)
+            || (ZERO..ZERO + 16).contains(&a)
         {
             return Some(0);
         }

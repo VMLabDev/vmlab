@@ -68,6 +68,8 @@ pub struct Boot {
     pub gpu: Result<(), String>,
     /// The available memory in bytes, `None` when the host does not say.
     pub memory: Option<u64>,
+    /// The host configuration has `apple { pmp_clpc_name }`.
+    pub pmp_name: bool,
 }
 
 impl Boot {
@@ -82,6 +84,7 @@ impl Boot {
                 gpu_ram::ask(binary, plan)
             }),
             memory: crate::config::host::available_memory(&meminfo),
+            pmp_name: host.apple.pmp_clpc_name.is_some(),
         }
     }
 }
@@ -158,6 +161,14 @@ impl Host {
                     MEMORY / GIB
                 ));
             }
+            // TB11, by the boots of `reports/card-3008.md`.
+            if !boot.pmp_name {
+                warnings.push(
+                    "the host configuration has no `host.apple.pmp_clpc_name`: macOS then uses \
+                     four of its eight CPUs, so the build is slower and may need more tries"
+                        .into(),
+                );
+            }
         }
         let needed = match self.boot {
             Some(_) => SPACE_WITH_BOOT,
@@ -229,8 +240,8 @@ mod tests {
     }
 
     /// TS3: too little space is refused with both sizes and the folder, the
-    /// store only where it is on another file system. Little memory is one
-    /// warning, and a build without a boot asks for neither GPU nor memory.
+    /// store only where it is on another file system. Little memory and a
+    /// missing name of the PMP (TB11) are one warning each, and a build without a boot asks for neither GPU nor memory.
     #[test]
     fn little_space_is_refused_and_little_memory_is_warned_about() {
         let space = |path: &str, gb: u64| Space {
@@ -241,6 +252,7 @@ mod tests {
             Some(Boot {
                 gpu,
                 memory: Some(gib * GIB),
+                pmp_name: true,
             })
         };
         let check = |boot, work, store: Option<u64>| {
@@ -257,6 +269,14 @@ mod tests {
         let warned = check(boot(Ok(()), 19), 60, None).unwrap();
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(warned[0].contains("19 GiB of memory"), "{warned:?}");
+
+        let unnamed = Boot {
+            pmp_name: false,
+            ..boot(Ok(()), 20).unwrap()
+        };
+        let warned = check(Some(unnamed), 60, None).unwrap();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("pmp_clpc_name"), "{warned:?}");
 
         let err = check(boot(Err("no GPU".into()), 64), 500, None).unwrap_err();
         assert!(err.contains("cannot draw: no GPU"), "{err}");
