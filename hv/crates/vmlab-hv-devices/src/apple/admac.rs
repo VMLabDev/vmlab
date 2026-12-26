@@ -5,9 +5,7 @@
 //! places it.
 //!
 //! This is the first `reg` range of the node. In the tree of macOS the node
-//! has a second one of 8 bytes, which no public source describes. It is not
-//! modelled, and the clock check of the driver of macOS still fails
-//! (`reports/card-3283.md` of that phase).
+//! has a second one of 8 bytes, a clock: [`super::admac_clock`].
 //!
 //! Sources, read for facts, nothing copied: Linux's `apple-admac.c` and the
 //! node `dma-controller@238200000` of `t8103.dtsi` (Asahi Linux), m1n1's
@@ -27,6 +25,11 @@
 //! - The engine has four interrupt outputs with a status and a mask for each
 //!   channel. The T8103 wires the output [`OUTPUT`].
 //! - The counter runs at 24 MHz and its top bit is always set.
+//!
+//! What we measured with macOS 13.5 (card #3335), and no source says:
+//!
+//! - After it stops a channel, the driver reads the control register of the
+//!   channel until [`CONTROL_STOPPED`] is set, for 5 seconds at most.
 //!
 //! What the model decides, because no source says it:
 //!
@@ -107,6 +110,9 @@ pub const RX_REPORT: u64 = 0x1_4100;
 
 pub const CONTROL_RESET_RINGS: u32 = 1 << 0;
 pub const CONTROL_CLEAR_COUNTS: u32 = 1 << 1;
+/// Only reads: the channel does not run. That it is set in a channel that
+/// never ran, and at once after a stop, is ours.
+pub const CONTROL_STOPPED: u32 = 1 << 16;
 
 pub const STATUS_DONE: u32 = 1 << 0;
 pub const STATUS_DESCRIPTORS_EMPTY: u32 = 1 << 4;
@@ -647,7 +653,8 @@ impl Admac {
         };
         let output = (offset / 4) as usize % OUTPUTS;
         match offset % CHANNEL_STRIDE {
-            CHANNEL_CONTROL => channel.control,
+            CHANNEL_CONTROL if channel.running => channel.control & !CONTROL_STOPPED,
+            CHANNEL_CONTROL => channel.control | CONTROL_STOPPED,
             STATUS..MASK => channel.status(output),
             MASK..0x30 => channel.mask[output],
             BUS_WIDTH => channel.bus_width,
