@@ -1183,6 +1183,12 @@ fn audio_microphone_defaults_to_off() {
     );
 }
 
+/// The sound card of the Apple M1 machine (card #3429).
+#[test]
+fn the_usb_sound_device_has_its_name_on_the_wire() {
+    wire(&AudioDevice::Usb, "\"usb\"");
+}
+
 #[test]
 fn audio_section_rejects_unknown_fields() {
     let json =

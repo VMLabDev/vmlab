@@ -371,8 +371,9 @@ fn vm_refusals(
             .any(|m| m.kind == crate::config::model::MediaKind::Floppy);
     if let Some(board) = vm.board.or(hardware.and_then(|h| h.board)) {
         board_refusals(vm, board, arch.as_deref(), &mut why);
-        if let Some(h) = hardware {
-            board_hardware_refusals(name, board, h, &mut why);
+        match hardware {
+            Some(h) => board_hardware_refusals(name, board, h, &mut why),
+            None => board_declared_audio_refusal(vm, board, &mut why),
         }
         return why;
     }
@@ -409,17 +410,14 @@ fn vm_refusals(
 
 /// What a board VM declares that its board does not have (phase raspi RV1):
 /// the board decides the machine, so it takes one disk, its SD card, one
-/// NIC, the board's own, no CD-ROM or floppy, no `gpu {}`, no audio, no USB
-/// passthrough, no TPM and no firmware settings. A board vmlab-hv does not
-/// model yet is named with the card that brings it.
+/// NIC, the board's own, no CD-ROM or floppy, no `gpu {}`, no USB
+/// passthrough, no TPM and no firmware settings. Audio is
+/// [`board_audio_refusal`]'s. A board vmlab-hv does not model yet is named
+/// with the card that brings it.
 fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: &mut Vec<String>) {
     let name = &vm.name;
-    let b = board.as_str();
-    let phase = board.phase();
     let mut refuse = |what: &str, fix: &str| {
-        why.push(format!(
-            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it ({phase}); {fix}"
-        ));
+        why.push(board_refusal(name, board, what, fix));
     };
     if let Some(arch) = arch.filter(|a| *a != "aarch64") {
         refuse(
@@ -455,9 +453,6 @@ fn board_refusals(vm: &Vm, board: super::model::Board, arch: Option<&str>, why: 
     }
     if let Some(gpu) = &vm.gpu {
         board_gpu_refusal(board, gpu.mode, &mut refuse);
-    }
-    if vm.audio || vm.microphone {
-        refuse("a sound card", "remove `audio` and `microphone`");
     }
     if vm.usb == Some(true) {
         refuse("USB passthrough", "remove `usb`");
@@ -521,11 +516,8 @@ fn board_hardware_refusals(
 ) {
     use crate::profiles::AgentTransport;
     let b = board.as_str();
-    let phase = board.phase();
     let mut refuse = |what: &str, fix: &str| {
-        why.push(format!(
-            "vm \"{name}\": {what} — a board = \"{b}\" machine does not have it ({phase}); {fix}"
-        ));
+        why.push(board_refusal(name, board, what, fix));
     };
     let sizes = board.ram_sizes();
     if !sizes.contains(&h.memory) {
@@ -567,6 +559,68 @@ fn board_hardware_refusals(
     if h.cpu_model.is_some() {
         refuse("a `cpu_model`", "remove it");
     }
+    board_audio_refusal(
+        board,
+        h.profile.as_deref(),
+        h.audio,
+        h.microphone,
+        &mut refuse,
+    );
+}
+
+/// A board VM's `audio` and `microphone` (card #3429): macOS on the Apple M1
+/// machine has a USB sound device, which plays only. Linux on that machine
+/// and every Raspberry Pi have no sound card.
+fn board_audio_refusal(
+    board: super::model::Board,
+    profile: Option<&str>,
+    audio: bool,
+    microphone: bool,
+    refuse: &mut impl FnMut(&str, &str),
+) {
+    if super::model::is_macos_m1(Some(board), profile) {
+        if microphone {
+            refuse(
+                "a microphone",
+                "its USB sound device plays only; remove `microphone`",
+            );
+        }
+    } else if audio || microphone {
+        let fix = "remove `audio` and `microphone`";
+        if board.is_apple() {
+            refuse(
+                "a sound card without macOS",
+                &format!("only the `macos-m1` profile has one there; {fix}"),
+            );
+        } else {
+            refuse("a sound card", fix);
+        }
+    }
+}
+
+/// [`board_audio_refusal`] where the resolved hardware is not at hand. An
+/// Apple M1 VM that leaves its profile to its template is not refused here:
+/// the template can be macOS. The lab daemon has the hardware.
+fn board_declared_audio_refusal(vm: &Vm, board: super::model::Board, why: &mut Vec<String>) {
+    if board.is_apple() && vm.profile.is_none() {
+        return;
+    }
+    board_audio_refusal(
+        board,
+        vm.profile.as_deref(),
+        vm.audio,
+        vm.microphone,
+        &mut |what, fix| why.push(board_refusal(&vm.name, board, what, fix)),
+    );
+}
+
+/// The words of a refusal of something that a board does not have.
+fn board_refusal(name: &str, board: super::model::Board, what: &str, fix: &str) -> String {
+    format!(
+        "vm \"{name}\": {what} — a board = \"{}\" machine does not have it ({}); {fix}",
+        board.as_str(),
+        board.phase()
+    )
 }
 
 /// A board VM's `gpu {}`: the Apple M1 machine has its own GPU, `mode =

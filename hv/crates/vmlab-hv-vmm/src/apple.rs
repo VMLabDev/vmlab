@@ -253,12 +253,14 @@ use vmlab_hv_devices::apple::spi::{self, SpiController};
 use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
+use vmlab_hv_devices::audio::HostAudio;
 use vmlab_hv_devices::nic::tg3::Tg3;
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
 use vmlab_hv_devices::usb::{
-    Hub, Keyboard, PciIdentity, TABLET_PORT, TYPE_C_USB2_PORT, Tablet, UsbDevice, XhciController,
+    Hub, Keyboard, PciIdentity, TABLET_PORT, TYPE_C_USB2_PORT, Tablet, UsbAudio, UsbDevice,
+    XhciController,
 };
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
@@ -271,7 +273,7 @@ use vmlab_hv_firmware::apple::boot_set;
 use vmlab_hv_firmware::apple::macho;
 use vmlab_hv_proto::control::ErrorCode;
 use vmlab_hv_proto::machine::{
-    Accel, AppleBoard, Arch, Boot, ComPort, DiskBus, DisplayDevice, GpuMode, Machine,
+    Accel, AppleBoard, Arch, AudioDevice, Boot, ComPort, DiskBus, DisplayDevice, GpuMode, Machine,
     MachineDescription, Nic, NicAttachment, NicModel, PciAddress, RenderDevice,
 };
 use vmlab_hv_tcg_aarch64::State;
@@ -1535,6 +1537,8 @@ pub const TABLET_HUB_PORT: u8 = 2;
 /// port of a type C port under a macOS kernel with the input devices
 /// (MC7d, Y19). Such an adapter stays in: `device_del` does not find it.
 pub const ADAPTER_HUB_PORT: u8 = 3;
+/// The hub's port of the USB sound device (card #3429).
+pub const AUDIO_HUB_PORT: u8 = 4;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -2002,7 +2006,6 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     let unsupported = [
         (!desc.shares.is_empty(), "shares"),
         (desc.balloon.is_some(), "balloon"),
-        (desc.audio.is_some(), "audio"),
         (desc.usb.is_some(), "usb"),
         (desc.ahci_pci.is_some(), "ahci_pci"),
         (!desc.vfio.is_empty(), "vfio"),
@@ -2025,6 +2028,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     // The callbacks the DCP leads with (phase macos-m1, card YC2 of MC16).
     Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?;
     validate_display(desc)?;
+    validate_audio(desc)?;
     // The endpoints of the DCP beside its four (phase macos-m1, card YC4):
     // each at most once.
     let mut listed = std::collections::BTreeSet::new();
@@ -2194,6 +2198,33 @@ fn validate_display(desc: &MachineDescription) -> Result<(), VmmError> {
     Ok(())
 }
 
+/// The sound card (card #3429): the USB sound device behind the hub of the
+/// input devices, under macOS alone. Its tests are with the driver of macOS,
+/// and it has an output and no input.
+fn validate_audio(desc: &MachineDescription) -> Result<(), VmmError> {
+    let Some(audio) = &desc.audio else {
+        return Ok(());
+    };
+    if !matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        return Err(invalid(
+            "`audio` is a part of the Apple M1 machine only when it boots a macOS kernel \
+             collection",
+        ));
+    }
+    if audio.device != AudioDevice::Usb || audio.pci.is_some() {
+        return Err(invalid(
+            "the sound card of an apple machine is `usb`, behind the hub in type C port 0, with \
+             no pci",
+        ));
+    }
+    if audio.microphone {
+        return Err(invalid(
+            "the USB sound device of an apple machine has no microphone: it plays only",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `nic` is a USB network adapter (card Z14, N20): the function of
 /// the LAN7800 or of the LAN9514, which phase raspi built.
 fn is_usb_nic(nic: &Nic) -> bool {
@@ -2222,17 +2253,17 @@ fn ethernet_nic(desc: &MachineDescription) -> Option<&Nic> {
 ///
 /// Under a macOS kernel collection it says what the port holds (phase
 /// macos-m1, MC7d): the USB network adapter of the description or, on
-/// port 0, the hub of the USB keyboard and the tablet. The type C driver
-/// of macOS takes a connection that the controller reports as a USB
-/// device to wait for, and gives the wait up 10 seconds later when none
-/// arrives at a root port. A real controller reports no plug for an empty
-/// port.
+/// port 0, the hub of the USB keyboard, the tablet and the sound device.
+/// The type C driver of macOS takes a connection that the controller
+/// reports as a USB device to wait for, and gives the wait up 10 seconds
+/// later when none arrives at a root port. A real controller reports no
+/// plug for an empty port.
 fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
     if !matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
         return true;
     }
     usb_nics(desc).nth(port).is_some()
-        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some()))
+        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some() || desc.audio.is_some()))
 }
 
 /// The type C port with a USB host on its cable (phase macos-m1 MC6p, card
@@ -4559,7 +4590,8 @@ fn usb_port(
     let roots = RootPorts::of(macos);
     // Under a macOS kernel the controller has one USB 2 root port: an
     // adapter beside the input devices is behind their hub.
-    let behind_hub = roots.adapter == roots.hub && (input.keyboard || input.tablet);
+    let has_hub = input.keyboard || input.tablet || input.audio.is_some();
+    let behind_hub = roots.adapter == roots.hub && has_hub;
     let mut hub_adapter: Option<Box<dyn UsbDevice>> = None;
     let mut adapter_root_port = None;
     if let Some(nic) = adapter {
@@ -4591,7 +4623,7 @@ fn usb_port(
             nic.mac
         );
     }
-    if input.keyboard || input.tablet {
+    if has_hub {
         // A generic USB 2.0 hub, the one that phase raspi plugs into the
         // boards without a hub of their own (Q4 of that phase).
         let mut hub = Hub::new(crate::raspi::USB2514_HUB);
@@ -4601,7 +4633,7 @@ fn usb_port(
                 Box::new(
                     // macOS sets an idle rate, and each report costs the
                     // emulated guest milliseconds (card #2923).
-                    Keyboard::new(input_serial(port, 68284, KEYBOARD_HUB_PORT)).quiet_at_rest(),
+                    Keyboard::new(input_serial(port, "68284", KEYBOARD_HUB_PORT)).quiet_at_rest(),
                 ),
             )
             .map_err(unavailable("xhci"))?;
@@ -4610,13 +4642,23 @@ fn usb_port(
         if input.tablet {
             hub.attach(
                 TABLET_HUB_PORT,
-                Box::new(Tablet::new(input_serial(port, 28754, TABLET_HUB_PORT))),
+                Box::new(Tablet::new(input_serial(port, "28754", TABLET_HUB_PORT))),
             )
             .map_err(unavailable("xhci"))?;
             log::info!("apple: the USB tablet behind the hub in type C port {port}");
         }
         if let Some(function) = hub_adapter.take() {
             hub.attach(ADAPTER_HUB_PORT, function)
+                .map_err(unavailable("xhci"))?;
+        }
+        if let Some(host) = input.audio {
+            log::info!(
+                "apple: the USB sound device behind the hub in type C port {port}, to the {} \
+                 backend",
+                host.name()
+            );
+            let serial = input_serial(port, "audio", AUDIO_HUB_PORT);
+            hub.attach(AUDIO_HUB_PORT, Box::new(UsbAudio::new(serial, host)))
                 .map_err(unavailable("xhci"))?;
         }
         xhci.attach(roots.hub, Box::new(hub))
@@ -4650,17 +4692,20 @@ fn usb_port(
     })
 }
 
-/// The USB input devices of a type C port (card Z17, N19).
-#[derive(Clone, Copy, Debug, Default)]
+/// The devices behind the hub of a type C port: the USB input devices (card
+/// Z17, N19), and the sound device with the host backend that it plays into
+/// (card #3429).
+#[derive(Clone, Default)]
 struct UsbInput {
     keyboard: bool,
     tablet: bool,
+    audio: Option<Arc<dyn HostAudio>>,
 }
 
-/// The serial number of a USB input device, in the form of the input
+/// The serial number of a USB device behind the hub, in the form of the input
 /// devices of the other machines (`builder::hid_serial`): their prefix, the
 /// type C port, the hub's root port and the device's port on the hub.
-fn input_serial(port: usize, prefix: u32, hub_port: u8) -> String {
+fn input_serial(port: usize, prefix: &str, hub_port: u8) -> String {
     format!("{prefix}-apple-typec{port}-{INPUT_HUB_ROOT_PORT}.{hub_port}")
 }
 
@@ -5036,6 +5081,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             UsbInput {
                 keyboard: desc.usb_keyboard,
                 tablet: desc.tablet.is_some(),
+                audio: desc.audio.as_ref().map(crate::audio::host),
             }
         } else {
             UsbInput::default()
