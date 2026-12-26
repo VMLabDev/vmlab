@@ -172,7 +172,13 @@ pub fn fetch(url: &str) -> Result<Vec<u8>> {
             answer.status() == reqwest::StatusCode::OK,
             "the server answered {}{}, and the build follows no redirect",
             answer.status(),
-            moved_to(url, answer.headers().get("location").and_then(|l| l.to_str().ok()))
+            moved_to(
+                url,
+                answer
+                    .headers()
+                    .get("location")
+                    .and_then(|l| l.to_str().ok())
+            )
         );
         let mut body = Vec::new();
         let mut stream = answer.bytes_stream();
