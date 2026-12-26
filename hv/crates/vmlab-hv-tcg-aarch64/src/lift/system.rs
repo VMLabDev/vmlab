@@ -134,8 +134,19 @@ pub fn barrier(b: &mut Builder, record: Record, f: &CRmSystemI) -> Lifted {
 /// The names of S1's barrier options give the two fields: CRm<1:0> is the
 /// kind (1 `LD`, 2 `ST`, 3 both, as in `ishld`, `ishst`, `ish`) and CRm<3:2>
 /// the domain (0 `OSH`, 1 `NSH`, 2 `ISH`, 3 the full system, `SY`). A
-/// load-only or a store-only kind orders no store before a load, and the
-/// non-shareable domain is this CPU alone, which program order serves.
+/// load-only kind orders no store before a load, and for the kind of both
+/// the non-shareable domain is taken as this CPU alone, which program order
+/// serves.
+///
+/// The store-only kind differs between the two (card #3410; the sections are
+/// of the Arm Architecture Reference Manual, DDI 0487 issue N.a). `DMB ST`
+/// orders a store before later stores only (B2.3.7, "Barrier-ordered-before"),
+/// which an x86 host does by itself, so it stays free. `DSB ST` orders it
+/// before every later access, loads too (B2.3.7, "DSB-ordered-before"), as no
+/// later instruction does any part of its work until the `DSB` completes
+/// (B2.6.9). `OSHST`, `NSHST` and `ISHST` behave as `ST` (C6.2.152), so the
+/// domain does not count.
+///
 /// `DSB #0` and `DSB #4` are `SSBB` and `PSSBB` in S1, barriers of
 /// speculation that this core, which does not speculate, need not fence.
 /// The other options of kind 0 have no name in S1: they take the fence,
@@ -145,6 +156,7 @@ pub fn orders_store_load(record: Record, crm: u32) -> bool {
     match (record, kind) {
         (Record::DSB, 0) => domain >= 2,
         (Record::DMB, 0) => true,
+        (Record::DSB, 2) => true,
         (Record::DMB | Record::DSB, 3) => domain != 1,
         _ => false,
     }
@@ -378,7 +390,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host() {
+    fn only_the_barriers_that_order_a_store_before_a_load_fence_the_host() {
         // CRm: OSH 0x3, NSH 0x7, ISH 0xb, SY 0xf; LD and ST below each.
         let fenced = |record| {
             (0..16)
@@ -386,7 +398,11 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(fenced(Record::DMB), [0x0, 0x3, 0x4, 0x8, 0xb, 0xc, 0xf]);
-        assert_eq!(fenced(Record::DSB), [0x3, 0x8, 0xb, 0xc, 0xf]);
+        // Every store-only `DSB` (0x2, 0x6, 0xa, 0xe) and no store-only `DMB`.
+        assert_eq!(
+            fenced(Record::DSB),
+            [0x2, 0x3, 0x6, 0x8, 0xa, 0xb, 0xc, 0xe, 0xf]
+        );
         assert!(!orders_store_load(Record::ISB, 0xf));
         assert!(!orders_store_load(Record::CLREX, 0xf));
     }
