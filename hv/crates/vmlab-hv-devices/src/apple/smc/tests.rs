@@ -190,7 +190,7 @@ fn linux_boots_the_smc_from_its_wake_and_reads_the_key_count() {
     assert!(rig.poll().is_empty(), "a parked SMC says nothing");
     rig.boot();
     let count = rig.read_key(b"#KEY", 4).unwrap();
-    assert_eq!(u32::from_be_bytes(count.try_into().unwrap()), 33);
+    assert_eq!(u32::from_be_bytes(count.try_into().unwrap()), 36);
     // Notifications on, as the probe turns them on.
     assert_eq!(rig.write_key(b"NTAP", &[1]), 0);
     assert_eq!(rig.read_key(b"NTAP", 1).unwrap(), vec![1]);
@@ -303,15 +303,15 @@ fn the_client_of_macos_boots_the_smc_and_restarts_the_machine() {
 fn the_keys_come_by_index_in_the_order_of_their_numbers() {
     let mut rig = rig();
     rig.boot();
-    let names: Vec<[u8; 4]> = (0..33).map(|n| rig.key_by_index(n)).collect();
+    let names: Vec<[u8; 4]> = (0..36).map(|n| rig.key_by_index(n)).collect();
     assert_eq!(&names[0], b"#KEY");
     assert!(names.windows(2).all(|pair| key(&pair[0]) < key(&pair[1])));
-    assert_eq!(&names[16], b"gP00", "the GPIOs come after every other key");
-    assert_eq!(&names[31], b"gP0f");
+    assert_eq!(&names[19], b"gP00", "the GPIOs come after every other key");
+    assert_eq!(&names[34], b"gP0f");
     // gpio-macsmc's valid mask walks up to #KEY indices from gP00 on, and stops at
     // the first key after gPff.
-    assert!(key(&names[32]) > key(b"gPff"));
-    let (result, ..) = rig.command(MSG_GET_KEY_BY_INDEX, 33, 0, 0);
+    assert!(key(&names[35]) > key(b"gPff"));
+    let (result, ..) = rig.command(MSG_GET_KEY_BY_INDEX, 36, 0, 0);
     assert_eq!(result, RESULT_ERROR);
 }
 
@@ -405,6 +405,27 @@ fn the_sensors_have_their_types_and_float_values() {
     assert_eq!(result, RESULT_ERROR, "a key it lacks");
     assert_eq!(rig.write_key(b"TW0P", &[0; 4]), RESULT_ERROR, "read-only");
     assert_eq!(rig.read_key(b"NOPE", 4), Err(RESULT_ERROR));
+}
+
+/// G1863 (card #3408): the messages of the 27.3.1 kernel on this model, in
+/// their order: the count of the measuring channels, the description of
+/// each, the info of the key that the description names, and its value.
+#[test]
+fn a_measuring_channel_names_the_key_of_its_value() {
+    let mut rig = rig();
+    rig.boot();
+    let count = u32::from_le_bytes(rig.read_key(b"aDC#", 4).unwrap().try_into().unwrap());
+    assert_eq!(count, 1);
+    let named = rig.rw_key(b"aDC?", 0).unwrap();
+    assert_eq!(named, key(b"TP8d"));
+    let (result, ..) = rig.command(MSG_GET_KEY_INFO, named, 0, 0);
+    assert_eq!(result, 0);
+    assert_eq!(&rig.sram.read(SHMEM, 6), b"\x08ioft\x80");
+    let value = u64::from_le_bytes(rig.read_key(b"TP8d", 8).unwrap().try_into().unwrap());
+    assert_eq!(value >> 16, 35, "degrees, with 16 bits after the point");
+    // A channel past the count, and a write alone.
+    assert_eq!(rig.rw_key(b"aDC?", count), Err(RESULT_ERROR));
+    assert_eq!(rig.write_key(b"aDC?", &[0; 4]), RESULT_ERROR);
 }
 
 #[test]

@@ -1811,6 +1811,18 @@ const TYPE_C_PCIE_REASON: &str = "the machine has nothing behind the PCIe hosts 
      them for DARTs of 16 streams and panics on the 64 of the tree, and the driver of the \
      ports takes no other count (G1463)";
 
+/// The reason of the two rows of the DMA blocks of those hosts (G1862, card
+/// #3408).
+const TYPE_C_PIODMA_REASON: &str = "the PCIe host of a type C port that this DMA block serves \
+     and the DART of both are taken out for G1463, and the driver of the block waits without \
+     end for the mapper below that DART, holding the registry busy (G1862)";
+
+/// The reason of the two rows of the DisplayPort audio nodes (G1862, card
+/// #3408).
+const DP_AUDIO_NODE_REASON: &str = "the machine has no model of the SIO coprocessor, whose DMA \
+     controller the driver of the DisplayPort audio of macOS 27 waits for without end, holding \
+     the registry busy (G1862). The nodes of the display coprocessors name it no more (MS6b)";
+
 /// The reason of the row of the CPUs that the machine lacks (MS5f, card
 /// #2886, S36 of `MS5-REPORT.md`).
 const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, and starts \
@@ -1873,7 +1885,12 @@ const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, 
 ///
 /// The rows of [`When::Monitored`] are G1463 of card #3258: the PCIe hosts
 /// of the two type C ports and their DARTs go on a boot under the monitors.
-/// The 13.5 kernel keeps the four, with the fills of V3y.
+/// The 13.5 kernel keeps the four, with the fills of V3y. Four more go there
+/// for G1862 of card #3408: the watchdog of macOS 27.3.1 panics when the
+/// registry is busy for 60 s, and the DMA block of each of those two hosts
+/// and both nodes of the DisplayPort audio held it. Each node names a parent
+/// that the tree in memory does not have (`iommu-parent`), or whose driver
+/// this machine cannot start (`dma-parent`).
 ///
 /// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
 /// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
@@ -2018,6 +2035,34 @@ pub const REMOVALS: &[Removal] = &[
         node: "dart-apciec1",
         properties: &[],
         reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec0-piodma",
+        properties: &[],
+        reason: TYPE_C_PIODMA_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec1-piodma",
+        properties: &[],
+        reason: TYPE_C_PIODMA_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dp-audio0",
+        properties: &[],
+        reason: DP_AUDIO_NODE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dp-audio1",
+        properties: &[],
+        reason: DP_AUDIO_NODE_REASON,
         when: When::Monitored,
     },
     Removal {
