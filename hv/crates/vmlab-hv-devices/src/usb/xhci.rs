@@ -44,6 +44,10 @@ const PBA: usize = 0x3800;
 /// 5.4.2).
 const CMD_SAVE: u32 = 1 << 8;
 const CMD_RESTORE: u32 = 1 << 9;
+/// Enable Wrap Event of the command register (xHCI 5.4.1).
+const CMD_WRAP_EVENT: u32 = 1 << 10;
+/// The bits of the microframe index that MFINDEX shows (xHCI 5.5.1).
+const MFINDEX_BITS: u32 = 14;
 const STS_RESTORE_ERROR: u32 = 1 << 10;
 const SUCCESS: u32 = 1;
 const BABBLE: u32 = 3;
@@ -221,6 +225,8 @@ struct ControllerState {
     command_running: bool,
     slots: Vec<Slot>,
     mfindex: u32,
+    /// How often MFINDEX had wrapped at the last poll.
+    wraps: u32,
     interrupters: Vec<Interrupter>,
     /// What Controller Save State kept, for each interrupter.
     saved: Option<Vec<EventPlace>>,
@@ -517,6 +523,7 @@ impl XhciController {
             command_running: false,
             slots: vec![Slot::default(); SLOTS + 1],
             mfindex: 0,
+            wraps: 0,
             interrupters: vec![Interrupter::default(); INTERRUPTERS],
             saved: None,
         };
@@ -989,6 +996,7 @@ impl XhciController {
             }
         }
         self.interrupter = 0;
+        self.report_wrap();
         self.reads = POLL_READS;
         if self.state.command_running && self.commands().is_err() {
             self.dma_error();
@@ -1779,9 +1787,33 @@ impl XhciController {
         });
         self.interrupter = previous;
     }
+    /// Tell a guest that asked for it that MFINDEX went back to 0, which it
+    /// does each 2.048 s (xHCI 4.14.2). A guest that counts frames from the
+    /// register alone cannot see it: macOS ends the stream of a sound
+    /// device there (card #3409, stop G1890). After a long pause of the
+    /// machine one event stands for all the wraps that nobody saw.
+    fn report_wrap(&mut self) {
+        let wraps = self.microframes() >> MFINDEX_BITS;
+        if wraps == self.state.wraps {
+            return;
+        }
+        self.state.wraps = wraps;
+        if self.get(CMD) & CMD_WRAP_EVENT != 0 {
+            self.event(Trb {
+                parameter: 0,
+                status: SUCCESS << 24,
+                control: 39 << 10,
+            });
+        }
+    }
+    /// Let `count` microframes pass.
+    #[cfg(test)]
+    pub(super) fn pass_microframes(&mut self, count: u32) {
+        self.state.mfindex = self.state.mfindex.wrapping_add(count);
+    }
     /// The microframe index of the guest's MFINDEX register.
     fn microframe(&self) -> u32 {
-        self.microframes() & 0x3fff
+        self.microframes() & ((1 << MFINDEX_BITS) - 1)
     }
     /// The same count, which does not wrap each two seconds.
     fn microframes(&self) -> u32 {

@@ -389,6 +389,38 @@ fn a_packet_that_names_its_frame_waits_for_it_and_a_late_one_is_missed() {
     assert_eq!(played(&server), [9, 9]);
 }
 
+/// MFINDEX has 14 bits. A guest that enables the event of its wrap gets one
+/// for each, and the packets go on over it.
+#[test]
+fn the_wrap_of_the_frame_index_is_an_event_for_a_guest_that_asks() {
+    let server = Server::default();
+    let mut d = playing(&server);
+    d.hc.pass_microframes(1 << 14);
+    d.hc.poll();
+    let none = Trb::read(&d.mem, d.event).unwrap();
+    assert_eq!(none.control & 1, 0, "nobody asked");
+    // Run, interrupts and Enable Wrap Event.
+    d.write(0x40, 5 | 1 << 10);
+    let left = 0x4000 - d.read(0x1000);
+    d.hc.pass_microframes(left - 400);
+    packets(&mut d, 100, SIA);
+    let mut wraps = 0;
+    for _ in 0..101 {
+        let kind = loop {
+            let event = Trb::read(&d.mem, d.event).unwrap();
+            if event.control & 1 != 0 {
+                break event.kind();
+            }
+            std::thread::sleep(Duration::from_micros(200));
+            d.hc.poll();
+        };
+        assert_eq!(d.event(kind).status, 1 << 24);
+        wraps += usize::from(kind == 39);
+    }
+    assert_eq!(wraps, 1);
+    assert_eq!(played(&server).len(), 100);
+}
+
 #[test]
 fn a_packet_in_pieces_arrives_whole() {
     let server = Server::default();
