@@ -275,6 +275,7 @@ pub(crate) mod tests {
 
     /// A made-up build manifest: each identity by its device class and its
     /// files, a key with a path and a digest.
+    #[allow(clippy::type_complexity)]
     pub(crate) fn made_up(identities: &[(&str, Vec<(&str, &str, Vec<u8>)>)]) -> String {
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD \
