@@ -38,7 +38,8 @@ name. No template build takes it yet.
 
 The system image and the OS cryptex in the restore image of 27.3.1 are Apple
 Encrypted Archives. The disk composer (`src/template/archive_key.rs`) makes one
-HTTPS request to Apple's public key server for the key of each, with no account
+HTTPS request to Apple's public key server for the key of each, follows its
+redirect to a download server of Apple, with no account
 and nothing about the machine, and keeps the key in `keys` beside the restore
 image (the folder has the mode 700, a key 600). A later build reads it from
 there. A key is an Apple file under rule C2: it never leaves this directory.

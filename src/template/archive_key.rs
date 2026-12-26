@@ -6,8 +6,8 @@
 //! data that is not encrypted, a key file on a public server of Apple and
 //! the archive's own key, wrapped for that key file. The build makes one
 //! request for the key file of each image that it needs, by HTTPS, and
-//! unwraps the key itself. The server may send it on to another host of
-//! apple.com ([`fetch`]).
+//! unwraps the key itself. The server sends it on to a download server of
+//! Apple ([`fetch`]).
 //!
 //! The request is a GET of the address in the archive with no account, no
 //! cookie, no name of a program and nothing about the machine. The key of
@@ -158,11 +158,14 @@ fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+/// The domains whose hosts a redirect may lead to: the key server sends a
+/// request on to Apple's download servers.
+const DOMAINS: [&str; 2] = ["apple.com", "cdn-apple.com"];
 /// The most redirects that are followed for one key file.
 const MAX_REDIRECTS: usize = 5;
 
 /// Get the key file at `url` with one GET and no retry. A redirect is
-/// followed to an https address on a host of apple.com and to no other
+/// followed to an https address on a host of [`DOMAINS`] and to no other
 /// ([`next_address`]). `log` gets the host and the status of each answer,
 /// and nothing of the address or the answer beside them.
 pub fn fetch(url: &str, log: &dyn Fn(String)) -> Result<Vec<u8>> {
@@ -227,22 +230,27 @@ fn fetch_through(
 }
 
 /// The address that the `location` of an answer from `at` names, refused
-/// unless it is an https one on a host of apple.com. The words name its
+/// unless it is an https one on a host of [`DOMAINS`]. The words name its
 /// scheme and host only.
 fn next_address(at: &reqwest::Url, location: Option<&str>) -> Result<reqwest::Url> {
     let to = location
         .and_then(|l| at.join(l).ok())
         .context("a redirect without an address")?;
     let host = to.host_str().unwrap_or("?");
+    let ours = |domain: &str| {
+        host.strip_suffix(domain)
+            .is_some_and(|h| h.is_empty() || h.ends_with('.'))
+    };
     ensure!(
         to.scheme() == "https"
-            && (host == "apple.com" || host.ends_with(".apple.com"))
+            && DOMAINS.into_iter().any(ours)
             && to.port().is_none()
             && to.username().is_empty()
             && to.password().is_none(),
-        "a redirect to {}://{host} is refused: only an https address on a host of apple.com is \
+        "a redirect to {}://{host} is refused: only an https address on a host of {} is \
          followed",
-        to.scheme()
+        to.scheme(),
+        DOMAINS.join(" or ")
     );
     Ok(to)
 }
@@ -541,10 +549,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_redirect_is_followed_on_https_hosts_of_apple_only() {
+    fn a_redirect_is_followed_to_https_hosts_of_apple_only() {
         let (got, asked, log) = ask(&[
             (301, "https://a.b.apple.com/other"),
             (302, "/third"),
+            (301, "https://x.cdn-apple.com/fourth"),
             (200, "body"),
         ]);
         assert_eq!(got.unwrap(), b"body");
@@ -554,7 +563,8 @@ pub(crate) mod tests {
             [
                 "get /fcs-keys/made-up http/1.1",
                 "get /other http/1.1",
-                "get /third http/1.1"
+                "get /third http/1.1",
+                "get /fourth http/1.1"
             ]
         );
         for a in &asked {
@@ -562,7 +572,7 @@ pub(crate) mod tests {
                 assert!(!a.contains(header), "{a}");
             }
         }
-        assert_eq!(log.len(), 4);
+        assert_eq!(log.len(), 5);
         assert!(log[0].contains(HOST) && log[0].contains("301"), "{log:?}");
         assert!(log[1].contains("a.b.apple.com") && log[1].contains("302"));
 
@@ -570,6 +580,8 @@ pub(crate) mod tests {
             ("http://wkms-public.apple.com/secret", "http://wkms-public"),
             ("https://example.com/secret", "https://example.com"),
             ("https://notapple.com/secret", "https://notapple.com"),
+            ("https://x-cdn-apple.com/secret", "https://x-cdn-apple.com"),
+            ("http://x.cdn-apple.com/secret", "http://x.cdn-apple.com"),
             (
                 "https://apple.com.example/secret",
                 "https://apple.com.example",
