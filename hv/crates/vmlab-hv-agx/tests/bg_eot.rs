@@ -381,6 +381,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 point_coord: Default::default(),
                 null_textures: Vec::new(),
                 zs_tests: None,
+                mark_writes: false,
                 uniform_values: Vec::new(),
             };
             let stage = if op == "store" {
@@ -697,6 +698,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         point_coord: Default::default(),
         null_textures: Vec::new(),
         zs_tests: None,
+        mark_writes: false,
         uniform_values: Vec::new(),
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();

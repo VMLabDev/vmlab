@@ -155,6 +155,12 @@ pub trait PageWatch: Send + Sync {
     /// a byte is not in RAM, or the host cannot order the arm against the
     /// CPUs; the pages may be partly armed, and nothing is promised.
     fn arm(&self, address: u64, len: u64) -> bool;
+    /// [`PageWatch::arm`] for each of `ranges`, an address and a length: the
+    /// promise holds for a read after this call. A watch that orders its arms
+    /// against the CPUs does so once for all of them (card #3215).
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
+        ranges.iter().all(|&(address, len)| self.arm(address, len))
+    }
     /// Take the log: the guest physical address of each page whose first
     /// write since its arm came, in no order. Empty when there is none.
     fn take(&self) -> Vec<u64>;

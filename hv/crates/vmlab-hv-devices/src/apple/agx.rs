@@ -147,6 +147,9 @@ mod interchange_tests;
 pub mod kept;
 pub mod late;
 pub mod miptree;
+pub mod prepared;
+#[cfg(test)]
+mod prepared_tests;
 pub mod probe_set;
 #[cfg(test)]
 pub mod probe_set_fuzzing;

@@ -472,6 +472,7 @@ impl Tx<'_> {
             None => cond,
         };
         let ptr = move |t: &mut Self| {
+            t.mark_written(va);
             let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
             t.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at])
         };

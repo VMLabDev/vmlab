@@ -1,0 +1,190 @@
+//! A decoded program with what each job asks of it (card #3215).
+//!
+//! A large fragment job of the window server draws with about 16 shaders, the
+//! same ones in each picture, and each job asked the same of them again: the
+//! descriptors that the program takes from memory, its images, its state slots
+//! and whether a texture offset depends on a pixel. Each answer follows from
+//! the program alone, which nothing can change behind this type, so the first
+//! one is kept with the program. What follows from the guest's memory (the
+//! descriptors' bytes, the uniforms) is not here: each job reads it.
+
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
+
+use vmlab_hv_agx::isa::Kind;
+use vmlab_hv_agx::program::Program;
+use vmlab_hv_agx::translate::{self, Dependence, Descriptor, HeapImage, TranslateError};
+
+use super::{background, compute, draw};
+
+type Fact<T, E = TranslateError> = OnceLock<Result<T, E>>;
+
+/// Takes flags off a program, and says of how many instructions.
+type Edit = fn(&mut Program) -> usize;
+
+/// What takes a program: each clears the flags that it takes no notice of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taker {
+    Background,
+    Draw,
+}
+
+impl Taker {
+    fn edits(self) -> &'static [(Edit, &'static str)] {
+        match self {
+            Taker::Background => &[(
+                background::smpf_kill_unread,
+                "smpf with kill taken without it (G24, TR)",
+            )],
+            Taker::Draw => &[
+                (
+                    draw::iterproj_kill_unread,
+                    "iterproj with kill taken without it (G25, TR)",
+                ),
+                (
+                    draw::iter_kill_unread,
+                    "iter with kill taken without it (G469, TR)",
+                ),
+                (
+                    draw::derivative_kill_unread,
+                    "dfdx or dfdy with kill taken without it (G370, TR)",
+                ),
+                (
+                    background::smpf_kill_unread,
+                    "smpf with kill taken without it (G33, TR)",
+                ),
+                (
+                    draw::elide_unread,
+                    "iter or iterproj with elide taken without it (G28, G80, TR)",
+                ),
+            ],
+        }
+    }
+}
+
+/// A program, and the answers about it that were asked for so far.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    program: Program,
+    /// The edits that made the program, with how many instructions each
+    /// changed.
+    edits: Vec<(usize, &'static str)>,
+    /// The program as each [`Taker`] takes it; `None`: as it is.
+    taken: [OnceLock<Option<Arc<Prepared>>>; 2],
+    descriptors: Fact<Vec<Descriptor>>,
+    heap_images: Fact<Vec<HeapImage>>,
+    memory_image_loads: Fact<Vec<u32>>,
+    computed_samples: Fact<usize>,
+    dependent_keys: Fact<Dependence>,
+    image_slots: Fact<(Vec<u32>, Vec<u32>), String>,
+    texture_slots: OnceLock<Vec<u32>>,
+    sampler_slots: OnceLock<Vec<u32>>,
+}
+
+impl From<Program> for Prepared {
+    fn from(program: Program) -> Self {
+        Self {
+            program,
+            ..Self::default()
+        }
+    }
+}
+
+impl Deref for Prepared {
+    type Target = Program;
+
+    fn deref(&self) -> &Program {
+        &self.program
+    }
+}
+
+impl Prepared {
+    /// The program as `taker` takes it: this one where it has none of the
+    /// flags.
+    pub fn taken_by(self: &Arc<Self>, taker: Taker) -> Arc<Prepared> {
+        let taken = self.taken[taker as usize].get_or_init(|| {
+            let mut program = self.program.clone();
+            let mut edits = Vec::new();
+            for (edit, what) in taker.edits() {
+                let n = edit(&mut program);
+                if n > 0 {
+                    edits.push((n, *what));
+                }
+            }
+            (!edits.is_empty()).then(|| {
+                Arc::new(Prepared {
+                    edits,
+                    ..Self::from(program)
+                })
+            })
+        });
+        taken.clone().unwrap_or_else(|| self.clone())
+    }
+
+    /// Say in the log what [`Prepared::taken_by`] changed.
+    pub fn log_edits(&self, what: &str) {
+        for (n, edit) in &self.edits {
+            log::debug!("apple/agx: {what}: {n} {edit}");
+        }
+    }
+
+    /// [`translate::descriptors`].
+    pub fn descriptors(&self) -> Result<&[Descriptor], &TranslateError> {
+        let found = || translate::descriptors(&self.program);
+        self.descriptors.get_or_init(found).as_deref()
+    }
+
+    /// [`translate::heap_images`].
+    pub fn heap_images(&self) -> Result<&[HeapImage], &TranslateError> {
+        let found = || translate::heap_images(&self.program);
+        self.heap_images.get_or_init(found).as_deref()
+    }
+
+    /// [`translate::memory_image_loads`].
+    pub fn memory_image_loads(&self) -> Result<&[u32], &TranslateError> {
+        let found = || translate::memory_image_loads(&self.program);
+        self.memory_image_loads.get_or_init(found).as_deref()
+    }
+
+    /// [`translate::computed_samples`].
+    pub fn computed_samples(&self) -> Result<usize, &TranslateError> {
+        let found = || translate::computed_samples(&self.program);
+        self.computed_samples.get_or_init(found).as_ref().copied()
+    }
+
+    /// [`translate::dependent_keys`].
+    pub fn dependent_keys(&self) -> Result<Dependence, &TranslateError> {
+        let found = || translate::dependent_keys(&self.program);
+        self.dependent_keys.get_or_init(found).as_ref().copied()
+    }
+
+    /// The slots of the images it writes and of those it loads
+    /// ([`compute::image_slots`]).
+    pub fn image_slots(&self) -> Result<&(Vec<u32>, Vec<u32>), &String> {
+        let found = || compute::image_slots(&self.program);
+        self.image_slots.get_or_init(found).as_ref()
+    }
+
+    /// The texture state slots that it names, in order.
+    pub fn texture_slots(&self) -> &[u32] {
+        self.texture_slots.get_or_init(|| self.slots(Kind::Ts))
+    }
+
+    /// The sampler state slots that it names, in order.
+    pub fn sampler_slots(&self) -> &[u32] {
+        self.sampler_slots.get_or_init(|| self.slots(Kind::Ss))
+    }
+
+    fn slots(&self, kind: Kind) -> Vec<u32> {
+        let code = self.program.preamble.iter().flatten();
+        let mut slots: Vec<u32> = code
+            .chain(&self.program.main)
+            .flat_map(|i| i.srcs.iter())
+            .filter(|o| o.kind == kind)
+            .map(|o| o.value as u32)
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+}

@@ -27,15 +27,64 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use vmlab_hv_agx::exec::{self, Grid};
-use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
+use vmlab_hv_agx::translate::{
+    Bindings, PAGE, Stage, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, translate,
+};
 
 use super::image::WrittenImage;
 use super::image_atomic_tests::{
-    Guest, GuestImage, Pack, check_disasm, corpus, global, noise, program_of, push, words,
+    Guest, GuestImage, Pack, TABLE, check_disasm, corpus, global, noise, program_of, push, words,
 };
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::texture::Dimension;
+
+/// The guest's memory with the words between the levels of its table, as the
+/// renderer's has them, and the marks they name (card #3215): one word for 32
+/// pages.
+struct Marked {
+    guest: Guest,
+    marks: BTreeMap<u64, u32>,
+}
+
+/// Where the marks are.
+const MARKS: u64 = 0x40_0000_0000;
+
+impl DeviceMemory for Marked {
+    fn read(&self, a: u64) -> Option<u32> {
+        let head = TABLE + 8 * TABLE_TOP;
+        let seconds = head + 8 * TABLE_HEAD;
+        if a >= MARKS {
+            return Some(self.marks.get(&a).copied().unwrap_or(0));
+        }
+        if (TABLE..head).contains(&a) {
+            // The second levels are behind the head: a low half has room.
+            let moved = if a.is_multiple_of(8) {
+                8 * TABLE_HEAD
+            } else {
+                0
+            };
+            return Some(self.guest.read(a)? + moved as u32);
+        }
+        if (head..seconds).contains(&a) {
+            let marks = [MARKS as u32, (MARKS >> 32) as u32];
+            let word = (a - TABLE - 8 * TABLE_MARKS) / 4;
+            return Some(marks.get(word as usize).copied().unwrap_or(0));
+        }
+        if (seconds..seconds + 8 * TABLE_SECOND * TABLE_TOP).contains(&a) {
+            return self.guest.read(a - 8 * TABLE_HEAD);
+        }
+        self.guest.read(a)
+    }
+
+    fn write(&mut self, a: u64, v: u32) -> bool {
+        if a >= MARKS {
+            self.marks.insert(a, v);
+            return true;
+        }
+        self.guest.write(a, v)
+    }
+}
 
 /// The image, as a GPU address.
 const IMAGE: u64 = 0x12_0000_0000;
@@ -202,6 +251,7 @@ fn run_edited(
         // binds its texture and PBE descriptors at one address.
         let mut bindings = Bindings {
             local_size: local,
+            mark_writes: true,
             ..Bindings::default()
         };
         let mut format = None;
@@ -256,8 +306,11 @@ fn run_edited(
             &mut theirs,
         )
         .unwrap_or_else(|e| panic!("{what}: the SPIR-V of the GLSL: {e}"));
-        let mut ours = before.clone();
-        ours.images.clear();
+        let mut ours = Marked {
+            guest: before.clone(),
+            marks: BTreeMap::new(),
+        };
+        ours.guest.images.clear();
         exec::dispatch(
             &t.spirv,
             &Grid {
@@ -270,6 +323,7 @@ fn run_edited(
             &mut ours,
         )
         .unwrap_or_else(|e| panic!("{what}: the translation: {e}"));
+        let Marked { guest: ours, marks } = ours;
 
         // The words of each texel the GLSL wrote.
         let written: BTreeSet<u64> = theirs
@@ -278,6 +332,18 @@ fn run_edited(
             .iter()
             .flat_map(|a| (0..u64::from(f.bytes.div_ceil(4))).map(move |i| (a & !3) + 4 * i))
             .collect();
+        let marked = |a: u64| {
+            let page = a / PAGE;
+            let word = marks.get(&(MARKS + 4 * (page / 32))).copied().unwrap_or(0);
+            word >> (page % 32) & 1 != 0
+        };
+        let pages: BTreeSet<u64> = written.iter().map(|a| a / PAGE).collect();
+        assert!(
+            written.iter().all(|a| marked(*a)),
+            "{what}: a page that it wrote has no mark"
+        );
+        let bits: u32 = marks.values().map(|w| w.count_ones()).sum();
+        assert_eq!(bits as usize, pages.len(), "{what}: the pages marked");
         assert_eq!(
             theirs.texels.borrow().len() as u32,
             global[0] * global[1],
