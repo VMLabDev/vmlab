@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use vmlab_hv_firmware::apple::{aea, udif};
-use vmlab_hv_proto::machine::ApplePmpName;
+use vmlab_hv_proto::machine::{AppleDcpInterface, ApplePmpName};
 use wcl_lang::Value;
 
 use super::block::{Reader, Unspan, finish};
@@ -47,6 +47,9 @@ pub struct AppleHost {
     /// (phase macos-m1, MS5j): every macos-m1 VM on this host gets it.
     /// `None` = the CLPC stays off.
     pub pmp_clpc_name: Option<ApplePmpName>,
+    /// The value of the display firmware that a later macOS asks for (card
+    /// #3267). Its `Debug` is redacted.
+    pub dcp_interface: Option<AppleDcpInterface>,
     /// The keys of the encrypted images of macOS restore images (card
     /// #3264), each by its release and its image. A template build alone
     /// reads them ([`crate::template::archive_key`]), and vmlab-hv gets none.
@@ -99,6 +102,18 @@ fn parse_pmp_clpc_name(value: String) -> Result<ApplePmpName> {
         ApplePmpName::LEN
     );
     Ok(name)
+}
+
+/// The value of the display firmware `value` is, else the rule it breaks. The
+/// message never quotes it.
+fn parse_dcp_interface(value: String) -> Result<AppleDcpInterface> {
+    let value = AppleDcpInterface::new(value);
+    anyhow::ensure!(
+        value.number().is_some(),
+        "host.apple.dcp_interface must be a hexadecimal number of at most {} digits",
+        AppleDcpInterface::DIGITS
+    );
+    Ok(value)
 }
 
 /// A host-supplied key. Debug output must never expose its contents.
@@ -530,6 +545,12 @@ impl HostConfig {
                         Err(why) => a.issue_at(v.span, why.to_string()),
                     }
                 }
+                if let Some(v) = a.string("dcp_interface") {
+                    match parse_dcp_interface(v.value) {
+                        Ok(value) => cfg.apple.dcp_interface = Some(value),
+                        Err(why) => a.issue_at(v.span, why.to_string()),
+                    }
+                }
                 for block in a.children().filter(|c| c.kind() == "image_key") {
                     let mut k = Reader::new(&block, a.issues());
                     let release = k.label_at(0, "the macOS release as its first label");
@@ -907,6 +928,30 @@ mod tests {
         // Not a string: refused, and the value is not quoted either.
         let error = parse("987").unwrap_err();
         assert!(!format!("{error:?}").contains("987"), "{error:?}");
+    }
+
+    /// Card #3267: the value of the display firmware is optional, checked, and
+    /// hidden from `Debug` and from the errors. The numbers are placeholders of
+    /// ours, not the real value, which vmlab never ships.
+    #[test]
+    fn the_apple_block_validates_and_hides_the_dcp_interface() {
+        let parse = |value: &str| {
+            HostConfig::parse(
+                &format!("import <vmlab-host.wcl>\nhost {{ apple {{ dcp_interface = {value} }} }}"),
+                "<test>",
+            )
+        };
+        let host = parse("\"0x12345678\"").unwrap();
+        let value = host.apple.dcp_interface.as_ref().unwrap();
+        assert_eq!(value.number(), Some(0x1234_5678));
+        assert!(!format!("{host:?}").contains("12345678"));
+        for bad in ["\"\"", "\"123456789\"", "\"98z\"", "987"] {
+            let error = parse(bad).unwrap_err();
+            let shown = format!("{error:?}");
+            assert!(shown.contains("dcp_interface"), "{shown}");
+            let value = bad.trim_matches('"');
+            assert!(value.is_empty() || !shown.contains(value), "{shown}");
+        }
     }
 
     /// Card #3264: the keys of encrypted images are optional, one for each

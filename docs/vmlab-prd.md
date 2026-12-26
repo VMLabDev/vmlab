@@ -181,7 +181,9 @@ and both at once are an error. `pmp_clpc_name` is the PMP device name that
 macOS's CLPC asks for on the M1 machine, exactly 3 printable ASCII characters:
 every `macos-m1` VM on the host gets it, and unset the second CPU cluster stays
 idle, which vmlab-hv logs once at boot. A snapshot records only whether it was
-set; a restore takes it from the host config again. A block
+set; a restore takes it from the host config again. `dcp_interface` is a value
+of the display firmware of macOS 27.3.1; it may stay empty, and 27.3.1 then has
+no display. A block
 `image_key "<release>" "<image>" { key = "…" }`, any number of them, holds the
 key of one encrypted image of a macOS restore image (32 bytes in base64; the
 same labels twice are an error, unknown ones are not). Only a macOS template

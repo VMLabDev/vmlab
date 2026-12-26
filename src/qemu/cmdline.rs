@@ -31,6 +31,9 @@ pub struct VmPaths {
     /// #2915), which vmlab-hv's description carries; its `Debug` is
     /// redacted. `None` for every other VM and where the host sets none.
     pub apple_pmp_clpc_name: Option<vmlab_hv_proto::machine::ApplePmpName>,
+    /// The host's value of the display firmware for a macos-m1 VM of a later
+    /// macOS (card #3267), handled as the name above is.
+    pub apple_dcp_interface: Option<vmlab_hv_proto::machine::AppleDcpInterface>,
     /// vmlab-agent channel (`vmlab.agent.0`): interactive terminals,
     /// streaming exec, file transfer, metrics — see `guest/agent-proto`.
     pub agent_sock: PathBuf,
