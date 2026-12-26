@@ -5,7 +5,7 @@
 //! - **A pipeline per translated kernel and local size**, cached by its
 //!   SPIR-V, which holds the local size (GD7). Its layout is the uniform
 //!   buffer of the kernel's USC words at set 0 and the push constants of a
-//!   kernel: the address table, eight zero bytes, the global size, the
+//!   kernel: the address table, sixteen zero bytes, the global size, the
 //!   budget of a thread's steps and the status word
 //!   (`translate::KERNEL_PUSH_BYTES`). At [`MAX_KERNEL_PIPELINES`] the cache
 //!   is dropped, after the dispatches recorded so far have finished.

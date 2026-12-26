@@ -2700,7 +2700,7 @@ struct DrawBuffers {
     indices: vk::Buffer,
     /// Where each indexed draw's indices are, by draw.
     index_offsets: Vec<u64>,
-    /// The device addresses of the address table and of eight zero bytes.
+    /// The device addresses of the address table and of sixteen zero bytes.
     push: [u8; 16],
     /// GZ10d: the buffer the textures are uploaded from, each texture's
     /// image, and for each shader of the plan the view of each texture it
