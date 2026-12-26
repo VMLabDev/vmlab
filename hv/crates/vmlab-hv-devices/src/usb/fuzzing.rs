@@ -24,7 +24,10 @@
 
 use std::sync::Arc;
 
-use super::{Hub, Keyboard, LAN9514_HUB, PointerEvent, Tablet, UhciController, XhciController};
+use super::{
+    Hub, Keyboard, LAN9514_HUB, PointerEvent, Tablet, UhciController, UsbAudio, XhciController,
+};
+use crate::audio::null::NullHost;
 use crate::storage_fuzzing::{Input, Interrupts, MAX_OPS, fill, memory};
 use crate::{PciDevice, Resettable, Snapshot};
 
@@ -184,6 +187,7 @@ fn run_xhci(data: &[u8]) -> Option<crate::GuestMemory> {
                     let device: Box<dyn super::UsbDevice> = match pick >> 3 & 3 {
                         0 => Box::new(Keyboard::new("fuzz-late-keyboard")),
                         1 => Box::new(Tablet::new("fuzz-late-tablet")),
+                        2 => Box::new(UsbAudio::new("fuzz-audio", Arc::new(NullHost))),
                         _ => hub(),
                     };
                     // A USB 2 device on a USB 3 port is refused.

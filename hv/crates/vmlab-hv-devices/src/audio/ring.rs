@@ -105,6 +105,49 @@ impl SpscRing {
         }
     }
 
+    /// Have `fill` write the newest period of `len` bytes into the ring
+    /// itself, in one piece, or two where the buffer wraps. False: the ring
+    /// has no room, and nothing was written. An error of `fill` leaves the
+    /// ring as it was.
+    ///
+    /// # Safety
+    ///
+    /// The caller is the ring's one producer, and `push_drop_oldest` has
+    /// never dropped a byte of this ring (it returned 0 each time). After a
+    /// drop the consumer can still be reading bytes that count as free.
+    pub unsafe fn push_with<E>(
+        &self,
+        len: usize,
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if len > self.free_bytes() {
+            return Ok(false);
+        }
+        let tail = self.tail.0.load(Ordering::Relaxed);
+        let start = tail & self.mask;
+        let first = len.min(self.capacity() - start);
+        for (at, n) in [(start, first), (0, len - first)] {
+            if n == 0 {
+                continue;
+            }
+            // SAFETY: AtomicU8 has the layout of u8 and allows writes
+            // through a shared reference. The `n` bytes at `at` are in the
+            // buffer, and free: the consumer reads only between head and
+            // tail, it moves head after its last read of a byte, and by the
+            // contract nobody else moves head. So this is the only access.
+            let piece = unsafe {
+                std::slice::from_raw_parts_mut(self.buf[at..at + n].as_ptr().cast_mut().cast(), n)
+            };
+            fill(piece)?;
+        }
+        let end = tail.wrapping_add(len);
+        for i in 0..len {
+            self.period_end[(start + i) & self.mask].store(end, Ordering::Relaxed);
+        }
+        self.tail.0.store(end, Ordering::SeqCst);
+        Ok(true)
+    }
+
     /// Pop up to `out.len()` bytes, returning how many were moved.
     pub fn pop_max(&self, out: &mut [u8]) -> usize {
         if out.is_empty() {
@@ -152,6 +195,64 @@ mod tests {
         assert_eq!(ring.pop_max(&mut out), 11);
         assert_eq!(&out, b"hello world");
         assert_eq!(ring.used_bytes(), 0);
+    }
+
+    /// `push_with` on a ring that never dropped.
+    fn push_with(ring: &SpscRing, data: &[u8]) -> bool {
+        let mut rest = data;
+        // SAFETY: each test calls this from its one producer, on a ring
+        // that only `push_with` fills.
+        unsafe {
+            ring.push_with::<()>(data.len(), &mut |out| {
+                let (now, later) = rest.split_at(out.len());
+                out.copy_from_slice(now);
+                rest = later;
+                Ok(())
+            })
+        }
+        .unwrap()
+    }
+
+    #[test]
+    fn a_period_written_in_place_wraps_and_a_full_ring_refuses_it() {
+        let ring = SpscRing::with_capacity_bytes(16);
+        let mut out = [0u8; 16];
+        assert!(push_with(&ring, b"0123456789"));
+        assert_eq!(ring.pop_max(&mut out[..6]), 6);
+        assert!(push_with(&ring, b"abcdefghij"));
+        assert!(!push_with(&ring, b"xyz"), "14 of 16 bytes are used");
+        assert_eq!(ring.pop_max(&mut out), 14);
+        assert_eq!(&out[..14], b"6789abcdefghij");
+        // SAFETY: as above. The period fails, so nothing is published.
+        let failed = unsafe { ring.push_with(4, &mut |_: &mut [u8]| Err("no memory")) };
+        assert_eq!(failed, Err("no memory"));
+        assert_eq!(ring.used_bytes(), 0);
+    }
+
+    #[test]
+    fn periods_written_in_place_reach_a_concurrent_consumer_in_order() {
+        let ring = std::sync::Arc::new(SpscRing::with_capacity_bytes(64));
+        let producer = std::thread::spawn({
+            let ring = ring.clone();
+            move || {
+                for i in 0..10_000u32 {
+                    while !push_with(&ring, &i.to_le_bytes()) {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        });
+        let mut next = 0u32;
+        let mut chunk = [0u8; 4];
+        while next < 10_000 {
+            if ring.pop_max(&mut chunk) == 4 {
+                assert_eq!(u32::from_le_bytes(chunk), next);
+                next += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        producer.join().unwrap();
     }
 
     #[test]

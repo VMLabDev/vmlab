@@ -21,7 +21,7 @@
 //!   mask is the next element. A 32-bit word of guest memory is reached by
 //!   its GPU address through the address table of GD4, by device address
 //!   (`PhysicalStorageBuffer64`): the push constants hold the table's
-//!   address and the address of eight zero bytes. The table's first level
+//!   address and the address of sixteen zero bytes. The table's first level
 //!   has an entry for each 32 MiB of the 39-bit VA, the device address of a
 //!   second level of 2048 entries, each the device address of a 16 KiB page
 //!   or 0. A GPU address that maps nothing reads 0, through the zero bytes,
@@ -63,7 +63,7 @@ pub const VERTEX_ID_HALF: u16 = 10;
 pub const INSTANCE_ID_HALF: u16 = 12;
 
 /// The push constants of a module that reads memory: the device address of
-/// the address table, then the device address of eight zero bytes, two
+/// the address table, then the device address of sixteen zero bytes, two
 /// 64-bit words.
 pub const PUSH_TABLE: u32 = 0;
 pub const PUSH_ZERO: u32 = 8;
@@ -146,6 +146,8 @@ pub(super) struct VertexState {
     /// The page that the thread marked last (card #3215), a `Private`
     /// variable.
     marked: Option<Id>,
+    /// The words of the last [`Tx::read_span`], each a `Private` variable.
+    span: Vec<Id>,
 }
 
 impl Tx<'_> {
@@ -658,6 +660,17 @@ impl Tx<'_> {
             }
             None => None,
         };
+        // The components from the first of the mask to its last, as one span.
+        let first = u64::from(mask.trailing_zeros());
+        let span = match decoded {
+            None if mask != 0 => {
+                let k = self.m.constant_u64(first * size);
+                let start = self.m.emit(op::I_ADD, &w, &[element, k]);
+                let count = u64::from(32 - mask.leading_zeros()) - first;
+                self.read_span(start, (count * size).div_ceil(4) as u32)
+            }
+            _ => Vec::new(),
+        };
         let mut n: u16 = 0;
         for c in 0..4u64 {
             if mask & (1 << c) == 0 {
@@ -670,9 +683,7 @@ impl Tx<'_> {
                 }
                 Some(d) => d[c as usize],
                 None => {
-                    let k = self.m.constant_u64(c * size);
-                    let at = self.m.emit(op::I_ADD, &w, &[element, k]);
-                    let raw = self.read_bytes(at, size);
+                    let raw = self.span_bytes(&span, (c - first) * size, size);
                     match &norm {
                         Some(f) => self.norm_to_register(f, raw, dest.size),
                         None => raw,
@@ -688,19 +699,95 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// `size` bytes of guest memory at the GPU address `va`, zero-extended
-    /// to 32 bits.
-    pub(super) fn read_bytes(&mut self, va: Id, size: u64) -> Id {
+    /// `count` words, at most four, of guest memory from the GPU address
+    /// `start`, which need not be a multiple of four, each 0 where nothing
+    /// maps (card #3221).
+    ///
+    /// The words of an address that is a multiple of four and that are all
+    /// in one page are read by one walk of the address table and one load.
+    /// Other ones are read word by word, one more than `count`, each by its
+    /// own page, and put together.
+    fn read_span(&mut self, start: Id, count: u32) -> Vec<Id> {
         let w = u64_type();
         let u = u32_type();
-        let not3 = self.m.constant_u64(!3);
-        let four = self.m.constant_u64(4);
-        let aligned = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
-        let next = self.m.emit(op::I_ADD, &w, &[aligned, four]);
-        let w0 = self.device_word(aligned);
-        let w1 = self.device_word(next);
+        let b = Type::Bool;
+        while self.vs.span.len() < count as usize {
+            let var = self.m.variable(num::SC_PRIVATE, &u);
+            self.vs.span.push(var);
+        }
+        let out: Vec<Id> = self.vs.span[..count as usize].to_vec();
+        let c0 = self.m.constant_u64(0);
         let three = self.m.constant_u64(3);
-        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let not3 = self.m.constant_u64(!3);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[start, three]);
+        let aligned = self.m.emit(op::BITWISE_AND, &w, &[start, not3]);
+        let mut whole = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
+        if count > 1 {
+            let k = self.m.constant_u64(4 * u64::from(count - 1));
+            let last = self.m.emit(op::I_ADD, &w, &[aligned, k]);
+            let differ = self.m.emit(op::BITWISE_XOR, &w, &[aligned, last]);
+            let k14 = self.m.constant_u64(14);
+            let pages = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[differ, k14]);
+            let same = self.m.emit(op::I_EQUAL, &b, &[pages, c0]);
+            whole = self.m.emit(op::LOGICAL_AND, &b, &[whole, same]);
+        }
+        let one = self.m.id();
+        let each = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[whole, one, each]);
+        self.m.label(one);
+        let (at, _) = self.device_address(aligned);
+        let t = match count {
+            1 => u.clone(),
+            n => Type::Vector(Box::new(u.clone()), n),
+        };
+        let read = self.guest_load(at, &t);
+        for (n, var) in out.iter().enumerate() {
+            let v = match count {
+                1 => read,
+                _ => self.m.emit(op::COMPOSITE_EXTRACT, &u, &[read, n as u32]),
+            };
+            self.m.emit_void(op::STORE, &[*var, v]);
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(each);
+        let words: Vec<Id> = (0..=u64::from(count))
+            .map(|n| {
+                let k = self.m.constant_u64(4 * n);
+                let at = self.m.emit(op::I_ADD, &w, &[aligned, k]);
+                self.device_word(at)
+            })
+            .collect();
+        for (n, var) in out.iter().enumerate() {
+            let v = self.funnel(low, words[n], words[n + 1]);
+            self.m.emit_void(op::STORE, &[*var, v]);
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+        out.iter()
+            .map(|var| self.m.emit(op::LOAD, &u, &[*var]))
+            .collect()
+    }
+
+    /// The `size` bytes at byte `at`, a multiple of `size`, of `span`,
+    /// zero-extended to 32 bits.
+    fn span_bytes(&mut self, span: &[Id], at: u64, size: u64) -> Id {
+        let u = u32_type();
+        let word = span[(at / 4) as usize];
+        if size == 4 {
+            return word;
+        }
+        let shift = self.m.constant_u32(8 * (at % 4) as u32);
+        let mask = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
+        let v = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[word, shift]);
+        self.m.emit(op::BITWISE_AND, &u, &[v, mask])
+    }
+
+    /// The four bytes from byte `low`, 0 to 3, of the words `w0` and `w1`.
+    fn funnel(&mut self, low: Id, w0: Id, w1: Id) -> Id {
+        let u = u32_type();
         let low = self.m.emit(op::U_CONVERT, &u, &[low]);
         let eight = self.m.constant_u32(8);
         let sh = self.m.emit(op::I_MUL, &u, &[low, eight]);
@@ -714,7 +801,23 @@ impl Tx<'_> {
         let a = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[w0, sh]);
         let b = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[w1, back]);
         let b = self.m.emit(op::SELECT, &u, &[is_aligned, zero, b]);
-        let v = self.m.emit(op::BITWISE_OR, &u, &[a, b]);
+        self.m.emit(op::BITWISE_OR, &u, &[a, b])
+    }
+
+    /// `size` bytes of guest memory at the GPU address `va`, zero-extended
+    /// to 32 bits.
+    pub(super) fn read_bytes(&mut self, va: Id, size: u64) -> Id {
+        let w = u64_type();
+        let u = u32_type();
+        let not3 = self.m.constant_u64(!3);
+        let four = self.m.constant_u64(4);
+        let aligned = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
+        let next = self.m.emit(op::I_ADD, &w, &[aligned, four]);
+        let w0 = self.device_word(aligned);
+        let w1 = self.device_word(next);
+        let three = self.m.constant_u64(3);
+        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let v = self.funnel(low, w0, w1);
         if size == 4 {
             v
         } else {
@@ -791,17 +894,21 @@ impl Tx<'_> {
     /// address table; 0 where nothing maps.
     pub(super) fn device_word(&mut self, va: Id) -> Id {
         let (at, _) = self.device_address(va);
+        self.guest_load(at, &u32_type())
+    }
+
+    /// A load of `t`, words of guest memory, at the device address `at`.
+    fn guest_load(&mut self, at: Id, t: &Type) -> Id {
         if self.stage == Stage::Kernel || self.volatile_loads {
-            let t = u32_type();
             let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
             let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
             return self.m.emit(
                 op::LOAD,
-                &t,
+                t,
                 &[ptr, super::kernel::MEMORY_ACCESS_VOLATILE_ALIGNED, 4],
             );
         }
-        self.device_load(at, &u32_type(), 4)
+        self.device_load(at, t, 4)
     }
 
     /// The device address of the GPU address `va` through the address

@@ -1638,7 +1638,10 @@ fn run_parsed(
                 let Val::Device(address) = get(&values, w[2])? else {
                     unreachable!()
                 };
-                let width = result_width(w[0]);
+                let (width, count) = match types.get(&w[0]) {
+                    Some(Ty::Vector(e, n)) => (result_width(*e), *n),
+                    _ => (result_width(w[0]), 1),
+                };
                 let word = |a: u64| -> Result<u64, ExecError> {
                     (env.memory)(a).map(u64::from).ok_or_else(|| {
                         ExecError(format!(
@@ -1651,12 +1654,22 @@ fn run_parsed(
                         "a {width}-bit read of device address {address:#x}, which is not aligned"
                     )));
                 }
-                let bits = match width {
-                    32 => word(address)?,
-                    64 => word(address)? | word(address + 4)? << 32,
-                    _ => return Err(ExecError(format!("a {width}-bit device read"))),
+                let read = |a: u64| -> Result<Val, ExecError> {
+                    let bits = match width {
+                        32 => word(a)?,
+                        64 => word(a)? | word(a + 4)? << 32,
+                        _ => return Err(ExecError(format!("a {width}-bit device read"))),
+                    };
+                    Ok(Val::Int { bits, width })
                 };
-                Val::Int { bits, width }
+                match count {
+                    1 => read(address)?,
+                    n => Val::Composite(
+                        (0..u64::from(n))
+                            .map(|i| read(address + i * u64::from(width / 8)))
+                            .collect::<Result<_, _>>()?,
+                    ),
+                }
             }
             op::LOAD => {
                 let Val::Ptr { var, path } = get(&values, w[2])? else {
@@ -1692,29 +1705,36 @@ fn run_parsed(
                 }
             }
             op::STORE if matches!(get(&values, w[0])?, Val::Device(_)) => {
-                let Val::Device(address) = get(&values, w[0])? else {
+                let Val::Device(mut address) = get(&values, w[0])? else {
                     unreachable!()
                 };
                 let store = store.ok_or_else(|| {
                     ExecError("a store to device memory outside a dispatch".into())
                 })?;
-                let (bits, width) = get(&values, w[1])?.int()?;
-                if !address.is_multiple_of(u64::from(width / 8)) {
-                    return Err(ExecError(format!(
-                        "a {width}-bit write of device address {address:#x}, which is not aligned"
-                    )));
-                }
-                let words: &[(u64, u32)] = match width {
-                    32 => &[(address, bits as u32)],
-                    64 => &[(address, bits as u32), (address + 4, (bits >> 32) as u32)],
-                    _ => return Err(ExecError(format!("a {width}-bit device write"))),
+                let elements = match get(&values, w[1])? {
+                    Val::Composite(v) => v,
+                    v => vec![v],
                 };
-                for &(a, v) in words {
-                    if !store(a, v) {
+                for v in elements {
+                    let (bits, width) = v.int()?;
+                    if !address.is_multiple_of(u64::from(width / 8)) {
                         return Err(ExecError(format!(
-                            "a write of device address {a:#x}, where there is no memory"
+                            "a {width}-bit write of device address {address:#x}, which is not aligned"
                         )));
                     }
+                    let words: &[(u64, u32)] = match width {
+                        32 => &[(address, bits as u32)],
+                        64 => &[(address, bits as u32), (address + 4, (bits >> 32) as u32)],
+                        _ => return Err(ExecError(format!("a {width}-bit device write"))),
+                    };
+                    for &(a, v) in words {
+                        if !store(a, v) {
+                            return Err(ExecError(format!(
+                                "a write of device address {a:#x}, where there is no memory"
+                            )));
+                        }
+                    }
+                    address += u64::from(width / 8);
                 }
                 continue;
             }
