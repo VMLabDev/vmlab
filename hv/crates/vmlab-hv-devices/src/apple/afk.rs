@@ -169,8 +169,11 @@ pub const TYPE_COMMAND: u32 = 3;
 pub const TYPE_REPLY: u32 = 4;
 pub const TYPE_NOTIFY_ACK: u32 = 8;
 /// The power messages of the 27.3.1 kernel (G1864, card #3408): an entry of
-/// [`TYPE_NOTIFY`] without EPIC headers, three words long: 0, the length of
-/// the rest, and the message. The kernel sends `POWER_SLEEP` to an endpoint
+/// [`TYPE_NOTIFY`] without EPIC headers, three words long: a count, the
+/// length of the rest, and the message. The count is 0 in the first message
+/// to an endpoint and 1 in the next one (G1866). The answer has the count of
+/// what it answers, which is also the count of the DCP's own messages, as
+/// each has one answer. The kernel sends `POWER_SLEEP` to an endpoint
 /// of a DCP that no client holds, about a minute after its start, and holds
 /// the DCP driver until `POWER_SLEEP_ACK` comes. `POWER_WAKE` takes the
 /// endpoint up again and has its own answer.
@@ -238,17 +241,18 @@ fn kind(msg: u64) -> u64 {
 }
 
 /// The body of a power message.
-fn power_body(message: u32) -> [u8; 12] {
+fn power_body(count: u32, message: u32) -> [u8; 12] {
     let mut body = [0; 12];
+    body[..4].copy_from_slice(&count.to_le_bytes());
     body[4..8].copy_from_slice(&4u32.to_le_bytes());
     body[8..].copy_from_slice(&message.to_le_bytes());
     body
 }
 
-/// The power message in the body of an entry.
-fn power_message(body: &[u8]) -> Option<u32> {
-    let message = u32_at(body.get(..12)?, 8);
-    (body == power_body(message)).then_some(message)
+/// The count and the power message in the body of an entry.
+fn power_message(body: &[u8]) -> Option<(u32, u32)> {
+    let (count, message) = (u32_at(body.get(..12)?, 0), u32_at(body, 8));
+    (body == power_body(count, message)).then_some((count, message))
 }
 
 fn message(kind: u64, rest: u64) -> u64 {
@@ -659,7 +663,7 @@ impl Afk {
         iomfb: Option<&mut Iomfb>,
     ) {
         if (channel, kind) == (CHANNEL, TYPE_NOTIFY)
-            && let Some(asked) = power_message(data)
+            && let Some((count, asked)) = power_message(data)
         {
             let answer = match asked {
                 POWER_SLEEP => POWER_SLEEP_ACK,
@@ -670,7 +674,7 @@ impl Afk {
                 }
             };
             log::info!("{}: the power message {asked}, answered", self.name);
-            self.enqueue(rtkit, TYPE_NOTIFY, &power_body(answer));
+            self.enqueue(rtkit, TYPE_NOTIFY, &power_body(count, answer));
             return;
         }
         if data.len() < HEADERS {

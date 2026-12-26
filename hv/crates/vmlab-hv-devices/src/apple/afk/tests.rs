@@ -1607,9 +1607,9 @@ fn stop_is_acknowledged_and_start_takes_the_rings_up_again() {
 fn a_power_message_is_answered_and_the_ring_goes_on() {
     let mut ap = Ap::under_monitors();
     let mut dpav = ap.start(DPAV_ENDPOINT);
-    for (asked, answer) in [(2u32, Some(3u32)), (4, Some(5)), (9, None)] {
+    for (count, asked, answer) in [(0u32, 2u32, Some(3u32)), (1, 4, Some(5)), (2, 9, None)] {
         let words = |message: u32| {
-            [0, 4, message]
+            [count, 4, message]
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect::<Vec<u8>>()
