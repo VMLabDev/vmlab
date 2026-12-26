@@ -31,7 +31,7 @@
 //! - Every register that the model gives no behaviour reads what was last
 //!   written, which makes each block's ENABLE bit read back as the driver
 //!   polls it. Those with behaviour: the MDIO command (`MAC_MI_COM`), done
-//!   at once; the NVRAM arbiter, which grants at once; `NVRAM_CFG1`, whose
+//!   at once; the NVRAM arbiter and the CPMU's mutex, which grant at once; `NVRAM_CFG1`, whose
 //!   vendor field names no part the driver knows, so it runs without NVRAM
 //!   and the device address comes from the tree; the core clock reset of
 //!   `GRC_MISC_CFG`; `GRC_LOCAL_CTRL`'s interrupt set and clear;
@@ -58,7 +58,8 @@
 //!   after a transmit doorbell, after a batch of received frames, on
 //!   `HOSTCC_MODE`'s "now" and on a change of the link.
 //! - Transmit: a frame is the buffers up to the descriptor with END. Its
-//!   first descriptor's flags ask for the TCP or UDP checksum, a VLAN tag
+//!   first descriptor's flags ask for the checksum of the IPv4 header, which
+//!   macOS does and Linux does not, for the TCP or UDP checksum, a VLAN tag
 //!   to insert, or (an MSS in the upper half of the tag word) TCP
 //!   segmentation, which the model does from the frame's own headers: each
 //!   segment gets its IP length and identifier, its sequence number, its
@@ -82,7 +83,9 @@
 //!
 //! Every descriptor and buffer access goes through [`GuestMemory`], which
 //! on the Apple machine is a DART window: an address that the window does
-//! not reach fails that access and is skipped.
+//! not reach fails that access and is skipped. Under macOS the machine
+//! gives the function a [`BusMemory`] in its place ([`Tg3::set_bus`]),
+//! which walks the DART's tables at each access (card #3277, stop G1700).
 
 #[cfg(test)]
 mod tests;
@@ -91,10 +94,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use vm_memory::{Address, Bytes, GuestAddress};
 
 use super::phy::Phy;
 use super::{Link, LinkClient, fcs, fold, ones_sum};
+use crate::usb::BusMemory;
+use crate::usb::ring::{Dma, DmaMemory};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -169,6 +173,10 @@ const GRC_LOCAL_CTRL: usize = 0x6808;
 const GRC_LCLCTRL_CLEARINT: u32 = 1 << 1;
 const GRC_LCLCTRL_SETINT: u32 = 1 << 2;
 const NVRAM_CFG1: usize = 0x7014;
+/// The CPMU's mutex: a request bit per agent, and the grant that answers it
+/// and that the agent clears by writing it (`TG3_CPMU_MUTEX_REQ` and `_GNT`).
+pub const CPMU_MUTEX_REQ: usize = 0x365c;
+pub const CPMU_MUTEX_GNT: usize = 0x3660;
 /// The RX CPU's breakpoint register, where the boot code says it waits in
 /// its service loop (`TG3_SBROM_IN_SERVICE_LOOP`), which the driver polls
 /// before it would patch a 57766's firmware.
@@ -187,11 +195,15 @@ pub const SRAM_WINDOW: u64 = 0x8000;
 pub const SRAM_SEND_RCB: usize = 0x100;
 pub const SRAM_RCV_RET_RCB: usize = 0x200;
 pub const SRAM_FIRMWARE_MBOX: usize = 0x0b50;
+/// `NIC_SRAM_FW_ASF_STATUS_MBOX`: where the boot code without management
+/// firmware says, with the same inverted magic, that it is done.
+pub const SRAM_ASF_STATUS_MBOX: usize = 0x0c00;
 pub const FIRMWARE_MBOX_MAGIC1: u32 = 0x4b65_7654;
 const BDINFO_FLAGS_DISABLED: u32 = 1 << 1;
 
 // Descriptor flags.
 pub const TXD_FLAG_TCPUDP_CSUM: u32 = 0x0001;
+pub const TXD_FLAG_IP_CSUM: u32 = 0x0002;
 pub const TXD_FLAG_END: u32 = 0x0004;
 pub const TXD_FLAG_VLAN: u32 = 0x0040;
 pub const RXD_FLAG_END: u32 = 0x0004;
@@ -206,6 +218,9 @@ pub const SD_STATUS_LINK_CHG: u32 = 1 << 1;
 const MII_TG3_AUX_CTRL: usize = 0x18;
 const MII_TG3_AUX_STAT: usize = 0x19;
 const MII_TG3_ISTAT: usize = 0x1a;
+/// How long after a reset of the PHY or a restart of its negotiation the
+/// link event comes (mark D). The registers say the new link at once.
+const NEGOTIATION: std::time::Duration = std::time::Duration::from_millis(20);
 const AUX_STAT_1000FULL: u16 = 0x0700;
 const AUX_STAT_LINK: u16 = 0x0004;
 const ISTAT_LINKCHG: u16 = 0x0002;
@@ -347,7 +362,7 @@ struct TxFrame {
 /// The BCM57762 function.
 pub struct Tg3 {
     id: String,
-    memory: GuestMemory,
+    memory: Dma,
     irq: Arc<dyn IrqLine>,
     msi: Arc<dyn MsiSink>,
     link: Link,
@@ -377,6 +392,8 @@ pub struct Tg3 {
     level: bool,
     /// Received frames written since the last status update.
     rx_dirty: bool,
+    /// When the negotiation that the driver started ends in a link event.
+    negotiated: Option<Instant>,
     quiesced: bool,
 }
 
@@ -390,7 +407,7 @@ impl Tg3 {
     ) -> std::io::Result<Self> {
         let mut device = Self {
             id: id.into(),
-            memory,
+            memory: Dma { memory, bus: None },
             irq,
             msi,
             link: Link::new()?,
@@ -411,6 +428,7 @@ impl Tg3 {
             due: false,
             level: false,
             rx_dirty: false,
+            negotiated: None,
             quiesced: false,
         };
         device.core_reset();
@@ -425,6 +443,12 @@ impl Tg3 {
         );
         link.start(device, socket);
         device.lock().link = link;
+    }
+
+    /// Reach the rings, the status block and the buffers through `bus` in
+    /// place of the memory that the function was made with.
+    pub fn set_bus(&mut self, bus: Arc<dyn BusMemory>) {
+        self.memory.bus = Some(bus);
     }
 
     /// The link this model sends through (tests read frames off it).
@@ -480,6 +504,9 @@ impl Tg3 {
             u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]),
         );
         self.sram_write(SRAM_FIRMWARE_MBOX as u32, !FIRMWARE_MBOX_MAGIC1);
+        // macOS waits for this one after a reset, for 13 s (card #3277,
+        // stop G1703), Linux when it powers the port down.
+        self.sram_write(SRAM_ASF_STATUS_MBOX as u32, !FIRMWARE_MBOX_MAGIC1);
         self.tx = TxFrame::default();
         self.tx_cons = 0;
         self.std_cons = 0;
@@ -571,12 +598,20 @@ impl Tg3 {
         head[..4].copy_from_slice(&status.to_le_bytes());
         head[4..].copy_from_slice(&u32::from(self.status_tag).to_le_bytes());
         // The indices land before the tag that announces them.
-        let _ = self
-            .memory
-            .write_slice(&indices, GuestAddress(address).unchecked_add(8));
-        let _ = self.memory.write_slice(&head, GuestAddress(address));
+        let _ = self.memory.dma_write(address.wrapping_add(8), &indices);
+        let _ = self.memory.dma_write(address, &head);
         self.unacked = true;
         self.drive();
+    }
+
+    /// The link changed: say so in the PHY, the MAC and the status block.
+    fn link_event(&mut self) {
+        self.phy.istat |= ISTAT_LINKCHG;
+        self.set(
+            MAC_STATUS,
+            self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED,
+        );
+        self.update_status();
     }
 
     // Register access.
@@ -699,6 +734,13 @@ impl Tg3 {
                 }
                 self.set(offset, grant);
             }
+            // No other agent asks for the mutex. macOS waits for the grant
+            // for 5 s at each reset (card #3277, stop G1702).
+            CPMU_MUTEX_REQ => {
+                self.set(offset, value);
+                self.set(CPMU_MUTEX_GNT, self.reg(CPMU_MUTEX_GNT) | value);
+            }
+            CPMU_MUTEX_GNT => self.set(offset, self.reg(offset) & !value),
             o if o >= 0x8000 => {}
             _ => self.set(offset, value),
         }
@@ -719,6 +761,13 @@ impl Tg3 {
                 result = (result & !0xffff) | u32::from(data);
             } else if value & MI_COM_CMD_WRITE != 0 && address == PHY_ADDRESS {
                 self.phy.write(reg, value as u16);
+                // A reset or a restarted negotiation of a PHY with a cable
+                // ends in a link event, which the driver of macOS waits for
+                // (card #3277, stop G1704).
+                if reg == 0 && value & 0x8200 != 0 && self.phy.mii.link(self.carrier) {
+                    self.negotiated = Some(Instant::now() + NEGOTIATION);
+                    self.link.kick();
+                }
             }
         }
         self.set(MAC_MI_COM, result);
@@ -796,10 +845,10 @@ impl Tg3 {
         while self.tx_cons % entries != producer {
             let index = self.tx_cons % entries;
             let mut desc = [0u8; 16];
-            let Some(address) = GuestAddress(base).checked_add(u64::from(index) * 16) else {
+            let Some(address) = base.checked_add(u64::from(index) * 16) else {
                 break;
             };
-            if self.memory.read_slice(&mut desc, address).is_err() {
+            if self.memory.dma_read(address, &mut desc).is_err() {
                 break;
             }
             let word = |i: usize| u32::from_le_bytes(desc[i * 4..i * 4 + 4].try_into().unwrap());
@@ -814,7 +863,7 @@ impl Tg3 {
                 self.tx.data.resize(start + length, 0);
                 if self
                     .memory
-                    .read_slice(&mut self.tx.data[start..], GuestAddress(buffer))
+                    .dma_read(buffer, &mut self.tx.data[start..])
                     .is_err()
                 {
                     self.tx.data.truncate(start);
@@ -842,6 +891,11 @@ impl Tg3 {
         let mut frames = if mss != 0 {
             segment(&data, mss)
         } else {
+            // Of every IPv4 frame, ICMP and fragments among them: without it
+            // no TCP and no ping of macOS is answered (card #3277, G1705).
+            if flags & TXD_FLAG_IP_CSUM != 0 {
+                ipv4_header_checksum(&mut data);
+            }
             if flags & TXD_FLAG_TCPUDP_CSUM != 0 {
                 l4_checksum(&mut data);
             }
@@ -952,11 +1006,10 @@ impl Tg3 {
         frame.extend_from_slice(&fcs);
         let std_index = self.std_cons % std_entries;
         let mut desc = [0u8; 32];
-        let Some(std_address) = GuestAddress(std_base).checked_add(u64::from(std_index) * 32)
-        else {
+        let Some(std_address) = std_base.checked_add(u64::from(std_index) * 32) else {
             return true;
         };
-        if self.memory.read_slice(&mut desc, std_address).is_err() {
+        if self.memory.dma_read(std_address, &mut desc).is_err() {
             return true;
         }
         self.std_cons = (std_index + 1) % std_entries;
@@ -970,7 +1023,7 @@ impl Tg3 {
             // Too big for the buffer: returned with an error.
             err_vlan |= 0x0100_0000;
         } else {
-            let _ = self.memory.write_slice(&frame, GuestAddress(buffer));
+            let _ = self.memory.dma_write(buffer, &frame);
             type_flags |= csum_flags;
         }
         if let Some(tag) = vlan {
@@ -988,8 +1041,8 @@ impl Tg3 {
         put(5, err_vlan);
         put(7, opaque);
         let ret_index = self.ret_prod % ret_entries;
-        if let Some(address) = GuestAddress(ret_base).checked_add(u64::from(ret_index) * 32) {
-            let _ = self.memory.write_slice(&ret, address);
+        if let Some(address) = ret_base.checked_add(u64::from(ret_index) * 32) {
+            let _ = self.memory.dma_write(address, &ret);
         }
         self.ret_prod = (ret_index + 1) % ret_entries;
         self.rx_dirty = true;
@@ -1082,14 +1135,19 @@ fn l4_checksum(frame: &mut [u8]) {
     frame[field..field + 2].copy_from_slice(&sum.to_be_bytes());
 }
 
-/// Fill in the header checksum of an IPv4 frame.
-fn ip_checksum(frame: &mut [u8], l: &Layers) {
-    if l.v6 {
+/// Fill in the header checksum of an IPv4 frame, whatever it carries.
+fn ipv4_header_checksum(frame: &mut [u8]) {
+    const L3: usize = 14;
+    if frame.len() < L3 + 20 || frame[12..14] != [0x08, 0x00] || frame[L3] >> 4 != 4 {
         return;
     }
-    frame[l.l3 + 10..l.l3 + 12].fill(0);
-    let sum = !fold(ones_sum(0, &frame[l.l3..l.l4]));
-    frame[l.l3 + 10..l.l3 + 12].copy_from_slice(&sum.to_be_bytes());
+    let l4 = L3 + usize::from(frame[L3] & 0xf) * 4;
+    if l4 < L3 + 20 || l4 > frame.len() {
+        return;
+    }
+    frame[L3 + 10..L3 + 12].fill(0);
+    let sum = !fold(ones_sum(0, &frame[L3..l4]));
+    frame[L3 + 10..L3 + 12].copy_from_slice(&sum.to_be_bytes());
 }
 
 /// TCP segmentation from the frame's own headers: each segment carries at
@@ -1112,7 +1170,7 @@ fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
             ..l
         };
         fix_lengths(&mut only, &l);
-        ip_checksum(&mut only, &l);
+        ipv4_header_checksum(&mut only);
         l4_checksum(&mut only);
         return vec![only];
     }
@@ -1145,7 +1203,7 @@ fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
             // CWR only on the first.
             segment[seg.l4 + 13] &= !0x80;
         }
-        ip_checksum(&mut segment, &seg);
+        ipv4_header_checksum(&mut segment);
         l4_checksum(&mut segment);
         offset = offset.wrapping_add(chunk.len() as u32);
         out.push(segment);
@@ -1198,23 +1256,25 @@ impl LinkClient for Tg3 {
             return;
         }
         self.carrier = up;
-        self.phy.istat |= ISTAT_LINKCHG;
-        self.set(
-            MAC_STATUS,
-            self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED,
-        );
-        self.update_status();
+        self.link_event();
     }
 
     fn receive(&mut self, frame: &[u8]) -> bool {
         self.receive_frame(frame)
     }
 
-    fn poll_timers(&mut self, _now: Instant) -> Option<Instant> {
-        if !self.quiesced && std::mem::take(&mut self.rx_dirty) {
+    fn poll_timers(&mut self, now: Instant) -> Option<Instant> {
+        if self.quiesced {
+            return None;
+        }
+        if std::mem::take(&mut self.rx_dirty) {
             self.update_status();
         }
-        None
+        if self.negotiated.is_some_and(|at| at <= now) {
+            self.negotiated = None;
+            self.link_event();
+        }
+        self.negotiated
     }
 }
 
@@ -1285,6 +1345,9 @@ struct Saved {
     due: bool,
     level: bool,
     rx_dirty: bool,
+    /// A negotiation was on its way. Its event comes after the restore.
+    #[serde(default)]
+    negotiating: bool,
 }
 
 fn nonzero(words: &[u32]) -> Vec<(u32, u32)> {
@@ -1338,6 +1401,7 @@ impl Snapshot for Tg3 {
             due: self.due,
             level: self.level,
             rx_dirty: self.rx_dirty,
+            negotiating: self.negotiated.is_some(),
         })
         .map_err(|e| DeviceError::State(e.to_string()))
     }
@@ -1364,6 +1428,7 @@ impl Snapshot for Tg3 {
         self.oneshot = saved.oneshot;
         self.due = saved.due;
         self.rx_dirty = saved.rx_dirty;
+        self.negotiated = saved.negotiating.then(Instant::now);
         // The line takes the restored level whatever it held.
         self.level = !saved.level;
         self.set_level(saved.level);
@@ -1377,6 +1442,7 @@ impl Resettable for Tg3 {
         self.config = config_reset();
         self.sram.fill(0);
         self.phy = Tg3Phy::new();
+        self.negotiated = None;
         self.due = false;
         self.core_reset();
         self.set_level(false);

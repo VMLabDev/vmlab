@@ -732,7 +732,8 @@ pub const DWC3_MACOS_STREAM: usize = 1;
 /// write.
 pub const ROOT_PORT_RESET: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The DMA of an xHCI core through a DART that the macOS kernel sets up:
+/// The DMA of an xHCI core or of the Broadcom function through a DART that
+/// the macOS kernel sets up:
 /// the tables are walked at each access, because that kernel maps a
 /// buffer and invalidates nothing (MC6y, Y2). A page that does not
 /// translate is in the DART's error register.
@@ -2995,7 +2996,8 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 /// ([`namespace_types`]), and the read-only region that the memory
 /// controller holds for a kernel under the page table monitor
 /// ([`kernel_collection::monitors::read_only`]), and the slices of the
-/// idle DARTs' address filters ([`filter_slices`]).
+/// idle DARTs' address filters ([`filter_slices`]), and the entries of
+/// the ANS2's queues ([`queue_entries`]).
 type Staged = (
     Images,
     Vec<(u64, u64, String)>,
@@ -3005,6 +3007,7 @@ type Staged = (
     Vec<(u32, u32)>,
     Option<(u64, u64)>,
     Vec<(&'static str, u8)>,
+    Option<u32>,
 );
 
 /// The types of the ANS2's namespaces, each the number of a namespace and
@@ -3021,6 +3024,16 @@ fn namespace_types(adt: &Node) -> Vec<(u32, u32)> {
             entries.map(|&[number, kind, _]| (number, kind)).collect()
         })
         .unwrap_or_default()
+}
+
+/// The entries of an I/O queue of the ANS2 (card #3260, G1510): the
+/// property `nvme-queue-entries` of the user's `/arm-io/ans`, which a tree
+/// of macOS 27 has and one of 13.5 has not. `None` without it, and for a
+/// number that no queue can have.
+fn queue_entries(adt: &Node) -> Option<u32> {
+    let bytes = adt.at("/arm-io/ans")?.property("nvme-queue-entries")?;
+    let entries = u32::from_le_bytes(*bytes.first_chunk()?);
+    (2..=0x1_0000).contains(&entries).then_some(entries)
 }
 
 /// The device information that the PMP's firmware writes at
@@ -3093,6 +3106,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 Vec::new(),
                 None,
                 map::IDLE_DART_FILTER_SLICES.to_vec(),
+                None,
             ))
         }
         Boot::AppleKernelCollection {
@@ -3446,6 +3460,7 @@ fn kernel_collection_images(
     let slices = filter_slices(&adt);
     let device_info = pmp_device_information(&adt, desc)?;
     let namespaces = namespace_types(&adt);
+    let queue_entries = queue_entries(&adt);
     let stage = match &monitors {
         None => kernel_collection::stage(
             &kc.image,
@@ -3516,6 +3531,7 @@ fn kernel_collection_images(
         namespaces,
         read_only,
         slices,
+        queue_entries,
     ))
 }
 
@@ -4210,7 +4226,7 @@ fn apcie_host(
             .lock()
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
-        let tg3 = Tg3::new(
+        let mut tg3 = Tg3::new(
             format!("apple/bcm57762-{mac}"),
             parse_mac(&mac)?,
             memory,
@@ -4221,6 +4237,17 @@ fn apcie_host(
             device: "nic",
             reason: format!("nic {mac}: the Broadcom function: {e}"),
         })?;
+        if macos {
+            // As for the xHCI below: the kernel enables no stream and
+            // invalidates nothing after it maps (card #3277, stop G1700).
+            darts[port]
+                .lock()
+                .set_streams_enabled_at_power_on(1 << pcie::FUNCTION_SID);
+            tg3.set_bus(Arc::new(DartBus {
+                dart: darts[port].clone(),
+                stream: pcie::FUNCTION_SID as usize,
+            }));
+        }
         let tg3 = Arc::new(Mutex::new(tg3));
         match socket {
             Some(socket) => {
@@ -4604,6 +4631,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         namespace_types,
         read_only,
         filter_slices,
+        queue_entries,
     ) = images(desc)?;
     // A kernel under the monitors, which is one of macOS 27, takes another
     // form of the coprocessors' conversations (card #3258, G1457, G1459).
@@ -5411,7 +5439,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             vmstate: disk.vmstate,
             image: image.clone(),
         });
-        let sart = Arc::new(Mutex::new(Sart::new("apple/sart")));
+        let sart = Arc::new(Mutex::new(
+            Sart::new("apple/sart").under_monitors(monitored),
+        ));
         place(map::SART, sart::SIZE, sart.clone())?;
         files.push(sart.clone());
         let mut ans = Ans::new(
@@ -5425,6 +5455,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
         .with_recorder(Some(ans::recorder::Recorder::from_env()))
         .with_namespace_types(namespace_types)
+        .with_queue_entries(queue_entries)
         .under_monitors(monitored);
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)

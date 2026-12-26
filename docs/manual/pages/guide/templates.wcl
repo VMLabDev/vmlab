@@ -350,7 +350,9 @@ SRC
     `hv/apple-assets/macos/13.5/restore.ipsw`, is the one that a template
     build takes. The one of macOS 27.3.1, `restore-image-27.3.1` at
     `hv/apple-assets/macos/27.3.1/restore.ipsw`, is for the work on that
-    version, and no template build takes it yet.
+    version, and no template build takes it yet. Two of its disk images are
+    encrypted. [macOS image keys](guide_macos_image_keys) says how to get the
+    image and its keys on a Mac.
   DOC
 
   h3 "macOS on the Apple M1 machine"

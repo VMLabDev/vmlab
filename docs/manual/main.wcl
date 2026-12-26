@@ -22,6 +22,7 @@ import "./pages/getting-started/first-provision.wcl"
 import "./pages/guide/architecture.wcl"
 import "./pages/guide/lab-file.wcl"
 import "./pages/guide/templates.wcl"
+import "./pages/guide/macos-image-keys.wcl"
 import "./pages/guide/registries.wcl"
 import "./pages/guide/networking.wcl"
 import "./pages/guide/containers.wcl"
@@ -130,6 +131,7 @@ site manual {
       chapter "How vmlab runs a lab"                 { page = guide_architecture }
       chapter "The lab file"                         { page = guide_lab_file }
       chapter "Templates and the store"              { page = guide_templates }
+      chapter "macOS image keys"                     { page = guide_macos_image_keys }
       chapter "Distributing templates over registries" { page = guide_registries }
       chapter "Networking"                           { page = guide_networking }
       chapter "Lab containers"                       { page = guide_containers }

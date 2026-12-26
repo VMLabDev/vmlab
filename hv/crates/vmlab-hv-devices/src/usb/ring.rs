@@ -20,7 +20,7 @@ pub trait BusMemory: Send + Sync {
 }
 
 /// What a controller reads and writes its rings, contexts and buffers in.
-pub(super) trait DmaMemory {
+pub(crate) trait DmaMemory {
     fn dma_read(&self, addr: u64, bytes: &mut [u8]) -> Result<(), DeviceError>;
     fn dma_write(&self, addr: u64, bytes: &[u8]) -> Result<(), DeviceError>;
 }
@@ -39,7 +39,7 @@ impl DmaMemory for GuestMemory {
 
 /// The memory of a controller: guest memory, or a window of it, unless
 /// the machine gave it a bus ([`BusMemory`]).
-pub(super) struct Dma {
+pub(crate) struct Dma {
     pub memory: GuestMemory,
     pub bus: Option<Arc<dyn BusMemory>>,
 }
@@ -50,7 +50,7 @@ impl DmaMemory for Dma {
             None => self.memory.dma_read(addr, bytes),
             Some(bus) if bus.read(addr, bytes) => Ok(()),
             Some(_) => Err(DeviceError::Memory(format!(
-                "USB DMA: a read of {} bytes at {addr:#x} did not translate",
+                "DMA: a read of {} bytes at {addr:#x} did not translate",
                 bytes.len()
             ))),
         }
@@ -61,7 +61,7 @@ impl DmaMemory for Dma {
             None => self.memory.dma_write(addr, bytes),
             Some(bus) if bus.write(addr, bytes) => Ok(()),
             Some(_) => Err(DeviceError::Memory(format!(
-                "USB DMA: a write of {} bytes at {addr:#x} did not translate",
+                "DMA: a write of {} bytes at {addr:#x} did not translate",
                 bytes.len()
             ))),
         }
