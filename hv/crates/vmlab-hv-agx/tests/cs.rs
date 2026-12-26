@@ -509,15 +509,16 @@ fn the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_st
 }
 
 /// Card #3221: the module that resumes the threads which the one with
-/// `bindings` saved, whose records are the same `record` bytes.
-fn way_back(program: &Program, bindings: &Bindings, record: u32) -> Vec<u32> {
+/// `bindings` saved, whose records are the same `record` bytes. `name` names
+/// the file for the validator, and no other test uses it.
+fn way_back(program: &Program, bindings: &Bindings, record: u32, name: &str) -> Vec<u32> {
     let bindings = Bindings {
         resumes: true,
         ..bindings.clone()
     };
     let t = translate(program, Stage::Kernel, &bindings).unwrap();
     assert_eq!(t.interface.resume_bytes, record);
-    if let Some(r) = spirv_val(&t.spirv, "way back") {
+    if let Some(r) = spirv_val(&t.spirv, &format!("{name}-back")) {
         r.unwrap();
     }
     t.spirv
@@ -551,7 +552,7 @@ fn a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission() {
     if let Some(r) = spirv_val(&t.spirv, "resume") {
         r.unwrap();
     }
-    let back = way_back(&program, &bindings, record);
+    let back = way_back(&program, &bindings, record, "resume");
     let mut flat = Flat(buffers());
     exec::dispatch(
         &words(p["spirv"].as_str().unwrap()),
@@ -650,7 +651,7 @@ fn a_kernel_that_saves_its_threads_at_every_pass_computes_the_same() {
             continue;
         }
         saving += 1;
-        let back = way_back(&program_of(&p), &bindings, record);
+        let back = way_back(&program_of(&p), &bindings, record, name);
         let global = global(p["glsl"].as_str().unwrap());
         let grid = Grid {
             groups: [0, 1, 2].map(|c| global[c].div_ceil(local[c])),
