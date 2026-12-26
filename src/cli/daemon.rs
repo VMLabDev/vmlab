@@ -519,7 +519,8 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(stream).lines();
             let line = lines.next_line().await.unwrap().unwrap();
-            let crate::proto::Message::Req { cmd, .. } = serde_json::from_str(&line).unwrap() else {
+            let crate::proto::Message::Req { cmd, .. } = serde_json::from_str(&line).unwrap()
+            else {
                 panic!("expected status");
             };
             assert_eq!(cmd, "status");
@@ -533,7 +534,10 @@ mod tests {
             () = silent => unreachable!(),
         };
         assert!(began.elapsed() >= EXISTING_WAIT);
-        assert!(error.contains("did not answer status within 60s"), "{error}");
+        assert!(
+            error.contains("did not answer status within 60s"),
+            "{error}"
+        );
         assert!(error.contains("vmlabd.log"), "{error}");
         assert_eq!(notices, ["waiting for vmlabd to answer status"]);
     }
