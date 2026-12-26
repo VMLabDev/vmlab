@@ -5373,7 +5373,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // GZ10d: the texture cache arms its pages through the bus's
             // watch, which exists once the bus does.
             gpu_watch = Some(renderer.watch_slot());
-            firmware = firmware.with_renderer(Box::new(renderer));
+            firmware = firmware
+                .with_renderer(Box::new(renderer))
+                .with_hold(std::env::var_os(agx::hold::HOLD_ENV).map(Into::into));
         }
         place(
             map::SGX,

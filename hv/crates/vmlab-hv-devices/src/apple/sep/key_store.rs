@@ -7,12 +7,11 @@
 //! classes, and no value. What this file makes of a class is a choice of
 //! ours where it says INF.
 //!
-//! **No answer has an output yet (TR, card #3044, boot c3044a1).** The 13.5
-//! kernel checks what an answer holds. It refused 6 of 6 answers to 0x1b that
-//! had the layout and the size of the trace and 16 random bytes at +0x04 of
-//! the head, where a real answer has bytes that look random. So [`write`] has
-//! no caller in the model until a card can make an answer that passes the
-//! check. That these 16 bytes are what is checked is INF.
+//! **The 16 bytes at +0x04 are a plain head checksum (TR, card #3391).** An
+//! answer carries a fresh one over the rest of the answer, and our own 27.3.1
+//! boots show the driver accepts it and boots past the key store. [`answer`]
+//! builds the two answers this model gives an output to, 0x4d and 0x2a; every
+//! other command still replies with a status only.
 //!
 //! The guest is hostile input here. The size of a request is checked
 //! against the length that the guest set up, the DART checks each address,
@@ -21,8 +20,12 @@
 
 /// The page in which the control endpoint's set-up gives an address (TR).
 pub const PAGE: u64 = 4096;
-/// The bytes of a request's head, and the smallest request (TR).
-pub const REQUEST_HEAD: usize = 0x60;
+/// The bytes of a request's head, and the smallest request. A 27.3.1 guest's
+/// head is 0x58, shorter than the 13.7.8 trace's 0x60 (TR, our own boots).
+pub const REQUEST_HEAD: usize = 0x58;
+/// The bytes of an answer's head; the command's body follows it (TR,
+/// card-3037 section 4).
+pub const ANSWER_HEAD: usize = 0x50;
 
 /// Reads or writes the whole slice at a bus address of the SEP's DART.
 /// `false`: a page did not translate.
@@ -106,6 +109,11 @@ impl Request {
             .expect("a parsed request has a head")
     }
 
+    /// The whole request.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The bytes of the part whose size word is at `offset`.
     pub fn part(&self, offset: usize) -> Result<&[u8], Bad> {
         let (size, rest) = self
@@ -138,4 +146,50 @@ pub fn write(buffer: Buffer, answer: &[u8], write: &Write) -> Result<u16, Bad> {
         return Err(Bad::NotMapped);
     }
     Ok(size)
+}
+
+/// The first 16 bytes of the SHA-256 of `data`: the head checksum rule a guest
+/// uses, confirmed on the requests our own guest sends (TR, card #3391).
+fn digest16(data: &[u8]) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(data);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
+
+/// The answer to `command`, built from the request `req`, or `None` for a
+/// command this model gives no output to (it replies with a status only).
+///
+/// Only 0x4d (negotiate) and 0x2a (set_env) carry an output. Shown by our own
+/// 27.3.1 boots (TR): with these answers the driver negotiates its ipc-header
+/// version and boots past the key store. The head (0x50 bytes) gives back the
+/// request's shared fields; the checksum at +0x04 covers the rest of the
+/// answer; a command's body follows the head.
+pub fn answer(command: u8, req: &Request) -> Option<Vec<u8>> {
+    // (answer length, the ipc-header version the body names at +0x50).
+    let (size, version): (usize, Option<u32>) = match command {
+        0x4d => (ANSWER_HEAD + 12, Some(2)),
+        0x2a => (ANSWER_HEAD + 8, None),
+        _ => return None,
+    };
+    // Answer only a guest whose head checksum our rule reproduces, so we can
+    // make the answer's checksum too. A 27.3.1 guest does (TR, our boots); a
+    // guest whose rule differs (a 13.5 one, card #3044) falls through to the
+    // status-only reply it got before, unchanged.
+    let request = req.bytes();
+    if request.len() < 0x14 || digest16(&request[0x14..])[..] != request[0x04..0x14] {
+        return None;
+    }
+    let mut answer = vec![0u8; size];
+    // Give back the head fields the answer shares with the request.
+    answer[..ANSWER_HEAD].copy_from_slice(&req.head()[..ANSWER_HEAD]);
+    // 0x4d names the version the driver reads as the first word of the body.
+    if let Some(version) = version {
+        answer[ANSWER_HEAD..ANSWER_HEAD + 4].copy_from_slice(&version.to_le_bytes());
+    }
+    // The head checksum covers the answer from +0x14 to its end.
+    let checksum = digest16(&answer[0x14..]);
+    answer[0x04..0x14].copy_from_slice(&checksum);
+    Some(answer)
 }

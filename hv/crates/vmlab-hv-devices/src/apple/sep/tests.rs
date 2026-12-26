@@ -1036,6 +1036,45 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
     }
 }
 
+/// Card #3391: the 0x4d (negotiate) and 0x2a (set_env) answers the model
+/// builds, on made-up requests. Each gives back the head it shares with the
+/// request, 0x4d names version 2 in the first word of its body at +0x50, and
+/// the checksum at +0x04 is the plain SHA-256 rule over the rest of the
+/// answer. Every other command gets no output.
+#[test]
+fn the_key_store_builds_the_negotiate_and_set_env_answers() {
+    use key_store::ANSWER_HEAD;
+    use sha2::{Digest, Sha256};
+    let request = |command, len| {
+        key_store::Request::parse(command, valid_key_store_request(command, len))
+            .expect("a request")
+    };
+    // 0x4d: a 92-byte answer, body of 12, version 2 at +0x50.
+    let req_4d = request(0x4d, 92);
+    let a_4d = key_store::answer(0x4d, &req_4d).expect("a 0x4d answer");
+    assert_eq!(a_4d.len(), ANSWER_HEAD + 12);
+    assert_eq!(&a_4d[ANSWER_HEAD..ANSWER_HEAD + 4], &2u32.to_le_bytes());
+    // 0x2a: an 88-byte answer, body of 8, no version.
+    let req_2a = request(0x2a, 1136);
+    let a_2a = key_store::answer(0x2a, &req_2a).expect("a 0x2a answer");
+    assert_eq!(a_2a.len(), ANSWER_HEAD + 8);
+    for (answer, request) in [(&a_4d, &req_4d), (&a_2a, &req_2a)] {
+        // The head is given back, except the checksum field at +0x04..+0x14.
+        assert_eq!(answer[0..0x04], request.head()[0..0x04]);
+        assert_eq!(answer[0x14..ANSWER_HEAD], request.head()[0x14..ANSWER_HEAD]);
+        // The checksum reproduces under the plain rule over the rest.
+        assert_eq!(answer[0x04..0x14], Sha256::digest(&answer[0x14..])[..16]);
+    }
+    // A command with no output gets none.
+    assert!(key_store::answer(0x44, &request(0x44, 100)).is_none());
+    // A request whose head checksum our rule does not reproduce (a guest whose
+    // rule differs, e.g. 13.5) gets no output: the reply stays status-only.
+    let mut bytes = valid_key_store_request(0x4d, 92);
+    bytes[0x04] ^= 0xff;
+    let foreign = key_store::Request::parse(0x4d, bytes).expect("a request");
+    assert!(key_store::answer(0x4d, &foreign).is_none());
+}
+
 /// Card #3021: a key store command that the model does not know fails, with
 /// its own number and sequence, and each number is noted for the log once.
 /// Every byte is a command: none may end the guest's session by a silence.
@@ -1442,6 +1481,23 @@ fn set_up_key_store(sep: &mut Sep, input: (u32, u32), output: (u32, u32)) {
     }
 }
 
+/// A made-up key store request of `command` with `len` bytes, carrying a head
+/// checksum under the plain rule a 27.3.1 guest uses, so the model answers it.
+fn valid_key_store_request(command: u8, len: usize) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut bytes: Vec<u8> = (0..len)
+        .map(|i| (i as u8).wrapping_mul(7).wrapping_add(1))
+        .collect();
+    // 0x2a names a part at +0x60: give it a size that fits the message.
+    if command == 0x2a {
+        let part = (len - 0x64) as u32;
+        bytes[0x60..0x64].copy_from_slice(&part.to_le_bytes());
+    }
+    let checksum = Sha256::digest(&bytes[0x14..]);
+    bytes[0x04..0x14].copy_from_slice(&checksum[..16]);
+    bytes
+}
+
 /// The status and the output size of the key store's answer to `command`
 /// with a request of `size` bytes.
 fn key_store(sep: &mut Sep, command: u8, size: u32) -> (u8, u32) {
@@ -1488,7 +1544,7 @@ fn a_key_store_request_is_read_from_the_guests_buffer_and_checked() {
     assert_eq!(key_store(&mut sep, 0x48, 2048), (0, 0));
     assert!(sep.refused().is_empty());
 
-    for size in [0, 0x5c, 0x61] {
+    for size in [0, 0x54, 0x61] {
         assert_eq!(key_store(&mut sep, 0x48, size), (SKS_FAILED, 0));
     }
     assert_eq!(key_store(&mut sep, 0x48, 2052), (SKS_FAILED, 0));
@@ -1568,29 +1624,39 @@ fn the_fuzz_body_of_the_key_store_holds_on_seeded_requests() {
     assert!(read > 500 && refused > 500, "{read} read, {refused} not");
 }
 
-/// Card #3044, the head check: the kernel refuses an output whose head the
-/// model cannot make. So the six commands that have one on a real SEP
-/// (`card-3037.md`, P2) say "done" without it, and nothing is written.
+/// Card #3044 and card #3391: 0x4d (negotiate) and 0x2a (set_env) carry an
+/// output the kernel accepts, written into the output buffer. The other
+/// commands with an output on a real SEP (`card-3037.md`, P2) still say
+/// "done" without one, and write nothing.
 #[test]
-fn no_answer_of_the_key_store_has_an_output_that_the_kernel_would_refuse() {
+fn the_key_store_writes_the_negotiate_and_set_env_answers_and_no_other() {
     let mut sep = Sep::new("apple/sep");
     let memory = with_memory(&mut sep);
     boot(&mut sep);
     set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
     memory.lock().unwrap()[0x2000..].fill(0xee);
-    // Each with the size of its request in the boots of card #3021.
-    for (command, size) in [
-        (0x1b, 96),
-        (0x44, 128),
-        (0x47, 148),
-        (0x4d, 100),
-        (0x2a, 1136),
-        (0x22, 140),
-    ] {
+    // Each with the size of its request in the boots of card #3021. These
+    // write nothing: the output buffer keeps its fill.
+    for (command, size) in [(0x1b, 96), (0x44, 128), (0x47, 148), (0x22, 140)] {
         assert_eq!(key_store(&mut sep, command, size), (0, 0), "{command:#x}");
     }
-    assert!(sep.refused().is_empty());
     assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+    // 0x4d and 0x2a write their answer, built from the request in the input
+    // buffer. Each request carries a head checksum under the 27.3.1 rule.
+    for (command, size, len) in [(0x4d, 92u32, 0x5cusize), (0x2a, 1136, 0x58)] {
+        let bytes = valid_key_store_request(command, size as usize);
+        memory.lock().unwrap()[..size as usize].copy_from_slice(&bytes);
+        let request = key_store::Request::parse(command, bytes).unwrap();
+        let expect = key_store::answer(command, &request).unwrap();
+        assert_eq!(expect.len(), len);
+        assert_eq!(
+            key_store(&mut sep, command, size),
+            (0, len as u32),
+            "{command:#x}"
+        );
+        assert_eq!(memory.lock().unwrap()[0x2000..][..len], expect[..]);
+    }
+    assert!(sep.refused().is_empty());
 }
 
 /// Card #3260, stop G1513: each request for random bits gets the ack with

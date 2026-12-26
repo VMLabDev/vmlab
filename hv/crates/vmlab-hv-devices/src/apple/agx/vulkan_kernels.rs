@@ -2009,7 +2009,11 @@ impl<'a> Dispatches<'a> {
     /// time says nothing of a thread's steps.
     unsafe fn submit_and_wait(&mut self, copies: bool) -> VkResult<(cdm::SubmissionTime, bool)> {
         // GD32: no submission after the job's first past its deadline.
-        if self.job_submissions != 0 && !copies {
+        // Card #3220: none, the first too, when the firmware halts.
+        if self.job_submissions == 0 && !copies {
+            self.gpu
+                .stop_checked("the first submission of the job's launches")?;
+        } else if !copies {
             self.gpu.deadline_checked(&format!(
                 "submission {} of the job's launches",
                 self.job_submissions
