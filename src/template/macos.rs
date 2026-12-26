@@ -2,17 +2,20 @@
 //! A2 and A3 of `hv/docs/plans/phase-macos-m1/DESIGN.md`, card MC14).
 //!
 //! A macOS template is a `board = "j274"` template on the `macos-m1`
-//! profile, built from the user's restore image: the file of the manifest
-//! entry `restore-image` (`hv/apple-assets/MANIFEST.toml`), which the user
+//! profile, built from the user's restore image of the release that its
+//! `version` names ([`Version::declared`]): the file of a manifest entry
+//! `restore-image…` (`hv/apple-assets/MANIFEST.toml`), which the user
 //! fetched and names by path. vmlab downloads no Apple file (C2). The build:
 //!
-//! 1. checks that the file is the manifest's restore image, by its size and
-//!    its SHA-256;
+//! 1. checks that the file is that restore image, by its size and its
+//!    SHA-256, and that the host configuration has the key of each
+//!    encrypted image in it ([`archive_key`]);
 //! 2. takes the macOS boot set out of it as the image holds it (RA1): the
 //!    kernel file, the device tree, the static trust cache and the SEP
-//!    firmware that the J274's build identity selects, each checked by the
-//!    size and SHA-256 that card MC2 measured (`MC2-REPORT.md`, "The boot
-//!    set"). They are sealed beside the disk, as `store::M1N1_FILE` sits
+//!    firmware that the J274's build identity selects, and the two
+//!    [`MONITORS`] of 27.3.1. Those of 13.5 are checked by the size and
+//!    SHA-256 that card MC2 measured (`MC2-REPORT.md`, "The boot set"),
+//!    those of 27.3.1 by the digests of the image's build manifest. They are sealed beside the disk, as `store::M1N1_FILE` sits
 //!    beside an Asahi disk, and the boot stage of vmlab-hv reads them
 //!    (`Boot::AppleKernelCollection`);
 //! 3. composes the disk with the disk composer of B6b (MN20, card MC12;
@@ -48,9 +51,12 @@ use sha2::{Digest, Sha256, Sha384};
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
 use super::archive_key::{self, APP_CRYPTEX, OS_CRYPTEX, SYSTEM};
 use super::build_manifest;
+use crate::config::host::{AppleHost, HostConfig};
 use vmlab_hv_firmware::apple::aea::{self, Aea};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 use vmlab_hv_firmware::apple::apfs::{Source, Window};
+
+pub mod checks;
 
 /// One file of the macOS boot set, as the restore image of the manifest
 /// holds it, and the name it is sealed under beside the template's disk.
@@ -125,10 +131,16 @@ pub struct BootSet {
     pub device_tree: PathBuf,
     pub trust_cache: PathBuf,
     pub sep_firmware: PathBuf,
+    /// The files of [`MONITORS`], in their order, for a release whose
+    /// kernel runs under them.
+    pub monitors: Option<[PathBuf; 2]>,
+    /// The macOS release that the files are of.
+    pub release: Version,
 }
 
 impl BootSet {
-    /// The boot set's files in the version directory `dir`.
+    /// The boot set's files in the version directory `dir`, without the
+    /// monitors: the set of 13.5.
     pub fn in_dir(dir: &Path) -> BootSet {
         let [kernel, tree, trust, sep] = BOOT_SET.map(|f| dir.join(f.file));
         BootSet {
@@ -136,10 +148,30 @@ impl BootSet {
             device_tree: tree,
             trust_cache: trust,
             sep_firmware: sep,
+            monitors: None,
+            release: Version::V13_5,
         }
     }
 
-    /// Copy the four files of the set into the staging directory `staging`
+    /// The boot set of `release` in the directory `dir`.
+    pub fn of_release(dir: &Path, release: Version) -> BootSet {
+        BootSet {
+            monitors: release
+                .monitored()
+                .then(|| MONITORS.map(|(_, file)| dir.join(file))),
+            release,
+            ..BootSet::in_dir(dir)
+        }
+    }
+
+    /// The boot set of a template of the version `version` in its directory
+    /// `dir`. A template from before the version named the release is of
+    /// 13.5.
+    pub fn of_version(dir: &Path, version: &str) -> BootSet {
+        BootSet::of_release(dir, Version::built(version).unwrap_or_default())
+    }
+
+    /// Copy the files of the set into the staging directory `staging`
     /// under their sealed names, so that the version the store installs
     /// from it carries them beside its disk (F4 of the review of MC14). A
     /// file of the set that is not there is refused by its name.
@@ -154,13 +186,12 @@ impl BootSet {
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        for (from, f) in self.files().into_iter().zip(BOOT_SET) {
-            let to = staging.join(f.file);
+        for from in self.files() {
+            let to = staging.join(from.file_name().context("a boot file has a name")?);
             std::fs::copy(from, &to).with_context(|| {
                 format!(
-                    "sealing the boot set's {} ({}) as {}",
+                    "sealing the boot set's {} as {}",
                     from.display(),
-                    f.key,
                     to.display()
                 )
             })?;
@@ -168,14 +199,19 @@ impl BootSet {
         Ok(())
     }
 
-    /// The set's four files, in the order of [`BOOT_SET`].
-    fn files(&self) -> [&Path; 4] {
-        [
+    /// The files of the set, in the order of [`BOOT_SET`] and then of
+    /// [`MONITORS`].
+    pub fn files(&self) -> Vec<&Path> {
+        let four = [
             &self.kernelcache,
             &self.device_tree,
             &self.trust_cache,
             &self.sep_firmware,
-        ]
+        ];
+        four.into_iter()
+            .chain(self.monitors.iter().flatten())
+            .map(PathBuf::as_path)
+            .collect()
     }
 
     /// The files of the set that are not there.
@@ -291,30 +327,55 @@ fn digest(reader: impl Read) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Check that `path` is the restore image of the manifest entry `asset`: its
-/// size, then (when `full`) its SHA-256. The words name the manifest path.
-pub fn check_restore_image(path: &Path, asset: &Asset, full: bool) -> Result<()> {
-    let want = asset.repo_path();
+/// Check that `path` has the size of the restore image of the manifest entry
+/// `asset`. The words name the manifest path, and the release of the entry
+/// of `known` that the file is of by its size.
+pub fn check_image_size(path: &Path, asset: &Asset, known: &[Asset]) -> Result<()> {
     let size = std::fs::metadata(path)
         .with_context(|| format!("reading the restore image {}", path.display()))?
         .len();
-    ensure!(
-        asset.size == 0 || size == asset.size,
-        "{} is not the restore image of {want}: it has {size} bytes, the manifest {} — fetch it \
-         with `just apple-assets::fetch` (phase macos-m1, A2)",
-        path.display(),
-        asset.size
-    );
-    if full && !asset.sha256.is_empty() {
-        let found = digest(File::open(path)?)?;
-        ensure!(
-            found == asset.sha256,
-            "{} is not the restore image of {want}: its SHA-256 is {found}, the manifest's {} \
-             (phase macos-m1, A2)",
+    if asset.size == 0 || size == asset.size {
+        return Ok(());
+    }
+    let other = known
+        .iter()
+        .find(|a| a.name != asset.name && a.size == size && a.name.starts_with("restore-image"));
+    if let Some(other) = other {
+        bail!(
+            "{} has the size of the restore image of macOS {}, and the template is of macOS {}: \
+             name the image of {}, or set version = \"{}\" (phase macos-m1, TB14)",
             path.display(),
-            asset.sha256
+            other.version,
+            asset.version,
+            asset.repo_path(),
+            other.version
         );
     }
+    bail!(
+        "{} is not the restore image of {}: it has {size} bytes, the manifest {} — fetch it with \
+         `just apple-assets::fetch {}` (phase macos-m1, A2)",
+        path.display(),
+        asset.repo_path(),
+        asset.size,
+        asset.name
+    )
+}
+
+/// Check that `path` is the restore image of the manifest entry `asset` by
+/// the SHA-256 of the whole file.
+pub fn check_image_digest(path: &Path, asset: &Asset) -> Result<()> {
+    if asset.sha256.is_empty() {
+        return Ok(());
+    }
+    let found = digest(File::open(path)?)?;
+    ensure!(
+        found == asset.sha256,
+        "{} is not the restore image of {}: its SHA-256 is {found}, the manifest's {} (phase \
+         macos-m1, A2)",
+        path.display(),
+        asset.repo_path(),
+        asset.sha256
+    );
     Ok(())
 }
 
@@ -562,8 +623,17 @@ pub fn extract_manifest_boot_set(
     Ok(taken)
 }
 
+/// Why the template `name` cannot be macOS on another template.
+pub fn layered_refusal(name: &str) -> String {
+    format!(
+        "template \"{name}\": a macOS template is not built on another template — start it from \
+         the user's restore image, `source \"image\" {{ path = \"{}\" }}` (phase macos-m1, A7)",
+        apple_assets::restore_image_path()
+    )
+}
+
 /// The restore image a macOS template definition names: a local path,
-/// relative to the template root. Validation refuses every other source.
+/// relative to the template root, absolute, or a link out of it (TB15). Validation refuses every other source.
 pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) -> Result<PathBuf> {
     use crate::config::model::{ArtefactSource, TemplateSource};
     let image = apple_assets::restore_image_path();
@@ -575,11 +645,7 @@ pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) ->
              (phase macos-m1, C2)",
             def.name
         ),
-        TemplateSource::Template { .. } => bail!(
-            "template \"{}\": a layered macOS build boots macOS to run its steps, which waits for \
-             stage MS5 of phase macos-m1 — build from the restore image",
-            def.name
-        ),
+        TemplateSource::Template { .. } => bail!(layered_refusal(&def.name)),
         _ => bail!(
             "template \"{}\": a macOS build starts from the user's restore image — `source \
              \"image\" {{ path = \"{image}\" }}` (phase macos-m1, A2)",
@@ -668,6 +734,46 @@ impl Version {
                     Version::ALL.map(Version::name).join(" or ")
                 )
             })
+    }
+
+    /// Whether the kernel of the version runs under the two [`MONITORS`],
+    /// so that its boot set has six files.
+    pub fn monitored(self) -> bool {
+        matches!(self, Version::V27_3_1)
+    }
+
+    /// The releases that a template is built of: those with a restore image.
+    fn templates() -> impl Iterator<Item = Version> {
+        Version::ALL
+            .into_iter()
+            .filter(|v| v.restore_image().is_some())
+    }
+
+    /// The names of the releases of a template, for a refusal.
+    pub fn template_names() -> String {
+        let names: Vec<_> = Version::templates().map(Version::name).collect();
+        names.join(" or ")
+    }
+
+    /// The release that the declared `version` of a template names: exactly
+    /// its name (TB14). The build counter adds its number to that, so
+    /// `13.5.2` as a declared version would read like another release.
+    pub fn declared(version: &str) -> Option<Version> {
+        Version::templates().find(|v| v.name() == version)
+    }
+
+    /// The release of a built template: its name, alone or with the number
+    /// of the build counter behind it (`27.3.1.2`).
+    pub fn built(version: &str) -> Option<Version> {
+        Version::templates().find(|v| {
+            let Some(rest) = version.strip_prefix(v.name()) else {
+                return false;
+            };
+            rest.is_empty()
+                || rest
+                    .strip_prefix('.')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
     }
 
     /// The version [`VERSION_ENV`] selects: the default when it is unset
@@ -959,7 +1065,7 @@ pub fn prepare_install(
         },
         &disk,
     )?;
-    Ok(prepared(composed, &dest, disk, log))
+    Ok(prepared(composed, BootSet::in_dir(&dest), disk, log))
 }
 
 /// What the steps of a macOS build up to the seal leave in the work
@@ -1448,7 +1554,7 @@ pub fn prepare_from(
         },
         &disk,
     )?;
-    Ok(prepared(composed, &dest, disk, log))
+    Ok(prepared(composed, BootSet::in_dir(&dest), disk, log))
 }
 
 /// The build manifest of the restore image `ipsw`, read for the J274.
@@ -1512,9 +1618,12 @@ fn check_keys(
 /// the boot set with its monitors, the system image and the two cryptexes of
 /// the J274. Images that are encrypted are read in place through their keys
 /// of `keys`, which are checked before anything is written; no decrypted copy
-/// of one is written.
+/// of one is written. `whole` is the manifest's entry of the image, whose
+/// SHA-256 is checked after the keys, since that reads the whole file; a
+/// test that names no entry leaves it out.
 pub fn prepare_by_manifest(
     image: &Path,
+    whole: Option<&Asset>,
     keys: archive_key::Keys<'_>,
     agent: &[u8],
     size: u64,
@@ -1522,7 +1631,22 @@ pub fn prepare_by_manifest(
     log: &dyn Fn(String),
 ) -> Result<Prepared> {
     let board = board_of(image, work)?;
+    for (key, _) in MONITORS {
+        ensure!(
+            board.has(key) || !keys.release.monitored(),
+            "the build manifest of the restore image names no {key} for the {DEVICE_CLASS}, which \
+             macOS {} boots",
+            keys.release.name()
+        );
+    }
     check_keys(image, &board, &keys, work)?;
+    if let Some(asset) = whole {
+        log(format!(
+            "macos-m1: checking the SHA-256 of {}\n",
+            image.display()
+        ));
+        check_image_digest(image, asset)?;
+    }
     let dest = work.join("boot-set");
     log(format!(
         "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
@@ -1567,11 +1691,12 @@ pub fn prepare_by_manifest(
         },
         &disk,
     )?;
-    Ok(prepared(composed, &dest, disk, log))
+    let boot = BootSet::of_release(&dest, keys.release);
+    Ok(prepared(composed, boot, disk, log))
 }
 
 /// What a composer run made, said by counts and names, as [`Prepared`].
-fn prepared(composed: Composed, boot_dir: &Path, disk: PathBuf, log: &dyn Fn(String)) -> Prepared {
+fn prepared(composed: Composed, boot: BootSet, disk: PathBuf, log: &dyn Fn(String)) -> Prepared {
     if !composed.cryptexes.is_empty() {
         log(format!("macos-m1: {}\n", composed.cryptexes));
     }
@@ -1589,7 +1714,7 @@ fn prepared(composed: Composed, boot_dir: &Path, disk: PathBuf, log: &dyn Fn(Str
         ));
     }
     Prepared {
-        boot: BootSet::in_dir(boot_dir),
+        boot,
         disk,
         preboot_dir: composed.preboot_dir,
         cache: composed.cache,
@@ -1611,16 +1736,138 @@ pub type Prepare = std::sync::Arc<
         + Sync,
 >;
 
-/// The steps of a macOS template build up to the seal: the check of the
-/// restore image, the boot set into `work`, then the composer
-/// ([`prepare_from`]), with the agent of MC13 for the template's arch.
-/// Returns the boot set and the composed disk, and the agent's version.
+/// How the build finds the files of the J274 in a restore image.
+#[derive(Clone, Copy)]
+pub enum Files<'a> {
+    /// By a table of this build: 13.5.
+    Table {
+        set: &'a [BootFile<'a>],
+        os_member: &'a str,
+        cryptexes: Option<CryptexMembers<'a>>,
+    },
+    /// By the image's own build manifest.
+    BuildManifest,
+}
+
+impl Files<'static> {
+    fn of(release: Version) -> Files<'static> {
+        match release {
+            Version::V27_3_1 => Files::BuildManifest,
+            Version::V13_5 | Version::V13_7_8 => Files::Table {
+                set: &BOOT_SET,
+                os_member: OS_MEMBER,
+                cryptexes: Some(CRYPTEXES),
+            },
+        }
+    }
+}
+
+/// The restore image of a release, and what the build knows of it.
+pub struct ReleaseImage<'a> {
+    pub release: Version,
+    pub path: &'a Path,
+    /// The entries of `hv/apple-assets/MANIFEST.toml`.
+    pub known: &'a [Asset],
+    pub files: Files<'a>,
+    /// The host configuration, for the keys of the encrypted images.
+    pub host: &'a AppleHost,
+}
+
+/// The steps of a macOS build up to the seal on the restore image `image`:
+/// first the checks, the cheap ones first (the size, the keys, the SHA-256
+/// of the whole file), so that a wrong image or key writes no disk; then
+/// the boot set and the disk into `work`.
+pub fn prepare_release(
+    image: &ReleaseImage<'_>,
+    agent: &[u8],
+    size: u64,
+    work: &Path,
+    log: &dyn Fn(String),
+) -> Result<Prepared> {
+    let (release, path) = (image.release, image.path);
+    let name = release
+        .restore_image()
+        .with_context(|| format!("macOS {} has no restore image", release.name()))?;
+    let asset = image
+        .known
+        .iter()
+        .find(|a| a.name == name)
+        .with_context(|| format!("hv/apple-assets/MANIFEST.toml has no entry {name:?}"))?;
+    log(format!(
+        "macos-m1: checking {} against {} (macOS {}, size and SHA-256)\n",
+        path.display(),
+        asset.repo_path(),
+        release.name()
+    ));
+    check_image_size(path, asset, image.known)?;
+    match image.files {
+        Files::Table {
+            set,
+            os_member,
+            cryptexes,
+        } => {
+            check_image_digest(path, asset)?;
+            prepare_from(path, set, os_member, cryptexes, agent, size, work, log)
+        }
+        Files::BuildManifest => {
+            let keys = archive_key::Keys {
+                release,
+                host: image.host,
+            };
+            prepare_by_manifest(path, Some(asset), keys, agent, size, work, log)
+        }
+    }
+}
+
+/// Where a build puts its version, and what its build VM has.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// The template store.
+    pub store: PathBuf,
+    /// The memory of the build VM in bytes.
+    pub memory: u64,
+}
+
+/// The steps of a macOS template build up to the seal: [`prepare_release`]
+/// on the restore image that the template names, with the agent of MC13 for
+/// the template's arch and the keys of the host configuration. The checks of
+/// the host come first ([`checks`]). Returns the boot set and the composed
+/// disk, and the agent's version.
 pub fn prepare(
     def: &crate::config::model::TemplateDef,
     root: &Path,
     work: &Path,
+    target: &Target,
     log: &dyn Fn(String),
 ) -> Result<(Prepared, String)> {
+    let path = restore_image_of(def, root)?;
+    // The keys are in the memory of this process only, until the composer
+    // ends: the build writes them into no file and no log.
+    let host = HostConfig::load_default().context("the host config is unreadable")?;
+    let gpu = def.gpu.as_ref();
+    let boot = gpu.map(|gpu| checks::Boot::of_host(gpu, target.memory, &host));
+    let in_template = || format!("template \"{}\"", def.name);
+    let warnings = checks::Host::of(work, &target.store, boot).check();
+    for warning in warnings.with_context(in_template)? {
+        log(format!("warning: macos-m1: {warning}\n"));
+    }
+    if let Some(login) = def.logins.first() {
+        bail!(
+            "template \"{}\": this vmlab composes the disk of macOS, but does not boot it yet to \
+             make the account of `login \"{}\"` — remove the `login` and the `gpu {{}}` for a \
+             template without a user",
+            def.name,
+            login.label
+        );
+    }
+    let release = Version::declared(&def.version).with_context(|| {
+        format!(
+            "template \"{}\": version = \"{}\" names no macOS release: {}",
+            def.name,
+            def.version,
+            Version::template_names()
+        )
+    })?;
     // The agent first: a build without it refuses before the hash of the
     // restore image is taken (card MC14a).
     let agent = agent_in(&crate::agent_asset::candidate_dirs(), &def.arch)?;
@@ -1630,25 +1877,16 @@ pub fn prepare(
         agent.bytes.len(),
         agent.version
     ));
-    let image = restore_image_of(def, root)?;
-    let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE)?;
-    log(format!(
-        "macos-m1: checking {} against {} (size and SHA-256)\n",
-        image.display(),
-        asset.repo_path()
-    ));
-    check_restore_image(&image, &asset, true)?;
-    let prepared = prepare_from(
-        &image,
-        &BOOT_SET,
-        OS_MEMBER,
-        Some(CRYPTEXES),
-        &agent.bytes,
-        def.disk.unwrap_or(DEFAULT_DISK),
-        work,
-        log,
-    )
-    .with_context(|| format!("template \"{}\"", def.name))?;
+    let image = ReleaseImage {
+        release,
+        path: &path,
+        known: &apple_assets::manifest()?,
+        files: Files::of(release),
+        host: &host.apple,
+    };
+    let size = def.disk.unwrap_or(DEFAULT_DISK);
+    let prepared =
+        prepare_release(&image, &agent.bytes, size, work, log).with_context(in_template)?;
     Ok((prepared, agent.version))
 }
 
@@ -1938,17 +2176,18 @@ pub(crate) mod tests {
             size: data.len() as u64 + 1,
             sha256: hex::encode(Sha256::digest(data)),
         };
-        let err = check_restore_image(&path, &asset, true).unwrap_err();
+        let err = check_image_size(&path, &asset, &[]).unwrap_err();
         assert!(
             err.to_string()
                 .contains("hv/apple-assets/macos/99.0/restore.ipsw"),
             "{err}"
         );
         asset.size = data.len() as u64;
-        check_restore_image(&path, &asset, true).unwrap();
+        check_image_size(&path, &asset, &[]).unwrap();
+        check_image_digest(&path, &asset).unwrap();
         asset.sha256 = "0".repeat(64);
-        check_restore_image(&path, &asset, false).unwrap();
-        let err = check_restore_image(&path, &asset, true).unwrap_err();
+        check_image_size(&path, &asset, &[]).unwrap();
+        let err = check_image_digest(&path, &asset).unwrap_err();
         assert!(err.to_string().contains("SHA-256"), "{err}");
     }
 
@@ -2380,55 +2619,33 @@ pub(crate) mod tests {
     #[test]
     fn the_build_reads_the_encrypted_images_that_the_build_manifest_names() {
         use super::super::archive_key::tests::host;
-        use vmlab_hv_firmware::apple::aea::testing::{Plan, seal};
         use vmlab_hv_firmware::apple::apfs::volume as rvolume;
         use vmlab_hv_firmware::apple::apfs::write::gpt;
         use vmlab_hv_firmware::apple::apfs::{check, container::Container};
 
-        let bodies = bodies();
-        let cryptex = cryptex_image(&[7; 70_000]);
-        let (os_key, sys_key) = ([0x21; aea::KEY], [0x43; aea::KEY]);
-        let plan = Plan {
-            segment: 1 << 16,
-            ..Plan::default()
-        };
-        let os = seal(&os_image(), &os_key, &plan);
-        let sys = seal(&cryptex, &sys_key, &plan);
-        let app = b"a made-up App image ".repeat(4000);
-        let small: [(&str, Vec<u8>); 6] = [
-            ("Firmware/os.dmg.aea.root_hash", root_hash()),
-            ("Firmware/sys.dmg.aea.root_hash", b"OS root".to_vec()),
-            ("Firmware/sys.dmg.aea.trustcache", b"OS trust".to_vec()),
-            ("Firmware/app.dmg.root_hash", b"App root".to_vec()),
-            ("Firmware/app.dmg.trustcache", b"App trust".to_vec()),
-            (CRYPTEXES.ticket, b"a made-up ticket".to_vec()),
-        ];
+        let made_up = LaterImage::new();
+        let (os_key, sys_key) = (LaterImage::OS_KEY, LaterImage::SYS_KEY);
+        let (os, cryptex, app) = (&made_up.os, &made_up.cryptex, &made_up.app);
         let image = |os: &[u8]| {
-            let mut files: Vec<(&str, &str, &[u8], &[u8])> = BOOT_SET
-                .iter()
-                .zip(["k", "Firmware/t", "Firmware/c", "Firmware/s"])
-                .zip(&bodies)
-                .map(|((f, path), body)| (f.key, path, body.as_slice(), body.as_slice()))
-                .collect();
-            files.push(("OS", "os.dmg.aea", os, os));
-            files.push(("Cryptex1,SystemOS", "sys.dmg.aea", &sys, &sys));
-            files.push(("Cryptex1,AppOS", "app.dmg", &app, &app));
-            for (path, body) in &small {
-                files.push((path, path, body, body));
+            let mut files = made_up.files();
+            for file in &mut files {
+                if file.0 == "OS" {
+                    (file.2, file.3) = (os, os);
+                }
             }
             manifest_ipsw(&files)
         };
         let dir = tempfile::tempdir().unwrap();
         let ipsw = dir.path().join("restore.ipsw");
-        std::fs::write(&ipsw, image(&os)).unwrap();
+        std::fs::write(&ipsw, image(os)).unwrap();
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         let build = |keys: &[(&str, [u8; aea::KEY])]| {
             let keys = archive_key::Keys {
-                release: "27.3.1",
+                release: Version::V27_3_1,
                 host: &host("27.3.1", keys),
             };
-            prepare_by_manifest(&ipsw, keys, b"agent", 3 << 30, &work, &|_| {})
+            prepare_by_manifest(&ipsw, None, keys, b"agent", 3 << 30, &work, &|_| {})
         };
         let err = format!("{:#}", build(&[(SYSTEM, os_key)]).unwrap_err());
         assert!(
@@ -2465,9 +2682,9 @@ pub(crate) mod tests {
             .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_PREBOOT)
             .unwrap();
         for (path, body) in [
-            ("cryptex1/current/os.dmg", &cryptex),
-            ("cryptex1/current/app.dmg", &app),
-            ("restore/Firmware/os.dmg.aea.root_hash", &small[0].1),
+            ("cryptex1/current/os.dmg", cryptex),
+            ("cryptex1/current/app.dmg", app),
+            ("restore/Firmware/os.dmg.aea.root_hash", &made_up.small[0].1),
         ] {
             let path = format!("{}/{path}", prepared.preboot_dir);
             let id = preboot.lookup(&c, &path).unwrap();
@@ -2484,6 +2701,213 @@ pub(crate) mod tests {
             err.contains("os.dmg.aea") && err.contains("it was changed"),
             "{err}"
         );
+    }
+
+    /// The files of a made-up restore image in the form of 27.3.1: its build
+    /// manifest names them, the system image and the OS cryptex are
+    /// encrypted with made-up keys, and the boot set has the two monitors.
+    pub(crate) struct LaterImage {
+        bodies: [Vec<u8>; 4],
+        os: Vec<u8>,
+        cryptex: Vec<u8>,
+        sys: Vec<u8>,
+        app: Vec<u8>,
+        small: [(&'static str, Vec<u8>); 6],
+    }
+
+    impl LaterImage {
+        pub(crate) const OS_KEY: [u8; aea::KEY] = [0x21; aea::KEY];
+        pub(crate) const SYS_KEY: [u8; aea::KEY] = [0x43; aea::KEY];
+        pub(crate) const MONITORS: [&'static [u8]; 2] = [b"made-up monitor", b"the second one"];
+
+        pub(crate) fn new() -> LaterImage {
+            use vmlab_hv_firmware::apple::aea::testing::{Plan, seal};
+            let plan = Plan {
+                segment: 1 << 16,
+                ..Plan::default()
+            };
+            let cryptex = cryptex_image(&[7; 70_000]);
+            LaterImage {
+                bodies: bodies(),
+                os: seal(&os_image(), &Self::OS_KEY, &plan),
+                sys: seal(&cryptex, &Self::SYS_KEY, &plan),
+                cryptex,
+                app: b"a made-up App image ".repeat(4000),
+                small: [
+                    ("Firmware/os.dmg.aea.root_hash", root_hash()),
+                    ("Firmware/sys.dmg.aea.root_hash", b"OS root".to_vec()),
+                    ("Firmware/sys.dmg.aea.trustcache", b"OS trust".to_vec()),
+                    ("Firmware/app.dmg.root_hash", b"App root".to_vec()),
+                    ("Firmware/app.dmg.trustcache", b"App trust".to_vec()),
+                    (CRYPTEXES.ticket, b"a made-up ticket".to_vec()),
+                ],
+            }
+        }
+
+        /// The files as [`manifest_ipsw`] takes them.
+        pub(crate) fn files(&self) -> Vec<(&str, &str, &[u8], &[u8])> {
+            let mut files: Vec<(&str, &str, &[u8])> = BOOT_SET
+                .iter()
+                .zip(["k", "Firmware/t", "Firmware/c", "Firmware/s"])
+                .zip(&self.bodies)
+                .map(|((f, path), body)| (f.key, path, body.as_slice()))
+                .collect();
+            files.push((MONITORS[0].0, "Firmware/m1", Self::MONITORS[0]));
+            files.push((MONITORS[1].0, "Firmware/m2", Self::MONITORS[1]));
+            files.push(("OS", "os.dmg.aea", &self.os));
+            files.push(("Cryptex1,SystemOS", "sys.dmg.aea", &self.sys));
+            files.push(("Cryptex1,AppOS", "app.dmg", &self.app));
+            files.extend(self.small.iter().map(|(p, b)| (*p, *p, b.as_slice())));
+            files.into_iter().map(|(k, p, b)| (k, p, b, b)).collect()
+        }
+
+        /// The host configuration with both keys.
+        pub(crate) fn host() -> AppleHost {
+            let keys = [(SYSTEM, Self::OS_KEY), (OS_CRYPTEX, Self::SYS_KEY)];
+            super::super::archive_key::tests::host("27.3.1", &keys)
+        }
+    }
+
+    /// The manifest entry of `release` for the made-up image `bytes`.
+    pub(crate) fn made_up_asset(release: Version, bytes: &[u8]) -> Asset {
+        Asset {
+            name: release.restore_image().unwrap().into(),
+            path: "macos/{version}/restore.ipsw".into(),
+            version: release.name().into(),
+            size: bytes.len() as u64,
+            sha256: hex::encode(Sha256::digest(bytes)),
+        }
+    }
+
+    /// TS2 of phase macos-m1: the build takes the image of the release that
+    /// the template names, in both forms, and puts four or six boot files
+    /// beside the disk. A missing monitor, a changed file, a wrong image, a
+    /// missing key and a wrong key are each refused by name, and there is no
+    /// disk then. No key is in a refusal or in the log.
+    #[test]
+    fn the_build_takes_the_image_of_the_release_and_refuses_the_rest() {
+        let later = LaterImage::new();
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let earlier = made_up_ipsw(&bodies, &set, &os_udif(&os_image()), false);
+        let table = Files::Table {
+            set: &set,
+            os_member: OS_MEMBER,
+            cryptexes: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let said = std::cell::RefCell::new(String::new());
+        // The image `bytes` as the one of `release`, where the manifest has
+        // the entries `known`.
+        let build = |release, bytes: &[u8], known: &[Asset], host: &AppleHost| {
+            std::fs::write(&ipsw, bytes).unwrap();
+            let work = tempfile::tempdir_in(dir.path()).unwrap();
+            let files = match release {
+                Version::V27_3_1 => Files::BuildManifest,
+                _ => table,
+            };
+            let image = ReleaseImage {
+                release,
+                path: &ipsw,
+                known,
+                files,
+                host,
+            };
+            let log = |line: String| said.borrow_mut().push_str(&line);
+            let made = prepare_release(&image, b"agent", 3 << 30, work.path(), &log);
+            let disk = work.path().join("macos-disk.img");
+            assert_eq!(
+                disk.exists(),
+                made.is_ok(),
+                "a disk exactly when it is built"
+            );
+            let files = made.map(|m| {
+                assert!(m.boot.missing().is_empty());
+                m.boot.files().len()
+            });
+            files.map_err(|e| {
+                let e = format!("{e:#}");
+                said.borrow_mut().push_str(&e);
+                e
+            })
+        };
+        let host = LaterImage::host();
+        let none = AppleHost::default();
+        let good = manifest_ipsw(&later.files());
+        let known = [
+            made_up_asset(Version::V13_5, &earlier),
+            made_up_asset(Version::V27_3_1, &good),
+        ];
+        assert_eq!(build(Version::V13_5, &earlier, &known, &none), Ok(4));
+        assert_eq!(build(Version::V27_3_1, &good, &known, &host), Ok(6));
+
+        // The image of the other release, by its size, and a changed one.
+        let err = build(Version::V27_3_1, &earlier, &known, &host).unwrap_err();
+        for want in ["image of macOS 13.5", "template is of macOS 27.3.1"] {
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        let err = build(Version::V13_5, &good, &known, &none).unwrap_err();
+        assert!(err.contains("image of macOS 27.3.1"), "{err}");
+        let err = build(Version::V13_5, b"no image", &known, &none).unwrap_err();
+        assert!(err.contains("it has 8 bytes"), "{err}");
+        for (release, bytes) in [(Version::V13_5, &earlier), (Version::V27_3_1, &good)] {
+            let mut changed = bytes.clone();
+            let last = changed.len() - 1;
+            // The length of the comment of the zip, which no other check reads.
+            changed[last] ^= 1;
+            let err = build(release, &changed, &known, &host).unwrap_err();
+            assert!(err.contains("its SHA-256 is"), "{err}");
+        }
+
+        // A file of the image, in an image whose digest the manifest has.
+        let refused = |files: &[(&str, &str, &[u8], &[u8])], host: &AppleHost| {
+            let bytes = manifest_ipsw(files);
+            let known = [made_up_asset(Version::V27_3_1, &bytes)];
+            build(Version::V27_3_1, &bytes, &known, host).unwrap_err()
+        };
+        for (key, _) in MONITORS {
+            let mut files = later.files();
+            files.retain(|f| f.0 != key);
+            let err = refused(&files, &host);
+            assert!(err.contains(&format!("names no {key}")), "{err}");
+        }
+        let mut files = later.files();
+        files[4].2 = b"made-up monitoR";
+        let err = refused(&files, &host);
+        for want in [MONITORS[0].0, "Firmware/m1", "SHA-384"] {
+            assert!(err.contains(want), "{want}: {err}");
+        }
+
+        // The keys. They are asked for before the digest of the whole file.
+        let entry = "verify restore-image-27.3.1,";
+        let swapped = [
+            (SYSTEM, LaterImage::SYS_KEY),
+            (OS_CRYPTEX, LaterImage::OS_KEY),
+        ];
+        let swapped = super::super::archive_key::tests::host("27.3.1", &swapped);
+        for (host, wants) in [
+            (
+                &none,
+                [
+                    "\"system\" and \"os-cryptex\" are encrypted",
+                    archive_key::SCRIPT,
+                ],
+            ),
+            (&swapped, ["\"27.3.1\" \"system\" does not open", entry]),
+        ] {
+            let mut known = known.clone();
+            known[1].sha256 = "0".repeat(64);
+            let err = build(Version::V27_3_1, &good, &known, host).unwrap_err();
+            for want in wants {
+                assert!(err.contains(want), "{want}: {err}");
+            }
+        }
+        let said = said.into_inner();
+        for key in [LaterImage::OS_KEY, LaterImage::SYS_KEY] {
+            let text = vmlab_hv_firmware::apple::udif::testing::base64(&key);
+            assert!(!said.contains(text.trim()) && !said.contains(&hex::encode(key)));
+        }
     }
 
     /// An encrypted image without keys for its restore image is refused by
@@ -2546,6 +2970,34 @@ pub(crate) mod tests {
                 asset.repo_path(),
                 format!("hv/apple-assets/{}/restore.ipsw", version.folder())
             );
+        }
+    }
+
+    /// TB14: a template declares exactly a release with a restore image, and
+    /// a built one may have the number of the build counter behind it.
+    #[test]
+    fn the_version_of_a_template_names_a_release() {
+        for version in [Version::V13_5, Version::V27_3_1] {
+            let name = version.name();
+            assert_eq!(Version::declared(name), Some(version));
+            let first = super::super::store::next_subbuild(name, &[]).unwrap();
+            assert_eq!(Version::declared(&first), None, "{first}");
+            for built in [name, first.as_str(), &format!("{name}.12")] {
+                assert_eq!(Version::built(built), Some(version), "{built}");
+            }
+        }
+        for other in [
+            "",
+            "1",
+            "13",
+            "13.7.8",
+            "13.50",
+            "13.5.",
+            "13.5.x",
+            "27.3.1.2.3",
+        ] {
+            assert_eq!(Version::declared(other), None, "{other}");
+            assert_eq!(Version::built(other), None, "{other}");
         }
     }
 
@@ -2645,13 +3097,13 @@ pub(crate) mod tests {
                     continue;
                 }
             };
-            check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
+            check_image_size(&image, &apple_assets::entry(name).unwrap(), &[]).unwrap();
             let dest = keep.as_deref().unwrap_or(out.path()).join(version.name());
             let taken = extract_manifest_boot_set(&image, DEVICE_CLASS, &dest).unwrap();
             for (file, member, size) in &taken {
                 println!("{}: {file} is {member}, {size} bytes", version.name());
             }
-            assert!(BootSet::in_dir(&dest).missing().is_empty());
+            assert!(BootSet::of_release(&dest, version).missing().is_empty());
             if version == Version::V13_5 {
                 let table = BOOT_SET.map(|f| (f.file, f.member.to_string(), f.size));
                 assert_eq!(taken, table);
@@ -3094,7 +3546,7 @@ pub(crate) mod tests {
             }
         };
         let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE).unwrap();
-        check_restore_image(&image, &asset, false).unwrap();
+        check_image_size(&image, &asset, &[]).unwrap();
         let out = tempfile::tempdir().unwrap();
         extract_boot_set(&image, &BOOT_SET, out.path()).unwrap();
         assert!(BootSet::in_dir(out.path()).missing().is_empty());
@@ -3142,7 +3594,7 @@ pub(crate) mod tests {
             }
         };
         let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE).unwrap();
-        check_restore_image(&image, &asset, false).unwrap();
+        check_image_size(&image, &asset, &[]).unwrap();
         let work = PathBuf::from(work);
         std::fs::create_dir_all(&work).unwrap();
 
@@ -3188,17 +3640,20 @@ pub(crate) mod tests {
         );
         let agent = agent.bytes;
         let started = std::time::Instant::now();
-        let prepared = prepare_from(
-            &image,
-            &BOOT_SET,
-            OS_MEMBER,
-            Some(CRYPTEXES),
+        let prepared = prepare_release(
+            &ReleaseImage {
+                release: version,
+                path: &image,
+                known: &apple_assets::manifest().unwrap(),
+                files: Files::of(version),
+                host: &AppleHost::default(),
+            },
             &agent,
             DEFAULT_DISK,
             &work,
             &|line| print!("{line}"),
         )
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{e:#}"));
         println!("composed in {} s", started.elapsed().as_secs());
         for (name, size) in &prepared.cache {
             println!("  cache file {name}: {size} bytes");
@@ -3365,24 +3820,29 @@ pub(crate) mod tests {
                 return;
             }
         };
-        check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
         std::fs::create_dir_all(work).unwrap();
         let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
             .unwrap_or_else(|e| panic!("{e:#}"));
         println!("agent of MC13: stamp {}", agent.version);
-        let host = crate::config::host::HostConfig::load_default().unwrap();
-        let keys = archive_key::Keys {
-            release: Version::V27_3_1.name(),
-            host: &host.apple,
-        };
+        let host = HostConfig::load_default().unwrap();
         let size = std::env::var("VMLAB_MACOS_DISK")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(DEFAULT_DISK);
         let started = std::time::Instant::now();
-        let prepared = prepare_by_manifest(&image, keys, &agent.bytes, size, work, &|line| {
-            print!("{line}")
-        })
+        let prepared = prepare_release(
+            &ReleaseImage {
+                release: Version::V27_3_1,
+                path: &image,
+                known: &apple_assets::manifest().unwrap(),
+                files: Files::of(Version::V27_3_1),
+                host: &host.apple,
+            },
+            &agent.bytes,
+            size,
+            work,
+            &|line| print!("{line}"),
+        )
         .unwrap_or_else(|e| panic!("{e:#}"));
         println!("composed in {} s", started.elapsed().as_secs());
         composed_disk_report(&prepared, &agent.bytes, work);

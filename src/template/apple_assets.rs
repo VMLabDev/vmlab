@@ -68,12 +68,12 @@ pub fn manifest() -> Result<Vec<Asset>> {
     parse_manifest(MANIFEST)
 }
 
-/// The name of the restore image's manifest entry: the file a macOS
-/// template build reads (phase macos-m1, A2).
+/// The name of the manifest entry of the restore image of macOS 13.5, which
+/// a macOS template build reads (phase macos-m1, A2).
 pub const RESTORE_IMAGE: &str = "restore-image";
 
 /// The name of the manifest entry of the restore image of macOS 27.3.1
-/// (card #3258), which no template build takes yet.
+/// (card #3258).
 pub const RESTORE_IMAGE_27_3_1: &str = "restore-image-27.3.1";
 
 /// The compiled-in manifest's entry `name`.

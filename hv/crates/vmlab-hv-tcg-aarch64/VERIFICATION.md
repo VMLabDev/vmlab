@@ -5178,3 +5178,26 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   registers (card #3170, `helpers::pauth::in_registers_of`).
   `tests/apple_pauth_inline.rs` compares 28 forms with the general helper in the
   interpreter, in compiled code and under K3.
+
+## A store with release before a load with acquire (card #3288)
+
+- **The fault (stop G1790 of macos-m1).** `STLR` and `STLUR` were plain
+  stores of the host. The architecture keeps a store with release before a
+  later `LDAR` or `LDAXR` of the same CPU, and compilers rest on it: a C++
+  store and load with `seq_cst` are `STLR` and `LDAR` with no barrier between
+  them. An x86 host lets the load go ahead while the store waits in its store
+  buffer. The atomics of the guest and `STLXR` are locked instructions of the
+  host and were in order.
+- **The fix.** `lift::loadstore::fence_release` runs `FULL_FENCE` after the
+  store, in the interpreter and in compiled code.
+- **The test**, in `vmlab-hv-vmm`, `vcpu::emulated_tests`:
+  `a_store_with_release_is_seen_before_a_later_load_with_acquire` has two CPUs
+  store a flag each and load that of the other, 20,000 rounds. Without the
+  fence 5 to 31 rounds gave the outcome that the architecture forbids, with it
+  none. The same rounds with `SWPL` gave none before the fix too.
+- **A CPU knows its instruction sets when it is made (stop G1791).** It learned
+  them at its first translation. A CPU that ran a block of the shared store
+  before that, and left it through a fault, lifted the block for the smallest
+  CPU, and the process ended with "a block lifted again is not the block that
+  was compiled". The test is
+  `a_cpu_that_translated_nothing_leaves_a_shared_block_through_a_fault`.

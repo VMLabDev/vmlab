@@ -5621,12 +5621,13 @@ async fn apple_smc_preflight_refuses_the_whole_lab_before_any_boot() {
     assert!(!mac.run_dir().exists());
 }
 
-/// Card #2915: a macos-m1 VM gets the host config's PMP device name at each
-/// launch, none where the host sets none, and no other VM gets it. "ZZZ" is
-/// a placeholder of ours, not the real name, which vmlab never ships.
+/// Cards #2915 and #3267: a macos-m1 VM gets the host config's PMP device name
+/// and value of the display firmware at each launch, none where the host sets
+/// none, and no other VM gets them. "ZZZ" and the number are placeholders of
+/// ours, not the real values, which vmlab never ships.
 #[tokio::test]
-async fn a_macos_m1_vm_takes_the_pmp_clpc_name_from_the_host_config() {
-    use vmlab_hv_proto::machine::ApplePmpName;
+async fn a_macos_m1_vm_takes_apples_values_from_the_host_config() {
+    use vmlab_hv_proto::machine::{AppleDcpInterface, ApplePmpName};
     const MAC: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "macos-m1" board = "j274" disk = 10GiB }"#;
     const ASAHI: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB }"#;
     let host = |body: &str| {
@@ -5636,11 +5637,18 @@ async fn a_macos_m1_vm_takes_the_pmp_clpc_name_from_the_host_config() {
         )
         .unwrap()
     };
-    let set = r#"apple { pmp_clpc_name = "ZZZ" }"#;
+    let set = r#"apple { pmp_clpc_name = "ZZZ" dcp_interface = "12345678" }"#;
     for (decl, config, expected) in [
-        (MAC, set, Some(ApplePmpName::new("ZZZ"))),
-        (MAC, "", None),
-        (ASAHI, set, None),
+        (
+            MAC,
+            set,
+            (
+                Some(ApplePmpName::new("ZZZ")),
+                Some(AppleDcpInterface::new("12345678")),
+            ),
+        ),
+        (MAC, "", (None, None)),
+        (ASAHI, set, (None, None)),
     ] {
         let dirs = Dirs::new();
         let (mut vm, hv) = vm(&dirs, decl, Script::healthy());
@@ -5648,7 +5656,7 @@ async fn a_macos_m1_vm_takes_the_pmp_clpc_name_from_the_host_config() {
         let (cbs, _observed) = callbacks();
         start_vm(&vm, cbs).await.expect("start");
         vm.stop(true).await.expect("stop");
-        assert_eq!(hv.launched_clpc_names(), [expected], "{decl} {config}");
+        assert_eq!(hv.launched_apple_values(), [expected], "{decl} {config}");
     }
 }
 
@@ -5694,7 +5702,7 @@ async fn a_gpu_that_cannot_import_the_ram_refuses_macos_and_warns_linux() {
         if refused {
             let error = format!("{:#}", started.unwrap_err());
             assert!(error.contains(limit), "{error}");
-            assert!(hv.launched_clpc_names().is_empty(), "nothing is launched");
+            assert!(hv.launched_apple_values().is_empty(), "nothing is launched");
         } else if let Err(error) = started {
             assert!(!format!("{error:#}").contains(limit), "{error:#}");
         }

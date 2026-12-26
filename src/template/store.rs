@@ -61,7 +61,7 @@ pub fn template_boot_logo(dir: &Path) -> Option<PathBuf> {
 /// The macOS boot set a version directory carries, when the effective
 /// metadata says it is macOS on the Apple M1 machine (phase macos-m1, A2).
 pub fn template_macos(dir: &Path, meta: &TemplateMeta) -> Option<super::macos::BootSet> {
-    is_macos(meta).then(|| super::macos::BootSet::in_dir(dir))
+    is_macos(meta).then(|| super::macos::BootSet::of_version(dir, &meta.version))
 }
 
 /// Whether a version's effective metadata is macOS on the Apple M1 machine
@@ -646,10 +646,10 @@ impl TemplateStore {
             .into_iter()
             .chain(template_vars(Path::new(""), meta))
             .chain(
-                is_macos(meta)
-                    .then_some(super::macos::BOOT_SET.map(|f| PathBuf::from(f.file)))
-                    .into_iter()
-                    .flatten(),
+                template_macos(Path::new(""), meta)
+                    .iter()
+                    .flat_map(|set| set.files())
+                    .map(Path::to_path_buf),
             )
             .chain(
                 meta.variants
@@ -1363,7 +1363,19 @@ pub(crate) fn read_meta(dir: &Path) -> Result<TemplateMeta> {
 fn verify_metadata(expected: &TemplateMeta, source: &str) -> Result<()> {
     // Never include the values in a mismatch diagnostic. They can contain logins.
     let actual = TemplateMeta::from_wcl(source, META_FILE)?;
-    ensure!(&actual == expected, "{META_FILE} changed on read-back");
+    // Where a login stood in its file is no part of the record: a build has
+    // it from the template file.
+    let values = |meta: &TemplateMeta| {
+        let mut meta = meta.clone();
+        for login in &mut meta.logins {
+            login.span = Default::default();
+        }
+        meta
+    };
+    ensure!(
+        values(&actual) == values(expected),
+        "{META_FILE} changed on read-back"
+    );
     Ok(())
 }
 
@@ -2172,37 +2184,45 @@ mod tests {
     /// directory that lacks one is refused by its name.
     #[test]
     fn a_macos_install_keeps_the_boot_set_and_refuses_without_it() {
-        let (_tmp, store) = new_store();
-        let mut m = meta("aarch64", "macos", "13.5");
-        m.board = Some(crate::config::model::Board::J274);
-        m.profile = Some("macos-m1".into());
-        let staged = |leave_out: Option<&str>| {
-            fs::create_dir_all(store.root()).unwrap();
-            let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
-            fs::write(staging.join(DISK_FILE), b"disk").unwrap();
-            for f in super::super::macos::BOOT_SET {
-                if Some(f.file) != leave_out {
-                    fs::write(staging.join(f.file), f.key).unwrap();
+        use super::super::macos::{BOOT_SET, MONITORS};
+        let four = BOOT_SET.map(|f| f.file);
+        let six = [&four[..], &MONITORS.map(|m| m.1)].concat();
+        // A release whose kernel runs under the monitors needs them too.
+        for (version, files, without) in [
+            ("13.5", &four[..], "macos-devicetree.im4p"),
+            ("27.3.1.0", &six, "macos-txm.im4p"),
+        ] {
+            let (_tmp, store) = new_store();
+            let mut m = meta("aarch64", "macos", version);
+            m.board = Some(crate::config::model::Board::J274);
+            m.profile = Some("macos-m1".into());
+            let staged = |leave_out: Option<&str>| {
+                fs::create_dir_all(store.root()).unwrap();
+                let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+                fs::write(staging.join(DISK_FILE), b"disk").unwrap();
+                for file in files.iter().filter(|f| Some(**f) != leave_out) {
+                    fs::write(staging.join(file), file).unwrap();
                 }
+                staging
+            };
+
+            let err = store
+                .install(&staged(Some(without)), &m, false)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(without), "{err}");
+            assert!(!store.version_dir("aarch64", "macos", version).exists());
+
+            store.install(&staged(None), &m, false).unwrap();
+            let dir = store.version_dir("aarch64", "macos", version);
+            let set = template_macos(&dir, &m).unwrap();
+            assert!(set.missing().is_empty(), "{:?}", set.missing());
+            assert_eq!(set.files().len(), files.len());
+            for file in files {
+                assert_eq!(&fs::read_to_string(dir.join(file)).unwrap(), file);
             }
-            staging
-        };
-
-        let err = store
-            .install(&staged(Some("macos-devicetree.im4p")), &m, false)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("macos-devicetree.im4p"), "{err}");
-        assert!(!store.version_dir("aarch64", "macos", "13.5").exists());
-
-        store.install(&staged(None), &m, false).unwrap();
-        let dir = store.version_dir("aarch64", "macos", "13.5");
-        let set = template_macos(&dir, &m).unwrap();
-        assert!(set.missing().is_empty(), "{:?}", set.missing());
-        for f in super::super::macos::BOOT_SET {
-            assert_eq!(fs::read_to_string(dir.join(f.file)).unwrap(), f.key);
+            assert_eq!(template_m1n1(&dir, &m), None);
         }
-        assert_eq!(template_m1n1(&dir, &m), None);
     }
 
     // ---- compare_versions ---------------------------------------------------
@@ -2653,6 +2673,28 @@ mod tests {
         let r = store.resolve_version("x86_64", "t", Some("1")).unwrap();
         assert_eq!(r.meta.cpus, Some(2));
         err
+    }
+
+    /// A build takes its logins from the template file, where they stand at
+    /// another place than in the record.
+    #[test]
+    fn a_login_of_a_template_file_passes_the_read_back() {
+        let login = |lines: &str| {
+            let source = format!(
+                "import <vmlab.wcl>\n{lines}template \"t\" {{ arch = \"x86_64\" version = \"1\" \
+                 source \"scratch\" {{}} disk = 1GiB login \"dev\" {{ user = \"dev\" }} }}"
+            );
+            let file = crate::config::load_template_source(&source, "<test>", Path::new("/tmp"));
+            file.unwrap().templates[0].logins.clone()
+        };
+        let mut meta = new_meta();
+        meta.wscript_surface = Some(crate::scripting::WSCRIPT_SURFACE_VERSION);
+        meta.logins = login("\n\n\n");
+        verify_metadata(&meta, &meta.to_wcl()).unwrap();
+
+        let mut other = meta.clone();
+        other.logins[0].user = "other".into();
+        assert!(verify_metadata(&meta, &other.to_wcl()).is_err());
     }
 
     #[test]

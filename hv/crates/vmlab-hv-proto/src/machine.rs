@@ -190,6 +190,47 @@ pub struct MachineDescription {
     /// an `apple` machine takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_pmp_clpc_name: Option<ApplePmpName>,
+    /// A value of the display firmware of macOS 27.3.1 (phase macos-m1, card
+    /// #3267), from the user's host config, and a secret as the PMP device
+    /// name is. It may stay empty, and a machine of that release then has no
+    /// display. Only the macOS boot of an `apple` machine takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_dcp_interface: Option<AppleDcpInterface>,
+}
+
+/// The value of [`MachineDescription::apple_dcp_interface`], a hexadecimal
+/// number as text. Its `Debug` never shows it; vmlab-hv checks its form at boot.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AppleDcpInterface(String);
+
+impl AppleDcpInterface {
+    /// The most digits.
+    pub const DIGITS: usize = 8;
+
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// The number, `None` when the text is not 1 to [`Self::DIGITS`]
+    /// hexadecimal digits, with or without `0x` before them.
+    pub fn number(&self) -> Option<u32> {
+        let digits = self.0.strip_prefix("0x").unwrap_or(&self.0);
+        let plain = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+        (plain && digits.len() <= Self::DIGITS)
+            .then(|| u32::from_str_radix(digits, 16).ok())
+            .flatten()
+    }
+}
+
+impl std::fmt::Debug for AppleDcpInterface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppleDcpInterface([redacted])")
+    }
 }
 
 /// The PMP device name of [`MachineDescription::apple_pmp_clpc_name`]. Its
@@ -391,7 +432,9 @@ impl MachineDescription {
     /// or the PMP device name), so that vmlab hands it over through the
     /// private pipe and never writes it to a file.
     pub fn has_secrets(&self) -> bool {
-        self.applesmc.is_some() || self.apple_pmp_clpc_name.is_some()
+        self.applesmc.is_some()
+            || self.apple_pmp_clpc_name.is_some()
+            || self.apple_dcp_interface.is_some()
     }
 }
 
@@ -442,6 +485,9 @@ impl MachineDescription {
         }
         if let Some(name) = &mut description.apple_pmp_clpc_name {
             *name = ApplePmpName::new("[redacted]");
+        }
+        if let Some(value) = &mut description.apple_dcp_interface {
+            *value = AppleDcpInterface::new("[redacted]");
         }
         description
     }

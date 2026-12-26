@@ -17,14 +17,16 @@
 //! DeviceTree SPTM-ro SPTM-rx SPTM-rw SPTM-le CL4-dummypage TXM-rw TXM-le
 //! BootKC-rw BootKC-le SEPFW BootArgs`
 //!
+//! With a RAM disk root, `RAMDisk` lies between the last two (card #3267).
+//!
 //! Beside them the map has names that hold no range: `slide` (the base of
 //! RAM and the distance of the layout from it), `TXM-entry` and
 //! `BootKC-entry` (the offset of each entry in its Mach-O), `TXM-virt` and
 //! `BootKC-virt` (zeros, which the monitor fills) and `SPTM-rm` (the four
 //! ranges of the page table monitor as one). `CL4-dummypage` is a page of
 //! zeros in the place of a kernel that the J274 has no file for, and
-//! the other `CL4-` names are empty for the same reason. The layout starts [`REGION`] into RAM, and `/chosen/hibernation` gets the two
-//! keys that the monitor asks for, from the host's random source.
+//! the other `CL4-` names are empty for the same reason. The layout starts
+//! [`REGION`] into RAM, and `/chosen/hibernation` gets the two keys that the monitor asks for, from the host's random source.
 //!
 //! **The entry.** The first CPU enters the page table monitor, with `x0` the
 //! physical address of the boot arguments, in the entry state of a kernel
@@ -109,7 +111,8 @@ fn ranges(
 
 /// Lay out a boot of the kernel collection `kc` under the monitors `sptm`
 /// and `txm`, with the static trust cache module `static_trust_cache`, the
-/// SEP firmware `sep_firmware` and the tree `tree`, in RAM of `ram` bytes,
+/// SEP firmware `sep_firmware`, the RAM disk `ramdisk` of a RAM disk root
+/// (empty for none) and the tree `tree`, in RAM of `ram` bytes,
 /// with the command line `cmdline` and the two `keys` of the hibernation
 /// node.
 #[allow(clippy::too_many_arguments)]
@@ -119,6 +122,7 @@ pub fn stage(
     txm: &macho::Image,
     static_trust_cache: &[u8],
     sep_firmware: &[u8],
+    ramdisk: &[u8],
     tree: &Node,
     ram: u64,
     cmdline: &str,
@@ -179,7 +183,7 @@ pub fn stage(
     // The tree's bytes and the boot arguments come last: both hold
     // addresses of this layout.
     const TREE: &str = super::DEVICE_TREE;
-    let parts: Vec<(&'static str, Vec<u8>)> = vec![
+    let mut parts: Vec<(&'static str, Vec<u8>)> = vec![
         take("TXM-ro"),
         take("TXM-rx"),
         take("TXM-bx"),
@@ -201,6 +205,14 @@ pub fn stage(
         (super::SEP_FIRMWARE, sep_firmware.to_vec()),
         (super::BOOT_ARGS, vec![0; PAGE as usize]),
     ];
+    // A RAM disk root (card #3267) lies before the boot arguments, as in the
+    // stage without monitors, and the kernel takes it by the command line.
+    let cmdline = if ramdisk.is_empty() {
+        cmdline.to_string()
+    } else {
+        parts.insert(parts.len() - 1, (super::RAMDISK, ramdisk.to_vec()));
+        super::ramdisk_cmdline(cmdline)?
+    };
     const NO_RANGE: [&str; 12] = [
         "slide",
         "TXM-entry",
@@ -313,7 +325,7 @@ pub fn stage(
         devtree: virt_base + (tree_at - phys_base),
         devtree_size: u32::try_from(tree_room)
             .map_err(|_| format!("the device tree of {tree_room:#x} bytes is too large"))?,
-        cmdline: cmdline.to_string(),
+        cmdline,
         boot_flags: 0,
         mem_size_actual: ram,
     };

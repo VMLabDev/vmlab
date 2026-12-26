@@ -246,6 +246,23 @@ fn refuses_apple_derived_and_unbacked_vms_before_writing() -> Result<()> {
     Ok(())
 }
 
+/// TS8 of phase macos-m1: a VM of a worktree that clones a built macOS
+/// template is refused by the mark of the version behind its disk.
+#[tokio::test]
+async fn refuses_a_clone_of_a_built_macos_template() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let local = tmp.path();
+    let store = crate::template::build::tests::made_up_macos_version(local).await;
+    let built = store.resolve_version("aarch64", "mac", None)?;
+    let vm = machine(local, "vm", false)?;
+    qimg::tool().create_linked_clone(&built.disk_path, &vm.join(VM_PRIMARY_DISK))?;
+    let err = Plan::read(local, config(), "lab".into(), &store)
+        .err()
+        .unwrap();
+    assert!(format!("{err:#}").contains("does not export"), "{err:#}");
+    Ok(())
+}
+
 #[test]
 fn never_follows_a_link_in_a_volume() -> Result<()> {
     let tmp = tempfile::tempdir()?;
