@@ -226,7 +226,7 @@ use std::sync::atomic::AtomicBool;
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aes::{self, Aes};
 use vmlab_hv_devices::apple::agx::late::{self, LATE_LOG, LateWrites};
-use vmlab_hv_devices::apple::agx::vulkan::{Gpu as HostGpu, Node as RenderNode, VulkanRenderer};
+use vmlab_hv_devices::apple::agx::vulkan::{Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
 use vmlab_hv_devices::apple::amcc::{self, AmccLock};
@@ -5245,18 +5245,26 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // Card #3019: the renderer opens its device when the guest's
             // driver starts, and without one every job draws nothing. Under
             // macOS that is a desktop that never comes, so a host that
-            // cannot render is refused before the guest runs. The software
-            // device is the tests', which open it only for a job.
+            // cannot render is refused before the guest runs, and so is one
+            // that does not import the guest's RAM (card #3272), by the
+            // import itself: the renderer keeps the device it opens here.
+            // The software device is the tests', which open it only for a
+            // job.
+            let mut renderer = VulkanRenderer::new(ram.device_mem.clone(), node.clone());
             if matches!(desc.boot, Boot::AppleKernelCollection { .. })
                 && matches!(node, RenderNode::Render(_))
             {
-                HostGpu::check(&node).map_err(|why| {
+                renderer.open().map_err(|why| {
                     VmmError::Other(format!(
                         "the Apple M1's GPU needs a host GPU with Vulkan 1.3: {why}"
                     ))
                 })?;
+                renderer.require_imported_ram().map_err(|why| {
+                    VmmError::Other(format!(
+                        "macOS shows no login window without its RAM in the host GPU: {why}"
+                    ))
+                })?;
             }
-            let renderer = VulkanRenderer::new(ram.device_mem.clone(), node);
             // GZ10d: the texture cache arms its pages through the bus's
             // watch, which exists once the bus does.
             gpu_watch = Some(renderer.watch_slot());

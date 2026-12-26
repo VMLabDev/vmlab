@@ -839,6 +839,61 @@ fn p3_an_attachment_filled_by_the_test_shader_arrives_in_guest_ram_in_both_layou
     }
 }
 
+/// Card #3272: with a made-up udmabuf limit under the size of guest RAM the
+/// import falls to the host pointer. A device that takes it (the software
+/// Vulkan, NVIDIA's) is no refusal. One that does not (RADV, Intel's) is
+/// refused for macOS by name, with the limit, the need and the command. The
+/// same holds with no device and with one that this user may not open.
+#[test]
+fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
+    use vmlab_hv_proto::udmabuf::{Device, Udmabuf};
+    let needs = fuzzing::RAM_BYTES.div_ceil(1 << 20) as u64;
+    let host = |device, limit_mib| Udmabuf {
+        device,
+        limit_mib: Some(limit_mib),
+    };
+    for (facts, says) in [
+        (host(Device::Opens, 1), "for one udmabuf is 1 MiB"),
+        (host(Device::Missing, needs), "no /dev/udmabuf"),
+        (host(Device::Denied, needs), "may not open /dev/udmabuf"),
+    ] {
+        let mut renderer = VulkanRenderer::new(memfd_memory(), node()).with_udmabuf(facts.clone());
+        let Some(imported) = open(&mut renderer) else {
+            return;
+        };
+        assert_ne!(imported, [Imported::Udmabuf], "{facts:?}");
+        let refused = renderer.require_imported_ram();
+        eprintln!("{facts:?}: guest RAM {imported:?}, {refused:?}");
+        if imported == [Imported::HostPointer] {
+            assert_eq!(refused, Ok(()));
+            continue;
+        }
+        let why = refused.unwrap_err();
+        assert!(why.contains(says), "{why}");
+        assert!(why.contains("by host pointer: "), "{why}");
+        assert!(!why.contains('\n'), "a start quotes one line: {why}");
+        if facts.device == Device::Opens {
+            let command = format!("echo {needs} | sudo tee");
+            assert!(why.contains(&command), "{why}");
+        }
+    }
+}
+
+/// Card #3272: the probe of `vmlab-hv --probe-gpu-ram` gives the answer that
+/// the import of guest RAM by the host pointer gives.
+#[test]
+fn the_host_pointer_probe_agrees_with_the_import() {
+    let mut renderer =
+        VulkanRenderer::new(memfd_memory(), node()).with_import(ImportMode::HostPointer);
+    let Some(imported) = open(&mut renderer) else {
+        return;
+    };
+    let facts = vulkan::Gpu::probe_host_pointer(&node()).unwrap();
+    eprintln!("{facts:?}");
+    assert_eq!(facts.host_pointer, imported == [Imported::HostPointer]);
+    assert_eq!(facts.why.is_none(), facts.host_pointer);
+}
+
 /// With the program `Preserve` the render pass loads each attachment and
 /// stores it again: guest RAM is as it was, padding and pixels.
 #[test]

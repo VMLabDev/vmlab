@@ -270,7 +270,8 @@ Module map under `src/`:
   its removal: hardware resolution (VM>template>profile), the launch inputs
   (`cmdline.rs`'s `VmPaths`, `container.rs`'s `ContainerVmPaths`, §18),
   firmware lookup, process management; `hostgpu.rs` picks a VM's host GPU and its
-  emulator environment, and `vk_layer.rs` embeds the Vulkan PCI filter
+  emulator environment, `gpu_ram.rs` judges whether that GPU imports an Apple M1
+  machine's RAM (udmabuf limit, else a host pointer), and `vk_layer.rs` embeds the Vulkan PCI filter
   (`vk_pci_filter.c`, compiled by `build.rs`) that leaves a Venus guest only
   that GPU (§5.2); `keepawake.rs` embeds `vmlab-gpu-keepawake`
   (`gpu_keepawake.c`, also compiled by `build.rs`), the helper the

@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = --probe-gpu-ram ] && [ "$2" = /dev/dri/renderD128 ] || exit 3
+[ "$GPU_RAM_PROBE" = 1 ] || exit 4
+printf '%s\n' '{"device":"Test GPU","host_pointer":false,"why":"by host pointer: ERROR_INVALID_EXTERNAL_HANDLE"}'
