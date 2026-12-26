@@ -10,6 +10,7 @@ rust-version.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 pipewire = { version = "=0.10.1", optional = true, features = ["v0_3_50"] }
 libpulse-binding = { version = "2.30.1", optional = true }
 arc-swap = "1"
