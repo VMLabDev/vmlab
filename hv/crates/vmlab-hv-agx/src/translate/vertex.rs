@@ -21,7 +21,7 @@
 //!   mask is the next element. A 32-bit word of guest memory is reached by
 //!   its GPU address through the address table of GD4, by device address
 //!   (`PhysicalStorageBuffer64`): the push constants hold the table's
-//!   address and the address of eight zero bytes. The table's first level
+//!   address and the address of sixteen zero bytes. The table's first level
 //!   has an entry for each 32 MiB of the 39-bit VA, the device address of a
 //!   second level of 2048 entries, each the device address of a 16 KiB page
 //!   or 0. A GPU address that maps nothing reads 0, through the zero bytes,

@@ -55,7 +55,7 @@ const PIXELS: [(u32, u32); 4] = [(0, 0), (5, 3), (31, 17), (40, 63)];
 const VERTICES: [u32; 4] = [0, 1, 2, 3];
 
 /// The GPU address of the descriptor set, the device addresses of the
-/// address table of GD4, of its eight zero bytes and of the set's page, as
+/// address table of GD4, of its sixteen zero bytes and of the set's page, as
 /// in `tests/vk_sample.rs`.
 const SET: u64 = 0x0000_0012_3456_0000;
 const TABLE: u64 = 0x1000_0000;

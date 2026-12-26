@@ -668,7 +668,7 @@ pub struct Interface {
     /// the host's `geometryShader`.
     pub primitive_id: bool,
     /// The bytes of push constants a module that reads guest memory takes:
-    /// the address table's device address and that of eight zero bytes
+    /// the address table's device address and that of sixteen zero bytes
     /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none. A kernel
     /// always takes [`KERNEL_PUSH_BYTES`]: the two and its global size
     /// ([`PUSH_GLOBAL`]).

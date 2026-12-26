@@ -119,7 +119,7 @@ fn spirv_val_present() -> bool {
 }
 
 /// Device memory as the executor sees it: the address table of GD4 at
-/// [`Memory::TABLE`], eight zero bytes at [`Memory::ZERO`], and guest pages
+/// [`Memory::TABLE`], sixteen zero bytes at [`Memory::ZERO`], and guest pages
 /// at device addresses of their own.
 pub struct Memory {
     table: Vec<u64>,
