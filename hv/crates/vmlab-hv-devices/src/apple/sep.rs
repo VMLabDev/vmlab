@@ -1127,7 +1127,7 @@ impl Sep {
     /// the input buffer: `reply`, or [`SKS_FAILED`].
     fn key_store(&mut self, message: SepMessage, reply: SepMessage) -> SepMessage {
         let buffers = self.boot.key_store;
-        let Some((read, _)) = &self.memory else {
+        let Some((read, write)) = self.memory.clone() else {
             return reply;
         };
         if buffers == key_store::Buffers::default() {
@@ -1136,8 +1136,30 @@ impl Sep {
         let command = message.tag;
         // The size of the request is the high half of the data (card #3021).
         let size = (message.data >> 16) as u16;
-        match key_store::read(buffers.input, command, size, read) {
-            Ok(_) => reply,
+        match key_store::read(buffers.input, command, size, &read) {
+            // 0x4d and 0x2a carry an output; the size rides the reply's data.
+            Ok(req) => match key_store::answer(command, &req) {
+                Some(bytes) => match key_store::write(buffers.output, &bytes, &write) {
+                    Ok(len) => SepMessage {
+                        data: u32::from(len) << 16,
+                        ..reply
+                    },
+                    Err(bad) => {
+                        if self.refused.insert((command, bad)) {
+                            log::warn!(
+                                "{}: the key store answer {command:#x} fails: {bad:?}",
+                                self.id
+                            );
+                        }
+                        SepMessage {
+                            param: SKS_FAILED,
+                            data: 0,
+                            ..reply
+                        }
+                    }
+                },
+                None => reply,
+            },
             Err(bad) => {
                 if self.refused.insert((command, bad)) {
                     log::warn!(
