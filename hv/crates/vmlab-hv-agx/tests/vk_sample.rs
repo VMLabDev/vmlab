@@ -225,7 +225,7 @@ const PIXELS: [(u32, u32); 4] = [(0, 0), (5, 3), (31, 17), (40, 63)];
 /// The GPU address of the descriptor set, on a page of its own: high bits
 /// set, so a base read as 32 bits misses.
 const SET: u64 = 0x0000_0012_3456_0000;
-/// The device addresses of the address table of GD4, of its eight zero
+/// The device addresses of the address table of GD4, of its sixteen zero
 /// bytes and of the page of the set (`translate::vertex`).
 const TABLE: u64 = 0x1000_0000;
 const ZERO: u64 = 0x2000_0000;
@@ -255,7 +255,7 @@ fn device_word(bytes: &[u8], a: u64) -> Option<u32> {
             (e >> 32) as u32
         });
     }
-    if (ZERO..ZERO + 8).contains(&a) {
+    if (ZERO..ZERO + 16).contains(&a) {
         return Some(0);
     }
     let i = usize::try_from(a.checked_sub(DEVICE_PAGE)?).ok()?;

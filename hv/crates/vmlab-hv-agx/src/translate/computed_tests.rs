@@ -1032,7 +1032,7 @@ const IMGW_COMPUTED: &str = "f1a18c80c24a0b00";
 const IMG: u64 = 0x9000_0000;
 
 /// The address table of GD4 a kernel reaches guest memory through, and
-/// its eight zero bytes.
+/// its sixteen zero bytes.
 const ADDRESS_TABLE: u64 = 0x1000_0000;
 const ZERO_BYTES: u64 = 0x2000_0000;
 
