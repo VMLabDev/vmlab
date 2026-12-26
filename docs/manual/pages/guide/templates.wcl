@@ -346,11 +346,10 @@ SRC
   p <<DOC
     Today the manifest has two entries, both a restore image (IPSW) of the
     Mac mini (M1, 2020), model Macmini9,1, which the user downloads from
-    Apple. The one of macOS 13.5, at
-    `hv/apple-assets/macos/13.5/restore.ipsw`, is the one that a template
-    build takes. The one of macOS 27.3.1, `restore-image-27.3.1` at
-    `hv/apple-assets/macos/27.3.1/restore.ipsw`, is for the work on that
-    version, and no template build takes it yet. Two of its disk images are
+    Apple: macOS 13.5, `restore-image` at
+    `hv/apple-assets/macos/13.5/restore.ipsw`, and macOS 27.3.1,
+    `restore-image-27.3.1` at `hv/apple-assets/macos/27.3.1/restore.ipsw`.
+    A template build takes both. Two of the disk images of 27.3.1 are
     encrypted. [macOS image keys](guide_macos_image_keys) says how to get the
     image and its keys on a Mac.
   DOC
@@ -360,7 +359,8 @@ SRC
   p <<DOC
     macOS 13.5 boots on the M1 machine, and with a `gpu {}` on the VM it
     reaches the login window and the desktop. It is slow, and a part of it
-    does not work yet: see below. A macOS template is a `j274`
+    does not work yet: see below. A template of macOS 27.3.1 builds too, but
+    its clone does not reach the login window yet. A macOS template is a `j274`
     template on the `macos-m1` profile, built from the user's restore image
     by path. vmlab downloads no Apple file, so a `url` source is refused.
   DOC
@@ -380,14 +380,30 @@ SRC
   }
 
   p <<DOC
-    The build checks that the file is the manifest's restore image, by its
-    size and SHA-256. It takes the macOS boot set of the J274 out of it as
-    the image holds it: the kernel file, the device tree, the static trust
-    cache and the SEP firmware, each checked by the size and SHA-256 the
-    manifest's version records. These are sealed beside the disk, and the
+    `version` names the macOS release and is exactly `13.5` or `27.3.1`. The
+    build adds a number of its own to it, for example `13.5.0`. The path of
+    the restore image may be absolute, and it may be a link that leads out
+    of the template folder, as `just apple-assets::link` makes one.
+  DOC
+
+  p <<DOC
+    The build needs @SPACE@ GB of free space in its work folder, and 30 GB
+    for the template store when that is on another file system. It refuses a
+    host with less before it writes anything. For 27.3.1 it also needs the
+    keys of the two encrypted images in the host configuration
+    ([macOS image keys](guide_macos_image_keys)). It asks no server for one.
+  DOC
+
+  p <<DOC
+    The build checks that the file is the manifest's restore image of that
+    release, by its size and SHA-256. It takes the macOS boot set of the
+    J274 out of it as the image holds it: the kernel file, the device tree,
+    the static trust cache and the SEP firmware, and of 27.3.1 also the two
+    monitors that run beside the kernel, each checked by its digest. These
+    are sealed beside the disk, and the
     clone's boot stage reads them in place of iBoot. vmlab's APFS writer
     then composes the disk: the image's system volume kept as it is, a data
-    volume with the agent, a Preboot volume with the four boot files, and
+    volume with the agent, a Preboot volume with the boot files, and
     an empty VM volume, behind a GPT. The image holds its system volume in a
     UDIF disk image, which vmlab reads as it composes, without unpacking it
     first.
@@ -402,8 +418,17 @@ SRC
     carries the mark file. A VM on `macos-m1` clones a local template: a
     registry template, a `scratch` disk and an `m1n1` are refused, and so is
     an online snapshot, which would lose what the GPU's renderer holds.
-    Offline snapshots work as on any VM. A `gpu {}` on the template is
-    refused too: the build boots no VM, and a clone does not inherit one.
+    Offline snapshots work as on any VM.
+  DOC
+
+  p <<DOC
+    The build boots no VM, so the template has no user. A `provision`, a
+    `playbook`, a `nic`, a `variant` and a layered source are refused. A
+    `login` and a `gpu { mode = "agx" }` on the template belong together:
+    they are for a build that boots macOS and makes the account. This vmlab
+    checks the two blocks and the host for them, and then refuses the build,
+    because it cannot make the account yet. A clone inherits no `gpu {}`. A
+    VM without one, on a template with a `login`, gets a warning.
   DOC
 
   p <<DOC
