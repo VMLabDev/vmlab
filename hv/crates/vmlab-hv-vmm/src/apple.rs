@@ -1210,6 +1210,12 @@ pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 /// runs (KX2), so each is reserved and zeros.
 pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 
+/// The pages of the code segment and the data segment of the power
+/// manager's firmware that the fills of V3ag name (card #3258, G1458), on
+/// a boot under the monitors only: numbers of ours. No Apple firmware runs
+/// (KX2), so each is reserved and zeros.
+pub const PMP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
+
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
 /// kernel by name (card #2757, MC6v): a value (ADR-0003). From its base
@@ -1232,6 +1238,9 @@ pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 /// - the two segments of the DCP's firmware and then of the second DCP's
 ///   (V3ac), zeros and in no entry of `pmap-io-ranges`.
 ///
+/// Under the monitors ([`IbootMemory::under_monitors`]) the two segments
+/// of the power manager's firmware (V3ag) are below all of it.
+///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1253,6 +1262,9 @@ pub struct IbootMemory {
     /// The memory of the firmware of the DCP and of the second DCP (V3ac):
     /// two segments each, and no region.
     pub dcp_firmware: [macos_tree::LoadedFirmware; 2],
+    /// The memory of the power manager's firmware (V3ag): two segments and
+    /// no region, on a boot under the monitors only.
+    pub pmp_firmware: Option<macos_tree::LoadedFirmware>,
 }
 
 impl IbootMemory {
@@ -1309,7 +1321,28 @@ impl IbootMemory {
             gpu_firmware,
             ans_firmware: macos_tree::LoadedFirmware { code, data, region },
             dcp_firmware,
+            pmp_firmware: None,
         })
+    }
+
+    /// The layout of a boot under the monitors: the one of [`Self::of`]
+    /// with the power manager's firmware below it, so that no address of a
+    /// boot without monitors moves (card #3258, G1458).
+    pub fn under_monitors(ram: u64) -> Option<Self> {
+        let mut memory = Self::of(ram)?;
+        let pages: u64 = PMP_FIRMWARE_PAGES.iter().sum();
+        let code = memory.base.checked_sub(pages * PAGE)?;
+        if code < map::RAM {
+            return None;
+        }
+        let [code_size, data_size] = PMP_FIRMWARE_PAGES.map(|pages| pages * PAGE);
+        memory.base = code;
+        memory.pmp_firmware = Some(macos_tree::LoadedFirmware {
+            code: (code, code_size),
+            data: (code + code_size, data_size),
+            region: (0, 0),
+        });
+        Some(memory)
     }
 
     /// The GPU's regions as the fills of V3w name them on `/arm-io/sgx`:
@@ -3365,7 +3398,7 @@ fn kernel_collection_images(
     )?;
     let (adt, node_names) = match device_tree {
         Some(path) => {
-            let filled = user_tree(desc, path, seed)?;
+            let filled = user_tree(desc, path, monitored, seed)?;
             let names = macos_tree::address_names(&filled);
             (filled, names)
         }
@@ -3526,6 +3559,7 @@ fn boot_volume(
 fn user_tree(
     desc: &MachineDescription,
     path: &std::path::Path,
+    monitored: bool,
     seed: fn(&mut [u8]),
 ) -> Result<Node, VmmError> {
     let failed = |e: String| invalid(format!("device_tree {}: {e}", path.display()));
@@ -3536,8 +3570,12 @@ fn user_tree(
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
     let panic =
         panic_base(ram).ok_or_else(|| failed("RAM has no room for the panic region".into()))?;
-    let iboot = IbootMemory::of(ram)
-        .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
+    let iboot = if monitored {
+        IbootMemory::under_monitors(ram)
+    } else {
+        IbootMemory::of(ram)
+    }
+    .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
     let (pt_regions, io_ranges) = (iboot.pt_regions(), iboot.io_ranges());
     let gpu_regions = iboot.gpu_regions();
     let boot = boot_volume(desc);
@@ -3595,6 +3633,7 @@ fn user_tree(
             .then_some(iboot.ans_firmware),
         // Both display coprocessors are on every machine of the path.
         dcp_firmware: Some(iboot.dcp_firmware),
+        pmp_firmware: iboot.pmp_firmware,
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         cryptex_ticket,

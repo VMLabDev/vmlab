@@ -523,7 +523,7 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names, irq, _, device_info, _) =
+    let (images, names, irq, _, device_info, ..) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
@@ -1440,6 +1440,35 @@ fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
     }
     assembled.reset().unwrap();
     assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
+}
+
+/// Card #3258, G1458: a boot under the monitors keeps the power manager's
+/// firmware below the regions of the boot stage, and moves none of them.
+#[test]
+fn a_boot_under_the_monitors_keeps_the_power_managers_firmware_below() {
+    use super::super::IbootMemory;
+    let plain = IbootMemory::of(RAM).unwrap();
+    let monitored = IbootMemory::under_monitors(RAM).unwrap();
+    let pmp = monitored.pmp_firmware.unwrap();
+    assert_eq!(pmp.code, (plain.base - 3 * PAGE, PAGE));
+    assert_eq!(pmp.data, (plain.base - 2 * PAGE, 2 * PAGE));
+    assert_eq!(monitored.base, pmp.code.0);
+    assert_eq!(
+        IbootMemory {
+            base: plain.base,
+            pmp_firmware: None,
+            ..monitored.clone()
+        },
+        plain
+    );
+    // The bytes that the stage loads are those of the plain layout.
+    let bytes = |memory: &IbootMemory| memory.loads(RAM).remove(0);
+    let (at, all) = bytes(&monitored);
+    let (plain_at, rest) = bytes(&plain);
+    assert_eq!((at, plain_at), (monitored.base, plain.base));
+    let (low, high) = all.split_at(3 * PAGE as usize);
+    assert!(low.iter().all(|byte| *byte == 0));
+    assert!(high == rest);
 }
 
 /// Card #2804 (YC7 of MC16): under a macOS kernel collection the DCP runs

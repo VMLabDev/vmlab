@@ -38,6 +38,7 @@ fn inputs() -> Inputs<'static> {
         gpu_firmware: GPU_FIRMWARE,
         ans_firmware: None,
         dcp_firmware: None,
+        pmp_firmware: None,
         boot_uuid: None,
         root_auth: None,
         cryptex_ticket: None,
@@ -1161,7 +1162,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
-        "V3ac", "V3ad", "V3ae", "V3af",
+        "V3ac", "V3ad", "V3ae", "V3af", "V3ag",
     ]
     .into_iter()
     .collect();
@@ -2823,6 +2824,28 @@ fn the_nub_of_the_pmp_says_that_its_firmware_is_loaded() {
     // A tree without the nub gets no node.
     let filled = fill(&made_up_tree(), &inputs()).unwrap();
     assert!(filled.tree.at(PMP_NUB).is_none());
+
+    // V3ag (card #3258, G1458): on a boot under the monitors it runs too,
+    // and names the two segments. The addresses are made up.
+    let firmware = LoadedFirmware {
+        code: (0x9_f0ff_4000, 0x4000),
+        data: (0x9_f0ff_8000, 0x8000),
+        region: (0, 0),
+    };
+    let with = Inputs {
+        pmp_firmware: Some(firmware),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    let get = |name: &str| property(&filled.tree, PMP_NUB, name).to_vec();
+    assert_eq!(get("pre-loaded"), 1u32.to_le_bytes());
+    assert_eq!(get("running"), 1u32.to_le_bytes());
+    assert_eq!(get(SEGMENT_NAMES_NAME), b"__TEXT;__DATA\0");
+    let ranges = get(SEGMENT_RANGES_NAME);
+    assert_eq!(ranges.len(), 2 * SEGMENT_RANGE_SIZE);
+    let word = |at: usize| u64::from_le_bytes(ranges[at..at + 8].try_into().unwrap());
+    assert_eq!((word(0), word(32)), (firmware.code.0, firmware.data.0));
+    assert_eq!(get("region-size"), [0x22; 8]);
 }
 
 #[test]

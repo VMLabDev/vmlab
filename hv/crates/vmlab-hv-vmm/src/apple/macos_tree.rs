@@ -1049,6 +1049,28 @@ pub const FILLS: &[Fill] = &[
     // `running` as well it waits for a message of the coprocessor that no
     // text names, and panics. Ours, marked TR: the J293 was not read.
     row("V3ab", PMP_NUB, "pre-loaded", Always, Source::Running),
+    // V3ag: the rest of what iBoot leaves on that nub, on a boot under the
+    // monitors only (card #3258, stop G1458). The driver of the 27.3.1
+    // kernel refuses a coprocessor that is `pre-loaded` and no more, with
+    // and without its segments: iBoot must have loaded the firmware. With
+    // the segments and `running` it resumes the coprocessor, whose CPU is
+    // the machine's model. The names are those of V3z, and m1n1 names the
+    // segments among the properties of this nub (T2). Ours, marked TR.
+    row("V3ag", PMP_NUB, "running", Always, Source::Loaded(Iop::Pmp)),
+    row(
+        "V3ag",
+        PMP_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Pmp),
+    ),
+    row(
+        "V3ag",
+        PMP_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Pmp),
+    ),
     // V3ac: the nubs of the two display coprocessors as iBoot leaves
     // them (card #2804, YC7 of MC16). iBoot loads the DCP's firmware as it
     // loads the NVMe coprocessor's (T2: m1n1 reserves the DCP's firmware
@@ -1255,6 +1277,8 @@ pub enum Iop {
     Dcp,
     /// The second DCP, `dcpext` (V3ac).
     Dcpext,
+    /// The power manager's coprocessor (V3ag).
+    Pmp,
 }
 
 /// The memory that the boot stage keeps for a coprocessor that iBoot
@@ -1659,6 +1683,9 @@ pub struct Inputs<'a> {
     /// The memory of the firmware of the DCP and of the second DCP, in
     /// that order (V3ac); `None` where the machine has none.
     pub dcp_firmware: Option<[LoadedFirmware; 2]>,
+    /// The memory of the power manager's firmware, on a boot under the
+    /// monitors (V3ag).
+    pub pmp_firmware: Option<LoadedFirmware>,
     /// The identifier of the system volume on the machine's `apple_nvme`
     /// disk, read from the disk at each start and kept nowhere; `None`
     /// where the machine has no such disk or the disk has no container
@@ -1691,6 +1718,7 @@ impl Inputs<'_> {
             Iop::Ans => self.ans_firmware,
             Iop::Dcp => self.dcp_firmware.map(|[dcp, _]| dcp),
             Iop::Dcpext => self.dcp_firmware.map(|[_, dcpext]| dcpext),
+            Iop::Pmp => self.pmp_firmware,
         }
     }
 }

@@ -249,7 +249,8 @@ pub fn stage(
         at += size.max(1).next_multiple_of(PAGE);
     }
     let top = at;
-    let iboot = IbootMemory::of(ram).ok_or("RAM has no room for the boot stage's regions")?;
+    let iboot =
+        IbootMemory::under_monitors(ram).ok_or("RAM has no room for the boot stage's regions")?;
     if top > iboot.base {
         return Err(format!(
             "the boot set needs RAM up to {top:#x}, past the boot stage's regions at {:#x}",
