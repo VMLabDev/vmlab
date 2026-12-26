@@ -5,11 +5,13 @@
 //!
 //! The controller serves one isochronous OUT packet each millisecond
 //! ([`UsbDevice::timed_iso`]), and the device has the sink read the packet
-//! from the guest's memory into its own queue. The USB frame clock and the
-//! clock of the sound server are two clocks. The endpoint is asynchronous:
-//! the device tells the guest over its feedback endpoint how many frames to
-//! send, so that the queue keeps its fill and no frame is dropped, repeated
-//! or converted.
+//! from the guest's memory into its own queue. The endpoint is adaptive: the
+//! device takes the sound at the rate of the USB frame clock, and there is
+//! no feedback endpoint. macOS did not follow the feedback (stop G1897). It
+//! queues only 16 ms of feedback packets, and when they run out on a loaded
+//! host it stops the sound and starts it again (card #3430, stop G1943).
+//! The USB frame clock and the clock of the sound server are two clocks,
+//! and nothing here brings them together yet.
 //!
 //! Sources, all of USB-IF: "Universal Serial Bus Device Class Definition
 //! for Audio Devices" 2.0 (UAC2 below), its "Audio Data Formats" and
@@ -33,28 +35,16 @@ const FORMAT: AudioFormat = AudioFormat {
     rate: RATE,
 };
 const FRAME: usize = 4;
-/// The frames of a packet at the nominal rate, and at most: the guest adds
-/// a frame to a packet when the feedback asks for more (UAC2 3.16.2).
+/// The frames of a packet at the nominal rate, and at most: a guest may
+/// add a frame to a packet (UAC2 3.16.2).
 const PACKET_FRAMES: usize = 48;
 const MAX_PACKET: usize = (PACKET_FRAMES + 1) * FRAME;
 const OUT: u8 = 0x01;
-const FEEDBACK: u8 = 0x81;
 /// The entities of the audio function (UAC2 4.1).
 const INPUT_TERMINAL: u8 = 1;
 const OUTPUT_TERMINAL: u8 = 3;
 const CLOCK_SOURCE: u8 = 4;
 
-/// The nominal feedback value: frames in a microframe, 16.16 (USB 2.0
-/// 5.12.4.2).
-const NOMINAL: i64 = ((RATE as i64) << 16) / 8000;
-/// The furthest the feedback leaves the nominal rate, in millionths. One
-/// frame in twenty packets is well inside [`MAX_PACKET`].
-const MAX_PPM: i64 = 1000;
-/// The time in which the feedback takes away a wrong fill of the queue.
-const SETTLE_SECONDS: i64 = 2;
-/// The packets that the mean of the queue's fill is taken over. The fill
-/// falls by a whole quantum at each callback of the sound server.
-const MEAN_PACKETS: i64 = 256;
 /// The longest that the end of a sound is waited for after a stop, and what
 /// the sound server has of it once the queue is empty.
 const DRAIN: Duration = Duration::from_millis(200);
@@ -62,7 +52,7 @@ const DRAIN_SERVER: Duration = Duration::from_millis(30);
 
 const DEVICE: [u8; 18] = [18, 1, 0, 2, 0xef, 2, 1, 64, 0x27, 6, 1, 0, 0, 1, 1, 2, 3, 1];
 const QUALIFIER: [u8; 10] = [10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0];
-const CONFIGURATION_BYTES: u8 = 134;
+const CONFIGURATION_BYTES: u8 = 127;
 const CONTROL_BYTES: u8 = 46;
 #[rustfmt::skip]
 const CONFIGURATION: [u8; CONFIGURATION_BYTES as usize] = [
@@ -80,16 +70,14 @@ const CONFIGURATION: [u8; CONFIGURATION_BYTES as usize] = [
     12, 0x24, 3, OUTPUT_TERMINAL, 1, 3, 0, INPUT_TERMINAL, CLOCK_SOURCE, 0, 0, 0,
     // AudioStreaming interface: setting 0 has no endpoint and no sound.
     9, 4, 1, 0, 0, 1, 2, 0x20, 0,
-    9, 4, 1, 1, 2, 1, 2, 0x20, 0,
+    9, 4, 1, 1, 1, 1, 2, 0x20, 0,
     // PCM, front left and front right.
     16, 0x24, 1, INPUT_TERMINAL, 0, 1, 1, 0, 0, 0, 2, 3, 0, 0, 0, 0,
     // Format type I: 2 bytes for a sample, 16 bits of them used.
     6, 0x24, 2, 1, 2, 16,
-    // Isochronous, asynchronous, data, each 8 microframes.
-    7, 5, OUT, 0x05, MAX_PACKET as u8, 0, 4,
+    // Isochronous, adaptive, data, each 8 microframes.
+    7, 5, OUT, 0x09, MAX_PACKET as u8, 0, 4,
     8, 0x25, 1, 0, 0, 0, 0, 0,
-    // Isochronous, feedback, each 8 microframes.
-    7, 5, FEEDBACK, 0x11, 4, 0, 4,
 ];
 
 /// Where the packets go.
@@ -201,16 +189,14 @@ pub struct UsbAudio {
     /// The AudioStreaming interface is on its setting 1.
     streaming: bool,
     output: Output,
-    /// The mean fill of the sink's queue, in 1/256 frames.
-    fill: Option<i64>,
-    feedback: u32,
     /// The sound server fell behind, and packets are left out until the
     /// queue is at its fill again.
     skipping: bool,
 }
 
-/// The mean fill of a queue with the limit `limit`, in bytes: the middle
-/// between the limit and what a callback that takes half of it leaves.
+/// The fill to which a queue with the limit `limit` falls before it gets
+/// packets again, in bytes: the middle between the limit and what a callback
+/// that takes half of it leaves.
 fn fill_target(limit: usize) -> usize {
     limit * 3 / 4
 }
@@ -224,15 +210,11 @@ impl UsbAudio {
             configuration: 0,
             streaming: false,
             output: Output::Closed,
-            fill: None,
-            feedback: NOMINAL as u32,
             skipping: false,
         }
     }
 
     fn open(&mut self) {
-        self.fill = None;
-        self.feedback = NOMINAL as u32;
         self.skipping = false;
         self.output = Output::Opening;
         let mut state = self.streams.state.lock().unwrap();
@@ -307,8 +289,7 @@ impl UsbAudio {
 
     /// Whether the queue of the sink takes a packet now. The sound server
     /// can stand still, or come seconds after the start of a stream, and
-    /// the feedback would need a minute to take the delay of a full queue
-    /// away. So a queue that a packet of `length` bytes would bring past
+    /// nothing else takes the delay of a full queue away. So a queue that a packet of `length` bytes would bring past
     /// twice its limit gets no more until it is at its fill again. That much
     /// is all that the ring of the PipeWire backend holds at its longest
     /// limit.
@@ -322,8 +303,6 @@ impl UsbAudio {
         let queued = sink.queued_bytes();
         if self.skipping {
             self.skipping = queued > fill_target(limit);
-            // The mean holds the fill of the time before.
-            self.fill = None;
         } else if queued + length > 2 * limit {
             log::warn!(
                 "USB sound: the sound server is behind, {queued} bytes wait: packets are left out"
@@ -331,25 +310,6 @@ impl UsbAudio {
             self.skipping = true;
         }
         !self.skipping
-    }
-
-    /// Follow the queue of the sink: ask the guest for a little more than
-    /// the nominal rate when its mean fill is low, for less when it is high.
-    fn follow(&mut self) {
-        let Output::Open(sink) = &self.output else {
-            return;
-        };
-        let Some(limit) = sink.queue_limit_bytes() else {
-            return;
-        };
-        let target = (fill_target(limit) / FRAME) as i64 * 256;
-        let now = (sink.queued_bytes() / FRAME) as i64 * 256;
-        let mean = self.fill.unwrap_or(target);
-        let mean = mean + (now - mean) / MEAN_PACKETS;
-        self.fill = Some(mean);
-        let ppm = (target - mean) * 1_000_000 / (256 * i64::from(RATE) * SETTLE_SECONDS);
-        let ppm = ppm.clamp(-MAX_PPM, MAX_PPM);
-        self.feedback = (NOMINAL + NOMINAL * ppm / 1_000_000) as u32;
     }
 
     fn string(&self, index: u8) -> Option<Vec<u8>> {
@@ -379,12 +339,11 @@ impl UsbAudio {
             (6, 0) => QUALIFIER.to_vec(),
             (7, 0) => {
                 // The same at full speed, with an interval of one frame on
-                // the endpoints.
+                // the endpoint.
                 let mut bytes = CONFIGURATION.to_vec();
                 bytes[1] = 7;
                 let end = bytes.len();
-                bytes[end - 16] = 1;
-                bytes[end - 1] = 1;
+                bytes[end - 9] = 1;
                 bytes
             }
             _ => return None,
@@ -490,20 +449,14 @@ impl UsbDevice for UsbAudio {
         {
             sink.write_period_with(whole, &mut |out| data.read(out))?;
         }
-        self.follow();
         Ok(UsbTransfer::Out(length))
     }
 
-    fn transfer(&mut self, endpoint: u8, mut data: &[u8], max_length: usize) -> UsbTransfer {
+    fn transfer(&mut self, endpoint: u8, mut data: &[u8], _: usize) -> UsbTransfer {
         match endpoint {
             OUT => self
                 .iso_out(endpoint, data.len(), &mut data)
                 .unwrap_or(UsbTransfer::Stall),
-            FEEDBACK if self.streaming => {
-                let mut value = self.feedback.to_le_bytes().to_vec();
-                value.truncate(max_length);
-                UsbTransfer::Ack(value)
-            }
             _ => UsbTransfer::Stall,
         }
     }
@@ -520,7 +473,7 @@ impl Snapshot for UsbAudio {
         Ok(w.0)
     }
     /// The queue is not in the state: a stream that ran starts again with
-    /// silence, and the feedback at the nominal rate.
+    /// silence.
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
         let mut r = Reader(bytes);
         if r.take(8)? != b"VHVUAC01" {
