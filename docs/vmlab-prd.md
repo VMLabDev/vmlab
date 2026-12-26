@@ -4121,9 +4121,11 @@ m1n1, U-Boot and Linux.
   this machine needs is named by `hv/apple-assets/MANIFEST.toml`: what it
   is, where the user gets it, the path under `hv/apple-assets/` where the
   user puts it, the stage that reads it, and its size and sha256 as facts
-  when known. Its one entry today is the restore image of macOS 13.5 for
-  the Macmini9,1, which the user downloads from Apple, at
-  `hv/apple-assets/macos/13.5/restore.ipsw` (MD1; a later version is a new
+  when known. Its entries today are two restore images for the Macmini9,1,
+  which the user downloads from Apple: macOS 13.5, the version of a
+  template build, at `hv/apple-assets/macos/13.5/restore.ipsw` (MD1), and
+  macOS 27.3.1, which no template build takes yet, at
+  `hv/apple-assets/macos/27.3.1/restore.ipsw` (a later version is a new
   entry). macOS 13.5 on this machine is a goal (phase macos-m1) and does
   not boot yet (below). A template made from a user's Apple file is local:
   it carries the mark `apple-derived`, and `template push` refuses it. git ignores the directory except `README.md`,
