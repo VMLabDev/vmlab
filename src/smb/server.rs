@@ -1123,6 +1123,7 @@ mod tests {
             }
         };
         let port = server.listen_port();
+        let logs = startup_logs(&server.config);
         // `-s /dev/null`: the host's own smb.conf must not decide what the
         // client offers. The client is allowed down to NT1; `-m` picks the
         // newest dialect it offers.
@@ -1139,6 +1140,14 @@ mod tests {
                 .arg(command)
                 .output()
                 .expect("run smbclient");
+            // libtest shows captured output only on failure. Keep the logs
+            // separate from the client text the login assertions inspect.
+            if !out.status.success() {
+                for (path, _) in &logs {
+                    let log = std::fs::read_to_string(path).unwrap_or_else(|e| e.to_string());
+                    eprintln!("smbd on port {port}, {}:\n{log}", path.display());
+                }
+            }
             String::from_utf8_lossy(&out.stdout).into_owned()
                 + &String::from_utf8_lossy(&out.stderr)
         };
