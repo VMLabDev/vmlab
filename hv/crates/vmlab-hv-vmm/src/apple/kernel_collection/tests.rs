@@ -48,6 +48,18 @@ fn description(dir: &Path, cpu_model: &str) -> MachineDescription {
     .unwrap()
 }
 
+/// `desc` with the USB sound device (card #3429).
+fn with_sound(desc: &MachineDescription) -> MachineDescription {
+    let mut desc = desc.clone();
+    desc.audio = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "usb", "node_name": "vmlab.l.mac", "node_description": "vmlab l/mac",
+        }))
+        .unwrap(),
+    );
+    desc
+}
+
 /// The boot set that [`description`] writes into `dir`, with no tree.
 fn files(dir: &Path) -> super::super::BootSet<'static> {
     let leak = |name: &str| -> &'static Path { Box::leak(dir.join(name).into_boxed_path()) };
@@ -621,6 +633,45 @@ fn a_description_of_the_boot_set_is_checked() {
     assert!(error.contains("kernelcache"), "{error}");
 }
 
+/// A whole macOS machine with the sound device and one without it (card
+/// #3429) have the same devices, and the state of each in a snapshot is the
+/// same but for the USB controller that has the hub.
+#[test]
+fn the_sound_device_changes_the_state_of_one_controller_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let zero = serde_json::json!({"bus": 0, "device": 0, "function": 0});
+    desc.display = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "apple-boot-fb", "pci": zero, "rom": null,
+        }))
+        .unwrap(),
+    );
+    desc.usb_keyboard = true;
+    desc.tablet = Some(serde_json::from_value(zero).unwrap());
+    let state = |desc: &MachineDescription| {
+        let assembled = super::super::assemble(desc).unwrap();
+        let registry = assembled.shared.snapshot_registry().unwrap();
+        let mut sections = Vec::new();
+        for node in &registry.nodes {
+            sections.extend(node.save().unwrap());
+        }
+        sections
+    };
+    let (without, with) = (state(&desc), state(&with_sound(&desc)));
+    let names = |sections: &[(String, Vec<u8>)]| -> Vec<String> {
+        sections.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(&without), names(&with));
+    let changed: Vec<&str> = without
+        .iter()
+        .zip(&with)
+        .filter(|(a, b)| a.1 != b.1)
+        .map(|(a, _)| a.0.as_str())
+        .collect();
+    assert_eq!(changed, ["apple/xhci0"]);
+}
+
 /// The machine runs the test of the entry state in process: the first CPU
 /// starts at EL2 at the entry of the collection, with `x0` at the boot
 /// arguments, and SPRR and GXF on.
@@ -790,6 +841,16 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
     let (images, names, ..) =
         super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     assert_eq!(node_of(&names, tree::ABSENT), Some("/arm-io/made-up0"));
+
+    // The sound device (card #3429) is behind a USB hub, which the guest
+    // finds by itself: what the boot stage puts into RAM, the tree among it,
+    // is the same with it.
+    let mut set = files(dir.path());
+    set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
+    let sound = with_sound(&desc);
+    let (with, ..) = super::super::kernel_collection_images(&sound, set, "-v", 0, zeros).unwrap();
+    assert!(with.loads == images.loads, "the boot with the sound device");
+    assert_eq!((with.entry, with.x0), (images.entry, images.x0));
 
     let (_, bytes) = images
         .loads
