@@ -839,6 +839,7 @@ fn a_fragment_job_without_such_a_barrier_takes_the_oldest_stream_of_its_context(
         address,
         layers: 1,
         stamps: vec![(KVA, address as u32)],
+        context: None,
     };
     let mut state = queue::QueueState {
         streams: vec![stream(2, 1), stream(1, 2), stream(1, 3)],
@@ -846,6 +847,7 @@ fn a_fragment_job_without_such_a_barrier_takes_the_oldest_stream_of_its_context(
             queue: 9,
             stamp: KVA,
             value: 3,
+            context: None,
         }],
         ..Default::default()
     };

@@ -65,8 +65,9 @@
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
 //!   retires with the value the driver gives, and the queue moves on.
-//! - `DestroyContext` drops the translations, and the queues of the
-//!   context it names ([`Engine::destroy_context`]).
+//! - `DestroyContext` drops the translations, and the queues, the vertex
+//!   streams and the passed barriers of the context it names
+//!   ([`Engine::destroy_context`]).
 //! - A job's stamps and timestamps are written when its whole
 //!   microsequence succeeded, and not before (reviewer note N3 of #1711).
 
@@ -727,6 +728,12 @@ pub struct Stream {
     /// The stamps that the vertex job wrote at its end: a kernel VA and a
     /// value each.
     pub stamps: Vec<(u64, u32)>,
+    /// The `GpuContextData` of the job's queue, read when the job started: at
+    /// `DestroyContext` the guest may have freed the queue. `None` where it
+    /// did not map, and in a snapshot from before card #3456: such a stream
+    /// stays until a fragment job takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
 }
 
 /// A barrier that a queue went past, for the queue's next job: the stamp that
@@ -736,6 +743,9 @@ pub struct Passed {
     pub queue: u64,
     pub stamp: u64,
     pub value: u32,
+    /// As [`Stream::context`], read when the queue went past the barrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
 }
 
 /// The most vertex streams that wait for their fragment jobs, and the most
@@ -840,6 +850,8 @@ struct Running {
     /// The next operation, an offset in `ops`.
     pc: usize,
     effects: Effects,
+    /// The `GpuContextData` of the job's queue ([`Stream::context`]).
+    context: Option<u64>,
     /// The context of the start operation and its host time.
     vm_slot: u32,
     started: u64,
@@ -1343,6 +1355,7 @@ impl Engine<'_> {
                         queue: queue.info,
                         stamp,
                         value: want,
+                        context: self.context_of(queue.info),
                     });
                 }
                 Step::Done
@@ -1493,6 +1506,7 @@ impl Engine<'_> {
             ops,
             pc: 0,
             effects: Effects::default(),
+            context: self.context_of(queue.info),
             vm_slot,
             started: 0,
         });
@@ -1762,6 +1776,7 @@ impl Engine<'_> {
                 address: stream,
                 layers,
                 stamps: Vec::new(),
+                context: run.context,
             });
         }
         let job = Job {
@@ -2235,11 +2250,17 @@ impl Engine<'_> {
     }
 
     fn of_context(&self, info: u64, context: u64) -> bool {
-        self.vm.read_u64(info + queue_info::GPU_CONTEXT) == Ok(context)
+        self.context_of(info) == Some(context)
+    }
+
+    /// The `GpuContextData` that the queue at `info` names.
+    fn context_of(&self, info: u64) -> Option<u64> {
+        self.vm.read_u64(info + queue_info::GPU_CONTEXT).ok()
     }
 
     /// `DestroyContext`: the translations go, and so do the queues of the
-    /// context it names (none for a cache flush). No job of that context is in
+    /// context it names, the streams of its vertex jobs and the barriers that
+    /// its queues went past (none for a cache flush). No job of that context is in
     /// the air ([`Self::works_for`]). The translations of a job of another
     /// one stay until its end, as the next job drops them.
     pub fn destroy_context(&mut self, state: &mut QueueState, gpu_context: Option<u64>) {
@@ -2258,6 +2279,9 @@ impl Engine<'_> {
                 "DestroyContext of {context:#x}: {dropped} of its queues go"
             ));
         }
+        // By the owner that each entry keeps: its queue may be freed by now.
+        state.streams.retain(|s| s.context != Some(context));
+        state.passed.retain(|p| p.context != Some(context));
     }
 
     /// The fired slots in one `Flag`, then the events that wait, as the

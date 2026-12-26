@@ -2412,6 +2412,39 @@ fn destroy_context_drops_what_the_vertex_jobs_of_its_context_left() {
     assert_eq!(after, (0, 0));
 }
 
+/// Card #3456: a snapshot keeps the owner of a stream and of a passed
+/// barrier. One from before the card names none: it loads, `DestroyContext`
+/// leaves its entries, and the fragment job takes its stream.
+#[test]
+fn a_snapshot_with_and_without_the_owners_of_the_streams_loads() {
+    const CONTEXT: u64 = KVA + 0xe_0000;
+    let (mut asc, scene, _) = gpu_with_job();
+    render_without_its_fragment_job(&mut asc, &scene, CONTEXT);
+    let saved = asc.save_state().unwrap();
+    let restored = |saved: &[u8]| {
+        let seen = Seen::default();
+        let firmware = Firmware::new("apple/agx-test", scene.memory.clone(), REGIONS)
+            .with_renderer(Box::new(seen.clone()));
+        let mut other = gpu_of(&scene.memory, firmware);
+        other.restore_state(saved).unwrap();
+        assert_eq!(left(&mut other), (1, 1));
+        destroy_context(&mut other, &scene, 0, CONTEXT);
+        (other, seen)
+    };
+    let (mut new, _) = restored(&saved);
+    assert_eq!(left(&mut new), (0, 0));
+
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    for list in ["streams", "passed"] {
+        let entry = old["agx"]["queues"][list][0].as_object_mut().unwrap();
+        assert!(entry.remove("context").is_some());
+    }
+    let (mut old, seen) = restored(&serde_json::to_vec(&old).unwrap());
+    assert_eq!(left(&mut old), (1, 1));
+    let stream = stream_of_the_fragment_job(&mut old, &scene, &seen);
+    assert_eq!(stream, fuzzing::VDM_STREAM);
+}
+
 /// Reviewer note N2 of #1711: after a restore in a new process, whose
 /// clock starts again near 0, the next job's timestamps are not before
 /// the last ones of the snapshot.
