@@ -806,6 +806,68 @@ fn an_inline_atomic_into_a_watched_page_moves_its_stamp_only_where_it_wrote() {
     assert!(!machine.cpu.memory.watch_holds(DATA, word));
 }
 
+/// Card #3288: a page that the guarded level may write and the normal level may
+/// only read, as the page tables of a kernel with a page table monitor. The
+/// entry that the atomic of the monitor filled serves no atomic of the kernel,
+/// which faults and writes nothing, also when the two levels take turns.
+#[test]
+fn an_atomic_of_the_guarded_level_gives_the_normal_level_no_entry() {
+    use vmlab_hv_tcg_aarch64::gxf::{config, perm};
+    // `HVC` goes to EL2 on this model: the code and the vectors end in a loop.
+    const STAY: u32 = 0x1400_0000;
+    let state = State::reset_as(CODE, &sysreg::APPLE_M1_ICESTORM);
+    let mut machine = Machine::with_state(state, &[ldadd(1, 2, 0), STAY]);
+    for at in (VECTORS..VECTORS + 0x1000).step_by(4) {
+        let stay = STAY.to_le_bytes();
+        machine.cpu.memory.write(at, &stay).unwrap();
+    }
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x40);
+    machine.cpu.state.set_x(1, 1);
+    // The rights by the index of a leaf: 5 is read and execute at both levels,
+    // for the code (12) and the vectors (8); 14 is read at the normal level, and
+    // read and write at the guarded one, for the data (3).
+    machine.cpu.state.gxf.sprr_config = config::EN;
+    machine.cpu.state.gxf.perm[perm::EL1] = 5 << (4 * 12) | 5 << (4 * 8) | 14 << (4 * 3);
+    let run = |machine: &mut Machine, guarded: bool| {
+        machine.cpu.state.gxf.guarded = guarded;
+        machine.cpu.state.refresh();
+        machine.cpu.state.set_pc(CODE);
+        assert_eq!(machine.cpu.run(20), Stop::Budget);
+        machine.cpu.taken.take().map(|taken| taken.from)
+    };
+    for round in 1..=3 {
+        for _ in 0..2 {
+            assert_eq!(run(&mut machine, true), None, "round {round}");
+        }
+        assert!(machine.holds(EL1, true, VA));
+        assert_eq!(machine.word(DATA + 0x40), 2 * round);
+        assert_eq!(run(&mut machine, false), Some(CODE), "round {round}");
+        assert!(!machine.holds(EL1, true, VA));
+        assert_eq!(machine.word(DATA + 0x40), 2 * round);
+    }
+}
+
+/// Card #3288: an atomic at an address that is not a multiple of its size
+/// faults and writes nothing, also where its page has an entry.
+#[test]
+fn an_atomic_that_is_not_aligned_faults_where_its_page_has_an_entry() {
+    let mut machine = atomics(&[ldadd(1, 2, 0), HVC]);
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x40);
+    machine.cpu.state.set_x(1, 1);
+    machine.run();
+    assert!(machine.holds(EL1, true, VA));
+    for offset in 1..8 {
+        machine.cpu.taken = None;
+        machine.cpu.state.set_x(0, VA + 0x40 + offset);
+        machine.run();
+        assert_eq!(machine.cpu.taken.expect("a fault").from, CODE);
+        assert_eq!(machine.word(DATA + 0x40), 1);
+        assert_eq!(machine.word(DATA + 0x48), 0);
+    }
+}
+
 /// A CPU with the MMU off and the JIT on, with `words` at `RAM` and the
 /// end word after them.
 fn flat(words: &[u32]) -> Cpu<FlatMemory> {

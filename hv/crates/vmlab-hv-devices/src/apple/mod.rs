@@ -31,7 +31,8 @@
 //! Card #2784 (macos-m1 MC7b) brings the SPI controller of the NOR flash
 //! and the flash, which holds the NVRAM store.
 //! Card #3283 (macos-m1 sound B1) brings the audio DMA engine, which no
-//! machine has yet.
+//! machine has yet. Card #3335 brings the second clock of its driver, which
+//! no machine has either.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -39,6 +40,7 @@
 //! of them is copied. Each file names what it follows.
 
 pub mod admac;
+pub mod admac_clock;
 pub mod aes;
 pub mod afk;
 pub mod agx;

@@ -1812,8 +1812,8 @@ struct Translator {
     /// move while code runs. No block reads a word that it did not write,
     /// so it holds nothing from one block to the next.
     run_frame: Vec<u64>,
-    /// The instruction sets of the CPU, as the last translation found them.
-    /// The model of a CPU never changes.
+    /// The instruction sets of the CPU, from when it is made. The model of a
+    /// CPU never changes.
     features: Option<crate::Features>,
     /// The blocks that were lifted again from the words of their records,
     /// and the time that it took (card #3125).
@@ -6774,6 +6774,12 @@ impl<M: Memory> Cpu<M> {
         let mut side = Side::new(&state);
         side.by_page = pages_from_environment() && memory.code_ends().is_some();
         let code_memory = memory.host_mapping();
+        // A block of the shared store can be lifted again before this CPU
+        // translated one (stop G1791 of macos-m1).
+        let translator = Translator {
+            features: Some(state.system.model.features),
+            ..Translator::default()
+        };
         let mut cpu = Self {
             state,
             memory,
@@ -6833,7 +6839,7 @@ impl<M: Memory> Cpu<M> {
                 seen: 0,
             },
             shape_buffers: ShapeBuffers::default(),
-            translator: Translator::default(),
+            translator,
             superblocks: superblocks_from_environment(),
             trace: None,
             traced: None,
