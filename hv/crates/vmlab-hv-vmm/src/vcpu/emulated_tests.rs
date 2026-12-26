@@ -1341,6 +1341,55 @@ fn a_vcpu_in_wfe_sleeps_until_a_kick_an_event_or_a_store_of_another_vcpu() {
     assert_eq!(first.cpu().state.x(1), 1);
 }
 
+/// Stop G1441 (macos-m1 card #3222): a slice ends at the last whole block that
+/// fits, and one that ends at a count that the machine asked for ends there.
+#[test]
+fn a_slice_ends_at_a_whole_block_but_at_the_exact_count_that_a_watch_asks_for() {
+    const CODE: u64 = RAM + 0x10_0000;
+    const SLICE: u64 = 1 << 20;
+    /// Asks for the end of a slice at the first count, and keeps the count
+    /// after each slice.
+    struct Watch(u64, Mutex<Vec<u64>>);
+    impl super::emulated::InstructionWatch for Watch {
+        fn deadline(&self) -> Option<u64> {
+            let last = self.1.lock().last().copied().unwrap_or(0);
+            (last < self.0).then_some(self.0)
+        }
+        fn ran(&self, instructions: u64) {
+            self.1.lock().push(instructions);
+        }
+    }
+    let memory = ram();
+    // Four times `add x0, x0, #1`, then `b` back: a block of five.
+    let program = [
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x17ff_fffc,
+    ];
+    memory
+        .write_slice(&asm::bytes(&program), GuestAddress(CODE))
+        .unwrap();
+    let bus = GuestBus::new(memory, host_with_latch(), 1).unwrap();
+    let mut vcpu = EmulatedVcpu::new(0, bus, State::reset(CODE), Clock::host(0, 62_500_000));
+    // In the second slice, and no multiple of the block.
+    let asked = SLICE + 100_001;
+    let watch = Arc::new(Watch(asked, Mutex::new(Vec::new())));
+    vcpu.set_instruction_watch(watch.clone());
+    for _ in 0..3 {
+        assert!(matches!(vcpu.run(true), Exit::Again));
+    }
+    let ran = watch.1.lock().clone();
+    // The first and the third slice end at a block head, up to 63
+    // instructions before 2^20 of them.
+    let whole = |count: u64| (SLICE - 63..=SLICE).contains(&count);
+    assert!(whole(ran[0]) && ran[0].is_multiple_of(5), "{ran:?}");
+    assert_eq!(ran[1], asked, "{ran:?}");
+    assert!(whole(ran[2] - ran[1]), "{ran:?}");
+    assert_eq!(vcpu.cpu().state.pc(), CODE + ran[2] % 5 * 4, "{ran:?}");
+}
+
 /// Two CPUs on two threads (card S3): each takes a spinlock with
 /// `LDAXR`/`STXR`, adds one to a counter with plain loads and stores, and
 /// gives the lock back with a plain `STLR`, which writes straight; then adds
@@ -2182,15 +2231,17 @@ fn stlr64(rt: u32, rn: u32) -> u32 {
 /// The rounds of store buffering in which neither CPU saw the flag of the
 /// other: each of two CPUs writes its flag of a round with `store`, of X8 to
 /// the address in X10, and then loads the flag of the other with acquire.
+/// `store` is the instruction of the store and what comes between it and the
+/// load.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn blind_rounds(store: u32, jit: bool) -> usize {
+fn blind_rounds(store: &[u32], jit: bool) -> usize {
     const ROUNDS: u64 = 20_000;
     const TURNS: [u64; 2] = [RAM + 0x2000, RAM + 0x2040];
     const FLAGS: [u64; 2] = [RAM + 0x3_0000, RAM + 0x6_0000];
     const LOADED: [u64; 2] = [RAM + 0x9_0000, RAM + 0xc_0000];
     // `ADD Xd, Xn, Xm, LSL #3`.
     let index = |rd: u32, rn: u32, rm: u32| 0x8b00_0c00 | rm << 16 | rn << 5 | rd;
-    let program = vec![
+    let mut program = vec![
         asm::add(6, 6, 1), // 0 the next round
         index(10, 0, 6),   // 1
         index(11, 1, 6),   // 2
@@ -2199,13 +2250,11 @@ fn blind_rounds(store: u32, jit: bool) -> usize {
         ldr64(7, 5),       // 5 wait for the other
         cmp64(7, 6),       // 6
         b_lo(-2),          // 7
-        store,             // 8 x8 to [x10]
-        ldar64(9, 11),     // 9
-        str64(9, 12),      // 10
-        cmp64(6, 3),       // 11
-        b_cond(true, -12), // 12
-        asm::hvc(0),       // 13
     ];
+    program.extend(store); // x8 to [x10]
+    program.extend([ldar64(9, 11), str64(9, 12), cmp64(6, 3)]);
+    program.push(b_cond(true, -(program.len() as i32)));
+    program.push(asm::hvc(0));
     let memory = ram();
     let cpus = [0, 1].map(|me| {
         let other = 1 - me;
@@ -2234,7 +2283,7 @@ fn blind_rounds(store: u32, jit: bool) -> usize {
 fn an_atomic_with_release_is_seen_before_a_later_load_with_acquire() {
     for jit in [true, false, true, false] {
         let swpl = swpal64(8, 13, 10) & !(1 << 23);
-        assert_eq!(blind_rounds(swpl, jit), 0, "jit {jit}");
+        assert_eq!(blind_rounds(&[swpl], jit), 0, "jit {jit}");
     }
 }
 
@@ -2245,8 +2294,24 @@ fn an_atomic_with_release_is_seen_before_a_later_load_with_acquire() {
 #[test]
 fn a_store_with_release_is_seen_before_a_later_load_with_acquire() {
     for jit in [true, false, true, false] {
-        assert_eq!(blind_rounds(stlr64(8, 10), jit), 0, "jit {jit}");
+        assert_eq!(blind_rounds(&[stlr64(8, 10)], jit), 0, "jit {jit}");
     }
+}
+
+/// The same with a plain store and a `DSB` of the store-only kind after it
+/// (card #3410): it holds back later loads too, in each of its four forms.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_store_before_a_store_only_dsb_is_seen_before_a_later_load() {
+    let mut blind = Vec::new();
+    for (name, crm) in [("ishst", 10), ("st", 14), ("oshst", 2), ("nshst", 6)] {
+        // `DSB #crm`.
+        let dsb = 0xd503_309f | crm << 8;
+        for jit in [true, false, true, false] {
+            blind.push((name, jit, blind_rounds(&[str64(8, 10), dsb], jit)));
+        }
+    }
+    assert!(blind.iter().all(|(.., rounds)| *rounds == 0), "{blind:?}");
 }
 
 /// Message passing: one CPU stores a number and then adds to a flag with
