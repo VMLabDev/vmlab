@@ -2413,27 +2413,33 @@ impl PcieParts {
         map::APCIE_CONFIG + (bus << 20) + reg
     }
 
+    /// The link of `port`, and the bus number `bus` behind its root port,
+    /// as a guest does it.
+    fn link_up(&self, port: usize, bus: u64) {
+        let block = map::APCIE_PORT[port];
+        self.write32(
+            block + pcie::reg::PORT_APPCLK as u64,
+            pcie::reg::PORT_APPCLK_EN,
+        );
+        self.write32(
+            block + pcie::reg::PORT_PERST as u64,
+            pcie::reg::PORT_PERST_OFF,
+        );
+        self.write32(
+            block + pcie::reg::PORT_LTSSMCTL as u64,
+            pcie::reg::PORT_LTSSMCTL_START,
+        );
+        self.write32(
+            Self::ecam(0, ((port as u64) << 15) + 0x18),
+            (bus as u32) << 16 | (bus as u32) << 8,
+        );
+    }
+
     /// The link of port 1, a bus number behind its root port, then the
     /// BAR of the xHCI sized, placed and turned on with bus mastering, as
     /// a guest does it. The size that the guest finds.
     fn bring_up(&self) -> u64 {
-        let port = map::APCIE_PORT[map::APCIE_XHCI_PORT];
-        self.write32(
-            port + pcie::reg::PORT_APPCLK as u64,
-            pcie::reg::PORT_APPCLK_EN,
-        );
-        self.write32(
-            port + pcie::reg::PORT_PERST as u64,
-            pcie::reg::PORT_PERST_OFF,
-        );
-        self.write32(
-            port + pcie::reg::PORT_LTSSMCTL as u64,
-            pcie::reg::PORT_LTSSMCTL_START,
-        );
-        self.write32(
-            Self::ecam(0, ((map::APCIE_XHCI_PORT as u64) << 15) + 0x18),
-            (Self::BUS as u32) << 16 | (Self::BUS as u32) << 8,
-        );
+        self.link_up(map::APCIE_XHCI_PORT, Self::BUS);
         let function = |reg: u64| Self::ecam(Self::BUS, reg);
         assert_eq!(self.read32(function(0)), PCIE_XHCI.id);
         self.write32(function(0x10), u32::MAX);
@@ -2579,6 +2585,72 @@ fn the_pcie_xhci_under_macos_takes_a_command_through_the_tables_of_its_ports_dar
     assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
     assert_eq!(status >> 24, 1, "{status:#x}");
     assert_eq!(macos.read32(BAR + 0x44) & 0x1001, 0, "the controller runs");
+}
+
+/// Card #3277, stop G1700: under a macOS kernel collection the Broadcom
+/// function behind port 2 of the PCIe host reaches memory through the
+/// tables of the port's DART as they are at each access, with its stream
+/// enabled at power-on, as the xHCI behind port 1 does (MC7f, F4). The
+/// kernel's order is the same: translate, a TTBR, then the mapping, with
+/// no write of STREAMS_ENABLE and no invalidation. The status block of a
+/// "now" is the access. The m1n1 path keeps the window that Linux's
+/// invalidations fill.
+#[test]
+fn the_broadcom_function_under_macos_writes_through_the_tables_of_its_ports_dart() {
+    use vm_memory::GuestAddress;
+    use vmlab_hv_devices::nic::tg3;
+    const BAR_PCI: u64 = map::APCIE_MMIO32_PCI + 0x20_0000;
+    const BAR: u64 = map::APCIE_MMIO32 + 0x20_0000;
+    const BUS: u64 = 6;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let ram = &assembled.ram.mem;
+    let dart = map::APCIE_DART[map::APCIE_ETHERNET_PORT];
+    let stream = u64::from(pcie::FUNCTION_SID);
+    let m1n1 = PcieParts::new(&assembled, false);
+    assert_eq!(m1n1.read32(dart + dart::reg::STREAMS_ENABLE), 0);
+
+    let macos = PcieParts::new(&assembled, true);
+    assert_eq!(
+        macos.read32(dart + dart::reg::STREAMS_ENABLE),
+        1 << stream,
+        "the kernel never writes it"
+    );
+    macos.link_up(map::APCIE_ETHERNET_PORT, BUS);
+    let function = |reg: u64| PcieParts::ecam(BUS, reg);
+    assert_eq!(macos.read32(function(0)), tg3::VENDOR_DEVICE);
+    macos.write32(function(0x10), BAR_PCI as u32);
+    macos.write32(function(0x14), (BAR_PCI >> 32) as u32);
+    macos.write32(function(4), 6);
+    // Bus page 1 is a page of RAM, with the status block at its start.
+    let (l1, l2, page) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    let register = |offset: usize| BAR + offset as u64;
+    macos.write32(register(tg3::HOSTCC_STATUS_BLK_HOST_ADDR + 4), 0x4000);
+    let now = || {
+        macos.write32(
+            register(tg3::HOSTCC_MODE),
+            tg3::HOSTCC_MODE_ENABLE | tg3::HOSTCC_MODE_NOW,
+        );
+        let mut status = [0u8; 4];
+        ram.read_slice(&mut status, GuestAddress(page)).unwrap();
+        u32::from_le_bytes(status)
+    };
+    assert_eq!(now(), 0, "nothing translates yet");
+    macos.write32(dart + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+    macos.write32(
+        dart + dart::reg::TTBR + 16 * stream,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = page | dart::PTE_VALID | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    assert_eq!(now() & tg3::SD_STATUS_UPDATED, tg3::SD_STATUS_UPDATED);
 }
 
 /// Card Z11: a description with the ANS2's disk.

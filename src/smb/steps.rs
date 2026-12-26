@@ -163,9 +163,10 @@ fn virtiofs_plan(os_hint: OsHint, mounts: &[VirtiofsMount]) -> MountPlan {
                 ));
             }
         }
-        // macOS has no virtiofs client: Apple ships no virtio-fs driver for
-        // x86 guests. `transport = "auto"` never puts a macOS share here (the
-        // `macos` profile does not claim virtiofs); one declared
+        // macOS has no virtiofs client here: Apple ships no virtio-fs driver
+        // for x86 guests, and the M1 machine has no virtio-fs device.
+        // `transport = "auto"` never puts a macOS share here (neither the
+        // `macos` nor the `macos-m1` profile claims virtiofs); one declared
         // `transport = "virtiofs"` is reported, not attempted.
         OsHint::Macos => {
             for m in mounts {
@@ -296,6 +297,7 @@ mod tests {
         assert_eq!(hint(Some("windows-9x")), OsHint::Windows9x);
         assert_eq!(hint(Some("linux-modern")), OsHint::Linux);
         assert_eq!(hint(Some("macos")), OsHint::Macos);
+        assert_eq!(hint(Some("macos-m1")), OsHint::Macos);
         assert_eq!(hint(None), OsHint::Linux);
     }
 
