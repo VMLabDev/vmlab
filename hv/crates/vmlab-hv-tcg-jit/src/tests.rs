@@ -3418,30 +3418,38 @@ fn a_register_call_takes_its_words_in_registers() {
     }
 }
 
-/// `fold::<6>`, which leaves another value in every register that the System
-/// V convention lets a function change, as far as compiled code uses them.
+/// Leave another value in every register that the System V convention lets a
+/// function change, as far as compiled code uses them. It comes last in a
+/// function: what the function computes after it leaves values of its own.
+macro_rules! clobber {
+    () => {
+        // SAFETY: it writes only the registers that it names.
+        unsafe {
+            std::arch::asm!(
+                "mov rcx, -2",
+                "mov rsi, -3",
+                "mov rdi, -4",
+                "mov r8, -5",
+                "mov r9, -6",
+                "mov r10, -7",
+                "mov r11, -8",
+                out("rcx") _,
+                out("rsi") _,
+                out("rdi") _,
+                out("r8") _,
+                out("r9") _,
+                out("r10") _,
+                out("r11") _,
+                options(nomem, nostack),
+            );
+        }
+    };
+}
+
+/// `fold::<6>`, which changes the registers that it may.
 extern "sysv64" fn fold_and_clobber(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> Words {
     let words = fold::<6>(a, b, c, d, e, f);
-    // SAFETY: it writes only the registers that it names.
-    unsafe {
-        std::arch::asm!(
-            "mov rcx, -2",
-            "mov rsi, -3",
-            "mov rdi, -4",
-            "mov r8, -5",
-            "mov r9, -6",
-            "mov r10, -7",
-            "mov r11, -8",
-            out("rcx") _,
-            out("rsi") _,
-            out("rdi") _,
-            out("r8") _,
-            out("r9") _,
-            out("r10") _,
-            out("r11") _,
-            options(nomem, nostack),
-        );
-    }
+    clobber!();
     words
 }
 
@@ -3457,15 +3465,17 @@ extern "sysv64" fn fold_seven_and_clobber(
     mut g: u64,
 ) -> Words {
     // What `fold` makes of six words before it multiplies.
-    let six = fold_and_clobber(a, b, c, d, e, f)
+    let six = fold::<6>(a, b, c, d, e, f)
         .low
         .wrapping_mul(0xaaaa_aaaa_aaaa_aaab);
-    let value = six.rotate_left(7) ^ std::hint::black_box(&mut g).to_owned();
+    let value = six.rotate_left(7) ^ g;
     *std::hint::black_box(&mut g) = !g;
-    Words {
+    let words = Words {
         low: value.wrapping_mul(3),
         high: value.wrapping_mul(4),
-    }
+    };
+    clobber!();
+    words
 }
 
 /// Card #3170: a register call with one result while nine words live in the
