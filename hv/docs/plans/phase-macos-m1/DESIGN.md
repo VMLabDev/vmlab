@@ -358,7 +358,7 @@ DP1 may start it for its breakpoints (MQ11).
   | V3h | The loader's record of its own timing | M6 | Zero. |
   | V3i | `/cpus`: `state` of each CPU | M6 | `running` for the boot CPU and `waiting` for the others. |
   | V3j | Identity: the serial numbers, the region, the MAC addresses | `asahi:V5`, M9 | Made from the machine's identity in the lab, never Apple's form of a real number. |
-  | V3k | Calibration of radios, audio and display | `asahi:V5`, M9 | Left empty. The devices are outside the goal line. |
+  | V3k | Calibration of radios, audio and display | `asahi:V5`, M9 | Left empty. Radios are outside the goal line. Sound has its own design, [SOUND.md](SOUND.md), and its calibration stays empty too. |
   | V3l | The display memory and the video record | `asahi:I10`, M2 | The boot stage's carveouts and the framebuffer of `asahi:N23`. |
   | V3m | The memory regions of the coprocessor firmware | T1 (*from memory*) | Reserved and empty. No Apple firmware runs (KX2). |
   | V3n | `/defaults` `serial-device` | M8 | By the transport of the console (H1), MU6. |
@@ -579,7 +579,7 @@ With macOS the other side is Apple's driver.
 | K2 | The SMC | The keys Linux uses | Every key Apple's drivers ask for. The log records each key name. A key with a public meaning (T1, T4) gets a value. Any other gets the "no such key" answer. | M |
 | K3 | The disk, ANS2 | Built for Linux and U-Boot | Apple's NVMe driver: vendor commands, and the path by which the SEP keys the disk's encryption (B5). | M, without the keys |
 | K4 | USB: the PHY and the port controllers | The PHY is a register file with "nothing to do" | Apple's driver brings the PHY up step by step and reads results. | M to L |
-| K5 | The always-on processor, the power metrics processor, the audio, video, camera and neural coprocessors | None | Outside the goal line. A mailbox that answers the RTKit start and reports no endpoint, or `asahi:T3`. Whether the boot waits for one of them is MU11. | S each, if that is enough |
+| K5 | The always-on processor, the power metrics processor, the audio, video, camera and neural coprocessors | None | Outside the goal line. The sound of the speaker and the headphones needs none of them ([SOUND.md](SOUND.md)). A mailbox that answers the RTKit start and reports no endpoint, or `asahi:T3`. Whether the boot waits for one of them is MU11. | S each, if that is enough |
 
 ## S5. The SEP (G5)
 
