@@ -71,6 +71,10 @@ pub fn linux_mount_cmd(
 /// mount_smbfs prompts on its controlling terminal. Expect supplies a
 /// private pty and sends stdin only after the prompt. Keep guest paths
 /// out of both interpreters' source and suppress terminal echoes.
+///
+/// The agent mounts as root, and mount_smbfs then gives the files to root
+/// with no access for others. The modes give the user at the screen the
+/// share; the server still decides what the share allows.
 pub fn macos_mount_cmd(
     gateway: Ipv4Addr,
     share: &str,
@@ -84,8 +88,8 @@ exec /usr/bin/expect -c '
     log_user 0
     set timeout 25
     if {[gets stdin password] <= 0} { exit 1 }
-    set options {}
-    if {$env(VMLAB_RO) == 1} { set options {-o rdonly} }
+    set options {-f 0777 -d 0777}
+    if {$env(VMLAB_RO) == 1} { lappend options -o rdonly }
     spawn -noecho /sbin/mount_smbfs {*}$options $env(VMLAB_URL) $env(VMLAB_PATH)
     expect {
         -nocase -re {password[^:]*:} { send -- "$password\r"; unset password }
@@ -604,7 +608,8 @@ mod tests {
             assert_eq!(cmd, "/bin/sh");
             assert!(args[1].contains("gets stdin password"));
             assert!(args[1].contains("spawn -noecho /sbin/mount_smbfs"));
-            assert!(args[1].contains("-o rdonly"));
+            assert!(args[1].contains("set options {-f 0777 -d 0777}"));
+            assert!(args[1].contains("== 1} { lappend options -o rdonly }"));
             assert_eq!(args[3], "//a%40b@10.0.0.1/s%20c");
             assert_eq!(args[4], "/Volumes/$x");
             assert_eq!(args[5], if ro { "1" } else { "0" });
