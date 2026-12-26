@@ -65,6 +65,8 @@ Run `python3 -m unittest discover -s e2e -p 'test_*.py'` to check hypervisor rou
 
 Keep labs small: 1 CPU, 512 MiB to 1 GiB of memory, and the e2e template or small container images. `vmlab up` returns once machines have started, before they are ready. Call `h.wait_ready` before talking to a guest.
 
+The `example_macos_lines` scenario takes the `sinkhole` and `block` lines out of `examples/macos-m1/vmlab.wcl` and puts them on Linux guests, on a segment with `nat` and on a global one, on the afxdp and the userspace tier. It sends nothing outside: the container routes the blocked range to its own loopback, and a stand-in answers the names. A guest without the lines shows that the stand-ins see what the lines keep in.
+
 ## Legacy PC gate
 
 The `legacy` scenario boots FreeDOS 1.3, Windows 98 SE, Windows 7 7600.0.1 and

@@ -3,7 +3,8 @@
 //! Each is one access that reads and writes (`Builder::atomic`), which the
 //! memory makes as one operation against every other CPU
 //! (`vmlab_hv_tcg::Memory::atomic`). The acquire and release forms are the
-//! plain ones: every access of a CPU here is in order already.
+//! plain ones: the one access is a locked instruction of an x86 host, which
+//! no other access of the CPU passes.
 //!
 //! What an instruction does is from the encoding classes of the LLVM tables
 //! (S1) and general knowledge of the instruction set, checked against the

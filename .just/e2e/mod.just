@@ -54,6 +54,7 @@ run *args: require-legacy-store image-build
 		-e VMLAB_E2E_RENDER_NODE -e VMLAB_E2E_APPLE_SMC_OSK \
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
 		-v "$PWD/e2e:/e2e:ro" \
+		-v "$PWD/examples:/examples:ro" \
 		-v "$PWD/e2e/results:/results" \
 		$(test -d "$HOME/.local/share/config-weave/bin" && echo "-v $HOME/.local/share/config-weave/bin:/opt/config-weave:ro -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave") \
 		${legacy:+-v "$legacy:/legacy-store:ro" -e VMLAB_E2E_LEGACY_STORE=/legacy-store} \

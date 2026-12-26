@@ -498,10 +498,27 @@ pub fn store_exclusive_pair(
     Lifted::Next
 }
 
-/// `LoadAcquire` and `StoreRelease`: `LDAR` and `STLR`. On one flat memory
-/// with every access in order, the ordering asks for nothing more.
+/// `LoadAcquire` and `StoreRelease`: `LDAR` and `STLR`. The host keeps every
+/// order that they ask for but one, which `fence_release` makes.
 pub fn ordered(b: &mut Builder, record: Record, rn: u32, rt: u32) -> Lifted {
-    ordered_access(b, record, rn, rt, bit(record.info().value, 22))
+    let load = bit(record.info().value, 22);
+    let done = ordered_access(b, record, rn, rt, load);
+    if !load {
+        fence_release(b);
+    }
+    done
+}
+
+/// After a store with release: a load with acquire that comes later in the
+/// program, `LDAR` or `LDAXR`, is not seen before it. Compilers rest on that:
+/// a C++ store and load with `seq_cst` are `STLR` and `LDAR` with no barrier
+/// between them. On an x86 host the store waits in the store buffer while a
+/// later load of another address goes ahead, as with `DMB` (`system::barrier`),
+/// so the host fences here (stop G1790 of macos-m1, card #3288). `STLXR` needs
+/// none: where it writes, it is a locked instruction of the host. `LDAPR` asks
+/// for no order with an earlier store, and has it all the same.
+fn fence_release(b: &mut Builder) {
+    b.call_ordered(64, &super::system::FULL_FENCE, &[]);
 }
 
 /// `RCPCLoad`: `LDAPR` of 1, 2, 4 or 8 bytes (LRCPC, L2 of
@@ -524,6 +541,9 @@ pub fn ordered_unscaled(b: &mut Builder, record: Record, offset: u32, rn: u32, r
         require_ordered_alignment(b, address, bytes, !access.load);
         transfer(b, access, rt, address)
     });
+    if !access.load {
+        fence_release(b);
+    }
     Lifted::Next
 }
 

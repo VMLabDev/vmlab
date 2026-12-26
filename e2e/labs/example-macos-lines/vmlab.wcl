@@ -1,0 +1,45 @@
+// The lines of examples/macos-m1 on Linux guests. The scenario puts what that
+// file has between its `apple-servers` anchors at the two marks below.
+import <vmlab.wcl>
+
+lab "e2e-example-macos-lines" {
+  segment "ruled" {
+    subnet = "10.83.0.0/24"
+    nat    = true
+@LINES@
+  }
+
+  // The same way out and none of the lines.
+  segment "open" {
+    subnet = "10.83.1.0/24"
+    nat    = true
+  }
+
+  // The supervisor serves this one, and the lines hold all the same.
+  segment "e2e-lines" {
+    global = true
+    subnet = "10.83.2.0/24"
+@LINES@
+  }
+
+  vm "ruled" {
+    template = "x86_64/e2e-alpine"
+    cpus     = 1
+    memory   = 512MiB
+    nic { segment = "ruled" }
+  }
+
+  vm "open" {
+    template = "x86_64/e2e-alpine"
+    cpus     = 1
+    memory   = 512MiB
+    nic { segment = "open" }
+  }
+
+  vm "shared" {
+    template = "x86_64/e2e-alpine"
+    cpus     = 1
+    memory   = 512MiB
+    nic { segment = "e2e-lines" }
+  }
+}
