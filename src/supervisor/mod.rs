@@ -141,6 +141,20 @@ pub(crate) fn daemon_running(pid: u32, started: Option<u64>) -> bool {
     process_start_time(pid).is_some_and(|now| started.is_none_or(|s| s == now))
 }
 
+/// Let Tokio replace a worker during synchronous lab I/O. Keep the work
+/// inside the caller's locks even on cancellation (a detached registry
+/// write could overwrite a newer one). Synchronous callers and single-thread
+/// test runtimes have no worker to hand off.
+pub(crate) fn blocking_lab_io<T>(work: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
 /// Entry point for `vmlab __supervisord`.
 pub fn run() -> Result<()> {
     start_session();
@@ -3282,6 +3296,39 @@ mod tests {
             keepers: super::keepawake::Keepers::default(),
         });
         (supervisor, events)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn ping_during_blocking_lab_io() {
+        use crate::proto::{SupRequest, client::SupClient, server::Server};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sup.sock");
+        let (sup, _) = bare_supervisor();
+        let handler = super::SupervisorHandler {
+            sup: sup.clone(),
+            tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+        };
+        let _server = Server::<SupRequest>::bind(&socket, Arc::new(handler))
+            .await
+            .unwrap();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let (finish, stalled) = std::sync::mpsc::channel();
+        let lab = tokio::spawn(async move {
+            let _registry = sup.registry.lock().await;
+            super::blocking_lab_io(|| {
+                started.send(()).unwrap();
+                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+            });
+        });
+        waiting.await.unwrap();
+        let client = SupClient::connect(&socket).await.unwrap();
+        let pong = client.send(SupRequest::Ping {}).await.unwrap();
+        assert_eq!(pong, "pong");
+        finish.send(()).unwrap();
+        lab.await.unwrap();
     }
 
     /// A lab daemon that accepts every connection on `socket` and never

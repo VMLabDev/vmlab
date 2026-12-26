@@ -512,6 +512,12 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
             vmlab_hv_proto::machine::AudioDevice::VirtioSnd => {
                 add(audio.pci, "audio")?;
             }
+            vmlab_hv_proto::machine::AudioDevice::Usb => {
+                return Err(VmmError::InvalidMachine(
+                    "the USB sound device is the Apple M1 machine's: q35 has hda and virtio_snd"
+                        .into(),
+                ));
+            }
         }
     }
     if let Some(balloon) = desc.balloon {
@@ -1787,6 +1793,9 @@ pub fn build(
                     .lock()
                     .replace(snd);
             }
+            vmlab_hv_proto::machine::AudioDevice::Usb => {
+                unreachable!("validation refuses the USB sound device outside the Apple M1")
+            }
         }
     }
     let tpm = if let Some(tpm) = &desc.tpm {
@@ -2944,6 +2953,9 @@ mod tests {
 
         // virtio-snd landed: a plain virtio function that takes the
         // address the description names, like a NIC.
+        machine.audio = Some(section(AudioDevice::Usb, None));
+        let error = super::validate(&machine).unwrap_err().to_string();
+        assert!(error.contains("Apple M1"), "{error}");
         machine.audio = Some(section(AudioDevice::VirtioSnd, None));
         assert!(
             validate(&machine)

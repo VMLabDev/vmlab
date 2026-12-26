@@ -8776,8 +8776,24 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
-    /// Run up to `budget` instructions and say why the loop stopped.
+    /// Run up to `budget` instructions and say why the loop stopped. What
+    /// is left at the end and holds no whole block runs one by one, so that
+    /// `Stop::Budget` comes after exactly `budget` instructions, unless a
+    /// timer or the owner ends the run sooner.
     pub fn run(&mut self, budget: u64) -> Stop {
+        self.run_to(budget, false)
+    }
+
+    /// `run` that ends at the last whole block that fits (macos-m1 card
+    /// #3222): up to `BLOCK_INSTRUCTIONS - 1` instructions sooner. Each
+    /// instruction that `run` runs alone at its end is a block of its own to
+    /// compile. At least one instruction runs, also in a budget that holds
+    /// no block.
+    pub fn run_blocks(&mut self, budget: u64) -> Stop {
+        self.run_to(budget, true)
+    }
+
+    fn run_to(&mut self, budget: u64, whole: bool) -> Stop {
         self.state.btype_held = 0;
         self.join_machine();
         if let Some((shootdown, id)) = &self.shootdown {
@@ -8785,7 +8801,7 @@ impl<M: Memory> Cpu<M> {
         }
         self.enter_shared();
         self.check_generation();
-        let stop = self.run_inner(budget);
+        let stop = self.run_inner(budget, whole);
         self.settle();
         self.exit_shared();
         if let Some((shootdown, id)) = &self.shootdown {
@@ -8804,8 +8820,8 @@ impl<M: Memory> Cpu<M> {
         self.clock.count()
     }
 
-    fn run_inner(&mut self, budget: u64) -> Stop {
-        let mut left = budget;
+    fn run_inner(&mut self, total: u64, whole: bool) -> Stop {
+        let mut left = total;
         // A machine CPU leaves the loop when a timer line is due to rise,
         // so that its owner raises the interrupt then and not at the end of
         // the budget: a guest that spins until the interrupt comes waited
@@ -8944,6 +8960,9 @@ impl<M: Memory> Cpu<M> {
                     Some(length) => length > left,
                     None => left < u64::from(BLOCK_INSTRUCTIONS),
                 };
+                if whole && single && left < total {
+                    break;
+                }
                 match self.run_block_within(single, budget, pending) {
                     Ok(outcome) => outcome,
                     Err(stop) => return stop,
@@ -10824,6 +10843,49 @@ mod tests {
             }
             assert_eq!(run.state, step.state, "after a budget of {budget}");
             assert_eq!(run.instructions, step.instructions);
+        }
+    }
+
+    /// Stop G1440 (card #3222): a run of whole blocks ends before the block
+    /// that does not fit and makes no block of one instruction, while an exact
+    /// run makes them. A budget that holds no block still moves the CPU on.
+    #[test]
+    fn a_run_of_whole_blocks_ends_before_the_block_that_does_not_fit() {
+        for jit in [false, true] {
+            let start = || {
+                let mut cpu = cpu(&LOOP);
+                if jit {
+                    cpu.set_jit(true).unwrap();
+                }
+                cpu.state.set_x(1, 1 << 40);
+                cpu
+            };
+            let singles = |cpu: &Cpu<FlatMemory>| cpu.singles.entries.iter().flatten().count();
+            // The loop is a block of three instructions: 1,000 is no multiple.
+            let mut exact = start();
+            assert_eq!(exact.run(1000), Stop::Budget);
+            assert_eq!(exact.instructions, 1000, "jit {jit}");
+            assert!(singles(&exact) > 0, "jit {jit}");
+
+            let mut whole = start();
+            for _ in 0..20 {
+                let before = whole.instructions;
+                assert_eq!(whole.run_blocks(1000), Stop::Budget);
+                let ran = whole.instructions - before;
+                assert!((1000 - 63..=1000).contains(&ran), "jit {jit}: {ran}");
+                assert_eq!(whole.state.pc(), BASE, "jit {jit}: at a block head");
+            }
+            assert_eq!(singles(&whole), 0, "jit {jit}");
+
+            // The state is that of an exact run of as many instructions.
+            let mut same = start();
+            assert_eq!(same.run(whole.instructions), Stop::Budget);
+            assert_eq!(whole.state, same.state, "jit {jit}");
+
+            // Too small for the block: one instruction runs.
+            let before = whole.instructions;
+            assert_eq!(whole.run_blocks(2), Stop::Budget);
+            assert_eq!(whole.instructions, before + 1, "jit {jit}");
         }
     }
 

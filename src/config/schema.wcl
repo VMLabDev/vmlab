@@ -306,9 +306,9 @@ type Vm {
   tpm: bool?
   @doc("Boot with a hot-plug xHCI controller so `vmlab usb attach` can pass host USB devices in; inherited from the profile, default false. Adding it changes the VM's hardware, so online snapshots taken without it no longer restore")
   usb: bool?
-  @doc("Give the guest a sound card (Intel HDA) whose playback is its own PipeWire node, `vmlab.<lab>.<machine>`, on the host's audio session; default false, never inherited. Needs `hypervisor = \"vmlab\"`")
+  @doc("Give the guest a sound card (Intel HDA; a USB sound device on a macos-m1 VM, where a sound can still have breaks) whose playback is its own PipeWire node, `vmlab.<lab>.<machine>`, on the host's audio session; default false, never inherited. Needs `hypervisor = \"vmlab\"`")
   audio: bool?
-  @doc("Hand the guest the host's default microphone as the sound card's capture stream; default false, never inherited. Needs `audio = true` and `hypervisor = \"vmlab\"`")
+  @doc("Hand the guest the host's default microphone as the sound card's capture stream; default false, never inherited; refused on a macos-m1 VM. Needs `audio = true` and `hypervisor = \"vmlab\"`")
   microphone: bool?
   @doc("Give the guest the window device of the apps console: a second shared-memory PCI device (version 2 of the VMLABDSP layout, 32 window slots) that a Windows helper publishes app windows into; default on for a `windows-11` or `windows-server` VM on q35 with OVMF and Secure Boot off, else false; never inherited. Needs `hypervisor = \"vmlab\"`, a Windows profile on q35, a display device and Secure Boot off — `secure_boot = true`, or a variable store last booted with Secure Boot on, is refused. Any `gpu {}` mode, or none. Adding it changes the VM's hardware, so online snapshots taken without it no longer restore")
   window_device: bool?

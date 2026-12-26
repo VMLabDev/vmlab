@@ -603,6 +603,9 @@ pub struct Audio {
 pub enum AudioDevice {
     Hda,
     VirtioSnd,
+    /// The USB sound device of the Apple M1 machine under macOS (card
+    /// #3429). It plays only, and takes no `pci`.
+    Usb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

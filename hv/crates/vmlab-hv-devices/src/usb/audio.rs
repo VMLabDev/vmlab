@@ -189,6 +189,9 @@ pub struct UsbAudio {
     /// The AudioStreaming interface is on its setting 1.
     streaming: bool,
     output: Output,
+    /// The log says that the sound server gives no stream. It says it once,
+    /// until a stream opens again: macOS starts the stream often.
+    refusal_said: bool,
     /// The sound server fell behind, and packets are left out until the
     /// queue is at its fill again.
     skipping: bool,
@@ -210,8 +213,15 @@ impl UsbAudio {
             configuration: 0,
             streaming: false,
             output: Output::Closed,
+            refusal_said: false,
             skipping: false,
         }
+    }
+
+    /// Whether the log has to say that a start of the stream ended so.
+    pub(super) fn says(&mut self, refused: bool) -> bool {
+        let said = std::mem::replace(&mut self.refusal_said, refused);
+        refused && !said
     }
 
     fn open(&mut self) {
@@ -244,10 +254,13 @@ impl UsbAudio {
             let Some(answer) = self.streams.state.lock().unwrap().answer.take() else {
                 return false;
             };
+            let say = self.says(answer.is_err());
             self.output = match answer {
                 Ok(sink) => Output::Open(sink),
                 Err(e) => {
-                    log::warn!("USB sound: the guest plays to nothing: {e}");
+                    if say {
+                        log::warn!("USB sound: the guest plays to nothing: {e}");
+                    }
                     Output::Silent
                 }
             };

@@ -321,6 +321,81 @@ fn a_guest_plays_to_nothing_when_the_sound_server_refuses() {
     assert!(server.0.lock().unwrap().pcm.is_empty());
 }
 
+/// A host with no sound server gets the null backend (card #3429).
+#[test]
+fn a_guest_plays_on_with_no_sound_server_at_all() {
+    let mut device = UsbAudio::new("s", Arc::new(crate::audio::null::NullHost));
+    ask(&mut device, CONFIGURE);
+    for _ in 0..3 {
+        wait(&mut device, PLAY);
+        for _ in 0..500 {
+            assert_eq!(device.transfer(1, &[7; 192], 192), UsbTransfer::Out(192));
+        }
+        ask(&mut device, STOP);
+    }
+}
+
+#[test]
+fn the_log_says_a_refusal_once_until_a_stream_opens_again() {
+    let mut device = UsbAudio::new("s", Arc::new(Server::default()));
+    let starts = [true, true, true, false, false, true, true];
+    let said = starts.map(|refused| device.says(refused));
+    assert_eq!(said, [true, false, false, false, false, true, false]);
+}
+
+/// The hub of the Apple M1 machine (card #3429): the state of its ports, of
+/// its keyboard and of a stream that plays comes back in another hub, and a
+/// hub without the sound device refuses it.
+#[test]
+fn a_hub_with_a_stream_that_plays_comes_back_from_a_snapshot() {
+    use crate::usb::{Hub, Keyboard, LAN7515_HUB};
+    let hub = |server: Option<&Server>| {
+        let mut hub = Hub::new(LAN7515_HUB);
+        hub.attach(1, Box::new(Keyboard::new("k"))).unwrap();
+        if let Some(server) = server {
+            let device = UsbAudio::new("s", Arc::new(server.clone()));
+            hub.attach(4, Box::new(device)).unwrap();
+        }
+        hub
+    };
+    let server = Server::default();
+    let mut saved = hub(Some(&server));
+    // Configured, with its port 4 powered and reset.
+    for request in [
+        CONFIGURE,
+        [0x23, 3, 8, 0, 4, 0, 0, 0],
+        [0x23, 3, 4, 0, 4, 0, 0, 0],
+    ] {
+        assert_eq!(saved.control(setup(request), &[]), UsbTransfer::Ack(vec![]));
+    }
+    let play = |hub: &mut Hub, packet: u8| {
+        let device = hub.port_device(4).expect("the sound device");
+        device.transfer(1, &[packet; 192], 192)
+    };
+    let device = saved.port_device(4).expect("the sound device");
+    device.control(setup(CONFIGURE), &[]);
+    let end = Instant::now() + Duration::from_secs(5);
+    while device.control(setup(PLAY), &[]) == UsbTransfer::Nak {
+        assert!(Instant::now() < end, "the stream did not open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(play(&mut saved, 7), UsbTransfer::Out(192));
+    assert_eq!(server.0.lock().unwrap().pcm, [7; 192]);
+
+    let state = saved.save_state().unwrap();
+    let other = Server::default();
+    let mut restored = hub(Some(&other));
+    restored.restore_state(&state).unwrap();
+    assert_eq!(restored.save_state().unwrap(), state);
+    let end = Instant::now() + Duration::from_secs(5);
+    while other.0.lock().unwrap().pcm.is_empty() {
+        assert!(Instant::now() < end, "the stream did not go on");
+        assert_eq!(play(&mut restored, 9), UsbTransfer::Out(192));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(hub(None).restore_state(&state).is_err());
+}
+
 #[test]
 fn a_sound_server_that_stands_still_leaves_no_long_queue_behind() {
     let server = Server::default();

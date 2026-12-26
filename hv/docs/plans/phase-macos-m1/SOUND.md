@@ -213,8 +213,7 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 
 ## 6. The switch, and what stays as it is (point 6)
 
-- **`audio = true` stays the switch.** Today validation refuses it for the J274 (`src/config/hypervisor.rs:459`), and so does vmlab-hv
-  (`hv-vmm/src/apple.rs:2004`). Step B3 opens both for the `j274` board with the macOS profiles, with a new `AudioDevice` for the machine. The node keeps its name, `vmlab.<lab>.<machine>`.
+- **`audio = true` stays the switch.** Card #3429 opened it for the USB sound device of section 10. For the way of Apple's hardware, step B3 was to open validation and vmlab-hv for the `j274` board with the macOS profiles, with a new `AudioDevice` for the machine. The node keeps its name, `vmlab.<lab>.<machine>`.
 - **Without it nothing changes.** The six rows of `REMOVALS` that take the sound nodes out (`apple/macos_tree.rs`, `AUDIO_REASON`) split in two. The two rows of the
   speaker (under `/arm-io/i2c1` and `/arm-io/mca1/mca1a`) stay on every machine, with a reason of their own: the machine has no speaker. The four others (the codec's control node under `/arm-io/i2c2`, the loopback
   under `mca0a`, the codec output under `mca3a`, the codec input under `mca3b`) get the condition "a machine without audio". No model is made and no clock entry is filled. A test compares the filled tree without audio with the one of today, byte by byte. The Linux machine (`asahi`) stays refused.
@@ -284,8 +283,8 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 
 ## 10. The USB sound device (cards #3409 and #3430)
 
-`UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. No machine of the repo has it yet, and
-`audio = true` stays refused for the J274 until card U2 of section 10.6. How it was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md).
+`UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. Since card #3429
+`audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How it was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
 
 ### 10.1 What the device is, and why
 
@@ -353,16 +352,17 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 - **A tone is not whole on a loaded host** (card #3430). At a load under 15 on 32 CPUs 16 of 16 tones of 20 s are whole, at 15 to 25 12 of 25, above that 5 of 21. The host does not run a virtual CPU for 4 ms or more, and the sound thread of macOS misses a cycle of 10.7 ms (G1947). Packets of 4 ms, a thread of its own for the packets
   and a shorter scheduler slice did not help.
 - **The restarts of the stream** came from the feedback endpoint (G1943). macOS queues 16 ms of feedback packets at any interval, and when they run out its driver starts the stream again. The endpoint is gone. 3 restarts in 1,360 s of tones are left, at a load of up to 42.
+- **The counts of breaks of card #3409 are too low** (G1920): they leave out silent blocks. Counted with them, a tone that is not whole lost 39 to 1,540 of its 2,000 blocks in start 6, most of them silence. See [reports/card-3429.md](reports/card-3429.md).
 - **A tone hung once,** in start 6 of #3409. It did not come back in 122 tones and about 980 short plays of card #3430, and a test with random starts and stops finds no lost completion. The cause is open.
 - **The two clocks.** macOS did not follow the feedback when the device had it: each packet had 48 frames while the device asked for 1,000 millionths more. In these tests both clocks were the clock of the host. With a real sound card they differ, and a queue of 640 frames is then empty or full after some minutes.
 - **The fill that the device aims for** is 3/4 of the limit of the sink, and the limit was 2,048 frames in these runs. The queue never reached it, because macOS sends 48 frames in each packet. Card U4 has to choose the fill from the numbers and not from the limit.
-- Not tested: 27.3.1, Doom, a real sound card, a pause, sleep, and a snapshot of a running stream with macOS. Save and restore have unit tests.
+- Not tested: 27.3.1, Doom, a real sound card, a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
 
 ### 10.6 The cards that follow
 
 | | Card | Ends when | Boots |
 |---|---|---|---|
-| U2 | **The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
+| U2 | **Done (card #3429). The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
 | U3 | **Breaks.** Done in card #3430, its goal not reached: 16 tones in a row on a quiet host, fewer on a loaded one | 20 tones of 20 s in a row whole, from the first minute after a boot | 4 of 5 used |
 | U4 | **The two clocks.** Let PipeWire correct the rate. The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
 | U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |

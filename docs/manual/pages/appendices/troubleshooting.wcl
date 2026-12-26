@@ -969,7 +969,7 @@ MSG
   p <<DOC
     Every `vmlab` verb that needs the [supervisor](guide_architecture)
     connects to `$XDG_RUNTIME_DIR/vmlab/vmlabd.sock`, spawns `vmlabd` if
-    nothing answers, and retries for about ten seconds. This message means
+    the connection fails, and retries for about ten seconds. This message means
     the spawned process never answered a ping. The log it names holds
     `vmlabd`'s stdout and stderr. The common causes are a stale socket from a
     previous user session, a runtime directory owned by another user, a
@@ -984,11 +984,20 @@ MSG
     every location.
   DOC
 
-  h2 "The supervisor does not answer ping"
+  h2 "Waiting for vmlabd to answer ping or version"
   p <<DOC
-    The CLI connected to the supervisor socket but received no answer to
-    `ping` within 10 seconds, or the connection broke. Check the last entries
-    in the `vmlabd.log` file named in the error. If the supervisor is still
+    After 10 seconds, `waiting for vmlabd to answer ping` (or `version`)
+    means the CLI connected to a running supervisor and is still waiting
+    for a reply. It prints this notice once on stderr. The two requests
+    share a 60-second limit, including during `down` and `destroy`.
+    If the wait expires, check the last entries in the `vmlabd.log` file
+    named in the error.
+  DOC
+  p <<DOC
+    On Linux, run `ps -o cls,pid,cmd -p <pid>` with the supervisor's PID.
+    A class of `IDL` (`SCHED_IDLE`) gives ordinary work priority, so a busy
+    host can delay replies even when the supervisor is healthy.
+    If the supervisor is still
     starting or recovering labs, let it finish and retry. If it stays
     silent, check whether its process or systemd scope is suspended.
     During a normal shutdown the supervisor answers that it is shutting

@@ -105,7 +105,7 @@ impl Registry {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        crate::durable_json::save(&Self::path(), self)
+        super::blocking_lab_io(|| crate::durable_json::save(&Self::path(), self))
     }
 
     /// Observed daemon transitions cannot be rolled back. Keep tracking
