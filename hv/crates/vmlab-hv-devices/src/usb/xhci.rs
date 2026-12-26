@@ -2356,9 +2356,7 @@ impl Snapshot for XhciController {
         }
         state.mfindex = r.u32()? & 0x3fff;
         for ep in state.slots.iter_mut().flat_map(|s| &mut s.endpoints) {
-            ep.iso_next = ep
-                .iso_next
-                .map(|ahead| state.mfindex.wrapping_add(ahead));
+            ep.iso_next = ep.iso_next.map(|ahead| state.mfindex.wrapping_add(ahead));
         }
         for intr in &mut state.interrupters {
             intr.event_segment = usize::try_from(r.u64()?).map_err(|_| invalid())?;

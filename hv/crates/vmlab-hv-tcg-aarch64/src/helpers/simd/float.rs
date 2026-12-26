@@ -70,10 +70,7 @@ fn lanes(op: Op, double: bool, a: u128, b: u128, c: u128) -> Option<(u128, u8)> 
     let vector = |x: u128| _mm_set_epi64x((x >> 64) as i64, x as i64);
     let (x, y, z) = (vector(a), vector(b), vector(c));
     let third = matches!(op, Op::FMla | Op::FMls);
-    if any(denormal(double, x))
-        || any(denormal(double, y))
-        || (third && any(denormal(double, z)))
-    {
+    if any(denormal(double, x)) || any(denormal(double, y)) || (third && any(denormal(double, z))) {
         return None;
     }
     let mut result = z;
@@ -251,8 +248,7 @@ mod tests {
                 for control in [0, fpcr::FZ, fpcr::DN, fpcr::FZ | fpcr::DN, 1 << 22, 3 << 22] {
                     for round in 0..4000 {
                         let plain = round % 2 == 0;
-                        let [a, b, c] =
-                            [(); 3].map(|()| operand(&mut seed, size == 3, plain));
+                        let [a, b, c] = [(); 3].map(|()| operand(&mut seed, size == 3, plain));
                         let host = run(code, a, b, c, control);
                         if control >> 22 & 3 != 0 {
                             assert_eq!(host, None);

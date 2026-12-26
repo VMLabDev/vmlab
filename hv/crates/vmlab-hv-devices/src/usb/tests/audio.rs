@@ -321,12 +321,7 @@ fn packets(d: &mut Driver, count: u64, flags: u32) {
         d.mem
             .write_slice(&data, GuestAddress(SOUND + n * 192))
             .unwrap();
-        d.trb(
-            OUT_RING + n * 16,
-            SOUND + n * 192,
-            192,
-            ISOCH | IOC | flags,
-        );
+        d.trb(OUT_RING + n * 16, SOUND + n * 192, 192, ISOCH | IOC | flags);
     }
     ring(d, 2);
 }
@@ -345,7 +340,10 @@ fn packets_play_one_in_each_frame_and_a_dry_ring_is_reported() {
     assert!(played(&server).is_empty(), "the first waits for its frame");
     for n in 0..8 {
         let event = d.event(32);
-        assert_eq!((event.status, event.parameter), (1 << 24, OUT_RING + n * 16));
+        assert_eq!(
+            (event.status, event.parameter),
+            (1 << 24, OUT_RING + n * 16)
+        );
     }
     assert!(began.elapsed() >= Duration::from_millis(7));
     assert_eq!(played(&server), [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -426,7 +424,9 @@ fn a_packet_in_pieces_arrives_whole() {
     let server = Server::default();
     let mut d = playing(&server);
     let sound: Vec<u8> = (0..196).map(|n| n as u8).collect();
-    d.mem.write_slice(&sound[..100], GuestAddress(SOUND)).unwrap();
+    d.mem
+        .write_slice(&sound[..100], GuestAddress(SOUND))
+        .unwrap();
     d.mem
         .write_slice(&sound[108..], GuestAddress(0x2_0000))
         .unwrap();
@@ -459,12 +459,7 @@ fn packets_of_a_wrong_size_do_not_stop_the_stream() {
     let server = Server::default();
     let mut d = playing(&server);
     for (n, length) in [200u32, 65_536, 0, 6, 192].into_iter().enumerate() {
-        d.trb(
-            OUT_RING + n as u64 * 16,
-            SOUND,
-            length,
-            ISOCH | IOC | SIA,
-        );
+        d.trb(OUT_RING + n as u64 * 16, SOUND, length, ISOCH | IOC | SIA);
     }
     ring(&mut d, 2);
     let codes: Vec<_> = (0..5).map(|_| d.event(32).status >> 24).collect();

@@ -61,9 +61,7 @@ const MEAN_PACKETS: i64 = 256;
 const DRAIN: Duration = Duration::from_millis(200);
 const DRAIN_SERVER: Duration = Duration::from_millis(30);
 
-const DEVICE: [u8; 18] = [
-    18, 1, 0, 2, 0xef, 2, 1, 64, 0x27, 6, 1, 0, 0, 1, 1, 2, 3, 1,
-];
+const DEVICE: [u8; 18] = [18, 1, 0, 2, 0xef, 2, 1, 64, 0x27, 6, 1, 0, 0, 1, 1, 2, 3, 1];
 const QUALIFIER: [u8; 10] = [10, 6, 0, 2, 0xef, 2, 1, 64, 1, 0];
 const CONFIGURATION_BYTES: u8 = 134;
 const CONTROL_BYTES: u8 = 46;
@@ -216,7 +214,9 @@ impl UsbAudio {
             // The mean holds the fill of the time before.
             self.fill = None;
         } else if queued + length > 2 * limit {
-            log::warn!("USB sound: the sound server is behind, {queued} bytes wait: packets are left out");
+            log::warn!(
+                "USB sound: the sound server is behind, {queued} bytes wait: packets are left out"
+            );
             self.skipping = true;
         }
         !self.skipping
