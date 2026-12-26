@@ -1045,21 +1045,17 @@ fn the_key_store_answers_each_command_with_its_sequence_and_status() {
 fn the_key_store_builds_the_negotiate_and_set_env_answers() {
     use key_store::ANSWER_HEAD;
     use sha2::{Digest, Sha256};
-    let distinct = |len: usize| -> Vec<u8> {
-        (0..len)
-            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(1))
-            .collect()
+    let request = |command, len| {
+        key_store::Request::parse(command, valid_key_store_request(command, len))
+            .expect("a request")
     };
-    // 0x4d has no part: a plain 92-byte request.
-    let req_4d = key_store::Request::parse(0x4d, distinct(92)).expect("a 0x4d request");
+    // 0x4d: a 92-byte answer, body of 12, version 2 at +0x50.
+    let req_4d = request(0x4d, 92);
     let a_4d = key_store::answer(0x4d, &req_4d).expect("a 0x4d answer");
     assert_eq!(a_4d.len(), ANSWER_HEAD + 12);
     assert_eq!(&a_4d[ANSWER_HEAD..ANSWER_HEAD + 4], &2u32.to_le_bytes());
-    // 0x2a carries a part at +0x60: give it a size that fits the message.
-    let mut bytes = distinct(1128);
-    let part = (1128 - 0x64) as u32;
-    bytes[0x60..0x64].copy_from_slice(&part.to_le_bytes());
-    let req_2a = key_store::Request::parse(0x2a, bytes).expect("a 0x2a request");
+    // 0x2a: an 88-byte answer, body of 8, no version.
+    let req_2a = request(0x2a, 1136);
     let a_2a = key_store::answer(0x2a, &req_2a).expect("a 0x2a answer");
     assert_eq!(a_2a.len(), ANSWER_HEAD + 8);
     for (answer, request) in [(&a_4d, &req_4d), (&a_2a, &req_2a)] {
@@ -1070,8 +1066,13 @@ fn the_key_store_builds_the_negotiate_and_set_env_answers() {
         assert_eq!(answer[0x04..0x14], Sha256::digest(&answer[0x14..])[..16]);
     }
     // A command with no output gets none.
-    let other = key_store::Request::parse(0x44, distinct(100)).expect("a 0x44 request");
-    assert!(key_store::answer(0x44, &other).is_none());
+    assert!(key_store::answer(0x44, &request(0x44, 100)).is_none());
+    // A request whose head checksum our rule does not reproduce (a guest whose
+    // rule differs, e.g. 13.5) gets no output: the reply stays status-only.
+    let mut bytes = valid_key_store_request(0x4d, 92);
+    bytes[0x04] ^= 0xff;
+    let foreign = key_store::Request::parse(0x4d, bytes).expect("a request");
+    assert!(key_store::answer(0x4d, &foreign).is_none());
 }
 
 /// Card #3021: a key store command that the model does not know fails, with
@@ -1480,6 +1481,23 @@ fn set_up_key_store(sep: &mut Sep, input: (u32, u32), output: (u32, u32)) {
     }
 }
 
+/// A made-up key store request of `command` with `len` bytes, carrying a head
+/// checksum under the plain rule a 27.3.1 guest uses, so the model answers it.
+fn valid_key_store_request(command: u8, len: usize) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut bytes: Vec<u8> = (0..len)
+        .map(|i| (i as u8).wrapping_mul(7).wrapping_add(1))
+        .collect();
+    // 0x2a names a part at +0x60: give it a size that fits the message.
+    if command == 0x2a {
+        let part = (len - 0x64) as u32;
+        bytes[0x60..0x64].copy_from_slice(&part.to_le_bytes());
+    }
+    let checksum = Sha256::digest(&bytes[0x14..]);
+    bytes[0x04..0x14].copy_from_slice(&checksum[..16]);
+    bytes
+}
+
 /// The status and the output size of the key store's answer to `command`
 /// with a request of `size` bytes.
 fn key_store(sep: &mut Sep, command: u8, size: u32) -> (u8, u32) {
@@ -1623,10 +1641,12 @@ fn the_key_store_writes_the_negotiate_and_set_env_answers_and_no_other() {
         assert_eq!(key_store(&mut sep, command, size), (0, 0), "{command:#x}");
     }
     assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
-    // 0x4d and 0x2a write their answer. The input buffer is zero here, so the
-    // written bytes are the answer the model builds from a zero request.
-    for (command, size, len) in [(0x4d, 100u32, 0x5cusize), (0x2a, 1136, 0x58)] {
-        let request = key_store::Request::parse(command, vec![0; size as usize]).unwrap();
+    // 0x4d and 0x2a write their answer, built from the request in the input
+    // buffer. Each request carries a head checksum under the 27.3.1 rule.
+    for (command, size, len) in [(0x4d, 92u32, 0x5cusize), (0x2a, 1136, 0x58)] {
+        let bytes = valid_key_store_request(command, size as usize);
+        memory.lock().unwrap()[..size as usize].copy_from_slice(&bytes);
+        let request = key_store::Request::parse(command, bytes).unwrap();
         let expect = key_store::answer(command, &request).unwrap();
         assert_eq!(expect.len(), len);
         assert_eq!(

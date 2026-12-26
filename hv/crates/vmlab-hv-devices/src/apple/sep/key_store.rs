@@ -109,6 +109,11 @@ impl Request {
             .expect("a parsed request has a head")
     }
 
+    /// The whole request.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The bytes of the part whose size word is at `offset`.
     pub fn part(&self, offset: usize) -> Result<&[u8], Bad> {
         let (size, rest) = self
@@ -168,6 +173,14 @@ pub fn answer(command: u8, req: &Request) -> Option<Vec<u8>> {
         0x2a => (ANSWER_HEAD + 8, None),
         _ => return None,
     };
+    // Answer only a guest whose head checksum our rule reproduces, so we can
+    // make the answer's checksum too. A 27.3.1 guest does (TR, our boots); a
+    // guest whose rule differs (a 13.5 one, card #3044) falls through to the
+    // status-only reply it got before, unchanged.
+    let request = req.bytes();
+    if request.len() < 0x14 || digest16(&request[0x14..])[..] != request[0x04..0x14] {
+        return None;
+    }
     let mut answer = vec![0u8; size];
     // Give back the head fields the answer shares with the request.
     answer[..ANSWER_HEAD].copy_from_slice(&req.head()[..ANSWER_HEAD]);
