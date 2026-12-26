@@ -42,7 +42,7 @@ DOC
     rows:
       | "Argument" | "Meaning" |
       | "`RELEASE`" | "The macOS release: `13.5` or `27.3.1`. 13.5 has no encrypted image, so its run gets the image and writes no file with keys." |
-      | "`--keys-only`" | "Write the keys and do not download the image. The script reads the small parts of the image that it needs from Apple's server, less than 20 MB." |
+      | "`--keys-only`" | "Write the keys and do not download the image. The script reads the small parts of the image that it needs from Apple's server, a few MB." |
       | "`--image FILE`" | "The restore image; default `macos-RELEASE-restore.ipsw`. A file that is there already is used after the same check." |
       | "`--out FILE`" | "The file with the keys; default `vmlab-image-keys-RELEASE.wcl`. The script never overwrites it." |
   }
