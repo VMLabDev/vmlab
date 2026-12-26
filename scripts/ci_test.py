@@ -39,10 +39,20 @@ def check_hv_revision_inputs(messages, executable):
     # Cargo's Make dep-info includes transitive include_bytes! and include_str!
     # inputs, even when their paths were constructed by macros.
     dep_info = Path(executable).with_suffix(".d").read_text()
-    captures = {Path(path).resolve() for path in shlex.split(dep_info) if "/hwref/" in path}
-    if not captures:
-        raise SystemExit("No hwref inputs in vmlab-hv dep-info")
-    missing = sorted((required | captures) - watched)
+    _, separator, inputs = dep_info.partition(": ")
+    if not separator or not inputs.strip():
+        raise SystemExit("No inputs in vmlab-hv dep-info")
+    # Cargo also records generated outputs and modules of the build scripts.
+    generated = {Path(item["out_dir"]).resolve() for item in messages
+                 if item["reason"] == "build-script-executed"}
+    helpers = {root / "build/git.rs", root / "build/kvm-tests.rs"}
+    for name in shlex.split(inputs):
+        path = Path(name).resolve()
+        if path in helpers or ".git" in path.parts or generated.intersection(path.parents):
+            continue
+        if not watched.intersection(path.parents):
+            required.add(path)
+    missing = sorted(required - watched)
     if missing:
         raise SystemExit("vmlab-hv-vmm/build.rs does not watch:\n" + "\n".join(map(str, missing)))
 

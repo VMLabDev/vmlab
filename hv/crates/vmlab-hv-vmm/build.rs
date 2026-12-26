@@ -41,6 +41,16 @@ fn main() {
         }
     }
     watch("../vmlab-hv-tcg/vendor/softfloat");
+    // The AArch64 oracle compiles these fixtures into its library.
+    for fixture in [
+        "outside.txt",
+        "qemu-cortex-a53-sysregs.txt",
+        "qemu-max-pauth-sysregs.txt",
+        "qemu-max-sysregs.txt",
+        "qemu-neoverse-n1-sysregs.txt",
+    ] {
+        watch(&format!("../vmlab-hv-tcg-aarch64/tests/{fixture}"));
+    }
     // Production include_bytes! and include_str! inputs outside the crates.
     // scripts/ci_test.py checks these and the crates above against Cargo.
     for capture in [
