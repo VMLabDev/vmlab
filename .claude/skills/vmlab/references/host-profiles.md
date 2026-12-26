@@ -90,7 +90,7 @@ host {
 | `config_weave_bin_dir` | utf8 | `~/.local/share/config-weave/bin` | Directory holding the config-weave guest binaries playbooks push (see automation.md). |
 | `workspace_max_file` | ByteSize | `256MiB` | Workspace syncer per-file size guard. A larger file is refused by name (see dev-machines.md). |
 | `vmlab_hv` | utf8 | `vmlab-hv` on PATH | The vmlab-hv binary machines on `hypervisor = "vmlab"` run (PRD §22). |
-| `apple {}` | child | none | Apple's values that vmlab cannot ship, `smc_osk` and `pmp_clpc_name` (see "`apple {}`" below). |
+| `apple {}` | child | none | Apple's values that vmlab cannot ship: `smc_osk`, `pmp_clpc_name` and the `image_key` blocks (see "`apple {}`" below). |
 | `apple_smc_osk` | utf8 | none | Deprecated: the old place of `apple { smc_osk }`. Still read, with a warning; an error when both are set. |
 | `hypervisor {}` | child | `qemu` for both | Default hypervisor per machine kind, `container` and `vm`, each `qemu` or `vmlab`; a machine's own `hypervisor` wins. |
 | `btrfs_nocow` | bool | `true` | On btrfs, the lab daemon sets NOCOW (`chattr +C`) on a machine's disk directory (`.vmlab/vms/<vm>/`, `.vmlab/containers/<name>/`) before its first disk, at `up`, `vm start` or a freeze clone, and prints one line; `validate` prints what `up` will do. Only files created afterwards inherit it, and existing files are never touched, so older disks stay copy-on-write and are named in the line. NOCOW files lose btrfs checksums and compression. `false` keeps copy-on-write. Ignored off btrfs. |
@@ -127,6 +127,7 @@ for them, so labs stay shareable.
 | --- | --- | --- | --- |
 | `smc_osk` | utf8 | none | The Apple SMC key, exactly 64 printable ASCII characters. Required for any machine resolving `apple_smc = true` (the `macos` profile); `validate`, `up` and the launch refuse one without it. |
 | `pmp_clpc_name` | utf8 | none | The PMP device name macOS's CLPC asks for on the M1 machine, exactly 3 printable ASCII characters. Every `macos-m1` VM on the host gets it. Set: the CLPC starts and the second CPU cluster (vCPUs 4 to 7) takes work. Unset: that cluster stays idle, the guest still boots, and vmlab-hv logs `PMP: CLPC device name unset in the host config; the second CPU cluster stays idle (see the manual)`. |
+| `image_key "<release>" "<image>" {}` | children | none | The key of one encrypted image of a macOS restore image, any number of blocks. `key` (utf8, required) is 32 bytes in base64, 44 characters. `<image>` is `system`, `os-cryptex` or `app-cryptex`. The same two labels twice are an error; an unknown release or image is not. Only a macOS template build reads them; it asks no server for a key and refuses without one, naming the image. `scripts/macos-image-keys.pl <release>`, run on a Mac, gets the restore image and writes these blocks (`--keys-only`: no image). |
 
 - Secrets: errors name the field and the rule, never the value, and logs say
   set or unset. vmlab-hv gets them through a private pipe, never argv or a file.
