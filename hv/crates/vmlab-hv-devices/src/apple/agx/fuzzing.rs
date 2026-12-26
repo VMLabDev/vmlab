@@ -284,7 +284,7 @@ impl Scene {
     }
 
     /// [`Self::kick`]'s message on the channel of its type at `priority`.
-    pub fn kick_at(&self, priority: usize, pipe_type: u32, info: u64, wptr: u32, event_slot: u32) {
+    pub fn kick_at(&self, priority: u64, pipe_type: u32, info: u64, wptr: u32, event_slot: u32) {
         let mut msg = [0u8; queue::pipe::SIZE as usize];
         msg[0..4].copy_from_slice(&pipe_type.to_le_bytes());
         msg[4..12].copy_from_slice(&info.to_le_bytes());
