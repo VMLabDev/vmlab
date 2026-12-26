@@ -186,7 +186,7 @@ use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
 use initdata::{InitData, device_control, device_control_fields, state};
-use queue::{Engine, Flight, NullRenderer, QueueState, Renderer};
+use queue::{Engine, Flight, NullRenderer, QueueState, Renderer, Stop};
 use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
 
@@ -406,6 +406,8 @@ pub struct Firmware {
     /// What is added to the clock so that the timestamps carry on after a
     /// restore.
     clock_offset: u64,
+    /// The word to the job in the air that it is to end (card #3220).
+    stop: Stop,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -422,6 +424,11 @@ pub struct Firmware {
 /// A call that ran a job and held its thread longer than this gets a line
 /// at WARN (GD35, GU32).
 pub const LONG_CALL_NS: u64 = 1_000_000_000;
+
+/// How long the job in the air may go on after the driver asked for a halt
+/// (card #3220). A job of a few milliseconds ends by itself in it, so that a
+/// request which meets a new job by chance fails none.
+pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The line of GD35 for a call that ran `jobs` jobs in `took` ns on the
 /// thread `thread`: `None` at or under [`LONG_CALL_NS`] or with no job.
@@ -455,6 +462,7 @@ impl Firmware {
             interface: Ok(initdata::Version::default()),
             fault: FaultRegister::default(),
             clock_offset: 0,
+            stop: Stop::default(),
             logged: BTreeSet::new(),
             id: id.into(),
             call_clock: host_clock(),
@@ -475,6 +483,7 @@ impl Firmware {
     /// Another renderer in place of the one that draws nothing.
     pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
         self.hardware().renderer = renderer;
+        self.hand_stop();
         self
     }
 
@@ -483,13 +492,17 @@ impl Firmware {
     pub fn with_hold(mut self, order: Option<std::path::PathBuf>) -> Self {
         if let Some(order) = order {
             let hardware = self.hardware();
-            let inner = std::mem::replace(
-                &mut hardware.renderer,
-                Box::new(NullRenderer::default()),
-            );
+            let inner =
+                std::mem::replace(&mut hardware.renderer, Box::new(NullRenderer::default()));
             hardware.renderer = Box::new(hold::Held::new(inner, order));
+            self.hand_stop();
         }
         self
+    }
+
+    fn hand_stop(&mut self) {
+        let stop = self.stop.clone();
+        self.hardware().renderer.stop_by(stop);
     }
 
     /// The interface of the macOS release `release` in place of the one of
@@ -525,6 +538,29 @@ impl Firmware {
         while self.flight.is_some() {
             let landed = self.thread.as_ref().expect("a job in the air").wait();
             ring |= self.land(landed);
+        }
+        self.held = held;
+        ring
+    }
+
+    /// The firmware halts at the driver's word (card #3220). The driver waits
+    /// a short time for the halt, so the job in the air gets [`HALT_GRACE`]
+    /// to end by itself and is then stopped before its next submission. No
+    /// other starts. `true` as [`Self::settle`].
+    fn stop_job(&mut self) -> bool {
+        let held = std::mem::replace(&mut self.held, true);
+        let mut ring = false;
+        let mut grace = HALT_GRACE;
+        while self.flight.is_some() {
+            let thread = self.thread.as_ref().expect("a job in the air");
+            let landed = thread.wait_for(grace).unwrap_or_else(|| {
+                self.stop.store(true, Ordering::SeqCst);
+                thread.wait()
+            });
+            self.stop.store(false, Ordering::SeqCst);
+            ring |= self.land(landed);
+            // A second start operation of the same command.
+            grace = std::time::Duration::ZERO;
         }
         self.held = held;
         ring
@@ -862,7 +898,7 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
                 // The driver finds the halt after its write.
-                ring |= self.drain();
+                ring |= self.stop_job();
                 ring |=
                     self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
             }

@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::apple::agx::queue::{Stream, queue_info};
+use crate::apple::agx::queue::{Stop, Stream, queue_info};
 
 type Gpu = Arc<parking_lot::Mutex<Asc>>;
 type End = Box<dyn FnMut(&Job, &mut UserVm) + Send>;
@@ -392,19 +392,99 @@ fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
     );
 }
 
+/// Card #3220, stop G1301: the driver asks for a halt while a job runs too
+/// long, and gives the firmware a short time for it (`HALT_ENTER_TIMEOUT` of
+/// Asahi's `gpu.rs`, 100 ms). The job ends before its next submission, the
+/// firmware halts with the job among the pending stamps and with no event, and
+/// no other job starts. After the driver's `resume` the job retires and the
+/// next one runs.
+#[test]
+fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_resume() {
+    /// The first job runs until it is stopped.
+    #[derive(Clone, Default)]
+    struct Endless(Arc<Mutex<(Stop, Vec<u32>)>>);
+    impl Renderer for Endless {
+        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            let (stop, first) = {
+                let mut this = self.0.lock().unwrap();
+                this.1.push(job.pipe);
+                (this.0.clone(), this.1.len() == 1)
+            };
+            while first {
+                if stop.load(Ordering::SeqCst) {
+                    return Err(RenderError::Stopped("the test's".into()));
+                }
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            Ok(())
+        }
+        fn stop_by(&mut self, stop: Stop) {
+            self.0.lock().unwrap().0 = stop;
+        }
+    }
+    let renderer = Endless::default();
+    let ran = || renderer.0.lock().unwrap().1.clone();
+    let (gpu, scene) = gpu_on(Box::new(renderer.clone()), true);
+    let which = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut gpu.lock(), which);
+    let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    doorbell(&mut gpu.lock(), which);
+    eventually("the job runs", || ran() == [pipe::VERTEX]);
+    send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+    let flags = || {
+        (
+            scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
+            scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
+        )
+    };
+    assert_eq!(flags(), (1, 1));
+    assert_eq!(
+        pending(&scene, 0),
+        (1 | fuzzing::VTX_SLOT << 4, fuzzing::VTX_VALUE)
+    );
+    assert_eq!(event(&scene, 0), (0, [0; 4]));
+    let vertex_stamp = || stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT);
+    assert_eq!(vertex_stamp(), NOT_YET);
+    gpu.lock().poll_firmware();
+    assert_eq!(ran(), [pipe::VERTEX], "a job runs in the halt");
+
+    driver_recovers(&scene);
+    gpu.lock().poll_firmware();
+    eventually("the next job runs", || idle(&gpu));
+    assert_eq!(ran(), [pipe::VERTEX, pipe::FRAGMENT]);
+    assert_eq!(vertex_stamp(), fuzzing::VTX_VALUE);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_VALUE
+    );
+    assert_eq!(flags(), (1, 0));
+}
+
 /// A call that waits for all ready jobs starts the next one itself, while it
 /// holds the lock that the thread's waker needs. In a boot of macOS 13.5 the
 /// two waited for each other for ever (stop G1164, card #3182).
 #[test]
 fn a_call_that_waits_for_two_jobs_ends_both() {
+    const CONTEXT: u64 = KVA + 0xe_0000;
     let t = beside(nothing());
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        t.scene.kwrite64(info + queue_info::GPU_CONTEXT, CONTEXT);
+    }
     t.vertex_flies();
     t.kick(pipe::FRAGMENT, 2);
+    put_device_control_with(
+        &t.scene.memory,
+        device_control::DESTROY_CONTEXT,
+        &[(
+            device_control_fields::DESTROY_GPU_CONTEXT,
+            &CONTEXT.to_le_bytes(),
+        )],
+    );
     let (done, over) = channel();
     let gpu = t.gpu.clone();
     // Not a scoped thread: in a failure it never ends.
     std::thread::spawn(move || {
-        send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+        doorbell(&mut gpu.lock(), DOORBELL_DEVCTRL);
         let _ = done.send(());
     });
     eventually("the call has the lock", || t.gpu.is_locked());

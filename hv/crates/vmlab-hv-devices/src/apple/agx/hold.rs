@@ -10,9 +10,10 @@
 //! that runs that long. Past [`JOB_DEADLINE_NS`] it ends as every late job.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer};
+use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop};
 use super::uat::UserVm;
 
 /// The environment variable of vmlab-hv that names the file of the order.
@@ -25,6 +26,7 @@ const STEP: Duration = Duration::from_millis(1);
 pub struct Held {
     inner: Box<dyn Renderer>,
     order: PathBuf,
+    stop: Stop,
     /// [`JOB_DEADLINE_NS`], less in a test.
     pub(super) deadline: Duration,
 }
@@ -43,6 +45,7 @@ impl Held {
         Self {
             inner,
             order,
+            stop: Stop::default(),
             deadline: Duration::from_nanos(JOB_DEADLINE_NS),
         }
     }
@@ -58,6 +61,11 @@ impl Held {
     fn wait(&self, time: Duration) -> Result<(), RenderError> {
         let started = Instant::now();
         while started.elapsed() < time {
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(RenderError::Stopped(format!(
+                    "a job that {HOLD_ENV} held, stopped by the halt of the firmware"
+                )));
+            }
             if started.elapsed() >= self.deadline {
                 return Err(RenderError::Late(format!(
                     "a job that {HOLD_ENV} held past its deadline"
@@ -80,6 +88,11 @@ impl Renderer for Held {
             self.wait(time)?;
         }
         self.inner.run(job, users)
+    }
+
+    fn stop_by(&mut self, stop: Stop) {
+        self.stop = stop.clone();
+        self.inner.stop_by(stop);
     }
 
     fn prepare(&mut self) {

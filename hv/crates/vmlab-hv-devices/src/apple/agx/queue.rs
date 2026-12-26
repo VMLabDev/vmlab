@@ -61,7 +61,8 @@
 //! - A job's stamps and timestamps are written when its whole
 //!   microsequence succeeded, and not before (reviewer note N3 of #1711).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::initdata::{Ring, Table, fw_status, globals};
 use super::thread::{Hardware, Landed, RenderThread};
@@ -413,6 +414,8 @@ pub struct Retire {
 pub enum HaltCause {
     Fault,
     Timeout,
+    /// The driver asked for the halt while the job ran (card #3220).
+    Request,
 }
 
 /// The firmware halted on a job, and waits for the driver's `resume`.
@@ -665,6 +668,10 @@ pub enum RenderError {
     /// No write-back has run; a render or a launch that stores has stored
     /// in the submissions before (GR28).
     Late(String),
+    /// The firmware halts, and the renderer ran no further submission of the
+    /// job ([`Stop`], card #3220). As for [`RenderError::Late`], what ran
+    /// before may have stored.
+    Stopped(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -677,10 +684,14 @@ impl std::fmt::Display for RenderError {
             ),
             RenderError::Refused(why) => f.write_str(why),
             RenderError::Lost(why) => write!(f, "the host lost the device: {why}"),
-            RenderError::Late(why) => f.write_str(why),
+            RenderError::Late(why) | RenderError::Stopped(why) => f.write_str(why),
         }
     }
 }
+
+/// The firmware's word to the job that runs that it is to end (card #3220):
+/// the renderer looks at it before each submission.
+pub type Stop = Arc<AtomicBool>;
 
 /// The renderer behind the start operations. A job is done when the call
 /// returns: the model runs one job at a time, in the order of the queues,
@@ -692,6 +703,9 @@ pub trait Renderer: Send {
     /// what takes long now, and not in the call of the first job (card
     /// #2980). It returns at once.
     fn prepare(&mut self) {}
+    /// The flag by which the firmware stops the job that runs, given once,
+    /// before the first job. A renderer whose jobs are short needs none.
+    fn stop_by(&mut self, _stop: Stop) {}
     /// The GPU lost its state (the power domain went off, a reset, a
     /// restored snapshot): drop every cache (GD7).
     fn reset(&mut self) {}
@@ -779,6 +793,8 @@ enum Failure {
     },
     /// The job ran too long: the firmware halts with `Timeout`.
     Timeout,
+    /// The firmware stopped the job for the halt that the driver asked for.
+    Stopped,
     /// Refused by GD8: `ChannelError`.
     Refused(String),
 }
@@ -1808,6 +1824,12 @@ impl Engine<'_> {
                 ));
                 Err(Failure::Timeout)
             }
+            Err(RenderError::Stopped(why)) => {
+                self.said.push(format!(
+                    "a job of pipe {pipe_type} at {command:#x} after {took} ns on the host: {why}"
+                ));
+                Err(Failure::Stopped)
+            }
         }
     }
 
@@ -1930,6 +1952,7 @@ impl Engine<'_> {
                 );
                 HaltCause::Fault
             }
+            Failure::Stopped => HaltCause::Request,
             _ => HaltCause::Timeout,
         };
         let pending = self.pend(retire);
@@ -1944,20 +1967,24 @@ impl Engine<'_> {
             self.note(format!("the firmware status does not map: {f}"));
         }
         let event = match cause {
-            HaltCause::Fault => Event::Fault,
+            HaltCause::Fault => Some(Event::Fault),
             HaltCause::Timeout => {
                 state.timeouts = state.timeouts.wrapping_add(1);
-                Event::Timeout {
+                Some(Event::Timeout {
                     counter: state.timeouts,
                     slot: retire.slot,
-                }
+                })
             }
+            // The driver knows: it asked.
+            HaltCause::Request => None,
         };
         self.said.push(format!(
             "the firmware halts on a job of pipe {} with {cause:?} (slot {}, value {:#x})",
             queue.pipe, retire.slot, retire.value
         ));
-        self.push_event(state, event);
+        if let Some(event) = event {
+            self.push_event(state, event);
+        }
         state.halt = Some(Halt {
             cause,
             retire,

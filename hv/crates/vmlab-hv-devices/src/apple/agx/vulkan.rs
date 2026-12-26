@@ -78,7 +78,7 @@ use super::background::{self, Background};
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
-use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, pipe};
+use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
 use super::sparse;
@@ -449,6 +449,8 @@ pub struct VulkanRenderer {
     log: Option<Arc<PageLog>>,
     /// The start of the job that runs, in host time (GD32).
     job_started: std::time::Instant,
+    /// The firmware's word that the job is to end (card #3220).
+    stop: Stop,
 }
 
 /// A watch that arms nothing: the cache keeps no image.
@@ -547,6 +549,7 @@ impl VulkanRenderer {
             watch: Arc::new(OnceLock::new()),
             log: None,
             job_started: std::time::Instant::now(),
+            stop: Stop::default(),
         }
     }
 
@@ -901,6 +904,7 @@ impl VulkanRenderer {
             match opened {
                 Ok(mut gpu) => {
                     gpu.job_started = self.job_started;
+                    gpu.stop = self.stop.clone();
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
                     log::debug!(
                         "apple/agx: the first submission took {} us, at the open",
@@ -1001,6 +1005,8 @@ impl Renderer for VulkanRenderer {
             if late(&why) {
                 log::warn!("apple/agx: {why}");
                 RenderError::Late(why)
+            } else if stopped(&why) {
+                RenderError::Stopped(why)
             } else if device_lost(&why) {
                 log::warn!(
                     "apple/agx: the host lost the Vulkan device: {why}; the next job opens it again"
@@ -1011,6 +1017,13 @@ impl Renderer for VulkanRenderer {
                 RenderError::Refused(why)
             }
         })
+    }
+
+    fn stop_by(&mut self, stop: Stop) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.stop = stop.clone();
+        }
+        self.stop = stop;
     }
 
     fn prepare(&mut self) {
@@ -3355,6 +3368,8 @@ pub struct Gpu {
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
     job_deadline_ns: u64,
+    /// [`VulkanRenderer::stop`].
+    stop: Stop,
     /// The steps a thread of a kernel may take in one submission, from the
     /// rate of the submissions before (#1882, `cdm::next_budget`).
     step_budget: u64,
@@ -4071,6 +4086,16 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The words of a job that the renderer ended because the firmware halts,
+/// which [`stopped`] tells from a refusal.
+const STOPPED: &str = "a job stopped by the halt of the firmware (card #3220)";
+
+/// Whether a refusal of the renderer is a job that the firmware stopped
+/// ([`Gpu::stop_checked`]'s form).
+fn stopped(why: &str) -> bool {
+    why.contains(STOPPED)
+}
+
 /// The features that every translated module needs of a device whose
 /// features are `base`: the capabilities `Int64` (GD4) and `Int16` (F2 of
 /// card #2929), which each module declares. A device that lacks one runs no
@@ -4296,6 +4321,7 @@ impl Gpu {
                 read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
+                stop: Stop::default(),
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
                 resumes: 0,
@@ -6794,10 +6820,20 @@ impl Gpu {
         Ok(())
     }
 
+    /// `Err` when the firmware stops the job that runs, before `next`, one of
+    /// its submissions.
+    pub(super) fn stop_checked(&self, next: &str) -> Result<(), String> {
+        if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("{STOPPED}: before {next}"));
+        }
+        Ok(())
+    }
+
     /// GD32: `Err` naming the deadline when the job that runs has passed
     /// it, before `next`, a submission after the job's first: the renderer
-    /// runs no further submission of a late job.
+    /// runs no further submission of a late job, nor of a stopped one.
     pub(super) fn deadline_checked(&self, next: &str) -> Result<(), String> {
+        self.stop_checked(next)?;
         let ns = u64::try_from(self.job_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         if ns >= self.job_deadline_ns {
             return Err(format!(
