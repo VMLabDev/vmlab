@@ -134,6 +134,8 @@ pub struct BootSet {
     /// The files of [`MONITORS`], in their order, for a release whose
     /// kernel runs under them.
     pub monitors: Option<[PathBuf; 2]>,
+    /// The macOS release that the files are of.
+    pub release: Version,
 }
 
 impl BootSet {
@@ -147,6 +149,7 @@ impl BootSet {
             trust_cache: trust,
             sep_firmware: sep,
             monitors: None,
+            release: Version::V13_5,
         }
     }
 
@@ -156,6 +159,7 @@ impl BootSet {
             monitors: release
                 .monitored()
                 .then(|| MONITORS.map(|(_, file)| dir.join(file))),
+            release,
             ..BootSet::in_dir(dir)
         }
     }

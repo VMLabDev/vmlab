@@ -118,6 +118,47 @@ fn write_init_data(memory: &GuestMemory, ver: [u16; 4]) {
     kwrite(memory, FW_STATUS, &ring(RING_FIELDS - 1));
 }
 
+const MADE_UP_WORDS: [u16; 4] = [1, 2, 3, 4];
+
+/// What Apple's driver of 27.3.1 leaves (card #3261, G1560), with addresses
+/// of ours: no firmware status, and each channel to the firmware as three
+/// state words, 0x10 apart, and the messages.
+fn write_init_data_27(memory: &GuestMemory) {
+    let table = initdata::Version::V27_3.table();
+    // Made-up version words: the model knows none of 27.3.1.
+    write_init_data(memory, MADE_UP_WORDS);
+    kwrite(memory, INIT + 0x28, &[0; 8]);
+    let mut rp = vec![0u8; 0x300];
+    let mut put = |at: u64, value: u64| {
+        rp[at as usize..at as usize + 8].copy_from_slice(&value.to_le_bytes())
+    };
+    for n in 0..=DEVICE_CONTROL as u64 {
+        let at = table.pipes + n * table.tx_size;
+        for word in 0..3 {
+            put(at + word * 8, ring_state(n as usize) + word * 0x10);
+        }
+        put(at + table.tx_ring, ring_messages(n as usize));
+    }
+    let to_driver = [table.event, table.fw_log, table.ktrace, table.stats];
+    for (n, at) in to_driver.into_iter().enumerate() {
+        put(at, ring_state(DEVICE_CONTROL + 1 + n));
+        put(at + 8, ring_messages(DEVICE_CONTROL + 1 + n));
+    }
+    kwrite(memory, RUNTIME, &rp);
+}
+
+/// `TxChannel::put` of the driver of 27.3.1 on its device control channel.
+fn put_device_control_27(memory: &GuestMemory, words: [u32; 3]) -> u32 {
+    let st = ring_state(DEVICE_CONTROL);
+    let wptr = kread32(memory, st + state::WRITE_PTR);
+    let at = ring_messages(DEVICE_CONTROL) + u64::from(wptr) * 0x40;
+    for (n, word) in words.into_iter().enumerate() {
+        kwrite(memory, at + 4 * n as u64, &word.to_le_bytes());
+    }
+    kwrite(memory, st + state::WRITE_PTR, &(wptr + 1).to_le_bytes());
+    wptr + 1
+}
+
 /// The index of the device control channel among the test's rings.
 const DEVICE_CONTROL: usize = runtime::PIPE_SETS * runtime::PIPES_PER_SET;
 
@@ -772,12 +813,16 @@ fn init_data_of_another_version_is_refused_and_an_early_doorbell_does_nothing() 
     );
     // The reader says why.
     let vm = KernelVm::new(memory.clone(), REGIONS.ttbs);
-    let refusal = initdata::read(&vm, INIT).unwrap_err().to_string();
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5)
+        .unwrap_err()
+        .to_string();
     assert!(refusal.contains("not G13 at 13.5"), "{refusal}");
     // A pointer that does not map is named.
     write_init_data(&memory, initdata::VER_INFO);
     kwrite(&memory, RUNTIME, &(KVA + PAGES * uat::PAGE).to_le_bytes());
-    let refusal = initdata::read(&vm, INIT).unwrap_err().to_string();
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5)
+        .unwrap_err()
+        .to_string();
     assert!(refusal.starts_with("a pipe channel"), "{refusal}");
 }
 
@@ -802,6 +847,121 @@ fn a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware() {
     assert_eq!(
         asc.agx_function().unwrap().state(),
         &FirmwareState::default()
+    );
+}
+
+/// The GPU of a boot of `release`, or of one that names none, with the init
+/// data of 27.3.1 written and RTKit up.
+fn gpu_of_release(memory: &GuestMemory, release: Option<&str>) -> Asc {
+    let mut firmware = Firmware::new("apple/agx-test", memory.clone(), REGIONS);
+    if let Some(release) = release {
+        firmware = firmware.with_release(release);
+    }
+    let mut asc = gpu_of(memory, firmware);
+    start_cpu(&mut asc);
+    map_kernel(memory);
+    write_init_data_27(memory);
+    boot_rtkit(&mut asc);
+    for ep in [EP_FIRMWARE, EP_DOORBELL] {
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    asc
+}
+
+/// Card #3261 (P3, a made-up init data with made-up version words): the model
+/// takes no words but its own with the interface of 13.5, which a boot has
+/// that names no release, and refuses a release that it has no table of by
+/// its name.
+#[test]
+fn other_version_words_and_an_unknown_release_are_refused() {
+    let init = (MSG_INIT << MSG_SHIFT) | (INIT & ((1 << INIT_DATA_BITS) - 1));
+    for release in [None, Some("13.5"), Some("99.0")] {
+        let memory = memory();
+        let mut asc = gpu_of_release(&memory, release);
+        send(&mut asc, EP_FIRMWARE, init);
+        let firmware = asc.agx_function().unwrap();
+        assert_eq!(firmware.state().init, None, "{release:?}");
+        let refusal = firmware.read_init(INIT).unwrap_err();
+        let why = match release {
+            Some("99.0") => "no GPU firmware interface of macOS 99.0",
+            _ => "not G13 at 13.5",
+        };
+        assert!(refusal.contains(why), "{refusal}");
+    }
+}
+
+/// Card #3261, G1560 (P3, a made-up init data): the release of the boot set
+/// chooses the interface. The init data of 27.3.1 gives its channels, its
+/// `Initialize` has another number, and the number of 13.5 initializes
+/// nothing there.
+#[test]
+fn the_release_chooses_the_interface_of_27_3_1() {
+    let memory = memory();
+    let mut asc = gpu_of_release(&memory, Some("27.3.1"));
+    let table = initdata::Version::V27_3.table();
+    assert_ne!(table.initialize, device_control::INITIALIZE);
+    put_device_control_27(&memory, [device_control::INITIALIZE, 0, 0]);
+    send(
+        &mut asc,
+        EP_FIRMWARE,
+        (MSG_INIT << MSG_SHIFT) | (INIT & ((1 << INIT_DATA_BITS) - 1)),
+    );
+    let state = asc.agx_function().unwrap().state().clone();
+    assert!(!state.initialized);
+    let init = state.init.unwrap();
+    assert_eq!(init.version, initdata::Version::V27_3);
+    // The model does not know the version words, and one line says that it
+    // does not compare them.
+    let logged = |asc: &mut Asc, words: &str| {
+        let lines = &asc.agx_function().unwrap().logged;
+        lines.iter().filter(|line| line.contains(words)).count()
+    };
+    assert_eq!(logged(&mut asc, "are not compared"), 1);
+    assert_eq!((init.fw_status, init.fwctl.state), (0, 0));
+    assert_eq!(init.pipes[3][2].state, ring_state(11));
+    assert_eq!(init.pipes[3][2].ring, ring_messages(11));
+    assert_eq!(init.device_control.ring, ring_messages(DEVICE_CONTROL));
+    assert_eq!(init.event.ring, ring_messages(DEVICE_CONTROL + 1));
+    assert_eq!(init.stats.state, ring_state(DEVICE_CONTROL + 4));
+
+    // G1562: the doorbell of a channel has another type, the messages lie
+    // 0x40 apart, and the firmware takes the one that 60 s without work
+    // bring, for the driver waits for that.
+    let read = ring_state(DEVICE_CONTROL) + state::READ_PTR;
+    assert_eq!(kread32(&memory, read), 1);
+    put_device_control_27(&memory, [table.initialize, 0, 0]);
+    let wptr = put_device_control_27(&memory, [0x1a, 0, 1]);
+    let doorbell = |kind: u64| (kind << MSG_SHIFT) | DOORBELL_DEVCTRL;
+    send(&mut asc, EP_DOORBELL, doorbell(MSG_TX_DOORBELL));
+    assert_eq!(kread32(&memory, read), 1);
+    send(&mut asc, EP_DOORBELL, doorbell(0x84));
+    assert!(asc.agx_function().unwrap().state().initialized);
+    assert_eq!(kread32(&memory, read), wptr);
+
+    // A job of an interface whose jobs the model does not know stays where it
+    // is, and nothing of it is read as one of 13.5.
+    let pipe = ring_state(0);
+    kwrite(&memory, pipe + state::WRITE_PTR, &1u32.to_le_bytes());
+    send(&mut asc, EP_DOORBELL, 0x84 << MSG_SHIFT);
+    assert_eq!(kread32(&memory, pipe + state::READ_PTR), 0);
+    let state = asc.agx_function().unwrap().state();
+    assert!(state.queues.idle());
+    assert_eq!(logged(&mut asc, "a job on a pipe channel of type 0"), 1);
+
+    // State words that lie apart are not what the model reads.
+    let at = RUNTIME + table.pipes + 8;
+    kwrite(&memory, at, &(ring_state(0) + 0x18).to_le_bytes());
+    let vm = KernelVm::new(memory.clone(), REGIONS.ttbs);
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V27_3)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.starts_with("a pipe channel is a channel whose"),
+        "{refusal}"
     );
 }
 
@@ -1767,7 +1927,7 @@ fn each_aborted_job_is_said_with_its_reason() {
     use super::queue::QueueState;
     let scene = Scene::new();
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let init = initdata::read(&vm, fuzzing::INIT, initdata::Version::V13_5).unwrap();
     let mut parts = fuzzing::EngineParts::new(&scene.memory, Box::new(RefusesFragments));
     let mut engine = parts.engine(&vm, &init);
     let mut state = QueueState::default();
@@ -1828,7 +1988,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     vm.late = Some(late.clone());
     users.late = Some(late);
-    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let init = initdata::read(&vm, fuzzing::INIT, initdata::Version::V13_5).unwrap();
     let mut hardware = Some(Hardware {
         renderer: Box::new(Stores),
         users,
@@ -1848,6 +2008,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
         clock: &clock,
         notes: Vec::new(),
         jobs: [0; 3],
+        table: init.version.table(),
         globals: init.globals,
         fw_status: init.fw_status,
         fault_info: &fault_info,
@@ -2064,7 +2225,7 @@ fn a_microsequence_ends_at_its_retire_stamp_and_the_rest_of_its_size_is_not_read
     let scene = Scene::new();
     scene.kwrite32(fuzzing::VTX_MICROSEQ + 0x18c + 4, 0x33);
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let init = initdata::read(&vm, fuzzing::INIT, initdata::Version::V13_5).unwrap();
     let mut parts =
         fuzzing::EngineParts::new(&scene.memory, Box::new(queue::NullRenderer::default()));
     let mut engine = parts.engine(&vm, &init);

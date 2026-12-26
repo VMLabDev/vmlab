@@ -2130,7 +2130,7 @@ from 10.3.0.117 to 10.3.0.143 at that visit.
   whose `msr` to `CTRR_A_LWR_EL1` traps (`TRAP_CTRR`) and faults when
   m1n1 passes it through in GL2. The client then died: printing the
   guest's context disassembles its code, which needs a cross compiler
-  that zeus does not have, and MD2 does not allow it anyway. A small
+  that zeus does not have. A small
   client (`reboot.py`, the proxy's `reboot` alone) restarted the Mac.
 - **H10. Run 6** (08:59) with `hvfix.py` before `lowbase.py`: an `msr`
   that m1n1 cannot pass through is kept in a shadow register for the

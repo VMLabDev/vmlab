@@ -24,7 +24,7 @@
 //!
 //! The trace records the addresses and the loaded and stored values of the
 //! running guest, not its instructions: nothing decodes or prints a word of
-//! the guest's code (phase macos-m1 MD2, MD3).
+//! the guest's code.
 //!
 //! The CPU keeps its accesses while the trace is on (the log of accesses,
 //! with compiled code on `jit::Memory::Logged`), and it runs one block per

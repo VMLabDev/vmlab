@@ -1472,6 +1472,12 @@ fn macos_boot(
             .monitors
             .clone()
             .map(|[sptm, txm]| AppleMonitors { sptm, txm }),
+        // The GPU model chooses its interface by it (card #3261). Without
+        // it the files are of 13.5.
+        release: match set.release {
+            crate::template::macos::Version::V13_5 => None,
+            later => Some(later.name().to_string()),
+        },
         cmdline: String::new(),
     })
 }
@@ -2563,6 +2569,7 @@ mod tests {
                 stop_at_unknown: false,
                 root_ramdisk: None,
                 monitors: None,
+                release: None,
                 cmdline: String::new(),
             }
         );
@@ -2633,10 +2640,14 @@ mod tests {
         for file in [&sptm, &txm] {
             std::fs::write(file, b"made up").unwrap();
         }
-        let Boot::AppleKernelCollection { monitors, .. } = boot(&paths_of_six).unwrap() else {
+        let Boot::AppleKernelCollection {
+            monitors, release, ..
+        } = boot(&paths_of_six).unwrap()
+        else {
             panic!("no kernel collection");
         };
         assert_eq!(monitors, Some(AppleMonitors { sptm, txm }));
+        assert_eq!(release.as_deref(), Some("27.3.1"));
 
         std::fs::remove_file(&set.sep_firmware).unwrap();
         let err = vm("l", &r, &paths, QemuAccel::Tcg, &roms())
