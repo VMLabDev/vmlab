@@ -85,6 +85,19 @@ pub(super) fn writes(ins: &Instr) -> Halves {
     }
 }
 
+/// Whether the translation of `ins`, which loaded and stored these halves,
+/// kept to [`reads`] and [`writes`]. Where it did not, a saved thread could
+/// go on without a register that it reads, so the kernel is refused.
+pub(super) fn checked(ins: &Instr, loaded: Halves, stored: Halves) -> Result<(), String> {
+    if !reads(ins).holds(loaded) {
+        return Err("reads a register that its operands do not name, in a kernel that saves its threads (G1430)".into());
+    }
+    if !stored.holds(writes(ins)) {
+        return Err("leaves a register of its destination unwritten, in a kernel that saves its threads (G1430)".into());
+    }
+    Ok(())
+}
+
 /// What a thread reads later that is active, and that is inactive, here.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Later {

@@ -230,7 +230,7 @@ impl DeviceMemory for Paged {
                 (e >> 32) as u32
             });
         }
-        if (ZERO..ZERO + 8).contains(&a) {
+        if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
         }
         self.words.get(&a).copied()

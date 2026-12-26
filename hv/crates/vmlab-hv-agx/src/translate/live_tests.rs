@@ -104,3 +104,23 @@ fn a_sample_reads_past_the_one_element_that_its_operand_names() {
     let kept = set(reads(&ins(Op::Smpf, &[60], &[100])));
     assert_eq!(kept, (100..116).collect::<Vec<u16>>());
 }
+
+/// Card #3221: a translation that does not keep to the sets is refused by
+/// name, in a release build too.
+#[test]
+fn an_instruction_that_uses_other_registers_than_its_operands_is_refused() {
+    let of = |halves: &[u16]| {
+        let mut out = Halves::default();
+        halves.iter().for_each(|&h| out.insert(h));
+        out
+    };
+    let add = ins(Op::Iadd, &[10], &[12]);
+    assert_eq!(checked(&add, of(&[12]), of(&[10])), Ok(()));
+    // An immediate in the place of a register reads less, and a `stop`
+    // names no destination.
+    assert_eq!(checked(&add, of(&[]), of(&[10, 0])), Ok(()));
+    let e = checked(&add, of(&[12, 13]), of(&[10])).unwrap_err();
+    assert!(e.starts_with("reads a register") && e.contains("G1430"), "{e}");
+    let e = checked(&add, of(&[12]), of(&[])).unwrap_err();
+    assert!(e.starts_with("leaves a register") && e.contains("G1430"), "{e}");
+}

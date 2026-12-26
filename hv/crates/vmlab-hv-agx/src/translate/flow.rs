@@ -464,14 +464,10 @@ impl Tx<'_> {
             self.ks.loaded = Halves::default();
             self.ks.stored = Halves::default();
             self.instr(ins, part)?;
-            debug_assert!(
-                self.ks.resume.is_none()
-                    || live::reads(ins).holds(self.ks.loaded)
-                        && self.ks.stored.holds(live::writes(ins)),
-                "{:?} at {:#x} reads or writes other registers than its operands",
-                ins.op,
-                ins.offset
-            );
+            if self.ks.resume.is_some() {
+                live::checked(ins, self.ks.loaded, self.ks.stored)
+                    .map_err(|w| outside(ins, part, w))?;
+            }
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);

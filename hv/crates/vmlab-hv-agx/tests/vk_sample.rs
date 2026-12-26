@@ -255,7 +255,7 @@ fn device_word(bytes: &[u8], a: u64) -> Option<u32> {
             (e >> 32) as u32
         });
     }
-    if (ZERO..ZERO + 8).contains(&a) {
+    if (ZERO..ZERO + 16).contains(&a) {
         return Some(0);
     }
     let i = usize::try_from(a.checked_sub(DEVICE_PAGE)?).ok()?;

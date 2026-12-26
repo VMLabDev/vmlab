@@ -173,7 +173,7 @@ impl Memory {
                 (e >> 32) as u32
             });
         }
-        if (Self::ZERO..Self::ZERO + 8).contains(&a) {
+        if (Self::ZERO..Self::ZERO + 16).contains(&a) {
             return Some(0);
         }
         let page = a & !(PAGE - 1);

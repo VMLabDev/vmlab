@@ -124,7 +124,7 @@ fn device_word(guest: &HashMap<u64, u32>, a: u64) -> Option<u32> {
             (e >> 32) as u32
         });
     }
-    if (ZERO..ZERO + 8).contains(&a) {
+    if (ZERO..ZERO + 16).contains(&a) {
         return Some(0);
     }
     // A load reads the word after each component too (a component at an
