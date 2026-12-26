@@ -2479,9 +2479,8 @@ async fn a_workload_container_is_ready_once_its_entrypoint_runs() {
 /// that its own handle kept open, so each start left one task, one socket and
 /// one reference to the instance for the life of the daemon.
 ///
-/// Time is paused, so the test has no wall-clock limit: the run's tasks poll
-/// on timers, and the clock moves only when every task is blocked. An hour of
-/// that clock is far past every poll interval of a run.
+/// Keep real time through the control socket exchange. After exit, an hour
+/// of virtual time is far past every poll interval of a run.
 #[tokio::test]
 async fn a_stopped_container_run_holds_the_instance_no_longer() {
     for force in [true, false] {
