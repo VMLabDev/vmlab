@@ -587,6 +587,34 @@ fn a_link_change_is_reported_in_the_status_block_and_mac_status() {
     assert_eq!(nic.status()[4] >> 16, 1, "but consumed");
 }
 
+/// Card #3277, stop G1704: the driver of macOS restarts the negotiation of
+/// the PHY and waits for the link event that ends it, and polls nothing.
+/// The event also comes after a restore that falls between the two.
+#[test]
+fn a_restarted_negotiation_ends_in_a_link_event() {
+    let mut nic = Nic::new();
+    nic.rings();
+    nic.write(MAC_STATUS, MAC_STATUS_LNKSTATE_CHANGED);
+    let tag = nic.status()[1];
+    nic.mdio(0, Some(0x1340));
+    assert_eq!(nic.status()[1], tag, "not inside the write");
+    let now = Instant::now();
+    assert!(nic.dev.poll_timers(now).is_some_and(|at| at > now));
+    let saved = nic.dev.save_state().unwrap();
+    assert_eq!(nic.dev.poll_timers(now + NEGOTIATION), None);
+    assert_eq!(nic.status()[1], tag + 1);
+    assert_ne!(nic.status()[0] & SD_STATUS_LINK_CHG, 0);
+    assert_ne!(nic.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+    let mut other = Nic::new();
+    other.dev.restore_state(&saved).unwrap();
+    assert_eq!(other.dev.poll_timers(Instant::now()), None);
+    assert_ne!(other.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+    // Without a cable nothing answers the negotiation.
+    nic.dev.link_changed(false);
+    nic.mdio(0, Some(0x1340));
+    assert_eq!(nic.dev.poll_timers(Instant::now()), None);
+}
+
 #[test]
 fn the_state_survives_a_snapshot_and_a_reset_returns_power_on() {
     let mut nic = Nic::new();

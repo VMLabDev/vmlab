@@ -216,6 +216,9 @@ pub const SD_STATUS_LINK_CHG: u32 = 1 << 1;
 const MII_TG3_AUX_CTRL: usize = 0x18;
 const MII_TG3_AUX_STAT: usize = 0x19;
 const MII_TG3_ISTAT: usize = 0x1a;
+/// How long after a reset of the PHY or a restart of its negotiation the
+/// link event comes (mark D). The registers say the new link at once.
+const NEGOTIATION: std::time::Duration = std::time::Duration::from_millis(20);
 const AUX_STAT_1000FULL: u16 = 0x0700;
 const AUX_STAT_LINK: u16 = 0x0004;
 const ISTAT_LINKCHG: u16 = 0x0002;
@@ -387,6 +390,8 @@ pub struct Tg3 {
     level: bool,
     /// Received frames written since the last status update.
     rx_dirty: bool,
+    /// When the negotiation that the driver started ends in a link event.
+    negotiated: Option<Instant>,
     quiesced: bool,
 }
 
@@ -421,6 +426,7 @@ impl Tg3 {
             due: false,
             level: false,
             rx_dirty: false,
+            negotiated: None,
             quiesced: false,
         };
         device.core_reset();
@@ -596,6 +602,16 @@ impl Tg3 {
         self.drive();
     }
 
+    /// The link changed: say so in the PHY, the MAC and the status block.
+    fn link_event(&mut self) {
+        self.phy.istat |= ISTAT_LINKCHG;
+        self.set(
+            MAC_STATUS,
+            self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED,
+        );
+        self.update_status();
+    }
+
     // Register access.
 
     /// A configuration dword (and the BAR's view of it).
@@ -743,6 +759,13 @@ impl Tg3 {
                 result = (result & !0xffff) | u32::from(data);
             } else if value & MI_COM_CMD_WRITE != 0 && address == PHY_ADDRESS {
                 self.phy.write(reg, value as u16);
+                // A reset or a restarted negotiation of a PHY with a cable
+                // ends in a link event, which the driver of macOS waits for
+                // (card #3277, stop G1704).
+                if reg == 0 && value & 0x8200 != 0 && self.phy.mii.link(self.carrier) {
+                    self.negotiated = Some(Instant::now() + NEGOTIATION);
+                    self.link.kick();
+                }
             }
         }
         self.set(MAC_MI_COM, result);
@@ -1221,23 +1244,25 @@ impl LinkClient for Tg3 {
             return;
         }
         self.carrier = up;
-        self.phy.istat |= ISTAT_LINKCHG;
-        self.set(
-            MAC_STATUS,
-            self.reg(MAC_STATUS) | MAC_STATUS_LNKSTATE_CHANGED,
-        );
-        self.update_status();
+        self.link_event();
     }
 
     fn receive(&mut self, frame: &[u8]) -> bool {
         self.receive_frame(frame)
     }
 
-    fn poll_timers(&mut self, _now: Instant) -> Option<Instant> {
-        if !self.quiesced && std::mem::take(&mut self.rx_dirty) {
+    fn poll_timers(&mut self, now: Instant) -> Option<Instant> {
+        if self.quiesced {
+            return None;
+        }
+        if std::mem::take(&mut self.rx_dirty) {
             self.update_status();
         }
-        None
+        if self.negotiated.is_some_and(|at| at <= now) {
+            self.negotiated = None;
+            self.link_event();
+        }
+        self.negotiated
     }
 }
 
@@ -1308,6 +1333,9 @@ struct Saved {
     due: bool,
     level: bool,
     rx_dirty: bool,
+    /// A negotiation was on its way. Its event comes after the restore.
+    #[serde(default)]
+    negotiating: bool,
 }
 
 fn nonzero(words: &[u32]) -> Vec<(u32, u32)> {
@@ -1361,6 +1389,7 @@ impl Snapshot for Tg3 {
             due: self.due,
             level: self.level,
             rx_dirty: self.rx_dirty,
+            negotiating: self.negotiated.is_some(),
         })
         .map_err(|e| DeviceError::State(e.to_string()))
     }
@@ -1387,6 +1416,7 @@ impl Snapshot for Tg3 {
         self.oneshot = saved.oneshot;
         self.due = saved.due;
         self.rx_dirty = saved.rx_dirty;
+        self.negotiated = saved.negotiating.then(Instant::now);
         // The line takes the restored level whatever it held.
         self.level = !saved.level;
         self.set_level(saved.level);
@@ -1400,6 +1430,7 @@ impl Resettable for Tg3 {
         self.config = config_reset();
         self.sram.fill(0);
         self.phy = Tg3Phy::new();
+        self.negotiated = None;
         self.due = false;
         self.core_reset();
         self.set_level(false);

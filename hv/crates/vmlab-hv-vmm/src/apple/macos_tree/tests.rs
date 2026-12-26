@@ -837,12 +837,9 @@ fn the_node_of_the_broadcom_function_gets_the_mac_of_the_nic() {
     let mut tree = made_up_tree();
     let arm_io = tree.root.at_mut("/arm-io").unwrap();
     arm_io.children.retain(|node| node.name() != Some("apcie"));
-    arm_io.children.push(
-        Node::new("apcie").with(
-            Node::new("pci-bridge2")
-                .with(Node::new("lan-1gb").bytes("local-mac-address", &[0; 11])),
-        ),
-    );
+    arm_io.children.push(Node::new("apcie").with(
+        Node::new("pci-bridge2").with(Node::new("lan-1gb").bytes("local-mac-address", &[0; 11])),
+    ));
     let mut with_nic = inputs();
     with_nic.ethernet0 = Some([0x52, 0x54, 0, 1, 2, 3]);
     let filled = fill(&tree, &with_nic).unwrap();
