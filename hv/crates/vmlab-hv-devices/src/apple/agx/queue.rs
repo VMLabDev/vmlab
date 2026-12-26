@@ -9,6 +9,10 @@
 //! seam ([`Renderer`]): this card's draws nothing ([`NullRenderer`]), and
 //! GZ5 brings one that does.
 //!
+//! What differs from release to release is in the table of the jobs
+//! (`jobs.rs`): the places in a message, a command and an operation. The
+//! text and the names here are those of 13.5.
+//!
 //! Sources: GW1, the Asahi fork at `asahi-7.3.4-2`: `fw/channels.rs` (the
 //! pipe message, `FwCtlMsg`, the event messages and their tags),
 //! `channel.rs` (which side moves which pointer), `fw/workqueue.rs` (the
@@ -75,6 +79,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::initdata::{Ring, Table, fw_status, globals};
+use super::jobs::{Command, Does, Op};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
 
@@ -100,6 +105,9 @@ pub mod pipe {
     pub const FRAGMENT: u32 = 1;
     pub const COMPUTE: u32 = 2;
 }
+
+/// The pipe of a job that gives the hardware nothing ([`super::jobs::Jobs::signal`]).
+const NO_PIPE: u32 = u32::MAX;
 
 /// `QueueInfo` of G13 at 13.5, and the `RingState` it points to.
 pub mod queue_info {
@@ -284,17 +292,7 @@ pub mod op {
     /// The size of operation `code`, or `None` for one the driver does
     /// not emit.
     pub fn size(code: u32) -> Option<u64> {
-        Some(match code {
-            WAIT_FOR_IDLE | WAIT_FOR_IDLE2 | RETIRE_STAMP => 4,
-            TIMESTAMP => 0x3c,
-            START_VERTEX => 0x18c,
-            FINALIZE_VERTEX => 0x84,
-            START_FRAGMENT => 0x1ac,
-            FINALIZE_FRAGMENT => 0xb4,
-            START_COMPUTE => 0x16c,
-            FINALIZE_COMPUTE => 0x7c,
-            _ => return None,
-        })
+        super::super::jobs::JOBS_13_5.op(code).map(|op| op.size)
     }
 
     /// The fields the model reads.
@@ -926,50 +924,6 @@ pub fn stamp_reached(a: u32, b: u32) -> bool {
     ((a.wrapping_sub(b) as i32) >> 8) >= 0
 }
 
-/// The fields of each pipe's run command: the context, the
-/// microsequence, its size and the `JobMeta`.
-fn command_fields(pipe_type: u32) -> (u64, u64, u64, u64) {
-    match pipe_type {
-        pipe::VERTEX => (
-            layout::vertex::VM_SLOT,
-            layout::vertex::MICROSEQUENCE,
-            layout::vertex::MICROSEQUENCE_SIZE,
-            layout::vertex::META,
-        ),
-        pipe::FRAGMENT => (
-            layout::fragment::VM_SLOT,
-            layout::fragment::MICROSEQUENCE,
-            layout::fragment::MICROSEQUENCE_SIZE,
-            layout::fragment::META,
-        ),
-        _ => (
-            layout::compute::VM_SLOT,
-            layout::compute::MICROSEQUENCE,
-            layout::compute::MICROSEQUENCE_SIZE,
-            layout::compute::META,
-        ),
-    }
-}
-
-/// The firmware stamp field and its value of each finalize operation.
-fn finalize_fields(code: u32) -> Option<(u64, u64)> {
-    match code {
-        op::FINALIZE_VERTEX => Some((
-            op::finalize_vertex::FW_STAMP,
-            op::finalize_vertex::STAMP_VALUE,
-        )),
-        op::FINALIZE_FRAGMENT => Some((
-            op::finalize_fragment::FW_STAMP,
-            op::finalize_fragment::STAMP_VALUE,
-        )),
-        op::FINALIZE_COMPUTE => Some((
-            op::finalize_compute::FW_STAMP,
-            op::finalize_compute::STAMP_VALUE,
-        )),
-        _ => None,
-    }
-}
-
 impl Engine<'_> {
     fn note(&mut self, line: String) {
         self.notes.push(line);
@@ -1018,15 +972,8 @@ impl Engine<'_> {
         if rptr == wptr {
             return;
         }
-        if !self.table.jobs {
-            // GD8: the message stays, and one line says why.
-            self.note(format!(
-                "a job on a pipe channel of type {kind} is not taken: the model does not know the jobs of this firmware interface"
-            ));
-            return;
-        }
         while rptr != wptr {
-            let at = ring.ring + u64::from(rptr) * pipe::SIZE;
+            let at = ring.ring + u64::from(rptr) * self.table.jobs.message.size;
             match self.pipe_message(at) {
                 Ok(queue) if queue.pipe as usize != kind => self.note(format!(
                     "a pipe message of type {} on the channel of type {kind}",
@@ -1043,20 +990,19 @@ impl Engine<'_> {
     }
 
     fn pipe_message(&self, at: u64) -> Result<Queue, String> {
-        let read = |offset| {
+        let message = &self.table.jobs.message;
+        let read = || -> Result<Queue, Fault> {
+            let mut slot = [0u8; 4];
+            let slot_at = at + message.event_slot;
             self.vm
-                .read_u32(at + offset)
-                .map_err(fault("a pipe message", at))
+                .read(slot_at, &mut slot[..message.event_slot_size])?;
+            Ok(Queue {
+                info: self.vm.read_u64(at + message.work_queue)?,
+                pipe: self.vm.read_u32(at + message.pipe_type)?,
+                event_slot: u32::from_le_bytes(slot),
+            })
         };
-        let info = self
-            .vm
-            .read_u64(at + pipe::WORK_QUEUE)
-            .map_err(fault("a pipe message", at))?;
-        let queue = Queue {
-            info,
-            pipe: read(pipe::PIPE_TYPE)?,
-            event_slot: read(pipe::EVENT_SLOT)?,
-        };
+        let queue = read().map_err(fault("a pipe message", at))?;
         if queue.pipe > pipe::COMPUTE {
             return Err(format!("a pipe message of type {}", queue.pipe));
         }
@@ -1245,6 +1191,13 @@ impl Engine<'_> {
                 true
             }
             Step::Failed { retire, failure } => {
+                // Without the halt flags of the interface nothing can halt for
+                // the driver: each failure is told as a refusal.
+                let failure = match failure {
+                    Failure::Refused(_) => failure,
+                    failed if self.table.jobs.errors => failed,
+                    failed => Failure::Refused(format!("a job failed: {failed:?}")),
+                };
                 if let Failure::Refused(why) = failure {
                     // The queue waits on this command for RecoverChannel.
                     self.channel_error(state, queue, retire, why);
@@ -1322,9 +1275,20 @@ impl Engine<'_> {
             // model does not tile (GD3, GX3).
             command::INIT_BUFFER if fits => Step::Done,
             command::RUN_VERTEX | command::RUN_FRAGMENT | command::RUN_COMPUTE if fits => {
-                let step = self.job(queue, command, state);
+                let Some(fields) = self.table.jobs.commands[queue.pipe as usize] else {
+                    return Step::Refused(format!(
+                        "a job at {command:#x} on pipe {}: the model does not know the jobs of this pipe in this firmware interface",
+                        queue.pipe
+                    ));
+                };
+                let step = self.job(queue, queue.pipe, command, fields, state);
                 self.count(queue, &step);
                 step
+            }
+            tag if let Some((signal, fields)) = self.table.jobs.signal
+                && tag == signal =>
+            {
+                self.job(queue, NO_PIPE, command, fields, state)
             }
             command::RUN_BLITTER => Step::Refused(format!(
                 "a RunBlitter at {command:#x}, which the driver never queues"
@@ -1342,7 +1306,7 @@ impl Engine<'_> {
         use layout::barrier::*;
         let read = || -> Result<(u64, u32, u32), Fault> {
             let stamp = self.vm.read_u64(command + WAIT_STAMP)?;
-            let want = self.vm.read_u32(command + WAIT_VALUE)?;
+            let want = self.vm.read_u32(command + self.table.jobs.wait_value)?;
             Ok((stamp, self.vm.read_u32(stamp)?, want))
         };
         match read() {
@@ -1409,9 +1373,13 @@ impl Engine<'_> {
                     "the microsequence at {micro:#x} ends inside an operation"
                 ));
             };
-            let code = u32::from_le_bytes(word.try_into().unwrap()) & 0xff;
+            let word = u32::from_le_bytes(word.try_into().unwrap());
+            let code = word & 0xff;
             let at = micro + pc as u64;
-            let Some(size) = op::size(code) else {
+            if word == 0 {
+                return Err(format!("an empty operation at {at:#x}"));
+            }
+            let Some(Op { size, does, .. }) = self.table.jobs.op(code) else {
                 let after = previous
                     .map(|code: u32| format!(" (after operation {code:#x})"))
                     .unwrap_or_default();
@@ -1424,7 +1392,11 @@ impl Engine<'_> {
                     "operation {code:#x} at {at:#x} runs past its microsequence"
                 ));
             }
-            if let Some((stamp, value)) = finalize_fields(code) {
+            if let Does::Finalize {
+                fw_stamp: stamp,
+                stamp_value: value,
+            } = does
+            {
                 let field = |offset: u64, len: usize| {
                     let start = pc + offset as usize;
                     let mut bytes = [0u8; 8];
@@ -1434,7 +1406,7 @@ impl Engine<'_> {
                 fw_stamp = Some((field(stamp, 8), field(value, 4) as u32));
             }
             pc += size as usize;
-            if code == op::RETIRE_STAMP {
+            if does == Does::Retire {
                 break;
             }
             previous = Some(code);
@@ -1445,21 +1417,26 @@ impl Engine<'_> {
     /// A run command: its microsequence, operation by operation, with the
     /// handoff lock held and its context bound for the whole job (GP-a
     /// step 5).
-    fn job(&mut self, queue: &Queue, command: u64, state: &mut QueueState) -> Step {
-        let pipe_type = queue.pipe;
-        let (vm_slot, micro, micro_size, meta) = command_fields(pipe_type);
+    fn job(
+        &mut self,
+        queue: &Queue,
+        pipe_type: u32,
+        command: u64,
+        fields: Command,
+        state: &mut QueueState,
+    ) -> Step {
         let header = || -> Result<(u32, u64, u32), Fault> {
             Ok((
-                self.vm.read_u32(command + vm_slot)?,
-                self.vm.read_u64(command + micro)?,
-                self.vm.read_u32(command + micro_size)?,
+                self.vm.read_u32(command + fields.vm_slot)?,
+                self.vm.read_u64(command + fields.microsequence)?,
+                self.vm.read_u32(command + fields.microsequence_size)?,
             ))
         };
         let (vm_slot, micro, size) = match header() {
             Ok(fields) => fields,
             Err(f) => return Step::Refused(format!("a job at {command:#x}: {f}")),
         };
-        let mut retire = match self.meta(command + meta) {
+        let mut retire = match self.meta(command + fields.meta) {
             Ok(retire) => retire,
             Err(why) => return Step::Refused(why),
         };
@@ -1556,7 +1533,8 @@ impl Engine<'_> {
         }
         let result = result.and_then(|()| self.apply(run.effects, &mut state.fired));
         if let (Some(late), Ok(())) = (&self.vm.late, &result) {
-            let kind = ["vertex", "fragment", "compute"][run.pipe_type as usize % 3];
+            let kinds = ["vertex", "fragment", "compute"];
+            let kind = kinds.get(run.pipe_type as usize).unwrap_or(&"signal");
             late.ends(format!("the {kind} job at {:#x}", run.command));
         }
         match result {
@@ -1596,17 +1574,19 @@ impl Engine<'_> {
             let pc = run.pc;
             let header = u32::from_le_bytes(run.ops[pc..pc + 4].try_into().unwrap());
             let code = header & 0xff;
-            let size = op::size(code).expect("checked") as usize;
+            let Op { size, does, .. } = self.table.jobs.op(code).expect("checked");
             let at = run.micro + pc as u64;
-            run.pc += size;
-            match code {
-                op::START_VERTEX | op::START_FRAGMENT | op::START_COMPUTE => {
-                    if !self.start(run, code, at)? {
+            run.pc += size as usize;
+            match does {
+                Does::Start { .. } => {
+                    if !self.start(run, does, at)? {
                         return Ok(false);
                     }
                 }
-                op::FINALIZE_VERTEX | op::FINALIZE_FRAGMENT | op::FINALIZE_COMPUTE => {
-                    let (stamp, value) = finalize_fields(code).expect("a finalize operation");
+                Does::Finalize {
+                    fw_stamp: stamp,
+                    stamp_value: value,
+                } => {
                     let stamp = self
                         .vm
                         .read_u64(at + stamp)
@@ -1622,18 +1602,17 @@ impl Engine<'_> {
                         .push((stamp, value.to_le_bytes().to_vec()));
                 }
                 // The renderer finished the job in its start operation.
-                op::WAIT_FOR_IDLE | op::WAIT_FOR_IDLE2 => {}
-                op::TIMESTAMP => self
+                Does::Wait => {}
+                Does::Timestamp => self
                     .timestamp(header, at, &mut run.effects)
                     .map_err(refused)?,
-                op::RETIRE_STAMP => {
+                Does::Retire => {
                     let retire = run.retire;
                     run.effects
                         .writes
                         .push((retire.stamp, retire.value.to_le_bytes().to_vec()));
                     run.effects.fire = Some(retire.slot);
                 }
-                _ => unreachable!("op::size knows only these"),
             }
         }
         Ok(true)
@@ -1641,39 +1620,35 @@ impl Engine<'_> {
 
     /// A start operation hands the job to the renderer: `true` when the job
     /// is done, `false` when the render thread has it.
-    fn start(&mut self, run: &mut Running, code: u32, at: u64) -> Result<bool, Failure> {
+    fn start(&mut self, run: &mut Running, does: Does, at: u64) -> Result<bool, Failure> {
         let (pipe_type, command) = (run.pipe_type, run.command);
         let refused = Failure::Refused;
-        let (want, params, slot, attachments) = match code {
-            op::START_VERTEX => (
-                pipe::VERTEX,
-                op::start_vertex::JOB_PARAMS1,
-                op::start_vertex::VM_SLOT,
-                op::start_vertex::ATTACHMENTS,
-            ),
-            op::START_FRAGMENT => (
-                pipe::FRAGMENT,
-                op::start_fragment::JOB_PARAMS1,
-                op::start_fragment::VM_SLOT,
-                op::start_fragment::ATTACHMENTS,
-            ),
-            _ => (
-                pipe::COMPUTE,
-                op::start_compute::JOB_PARAMS1,
-                op::start_compute::VM_SLOT,
-                op::start_compute::ATTACHMENTS,
-            ),
+        let Does::Start {
+            pipe: want,
+            params1: params,
+            vm_slot: slot,
+            attachments,
+        } = does
+        else {
+            unreachable!("a start operation");
         };
         if want != pipe_type {
             return Err(refused(format!(
-                "start operation {code:#x} at {at:#x} in a job of pipe {pipe_type}"
+                "a start operation of pipe {want} at {at:#x} in a job of {}",
+                match pipe_type {
+                    NO_PIPE => "no pipe".into(),
+                    pipe_type => format!("pipe {pipe_type}"),
+                }
             )));
         }
         let read = || -> Result<(u32, u64, u32), Fault> {
             Ok((
                 self.vm.read_u32(at + slot)?,
                 self.vm.read_u64(at + params)?,
-                self.vm.read_u32(at + attachments + op::ATTACHMENTS_COUNT)?,
+                match attachments {
+                    Some(list) => self.vm.read_u32(at + list + op::ATTACHMENTS_COUNT)?,
+                    None => 0,
+                },
             ))
         };
         let (vm_slot, params, count) = read()
@@ -1686,7 +1661,7 @@ impl Engine<'_> {
         }
         let mut list = Vec::with_capacity(count as usize);
         for n in 0..u64::from(count) {
-            let entry = at + attachments + n * op::ATTACHMENT_SIZE;
+            let entry = at + attachments.unwrap_or(0) + n * op::ATTACHMENT_SIZE;
             let read = || -> Result<(u64, u32), Fault> {
                 Ok((self.vm.read_u64(entry)?, self.vm.read_u32(entry + 8)?))
             };
@@ -1696,12 +1671,12 @@ impl Engine<'_> {
                     .map_err(refused)?,
             );
         }
-        let stream = match code {
-            op::START_VERTEX => Some((
+        let stream = match want {
+            pipe::VERTEX => Some((
                 params + layout::vertex::VDM_CTRL_STREAM_BASE,
                 "the vertex job's parameters",
             )),
-            op::START_COMPUTE => Some((
+            pipe::COMPUTE => Some((
                 params + layout::compute::CDM_CTRL_STREAM_BASE,
                 "the compute job's parameters",
             )),
@@ -1715,7 +1690,7 @@ impl Engine<'_> {
                 .map_err(refused)?,
             None => 0,
         };
-        let layers = if code == op::START_VERTEX {
+        let layers = if want == pipe::VERTEX {
             let va = params + layout::vertex::TA_RENDER_TARGET_MAX;
             layers_of(
                 self.vm
@@ -1726,7 +1701,7 @@ impl Engine<'_> {
         } else {
             1
         };
-        let usc_base = if code == op::START_COMPUTE {
+        let usc_base = if want == pipe::COMPUTE {
             let va = params + layout::compute::USC_EXEC_BASE;
             self.vm
                 .read_u64(va)
@@ -1735,26 +1710,19 @@ impl Engine<'_> {
         } else {
             0
         };
-        let fragment = if code == op::START_FRAGMENT {
+        let fragment = if want == pipe::FRAGMENT {
             Some(self.fragment(at, params).map_err(refused)?)
         } else {
             None
         };
-        let (heap_at, count_at) = match code {
-            op::START_VERTEX => (layout::vertex::SAMPLER_ARRAY, layout::vertex::SAMPLER_COUNT),
-            op::START_FRAGMENT => (
-                layout::fragment::SAMPLER_ARRAY,
-                layout::fragment::SAMPLER_COUNT,
-            ),
-            _ => (
-                layout::compute::SAMPLER_ARRAY,
-                layout::compute::SAMPLER_COUNT,
-            ),
-        };
+        let samplers = self.table.jobs.commands[pipe_type as usize].and_then(|c| c.samplers);
         let heap = || -> Result<(u64, u32), Fault> {
+            let Some((heap, count)) = samplers else {
+                return Ok((0, 0));
+            };
             Ok((
-                self.vm.read_u64(command + heap_at)?,
-                self.vm.read_u32(command + count_at)?,
+                self.vm.read_u64(command + heap)?,
+                self.vm.read_u32(command + count)?,
             ))
         };
         let (sampler_heap, sampler_count) = heap()
@@ -1765,12 +1733,12 @@ impl Engine<'_> {
             sampler_count,
             ..f
         });
-        let (stream, layers) = match (code, run.stream.take()) {
+        let (stream, layers) = match (want, run.stream.take()) {
             // GD3: the fragment job walks the stream of its vertex job.
-            (op::START_FRAGMENT, Some(left)) => (left.address, left.layers),
+            (pipe::FRAGMENT, Some(left)) => (left.address, left.layers),
             _ => (stream, layers),
         };
-        if code == op::START_VERTEX && stream != 0 {
+        if want == pipe::VERTEX && stream != 0 {
             run.stream = Some(Stream {
                 vm_slot,
                 address: stream,
@@ -2198,6 +2166,12 @@ impl Engine<'_> {
             pipe: queue.pipe,
             retire,
         });
+        if !self.table.jobs.errors {
+            self.note(
+                "the driver gets no word of a failed job: the model does not know the error events of this firmware interface".into(),
+            );
+            return;
+        }
         self.push_event(
             state,
             Event::ChannelError {
@@ -2255,7 +2229,7 @@ impl Engine<'_> {
 
     /// The `GpuContextData` that the queue at `info` names.
     fn context_of(&self, info: u64) -> Option<u64> {
-        self.vm.read_u64(info + queue_info::GPU_CONTEXT).ok()
+        self.vm.read_u64(info + self.table.jobs.gpu_context).ok()
     }
 
     /// `DestroyContext`: the translations go, and so do the queues of the

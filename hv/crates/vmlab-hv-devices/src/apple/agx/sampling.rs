@@ -129,6 +129,9 @@ pub enum Decoded {
     /// The two planes of [`super::texture::PLANES_420`] (G52), joined to
     /// four 8-bit channels by [`join_planes`].
     Planes420(super::texture::YCbCr),
+    /// The two planes of [`super::texture::PLANES_444`] (G1975), joined to
+    /// four 8-bit channels by [`join_full_planes`].
+    Planes444(super::texture::YCbCr),
     /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), joined to
     /// four half floats by [`join_xr_planes`].
     PlanesXr10A8,
@@ -145,7 +148,7 @@ impl Decoded {
             Decoded::Astc(a) => a.pixel_bytes(),
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
-            Decoded::Planes420(_) => 4,
+            Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
             Decoded::PlanesXr10A8 | Decoded::Xr10Wide => 8,
         }
     }
@@ -161,6 +164,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420(ycbcr) => join_planes(host, tree.shape.width as usize, ycbcr),
+            Decoded::Planes444(ycbcr) => join_full_planes(host, ycbcr),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
             Decoded::Xr10Wide => widen_xr10(host),
         }
@@ -210,6 +214,18 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
             let [r, g, b] = rgb_of(ycbcr, [f32::from(value), chroma(0), chroma(1)]);
             out.extend_from_slice(&[r, g, b, 0xff]);
         }
+    }
+    out
+}
+
+/// G1975 (card #3444), mark TR: [`join_planes`] for a second plane of the size
+/// of the first: each pixel has its own pair there, so nothing is interpolated.
+pub fn join_full_planes(host: &[u8], ycbcr: super::texture::YCbCr) -> Vec<u8> {
+    let (first, second) = host.split_at(host.len() / 3);
+    let mut out = Vec::with_capacity(first.len() * 4);
+    for (&value, &[one, two]) in first.iter().zip(second.as_chunks::<2>().0) {
+        let [r, g, b] = rgb_of(ycbcr, [value, one, two].map(f32::from));
+        out.extend_from_slice(&[r, g, b, 0xff]);
     }
     out
 }
@@ -447,6 +463,12 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
         super::texture::PLANES_420 if !srgb => Some(HostFormat {
             format: F::R8G8B8A8_UNORM,
             decoded: Some(Decoded::Planes420(super::texture::ycbcr(t.kind)?)),
+            chans: [Unorm(8); 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
+        }),
+        super::texture::PLANES_444 if !srgb => Some(HostFormat {
+            format: F::R8G8B8A8_UNORM,
+            decoded: Some(Decoded::Planes444(super::texture::ycbcr(t.kind)?)),
             chans: [Unorm(8); 4],
             host_channel: HOST_CHANNEL_IDENTITY,
         }),

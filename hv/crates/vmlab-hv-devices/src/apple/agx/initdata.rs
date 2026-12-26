@@ -15,6 +15,7 @@
 //! The model reads the rings' addresses and the buffer manager's control
 //! pointers, and none of the power, thermal and performance tables (GX1).
 
+use super::jobs::{JOBS_13_5, JOBS_27_3, Jobs};
 use super::uat::{Fault, KernelVm};
 
 /// The four version words at the start of the init data of G13 at 13.5:
@@ -35,6 +36,9 @@ pub enum Version {
 /// runtime pointers and the channels.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Table {
+    /// The number that the driver and the firmware each write into the
+    /// handoff.
+    pub magic: u64,
     /// The version words that the init data must have. `None` where the model
     /// does not know them: it takes any and says so.
     pub ver_info: Option<[u16; 4]>,
@@ -59,13 +63,14 @@ pub struct Table {
     pub event_size: u64,
     /// The size of a device control message.
     pub device_control_size: u64,
-    /// Whether the model knows the pipe messages, the work queues and the
-    /// jobs of the interface (`queue.rs`).
-    pub jobs: bool,
+    /// The pipe messages, the work queues and the jobs.
+    pub jobs: &'static Jobs,
     /// The types of the driver's messages on the doorbell endpoint: a
-    /// channel's doorbell, the firmware control channel's and the halt,
-    /// where they are known.
+    /// channel's doorbell, the doorbell of the pipes alone where the interface
+    /// has one, the firmware control channel's and the halt, where they are
+    /// known.
     pub tx_doorbell: u64,
+    pub pipe_doorbell: Option<u64>,
     pub fwctl_doorbell: Option<u64>,
     pub halt: Option<u64>,
     /// The driver's request to sleep in the globals, where it is known.
@@ -74,6 +79,7 @@ pub struct Table {
 
 /// G13 at 13.5, from the sources above.
 const G13_13_5: Table = Table {
+    magic: super::uat::MAGIC,
     ver_info: Some(VER_INFO),
     fw_status: Some(init::FW_STATUS),
     pipes: runtime::PIPES,
@@ -87,8 +93,9 @@ const G13_13_5: Table = Table {
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
     device_control_size: device_control::SIZE,
-    jobs: true,
+    jobs: &JOBS_13_5,
     tx_doorbell: super::MSG_TX_DOORBELL,
+    pipe_doorbell: None,
     fwctl_doorbell: Some(super::MSG_FWCTL),
     halt: Some(super::MSG_HALT),
     sleep_request: Some(globals::SLEEP_REQUEST),
@@ -100,6 +107,8 @@ const G13_13_5: Table = Table {
 /// its own and 0x10 apart, where 13.5 names the state once. The space
 /// between the rings gives the size of a message.
 const G13_27_3: Table = Table {
+    // G1971, TR: the page table monitor of this release takes no other.
+    magic: 0x4b1d_0000_0000_0003,
     ver_info: None,
     fw_status: None,
     pipes: 0x20,
@@ -113,10 +122,10 @@ const G13_27_3: Table = Table {
     initialize: 0x15,
     event_size: 0x48,
     device_control_size: 0x40,
-    // The rings of the pipes have room for messages of 0x18 bytes, where 13.5
-    // has 0x30. No boot has brought one yet, so nothing says what is in it.
-    jobs: false,
+    jobs: &JOBS_27_3,
     tx_doorbell: 0x84,
+    // The driver rings it after a pipe message, with the number of the pipe.
+    pipe_doorbell: Some(0x83),
     fwctl_doorbell: None,
     halt: None,
     sleep_request: None,
