@@ -149,8 +149,8 @@ impl Run {
 
     /// Comes up, then the guest resets itself in place after `after`: its
     /// agent goes away, the `reset` event is sent, and a new agent instance
-    /// answers `gap` later on the same channel. Only a vmlab-hv script
-    /// reports the event (PRD §22).
+    /// answers `gap` later on the same channel. The in-memory control sends
+    /// the event `gap` after the agent went.
     pub fn guest_resets(after: Duration, gap: Duration) -> Self {
         Self {
             resets: Some((after, gap)),
@@ -178,9 +178,38 @@ impl Run {
     }
 }
 
+/// A guest that a test plays, for what a [`Run`] cannot say.
+pub trait Guest: Send + Sync {
+    /// The machine of `spec` came up.
+    fn boot(&self, spec: &LaunchSpec);
+    /// The exit code and the output of one command, with all of its
+    /// standard input; `None` when the agent gives no answer.
+    fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)>;
+    /// Keys pressed together.
+    fn keys(&self, _keys: &[&str]) {}
+    /// Whether the guest resets itself in place after this command: its
+    /// agent goes at once, the event comes after the time, and the agent of
+    /// the next boot answers after the same time again.
+    fn resets_after(&self, _argv: &[String]) -> Option<Duration> {
+        None
+    }
+}
+
+/// The guest of a script.
+#[derive(Clone)]
+pub struct Played(pub Arc<dyn Guest>);
+
+impl std::fmt::Debug for Played {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Played")
+    }
+}
+
 /// A scenario, declaratively.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
+    /// Who answers the commands and gets the keys.
+    pub guest: Option<Played>,
     /// `start_tpm` fails with this message.
     pub tpm_fails: Option<String>,
     /// `start_virtiofsd` fails with this message.
@@ -306,6 +335,9 @@ pub struct FakeHypervisor {
     launched_floppies: std::sync::Mutex<Vec<Option<PathBuf>>>,
     launched_boot_logos: std::sync::Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>,
     launched_apple_values: std::sync::Mutex<Vec<AppleValues>>,
+    /// Whether the build of a template syncs the disk of each VM launch so
+    /// far, in place of vmlab-hv.
+    launched_synced_by_build: std::sync::Mutex<Vec<bool>>,
     /// What happened to every machine's hot-plugged devices and to the
     /// machine itself, in order: `attach <id>`, `detach <id>`, `kill`.
     journal: Journal,
@@ -342,6 +374,7 @@ impl FakeHypervisor {
             launched_floppies: std::sync::Mutex::new(Vec::new()),
             launched_boot_logos: std::sync::Mutex::new(Vec::new()),
             launched_apple_values: std::sync::Mutex::new(Vec::new()),
+            launched_synced_by_build: std::sync::Mutex::new(Vec::new()),
             journal: Journal::default(),
             cpu_log: Journal::default(),
             saved: Default::default(),
@@ -378,6 +411,14 @@ impl FakeHypervisor {
     /// Apple's values in the host config that each VM launch so far got.
     pub fn launched_apple_values(&self) -> Vec<AppleValues> {
         self.launched_apple_values
+            .lock()
+            .expect("fake launch lock")
+            .clone()
+    }
+
+    /// Whether each VM launch so far left the syncs of its disk to a build.
+    pub fn launched_synced_by_build(&self) -> Vec<bool> {
+        self.launched_synced_by_build
             .lock()
             .expect("fake launch lock")
             .clone()
@@ -505,6 +546,10 @@ impl Hypervisor for FakeHypervisor {
                 .lock()
                 .expect("fake launch lock")
                 .push((paths.bootsplash.clone(), paths.boot_logo.clone()));
+            self.launched_synced_by_build
+                .lock()
+                .expect("fake launch lock")
+                .push(paths.synced_by_build);
             self.launched_apple_values
                 .lock()
                 .expect("fake launch lock")
@@ -542,9 +587,13 @@ impl Hypervisor for FakeHypervisor {
             agent_journal: run.agent_journal,
             agent_exec_fails: run.agent_exec_fails.clone(),
             agent_first_exec_late: AtomicBool::new(run.agent_first_exec_late),
+            guest: self.script.guest.clone(),
             ..FakeProc::new(spec.label.clone())
         });
         serve_guest(&spec.channels, &machine, &run, self.script.agent)?;
+        if let Some(Played(guest)) = &self.script.guest {
+            guest.boot(&spec);
+        }
 
         if let Some(after) = run.agent_answers_after {
             machine.agent.lock().expect("fake agent lock").down = true;
@@ -589,6 +638,14 @@ impl Hypervisor for FakeHypervisor {
                 if machine.is_running() {
                     machine.asleep.send_replace(true);
                 }
+            });
+        }
+
+        if let Some((after, gap)) = run.resets.filter(|_| !self.script.vmlab_hv) {
+            let machine = machine.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                machine.reset_itself(gap);
             });
         }
 
@@ -678,6 +735,14 @@ pub(crate) struct FakeProc {
     agent_journal: bool,
     agent_exec_fails: Option<String>,
     agent_first_exec_late: AtomicBool,
+    guest: Option<Played>,
+    /// The in-place resets that the in-memory control tells of.
+    resets: watch::Sender<u64>,
+    guest_resets: super::GuestResets,
+    /// How a vmlab-hv machine hears that its guest powers off: the event
+    /// comes before the exit.
+    power_off:
+        std::sync::OnceLock<std::sync::mpsc::SyncSender<vmlab_hv_proto::control::ShutdownReason>>,
 }
 
 /// Which agent process answers, and what it calls itself.
@@ -713,6 +778,10 @@ impl FakeProc {
             agent_journal: false,
             agent_exec_fails: None,
             agent_first_exec_late: AtomicBool::new(false),
+            guest: None,
+            resets: watch::Sender::new(0),
+            guest_resets: Default::default(),
+            power_off: std::sync::OnceLock::new(),
         }
     }
 
@@ -731,6 +800,20 @@ impl FakeProc {
             _ = rx.wait_for(|released| *released) => {}
             () = self.ended() => {}
         }
+    }
+
+    /// The guest resets in place, as [`Guest::resets_after`] says.
+    fn reset_itself(self: Arc<Self>, gap: Duration) {
+        self.agent.lock().expect("fake agent lock").down = true;
+        tokio::spawn(async move {
+            tokio::time::sleep(gap).await;
+            self.guest_resets.observe();
+            self.resets.send_modify(|n| *n += 1);
+            tokio::time::sleep(gap).await;
+            let mut agent = self.agent.lock().expect("fake agent lock");
+            agent.instance += 1;
+            agent.down = false;
+        });
     }
 
     /// Whether the agent is mid-restart, with nothing answering.
@@ -758,6 +841,10 @@ impl FakeProc {
 
     /// The guest powered itself off — a clean exit nobody has to explain.
     fn guest_powers_off(&self) {
+        if let Some(events) = self.power_off.get() {
+            let _ = events.try_send(vmlab_hv_proto::control::ShutdownReason::GuestShutdown);
+            return;
+        }
         self.guest_shutdown.store(true, Ordering::SeqCst);
         self.end("exit status: 0");
     }
@@ -856,6 +943,14 @@ impl Control for FakeControl {
         self.machine.guest_shutdown.load(Ordering::SeqCst)
     }
 
+    fn guest_resets(&self) -> Option<&super::GuestResets> {
+        Some(&self.machine.guest_resets)
+    }
+
+    fn reset_watch(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.machine.resets.subscribe())
+    }
+
     fn sleep_watch(&self) -> Option<watch::Receiver<bool>> {
         Some(self.machine.asleep.subscribe())
     }
@@ -934,7 +1029,10 @@ impl Snapshots for FakeCapabilities {
 
 #[async_trait::async_trait]
 impl Input for FakeCapabilities {
-    async fn send_keys(&self, _keys: &[&str]) -> Result<()> {
+    async fn send_keys(&self, keys: &[&str]) -> Result<()> {
+        if let Some(Played(guest)) = &self.0.guest {
+            guest.keys(keys);
+        }
         Ok(())
     }
 
@@ -1045,7 +1143,8 @@ fn serve_vmlab_hv(
     let listener = std::os::unix::net::UnixListener::bind(socket)?;
     // A guest power-off is an event and then an exit, from outside the
     // handler, which cannot broadcast through the server that owns it.
-    let (power_off, powered_off) = std::sync::mpsc::channel::<ShutdownReason>();
+    let (power_off, powered_off) = std::sync::mpsc::sync_channel::<ShutdownReason>(4);
+    let _ = machine.power_off.set(power_off.clone());
     let capabilities = if script.capabilities.snapshots {
         vec![Capability::Snapshots]
     } else {
@@ -1312,13 +1411,30 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
     let mut late_exec = None;
+    // On a UART the agent speaks first, with a NUL (`AgentHandle`'s
+    // `Greeting::GuestFirst`). A played guest can have one.
+    if machine.guest.is_some() && !machine.agent_down() && tx.write_all(&[0]).await.is_err() {
+        return;
+    }
+    // The commands of a played guest that wait for the end of their input.
+    let mut commands = std::collections::HashMap::<u32, (Vec<String>, Vec<u8>)>::new();
     loop {
         let n = match rx.read(&mut buf).await {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
         dec.push(&buf[..n]);
-        while let Some(Frame { kind, payload, .. }) = dec.next_frame() {
+        while let Some(Frame {
+            kind,
+            payload,
+            channel,
+        }) = dec.next_frame()
+        {
+            if kind == FrameKind::Data
+                && let Some((_, stdin)) = commands.get_mut(&channel)
+            {
+                stdin.extend_from_slice(&payload);
+            }
             if kind != FrameKind::Ctrl {
                 continue;
             }
@@ -1355,6 +1471,10 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                     if machine.agent_journal {
                         machine.note(format!("agent exec {}", argv.join(" ")));
                     }
+                    if machine.guest.is_some() {
+                        commands.insert(id, (argv, Vec::new()));
+                        continue;
+                    }
                     if machine.agent_first_exec_late.swap(false, Ordering::Relaxed) {
                         late_exec = Some(id);
                         continue;
@@ -1367,6 +1487,24 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                         id,
                         code: i32::from(fails),
                     }
+                }
+                HostMsg::Eof { id } if commands.contains_key(&id) => {
+                    let (argv, stdin) = commands.remove(&id).expect("a waiting command");
+                    let Some(Played(guest)) = &machine.guest else {
+                        continue;
+                    };
+                    let Some((code, output)) = guest.exec(&argv, &stdin) else {
+                        continue;
+                    };
+                    if let Some(gap) = guest.resets_after(&argv) {
+                        machine.clone().reset_itself(gap);
+                    }
+                    let output =
+                        vmlab_agent_proto::encode_frame(FrameKind::Data, id, output.as_bytes());
+                    if tx.write_all(&output).await.is_err() {
+                        return;
+                    }
+                    AgentMsg::Exited { id, code }
                 }
                 HostMsg::Eof { id } if late_exec == Some(id) => {
                     machine.note("agent late exec stdin closed".into());

@@ -17,6 +17,7 @@
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::sync::Arc;
 
 pub mod ops;
 pub mod qcow2;
@@ -142,6 +143,53 @@ impl std::fmt::Debug for SyncJob {
     }
 }
 
+type SyncFile = dyn Fn(&File) -> std::io::Result<()> + Send + Sync;
+
+/// How the syncs of an open image are made: those of a flush, and those
+/// that an image makes by itself to keep its metadata in order.
+#[derive(Clone)]
+pub struct Syncs {
+    host: Arc<SyncFile>,
+    skipped: bool,
+}
+
+impl Default for Syncs {
+    /// Data and length are on the storage of the host when a sync ends
+    /// (`fdatasync`, as QEMU syncs an image).
+    fn default() -> Self {
+        Self::by(|file| file.sync_data())
+    }
+}
+
+impl Syncs {
+    /// `host` makes each sync, for a test that holds or counts them.
+    pub fn by(host: impl Fn(&File) -> std::io::Result<()> + Send + Sync + 'static) -> Self {
+        Self {
+            host: Arc::new(host),
+            skipped: false,
+        }
+    }
+
+    /// No sync is made while the image is open: a write is over when the
+    /// kernel of the host has it. A crash of the host can then leave an
+    /// image that nothing can use. Only for an image whose maker syncs it
+    /// after it is closed and throws it away on any failure (phase
+    /// macos-m1, TB7).
+    pub fn left_to_the_maker(self) -> Self {
+        Self {
+            skipped: true,
+            ..self
+        }
+    }
+
+    fn run(&self, file: &File) -> std::io::Result<()> {
+        match self.skipped {
+            true => Ok(()),
+            false => (self.host)(file),
+        }
+    }
+}
+
 /// Writes to an image beside its owner ([`DiskImage::writer`]).
 pub struct ImageWriter(Box<WriteAt>);
 
@@ -264,8 +312,26 @@ pub trait DiskImage: Send {
 
 /// Open an image, following its backing chain.
 pub fn open(path: &Path, format: Format, read_only: bool) -> Result<Box<dyn DiskImage>> {
+    open_with(path, format, read_only, Syncs::default())
+}
+
+/// [`open`], with the syncs of the image made by `syncs`.
+pub fn open_with(
+    path: &Path,
+    format: Format,
+    read_only: bool,
+    syncs: Syncs,
+) -> Result<Box<dyn DiskImage>> {
     match format {
-        Format::Raw => Ok(Box::new(raw::RawImage::open(path, read_only)?)),
-        Format::Qcow2 => Ok(Box::new(qcow2::Qcow2Image::open(path, read_only)?)),
+        Format::Raw => {
+            let mut image = raw::RawImage::open(path, read_only)?;
+            image.syncs = syncs;
+            Ok(Box::new(image))
+        }
+        Format::Qcow2 => {
+            let mut image = qcow2::Qcow2Image::open(path, read_only)?;
+            image.syncs = syncs;
+            Ok(Box::new(image))
+        }
     }
 }

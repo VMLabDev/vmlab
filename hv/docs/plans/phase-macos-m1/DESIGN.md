@@ -844,8 +844,8 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   breaks TB9, a `provision`, a `playbook` or a `nic` without a `login`, a
   `variant`, a layered source, and a `version` that names no release that
   the build knows (card #3274). A clone inherits no `gpu {}`.
-  *The build of a template with a `login` is refused until TS4 to TS7 of
-  "The finished template" are built: nothing boots its build VM yet.*
+  A template with a `login` boots its build VM with the GPU (TS4 to TS7 of
+  "The finished template", card #3275).
 - **A8. Speed.** Three facts and one unknown.
   - The emulator ran a Debian boot at 279 million instructions per second
     (`3e:` J9), and Linux on this machine reached its shell after 12.6
@@ -2658,7 +2658,7 @@ for the boot of the build VM, which TS4 to TS7 bring):
 **The new text of PRD §22.9, "macOS on the M1"**, in place of the
 sentence "The composed disk is the template's disk; no build VM boots." and of
 the part "a `gpu {}` on a macOS template" of the list of refusals (card
-#3274 wrote what holds without the boots; the rest comes with TS4 to TS7):
+#3274 wrote what holds without the boots, and card #3275 the rest):
 
 > Without a `login` the composed disk is the template's disk and no build VM
 > boots. With one `login` and `gpu { mode = "agx" }` the build boots the
@@ -2730,7 +2730,7 @@ steps).
 
 | Event | How the build sees it | What it does |
 |---|---|---|
-| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
+| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv. As built it is the reset: vmlab gives the kernel no `serial=3`, so the console is empty (`reports/card-3275.md`). In B3 a step may restart the guest, so a reset counts as a panic when vmlab did not ask for it and no step waited for it with `wait_rebooted` | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
 | the guest hangs | no end after 3,000 s of a boot, the limit of the script | as a panic |
 | the agent is silent for minutes (F2 of `card-3059.md`) | a single `exec` ends with no answer | asks again until the limit of the boot. Silence alone is no failure |
 | `vmlab template stop` | the cancel token, which each wait listens to | ends the VM by force, removes the work folder, installs nothing |
@@ -2757,6 +2757,21 @@ guest there, which is text of Apple's kernel (C2).
   setting of the guest, and no clone or lab VM can ask for it. The lab of
   #3059 worked in this way with a preloaded library. The step is separate
   (TS7): without it the build works, with more tries on a slow disk.
+  **It reverses the choice of card #3047 for the boots of a build** (the
+  leader's decision, N1 of review #3171). #3047 decided that no flush is
+  answered before its sync ends, because the guest and the user rely on that
+  answer: after a crash of the host the disk holds what was flushed. Nobody
+  relies on it in a build. The disk of a build boot is an overlay that the
+  build throws away when the boot, the host or the real sync fails, and a new
+  build starts from the restore image. Each other machine keeps the choice of
+  #3047. As built (card #3275): the field `synced_by_maker` of a disk in the
+  machine description, which only `macos_setup.rs` sets, makes
+  `vmlab_disk::Syncs` skip each sync of the open image. These are the
+  guest's flushes and also the syncs that qcow2 makes by itself when it
+  evicts a table. The build opens the disk before the boot and calls
+  `fsync` on that file after it, so that it also gets an error of the time
+  between. A failed sync ends the build with its error and without a new
+  try.
 - **The keyboard window (F3 of `card-3059.md`).** B2.3 answers it with keys,
   as `warm` does. A login from the disk does not show it again (boot b2
   there). A login without this answer does not count.
@@ -2870,8 +2885,9 @@ then TS9. The first two parts need no boot of 27.3.1, so they can start as
 soon as #3264, #3258 and #3259 are in `next`. Only TS9 waits for #3262.
 
 `hv/scripts/macos-m1-base.py` stays for the test disks of the cards. Its
-steps and those of the module are then two copies. TS5 takes the scripts
-that run in the guest out of the Python file into files that both read.
+steps and those of the module are then two copies. The scripts that run in
+the guest are files in `src/template/macos_setup/guest`, which both read
+(TS5, card #3275).
 
 ### 7. The version
 
@@ -2983,7 +2999,7 @@ host {
 | TU2 | the display coprocessor of 27.3.1 (G1462) and the login window | #3267, #3260 | the times of B2.1 |
 | TU3 | the GPU driver of 27.3.1 | #3261 | without it there is no first login |
 | TU4 | the steps for the account and the first login on 27.3.1: the form of the hash that `dsimport` takes, the flags of the setup assistant, other windows after the login, the keys of B2.3, the process list of B1.2 | #3262 | each difference is a row for the release in the module, and 13.5 keeps its own |
-| TU5 | the account in the same boot as the settling | #3172 | two boots or three |
+| TU5 | the account in the same boot as the settling. Answered for 13.5: it works, at the first try (`reports/card-3275.md`) | #3172 | two boots or three |
 | TU6 | the time, the memory and the disk space of a build of 27.3.1 | #3262, #3172 | the numbers of section 4 |
 | TU7 | 27.3.1 without `pmp_clpc_name` | #3262, #3172 | the warning of TB11 |
 | TU8 | G1003, a panic while a program animates. Its cause is not known. B1 and B2 start no such program | a card of its own | the new try is the only answer |

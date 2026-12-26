@@ -638,6 +638,7 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
         format: vmlab_hv_proto::machine::DiskFormat::Raw,
         read_only: true,
         vmstate: false,
+        synced_by_maker: false,
     };
     let mut optical = good.clone();
     optical.ahci_pci = Some(at(2));

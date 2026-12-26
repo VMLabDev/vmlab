@@ -2778,6 +2778,7 @@ mod tests {
             format: DiskFormat::Raw,
             read_only: false,
             vmstate: false,
+            synced_by_maker: false,
         });
         assert!(
             validate(&machine)
@@ -2818,6 +2819,7 @@ mod tests {
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         });
         validate(&machine).unwrap();
         machine.disks[0].cdrom = false;
@@ -3022,6 +3024,7 @@ mod tests {
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         }];
         // The kernel is not a bzImage, so the failure names the kernel
         // before the missing device models are reached.
