@@ -1361,7 +1361,13 @@ fn a_slice_ends_at_a_whole_block_but_at_the_exact_count_that_a_watch_asks_for() 
     }
     let memory = ram();
     // Four times `add x0, x0, #1`, then `b` back: a block of five.
-    let program = [0x9100_0400, 0x9100_0400, 0x9100_0400, 0x9100_0400, 0x17ff_fffc];
+    let program = [
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x17ff_fffc,
+    ];
     memory
         .write_slice(&asm::bytes(&program), GuestAddress(CODE))
         .unwrap();
