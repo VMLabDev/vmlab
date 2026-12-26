@@ -2254,10 +2254,10 @@ fn ethernet_nic(desc: &MachineDescription) -> Option<&Nic> {
 /// Under a macOS kernel collection it says what the port holds (phase
 /// macos-m1, MC7d): the USB network adapter of the description or, on
 /// port 0, the hub of the USB keyboard, the tablet and the sound device.
-/// The type C driver of macOS takes a connection that the controller reports as a USB
-/// device to wait for, and gives the wait up 10 seconds later when none
-/// arrives at a root port. A real controller reports no plug for an empty
-/// port.
+/// The type C driver of macOS takes a connection that the controller
+/// reports as a USB device to wait for, and gives the wait up 10 seconds
+/// later when none arrives at a root port. A real controller reports no
+/// plug for an empty port.
 fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
     if !matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
         return true;
