@@ -230,7 +230,7 @@ impl DeviceMemory for Paged {
                 (e >> 32) as u32
             });
         }
-        if (ZERO..ZERO + 8).contains(&a) {
+        if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
         }
         self.words.get(&a).copied()
@@ -508,6 +508,22 @@ fn the_one_thread_loop_of_non_resident_buffer_copy_src_stops_at_its_budget_of_st
     }
 }
 
+/// Card #3221: the module that resumes the threads which the one with
+/// `bindings` saved, whose records are the same `record` bytes. `name` names
+/// the file for the validator, and no other test uses it.
+fn way_back(program: &Program, bindings: &Bindings, record: u32, name: &str) -> Vec<u32> {
+    let bindings = Bindings {
+        resumes: true,
+        ..bindings.clone()
+    };
+    let t = translate(program, Stage::Kernel, &bindings).unwrap();
+    assert_eq!(t.interface.resume_bytes, record);
+    if let Some(r) = spirv_val(&t.spirv, &format!("{name}-back")) {
+        r.unwrap();
+    }
+    t.spirv
+}
+
 /// #1912: a thread past its budget of steps saves itself at the end of a
 /// pass and goes on in the next submission. The corpus's `loop` kernel
 /// (thread `x` makes `(x & 15) + 1` passes) runs on the executor as the
@@ -536,6 +552,7 @@ fn a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission() {
     if let Some(r) = spirv_val(&t.spirv, "resume") {
         r.unwrap();
     }
+    let back = way_back(&program, &bindings, record, "resume");
     let mut flat = Flat(buffers());
     exec::dispatch(
         &words(p["spirv"].as_str().unwrap()),
@@ -577,7 +594,8 @@ fn a_one_thread_loop_past_its_budget_goes_on_in_the_next_submission() {
                 resume,
                 0,
             ]);
-            exec::dispatch(&t.spirv, &grid, &[], &constants, &mut paged).unwrap();
+            let module = if resume == 0 { &t.spirv } else { &back };
+            exec::dispatch(module, &grid, &[], &constants, &mut paged).unwrap();
             submissions += 1;
             assert_eq!(paged.words[&STATUS], 0, "budget {budget}: refused");
             if paged.words[&(STATUS + 4)] == 0 {
@@ -633,6 +651,7 @@ fn a_kernel_that_saves_its_threads_at_every_pass_computes_the_same() {
             continue;
         }
         saving += 1;
+        let back = way_back(&program_of(&p), &bindings, record, name);
         let global = global(p["glsl"].as_str().unwrap());
         let grid = Grid {
             groups: [0, 1, 2].map(|c| global[c].div_ceil(local[c])),
@@ -658,7 +677,8 @@ fn a_kernel_that_saves_its_threads_at_every_pass_computes_the_same() {
             let mut constants = push(global);
             let resume = u32::from(submissions > 0);
             constants[10..18].copy_from_slice(&[0, 0, STATUS as u32, 0, SAVE as u32, 0, resume, 0]);
-            exec::dispatch(&t.spirv, &grid, &[], &constants, &mut paged).unwrap();
+            let module = if resume == 0 { &t.spirv } else { &back };
+            exec::dispatch(module, &grid, &[], &constants, &mut paged).unwrap();
             submissions += 1;
             assert_eq!(paged.words[&STATUS], 0, "{name}: refused");
             if paged.words[&(STATUS + 4)] == 0 {

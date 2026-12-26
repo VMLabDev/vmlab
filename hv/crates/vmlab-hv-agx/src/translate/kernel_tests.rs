@@ -78,7 +78,7 @@ impl DeviceMemory for Memory {
                 (e >> 32) as u32
             });
         }
-        if (ZERO..ZERO + 8).contains(&a) {
+        if (ZERO..ZERO + 16).contains(&a) {
             return Some(0);
         }
         self.page.get(&a).copied()
@@ -350,11 +350,17 @@ fn each_store_by_address_marks_the_page_that_it_writes() {
     const NEXT_PAGE: u64 = 0x6000_0000;
     let second = TABLE_TOP + TABLE_HEAD + TABLE_SECOND;
     let word = MARKS + TABLE_SECOND / 8;
+    // Of `r0_r1_r2_r3`, 16 bytes a thread, which cross into the next page
+    // where the first thread is 24 bytes before it.
+    let mut four = access(true, 4, 0b1111, 0, 4, Index::Register(0));
+    four[5] |= 2 << 2; // lsl 2
     for (what, store, size) in [
         ("32 bits", STORE, 4),
         ("16 bits", store_of(2), 2),
         ("8 bits", store_of(1), 1),
         ("an atomic", ATOMIC, 4),
+        ("four words", four, 16),
+        ("four words, one access across the pages", four, 12),
     ] {
         for (first, next_maps, want) in [
             (0, true, 0b01),
@@ -388,6 +394,241 @@ fn each_store_by_address_marks_the_page_that_it_writes() {
             }
         }
     }
+}
+
+/// The index of an [`access`].
+#[derive(Clone, Copy)]
+enum Index {
+    Zero,
+    /// A 32-bit register, sign-extended.
+    Register(u8),
+}
+
+/// A `load` or `store` of the elements of `mask`, of `size` bytes, with the
+/// registers from half `value` and the 64-bit base at half `base`.
+fn access(store: bool, size: u64, mask: u8, value: u8, base: u8, index: Index) -> [u8; 8] {
+    let mut bytes = if size == 4 { STORE } else { store_of(size) };
+    if !store {
+        bytes[0] &= !0x40;
+    }
+    bytes[1] = (bytes[1] & 0x03) | (value << 2);
+    bytes[2] = base & 0x0f;
+    bytes[4] = (base >> 4) << 4;
+    match index {
+        Index::Zero => bytes[3] |= 1,
+        Index::Register(r) => bytes[2] |= (2 * r) << 4,
+    }
+    bytes[6] = (bytes[6] & 0x0d) | (u8::from(size == 4) << 1) | (mask << 4);
+    let ins = crate::isa::decode_one(&bytes, 0).unwrap();
+    let (values, address) = if store {
+        (ins.srcs[0], ins.srcs[1])
+    } else {
+        (ins.dests[0], ins.srcs[0])
+    };
+    assert_eq!(values.value, i64::from(value), "{}", ins.disasm(0));
+    assert_eq!(address.value, i64::from(base), "{}", ins.disasm(0));
+    assert_eq!(u32::from(values.count), mask.count_ones());
+    bytes
+}
+
+/// The GPU addresses of two pages that a copy reads and of two that it
+/// writes, one behind the other, and their places on the device, which are
+/// not.
+const COPY_FROM: u64 = OUT;
+const COPY_TO: u64 = OUT + 2 * PAGE;
+const COPY_PAGES: [u64; 4] = [0x5000_0000, 0x7000_0000, 0x6000_0000, 0x4000_0000];
+
+/// What byte `at` of the four pages holds before the copy.
+fn copy_byte(at: u64) -> u8 {
+    (at * 7 + at / 251 + 1) as u8
+}
+
+/// The memory of a copy, of its four pages the ones in `mapped`, and the
+/// words of the address table that were read.
+struct CopyMemory {
+    memory: Memory,
+    looked_up: std::cell::Cell<usize>,
+}
+
+impl CopyMemory {
+    fn new(mapped: [bool; 4]) -> CopyMemory {
+        let mut memory = Memory::new(true);
+        memory.page.clear();
+        for (n, device) in COPY_PAGES.into_iter().enumerate() {
+            let entry = TABLE_TOP + ((OUT >> 14) & (TABLE_SECOND - 1)) + n as u64;
+            memory.table[entry as usize] = if mapped[n] { device } else { 0 };
+            if mapped[n] {
+                memory.page.extend((0..PAGE / 4).map(|w| {
+                    let at = n as u64 * PAGE + 4 * w;
+                    let bytes = std::array::from_fn(|b| copy_byte(at + b as u64));
+                    (device + 4 * w, u32::from_le_bytes(bytes))
+                }));
+            }
+        }
+        CopyMemory {
+            memory,
+            looked_up: Default::default(),
+        }
+    }
+
+    /// The bytes of the pages that map, by their place in the four.
+    fn bytes(&self) -> Vec<Option<u8>> {
+        let words = (0..4 * PAGE / 4).map(|w| {
+            let device = COPY_PAGES[(4 * w / PAGE) as usize] + 4 * w % PAGE;
+            self.memory.page.get(&device).copied()
+        });
+        words
+            .flat_map(|w| match w {
+                Some(w) => w.to_le_bytes().map(Some),
+                None => [None; 4],
+            })
+            .collect()
+    }
+}
+
+impl DeviceMemory for CopyMemory {
+    fn read(&self, a: u64) -> Option<u32> {
+        if (TABLE..TABLE + 8 * self.memory.table.len() as u64).contains(&a) {
+            self.looked_up.set(self.looked_up.get() + 1);
+        }
+        self.memory.read(a)
+    }
+    fn write(&mut self, a: u64, v: u32) -> bool {
+        self.memory.write(a, v)
+    }
+}
+
+/// Run `code` in one thread, which reads the bases in `r2_r3` and `r8_r9`.
+fn run_copy(code: &[u8], from: u64, to: u64, memory: &mut CopyMemory) {
+    let parts = [
+        &ldimm(2, from as u32)[..],
+        &ldimm(3, (from >> 32) as u32),
+        &ldimm(8, to as u32),
+        &ldimm(9, (to >> 32) as u32),
+        code,
+        &STOP,
+    ];
+    let program = from_parts(&parts.concat(), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings([1; 3])).unwrap();
+    let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
+    push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
+    push[4..10].copy_from_slice(&[1, 0, 1, 0, 1, 0]);
+    push[10..12].copy_from_slice(&[u32::MAX; 2]);
+    let grid = Grid {
+        groups: [1; 3],
+        local: [1; 3],
+        limit: None,
+    };
+    exec::dispatch(&t.spirv, &grid, &[], &push, memory).unwrap();
+}
+
+/// The four pages after elements `mask` of `size` bytes were copied from
+/// place `from` to place `to`: a byte of a page that does not map reads 0,
+/// and an element is written only where its page maps and its address is a
+/// multiple of its size.
+fn copied(bytes: &mut [Option<u8>], from: u64, to: u64, size: u64, mask: u8) {
+    let elements: Vec<_> = (0..4)
+        .filter(|c| mask & (1 << c) != 0)
+        .map(|c| (c * size, (0..size).map(move |b| from + c * size + b)))
+        .map(|(at, places)| {
+            let v: Vec<u8> = places.map(|p| bytes[p as usize].unwrap_or(0)).collect();
+            (to + at, v)
+        })
+        .collect();
+    for (at, v) in elements {
+        if at.is_multiple_of(size) && bytes[at as usize].is_some() {
+            for (b, v) in v.into_iter().enumerate() {
+                bytes[at as usize + b] = Some(v);
+            }
+        }
+    }
+}
+
+/// Card #3221 (G1302): the components of a load or a store go through one
+/// look-up of the address where they lie in one page, and each through its
+/// own page where they do not. Every place around the end of a page, for the
+/// load and for the store, with both pages mapped or one of them.
+#[test]
+fn an_access_across_the_end_of_a_page_reads_and_writes_both_pages() {
+    let middle = PAGE / 2;
+    for size in [1u64, 2, 4] {
+        for mask in [0b0001u8, 0b0011, 0b0111, 0b1111, 0b0101] {
+            let code = [
+                access(false, size, mask, 8, 4, Index::Zero),
+                access(true, size, mask, 8, 16, Index::Zero),
+            ]
+            .concat();
+            for place in PAGE - 17..=PAGE + 1 {
+                for (from, to) in [(place, middle), (middle, place)] {
+                    for maps in [[true, true], [true, false], [false, true]] {
+                        let mapped = [maps[0], maps[1], maps[0], maps[1]];
+                        let mut m = CopyMemory::new(mapped);
+                        let mut want = m.bytes();
+                        copied(&mut want, from, 2 * PAGE + to, size, mask);
+                        run_copy(&code, COPY_FROM + from, COPY_TO + to, &mut m);
+                        assert!(
+                            m.bytes() == want,
+                            "size {size}, mask {mask:#b}, from {from:#x} to {to:#x}, mapped {maps:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same in a loop, where an access keeps the page that it found last:
+/// 100 elements of 16 bytes, over the end of the page of both sides, at
+/// places that are a multiple of 16, of 4 only, and of 2 only.
+#[test]
+fn a_loop_that_copies_across_the_end_of_a_page_copies_every_element() {
+    let mut load = access(false, 4, 0b1111, 8, 4, Index::Register(1));
+    let mut store = access(true, 4, 0b1111, 8, 16, Index::Register(1));
+    for a in [&mut load, &mut store] {
+        a[5] |= 2 << 2; // lsl 2
+    }
+    let mut back = LOOP_101[10].to_vec();
+    let body = LOOP_101[1].len() + LOOP_101[2].len() + load.len() + store.len();
+    back[2..].copy_from_slice(&(-(body as i32)).to_le_bytes());
+    let code = [
+        LOOP_101[0],
+        LOOP_101[1],
+        LOOP_101[2],
+        &load,
+        &store,
+        &back,
+        LOOP_101[11],
+    ]
+    .concat();
+    for (from, to) in [(0, 0), (4, 8), (12, 0), (0, 4), (2, 0), (0, 2)] {
+        let (from, to) = (PAGE - 800 + from, PAGE - 800 + to);
+        for second in [true, false] {
+            let mut m = CopyMemory::new([true, second, true, true]);
+            let mut want = m.bytes();
+            for pass in 1..=100 {
+                let (from, to) = (from + 16 * pass, 2 * PAGE + to + 16 * pass);
+                copied(&mut want, from, to, 4, 0b1111);
+            }
+            run_copy(&code, COPY_FROM + from, COPY_TO + to, &mut m);
+            assert!(m.bytes() == want, "from {from:#x} to {to:#x}, {second}");
+        }
+    }
+}
+
+#[test]
+fn the_components_of_an_access_in_one_page_share_a_look_up() {
+    let words = |mask: u8, from: u64| {
+        let code = access(false, 4, mask, 8, 4, Index::Zero);
+        let mut m = CopyMemory::new([true; 4]);
+        run_copy(&code, COPY_FROM + from, COPY_TO, &mut m);
+        m.looked_up.get()
+    };
+    // An entry of each of the two levels, of two words.
+    assert_eq!(words(0b0001, 0), 4);
+    assert_eq!(words(0b1111, 0), 4);
+    assert_eq!(words(0b1111, PAGE - 16), 4);
+    // Across the end of the page: five words, each by itself.
+    assert_eq!(words(0b1111, PAGE - 8), 20);
 }
 
 #[test]

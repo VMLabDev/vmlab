@@ -395,6 +395,10 @@ pub struct Bindings {
     /// words that the address table names ([`TABLE_MARKS`]), so that the
     /// renderer knows which pages the module wrote.
     pub mark_writes: bool,
+    /// Card #3221: the module of a submission that resumes the threads that
+    /// the one before it saved (`resume.rs`). The module of a launch's first
+    /// submission can save its threads and has no way back into a loop.
+    pub resumes: bool,
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
@@ -664,7 +668,7 @@ pub struct Interface {
     /// the host's `geometryShader`.
     pub primitive_id: bool,
     /// The bytes of push constants a module that reads guest memory takes:
-    /// the address table's device address and that of eight zero bytes
+    /// the address table's device address and that of sixteen zero bytes
     /// ([`PUSH_TABLE`], [`PUSH_ZERO`]); 0 for one that reads none. A kernel
     /// always takes [`KERNEL_PUSH_BYTES`]: the two and its global size
     /// ([`PUSH_GLOBAL`]).
