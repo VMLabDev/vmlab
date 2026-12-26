@@ -1,5 +1,5 @@
-// The lines of examples/macos-m1 on Linux guests. `@LINES@` is replaced by
-// what that file has between its `apple-servers` anchors.
+// The lines of examples/macos-m1 on Linux guests. The scenario puts what that
+// file has between its `apple-servers` anchors at the two marks below.
 import <vmlab.wcl>
 
 lab "e2e-example-macos-lines" {
