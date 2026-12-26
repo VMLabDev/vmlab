@@ -4,6 +4,11 @@
 //! `dart-sio`, on AIC line 626. No machine of vmlab has it yet: step B3
 //! places it.
 //!
+//! This is the first `reg` range of the node. In the tree of macOS the node
+//! has a second one of 8 bytes, which no public source describes. It is not
+//! modelled, and the clock check of the driver of macOS still fails
+//! (`reports/card-3283.md` of that phase).
+//!
 //! Sources, read for facts, nothing copied: Linux's `apple-admac.c` and the
 //! node `dma-controller@238200000` of `t8103.dtsi` (Asahi Linux), m1n1's
 //! `proxyclient/m1n1/hw/admac.py`.
