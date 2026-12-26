@@ -38,6 +38,8 @@ vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 # cannot be compiled apart from its renderer.
 vmlab-hv-devices = { path = "../hv/crates/vmlab-hv-devices" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
+# `apple_aea` calls its body through the crate, which `vmlab` links.
+vmlab-hv-firmware = { path = "../hv/crates/vmlab-hv-firmware", default-features = false }
 # The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
 # compiled by their paths from `vmlab-hv-devices`, which links virglrenderer;
 # these are what they use.
@@ -180,6 +182,13 @@ bench = false
 [[bin]]
 name = "apple_udif"
 path = "fuzz_targets/apple_udif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_aea"
+path = "fuzz_targets/apple_aea.rs"
 test = false
 doc = false
 bench = false

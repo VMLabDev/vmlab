@@ -25,9 +25,12 @@
 //! come from Apple's published "Apple File System Reference" alone.
 //!
 //! The reader of UDIF disk images (`udif`, card MC12-u) gives the composer
-//! the GPT disk inside the restore image's `OS` member (MU18).
+//! the GPT disk inside the restore image's `OS` member (MU18). The reader of
+//! Apple Encrypted Archives (`aea`, card #3259) gives it the images of a
+//! later restore image, which are encrypted.
 
 pub mod adt;
+pub mod aea;
 pub mod apfs;
 pub mod boot_args;
 pub mod boot_set;

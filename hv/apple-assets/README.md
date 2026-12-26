@@ -18,8 +18,9 @@ this README, `MANIFEST.toml` and `.gitignore`.
   the guest bundle and a release build read nothing from this directory.
 
 vmlab reads what it needs from here at template build or at boot, into the
-lab's `.vmlab` cache, never into the checkout. Nothing vmlab writes lands in
-this directory.
+lab's `.vmlab` cache, never into the checkout. vmlab writes one thing into
+this directory: the keys of the encrypted images of a restore image, in the
+folder `keys` beside it (below).
 
 ## The manifest
 
@@ -29,7 +30,19 @@ relative to this directory), the `stage` that reads it, its `size`,
 `sha256` and `sha1` as facts once they are known, and the `url` the fetch
 recipe downloads it from.
 
-The version is 13.5 (MD1). A later version is a new entry.
+The version is 13.5 (MD1). A later version is a new entry: the restore image
+of 27.3.1 is `restore-image-27.3.1`, and each recipe below takes it by that
+name. No template build takes it yet.
+
+## The keys of encrypted images
+
+The system image and the OS cryptex in the restore image of 27.3.1 are Apple
+Encrypted Archives. The disk composer (`src/template/archive_key.rs`) makes one
+HTTPS request to Apple's public key server for the key of each, follows its
+redirect to a download server of Apple, with no account
+and nothing about the machine, and keeps the key in `keys` beside the restore
+image (the folder has the mode 700, a key 600). A later build reads it from
+there. A key is an Apple file under rule C2: it never leaves this directory.
 
 ## Fetching the files
 
