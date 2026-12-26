@@ -43,26 +43,28 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
-use vmlab_hv_firmware::apple::apfs::Window;
+use super::{archive_key, build_manifest};
+use vmlab_hv_firmware::apple::aea::{self, Aea};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
+use vmlab_hv_firmware::apple::apfs::{Source, Window};
 
 /// One file of the macOS boot set, as the restore image of the manifest
 /// holds it, and the name it is sealed under beside the template's disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BootFile {
+pub struct BootFile<'a> {
     /// The key of the build identity that selects it.
-    pub key: &'static str,
+    pub key: &'a str,
     /// Its path in the restore image.
-    pub member: &'static str,
+    pub member: &'a str,
     /// The name it is sealed under in the version directory.
-    pub file: &'static str,
+    pub file: &'a str,
     /// Its size in bytes, as card MC2 measured it.
     pub size: u64,
     /// Its SHA-256, as card MC2 measured it.
-    pub sha256: &'static str,
+    pub sha256: &'a str,
 }
 
 /// The key of the SEP firmware in a build identity and in [`BOOT_SET`].
@@ -71,7 +73,7 @@ pub const SEP_KEY: &str = "SEP";
 /// The boot set of macOS 13.5 (22G74) for the J274 (`j274ap`), from the
 /// table "The boot set" of `MC2-REPORT.md` (card #1726): names, sizes and
 /// digests, facts of the user's file and none of its content.
-pub const BOOT_SET: [BootFile; 4] = [
+pub const BOOT_SET: [BootFile<'static>; 4] = [
     BootFile {
         key: "KernelCache",
         member: "kernelcache.release.mac13g",
@@ -100,6 +102,18 @@ pub const BOOT_SET: [BootFile; 4] = [
         size: 6_179_054,
         sha256: "021bea9c01646b2ffb17c910a4fda886a585d8c9a086a20405d7089f1e5a9acb",
     },
+];
+
+/// The device class of the J274 in the build identities of a restore image.
+pub const DEVICE_CLASS: &str = "j274ap";
+
+/// The two monitors that a later kernel needs beside the files of
+/// [`BOOT_SET`], each by its key in a build identity and the name it is
+/// taken out under: the page table monitor and the trusted execution
+/// monitor (card #3258). A version without them, as 13.5, has neither key.
+pub const MONITORS: [(&str, &str); 2] = [
+    ("Ap,SecurePageTableMonitor", "macos-sptm.im4p"),
+    ("Ap,TrustedExecutionMonitor", "macos-txm.im4p"),
 ];
 
 /// The macOS boot set a version directory carries: the paths that the boot
@@ -476,6 +490,77 @@ pub fn extract_boot_set(ipsw: &Path, set: &[BootFile], dest: &Path) -> Result<()
     Ok(())
 }
 
+/// Take the boot set of the board `device_class` out of the restore image
+/// `ipsw` into `dest`, each file under its sealed name, as the image's own
+/// build manifest selects it (card #3258): the four files of [`BOOT_SET`]
+/// by their keys, and the [`MONITORS`] where the version has them. Each is
+/// checked by the SHA-384 that the build manifest records, so no fact of
+/// the files is in the repository. A file that the image lacks, or that
+/// differs, is refused by its key and path. Returns the sealed name, the
+/// path in the image and the size of each file.
+pub fn extract_manifest_boot_set(
+    ipsw: &Path,
+    device_class: &str,
+    dest: &Path,
+) -> Result<Vec<(&'static str, String, u64)>> {
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?.with_context(|| {
+        format!(
+            "{} is not a zip archive, as a restore image is",
+            ipsw.display()
+        )
+    })?;
+    let found = members(&dir)?;
+    std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    let m = found
+        .iter()
+        .find(|m| m.name == build_manifest::MEMBER)
+        .with_context(|| format!("the restore image has no {}", build_manifest::MEMBER))?;
+    ensure!(
+        m.size <= build_manifest::MAX,
+        "{} has {} bytes, more than {}",
+        build_manifest::MEMBER,
+        m.size,
+        build_manifest::MAX
+    );
+    let to = dest.join(build_manifest::MEMBER);
+    extract(&mut file, m, &to)?;
+    let xml = std::fs::read_to_string(&to).with_context(|| format!("reading {}", to.display()))?;
+    std::fs::remove_file(&to).ok();
+    let board = build_manifest::Board::read(&xml, device_class)?;
+    let wanted = BOOT_SET
+        .iter()
+        .map(|f| (f.key, f.file))
+        .chain(MONITORS.into_iter().filter(|(key, _)| board.has(key)));
+    let mut taken = Vec::new();
+    for (key, name) in wanted {
+        let want = board.file(key)?;
+        let m = found
+            .iter()
+            .find(|m| m.name == want.member)
+            .with_context(|| {
+                format!(
+                    "the restore image has no {} ({key}), which {device_class} boots",
+                    want.member
+                )
+            })?;
+        let to = dest.join(name);
+        extract(&mut file, m, &to)?;
+        let mut hasher = Sha384::new();
+        crate::hashing::feed(File::open(&to)?, &mut hasher)?;
+        ensure!(
+            hasher.finalize().as_slice() == want.digest,
+            "the restore image's {} ({key}) is not the file that its build manifest names: the \
+             SHA-384 differs",
+            want.member
+        );
+        taken.push((name, want.member.clone(), m.size));
+    }
+    Ok(taken)
+}
+
 /// The restore image a macOS template definition names: a local path,
 /// relative to the template root. Validation refuses every other source.
 pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) -> Result<PathBuf> {
@@ -543,12 +628,15 @@ pub const DEFAULT_DISK: u64 = 40 << 30;
 /// The macOS version a disk is composed of (card MC12r): 13.5, the
 /// default, from the restore image of the manifest; 13.7.8 from an install
 /// folder ([`InstallFolder`]), since Apple publishes no restore image of
-/// it and the trace of the real SEP (MC12h) is of it.
+/// it and the trace of the real SEP (MC12h) is of it; 27.3.1 from its own
+/// restore image (card #3258), whose system images are encrypted
+/// ([`prepare_by_manifest`], card #3259).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Version {
     #[default]
     V13_5,
     V13_7_8,
+    V27_3_1,
 }
 
 /// The environment variable that selects the [`Version`] of the tests that
@@ -557,13 +645,14 @@ pub const VERSION_ENV: &str = "VMLAB_MACOS_VERSION";
 
 impl Version {
     /// Every version, the default first.
-    pub const ALL: [Version; 2] = [Version::V13_5, Version::V13_7_8];
+    pub const ALL: [Version; 3] = [Version::V13_5, Version::V13_7_8, Version::V27_3_1];
 
     /// The version's name, as the selector takes it.
     pub fn name(self) -> &'static str {
         match self {
             Version::V13_5 => "13.5",
             Version::V13_7_8 => "13.7.8",
+            Version::V27_3_1 => "27.3.1",
         }
     }
 
@@ -600,7 +689,17 @@ impl Version {
     /// Whether the version comes from an install folder rather than from
     /// the restore image of the manifest.
     pub fn from_install(self) -> bool {
-        self == Version::V13_7_8
+        self.restore_image().is_none()
+    }
+
+    /// The entry of `hv/apple-assets/MANIFEST.toml` with the restore image
+    /// of the version; `None` for one from an install folder.
+    pub fn restore_image(self) -> Option<&'static str> {
+        match self {
+            Version::V13_5 => Some(apple_assets::RESTORE_IMAGE),
+            Version::V13_7_8 => None,
+            Version::V27_3_1 => Some(apple_assets::RESTORE_IMAGE_27_3_1),
+        }
     }
 }
 
@@ -633,7 +732,7 @@ pub const INSTALL_OS_MEMBER: &str = "os.dmg";
 /// paths of [`BOOT_SET`]. Their sizes and digests are in the folder's list
 /// ([`INSTALL_SUMS`]): no fact of the files is in the repository (Q35 =
 /// O2).
-pub const INSTALL_SET: [BootFile; 4] = {
+pub const INSTALL_SET: [BootFile<'static>; 4] = {
     let mut set = BOOT_SET;
     let mut i = 0;
     while i < set.len() {
@@ -804,7 +903,7 @@ pub fn compose_install(
         &container,
         &root_hash,
         Some(&TakenCryptexes {
-            os: (INSTALL_CRYPTEX, cryptex),
+            os: (INSTALL_CRYPTEX, Box::new(cryptex)),
             rest: Err(
                 "an install folder has no cryptex ticket of the board, so Safari is missing".into(),
             ),
@@ -855,6 +954,7 @@ pub fn prepare_install(
             agent,
             size,
             work,
+            keys: None,
         },
         &disk,
     )?;
@@ -895,7 +995,7 @@ pub struct Composed {
 #[derive(Clone, Copy)]
 pub struct DiskPlan<'a> {
     /// The boot set's table and the directory its files were taken into.
-    pub set: &'a [BootFile],
+    pub set: &'a [BootFile<'a>],
     pub boot_dir: &'a Path,
     /// The member of the image that holds the system volume.
     pub os_member: &'a str,
@@ -908,6 +1008,9 @@ pub struct DiskPlan<'a> {
     pub size: u64,
     /// The work directory, for a deflated `os_member` taken out first.
     pub work: &'a Path,
+    /// The keys of the encrypted images ([`archive_key`]); `None` for an
+    /// image without any, whose encrypted member is then refused.
+    pub keys: Option<archive_key::Keys<'a>>,
 }
 
 /// The boot objects of the Preboot volume: the files of the boot set and
@@ -998,94 +1101,190 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         )
     })?;
     let dir = members(&dir)?;
-    let m = dir
-        .iter()
-        .find(|m| m.name == plan.os_member)
-        .with_context(|| {
-            format!(
-                "the restore image has no {} (OS), which holds the system volume",
-                plan.os_member
-            )
-        })?;
+    let what = "OS, which holds the system volume";
+    let os = MemberImage::take(&mut file, &dir, plan.os_member, what, plan.work)?;
     let name = disk::root_hash_member(plan.os_member);
     let what = "the root hash file of the system volume";
     let bytes = small_member(&mut file, &dir, &name, what, plan.work)?;
     let root_hash = (name, bytes);
-    let taken;
-    let (source, offset, len): (&File, u64, u64) = if m.method == 0 {
-        ensure!(
-            m.compressed == m.size,
-            "{} is stored with {} bytes in the zip and {} in its directory",
-            m.name,
-            m.compressed,
-            m.size
-        );
-        let at = data_offset(&mut file, m)?;
-        (&file, at, m.size)
-    } else {
-        let to = plan.work.join("os.img");
-        extract(&mut file, m, &to)?;
-        taken = File::open(&to).with_context(|| format!("reading {}", to.display()))?;
-        (&taken, 0, m.size)
-    };
-    let image = Window {
-        inner: source,
-        offset,
-        len,
-    };
+    let image = os.open(plan.keys.as_ref())?;
     let container =
-        disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", m.name))?;
-    let taken = match &plan.cryptexes {
-        None => None,
-        Some(members) => {
-            let mut again = File::open(ipsw)
-                .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
-            Some(take_cryptexes(&mut again, &dir, members, plan.work)?)
-        }
-    };
+        disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", os.name))?;
+    let members = plan.cryptexes.as_ref();
+    let images = members
+        .map(|m| CryptexImages::take(&mut file, &dir, m, plan.work))
+        .transpose()?;
+    let taken = members
+        .zip(images.as_ref())
+        .map(|(m, images)| take_cryptexes(&mut file, &dir, m, images, plan))
+        .transpose()?;
     compose_container(&container, &root_hash, taken.as_ref(), plan, out)
+}
+
+/// An image of the restore image as it lies there: a stored member in its
+/// place, a deflated one taken out into a file without a name.
+struct MemberImage {
+    name: String,
+    file: File,
+    offset: u64,
+    len: u64,
+}
+
+impl MemberImage {
+    /// The member `name`, `what` it is for the words. One that the restore
+    /// image lacks is refused by its name.
+    fn take(
+        file: &mut File,
+        dir: &[Member],
+        name: &str,
+        what: &str,
+        work: &Path,
+    ) -> Result<MemberImage> {
+        let m = dir
+            .iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("the restore image has no {name} ({what})"))?;
+        let (file, offset) = if m.method == 0 {
+            ensure!(
+                m.compressed == m.size,
+                "{name} is stored with {} bytes in the zip and {} in its directory",
+                m.compressed,
+                m.size
+            );
+            let at = data_offset(file, m)?;
+            (file.try_clone()?, at)
+        } else {
+            // The file has no name once it is open, so nothing of it stays.
+            let to = work.join("image.part");
+            let taken = extract(file, m, &to)
+                .and_then(|_| File::open(&to).with_context(|| format!("reading {}", to.display())));
+            std::fs::remove_file(&to).ok();
+            (taken?, 0)
+        };
+        Ok(MemberImage {
+            name: name.to_string(),
+            file,
+            offset,
+            len: m.size,
+        })
+    }
+
+    /// The image inside: the member itself, or what an Apple Encrypted
+    /// Archive holds, read through its key of `keys` (card #3259).
+    fn open(&self, keys: Option<&archive_key::Keys<'_>>) -> Result<OpenImage<'_>> {
+        let named = |e: String| anyhow::anyhow!("{}: {e}", self.name);
+        if !aea::is_aea(self).map_err(named)? {
+            return Ok(OpenImage::Plain(self));
+        }
+        let keys = keys.with_context(|| {
+            format!(
+                "{} is encrypted, and the build has no keys for this restore image",
+                self.name
+            )
+        })?;
+        let key = keys.of(&self.name, self)?;
+        let archive = Aea::open(self, &key).map_err(named)?;
+        Ok(OpenImage::Archive(&self.name, Box::new(archive)))
+    }
+}
+
+impl Source for MemberImage {
+    fn size(&self) -> u64 {
+        self.len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::result::Result<(), String> {
+        Window {
+            inner: &self.file,
+            offset: self.offset,
+            len: self.len,
+        }
+        .read_at(offset, buf)
+    }
+}
+
+/// What [`MemberImage::open`] gives.
+enum OpenImage<'a> {
+    Plain(&'a MemberImage),
+    Archive(&'a str, Box<Aea<'a>>),
+}
+
+impl Source for OpenImage<'_> {
+    fn size(&self) -> u64 {
+        match self {
+            OpenImage::Plain(image) => image.size(),
+            OpenImage::Archive(_, archive) => archive.size(),
+        }
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::result::Result<(), String> {
+        match self {
+            OpenImage::Plain(image) => image.read_at(offset, buf),
+            OpenImage::Archive(name, archive) => archive
+                .read_at(offset, buf)
+                .map_err(|e| format!("{name}: {e}")),
+        }
+    }
+}
+
+/// The images of the cryptexes: the App image only where the restore image
+/// has the ticket of the board.
+struct CryptexImages {
+    os: MemberImage,
+    app: Option<MemberImage>,
+}
+
+impl CryptexImages {
+    fn take(
+        file: &mut File,
+        dir: &[Member],
+        members: &CryptexMembers<'_>,
+        work: &Path,
+    ) -> Result<CryptexImages> {
+        let mut image = |name, what| MemberImage::take(file, dir, name, what, work);
+        let os = image(members.os, "the OS cryptex")?;
+        let app = dir
+            .iter()
+            .any(|m| m.name == members.ticket)
+            .then(|| image(members.app, "the App cryptex"))
+            .transpose()?;
+        Ok(CryptexImages { os, app })
+    }
 }
 
 /// The cryptexes as they come out of the user's files.
 struct TakenCryptexes<'a> {
     /// The OS cryptex: its name for the words, and its image.
-    os: (&'a str, File),
+    os: (&'a str, Box<dyn Source + 'a>),
     /// What the form of an install needs beside it, or why it is not there.
-    rest: std::result::Result<InstalledForm, String>,
+    rest: std::result::Result<InstalledForm<'a>, String>,
 }
 
 /// The parts of the cryptexes beside the OS image: the App image, the root
 /// hash file and the trust cache of each, and the ticket of the board.
-struct InstalledForm {
-    app: File,
+struct InstalledForm<'a> {
+    app: Box<dyn Source + 'a>,
     os_parts: [Vec<u8>; 2],
     app_parts: [Vec<u8>; 2],
     ticket: Vec<u8>,
 }
 
-/// Take `members` out of the restore image, the two images through the work
-/// directory `work`. An image that the restore image lacks is refused by its name,
-/// and so is a part of an image whose ticket is there.
+/// The cryptexes `members` of the restore image, whose images are `images`.
+/// A part of an image whose ticket is there is refused by its name when the
+/// restore image lacks it.
 fn take_cryptexes<'a>(
     file: &mut File,
     dir: &[Member],
     members: &CryptexMembers<'a>,
-    work: &Path,
+    images: &'a CryptexImages,
+    plan: &DiskPlan<'_>,
 ) -> Result<TakenCryptexes<'a>> {
-    let mut image = |name: &str, what: &str| -> Result<File> {
-        let m = dir
-            .iter()
-            .find(|m| m.name == name)
-            .with_context(|| format!("the restore image has no {name} ({what})"))?;
-        // The file has no name once it is open, so nothing of it stays.
-        let to = work.join("cryptex.img");
-        let taken = extract(file, m, &to)
-            .and_then(|_| File::open(&to).with_context(|| format!("reading {}", to.display())));
-        std::fs::remove_file(&to).ok();
-        taken
+    let work = plan.work;
+    let open = |image: &'a MemberImage| -> Result<Box<dyn Source + 'a>> {
+        Ok(Box::new(image.open(plan.keys.as_ref())?))
     };
-    let os = (members.os, image(members.os, "the OS cryptex")?);
-    if !dir.iter().any(|m| m.name == members.ticket) {
+    let os = (members.os, open(&images.os)?);
+    let Some(app) = &images.app else {
         return Ok(TakenCryptexes {
             os,
             rest: Err(format!(
@@ -1094,8 +1293,8 @@ fn take_cryptexes<'a>(
                 members.ticket
             )),
         });
-    }
-    let app = image(members.app, "the App cryptex")?;
+    };
+    let app = open(app)?;
     let mut part = |name: String| small_member(file, dir, &name, "a part of the cryptexes", work);
     let mut parts = |name: &str| -> Result<[Vec<u8>; 2]> {
         Ok([
@@ -1121,7 +1320,7 @@ fn take_cryptexes<'a>(
 /// and its bytes), the cryptexes `taken`, and the boot set of `plan`,
 /// written to `out`.
 fn compose_container(
-    container: &dyn vmlab_hv_firmware::apple::apfs::Source,
+    container: &dyn Source,
     root_hash: &(String, Vec<u8>),
     taken: Option<&TakenCryptexes<'_>>,
     plan: &DiskPlan<'_>,
@@ -1132,7 +1331,7 @@ fn compose_container(
     let cryptex = match taken.filter(|t| t.rest.is_err()).map(|t| &t.os) {
         None => None,
         Some((name, file)) => Some(
-            disk::user_container(file)
+            disk::user_container(file.as_ref())
                 .map_err(|e| anyhow::anyhow!("{name} (the OS cryptex): {e}"))?,
         ),
     };
@@ -1145,8 +1344,8 @@ fn compose_container(
     let cryptexes = taken.and_then(|t| {
         let rest = t.rest.as_ref().ok()?;
         Some(content::Cryptexes {
-            os: parts(&t.os.1, &rest.os_parts),
-            app: parts(&rest.app, &rest.app_parts),
+            os: parts(t.os.1.as_ref(), &rest.os_parts),
+            app: parts(rest.app.as_ref(), &rest.app_parts),
             ticket: rest.ticket.clone(),
         })
     });
@@ -1155,9 +1354,7 @@ fn compose_container(
         firmlinks: None,
         boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
-        cryptex: cryptex
-            .as_ref()
-            .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
+        cryptex: cryptex.as_ref().map(|c| c as &dyn Source),
         cryptexes,
         // The SEP firmware of the boot set, which the guest loads from
         // the iSCPreboot volume (card MC12g, stop S17).
@@ -1246,6 +1443,90 @@ pub fn prepare_from(
             agent,
             size,
             work,
+            keys: None,
+        },
+        &disk,
+    )?;
+    Ok(prepared(composed, &dest, disk, log))
+}
+
+/// The build manifest of the restore image `ipsw`, read for the J274.
+fn board_of(ipsw: &Path, work: &Path) -> Result<build_manifest::Board> {
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?
+        .with_context(|| format!("{} is not a zip archive", ipsw.display()))?;
+    let name = build_manifest::MEMBER;
+    let m = MemberImage::take(&mut file, &members(&dir)?, name, "its list of files", work)?;
+    ensure!(
+        m.len <= build_manifest::MAX,
+        "{name} has {} bytes, more than {}",
+        m.len,
+        build_manifest::MAX
+    );
+    let mut xml = vec![0; m.len as usize];
+    m.read_at(0, &mut xml)
+        .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+    let xml = String::from_utf8(xml).with_context(|| format!("{name} is no text"))?;
+    build_manifest::Board::read(&xml, DEVICE_CLASS)
+}
+
+/// The steps of a macOS build up to the seal, as [`prepare_from`] runs them,
+/// on a restore image whose own build manifest names its files (card #3259):
+/// the boot set with its monitors, the system image and the two cryptexes of
+/// the J274. Images that are encrypted are read in place through their keys
+/// of `keys`; no decrypted copy of one is written.
+pub fn prepare_by_manifest(
+    image: &Path,
+    keys: archive_key::Keys<'_>,
+    agent: &[u8],
+    size: u64,
+    work: &Path,
+    log: &dyn Fn(String),
+) -> Result<Prepared> {
+    let dest = work.join("boot-set");
+    log(format!(
+        "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
+        dest.display()
+    ));
+    let taken = extract_manifest_boot_set(image, DEVICE_CLASS, &dest)?;
+    let names = BOOT_SET.map(|f| (f.key, f.file));
+    let set: Vec<BootFile<'_>> = taken
+        .iter()
+        .map(|(file, member, size)| BootFile {
+            key: names
+                .iter()
+                .chain(&MONITORS)
+                .find(|n| n.1 == *file)
+                .map_or("", |n| n.0),
+            member,
+            file,
+            size: *size,
+            sha256: "",
+        })
+        .collect();
+    let board = board_of(image, work)?;
+    let disk = work.join("macos-disk.img");
+    log(format!(
+        "macos-m1: composing the disk ({size} bytes) into {}\n",
+        disk.display()
+    ));
+    let composed = compose_disk(
+        image,
+        &DiskPlan {
+            set: &set,
+            boot_dir: &dest,
+            os_member: &board.file("OS")?.member,
+            cryptexes: Some(CryptexMembers {
+                os: &board.file("Cryptex1,SystemOS")?.member,
+                app: &board.file("Cryptex1,AppOS")?.member,
+                ticket: CRYPTEXES.ticket,
+            }),
+            agent,
+            size,
+            work,
+            keys: Some(keys),
         },
         &disk,
     )?;
@@ -1502,7 +1783,7 @@ pub(crate) mod tests {
 
     /// A boot set of made-up files: each the members of [`BOOT_SET`] with
     /// the size and digest of the test's bytes.
-    fn made_up_set(bodies: &[Vec<u8>; 4]) -> [BootFile; 4] {
+    fn made_up_set(bodies: &[Vec<u8>; 4]) -> [BootFile<'static>; 4] {
         let mut set = BOOT_SET;
         for (f, body) in set.iter_mut().zip(bodies) {
             f.size = body.len() as u64;
@@ -1734,7 +2015,7 @@ pub(crate) mod tests {
     /// A made-up restore image written to `path`, its `OS` member in UDIF:
     /// the boot set's table and the bytes of its four files. The build's
     /// test through the seal (`template::build`) starts from it.
-    pub(crate) fn made_up_restore_image(path: &Path) -> ([BootFile; 4], [Vec<u8>; 4]) {
+    pub(crate) fn made_up_restore_image(path: &Path) -> ([BootFile<'static>; 4], [Vec<u8>; 4]) {
         let bodies = bodies();
         let set = made_up_set(&bodies);
         let os = os_udif(&os_image());
@@ -1891,7 +2172,7 @@ pub(crate) mod tests {
             "{:?}",
             lines.borrow()
         );
-        assert!(!work.join("cryptex.img").exists());
+        assert!(!work.join("image.part").exists());
         // The image has no ticket: the words say what is missing.
         assert!(
             lines
@@ -2002,7 +2283,7 @@ pub(crate) mod tests {
             )
         };
         let prepared = build(&extra).unwrap();
-        for left in ["cryptex.img", "member.part"] {
+        for left in ["image.part", "member.part"] {
             assert!(!work.join(left).exists(), "{left}");
         }
         let file = File::open(&prepared.disk).unwrap();
@@ -2053,23 +2334,300 @@ pub(crate) mod tests {
         }
     }
 
-    /// Card MC12r: the version selector takes 13.5, the default, and
-    /// 13.7.8, and refuses another name with the list; 13.7.8 alone comes
-    /// from an install folder, each under `macos/<version>`.
+    /// Card #3259: from a restore image whose build manifest names an
+    /// encrypted system image and an encrypted OS cryptex, the build makes
+    /// one request for the key of each, and a second build none; the disk
+    /// is accepted and holds the OS cryptex decrypted. Without the key
+    /// server's answer, and with a changed image, the build is refused by
+    /// the name of the image. Everything is made up.
     #[test]
-    fn the_version_selector_defaults_to_13_5_and_takes_13_7_8() {
+    fn the_build_reads_the_encrypted_images_that_the_build_manifest_names() {
+        use super::super::archive_key::tests::{URL, wrapped};
+        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
+
+        let bodies = bodies();
+        let cryptex = cryptex_image(&[7; 70_000]);
+        let (os, os_pem) = wrapped(&os_image(), &format!("{URL}-os"));
+        let (sys, sys_pem) = wrapped(&cryptex, &format!("{URL}-sys"));
+        let app = b"a made-up App image ".repeat(4000);
+        let small: [(&str, Vec<u8>); 6] = [
+            ("Firmware/os.dmg.aea.root_hash", root_hash()),
+            ("Firmware/sys.dmg.aea.root_hash", b"OS root".to_vec()),
+            ("Firmware/sys.dmg.aea.trustcache", b"OS trust".to_vec()),
+            ("Firmware/app.dmg.root_hash", b"App root".to_vec()),
+            ("Firmware/app.dmg.trustcache", b"App trust".to_vec()),
+            (CRYPTEXES.ticket, b"a made-up ticket".to_vec()),
+        ];
+        let image = |os: &[u8]| {
+            let mut files: Vec<(&str, &str, &[u8], &[u8])> = BOOT_SET
+                .iter()
+                .zip(["k", "Firmware/t", "Firmware/c", "Firmware/s"])
+                .zip(&bodies)
+                .map(|((f, path), body)| (f.key, path, body.as_slice(), body.as_slice()))
+                .collect();
+            files.push(("OS", "os.dmg.aea", os, os));
+            files.push(("Cryptex1,SystemOS", "sys.dmg.aea", &sys, &sys));
+            files.push(("Cryptex1,AppOS", "app.dmg", &app, &app));
+            for (path, body) in &small {
+                files.push((path, path, body, body));
+            }
+            manifest_ipsw(&files)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        std::fs::write(&ipsw, image(&os)).unwrap();
+        let requests = std::cell::RefCell::new(Vec::new());
+        let fetch = |url: &str| {
+            requests.borrow_mut().push(url.to_string());
+            Ok(if url.ends_with("-os") {
+                &os_pem
+            } else {
+                &sys_pem
+            }
+            .clone())
+        };
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let build = |fetch: &dyn Fn(&str) -> Result<Vec<u8>>, keys: &str| {
+            let keys = archive_key::Keys {
+                dir: &dir.path().join(keys),
+                fetch,
+            };
+            prepare_by_manifest(&ipsw, keys, b"agent", 3 << 30, &work, &|_| {})
+        };
+        build(&fetch, "keys").unwrap();
+        let prepared = build(&fetch, "keys").unwrap();
+        assert_eq!(
+            *requests.borrow(),
+            [format!("{URL}-os"), format!("{URL}-sys")]
+        );
+        // The boot set and the disk, and nothing else.
+        let mut left: Vec<_> = std::fs::read_dir(&work)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["boot-set", "macos-disk.img"]);
+
+        let file = File::open(&prepared.disk).unwrap();
+        let parts = gpt::partitions(&file, 4096).unwrap();
+        let part = Window {
+            inner: &file,
+            offset: parts[0].offset(4096),
+            len: parts[0].len(4096),
+        };
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
+        let c = Container::open(&part).unwrap();
+        let preboot = rvolume::volumes(&c)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_PREBOOT)
+            .unwrap();
+        for (path, body) in [
+            ("cryptex1/current/os.dmg", &cryptex),
+            ("cryptex1/current/app.dmg", &app),
+            ("restore/Firmware/os.dmg.aea.root_hash", &small[0].1),
+        ] {
+            let path = format!("{}/{path}", prepared.preboot_dir);
+            let id = preboot.lookup(&c, &path).unwrap();
+            assert!(preboot.read_file(&c, id).unwrap() == *body, "{path}");
+        }
+        assert!(disk::boot_volume(&file).unwrap().ticket.unwrap().is_ok());
+
+        let none = |_: &str| bail!("no answer");
+        let err = format!("{:#}", build(&none, "none").unwrap_err());
+        assert!(
+            err.contains("os.dmg.aea") && err.contains("no answer"),
+            "{err}"
+        );
+        let mut changed = os.clone();
+        let middle = changed.len() / 2;
+        changed[middle] ^= 1;
+        std::fs::write(&ipsw, image(&changed)).unwrap();
+        let err = format!("{:#}", build(&fetch, "keys").unwrap_err());
+        assert!(
+            err.contains("os.dmg.aea") && err.contains("it was changed"),
+            "{err}"
+        );
+    }
+
+    /// An encrypted image without keys for its restore image is refused by
+    /// its name (card #3259).
+    #[test]
+    fn an_encrypted_image_without_keys_is_refused_by_name() {
+        use vmlab_hv_firmware::apple::aea::testing::{Plan, seal};
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let os = seal(b"made-up", &[1; aea::KEY], &Plan::default());
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &os, false)).unwrap();
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            OS_MEMBER,
+            None,
+            b"agent",
+            3 << 30,
+            dir.path(),
+            &|_| {},
+        )
+        .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains(OS_MEMBER) && err.contains("is encrypted"),
+            "{err}"
+        );
+    }
+
+    /// Card MC12r: the version selector takes 13.5, the default, 13.7.8
+    /// and 27.3.1 (card #3258), and refuses another name with the list;
+    /// 13.7.8 alone comes from an install folder, each under
+    /// `macos/<version>`, and a restore image is the manifest's entry of
+    /// that version.
+    #[test]
+    fn the_version_selector_defaults_to_13_5_and_takes_the_other_versions() {
         assert_eq!(Version::default(), Version::V13_5);
         assert_eq!(Version::parse("13.5").unwrap(), Version::V13_5);
         assert_eq!(Version::parse(" 13.7.8 ").unwrap(), Version::V13_7_8);
         let err = format!("{:#}", Version::parse("13.6").unwrap_err());
         assert!(
-            err.contains("\"13.6\"") && err.contains("13.5 or 13.7.8"),
+            err.contains("\"13.6\"") && err.contains("13.5 or 13.7.8 or 27.3.1"),
             "{err}"
         );
         assert!(!Version::V13_5.from_install());
         assert!(Version::V13_7_8.from_install());
         assert_eq!(Version::V13_5.folder(), "macos/13.5");
         assert_eq!(Version::V13_7_8.folder(), "macos/13.7.8");
+        assert_eq!(Version::parse("27.3.1").unwrap(), Version::V27_3_1);
+        for version in Version::ALL {
+            let Some(name) = version.restore_image() else {
+                assert_eq!(version, Version::V13_7_8);
+                continue;
+            };
+            let asset = apple_assets::entry(name).unwrap();
+            assert_eq!(asset.version, version.name());
+            assert_eq!(
+                asset.repo_path(),
+                format!("hv/apple-assets/{}/restore.ipsw", version.folder())
+            );
+        }
+    }
+
+    /// A made-up restore image whose build manifest selects `files` for the
+    /// J274, each by its key, its path, its bytes in the image and the
+    /// bytes that its digest is of.
+    fn manifest_ipsw(files: &[(&str, &str, &[u8], &[u8])]) -> Vec<u8> {
+        let identity = files
+            .iter()
+            .map(|(key, path, _, named)| (*key, *path, Sha384::digest(named).to_vec()))
+            .collect();
+        let xml = build_manifest::tests::made_up(&[(DEVICE_CLASS, identity)]);
+        let mut entries = vec![Entry {
+            name: build_manifest::MEMBER,
+            data: xml.as_bytes(),
+            deflate: true,
+            zip64: false,
+        }];
+        entries.extend(files.iter().map(|(_, path, body, _)| Entry {
+            name: path,
+            data: body,
+            deflate: false,
+            zip64: true,
+        }));
+        zip(&entries)
+    }
+
+    /// Card #3258: the boot set comes out by the image's own build
+    /// manifest, with the two monitors where it names them and without
+    /// them where it does not; a changed file and an absent one are
+    /// refused by key and path.
+    #[test]
+    fn the_build_manifest_selects_the_boot_set_and_its_monitors() {
+        let bodies = bodies();
+        let paths = ["k", "Firmware/t", "Firmware/c", "Firmware/s"];
+        let mut files: Vec<(&str, &str, &[u8], &[u8])> = BOOT_SET
+            .iter()
+            .zip(paths)
+            .zip(&bodies)
+            .map(|((f, path), body)| (f.key, path, body.as_slice(), body.as_slice()))
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let take = |files: &[(&str, &str, &[u8], &[u8])], to: &str| {
+            std::fs::write(&ipsw, manifest_ipsw(files)).unwrap();
+            extract_manifest_boot_set(&ipsw, DEVICE_CLASS, &dir.path().join(to))
+        };
+        assert_eq!(take(&files, "four").unwrap().len(), 4);
+        assert!(
+            BootSet::in_dir(&dir.path().join("four"))
+                .missing()
+                .is_empty()
+        );
+
+        files.push((MONITORS[0].0, "Firmware/m1", b"monitor", b"monitor"));
+        files.push((MONITORS[1].0, "Firmware/m2", b"second", b"second"));
+        let taken = take(&files, "six").unwrap();
+        assert_eq!(taken[4], (MONITORS[0].1, "Firmware/m1".to_string(), 7));
+        let six = dir.path().join("six");
+        assert_eq!(std::fs::read(six.join(MONITORS[1].1)).unwrap(), b"second");
+        assert_eq!(
+            std::fs::read(six.join(BOOT_SET[0].file)).unwrap(),
+            bodies[0]
+        );
+        assert!(!six.join(build_manifest::MEMBER).exists());
+
+        let mut changed = files.clone();
+        changed[4].2 = b"monitoR";
+        let err = format!("{:#}", take(&changed, "changed").unwrap_err());
+        assert!(
+            err.contains(MONITORS[0].0) && err.contains("Firmware/m1") && err.contains("SHA-384"),
+            "{err}"
+        );
+        files.remove(3);
+        let err = format!("{:#}", take(&files, "absent").unwrap_err());
+        assert!(err.contains(SEP_KEY), "{err}");
+    }
+
+    /// Card #3258 on the user's files: the boot set of each version with a
+    /// restore image comes out by the image's build manifest. For 13.5 it
+    /// is the table [`BOOT_SET`] that card MC2 measured, with no monitor;
+    /// for 27.3.1 it has both. Names and sizes only. Without an image its
+    /// version is skipped, naming the path. With `VMLAB_MACOS_BOOT_SETS`
+    /// naming a folder, the sets are left there under their versions.
+    #[test]
+    fn the_users_restore_images_name_their_boot_sets() {
+        let out = tempfile::tempdir().unwrap();
+        let keep = std::env::var_os("VMLAB_MACOS_BOOT_SETS").map(PathBuf::from);
+        for version in Version::ALL {
+            let Some(name) = version.restore_image() else {
+                continue;
+            };
+            let image = match apple_assets::require(name) {
+                Ok(path) => path,
+                Err(skip) => {
+                    eprintln!("skipped: {skip}");
+                    continue;
+                }
+            };
+            check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
+            let dest = keep.as_deref().unwrap_or(out.path()).join(version.name());
+            let taken = extract_manifest_boot_set(&image, DEVICE_CLASS, &dest).unwrap();
+            for (file, member, size) in &taken {
+                println!("{}: {file} is {member}, {size} bytes", version.name());
+            }
+            assert!(BootSet::in_dir(&dest).missing().is_empty());
+            if version == Version::V13_5 {
+                let table = BOOT_SET.map(|f| (f.file, f.member.to_string(), f.size));
+                assert_eq!(taken, table);
+            } else {
+                assert_eq!(taken.len(), BOOT_SET.len() + MONITORS.len());
+            }
+        }
     }
 
     /// The install folder's boot set is [`BOOT_SET`] under the same sealed
@@ -2536,8 +3094,13 @@ pub(crate) mod tests {
         };
         // Card MC12r: `VMLAB_MACOS_VERSION=13.7.8` composes the install
         // folder of that version instead.
-        if Version::from_env().unwrap().from_install() {
+        let version = Version::from_env().unwrap();
+        if version.from_install() {
             the_users_install_folder_composes(PathBuf::from(work));
+            return;
+        }
+        if version == Version::V27_3_1 {
+            the_users_encrypted_images_compose(&PathBuf::from(work));
             return;
         }
         let image = match apple_assets::require(apple_assets::RESTORE_IMAGE) {
@@ -2755,6 +3318,56 @@ pub(crate) mod tests {
             inode.owner,
             inode.group
         );
+    }
+
+    /// Card #3259 on the user's files: with `VMLAB_MACOS_VERSION=27.3.1` the
+    /// test above composes the restore image of that version, whose system
+    /// image and OS cryptex are encrypted. Their keys are kept in the folder
+    /// `keys` beside the image; without one the test makes the one request
+    /// for it that a build makes. It prints names, counts and sizes only.
+    fn the_users_encrypted_images_compose(work: &Path) {
+        let name = Version::V27_3_1.restore_image().unwrap();
+        let image = match apple_assets::require(name) {
+            Ok(path) => path,
+            Err(skip) => {
+                eprintln!("skipped: {skip}");
+                return;
+            }
+        };
+        check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
+        std::fs::create_dir_all(work).unwrap();
+        let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        println!("agent of MC13: stamp {}", agent.version);
+        let keys_dir = image.with_file_name(archive_key::DIR);
+        // An answer is kept until its key is, in the same private folder: a
+        // failure behind it then needs no second request.
+        let answer = keys_dir.join("answer.part");
+        assert!(!answer.exists(), "{} is there", answer.display());
+        let fetch = |url: &str| {
+            use std::os::unix::fs::OpenOptionsExt;
+            let bytes = archive_key::fetch(url, &|line| println!("{line}"))?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true).mode(0o600);
+            options.open(&answer)?.write_all(&bytes)?;
+            Ok(bytes)
+        };
+        let keys = archive_key::Keys {
+            dir: &keys_dir,
+            fetch: &fetch,
+        };
+        let size = std::env::var("VMLAB_MACOS_DISK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_DISK);
+        let started = std::time::Instant::now();
+        let prepared = prepare_by_manifest(&image, keys, &agent.bytes, size, work, &|line| {
+            print!("{line}")
+        })
+        .unwrap_or_else(|e| panic!("{e:#}"));
+        println!("composed in {} s", started.elapsed().as_secs());
+        std::fs::remove_file(&answer).ok();
+        composed_disk_report(&prepared, &agent.bytes, work);
     }
 
     /// Card MC12r on the user's files: with `VMLAB_MACOS_VERSION=13.7.8`

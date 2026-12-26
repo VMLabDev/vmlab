@@ -15,6 +15,11 @@ vmlab-disk.workspace = true
 flate2.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+# The ciphers of an Apple Encrypted Archive (`apple::aea`).
+aes = "0.8"
+ctr = "0.9"
+hkdf = "0.12"
+hmac = "0.12"
 
 [features]
 default = ["devices"]

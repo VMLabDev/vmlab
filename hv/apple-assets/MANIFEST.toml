@@ -41,3 +41,19 @@ sha256 = "a42a5ba126a4a35bae9f3dcd64565abc2232e9f3954c658cf5cab5bd92f9d191"
 # by card #1726 (MC2, hv/docs/plans/phase-macos-m1/MC2-REPORT.md).
 url = "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/032-69606/D3E05CDF-E105-434C-A4A1-4E3DC7668DD0/UniversalMac_13.5_22G74_Restore.ipsw"
 sha1 = "bb9eac118d987b43ac0f5b5fcbe496822a2e033a"
+
+# macOS 27.3.1 (26C91), the newest release when card #3258 added it. No
+# template build takes it yet: 13.5 stays the version of a build. The size,
+# the SHA-1 and the SHA-256 come from api.ipsw.me, not from Apple directly,
+# and card #3258 checked all three on a download.
+[[asset]]
+name = "restore-image-27.3.1"
+file = "the macOS 27.3.1 restore image (IPSW) of the Mac mini (M1, 2020), board J274, model Macmini9,1"
+source = "downloaded from Apple by the user on their own machine with `just apple-assets::fetch restore-image-27.3.1` (from url), or another way and checked with `just apple-assets::verify restore-image-27.3.1`"
+path = "macos/{version}/restore.ipsw"
+version = "27.3.1"
+stage = "template build"
+size = 25731481818
+sha256 = "92b0957141a4685d6beed7c9b8c58b2384ca18c28c3bac627b0aa9e0c45845e8"
+url = "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw"
+sha1 = "5069a448777fa91c545c0175efa9fae459804ea1"
