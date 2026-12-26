@@ -410,13 +410,13 @@ fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_resume() {
                 this.1.push(job.pipe);
                 (this.0.clone(), this.1.len() == 1)
             };
-            while first {
-                if stop.load(Ordering::SeqCst) {
-                    return Err(RenderError::Stopped("the test's".into()));
-                }
+            if !first {
+                return Ok(());
+            }
+            while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_micros(100));
             }
-            Ok(())
+            Err(RenderError::Stopped("the test's".into()))
         }
         fn stop_by(&mut self, stop: Stop) {
             self.0.lock().unwrap().0 = stop;
