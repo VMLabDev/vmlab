@@ -300,6 +300,15 @@ impl Asc {
         Self::dcp_labelled(id.into(), dma, read, "the second DCP", false, &[])
     }
 
+    /// The DCP speaking the interface of `table`, with its `checksum` (card
+    /// #3267). Before [`Self::leading_with`]. Another coprocessor is as it was.
+    pub fn speaking(mut self, table: &'static iomfb::Table, checksum: u32) -> Self {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_interface(table, checksum);
+        }
+        self
+    }
+
     /// The DCP making the callbacks of `lead` on IOMFB (phase macos-m1,
     /// card YC2 of MC16): the list of the machine description. Another
     /// coprocessor is as it was.

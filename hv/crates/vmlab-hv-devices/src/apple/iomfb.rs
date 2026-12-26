@@ -186,6 +186,9 @@ pub type DmaRead = Arc<dyn Fn(u64, &mut [u8]) -> bool + Send + Sync>;
 /// The type of an endpoint message, in bits 3 to 0.
 pub const TYPE_SET_SHMEM: u64 = 0;
 pub const TYPE_INITIALIZED: u64 = 1;
+/// Where `INITIALIZED` has the checksum of the interface, 32 bits (stop
+/// G1650, card #3267, mark TR). The driver of 13.5 reads nothing there.
+pub const CHECKSUM_SHIFT: u32 = 16;
 pub const TYPE_MSG: u64 = 2;
 /// The flag of `SET_SHMEM` in bits 7 to 4.
 pub const SHMEM_FLAG: u64 = 4;
@@ -220,8 +223,6 @@ pub const HEADER: u64 = 12;
 pub const CHUNK: usize = 0x1000;
 /// The size of the key of `D128`.
 pub const KEY: usize = 0x40;
-/// The size of `io_user_client`, which `A467` names and answers.
-pub const ABORT_CLIENT: usize = 16;
 /// The size of the gamma table that `A419` carries in and out, with its
 /// return after it (T2).
 pub const GAMMA_TABLE: usize = 0xc0c;
@@ -393,11 +394,36 @@ pub enum Callback {
     PowerstateNotify,
 }
 
-/// The tags of one version of the firmware interface (I3).
+/// One version of the firmware interface (I3): its tags, its lengths and the
+/// places of the fields that the model reads and writes.
 pub struct Table {
     pub version: &'static str,
     pub calls: &'static [(&'static str, Call)],
     pub callbacks: &'static [(&'static str, Callback)],
+    /// Every method whose lengths are known, in the order of the tags.
+    pub methods: &'static [table::Method],
+    pub layout: &'static scanout::Layout,
+    /// The AP compares a checksum of the interface with its own, and stops
+    /// the guest on a difference (card #3267): a machine without the value
+    /// has no display.
+    pub checksum: bool,
+}
+
+/// The versions the model speaks, by the release of the boot set.
+pub const TABLES: [&Table; 2] = [&V13_5, &V27_3_1];
+
+/// The table of a release of macOS; an unknown one is an error that names it
+/// (card #3267).
+pub fn table_of(release: &str) -> Result<&'static Table, String> {
+    TABLES
+        .into_iter()
+        .find(|table| table.version == release)
+        .ok_or_else(|| {
+            format!(
+                "the display coprocessor's model does not speak the interface of macOS {release}: it has {}",
+                TABLES.map(|table| table.version).join(" and ")
+            )
+        })
 }
 
 impl Table {
@@ -430,6 +456,24 @@ impl Table {
             .find(|(_, c)| *c == callback)
             .map(|(t, _)| *t)
             .expect("every callback has a tag")
+    }
+
+    /// Whether the interface has `callback`.
+    pub fn has(&self, callback: Callback) -> bool {
+        self.callbacks.iter().any(|(_, c)| *c == callback)
+    }
+
+    /// The method of a tag.
+    pub fn method(&self, tag: &str) -> Option<&'static table::Method> {
+        self.methods
+            .binary_search_by(|method| method.tag.cmp(tag))
+            .ok()
+            .map(|at| &self.methods[at])
+    }
+
+    /// The name of a tag, for a log line: `?` outside the table.
+    pub fn name(&self, tag: &str) -> &'static str {
+        self.method(tag).map_or("?", |method| method.name)
     }
 }
 
@@ -513,6 +557,76 @@ pub const V13_5: Table = Table {
         ("D577", Callback::PowerstateNotify),
         ("D589", Callback::SwapComplete),
     ],
+    methods: &table::METHODS,
+    layout: &scanout::L13_5,
+    checksum: false,
+};
+
+/// The table of 27.3.1 (card #3267): what our boots have shown, up to the first
+/// frame of a guest with a RAM disk root (mark TR, stops G1650 to G1652).
+pub const V27_3_1: Table = Table {
+    version: "27.3.1",
+    calls: &[
+        ("A000", Call::LateInitSignal),
+        ("A027", Call::SetupVideoLimits),
+        ("A136", Call::PmuServiceMatched),
+        ("A390", Call::SetCreateDfb),
+        ("A451", Call::StartSignal),
+        ("A456", Call::SwapStart),
+        ("A457", Call::SwapSubmit),
+        ("A461", Call::SetDisplayDevice),
+        ("A462", Call::IsMainDisplay),
+        ("A463", Call::SetDigitalOutMode),
+        ("A464", Call::GetDigitalOutState),
+        ("A503", Call::GetDisplaySize),
+        ("A504", Call::CreateDefaultFb),
+        ("A516", Call::FirstClientOpen),
+        ("A517", Call::LastClientClose),
+        ("A526", Call::SetDisplayRefreshProperties),
+        ("A529", Call::FlushSupportsPower),
+        ("A531", Call::AbortSwapsDcp),
+        ("A532", Call::RemoveGainMaps),
+        ("A535", Call::SetPowerState),
+        ("A536", Call::IsKeepOnScreen),
+    ],
+    callbacks: &[
+        ("D100", Callback::MatchPmuService),
+        ("D102", Callback::SetNumberProperty),
+        ("D104", Callback::SetBooleanProperty),
+        ("D106", Callback::RemoveProperty),
+        ("D107", Callback::CreateProviderService),
+        ("D108", Callback::CreateProductService),
+        ("D109", Callback::CreatePmuService),
+        ("D110", Callback::CreateIomfbService),
+        ("D111", Callback::CreateBacklightService),
+        ("D112", Callback::CreateNvramService),
+        ("D120", Callback::Boot1),
+        ("D121", Callback::IsDarkBoot),
+        ("D122", Callback::IsWakingFromHibernate),
+        ("D126", Callback::PropStart),
+        ("D127", Callback::PropChunk),
+        ("D128", Callback::PropEnd),
+        ("D206", Callback::MatchPmuService2),
+        ("D207", Callback::MatchBacklightService),
+        ("D300", Callback::PrPublish),
+        ("D404", Callback::SrSetUintProp),
+        ("D406", Callback::SetFxProp),
+        ("D413", Callback::SrSetPropertyDict),
+        ("D414", Callback::SrSetPropertyInt),
+        ("D415", Callback::SrSetPropertyBool),
+        ("D552", Callback::SetPropertyDict0),
+        ("D561", Callback::SetPropertyDict),
+        ("D563", Callback::SetPropertyInt),
+        ("D565", Callback::SetPropertyBool),
+        ("D567", Callback::SetPropertyStr),
+        ("D572", Callback::PowerUpDart),
+        ("D575", Callback::HotPlug),
+        ("D576", Callback::PowerstateNotify),
+        ("D594", Callback::SwapComplete),
+    ],
+    methods: &table::METHODS_27_3_1,
+    layout: &scanout::L27_3_1,
+    checksum: true,
 };
 
 /// One axis of a mode's timing.
@@ -635,9 +749,9 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
-    fn new(callback: Callback, input: Vec<u8>, out_len: u32) -> Self {
+    fn new(table: &Table, callback: Callback, input: Vec<u8>, out_len: u32) -> Self {
         Self {
-            tag: V13_5.callback_tag(callback).to_owned(),
+            tag: table.callback_tag(callback).to_owned(),
             input,
             out_len,
             offset: 0,
@@ -664,8 +778,8 @@ struct Frame {
 }
 
 impl Frame {
-    fn is(&self, call: Call) -> bool {
-        tag_of(self.tag) == V13_5.call_tag(call)
+    fn is(&self, table: &Table, call: Call) -> bool {
+        table.call(&tag_of(self.tag)) == Some(call)
     }
 
     fn len(&self) -> u64 {
@@ -769,6 +883,12 @@ pub struct Iomfb {
     fetch: Option<DmaRead>,
     /// A display is connected. Not state: the machine says it once.
     connected: bool,
+    /// The interface that the AP's driver speaks (card #3267). Not state: the
+    /// machine says it once, by its boot set.
+    table: &'static Table,
+    /// The checksum of the interface, a value of the user's. Not state, and
+    /// in no log line.
+    checksum: u32,
     /// The tags whose warning is already in the log: a length that is not
     /// the table's, or a call with no answer of ours. One line for each
     /// tag, since a swap comes 60 times a second.
@@ -792,6 +912,8 @@ impl Iomfb {
             waited: None,
             fetch: None,
             connected: true,
+            table: &V13_5,
+            checksum: 0,
             noted: BTreeSet::new(),
             lead: Lead::default(),
         }
@@ -805,16 +927,33 @@ impl Iomfb {
     }
 
     /// The model makes the callbacks of `lead` from now on.
-    pub fn set_lead(&mut self, lead: Lead) {
+    pub fn set_lead(&mut self, mut lead: Lead) {
+        let missing = lead.keep(self.table);
+        if !missing.is_empty() {
+            log::info!(
+                "{}: the interface of {} has none of the callbacks {}",
+                self.name,
+                self.table.version,
+                missing.join(" ")
+            );
+        }
         if lead.given() {
             log::info!(
                 "{}: leads with {} callbacks: {}",
                 self.name,
                 lead.callbacks().len(),
-                lead.tags().join(" ")
+                lead.tags(self.table).join(" ")
             );
         }
         self.lead = lead;
+    }
+
+    /// The model speaks the interface of `table` from now on, and gives the AP
+    /// `checksum` where the interface has one (card #3267). The machine says it
+    /// before [`Self::set_lead`].
+    pub fn set_interface(&mut self, table: &'static Table, checksum: u32) {
+        self.table = table;
+        self.checksum = checksum;
     }
 
     /// The surfaces that a swap names are looked up through `fetch` when
@@ -844,12 +983,14 @@ impl Iomfb {
         let mut pending = VecDeque::new();
         for callback in self.lead.callbacks() {
             match callback {
-                Callback::Boot1 => pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1)),
+                Callback::Boot1 => {
+                    pending.push_back(Outgoing::new(self.table, Callback::Boot1, Vec::new(), 1));
+                }
                 // The dictionaries are the display's: with none connected
                 // the boot has none (card YC3, mark D).
                 Callback::PropStart if self.connected => {
                     for (key, value) in elements::dictionaries() {
-                        pending.extend(transfer(key, &dict::serialize(&value)));
+                        pending.extend(transfer(self.table, key, &dict::serialize(&value)));
                     }
                 }
                 // The rest of the transfer, and the events.
@@ -863,7 +1004,10 @@ impl Iomfb {
             }
         }
         if self.lead.given() {
-            pending = pending.into_iter().map(lead::sized).collect();
+            pending = pending
+                .into_iter()
+                .map(|outgoing| lead::sized(self.table, outgoing))
+                .collect();
         }
         pending
     }
@@ -878,7 +1022,7 @@ impl Iomfb {
         if display && !self.connected {
             return None;
         }
-        lead::packet(callback, self.facts())
+        lead::packet(self.table, callback, self.facts())
     }
 
     /// An event: its callbacks, those of `which` that the list names in
@@ -898,14 +1042,14 @@ impl Iomfb {
     /// Whether the only open call is `A500`, held for what is still to be
     /// said ([`Self::holds`]).
     fn idling(&self) -> bool {
-        matches!(&self.state.frames[..], [frame] if frame.is(Call::BeforeIdle))
+        matches!(&self.state.frames[..], [frame] if frame.is(self.table, Call::BeforeIdle))
     }
 
     /// `A500` is not acked while an event is not said or not acked: the
     /// 13.5 driver acks it inside `A500`, and takes the DCP's power away
     /// after it ([`IomfbState::quiet`]).
     fn holds(&self) -> bool {
-        let swap = V13_5.callback_tag(Callback::SwapComplete);
+        let swap = self.table.callback_tag(Callback::SwapComplete);
         let event = self.state.completing.as_ref();
         self.idling()
             && (event.is_some_and(|callback| callback.tag != swap) || !self.state.events.is_empty())
@@ -938,7 +1082,7 @@ impl Iomfb {
             "{}: callback {} {} on the asynchronous context in {:#x} out {:#x}",
             self.name,
             callback.tag,
-            table::name(&callback.tag),
+            self.table.name(&callback.tag),
             callback.input.len(),
             callback.out_len
         );
@@ -960,7 +1104,8 @@ impl Iomfb {
             .flatten()
             .unwrap_or_default();
         if out.first() == Some(&0)
-            && V13_5
+            && self
+                .table
                 .callback(&callback.tag)
                 .is_some_and(lead::answers_true)
         {
@@ -970,7 +1115,7 @@ impl Iomfb {
             "{}: {} {} acked: {:x?}",
             self.name,
             callback.tag,
-            table::name(&callback.tag),
+            self.table.name(&callback.tag),
             &out[..out.len().min(8)]
         );
     }
@@ -1005,7 +1150,7 @@ impl Iomfb {
 
     /// The swaps accepted and not yet completed.
     pub fn owed(&self) -> usize {
-        let swap = V13_5.callback_tag(Callback::SwapComplete);
+        let swap = self.table.callback_tag(Callback::SwapComplete);
         let completing = self
             .state
             .completing
@@ -1278,7 +1423,10 @@ impl Iomfb {
                     ..IomfbState::default()
                 };
                 self.noted.clear();
-                rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
+                rtkit.send_app(
+                    ENDPOINT,
+                    TYPE_INITIALIZED | (u64::from(self.checksum) << CHECKSUM_SHIFT),
+                );
             }
             TYPE_MSG if self.state.shmem.is_none() => {
                 log::warn!(
@@ -1378,7 +1526,7 @@ impl Iomfb {
         // The whole table of 13.5 (card YC1): every call is logged with
         // its name and its lengths, and lengths that are not T2's are
         // logged once for each tag. The answer does not depend on it.
-        let method = table::method(tag).filter(|method| method.is_call());
+        let method = self.table.method(tag).filter(|method| method.is_call());
         log::debug!(
             "{}: {tag} {} in {:#x} out {out_len:#x}",
             self.name,
@@ -1394,12 +1542,12 @@ impl Iomfb {
                 self.name,
                 method.name,
                 input.len(),
-                V13_5.version,
+                self.table.version,
                 method.input,
                 method.output
             );
         }
-        let Some(call) = V13_5.call(tag) else {
+        let Some(call) = self.table.call(tag) else {
             if self.noted.insert(tag.to_owned()) {
                 match method {
                     Some(method) => log::warn!(
@@ -1408,9 +1556,9 @@ impl Iomfb {
                         method.name
                     ),
                     None => log::warn!(
-                        "{}: {tag} is no call of {}: zeros",
+                        "{}: {tag} is not in the table of {}: zeros",
                         self.name,
-                        V13_5.version
+                        self.table.version
                     ),
                 }
             }
@@ -1470,7 +1618,7 @@ impl Iomfb {
                 let id = self.next_swap_id().to_le_bytes();
                 let n = out_len.min(4);
                 output[..n].copy_from_slice(&id[..n]);
-                let client = input.len().min(out_len).min(scanout::START_RET);
+                let client = input.len().min(out_len).min(self.table.layout.start_ret);
                 if client > 4 {
                     output[4..client].copy_from_slice(&input[4..client]);
                 }
@@ -1478,7 +1626,7 @@ impl Iomfb {
             Call::SwapSubmit => {
                 // The status follows the two outputs of 13.5: 0 for a swap
                 // the model shows, 1 for a request it cannot read.
-                let accepted = match Swap::parse(input) {
+                let accepted = match Swap::parse(self.table.layout, input) {
                     Some(swap) if !self.connected => {
                         // No display: nothing is shown and no `D589` is
                         // owed (card YC3, mark D).
@@ -1490,7 +1638,7 @@ impl Iomfb {
                         false
                     }
                     Some(swap) => {
-                        let waits = scanout::waits(input);
+                        let waits = scanout::waits(self.table.layout, input);
                         log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
                         self.state.fenced.push_back(Fenced {
                             swap,
@@ -1505,7 +1653,7 @@ impl Iomfb {
                             "{}: a swap request of {} bytes is not one of {}",
                             self.name,
                             input.len(),
-                            V13_5.version
+                            self.table.version
                         );
                         false
                     }
@@ -1544,7 +1692,7 @@ impl Iomfb {
                             "{}: a matrix request of {} bytes is not one of {}",
                             self.name,
                             input.len(),
-                            V13_5.version
+                            self.table.version
                         );
                         1
                     }
@@ -1603,7 +1751,7 @@ impl Iomfb {
                 }
                 self.state.owed.clear();
                 self.state.fenced.clear();
-                let client = input.len().min(out_len).min(ABORT_CLIENT);
+                let client = input.len().min(out_len).min(self.table.layout.client);
                 output[..client].copy_from_slice(&input[..client]);
             }
             // The second call of a client that closes (card #2828, stop
@@ -1615,7 +1763,7 @@ impl Iomfb {
             // and the scene stays: the picture of the last swap is on the
             // display after the client is gone.
             Call::RemoveGainMaps => {
-                let client = input.len().min(out_len).min(ABORT_CLIENT);
+                let client = input.len().min(out_len).min(self.table.layout.client);
                 output[..client].copy_from_slice(&input[..client]);
             }
             // The getters of the display's size (card YC1, MC16 YD3): the
@@ -1704,7 +1852,7 @@ impl Iomfb {
                     "{}: callback {} {} at {:#x} in {:#x} out {:#x}",
                     self.name,
                     callback.tag,
-                    table::name(&callback.tag),
+                    self.table.name(&callback.tag),
                     callback.offset,
                     callback.input.len(),
                     callback.out_len
@@ -1728,12 +1876,12 @@ impl Iomfb {
             log::debug!(
                 "{}: ack {tag} {} on context {} at {:#x}, {:#x} bytes",
                 self.name,
-                table::name(&tag),
+                self.table.name(&tag),
                 frame.context,
                 frame.offset,
                 frame.len()
             );
-            if tag == V13_5.call_tag(Call::StartSignal) {
+            if frame.is(self.table, Call::StartSignal) {
                 if self.connected {
                     log::info!(
                         "{}: booted, {} modes of a display of ours",
@@ -1745,11 +1893,12 @@ impl Iomfb {
                 }
             }
             // The words are there before the ack that lets the driver go on.
-            if frame.is(Call::StartSignal) || frame.is(Call::SetPowerState) {
+            if frame.is(self.table, Call::StartSignal) || frame.is(self.table, Call::SetPowerState)
+            {
                 self.share();
             }
             rtkit.send_app(ENDPOINT, ack(frame.context));
-            if frame.is(Call::BeforeIdle) {
+            if frame.is(self.table, Call::BeforeIdle) {
                 self.state.quiet = true;
                 self.state.idles = true;
             }
@@ -1856,10 +2005,10 @@ impl Iomfb {
     /// The oldest swap owed completes with `D589` at `now` nanoseconds.
     fn complete(&mut self, rtkit: &mut Rtkit, now: u64) {
         let id = self.state.owed.pop_front().unwrap();
-        let input = scanout::completion(id, now, self.mode().frame_ns());
-        let mut callback = Outgoing::new(Callback::SwapComplete, input, 0);
+        let input = scanout::completion(self.table.layout, id, now, self.mode().frame_ns());
+        let mut callback = Outgoing::new(self.table, Callback::SwapComplete, input, 0);
         if self.lead.given() {
-            callback = lead::sized(callback);
+            callback = lead::sized(self.table, callback);
         }
         log::debug!("{}: swap {id} completes", self.name);
         self.state.completed = id;
@@ -1903,8 +2052,9 @@ impl Iomfb {
 /// The chunked transfer of one dictionary (I6 step 2): `D126` with its
 /// length, a `D127` for every 4 KiB with its offset and length, and `D128`
 /// with the key.
-pub fn transfer(key: &str, bytes: &[u8]) -> Vec<Outgoing> {
+pub fn transfer(table: &Table, key: &str, bytes: &[u8]) -> Vec<Outgoing> {
     let mut out = vec![Outgoing::new(
+        table,
         Callback::PropStart,
         (bytes.len() as u32).to_le_bytes().to_vec(),
         1,
@@ -1914,11 +2064,11 @@ pub fn transfer(key: &str, bytes: &[u8]) -> Vec<Outgoing> {
         input.resize(CHUNK, 0);
         input.extend_from_slice(&((n * CHUNK) as u32).to_le_bytes());
         input.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-        out.push(Outgoing::new(Callback::PropChunk, input, 1));
+        out.push(Outgoing::new(table, Callback::PropChunk, input, 1));
     }
     let mut name = key.as_bytes().to_vec();
     name.resize(KEY, 0);
-    out.push(Outgoing::new(Callback::PropEnd, name, 1));
+    out.push(Outgoing::new(table, Callback::PropEnd, name, 1));
     out
 }
 
