@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::apple::agx::queue::{Stream, queue_info};
+use crate::apple::agx::queue::{Stop, Stream, queue_info};
 
 type Gpu = Arc<parking_lot::Mutex<Asc>>;
 type End = Box<dyn FnMut(&Job, &mut UserVm) + Send>;
@@ -392,19 +392,115 @@ fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
     );
 }
 
+/// Card #3220, stop G1301: the driver asks for a halt while a compute job runs
+/// too long, and gives the firmware a short time for it (`HALT_ENTER_TIMEOUT`
+/// of Asahi's `gpu.rs`, 100 ms). The job ends before its next submission, the
+/// firmware halts with a `ChannelError` for the job, and no other job starts.
+/// The driver's `RecoverChannel` ends the halt: the job retires and the next one
+/// runs.
+#[test]
+fn a_halt_stops_the_compute_job_that_runs_and_the_next_one_runs_after_recover_channel() {
+    /// The first job runs until it is stopped.
+    #[derive(Clone, Default)]
+    struct Endless(Arc<Mutex<(Stop, Vec<u32>)>>);
+    impl Renderer for Endless {
+        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            let (stop, first) = {
+                let mut this = self.0.lock().unwrap();
+                this.1.push(job.pipe);
+                (this.0.clone(), this.1.len() == 1)
+            };
+            if !first {
+                return Ok(());
+            }
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            Err(RenderError::Stopped("the test's".into()))
+        }
+        fn stop_by(&mut self, stop: Stop) {
+            self.0.lock().unwrap().0 = stop;
+        }
+    }
+    let renderer = Endless::default();
+    let ran = || renderer.0.lock().unwrap().1.clone();
+    let (gpu, scene) = gpu_on(Box::new(renderer.clone()), true);
+    scene.compute_for_vertex();
+    let which = scene.kick(pipe::COMPUTE, fuzzing::VTX_INFO, 1, fuzzing::VTX_SLOT);
+    doorbell(&mut gpu.lock(), which);
+    let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    doorbell(&mut gpu.lock(), which);
+    eventually("the job runs", || ran() == [pipe::COMPUTE]);
+    send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+    let flags = || {
+        (
+            scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
+            scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
+        )
+    };
+    assert_eq!(flags(), (1, 1));
+    let at = fuzzing::ring_messages(fuzzing::EVENT);
+    let words = [0, 1, 2, 3, 4].map(|n| scene.kread32(at + 4 * n));
+    let (slot, value) = (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
+    let error = [event_msg::CHANNEL_ERROR, event_msg::ABORTED];
+    assert_eq!(words, [error[0], error[1], pipe::COMPUTE, slot, value]);
+    assert_eq!(pending(&scene, 0), (0, 0));
+    let compute_stamp = || stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT);
+    assert_eq!(compute_stamp(), NOT_YET);
+    gpu.lock().poll_firmware();
+    assert_eq!(ran(), [pipe::COMPUTE], "a job runs in the halt");
+
+    put_device_control_with(
+        &scene.memory,
+        device_control::RECOVER_CHANNEL,
+        &[
+            (
+                device_control_fields::RECOVER_PIPE,
+                &pipe::COMPUTE.to_le_bytes(),
+            ),
+            (
+                device_control_fields::RECOVER_QUEUE,
+                &fuzzing::VTX_INFO.to_le_bytes(),
+            ),
+            (device_control_fields::RECOVER_VALUE, &value.to_le_bytes()),
+        ],
+    );
+    doorbell(&mut gpu.lock(), DOORBELL_DEVCTRL);
+    eventually("the next job runs", || idle(&gpu));
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+    assert_eq!(compute_stamp(), fuzzing::VTX_VALUE);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
+        fuzzing::FRAG_VALUE
+    );
+    assert_eq!(flags(), (1, 0));
+}
+
 /// A call that waits for all ready jobs starts the next one itself, while it
 /// holds the lock that the thread's waker needs. In a boot of macOS 13.5 the
 /// two waited for each other for ever (stop G1164, card #3182).
 #[test]
 fn a_call_that_waits_for_two_jobs_ends_both() {
+    const CONTEXT: u64 = KVA + 0xe_0000;
     let t = beside(nothing());
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        t.scene.kwrite64(info + queue_info::GPU_CONTEXT, CONTEXT);
+    }
     t.vertex_flies();
     t.kick(pipe::FRAGMENT, 2);
+    put_device_control_with(
+        &t.scene.memory,
+        device_control::DESTROY_CONTEXT,
+        &[(
+            device_control_fields::DESTROY_GPU_CONTEXT,
+            &CONTEXT.to_le_bytes(),
+        )],
+    );
     let (done, over) = channel();
     let gpu = t.gpu.clone();
     // Not a scoped thread: in a failure it never ends.
     std::thread::spawn(move || {
-        send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+        doorbell(&mut gpu.lock(), DOORBELL_DEVCTRL);
         let _ = done.send(());
     });
     eventually("the call has the lock", || t.gpu.is_locked());
@@ -758,4 +854,47 @@ fn a_fragment_job_without_such_a_barrier_takes_the_oldest_stream_of_its_context(
     assert_eq!(take(9, 1), Some(3));
     assert_eq!(take(9, 1), None);
     assert_eq!(take(9, 2), Some(1));
+}
+
+/// Card #3220: the debug switch holds the next job of the pipe that its order
+/// names, for the time that it names, once. A job of another pipe leaves the
+/// order, and past the deadline a held job is late.
+#[test]
+fn an_order_in_the_file_holds_one_job_of_its_pipe() {
+    use crate::apple::agx::hold::Held;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("order");
+    let seen = Seen::default();
+    let mut held = Held::new(Box::new(seen.clone()), file.clone());
+    held.deadline = Duration::from_millis(100);
+    let mut users = UserVm::new(Scene::new().memory.clone(), fuzzing::TTBS);
+    let mut run = |pipe: u32| {
+        let job = Job {
+            pipe,
+            command: 0,
+            vm_slot: 0,
+            stream: 0,
+            usc_base: 0,
+            attachments: Vec::new(),
+            fragment: None,
+            sampler_heap: 0,
+            sampler_count: 0,
+            layers: 1,
+        };
+        let started = Instant::now();
+        (held.run(&job, &mut users), started.elapsed())
+    };
+    std::fs::write(&file, "compute 60\n").unwrap();
+    assert!(run(pipe::VERTEX).0.is_ok() && file.exists());
+    let (result, took) = run(pipe::COMPUTE);
+    assert!(result.is_ok() && took >= Duration::from_millis(60));
+    assert!(!file.exists());
+    for wrong in ["compute", "blitter 60", "compute -1"] {
+        std::fs::write(&file, wrong).unwrap();
+        assert!(run(pipe::COMPUTE).0.is_ok() && file.exists(), "{wrong}");
+    }
+    assert_eq!(seen.0.lock().unwrap().len(), 5);
+    std::fs::write(&file, "compute 60000").unwrap();
+    assert!(matches!(run(pipe::COMPUTE).0, Err(RenderError::Late(_))));
+    assert_eq!(seen.0.lock().unwrap().len(), 5);
 }

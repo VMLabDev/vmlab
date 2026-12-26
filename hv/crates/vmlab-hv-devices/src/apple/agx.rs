@@ -104,10 +104,13 @@
 //!   the stream of the vertex job that its barrier names
 //!   ([`QueueState::stream_of`]).
 //! - **A doorbell** notes its queue and starts nothing.
-//! - **A `DestroyContext` of the job's context, a halt on request, a stop of
-//!   the CPU, a sleep, the power domain, the init message**: first every job
-//!   that is ready ends, inside the call, as when the vCPU ran them
-//!   ([`Firmware::drain`]).
+//! - **A `DestroyContext` of the job's context, a stop of the CPU, a sleep, the
+//!   power domain, the init message**: first every job that is ready ends,
+//!   inside the call, as when the vCPU ran them ([`Firmware::drain`]).
+//! - **A halt on request**: a compute job in the air ends or is stopped before
+//!   its next submission, inside the call, and no other starts. With a render
+//!   in the air every job that is ready ends first ([`Firmware::stop_job`],
+//!   card #3220).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -127,6 +130,7 @@ pub mod eot;
 pub mod etc;
 #[cfg(test)]
 pub mod fuzzing;
+pub mod hold;
 pub mod image;
 #[cfg(test)]
 mod image_address_tests;
@@ -185,7 +189,7 @@ use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
 use initdata::{InitData, device_control, device_control_fields, state};
-use queue::{Engine, Flight, NullRenderer, QueueState, Renderer};
+use queue::{Engine, Flight, NullRenderer, QueueState, Renderer, Stop};
 use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
 
@@ -237,7 +241,8 @@ pub const MSG_FWCTL: u64 = 0x84;
 /// The driver asks the firmware to halt (card #2860, GPU YC4c): on 0x21,
 /// m1n1's `HaltMsg` and Asahi's `MSG_HALT` ("Halt the firmware (?)").
 /// Apple's driver of 13.5 sends it 5 s after a job of its gave
-/// `ChannelError` (run g7, mark TR).
+/// `ChannelError` (run g7, mark TR), and 5 s after a job started that still
+/// runs (card #3220). It panics when the halt takes too long.
 pub const MSG_HALT: u64 = 0x85;
 /// The one message the driver takes from the firmware: on 0x20.
 pub const MSG_RX_DOORBELL: u64 = 0x42;
@@ -405,6 +410,8 @@ pub struct Firmware {
     /// What is added to the clock so that the timestamps carry on after a
     /// restore.
     clock_offset: u64,
+    /// The word to the job in the air that it is to end (card #3220).
+    stop: Stop,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -421,6 +428,11 @@ pub struct Firmware {
 /// A call that ran a job and held its thread longer than this gets a line
 /// at WARN (GD35, GU32).
 pub const LONG_CALL_NS: u64 = 1_000_000_000;
+
+/// How long the job in the air may go on after the driver asked for a halt
+/// (card #3220). A job of a few milliseconds ends by itself in it, so that a
+/// request which meets a new job by chance fails none.
+pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The line of GD35 for a call that ran `jobs` jobs in `took` ns on the
 /// thread `thread`: `None` at or under [`LONG_CALL_NS`] or with no job.
@@ -454,6 +466,7 @@ impl Firmware {
             interface: Ok(initdata::Version::default()),
             fault: FaultRegister::default(),
             clock_offset: 0,
+            stop: Stop::default(),
             logged: BTreeSet::new(),
             id: id.into(),
             call_clock: host_clock(),
@@ -474,7 +487,26 @@ impl Firmware {
     /// Another renderer in place of the one that draws nothing.
     pub fn with_renderer(mut self, renderer: Box<dyn Renderer>) -> Self {
         self.hardware().renderer = renderer;
+        self.hand_stop();
         self
+    }
+
+    /// The renderer holds jobs back by the orders in the file `order`
+    /// ([`hold`]), when there is one.
+    pub fn with_hold(mut self, order: Option<std::path::PathBuf>) -> Self {
+        if let Some(order) = order {
+            let hardware = self.hardware();
+            let inner =
+                std::mem::replace(&mut hardware.renderer, Box::new(NullRenderer::default()));
+            hardware.renderer = Box::new(hold::Held::new(inner, order));
+            self.hand_stop();
+        }
+        self
+    }
+
+    fn hand_stop(&mut self) {
+        let stop = self.stop.clone();
+        self.hardware().renderer.stop_by(stop);
     }
 
     /// The interface of the macOS release `release` in place of the one of
@@ -510,6 +542,38 @@ impl Firmware {
         while self.flight.is_some() {
             let landed = self.thread.as_ref().expect("a job in the air").wait();
             ring |= self.land(landed);
+        }
+        self.held = held;
+        ring
+    }
+
+    /// The firmware halts at the driver's word (card #3220). The driver waits
+    /// a short time for the halt, so a compute job in the air gets
+    /// [`HALT_GRACE`] to end by itself and is then stopped before its next
+    /// submission. No other starts. `true` as [`Self::settle`].
+    ///
+    /// A render is not stopped (stop G1410, open): macOS 13.5 panicked after a
+    /// stopped fragment job, both with a `ChannelError` for it and when it
+    /// retired. It went on when a job held for 7 s and all ready ones behind it
+    /// ended before the halt, so that stays.
+    fn stop_job(&mut self) -> bool {
+        let computes = |flight: &Flight| flight.pipe() == queue::pipe::COMPUTE;
+        if !self.flight.as_ref().is_some_and(computes) {
+            return self.drain();
+        }
+        let held = std::mem::replace(&mut self.held, true);
+        let mut ring = false;
+        let mut grace = HALT_GRACE;
+        while self.flight.is_some() {
+            let thread = self.thread.as_ref().expect("a job in the air");
+            let landed = thread.wait_for(grace).unwrap_or_else(|| {
+                self.stop.store(true, Ordering::SeqCst);
+                thread.wait()
+            });
+            self.stop.store(false, Ordering::SeqCst);
+            ring |= self.land(landed);
+            // A second start operation of the same command.
+            grace = std::time::Duration::ZERO;
         }
         self.held = held;
         ring
@@ -847,7 +911,7 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
                 // The driver finds the halt after its write.
-                ring |= self.drain();
+                ring |= self.stop_job();
                 ring |=
                     self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
             }
@@ -915,7 +979,9 @@ impl Firmware {
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);
                 engine.run(&mut state.queues)
             }),
-            0..=0xb => self.with_engine(|engine, state, init| {
+            // The four sets of pipes, by priority: 0xe is the compute pipe of
+            // the last, which the driver of macOS 13.5 rings (card #3220).
+            0..=0xf => self.with_engine(|engine, state, init| {
                 engine.wake(&mut state.queues);
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
                 engine.run(&mut state.queues);
@@ -1027,6 +1093,7 @@ impl Firmware {
                     match read() {
                         Ok((pipe_type, queue, value)) => {
                             ring_ap |= self.with_engine(|engine, state, _| {
+                                engine.wake(&mut state.queues);
                                 engine.recover_channel(&mut state.queues, pipe_type, queue, value);
                                 engine.run(&mut state.queues);
                             });

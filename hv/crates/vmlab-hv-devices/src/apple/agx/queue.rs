@@ -52,6 +52,15 @@
 //!   ([`Engine::resume`]). Then the faulted job retires: its stamps get
 //!   their values and its slot fires, which completes it with the error
 //!   the driver gave it. Its queue moves on, and so do the others.
+//! - The driver **asks for a halt** while a job runs too long for it (card
+//!   #3220). It waits only a short time (`HALT_ENTER_TIMEOUT` of `gpu.rs`),
+//!   so the renderer stops a compute job ([`Stop`]), which gives
+//!   `ChannelError` as a refused one, and the firmware halts. The driver's
+//!   `RecoverChannel` wakes the firmware and takes the job off its queue.
+//!   Mark TR: no source says what Apple's firmware answers. Apple's driver
+//!   of 13.5 does not resume a halt with no event, and panics at a `Timeout`.
+//!   A render is not stopped: the halt waits for it and for the jobs behind
+//!   it.
 //! - A job that the model **refuses** gives `ChannelError` (`Aborted`)
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
@@ -61,7 +70,8 @@
 //! - A job's stamps and timestamps are written when its whole
 //!   microsequence succeeded, and not before (reviewer note N3 of #1711).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::initdata::{Ring, Table, fw_status, globals};
 use super::thread::{Hardware, Landed, RenderThread};
@@ -665,6 +675,10 @@ pub enum RenderError {
     /// No write-back has run; a render or a launch that stores has stored
     /// in the submissions before (GR28).
     Late(String),
+    /// The firmware halts, and the renderer ran no further submission of the
+    /// job ([`Stop`], card #3220). As for [`RenderError::Late`], what ran
+    /// before may have stored.
+    Stopped(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -677,10 +691,14 @@ impl std::fmt::Display for RenderError {
             ),
             RenderError::Refused(why) => f.write_str(why),
             RenderError::Lost(why) => write!(f, "the host lost the device: {why}"),
-            RenderError::Late(why) => f.write_str(why),
+            RenderError::Late(why) | RenderError::Stopped(why) => f.write_str(why),
         }
     }
 }
+
+/// The firmware's word to the job that runs that it is to end (card #3220):
+/// the renderer looks at it before each submission.
+pub type Stop = Arc<AtomicBool>;
 
 /// The renderer behind the start operations. A job is done when the call
 /// returns: the model runs one job at a time, in the order of the queues,
@@ -692,6 +710,9 @@ pub trait Renderer: Send {
     /// what takes long now, and not in the call of the first job (card
     /// #2980). It returns at once.
     fn prepare(&mut self) {}
+    /// The flag by which the firmware stops the job that runs, given once,
+    /// before the first job. A renderer whose jobs are short needs none.
+    fn stop_by(&mut self, _stop: Stop) {}
     /// The GPU lost its state (the power domain went off, a reset, a
     /// restored snapshot): drop every cache (GD7).
     fn reset(&mut self) {}
@@ -779,7 +800,7 @@ enum Failure {
     },
     /// The job ran too long: the firmware halts with `Timeout`.
     Timeout,
-    /// Refused by GD8: `ChannelError`.
+    /// Refused by GD8, or stopped by a halt: `ChannelError`.
     Refused(String),
 }
 
@@ -841,6 +862,13 @@ pub struct Flight {
     queue: Queue,
     ring: WorkRing,
     run: Box<Running>,
+}
+
+impl Flight {
+    /// The pipe of the job.
+    pub fn pipe(&self) -> u32 {
+        self.queue.pipe
+    }
 }
 
 /// The firmware's side of the job path, over the guest's memory.
@@ -1808,6 +1836,8 @@ impl Engine<'_> {
                 ));
                 Err(Failure::Timeout)
             }
+            // The answer that the driver recovers from (card #3220).
+            Err(RenderError::Stopped(why)) => Err(Failure::Refused(why)),
         }
     }
 
@@ -2005,7 +2035,7 @@ impl Engine<'_> {
     /// driver's `resume`, or at its next kick of a pipe or of the firmware
     /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
     /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR).
+    /// (run h7, mark TR). No job is in the air here (card #3220).
     pub fn halt_on_request(&mut self, state: &mut QueueState) {
         if state.halt.is_some() {
             self.said
@@ -2031,8 +2061,8 @@ impl Engine<'_> {
         }
     }
 
-    /// A kick of a pipe or of the firmware while the firmware is halted at
-    /// the driver's request: it clears `halted` and goes on, so the kicked
+    /// A kick of a pipe or of the firmware, or a `RecoverChannel`, while the
+    /// firmware is halted at the driver's request: it clears `halted` and goes on, so the kicked
     /// work runs (card #2860, mark TR). A halt on a job waits for
     /// `resume` as before.
     pub fn wake(&mut self, state: &mut QueueState) {
