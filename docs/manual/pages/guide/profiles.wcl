@@ -173,7 +173,55 @@ DOC
 
   callout "macOS contacts Apple by itself" {
     kind = :info
-    body = "macOS with an internet connection contacts Apple by itself, without a question to the user. The segment above has no `nat`, so the guest reaches the lab and nothing outside it; `nat = true` on the segment opens the way out."
+    body = "macOS with an internet connection contacts Apple by itself, without a question to the user. The segment above has no `nat`, so the guest reaches the lab and nothing outside it, but the names it asks for still go to the host's resolver. `nat = true` on the segment opens the way out."
+  }
+
+  h3 "Keeping macOS away from the servers of Apple"
+
+  p <<'DOC'
+vmlab blocks nothing by itself. A lab file keeps a guest away from Apple with
+`sinkhole` and `block` lines in its segment. These are the lines of
+`examples/macos-m1`:
+DOC
+
+  code wcl {
+    filename    = "examples/macos-m1/vmlab.wcl"
+    source_file = "../../examples/macos-m1/vmlab.wcl"
+    anchor      = "apple-servers"
+    dedent      = true
+  }
+
+  p <<'DOC'
+The names are the domains of Apple on its public page
+[Use Apple products on enterprise networks](https://support.apple.com/en-us/101555),
+read on 2026-12-26. Apple changes that page, so compare the lines with it.
+Hosts of other companies on the page are not in the lines, for example those
+that check certificates of DigiCert. The lines hold for every machine on the
+segment, whatever its operating system. A `sinkhole` can stand in `lab {}`
+instead and then holds on every segment. A `block` stands in a segment only.
+Each name gets NXDOMAIN and each packet to the range a refusal, both at once,
+so the guest does not wait for a timeout.
+[Networking](guide_networking) says how the two rules work.
+DOC
+
+  p "With the lines, these stop working in the guest:"
+
+  list {
+    li "the App Store and other content of the stores of Apple,"
+    li "software updates of macOS,"
+    li "iCloud and the login with an Apple Account,"
+    li "activation,"
+    li "`time.apple.com`, so macOS does not set its clock from the network."
+  }
+
+  p "The lines do not promise that no packet reaches Apple. They do not reach:"
+
+  list {
+    li "**Another DNS server.** A sinkhole is a rule of the segment's DNS server. A guest that asks another server, or uses DNS over https or TLS, gets the real address. The `block` line still stops the addresses in `17.0.0.0/8`."
+    li "**Content networks of other companies.** Apple says on the same page that some content is on them, and it does not publish the names. Their addresses are outside `17.0.0.0/8`. A sinkhole does stop an alias in the answer that leads to one of the names."
+    li "**Names that Apple does not list,** and names that it adds later."
+    li "**IPv6.** `block` takes IPv4 ranges only. The segment gives a guest no way out over IPv6: its gateway offers no IPv6 address and no IPv6 route, and its NAT carries IPv4 only. A guest has a link-local address and reaches its neighbours with it. Another machine on the segment that routes IPv6 to the outside would be a way that these lines do not close."
+    li "**Another way out.** A second machine on the segment that acts as a router or a proxy is one."
   }
 
   p <<'DOC'
