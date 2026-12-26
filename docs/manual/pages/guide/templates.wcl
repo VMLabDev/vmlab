@@ -422,13 +422,65 @@ SRC
   DOC
 
   p <<DOC
-    The build boots no VM, so the template has no user. A `provision`, a
-    `playbook`, a `nic`, a `variant` and a layered source are refused. A
-    `login` and a `gpu { mode = "agx" }` on the template belong together:
-    they are for a build that boots macOS and makes the account. This vmlab
-    checks the two blocks and the host for them, and then refuses the build,
-    because it cannot make the account yet. A clone inherits no `gpu {}`. A
-    VM without one, on a template with a `login`, gets a warning.
+    The template above has no user, and its build boots no VM. A `login` and
+    a `gpu { mode = "agx" }`, which belong together, give a finished
+    template: the build boots macOS, makes the account and logs it in once,
+    and a clone starts at the login window.
+  DOC
+
+  code wcl { source = <<'SRC'
+template "macos" {
+  arch    = "aarch64"
+  version = "13.5"
+  board   = "j274"
+  profile = "macos-m1"
+
+  source "image" {
+    path = "hv/apple-assets/macos/13.5/restore.ipsw"
+  }
+  gpu { mode = "agx" }
+  login "lab" {
+    user     = "lab"
+    password = "vmlab123!"
+  }
+}
+SRC
+  }
+
+  p <<DOC
+    The account is an administrator. `user` is 1 to 31 characters: a
+    lower-case letter, then lower-case letters, digits, `_` or `-`.
+    `password` is 1 to 64 characters of a US keyboard. The record of the
+    template holds the password in plain text, and `m.logins()` gives it to
+    a script, so use a password for test machines only. Two things do not
+    work in the guest: the user cannot change the password, and the setup
+    assistant cannot be used.
+  DOC
+
+  p <<DOC
+    The build boots macOS two times, without a network. The first boot waits
+    until macOS has ended the work of its first start and makes the account.
+    The second logs the account in and waits for the desktop. A `provision`
+    or a `playbook` runs in a third boot, with the `nic` that the template
+    declares. All three need the `login`. A boot that panics, ends too early
+    or takes more than 50 minutes is thrown away and tried again, three
+    times at most, and the log says why. In the third boot the 50 minutes end
+    when the agent answers, and your steps have no limit. A failed step of
+    yours ends the build. macOS restarts after a panic, so a restart that
+    nobody asked for also throws the boot away. A script that restarts macOS
+    must wait for it with `wait_rebooted`. A `variant` and a layered source
+    are refused.
+  DOC
+
+  p <<DOC
+    The build refuses a host whose GPU cannot draw the login window before
+    it composes the disk. It warns about a host with little memory and about
+    a host configuration without `pmp_clpc_name`. In the boots of a build
+    vmlab does not sync the disk for each flush of macOS. It syncs the disk
+    once after each boot, and a build that fails or that the host interrupts
+    leaves nothing in the store. A clone syncs as every VM does. A clone
+    inherits no `gpu {}`. A VM without one, on a template with a `login`,
+    gets a warning.
   DOC
 
   p <<DOC

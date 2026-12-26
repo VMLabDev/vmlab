@@ -5657,6 +5657,8 @@ async fn a_macos_m1_vm_takes_apples_values_from_the_host_config() {
         start_vm(&vm, cbs).await.expect("start");
         vm.stop(true).await.expect("stop");
         assert_eq!(hv.launched_apple_values(), [expected], "{decl} {config}");
+        // TB7 (card #3275): a VM of a lab syncs its disk itself.
+        assert_eq!(hv.launched_synced_by_build(), [false]);
     }
 }
 

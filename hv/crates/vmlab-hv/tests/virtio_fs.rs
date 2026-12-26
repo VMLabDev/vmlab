@@ -338,6 +338,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
             format: vmlab_hv_proto::machine::DiskFormat::Qcow2,
             read_only: false,
             vmstate: true,
+            synced_by_maker: false,
             bus: vmlab_hv_proto::machine::DiskBus::Virtio,
             cdrom: false,
             port: None,

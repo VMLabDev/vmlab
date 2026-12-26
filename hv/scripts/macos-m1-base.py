@@ -72,18 +72,19 @@ STEADY = {
 SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
 PANIC = b"panic(cpu"
-SAMPLE = ["/bin/sh", "-c", "date +%s; ps -axo pid,time,comm"]
-# The guest sleeps by itself, in the setup within 221 s, and no script of ours wakes it (cards #2962, #3021, #3095). The
-# power settings stay on the disk, so a run from it does not sleep either. The code is 0 when the guest shows them.
-AWAKE = ["/bin/sh", "-c", r"""pmset -a disablesleep 1 && pmset -a sleep 0 displaysleep 0 disksleep 0 && pmset -g |
-    awk '$1 == "SleepDisabled" { off = $2 } $1 == "sleep" { idle = $2 } END { exit !(off == "1" && idle == "0") }'"""]
+# The scripts that run in the guest are those of the build of a template, and each says what it is for.
+GUEST = Path(__file__).resolve().parents[2] / "src/template/macos_setup/guest"
+
+
+def guest(name, *arguments):
+    """The command that runs a script of the build of a macOS template in the guest."""
+    return ["/bin/sh", "-c", (GUEST / f"{name}.sh").read_text(), "sh", *arguments]
+
+
+SAMPLE = guest("sample")
+AWAKE = guest("awake")
 DOWN = ["/sbin/shutdown", "-h", "now"]
-# The problem reports about the window server that the boots of this script made: how many of each type (309 is an end
-# of its own, 409 one by the watchdog), and then they go. macOS would show the last one on the desktop of a later login
-# (card #3050). A report on a disk from here is one of the run that has it. Nothing of a report is printed.
-REPORTS = ["/bin/sh", "-c", r"""d=/Library/Logs/DiagnosticReports; [ -d $d ] || exit 0
-    find $d -name 'WindowServer[-_]*.ips' -exec head -n 1 {} \; | sed -n 's/.*"bug_type":"\([0-9]*\)".*/\1/p' | sort | uniq -c
-    find $d -name 'WindowServer[-_]*' -delete && [ -z "$(find $d -name 'WindowServer[-_]*')" ]"""]
+REPORTS = guest("reports")
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
     "D108,D109,D110,D111,D112,D113,D100,D206,D207,D121,D122,D574,D120,D000,D001,D577,D126,D127,D128,D576,D552,"
@@ -91,48 +92,10 @@ DCP_CALLBACKS = (
 ).split(",")
 DCP_ENDPOINTS = "test,dcpexpert,dpavctrl,dcpav-power,dpsac".split(",")
 
-# The account of `user`, in steps of (name, most seconds, script). The model's SEP keeps no keys, so sysadminctl and
-# passwd cannot set a password (card #3002). The record is made by dscl, and dsimport, the guest's own tool for it,
-# reads the password in as a PBKDF2 hash. Each step gets the record's hash and the password as two lines of stdin. The
-# preferences are those of src/template/bootstrap/macos-firstboot.sh: a first login lands on the desktop.
-ACCOUNT = [
-    ("record", 240, r"""set -eu
-        u=/Users/lab
-        dscl . -create $u
-        dscl . -create $u AuthenticationAuthority ';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'
-        dscl . -create $u UniqueID 501
-        dscl . -create $u PrimaryGroupID 20
-        dscl . -create $u UserShell /bin/zsh
-        dscl . -create $u NFSHomeDirectory $u
-        dscl . -create $u RealName Lab
-        dscl . -append /Groups/admin GroupMembership lab"""),
-    ("password", 240, r"""set -eu
-        umask 077; read -r hash; t=$(mktemp); trap 'rm -f "$t"' EXIT
-        printf '0x0A 0x5C 0x3A 0x2C dsRecTypeStandard:Users 2 dsAttrTypeStandard:RecordName %s\nlab:%s\n' \
-            base64:dsAttrTypeNative:ShadowHashData "$hash" > "$t"
-        dsimport "$t" /Local/Default M"""),
-    ("home", 300, r"""set -eu
-        createhomedir -c -u lab
-        mkdir -p /Users/lab/Library/Preferences; p=/Users/lab/Library/Preferences/com.apple.SetupAssistant
-        for key in DidSeeCloudSetup DidSeePrivacy DidSeeSiriSetup DidSeeTouchIDSetup DidSeeScreenTime \
-            DidSeeAppearanceSetup DidSeeAccessibility DidSeeActivationLock DidSeeTrueTonePrivacy DidSeeApplePaySetup \
-            DidSeeAvatarSetup DidSeeLockdownMode DidSeeIntelligence DidSeeTermsOfAddress DidSeeWallpaper \
-            DidSeeSoftwareUpdate SkipFirstLoginOptimization; do
-            defaults write $p $key -bool true
-        done
-        defaults write $p LastSeenCloudProductVersion "$(sw_vers -productVersion)"
-        defaults write $p LastSeenBuddyBuildVersion "$(sw_vers -buildVersion)"
-        defaults write $p LastPrivacyBundleVersion -string 2
-        chown -R lab:staff /Users/lab
-        touch /var/db/.AppleSetupDone; chown root:wheel /var/db/.AppleSetupDone"""),
-    # The right password opens the account, a wrong one does not.
-    ("check", 240, r"""set -eu
-        read -r hash; read -r password
-        dscl . -authonly lab "$password"
-        if dscl . -authonly lab "x$password"; then exit 1; fi
-        dsmemberutil checkmembership -U lab -G admin | grep -q 'is a member'
-        sync"""),
-]
+# The account of `user`, in steps of (name, most seconds, script). Each step gets the record's hash and the password as
+# two lines of stdin.
+ACCOUNT = [(name, seconds, guest(f"account-{name}", "lab"))
+           for name, seconds in [("record", 240), ("password", 240), ("home", 300), ("check", 240)]]
 
 # The login of `warm`. The agent cannot see the login window, which draws within 85 s of the agent's answer (card
 # #3018), so the password is typed LOGIN_FROM seconds after it, and again each LOGIN_AGAIN seconds while the console is
@@ -142,23 +105,21 @@ LOGIN_AGAIN = 60.0
 LOGIN_POLL = 3.0
 LOGINS = 5
 KEY = 0.06
-LOGGED_IN = ["/bin/sh", "-c", '[ "$(stat -f %Su /dev/console)" = lab ]']
-DESKTOP = ["/bin/sh", "-c", "pgrep -u lab -x Dock && pgrep -u lab -x Finder"]
+LOGGED_IN = guest("login-done", "lab")
+DESKTOP = guest("desktop", "lab")
 # macOS does not know the model's USB keyboard and asks for its type in a window, in each login until it has an answer
 # (card #3032). The answers are keys: Return for its first page, the key right of the left Shift, the key left of the
 # right Shift, and Return for the type that macOS found. The window comes to the front before them. It is through when
 # its process ended and macOS has the type of a keyboard.
 # The window came 174 s after the desktop on a busy host, and its program can run long before it: both the wait for
-# the program and the rounds of keys have SETUP_FROM seconds. Without -ww, ps cuts the path of the program off.
+# the program and the rounds of keys have SETUP_FROM seconds.
 SETUP_FROM = 480.0
 SETUP_DRAWS = 20.0
 SETUP_PAGE = 5.0
 SETUP_KEYS = ("ret", "z", "slash", "ret")
-SETUP_RUNS = ["/bin/sh", "-c", "ps -axwwo comm | grep -q '/KeyboardSetupAssistant$'"]
-SETUP_FRONT = ["/bin/sh", "-c", "launchctl asuser 501 sudo -u lab open "
-               "/System/Library/CoreServices/KeyboardSetupAssistant.app"]
-SETUP_DONE = ["/bin/sh", "-c", "! ps -axwwo comm | grep -q '/KeyboardSetupAssistant$' && "
-              "defaults read /Library/Preferences/com.apple.keyboardtype keyboardtype"]
+SETUP_RUNS = guest("keyboard-runs")
+SETUP_FRONT = guest("keyboard-front", "lab")
+SETUP_DONE = guest("keyboard-done")
 
 
 def cpu_seconds(text):
@@ -456,7 +417,7 @@ def account(password):
         for name, seconds, script in ACCOUNT:
             if not going():
                 return False
-            agent.run(["/bin/sh", "-c", script], seconds, lines)
+            agent.run(script, seconds, lines)
             # What the tools print stays out of the output: only the step and its code.
             print(f"{since()} s: the step {name} of the account ended with {agent.code}", flush=True)
             if agent.code != 0:

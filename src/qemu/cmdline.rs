@@ -43,6 +43,10 @@ pub struct VmPaths {
     pub display_sock: PathBuf,
     /// Primary disk qcow2 (linked clone or blank).
     pub primary_disk: PathBuf,
+    /// The build of a macOS template syncs its primary disk itself after the
+    /// boot (phase macos-m1, TB7). Never of a lab's VM: nothing that a user
+    /// writes sets it.
+    pub synced_by_build: bool,
     /// Additional disks in declaration order: (name, path).
     pub extra_disks: Vec<(String, PathBuf)>,
     /// CD-ROM attachments (paths to ISOs, including built media).
