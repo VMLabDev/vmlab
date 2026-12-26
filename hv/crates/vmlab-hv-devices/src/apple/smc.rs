@@ -57,7 +57,8 @@
 //!
 //! **Under the 27.3.1 kernel of macOS** (G1863, card #3408): the client
 //! reads `aDC#`, asks `aDC?` for each channel below that count, asks for
-//! the info of the key that the answer names and makes a sensor of it.
+//! the info of the key that the answer names, makes a sensor of it and
+//! reads its value again and again.
 //! The clock service of that release does not start without the
 //! sensor of `TP8d`, and the window server waits for that service. A real
 //! SMC has more channels: this one has the channel that the guest needs.

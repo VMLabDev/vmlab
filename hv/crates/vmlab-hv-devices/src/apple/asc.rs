@@ -86,9 +86,9 @@ pub const CPU_STATUS_FIQ_NOT_PENDING: u32 = 1 << 3;
 pub const CPU_STATUS_MBOXES_TO_AP_EMPTY: u32 = 1 << 5;
 /// Whether the coprocessor is idle: the first register of the mailbox
 /// block (G1865, card #3408). The 27.3.1 kernel polls it where the 13.5
-/// kernel polls [`CPU_STATUS`], reads it up to ten times and panics when
-/// each read gives 0; at [`IDLE_STATUS_IDLE`] it goes on and stops the CPU
-/// (mark TR). No public text names the register or its bits.
+/// kernel polls [`CPU_STATUS`], and panics when it stays 0. At
+/// [`IDLE_STATUS_IDLE`] it goes on and stops the CPU (mark TR). No public
+/// text that we know names the register or its bits.
 pub const IDLE_STATUS: u64 = MAILBOX;
 pub const IDLE_STATUS_IDLE: u32 = 1 << 0;
 
