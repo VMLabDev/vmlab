@@ -3339,12 +3339,21 @@ pub(crate) mod tests {
         let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
             .unwrap_or_else(|e| panic!("{e:#}"));
         println!("agent of MC13: stamp {}", agent.version);
+        let keys_dir = image.with_file_name(archive_key::DIR);
+        // An answer is kept until its key is, in the same private folder: a
+        // failure behind it then needs no second request.
+        let answer = keys_dir.join("answer.part");
+        assert!(!answer.exists(), "{} is there", answer.display());
         let fetch = |url: &str| {
-            println!("one request to {}", archive_key::HOST);
-            archive_key::fetch(url)
+            use std::os::unix::fs::OpenOptionsExt;
+            let bytes = archive_key::fetch(url, &|line| println!("{line}"))?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true).mode(0o600);
+            options.open(&answer)?.write_all(&bytes)?;
+            Ok(bytes)
         };
         let keys = archive_key::Keys {
-            dir: &image.with_file_name(archive_key::DIR),
+            dir: &keys_dir,
             fetch: &fetch,
         };
         let size = std::env::var("VMLAB_MACOS_DISK")
@@ -3357,6 +3366,7 @@ pub(crate) mod tests {
         })
         .unwrap_or_else(|e| panic!("{e:#}"));
         println!("composed in {} s", started.elapsed().as_secs());
+        std::fs::remove_file(&answer).ok();
         composed_disk_report(&prepared, &agent.bytes, work);
     }
 

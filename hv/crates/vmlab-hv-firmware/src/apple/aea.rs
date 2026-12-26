@@ -50,14 +50,9 @@ use sha2::{Digest, Sha256};
 use super::apfs::Source;
 use super::{lzbitmap, lzfse};
 
-// The paths are given because the fuzz target compiles this file by its
-// path, where a module's children are looked up beside the file.
-#[path = "aea/fuzzing.rs"]
 pub mod fuzzing;
-#[path = "aea/testing.rs"]
 pub mod testing;
 #[cfg(test)]
-#[path = "aea/tests.rs"]
 mod tests;
 
 /// The first bytes of an archive.

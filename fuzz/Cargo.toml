@@ -12,11 +12,6 @@ flate2 = "1"
 libfuzzer-sys = "0.4"
 # The APFS reader (`apple_apfs`) hashes the nodes of a sealed volume.
 sha2 = "0.10"
-# The ciphers of an Apple Encrypted Archive (`apple_aea`).
-aes = "0.8"
-ctr = "0.9"
-hkdf = "0.12"
-hmac = "0.12"
 tempfile = "3"
 # The firmware stage of a Raspberry Pi (`raspi_stage`) is compiled by its path
 # from `vmlab-hv-firmware`, whose other modules pull in the device models; the
@@ -43,6 +38,8 @@ vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 # cannot be compiled apart from its renderer.
 vmlab-hv-devices = { path = "../hv/crates/vmlab-hv-devices" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
+# `apple_aea` calls its body through the crate, which `vmlab` links.
+vmlab-hv-firmware = { path = "../hv/crates/vmlab-hv-firmware", default-features = false }
 # The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
 # compiled by their paths from `vmlab-hv-devices`, which links virglrenderer;
 # these are what they use.

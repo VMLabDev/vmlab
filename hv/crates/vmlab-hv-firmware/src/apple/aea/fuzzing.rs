@@ -1,8 +1,7 @@
 //! The body of the fuzz target `apple_aea` (card #3259): the reader parses
 //! an image of the user's restore image. [`one`] runs one input through it
 //! and must neither panic nor hang on any input.
-//! `fuzz/fuzz_targets/apple_aea.rs` compiles this module by its path and
-//! calls [`one`]; the tests run it for a fixed number of iterations.
+//! `fuzz/fuzz_targets/apple_aea.rs` calls [`one`]; the tests run it for a fixed number of iterations.
 //!
 //! The first byte of an input chooses what the rest is, modulo four: a
 //! whole archive; patches to the bytes of a sealed one, which its MACs

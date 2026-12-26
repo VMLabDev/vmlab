@@ -6,7 +6,8 @@
 //! data that is not encrypted, a key file on a public server of Apple and
 //! the archive's own key, wrapped for that key file. The build makes one
 //! request for the key file of each image that it needs, by HTTPS, and
-//! unwraps the key itself.
+//! unwraps the key itself. The server may send it on to another host of
+//! apple.com ([`fetch`]).
 //!
 //! The request is a GET of the address in the archive with no account, no
 //! cookie, no name of a program and nothing about the machine. The key of
@@ -157,58 +158,93 @@ fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Get the key file at `url`: one GET, with no retry and no redirect.
-pub fn fetch(url: &str) -> Result<Vec<u8>> {
+/// The most redirects that are followed for one key file.
+const MAX_REDIRECTS: usize = 5;
+
+/// Get the key file at `url` with one GET and no retry. A redirect is
+/// followed to an https address on a host of apple.com and to no other
+/// ([`next_address`]). `log` gets the host and the status of each answer,
+/// and nothing of the address or the answer beside them.
+pub fn fetch(url: &str, log: &dyn Fn(String)) -> Result<Vec<u8>> {
+    let client = reqwest::Client::builder().https_only(true);
+    fetch_through(client, |url| url.clone(), url, log)
+}
+
+/// [`fetch`] with the client `client`, which asks `route(address)` for each
+/// address: a test sends the requests to a server of its own.
+fn fetch_through(
+    client: reqwest::ClientBuilder,
+    route: impl Fn(&reqwest::Url) -> reqwest::Url,
+    url: &str,
+    log: &dyn Fn(String),
+) -> Result<Vec<u8>> {
     use futures::StreamExt;
-    let limit = std::time::Duration::from_secs(30);
     let get = async {
-        let client = reqwest::Client::builder()
-            .https_only(true)
+        let client = client
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(limit)
+            .timeout(std::time::Duration::from_secs(30))
             .build()?;
-        let answer = client.get(url).send().await?.error_for_status()?;
-        ensure!(
-            answer.status() == reqwest::StatusCode::OK,
-            "the server answered {}{}, and the build follows no redirect",
-            answer.status(),
-            moved_to(
-                url,
-                answer
-                    .headers()
-                    .get("location")
-                    .and_then(|l| l.to_str().ok())
-            )
-        );
-        let mut body = Vec::new();
-        let mut stream = answer.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            body.extend_from_slice(&chunk?);
-            ensure!(body.len() <= MAX_KEY_FILE, "the answer is no key file");
+        let mut at = reqwest::Url::parse(url).map_err(|_| anyhow!("it is no address"))?;
+        for _ in 0..=MAX_REDIRECTS {
+            let host = at.host_str().unwrap_or("?").to_string();
+            let answer = client
+                .get(route(&at))
+                .send()
+                .await
+                .with_context(|| format!("no answer of {host}"))?;
+            let status = answer.status();
+            log(format!("the key server {host} answered {status}"));
+            if status.is_redirection() {
+                let to = answer.headers().get(reqwest::header::LOCATION);
+                at = next_address(&at, to.and_then(|l| l.to_str().ok()))
+                    .with_context(|| format!("{host} answered {status}"))?;
+                continue;
+            }
+            ensure!(
+                status == reqwest::StatusCode::OK,
+                "{host} answered {status}"
+            );
+            let mut body = Vec::new();
+            let mut stream = answer.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                body.extend_from_slice(&chunk?);
+                ensure!(body.len() <= MAX_KEY_FILE, "the answer is no key file");
+            }
+            log(format!("the answer has {} bytes", body.len()));
+            return Ok(body);
         }
-        Ok(body)
-    };
-    // The address names the key, so the words leave it out.
-    let hide = |e: anyhow::Error| match e.downcast::<reqwest::Error>() {
-        Ok(e) => e.without_url().into(),
-        Err(e) => e,
+        bail!("more than {MAX_REDIRECTS} redirects")
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(get)
-        .map_err(hide)
-        .with_context(|| format!("the request to {HOST}"))
+        // The address names the key, so the words leave it out.
+        .map_err(|e: anyhow::Error| match e.downcast::<reqwest::Error>() {
+            Ok(e) => e.without_url().into(),
+            Err(e) => e,
+        })
 }
 
-/// Where the header `location` of an answer to `url` sends the caller, for
-/// the words: the scheme and the host only, since the rest may name the key.
-fn moved_to(url: &str, location: Option<&str>) -> String {
-    location
-        .and_then(|l| reqwest::Url::parse(url).ok()?.join(l).ok())
-        .map_or_else(String::new, |l| {
-            format!(" to {}://{}", l.scheme(), l.host_str().unwrap_or("?"))
-        })
+/// The address that the `location` of an answer from `at` names, refused
+/// unless it is an https one on a host of apple.com. The words name its
+/// scheme and host only.
+fn next_address(at: &reqwest::Url, location: Option<&str>) -> Result<reqwest::Url> {
+    let to = location
+        .and_then(|l| at.join(l).ok())
+        .context("a redirect without an address")?;
+    let host = to.host_str().unwrap_or("?");
+    ensure!(
+        to.scheme() == "https"
+            && (host == "apple.com" || host.ends_with(".apple.com"))
+            && to.port().is_none()
+            && to.username().is_empty()
+            && to.password().is_none(),
+        "a redirect to {}://{host} is refused: only an https address on a host of apple.com is \
+         followed",
+        to.scheme()
+    );
+    Ok(to)
 }
 
 /// The key that `response` holds, wrapped for the private key in the PEM
@@ -450,15 +486,112 @@ pub(crate) mod tests {
         assert!(err.contains(RESPONSE_FIELD), "{err}");
     }
 
+    /// Ask a made-up server for [`URL`]: it gives `answers` in turn, each a
+    /// status and an address or a body. What came of it, the paths that were
+    /// asked for with their headers, and the log.
+    fn ask(answers: &[(u16, &str)]) -> (Result<Vec<u8>>, Vec<String>, Vec<String>) {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let asked = std::sync::Mutex::new(Vec::new());
+        let log = std::cell::RefCell::new(Vec::new());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let got = std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut answers = answers.iter();
+                for stream in server.incoming() {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let mut stream = stream.unwrap();
+                    let head: Vec<String> = BufReader::new(&stream)
+                        .lines()
+                        .map(Result::unwrap)
+                        .take_while(|l| !l.is_empty())
+                        .collect();
+                    asked.lock().unwrap().push(head.join("\n").to_lowercase());
+                    let (status, text) = answers.next().expect("a request too many");
+                    let (location, body) = match status / 100 {
+                        3 => (format!("Location: {text}\r\n"), ""),
+                        _ => (String::new(), *text),
+                    };
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: \
+                         close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            });
+            let route = |url: &reqwest::Url| {
+                let mut to = url.clone();
+                to.set_scheme("http").unwrap();
+                to.set_host(Some("127.0.0.1")).unwrap();
+                to.set_port(Some(port)).unwrap();
+                to
+            };
+            let client = reqwest::Client::builder().no_proxy();
+            let got = fetch_through(client, route, URL, &|l| log.borrow_mut().push(l));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(std::net::TcpStream::connect(("127.0.0.1", port)));
+            got
+        });
+        (got, asked.into_inner().unwrap(), log.into_inner())
+    }
+
     #[test]
-    fn a_redirect_is_named_by_its_host_only() {
-        for (location, want) in [
-            (None, ""),
-            (Some("https://a.example/secret?x"), " to https://a.example"),
-            (Some("/secret"), " to https://wkms-public.apple.com"),
-        ] {
-            assert_eq!(moved_to(URL, location), want);
+    fn a_redirect_is_followed_on_https_hosts_of_apple_only() {
+        let (got, asked, log) = ask(&[
+            (301, "https://a.b.apple.com/other"),
+            (302, "/third"),
+            (200, "body"),
+        ]);
+        assert_eq!(got.unwrap(), b"body");
+        let first: Vec<_> = asked.iter().map(|a| a.lines().next().unwrap()).collect();
+        assert_eq!(
+            first,
+            [
+                "get /fcs-keys/made-up http/1.1",
+                "get /other http/1.1",
+                "get /third http/1.1"
+            ]
+        );
+        for a in &asked {
+            for header in ["cookie", "authorization", "user-agent", "referer"] {
+                assert!(!a.contains(header), "{a}");
+            }
         }
+        assert_eq!(log.len(), 4);
+        assert!(log[0].contains(HOST) && log[0].contains("301"), "{log:?}");
+        assert!(log[1].contains("a.b.apple.com") && log[1].contains("302"));
+
+        for (to, host) in [
+            ("http://wkms-public.apple.com/secret", "http://wkms-public"),
+            ("https://example.com/secret", "https://example.com"),
+            ("https://notapple.com/secret", "https://notapple.com"),
+            ("https://apple.com.example/secret", "https://apple.com.example"),
+            ("https://user@x.apple.com/secret", "https://x.apple.com"),
+            ("https://x.apple.com:444/secret", "https://x.apple.com"),
+        ] {
+            let (got, asked, log) = ask(&[(301, to)]);
+            let err = format!("{:#}", got.unwrap_err());
+            assert!(err.contains(host) && err.contains("refused"), "{err}");
+            assert_eq!((asked.len(), log.len()), (1, 1), "{to}");
+            assert!(!err.contains("secret") && !log[0].contains("secret"));
+        }
+    }
+
+    #[test]
+    fn an_error_and_a_redirect_without_end_give_no_key_file() {
+        let (got, asked, log) = ask(&[(404, "secret")]);
+        let err = format!("{:#}", got.unwrap_err());
+        assert!(err.contains("404") && err.contains(HOST), "{err}");
+        assert!(!err.contains("secret") && log[0].contains("404"));
+        assert_eq!(asked.len(), 1);
+        let (got, asked, _) = ask(&[(301, "/again"); MAX_REDIRECTS + 1]);
+        assert!(got.unwrap_err().to_string().contains("redirects"));
+        assert_eq!(asked.len(), MAX_REDIRECTS + 1);
     }
 
     /// An answer that gives no key is refused, nothing is kept, and the
