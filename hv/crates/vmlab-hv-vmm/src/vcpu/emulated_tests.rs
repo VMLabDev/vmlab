@@ -2067,6 +2067,10 @@ fn atomic_rounds() -> u64 {
         .unwrap_or(20_000)
 }
 
+/// The instructions of a CPU, and the registers that it starts with.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+type Program = (Vec<u32>, Vec<(usize, u64)>);
+
 /// Run a CPU of `vmlab-v8.5` for each program and its registers, all at once,
 /// with `jit` or in the interpreter, and give what each ended with. `setup`
 /// changes the state that each starts from. A program ends with `HVC #0`, and `HVC #1`
@@ -2074,7 +2078,7 @@ fn atomic_rounds() -> u64 {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn atomics_on_cpus(
     memory: &GuestMemory,
-    cpus: Vec<(Vec<u32>, Vec<(usize, u64)>)>,
+    cpus: Vec<Program>,
     jit: bool,
     setup: fn(&mut State),
 ) -> Vec<(State, vmlab_hv_tcg_aarch64::exec::JitCounts)> {
