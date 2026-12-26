@@ -521,9 +521,16 @@ fn the_controller_names_the_time_of_the_next_packet() {
     let server = Server::default();
     let mut d = playing(&server);
     assert_eq!(d.hc.iso_due(), None, "no packet waits");
+    // The host can take the thread away between any two lines, so the first
+    // time is compared with the times before and after the doorbell.
+    let before = Instant::now();
     packets(&mut d, 20, SIA);
     let first = d.hc.iso_due().expect("the first packet waits");
-    assert!(first > Instant::now() - Duration::from_millis(1));
+    assert!(first > before, "not before the doorbell");
+    assert!(
+        first <= Instant::now() + Duration::from_millis(1),
+        "at the next frame"
+    );
     for n in 0..20 {
         let due = d.hc.iso_due().unwrap();
         assert_eq!(due - first, Duration::from_millis(n));
@@ -550,9 +557,13 @@ fn the_controller_names_the_time_of_the_next_packet() {
             return;
         }
     }
-    // The time at which the ring runs dry, and then none.
-    let dry = d.hc.iso_due().unwrap();
-    assert_eq!(dry - first, Duration::from_millis(20));
+    // The time at which the ring runs dry, and then none. A last poll that
+    // came after that time has seen the dry ring already.
+    let dry = first + Duration::from_millis(20);
+    match d.hc.iso_due() {
+        Some(due) => assert_eq!(due, dry),
+        None => assert!(Instant::now() >= dry, "dry before its time"),
+    }
     std::thread::sleep(dry.saturating_duration_since(Instant::now()));
     d.hc.poll();
     assert_eq!(d.hc.iso_due(), None);
