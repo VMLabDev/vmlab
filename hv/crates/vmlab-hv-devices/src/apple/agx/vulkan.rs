@@ -46,14 +46,16 @@
 //! fallback (`vulkan_kernels.rs`).
 //!
 //! The Vulkan objects are caches (GD7): the device, the import and the
-//! pipelines live as long as the renderer, the images and the table of a
-//! job only for the job. Nothing of them is in a snapshot.
+//! pipelines live as long as the renderer. What a job is done with waits for
+//! a later one within a limit ([`super::spares`]). Nothing of them is in a
+//! snapshot.
 //!
 //! Sources: the Vulkan 1.3 specification; `GZ1-REPORT.md` and its probe
 //! `measure/gz1/gz1probe.c` (ours) for the import; the Linux UAPI
 //! `linux/udmabuf.h` (`UDMABUF_CREATE`, `F_SEAL_SHRINK`).
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::ops::Range;
@@ -81,6 +83,7 @@ use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
 use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
+use super::spares::{self, Spares};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
 use super::texcache::{self, DeviceImage, DeviceImages, Found, TextureCache};
@@ -745,6 +748,83 @@ impl VulkanRenderer {
         }
     }
 
+    /// The buffers that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn spare_buffers(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        let spares = gpu.spare_buffers.borrow();
+        (spares.entries().count(), spares.taken)
+    }
+
+    /// Fill each buffer that waits for a job with `byte`.
+    #[cfg(test)]
+    pub(super) fn fill_spare_buffers(&mut self, byte: u8) {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        for (_, buffer, _) in gpu.spare_buffers.get_mut().entries() {
+            // SAFETY: the mapping holds as many bytes, and no command uses a
+            // buffer that waits.
+            unsafe { std::ptr::write_bytes(buffer.map, byte, buffer.bytes as usize) };
+        }
+    }
+
+    /// The bytes of a buffer as a job of `size` bytes takes it, which is given
+    /// back.
+    #[cfg(test)]
+    pub(super) fn taken_buffer(&mut self, size: u64, read_back: bool) -> Vec<u8> {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        // SAFETY: the mapping holds the bytes, and no command uses them.
+        unsafe {
+            let buffer = gpu.mapped_buffer(size, read_back).unwrap();
+            let bytes = std::slice::from_raw_parts(buffer.map, buffer.bytes as usize).to_vec();
+            gpu.free(&buffer);
+            bytes
+        }
+    }
+
+    /// What `run` gives while the buffers that wait are held back, so that no
+    /// job of it takes one of them.
+    #[cfg(test)]
+    pub(super) fn without_spare_buffers<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let none = || Spares::new(spares::MAX_SPARE_BUFFER_BYTES, spares::MAX_SPARES);
+        let held = |renderer: &mut Self, spares| {
+            let gpu = renderer.gpu.as_mut().expect("the device is open");
+            gpu.spare_buffers.replace(spares)
+        };
+        let waiting = held(self, none());
+        let result = run(self);
+        let mut made = held(self, waiting);
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        for buffer in made.clear() {
+            // SAFETY: no command uses a buffer that waits.
+            unsafe { gpu.destroy_buffer(&buffer) };
+        }
+        result
+    }
+
+    /// The images that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn spare_images(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        let spares = gpu.spare_images.borrow();
+        (spares.entries().count(), spares.taken)
+    }
+
+    /// The address tables that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn kept_tables(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        (gpu.kept_tables.entries().count(), gpu.kept_tables.taken)
+    }
+
+    /// Clear each image that waits for a job to a colour, a depth and a
+    /// stencil that no test draws.
+    #[cfg(test)]
+    pub(super) fn fill_spare_images(&mut self) {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        // SAFETY: no command uses an image that waits.
+        unsafe { gpu.fill_spare_images() }.unwrap();
+    }
+
     /// The time to build a kernel of `spirv` on the open device.
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
@@ -1046,6 +1126,8 @@ impl Renderer for VulkanRenderer {
                 gpu.drop_kept_images();
                 gpu.drop_kept_targets();
                 gpu.drop_kept_textures();
+                gpu.drop_kept_tables();
+                gpu.drop_spares();
             }
         }
     }
@@ -1948,11 +2030,15 @@ struct Window {
 }
 
 /// A buffer with its memory and, when host-visible, its mapping.
+#[derive(Clone, Copy)]
 struct Allocation {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     map: *mut u8,
     address: u64,
+    /// Its size, and whether the host reads it back.
+    bytes: u64,
+    read_back: bool,
 }
 
 /// The address table of a job (GD4) and the copies of GD4's fallback: the
@@ -1963,17 +2049,74 @@ struct Table {
     copies: Option<Allocation>,
     copied: Vec<(u64, u64)>,
     /// The marks of the pages that the job's shaders store into by address
-    /// (card #3215), with the words of the table and the pages it was made of.
-    marks: Option<Marks>,
+    /// (card #3215).
+    marks: Option<Allocation>,
+    /// The words of the table and the pages it was made of.
+    words: Vec<u64>,
+    pages: Vec<(u64, u64)>,
+    /// The page tables it was made of, for a later job in the address space of
+    /// this table base, `None` where it is of this job alone.
+    of: Option<(u64, uat::Tables)>,
     /// Sixteen zero bytes, the page of an address that maps nothing, for
     /// a translated background program that takes the table (GZ26b3).
     zero: Option<Allocation>,
 }
 
-struct Marks {
-    buffer: Allocation,
+/// An address table between two jobs (card #3455): the page tables that it was
+/// made of, its words, its pages and the buffer that holds the words.
+struct KeptTable {
+    tables: uat::Tables,
     words: Vec<u64>,
     pages: Vec<(u64, u64)>,
+    table: Allocation,
+}
+
+impl KeptTable {
+    /// Put `new`, the pages that the entries of the last table `chunk` map
+    /// now, into the words, the buffer and the pages: `false` where the table
+    /// has no place for them or one of them has no `device` address.
+    ///
+    /// # Safety
+    ///
+    /// The device does not use the buffer.
+    unsafe fn put(
+        &mut self,
+        chunk: u64,
+        new: &[(u64, u64)],
+        device: impl Fn(u64) -> Option<u64>,
+    ) -> bool {
+        let from = self.pages.partition_point(|(va, _)| va >> 25 < chunk);
+        let to = self.pages.partition_point(|(va, _)| va >> 25 <= chunk);
+        if self.pages.len() - (to - from) + new.len() > MAX_TABLE_PAGES {
+            return false;
+        }
+        let second = self.words[chunk as usize];
+        if second == 0 {
+            return new.is_empty();
+        }
+        let at = ((second - self.table.address) / 8) as usize;
+        let words = &mut self.words[at..at + TABLE_SECOND];
+        words.fill(0);
+        for (va, pa) in new {
+            let Some(address) = device(*pa) else {
+                return false;
+            };
+            words[(va >> 14) as usize & (TABLE_SECOND - 1)] = address;
+        }
+        // SAFETY: the function's contract; the buffer holds the words.
+        unsafe {
+            let map = (self.table.map as *mut u64).add(at);
+            std::ptr::copy_nonoverlapping(words.as_ptr(), map, words.len());
+        }
+        self.pages.splice(from..to, new.iter().copied());
+        true
+    }
+
+    /// The bytes of the host that it takes.
+    fn bytes(&self) -> u64 {
+        let pages = std::mem::size_of_val(&self.pages[..]) as u64;
+        self.tables.bytes() + 8 * self.words.len() as u64 + self.table.bytes + pages
+    }
 }
 
 impl Table {
@@ -1984,11 +2127,8 @@ impl Table {
     ///
     /// The device wrote the marks and does no more.
     unsafe fn stored(&self) -> Option<Vec<u64>> {
-        let Marks {
-            buffer,
-            words,
-            pages,
-        } = self.marks.as_ref()?;
+        let buffer = self.marks.as_ref()?;
+        let (words, pages) = (&self.words, &self.pages);
         let count = (words.len() - TABLE_TOP - TABLE_HEAD) / 32;
         // SAFETY: the function's contract; the buffer maps a bit for each
         // entry of the second levels.
@@ -2816,6 +2956,39 @@ struct MsPass {
     samples: u32,
 }
 
+/// What an image was made with ([`Gpu::image_of`]): one of the same serves in
+/// the place of a new one.
+#[derive(Clone, Copy, PartialEq)]
+struct ImageKey {
+    format: vk::Format,
+    width: u32,
+    height: u32,
+    layers: u32,
+    array: bool,
+    usage: vk::ImageUsageFlags,
+    aspects: vk::ImageAspectFlags,
+    samples: u32,
+    words: Option<vk::Format>,
+}
+
+/// The images that a later job may take: those of [`Gpu::image_of`] and those
+/// of [`Gpu::sampled_image`].
+#[derive(Clone, Copy, PartialEq)]
+enum SpareImage {
+    Made(ImageKey),
+    Sampled(HostImage),
+}
+
+impl SpareImage {
+    #[cfg(test)]
+    fn aspects(&self) -> vk::ImageAspectFlags {
+        match self {
+            SpareImage::Made(key) => key.aspects,
+            SpareImage::Sampled(h) => h.aspect(),
+        }
+    }
+}
+
 /// Images with their views and memory, which a job makes and destroys.
 type Made = Vec<MadeImage>;
 /// An image, its view and its memory.
@@ -3350,6 +3523,15 @@ pub struct Gpu {
     rows_pipeline: vk::Pipeline,
     /// The images of the textures kept between the fragment jobs (card #3169).
     kept_textures: DeviceImages<MadeImage>,
+    /// The buffers that no job uses, by their size and whether the host reads
+    /// them back (card #3455).
+    spare_buffers: RefCell<Spares<(u64, bool), Allocation>>,
+    /// The address tables of the contexts between two jobs, by the table base.
+    kept_tables: Spares<u64, KeptTable>,
+    /// The images that no job uses, and those that one does, with their bytes
+    /// on the device.
+    spare_images: RefCell<Spares<SpareImage, (MadeImage, u64)>>,
+    lent_images: RefCell<HashMap<vk::Image, (SpareImage, u64)>>,
     log: Arc<PageLog>,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
@@ -4314,6 +4496,16 @@ impl Gpu {
                 stays_from: STAYS_FROM_BYTES,
                 rows_pipeline: vk::Pipeline::null(),
                 kept_textures: DeviceImages::default(),
+                spare_buffers: RefCell::new(Spares::new(
+                    spares::MAX_SPARE_BUFFER_BYTES,
+                    spares::MAX_SPARES,
+                )),
+                spare_images: RefCell::new(Spares::new(
+                    spares::MAX_SPARE_IMAGE_BYTES,
+                    spares::MAX_SPARES,
+                )),
+                lent_images: RefCell::default(),
+                kept_tables: Spares::new(spares::MAX_KEPT_TABLE_BYTES, spares::MAX_KEPT_TABLES),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
@@ -5336,7 +5528,29 @@ impl Gpu {
         unsafe { self.mapped_buffer(size, true) }
     }
 
+    /// The buffer of an earlier job, filled with zeros, or a new one. On a
+    /// refusal what waits for a job is given up, and the host asked again.
     unsafe fn mapped_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
+        let spare = spares::buffer_size(size);
+        let bytes = spare.unwrap_or(size);
+        // SAFETY: the function's contract, and no command uses a buffer that
+        // an earlier job gave back; its mapping holds `bytes`.
+        unsafe {
+            if spare.is_some() {
+                let had = self.spare_buffers.borrow_mut().take(&(bytes, read_back));
+                if let Some(had) = had {
+                    std::ptr::write_bytes(had.map, 0, bytes as usize);
+                    return Ok(had);
+                }
+            }
+            match self.new_buffer(bytes, read_back) {
+                Err(_) if self.drop_spares() => self.new_buffer(bytes, read_back),
+                made => made,
+            }
+        }
+    }
+
+    unsafe fn new_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -5366,6 +5580,8 @@ impl Gpu {
                 memory,
                 map: std::ptr::null_mut(),
                 address: 0,
+                bytes: size,
+                read_back,
             };
             let made = (|| -> VkResult<()> {
                 self.device
@@ -5381,30 +5597,101 @@ impl Gpu {
             match made {
                 Ok(()) => Ok(allocation),
                 Err(why) => {
-                    self.free(&allocation);
+                    self.destroy_buffer(&allocation);
                     Err(why)
                 }
             }
         }
     }
 
-    unsafe fn free_table(&self, table: &Table) {
-        // SAFETY: the function's contract.
-        unsafe {
-            self.free(&table.table);
-            if let Some(copies) = &table.copies {
-                self.free(copies);
+    /// Give the table of a job up: its words wait for a later job in the same
+    /// address space. No command uses it.
+    unsafe fn free_table(&mut self, table: Table) {
+        let parts = [table.copies, table.marks, table.zero];
+        let mut gone: Vec<Allocation> = parts.into_iter().flatten().collect();
+        match table.of {
+            Some((base, tables)) => {
+                let kept = KeptTable {
+                    tables,
+                    words: table.words,
+                    pages: table.pages,
+                    table: table.table,
+                };
+                let bytes = kept.bytes();
+                let out = self.kept_tables.keep(base, kept, bytes);
+                gone.extend(out.iter().map(|k| k.table));
             }
-            if let Some(marks) = &table.marks {
-                self.free(&marks.buffer);
-            }
-            if let Some(zero) = &table.zero {
-                self.free(zero);
-            }
+            None => gone.push(table.table),
+        }
+        for buffer in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.free(buffer) };
         }
     }
 
+    /// The table of an earlier job in the address space of `base`, with what
+    /// the guest changed in its page tables since, `None` where it is to be
+    /// made again. No command is pending.
+    unsafe fn kept_table(&mut self, users: &UserVm, base: u64) -> Option<KeptTable> {
+        let mut kept = self.kept_tables.take(&base)?;
+        let changed = users.changed_tables(&mut kept.tables);
+        let holds = changed.is_some_and(|changed| {
+            changed.iter().all(|(chunk, pages)| {
+                // SAFETY: the function's contract.
+                unsafe { kept.put(*chunk, pages, |pa| self.device_address(pa)) }
+            })
+        });
+        if holds {
+            return Some(kept);
+        }
+        // SAFETY: the function's contract.
+        unsafe { self.free(&kept.table) };
+        None
+    }
+
+    /// Drop the address tables kept between jobs. No command is pending.
+    unsafe fn drop_kept_tables(&mut self) -> bool {
+        let gone = self.kept_tables.clear();
+        for kept in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.free(&kept.table) };
+        }
+        !gone.is_empty()
+    }
+
+    /// Give a buffer back, for a later job. No command uses it.
     unsafe fn free(&self, allocation: &Allocation) {
+        let (key, bytes) = ((allocation.bytes, allocation.read_back), allocation.bytes);
+        let gone = match spares::buffer_size(bytes) {
+            Some(size) if size == bytes => {
+                let mut spares = self.spare_buffers.borrow_mut();
+                spares.keep(key, *allocation, bytes)
+            }
+            _ => vec![*allocation],
+        };
+        for gone in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.destroy_buffer(gone) };
+        }
+    }
+
+    /// Destroy what waits for a later job: whether there was any.
+    unsafe fn drop_spares(&self) -> bool {
+        let buffers = self.spare_buffers.borrow_mut().clear();
+        for buffer in &buffers {
+            // SAFETY: the function's contract: no command uses what an earlier
+            // job gave back.
+            unsafe { self.destroy_buffer(buffer) };
+        }
+        let images = self.spare_images.borrow_mut().clear();
+        for made in &images {
+            // SAFETY: as above.
+            unsafe { self.destroy_image_of(made.0) };
+        }
+        !buffers.is_empty() || !images.is_empty()
+    }
+
+    unsafe fn destroy_buffer(&self, allocation: &Allocation) {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
@@ -5626,7 +5913,7 @@ impl Gpu {
     /// RAM that is not imported and that the job names, its copy's. With
     /// `stores` it has the marks of the pages that the job stores into.
     unsafe fn table(
-        &self,
+        &mut self,
         users: &UserVm,
         slot: u32,
         copy: impl Fn(u64) -> bool,
@@ -5636,9 +5923,34 @@ impl Gpu {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            let (pages, complete) = users
-                .pages(slot, MAX_TABLE_PAGES)
-                .map_err(|f| format!("the context {slot}'s tables: {f}"))?;
+            let of_tables = |f| format!("the context {slot}'s tables: {f}");
+            let base = users.ttb0(slot).map_err(of_tables)?;
+            if let Some(kept) = self.kept_table(users, base) {
+                let chunks = (kept.words.len() - TABLE_TOP - TABLE_HEAD) / TABLE_SECOND;
+                let marks = match self.marks(chunks, stores) {
+                    Ok(marks) => marks,
+                    Err(why) => {
+                        self.free(&kept.table);
+                        return Err(why);
+                    }
+                };
+                let mut table = Table {
+                    table: kept.table,
+                    copies: None,
+                    copied: Vec::new(),
+                    marks,
+                    words: kept.words,
+                    pages: kept.pages,
+                    of: Some((base, kept.tables)),
+                    zero: None,
+                };
+                let at = translate::TABLE_MARKS as usize;
+                table.words[at] = table.marks.as_ref().map_or(0, |m| m.address);
+                *(table.table.map as *mut u64).add(at) = table.words[at];
+                return Ok(table);
+            }
+            let (tables, pages, complete) =
+                users.tables(slot, MAX_TABLE_PAGES).map_err(of_tables)?;
             if !complete {
                 return Err(format!(
                     "the context {slot} maps more than {MAX_TABLE_PAGES} pages (GR8)"
@@ -5684,12 +5996,9 @@ impl Gpu {
                 pages.iter().map(|(va, _)| va >> 25).collect();
             let words = TABLE_TOP + TABLE_HEAD + chunks.len() * TABLE_SECOND;
             let made = self.host_buffer(words as u64 * 8).and_then(|table| {
-                let bytes = (chunks.len() * TABLE_SECOND / 8).max(16);
-                let marks = stores.then(|| self.read_back_buffer(bytes as u64));
-                let marks = marks.transpose().inspect_err(|_| self.free(&table))?;
-                if let Some(marks) = &marks {
-                    std::ptr::write_bytes(marks.map, 0, bytes);
-                }
+                let marks = self
+                    .marks(chunks.len(), stores)
+                    .inspect_err(|_| self.free(&table))?;
                 Ok((table, marks))
             });
             let (table, marks) = match made {
@@ -5702,8 +6011,11 @@ impl Gpu {
                 }
             };
             let at = marks.as_ref().map_or(0, |m| m.address);
+            // A page that has no address of its own is of this job alone.
+            let mut whole = true;
             let words = address_table(&pages, table.address, at, |va, pa| {
                 self.device_address(pa).or_else(|| {
+                    whole = false;
                     let copies = copies.as_ref()?;
                     let n = copied.iter().position(|(c, _)| *c == va)?;
                     Some(copies.address + n as u64 * uat::PAGE)
@@ -5714,13 +6026,27 @@ impl Gpu {
                 table,
                 copies,
                 copied,
-                marks: marks.map(|buffer| Marks {
-                    buffer,
-                    words,
-                    pages,
-                }),
+                marks,
+                words,
+                pages,
+                of: tables.filter(|_| whole).map(|tables| (base, tables)),
                 zero: None,
             })
+        }
+    }
+
+    /// The buffer that the shaders of a job that `stores` mark their pages in,
+    /// a bit for each entry of the `chunks` second levels, all clear.
+    unsafe fn marks(&self, chunks: usize, stores: bool) -> VkResult<Option<Allocation>> {
+        let bytes = (chunks * TABLE_SECOND / 8).max(16);
+        // SAFETY: the function's contract; the mapping holds the bytes.
+        unsafe {
+            let marks = stores.then(|| self.read_back_buffer(bytes as u64));
+            let marks = marks.transpose()?;
+            if let Some(marks) = &marks {
+                std::ptr::write_bytes(marks.map, 0, bytes);
+            }
+            Ok(marks)
         }
     }
 
@@ -6084,7 +6410,7 @@ impl Gpu {
                                 Ok(t)
                             }
                             Err(why) => {
-                                self.free_table(&t);
+                                self.free_table(t);
                                 Err(why)
                             }
                         });
@@ -6119,7 +6445,7 @@ impl Gpu {
                         Some(buffer)
                     }
                     Err(why) => {
-                        if let Some(tables) = &tables {
+                        if let Some(tables) = tables {
                             self.free_table(tables);
                         }
                         return Err(why);
@@ -6741,7 +7067,7 @@ impl Gpu {
                 Some(t) if !probe => result.and_then(|()| write_back_copies(users, t, &mut before)),
                 _ => result,
             };
-            if let Some(tables) = &tables {
+            if let Some(tables) = tables {
                 if result.is_ok() {
                     self.stored = tables.stored();
                 }
@@ -7170,17 +7496,19 @@ impl Gpu {
                         } else {
                             usage
                         };
-                        let made = self.image_of(
+                        // Nothing writes it, so it is never one of an
+                        // earlier job.
+                        let (made, _) = self.new_image(&ImageKey {
                             format,
-                            1,
-                            1,
-                            1,
-                            layers > 1,
+                            width: 1,
+                            height: 1,
+                            layers: 1,
+                            array: layers > 1,
                             usage,
-                            vk::ImageAspectFlags::COLOR,
+                            aspects: vk::ImageAspectFlags::COLOR,
                             samples,
-                            None,
-                        )?;
+                            words: None,
+                        })?;
                         images.push(made);
                         textures.push((*binding, None, images.len() - 1));
                         continue;
@@ -9154,8 +9482,8 @@ impl Gpu {
         unsafe {
             self.drop_kept_textures();
             self.drop_kept_targets();
+            self.drop_kept_tables() | self.drop_spares() | any
         }
-        any
     }
 
     /// A 2D image of `target`'s format, size, layers and samples, with its
@@ -9191,7 +9519,9 @@ impl Gpu {
     /// A 2D image of `format`, size, `layers` and `samples`, with its
     /// memory and a view of `aspects`, of type 2D array when `array`. A
     /// multisampled one may be viewed in its raw format too (GZ26b2c), and one
-    /// with `words` in that format.
+    /// with `words` in that format. It is one of an earlier job where one
+    /// waits: the caller writes all of it before anything reads it, from the
+    /// undefined layout, as it does with a new one.
     #[allow(clippy::too_many_arguments)]
     unsafe fn image_of(
         &self,
@@ -9204,7 +9534,60 @@ impl Gpu {
         aspects: vk::ImageAspectFlags,
         samples: u32,
         words: Option<vk::Format>,
-    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    ) -> VkResult<MadeImage> {
+        let key = ImageKey {
+            format,
+            width,
+            height,
+            layers,
+            array,
+            usage,
+            aspects,
+            samples,
+            words,
+        };
+        // SAFETY: the function's contract.
+        unsafe { self.spare_or(SpareImage::Made(key), || self.new_image(&key)) }
+    }
+
+    /// The image of `key` that waits for a job, or the one that `new` makes,
+    /// with its bytes on the device. On a refusal what waits is given up, and
+    /// the host asked again.
+    ///
+    /// # Safety
+    ///
+    /// No command uses what an earlier job gave back.
+    unsafe fn spare_or(
+        &self,
+        key: SpareImage,
+        new: impl Fn() -> VkResult<(MadeImage, u64)>,
+    ) -> VkResult<MadeImage> {
+        let had = self.spare_images.borrow_mut().take(&key);
+        let (made, bytes) = match had {
+            Some(had) => had,
+            None => match new() {
+                // SAFETY: the function's contract.
+                Err(_) if unsafe { self.drop_spares() } => new()?,
+                made => made?,
+            },
+        };
+        self.lent_images.borrow_mut().insert(made.0, (key, bytes));
+        Ok(made)
+    }
+
+    /// A new image of `key`, and its bytes on the device.
+    unsafe fn new_image(&self, key: &ImageKey) -> VkResult<(MadeImage, u64)> {
+        let ImageKey {
+            format,
+            width,
+            height,
+            layers,
+            array,
+            usage,
+            aspects,
+            samples,
+            words,
+        } = *key;
         let formats = [format, words.unwrap_or(format)];
         let mut formats = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         // SAFETY: the function's contract: handles of this live device and
@@ -9274,7 +9657,7 @@ impl Gpu {
                     }),
                 None,
             ) {
-                Ok(view) => Ok((image, view, memory)),
+                Ok(view) => Ok(((image, view, memory), req.size)),
                 Err(e) => {
                     self.device.destroy_image(image, None);
                     self.device.free_memory(memory, None);
@@ -9304,7 +9687,86 @@ impl Gpu {
         }
     }
 
-    unsafe fn destroy_made(&self, (image, view, memory): MadeImage) {
+    /// Give an image up, for a later job. No command uses it.
+    unsafe fn destroy_made(&self, made: MadeImage) {
+        let lent = self.lent_images.borrow_mut().remove(&made.0);
+        let gone = match lent {
+            Some((key, bytes)) if bytes <= spares::MAX_SPARE_IMAGE => {
+                let mut spares = self.spare_images.borrow_mut();
+                spares.keep(key, (made, bytes), bytes)
+            }
+            _ => vec![(made, 0)],
+        };
+        for (made, _) in gone {
+            // SAFETY: the function's contract.
+            unsafe { self.destroy_image_of(made) };
+        }
+    }
+
+    /// [`VulkanRenderer::fill_spare_images`].
+    #[cfg(test)]
+    unsafe fn fill_spare_images(&self) -> VkResult<()> {
+        let d = &self.device;
+        let colour = vk::ClearColorValue { float32: [0.7; 4] };
+        let zs = vk::ClearDepthStencilValue {
+            depth: 0.7,
+            stencil: 0x5a,
+        };
+        // SAFETY: the function's contract: handles of this live device; the
+        // command buffer is waited for before it is freed.
+        unsafe {
+            let info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.pool)
+                .command_buffer_count(1);
+            let cb = d
+                .allocate_command_buffers(&info)
+                .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+            d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())
+                .map_err(vkerr("vkBeginCommandBuffer"))?;
+            self.time_from(cb, RENDER_TIMESTAMPS);
+            let (to, all) = (
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+            );
+            let spares = self.spare_images.borrow();
+            for (key, ((image, _, _), _), _) in spares.entries() {
+                let (none, write) = (vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE);
+                let from = vk::ImageLayout::UNDEFINED;
+                let aspects = key.aspects();
+                // One of blocks takes no clear.
+                if let SpareImage::Sampled(h) = key
+                    && (vk::Format::BC1_RGB_UNORM_BLOCK..=vk::Format::ASTC_12X12_SRGB_BLOCK)
+                        .contains(&h.format.format)
+                {
+                    continue;
+                }
+                let range = vk::ImageSubresourceRange {
+                    aspect_mask: aspects,
+                    level_count: vk::REMAINING_MIP_LEVELS,
+                    ..Self::RANGE
+                };
+                let barrier = vk::ImageMemoryBarrier::default()
+                    .old_layout(from)
+                    .new_layout(to)
+                    .src_access_mask(none)
+                    .dst_access_mask(write)
+                    .image(*image)
+                    .subresource_range(range);
+                let flags = vk::DependencyFlags::empty();
+                d.cmd_pipeline_barrier(cb, all, all, flags, &[], &[], &[barrier]);
+                if aspects == vk::ImageAspectFlags::COLOR {
+                    d.cmd_clear_color_image(cb, *image, to, &colour, &[range]);
+                } else {
+                    d.cmd_clear_depth_stencil_image(cb, *image, to, &zs, &[range]);
+                }
+            }
+            let ran = self.submit_and_wait(cb).map(drop);
+            d.free_command_buffers(self.pool, &[cb]);
+            ran
+        }
+    }
+
+    unsafe fn destroy_image_of(&self, (image, view, memory): MadeImage) {
         // SAFETY: handles of this live device that no command uses.
         unsafe {
             self.device.destroy_image_view(view, None);
@@ -9315,10 +9777,13 @@ impl Gpu {
 
     /// The host image of a texture with its memory and view (GZ10d): every
     /// level and layer, the view the descriptor's levels and swizzle.
-    unsafe fn sampled_image(
-        &self,
-        h: &HostImage,
-    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    /// It is one of an earlier job where one waits, as in [`Gpu::image_of`].
+    unsafe fn sampled_image(&self, h: &HostImage) -> VkResult<MadeImage> {
+        // SAFETY: the function's contract.
+        unsafe { self.spare_or(SpareImage::Sampled(*h), || self.new_sampled_image(h)) }
+    }
+
+    unsafe fn new_sampled_image(&self, h: &HostImage) -> VkResult<(MadeImage, u64)> {
         let format = h.format.format;
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -9433,7 +9898,7 @@ impl Gpu {
                     }),
                 None,
             ) {
-                Ok(view) => Ok((image, view, memory)),
+                Ok(view) => Ok(((image, view, memory), req.size)),
                 Err(e) => {
                     self.device.destroy_image(image, None);
                     self.device.free_memory(memory, None);
@@ -11628,6 +12093,8 @@ impl Drop for Gpu {
             self.drop_kept_images();
             self.drop_kept_targets();
             self.drop_kept_textures();
+            self.drop_kept_tables();
+            self.drop_spares();
             for pipeline in self
                 .pipelines
                 .values()
