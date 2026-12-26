@@ -536,6 +536,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
                 format: DiskFormat::Raw,
                 read_only: true,
                 vmstate: false,
+                synced_by_maker: false,
             },
             Disk {
                 channel: None,
@@ -549,6 +550,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
                 format: DiskFormat::Qcow2,
                 read_only: false,
                 vmstate: true,
+                synced_by_maker: false,
             },
         ],
         nics: if spec.nics > 0 {

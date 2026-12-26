@@ -120,6 +120,7 @@ pub(crate) fn container(
         format,
         read_only,
         vmstate,
+        synced_by_maker: false,
     };
     Ok(MachineDescription {
         virtual_display: None,
@@ -563,6 +564,7 @@ pub(crate) fn vm(
             port,
             cdrom: false,
             vmstate: id == VM_VMSTATE_DISK,
+            synced_by_maker: false,
             id,
             path: Some(path.to_path_buf()),
             format: DiskFormat::Qcow2,
@@ -592,6 +594,7 @@ pub(crate) fn vm(
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         });
     }
     if storage_slots > if pc { 4 } else { 6 } {
@@ -995,6 +998,7 @@ fn virt(
             port: None,
             cdrom: false,
             vmstate: id == VM_VMSTATE_DISK,
+            synced_by_maker: false,
             id,
             path: Some(path.to_path_buf()),
             format: DiskFormat::Qcow2,
@@ -1028,6 +1032,7 @@ fn virt(
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         });
     }
     let mut nics = Vec::new();
@@ -1262,6 +1267,7 @@ fn riscv_virt(
             port: None,
             cdrom: false,
             vmstate: id == VM_VMSTATE_DISK,
+            synced_by_maker: false,
             id,
             path: Some(path.to_path_buf()),
             format: DiskFormat::Qcow2,
@@ -1281,6 +1287,7 @@ fn riscv_virt(
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         });
     }
     let mut nics = Vec::new();
@@ -1619,6 +1626,7 @@ fn board_machine(
         format: DiskFormat::Qcow2,
         read_only: false,
         vmstate: board.snapshots(),
+        synced_by_maker: paths.synced_by_build,
     }];
     let macos = matches!(boot, Boot::AppleKernelCollection { .. });
     let nics = match paths.nics.as_slice() {
@@ -2599,6 +2607,15 @@ mod tests {
         };
         assert_eq!(port.transport, SerialTransport::Com2);
         assert_eq!(d.apple_pmp_clpc_name, None);
+        // TB7 (card #3275): only the build answers flushes before the host
+        // synced them, and only of its own disk.
+        assert!(d.disks.iter().all(|disk| !disk.synced_by_maker));
+        let of_a_build = VmPaths {
+            synced_by_build: true,
+            ..paths.clone()
+        };
+        let build = vm("l", &r, &of_a_build, QemuAccel::Tcg, &roms()).unwrap();
+        assert!(build.disks.iter().all(|disk| disk.synced_by_maker));
         assert!(!d.has_secrets());
 
         // Card #2915: the host's PMP device name reaches the description,

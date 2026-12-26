@@ -609,6 +609,59 @@ fn wait_posted(memory: &GuestMemory, index: u64) -> (u16, u16) {
     }
 }
 
+/// TS7 of phase macos-m1 (TB7): while the sync of the host is held, the
+/// device answers a flush only for an image whose maker syncs it. For each
+/// other image the flush waits, as card #3047 decided.
+#[test]
+fn a_flush_is_answered_before_the_host_synced_only_when_the_maker_syncs() {
+    let folder = tempfile::tempdir().unwrap();
+    for by_maker in [false, true] {
+        let path = folder.path().join(format!("{by_maker}.img"));
+        std::fs::write(&path, vec![0; 1 << 20]).unwrap();
+        let gate = Arc::new((StdMutex::new(false), std::sync::Condvar::new()));
+        let held = gate.clone();
+        let mut syncs = vmlab_disk::Syncs::by(move |_| {
+            let open = held.0.lock().unwrap();
+            drop(held.1.wait_while(open, |open| !*open).unwrap());
+            Ok(())
+        });
+        if by_maker {
+            syncs = syncs.left_to_the_maker();
+        }
+        let image = vmlab_disk::open_with(&path, vmlab_disk::Format::Raw, false, syncs).unwrap();
+        let mut rig = Rig::new();
+        rig.ans = Ans::new(
+            "apple/ans",
+            rig.memory.clone(),
+            rig.line.clone(),
+            image,
+            "vmlab-ans",
+            rig.sart.clone(),
+        )
+        .unwrap();
+        rig.boot_as_linux();
+        rig.enable_as_linux();
+        rig.io_queues(64);
+        // A write of block 0, then a flush.
+        rig.put(DATA, &[0xa5; 4096]);
+        rig.stage(1, 1, 0x01, 1, (DATA, 0), [0; 6]);
+        rig.stage(1, 2, 0x00, 1, (0, 0), [0; 6]);
+        let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
+        for tag in 1u32..=2 {
+            nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
+        }
+        assert_eq!(wait_posted(&rig.memory, 0), (1, 0), "the write");
+        if !by_maker {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(posted(&rig.memory, 1), None, "the flush waits");
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+        }
+        assert_eq!(wait_posted(&rig.memory, 1), (2, 0), "the flush");
+        assert_eq!(std::fs::read(&path).unwrap()[..4096], [0xa5; 4096]);
+    }
+}
+
 /// Card #2865: while the sync of a flush waits for the host's storage, a
 /// read submitted after the flush completes, and a write waits for the
 /// flush and runs after it on an image without a writer (a qcow2 one). Before the fix the worker ran the sync under

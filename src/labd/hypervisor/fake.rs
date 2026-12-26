@@ -329,6 +329,9 @@ pub struct FakeHypervisor {
     launched_floppies: std::sync::Mutex<Vec<Option<PathBuf>>>,
     launched_boot_logos: std::sync::Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>,
     launched_apple_values: std::sync::Mutex<Vec<AppleValues>>,
+    /// Whether the build of a template syncs the disk of each VM launch so
+    /// far, in place of vmlab-hv.
+    launched_synced_by_build: std::sync::Mutex<Vec<bool>>,
     /// What happened to every machine's hot-plugged devices and to the
     /// machine itself, in order: `attach <id>`, `detach <id>`, `kill`.
     journal: Journal,
@@ -365,6 +368,7 @@ impl FakeHypervisor {
             launched_floppies: std::sync::Mutex::new(Vec::new()),
             launched_boot_logos: std::sync::Mutex::new(Vec::new()),
             launched_apple_values: std::sync::Mutex::new(Vec::new()),
+            launched_synced_by_build: std::sync::Mutex::new(Vec::new()),
             journal: Journal::default(),
             cpu_log: Journal::default(),
             saved: Default::default(),
@@ -401,6 +405,14 @@ impl FakeHypervisor {
     /// Apple's values in the host config that each VM launch so far got.
     pub fn launched_apple_values(&self) -> Vec<AppleValues> {
         self.launched_apple_values
+            .lock()
+            .expect("fake launch lock")
+            .clone()
+    }
+
+    /// Whether each VM launch so far left the syncs of its disk to a build.
+    pub fn launched_synced_by_build(&self) -> Vec<bool> {
+        self.launched_synced_by_build
             .lock()
             .expect("fake launch lock")
             .clone()
@@ -528,6 +540,10 @@ impl Hypervisor for FakeHypervisor {
                 .lock()
                 .expect("fake launch lock")
                 .push((paths.bootsplash.clone(), paths.boot_logo.clone()));
+            self.launched_synced_by_build
+                .lock()
+                .expect("fake launch lock")
+                .push(paths.synced_by_build);
             self.launched_apple_values
                 .lock()
                 .expect("fake launch lock")

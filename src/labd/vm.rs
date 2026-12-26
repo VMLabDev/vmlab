@@ -362,6 +362,8 @@ pub struct VmInstance {
     pub share_hosts: Vec<PathBuf>,
     /// See [`TemplateParts`] — std lock (never held across await).
     template: std::sync::RwLock<Arc<TemplateParts>>,
+    /// See [`Self::sync_disk_by_the_build`].
+    synced_by_build: std::sync::atomic::AtomicBool,
 
     /// Per-NIC segment attachments for the current run, set by `start_vm`
     /// before [`Self::start`]. Cleared in teardown — tap attachments are
@@ -502,6 +504,7 @@ impl VmInstance {
             share_hosts,
             agent: super::machine::AgentSlot::for_transport(template.resolved.agent_transport),
             template: std::sync::RwLock::new(Arc::new(template)),
+            synced_by_build: std::sync::atomic::AtomicBool::new(false),
             nic_attachments: Mutex::new(Vec::new()),
             state: RwLock::new(PowerState::Stopped),
             snapshot_gate: Arc::default(),
@@ -694,6 +697,15 @@ impl VmInstance {
     /// registry pull binds the real ones).
     pub fn template(&self) -> Arc<TemplateParts> {
         self.template.read().expect("template lock").clone()
+    }
+
+    /// Let the hypervisor answer the flushes of the primary disk before the
+    /// host has synced it. Only for the build of a macOS template, which
+    /// syncs that disk after the boot and throws it away when anything fails
+    /// (phase macos-m1, TB7). No setting of a user reaches this.
+    pub(crate) fn sync_disk_by_the_build(&self) {
+        self.synced_by_build
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Bind the template parts resolved by a deferred pull.
@@ -1255,6 +1267,9 @@ impl VmInstance {
             vnc_sock: self.dirs.vnc_sock(),
             display_sock: self.dirs.display_sock(),
             primary_disk: self.dirs.primary_disk(),
+            synced_by_build: self
+                .synced_by_build
+                .load(std::sync::atomic::Ordering::Relaxed),
             extra_disks: self
                 .cfg
                 .extra_disks

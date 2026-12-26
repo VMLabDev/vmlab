@@ -2757,6 +2757,21 @@ guest there, which is text of Apple's kernel (C2).
   setting of the guest, and no clone or lab VM can ask for it. The lab of
   #3059 worked in this way with a preloaded library. The step is separate
   (TS7): without it the build works, with more tries on a slow disk.
+  **It reverses the choice of card #3047 for the boots of a build** (the
+  leader's decision, N1 of review #3171). #3047 decided that no flush is
+  answered before its sync ends, because the guest and the user rely on that
+  answer: after a crash of the host the disk holds what was flushed. Nobody
+  relies on it in a build. The disk of a build boot is an overlay that the
+  build throws away when the boot, the host or the real sync fails, and a new
+  build starts from the restore image. Each other machine keeps the choice of
+  #3047. As built (card #3275): the field `synced_by_maker` of a disk in the
+  machine description, which only `macos_setup.rs` sets, makes
+  `vmlab_disk::Syncs` skip each sync of the open image. These are the
+  guest's flushes and also the syncs that qcow2 makes by itself when it
+  evicts a table. The build opens the disk before the boot and calls
+  `fsync` on that file after it, so that it also gets an error of the time
+  between. A failed sync ends the build with its error and without a new
+  try.
 - **The keyboard window (F3 of `card-3059.md`).** B2.3 answers it with keys,
   as `warm` does. A login from the disk does not show it again (boot b2
   there). A login without this answer does not count.

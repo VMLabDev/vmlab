@@ -90,6 +90,7 @@ impl fake::Guest for Mac {
         state.from.push(name.into_string().unwrap());
         state.nics.push(paths.nics.len());
         assert!(paths.macos_boot.is_some() && paths.m1n1.is_none());
+        assert!(paths.synced_by_build, "TB7, in each boot of a build");
         std::fs::write(&spec.log, format!("{HV_LOG}\n")).unwrap();
         let panic = match self.panics.contains(&state.boots) {
             true => "panic(cpu 1 caller 0x0)",
@@ -205,6 +206,7 @@ pub(crate) fn rig() -> Rig {
     Rig {
         times: times(),
         free: Arc::new(|_| None),
+        sync: Arc::new(|_| Ok(())),
     }
 }
 
@@ -837,4 +839,42 @@ async fn the_work_after_the_login_may_go_on() {
     let log = build.log.lock().unwrap().clone();
     assert!(log.contains("macOS still works after the login"), "{log}");
     assert!(build.installed());
+}
+
+/// TS7: each boot that counts has one real sync of its disk. One that fails
+/// ends the build: the boot does not count, there is no new try, and the
+/// store has nothing.
+#[tokio::test]
+async fn a_real_sync_that_fails_ends_the_build() {
+    for fails in [1, 2, NEVER] {
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let made = syncs.clone();
+        let build = Build::of(Case {
+            rig: Rig {
+                sync: Arc::new(move |file| {
+                    assert!(file.metadata()?.len() > 0);
+                    match made.fetch_add(1, Ordering::SeqCst) + 1 {
+                        n if n == fails => Err(std::io::Error::other("a bad disk")),
+                        _ => Ok(()),
+                    }
+                }),
+                ..rig()
+            },
+            ..Case::default()
+        })
+        .await;
+        let boots = build.mac.state().boots;
+        assert_eq!(
+            (syncs.load(Ordering::SeqCst), boots),
+            (fails.min(2), fails.min(2))
+        );
+        if fails == NEVER {
+            assert!(build.end.is_ok() && build.installed());
+            continue;
+        }
+        let error = build.end.clone().unwrap_err();
+        assert!(error.contains("did not reach the storage of the host: a bad disk"));
+        assert_eq!(build.stages().len(), fails);
+        assert!(build.left().is_empty() && !build.installed());
+    }
 }

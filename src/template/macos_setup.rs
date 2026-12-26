@@ -114,11 +114,15 @@ impl Default for Times {
 /// say.
 type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 
+/// The real sync of the disk of a boot.
+type SyncDisk = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>;
+
 /// What a test puts in the place of the clock and of the host.
 #[derive(Clone)]
 pub(super) struct Rig {
     pub times: Times,
     pub free: FreeSpace,
+    pub sync: SyncDisk,
 }
 
 impl Default for Rig {
@@ -126,6 +130,7 @@ impl Default for Rig {
         Self {
             times: Times::default(),
             free: Arc::new(super::artefact::free_space),
+            sync: Arc::new(std::fs::File::sync_all),
         }
     }
 }
@@ -353,6 +358,13 @@ impl Setup<'_> {
         super::qimg::create_linked_clone(from, &disk)
             .await
             .context("making the overlay of the boot")?;
+        // vmlab-hv answers the flushes of this disk before the host has
+        // synced it, so that a slow disk of the host does not bring S40, and
+        // the sync comes after the boot (TB7). The file is open from before
+        // the boot, because an error that the kernel met while it wrote is
+        // told only to a file that was open then.
+        vm.sync_disk_by_the_build();
+        let written = std::fs::File::open(&disk).context("opening the overlay of the boot")?;
 
         log_build_gpu(&spec, &self.def.arch, vm.hypervisor(), self.log);
         let inspectable = self.control.inspectable.clone();
@@ -379,6 +391,11 @@ impl Setup<'_> {
         if cancel.is_cancelled() {
             return Err(anyhow!("build cancelled").into());
         }
+        let sync = self.rig.sync.clone();
+        let synced = tokio::task::spawn_blocking(move || sync(&written)).await;
+        synced
+            .context("the sync of the disk")?
+            .context("the disk of the boot did not reach the storage of the host")?;
         std::fs::rename(&disk, made)
             .with_context(|| format!("keeping the disk as {}", made.display()))?;
         Ok(())
