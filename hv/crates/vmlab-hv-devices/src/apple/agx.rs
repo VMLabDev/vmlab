@@ -107,9 +107,10 @@
 //! - **A `DestroyContext` of the job's context, a stop of the CPU, a sleep, the
 //!   power domain, the init message**: first every job that is ready ends,
 //!   inside the call, as when the vCPU ran them ([`Firmware::drain`]).
-//! - **A halt on request**: the job in the air ends or is stopped before its
-//!   next submission, inside the call, and no other starts
-//!   ([`Firmware::stop_job`], card #3220).
+//! - **A halt on request**: a compute job in the air ends or is stopped before
+//!   its next submission, inside the call, and no other starts. With a render
+//!   in the air every job that is ready ends first ([`Firmware::stop_job`],
+//!   card #3220).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -547,10 +548,19 @@ impl Firmware {
     }
 
     /// The firmware halts at the driver's word (card #3220). The driver waits
-    /// a short time for the halt, so the job in the air gets [`HALT_GRACE`]
-    /// to end by itself and is then stopped before its next submission. No
-    /// other starts. `true` as [`Self::settle`].
+    /// a short time for the halt, so a compute job in the air gets
+    /// [`HALT_GRACE`] to end by itself and is then stopped before its next
+    /// submission. No other starts. `true` as [`Self::settle`].
+    ///
+    /// A render is not stopped (stop G1410, open): macOS 13.5 panicked after a
+    /// stopped fragment job, both with a `ChannelError` for it and when it
+    /// retired. It went on when a job held for 7 s and all ready ones behind it
+    /// ended before the halt, so that stays.
     fn stop_job(&mut self) -> bool {
+        let computes = |flight: &Flight| flight.pipe() == queue::pipe::COMPUTE;
+        if !self.flight.as_ref().is_some_and(computes) {
+            return self.drain();
+        }
         let held = std::mem::replace(&mut self.held, true);
         let mut ring = false;
         let mut grace = HALT_GRACE;

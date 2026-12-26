@@ -54,11 +54,13 @@
 //!   the driver gave it. Its queue moves on, and so do the others.
 //! - The driver **asks for a halt** while a job runs too long for it (card
 //!   #3220). It waits only a short time (`HALT_ENTER_TIMEOUT` of `gpu.rs`),
-//!   so the renderer stops the job ([`Stop`]), which gives `ChannelError` as
-//!   a refused one, and the firmware halts. The driver's `RecoverChannel`
-//!   wakes the firmware and takes the job off its queue. Mark TR: no source
-//!   says what Apple's firmware answers. Apple's driver of 13.5 does not
-//!   resume a halt with no event, and panics at a `Timeout`.
+//!   so the renderer stops a compute job ([`Stop`]), which gives
+//!   `ChannelError` as a refused one, and the firmware halts. The driver's
+//!   `RecoverChannel` wakes the firmware and takes the job off its queue.
+//!   Mark TR: no source says what Apple's firmware answers. Apple's driver
+//!   of 13.5 does not resume a halt with no event, and panics at a `Timeout`.
+//!   A render is not stopped: the halt waits for it and for the jobs behind
+//!   it.
 //! - A job that the model **refuses** gives `ChannelError` (`Aborted`)
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
@@ -860,6 +862,13 @@ pub struct Flight {
     queue: Queue,
     ring: WorkRing,
     run: Box<Running>,
+}
+
+impl Flight {
+    /// The pipe of the job.
+    pub fn pipe(&self) -> u32 {
+        self.queue.pipe
+    }
 }
 
 /// The firmware's side of the job path, over the guest's memory.
@@ -2026,7 +2035,7 @@ impl Engine<'_> {
     /// driver's `resume`, or at its next kick of a pipe or of the firmware
     /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
     /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR). A job that ran is stopped before this (card #3220).
+    /// (run h7, mark TR). No job is in the air here (card #3220).
     pub fn halt_on_request(&mut self, state: &mut QueueState) {
         if state.halt.is_some() {
             self.said

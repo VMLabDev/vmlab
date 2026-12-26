@@ -406,6 +406,37 @@ impl Scene {
         self.kwrite32(RUN_VERTEX + MICROSEQUENCE_SIZE, ops.len() as u32);
     }
 
+    /// A compute job in place of the vertex job, alone in its queue and with
+    /// its stamps: `RunCompute` with StartCompute, FinalizeCompute and
+    /// RetireStamp. Kick it with a write pointer of 1.
+    pub fn compute_for_vertex(&self) {
+        use layout::compute::*;
+        self.kwrite(RUN_VERTEX, &vec![0u8; layout::vertex::SIZE as usize]);
+        self.kwrite32(RUN_VERTEX, queue::command::RUN_COMPUTE);
+        self.kwrite32(RUN_VERTEX + VM_SLOT, self::VM_SLOT);
+        self.meta(RUN_VERTEX + META, VTX_SLOT, VTX_VALUE);
+        let mut ops = vec![0u8; op::size(op::START_COMPUTE).unwrap() as usize];
+        ops[0..4].copy_from_slice(&op::START_COMPUTE.to_le_bytes());
+        let at = op::start_compute::JOB_PARAMS1 as usize;
+        ops[at..at + 8].copy_from_slice(&(RUN_VERTEX + JOB_PARAMS1).to_le_bytes());
+        let at = op::start_compute::VM_SLOT as usize;
+        ops[at..at + 4].copy_from_slice(&self::VM_SLOT.to_le_bytes());
+        let mut finalize = vec![0u8; op::size(op::FINALIZE_COMPUTE).unwrap() as usize];
+        finalize[0..4].copy_from_slice(&op::FINALIZE_COMPUTE.to_le_bytes());
+        let at = op::finalize_compute::FW_STAMP as usize;
+        let stamp = FW_STAMPS + 4 * u64::from(VTX_SLOT);
+        finalize[at..at + 8].copy_from_slice(&stamp.to_le_bytes());
+        let at = op::finalize_compute::STAMP_VALUE as usize;
+        finalize[at..at + 4].copy_from_slice(&VTX_VALUE.to_le_bytes());
+        ops.extend_from_slice(&finalize);
+        ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
+        self.kwrite(VTX_MICROSEQ, &ops);
+        self.kwrite64(RUN_VERTEX + MICROSEQUENCE, VTX_MICROSEQ);
+        self.kwrite32(RUN_VERTEX + MICROSEQUENCE_SIZE, ops.len() as u32);
+        self.kwrite64(VTX_RING, RUN_VERTEX);
+        self.kwrite32(VTX_RING_STATE + queue::queue_info::CPU_WPTR, 1);
+    }
+
     fn timestamp_op(start: bool) -> Vec<u8> {
         let mut ts = vec![0u8; 0x3c];
         let header = op::TIMESTAMP | if start { op::timestamp::START } else { 0 };

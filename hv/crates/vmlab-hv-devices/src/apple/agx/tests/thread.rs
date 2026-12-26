@@ -392,14 +392,14 @@ fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
     );
 }
 
-/// Card #3220, stop G1301: the driver asks for a halt while a job runs too
-/// long, and gives the firmware a short time for it (`HALT_ENTER_TIMEOUT` of
-/// Asahi's `gpu.rs`, 100 ms). The job ends before its next submission, the
+/// Card #3220, stop G1301: the driver asks for a halt while a compute job runs
+/// too long, and gives the firmware a short time for it (`HALT_ENTER_TIMEOUT`
+/// of Asahi's `gpu.rs`, 100 ms). The job ends before its next submission, the
 /// firmware halts with a `ChannelError` for the job, and no other job starts.
 /// The driver's `RecoverChannel` ends the halt: the job retires and the next one
 /// runs.
 #[test]
-fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_recover_channel() {
+fn a_halt_stops_the_compute_job_that_runs_and_the_next_one_runs_after_recover_channel() {
     /// The first job runs until it is stopped.
     #[derive(Clone, Default)]
     struct Endless(Arc<Mutex<(Stop, Vec<u32>)>>);
@@ -425,11 +425,12 @@ fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_recover_channel() 
     let renderer = Endless::default();
     let ran = || renderer.0.lock().unwrap().1.clone();
     let (gpu, scene) = gpu_on(Box::new(renderer.clone()), true);
-    let which = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    scene.compute_for_vertex();
+    let which = scene.kick(pipe::COMPUTE, fuzzing::VTX_INFO, 1, fuzzing::VTX_SLOT);
     doorbell(&mut gpu.lock(), which);
     let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
     doorbell(&mut gpu.lock(), which);
-    eventually("the job runs", || ran() == [pipe::VERTEX]);
+    eventually("the job runs", || ran() == [pipe::COMPUTE]);
     send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
     let flags = || {
         (
@@ -442,12 +443,12 @@ fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_recover_channel() 
     let words = [0, 1, 2, 3, 4].map(|n| scene.kread32(at + 4 * n));
     let (slot, value) = (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
     let error = [event_msg::CHANNEL_ERROR, event_msg::ABORTED];
-    assert_eq!(words, [error[0], error[1], pipe::VERTEX, slot, value]);
+    assert_eq!(words, [error[0], error[1], pipe::COMPUTE, slot, value]);
     assert_eq!(pending(&scene, 0), (0, 0));
-    let vertex_stamp = || stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT);
-    assert_eq!(vertex_stamp(), NOT_YET);
+    let compute_stamp = || stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT);
+    assert_eq!(compute_stamp(), NOT_YET);
     gpu.lock().poll_firmware();
-    assert_eq!(ran(), [pipe::VERTEX], "a job runs in the halt");
+    assert_eq!(ran(), [pipe::COMPUTE], "a job runs in the halt");
 
     put_device_control_with(
         &scene.memory,
@@ -455,7 +456,7 @@ fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_recover_channel() 
         &[
             (
                 device_control_fields::RECOVER_PIPE,
-                &pipe::VERTEX.to_le_bytes(),
+                &pipe::COMPUTE.to_le_bytes(),
             ),
             (
                 device_control_fields::RECOVER_QUEUE,
@@ -466,8 +467,8 @@ fn a_halt_stops_the_job_that_runs_and_the_next_one_runs_after_recover_channel() 
     );
     doorbell(&mut gpu.lock(), DOORBELL_DEVCTRL);
     eventually("the next job runs", || idle(&gpu));
-    assert_eq!(ran(), [pipe::VERTEX, pipe::FRAGMENT]);
-    assert_eq!(vertex_stamp(), fuzzing::VTX_VALUE);
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+    assert_eq!(compute_stamp(), fuzzing::VTX_VALUE);
     assert_eq!(
         stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
         fuzzing::FRAG_VALUE
