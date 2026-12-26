@@ -5,13 +5,18 @@
 //! of the node `admac-sio` in the user's own tree. The address is in no
 //! code of ours.
 //!
-//! No public source describes this range. What we measured (card #3283):
-//! in its clock check the driver of macOS reads the counter of the engine
-//! and then two words of another page, `+0x4` before `+0x0`, 8 times.
+//! No public source describes this range. What we know:
+//!
+//! - The tree of macOS 13.5 names it in three nodes: `aop`,
+//!   `admac-aop-audio` and `admac-sio`.
+//! - In its clock check the driver of the engine reads the counter of the
+//!   engine and then this clock, `+0x4` before `+0x0`, 8 times (measured,
+//!   card #3283). It wants a scale of at least 1 between the two. With this
+//!   clock the check passes, and while it read 0 it did not (card #3335).
+//! - Another reader takes the clock once a second: high, low, high.
 //!
 //! What is ours, and not measured:
 //!
-//! - That the two words are one 64-bit clock.
 //! - Its rate, that of the counter of the engine ([`admac::FREQUENCY`]).
 //! - That a read of the high word holds the low word that belongs to it for
 //!   the next read of the low word. Two reads that a carry of the low word
