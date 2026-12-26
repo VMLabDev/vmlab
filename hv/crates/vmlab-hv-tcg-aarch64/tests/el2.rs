@@ -289,8 +289,13 @@ fn interrupts_go_where_hcr_el2_routes_them() {
         // EL2 with TGE: taken unless masked.
         (HOST, 2, 0x0, Some(2)),
         (HOST, 2, 0xf, None),
-        // EL0 with TGE: to EL2 whatever PSTATE.I says.
-        (HOST, 0, 0xf, Some(2)),
+        // EL0 with E2H and TGE: to EL2 unless masked, as the Arm manual
+        // (DDI 0487H.a) has it and QEMU's `arm_excp_unmasked` cites it
+        // (card #3258, G1456). This row said "whatever PSTATE.I says".
+        (HOST, 0, 0x0, Some(2)),
+        (HOST, 0, 0xf, None),
+        // EL0 with TGE alone: to EL2, whatever PSTATE.I says.
+        (sysreg::HCR_RW | sysreg::HCR_TGE, 0, 0xf, Some(2)),
     ] {
         let mut machine = Machine::new(&V8_5_EL2, hcr, &[asm::NOP], false);
         let cpsr = [0x3c0, 0x3c5, 0x3c9][el];
