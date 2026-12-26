@@ -2976,7 +2976,7 @@ host {
 
 | Code | Open point | Card | What changes here |
 |---|---|---|---|
-| TU1 | 27.3.1 does not reach its root: the SART driver stops the kernel after about 5 s (G1500). The value it wants was not found | #3260 | nothing, but no build of 27.3.1 before it |
+| TU1 | 27.3.1 mounts its root and its data volume, and stops at the key store of the SEP: its driver panics without an answer that has a right digest, and how the digest is made is not known (G1512, `reports/card-3260.md`) | a card of its own, after a decision of the operator | nothing, but no build of 27.3.1 before it |
 | TU2 | the display coprocessor of 27.3.1 (G1462) and the login window | #3267, #3260 | the times of B2.1 |
 | TU3 | the GPU driver of 27.3.1 | #3261 | without it there is no first login |
 | TU4 | the steps for the account and the first login on 27.3.1: the form of the hash that `dsimport` takes, the flags of the setup assistant, other windows after the login, the keys of B2.3, the process list of B1.2 | #3262 | each difference is a row for the release in the module, and 13.5 keeps its own |
