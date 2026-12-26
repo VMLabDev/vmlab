@@ -1363,7 +1363,19 @@ pub(crate) fn read_meta(dir: &Path) -> Result<TemplateMeta> {
 fn verify_metadata(expected: &TemplateMeta, source: &str) -> Result<()> {
     // Never include the values in a mismatch diagnostic. They can contain logins.
     let actual = TemplateMeta::from_wcl(source, META_FILE)?;
-    ensure!(&actual == expected, "{META_FILE} changed on read-back");
+    // Where a login stood in its file is no part of the record: a build has
+    // it from the template file.
+    let values = |meta: &TemplateMeta| {
+        let mut meta = meta.clone();
+        for login in &mut meta.logins {
+            login.span = Default::default();
+        }
+        meta
+    };
+    ensure!(
+        values(&actual) == values(expected),
+        "{META_FILE} changed on read-back"
+    );
     Ok(())
 }
 
@@ -2661,6 +2673,28 @@ mod tests {
         let r = store.resolve_version("x86_64", "t", Some("1")).unwrap();
         assert_eq!(r.meta.cpus, Some(2));
         err
+    }
+
+    /// A build takes its logins from the template file, where they stand at
+    /// another place than in the record.
+    #[test]
+    fn a_login_of_a_template_file_passes_the_read_back() {
+        let login = |lines: &str| {
+            let source = format!(
+                "import <vmlab.wcl>\n{lines}template \"t\" {{ arch = \"x86_64\" version = \"1\" \
+                 source \"scratch\" {{}} disk = 1GiB login \"dev\" {{ user = \"dev\" }} }}"
+            );
+            let file = crate::config::load_template_source(&source, "<test>", Path::new("/tmp"));
+            file.unwrap().templates[0].logins.clone()
+        };
+        let mut meta = new_meta();
+        meta.wscript_surface = Some(crate::scripting::WSCRIPT_SURFACE_VERSION);
+        meta.logins = login("\n\n\n");
+        verify_metadata(&meta, &meta.to_wcl()).unwrap();
+
+        let mut other = meta.clone();
+        other.logins[0].user = "other".into();
+        assert!(verify_metadata(&meta, &other.to_wcl()).is_err());
     }
 
     #[test]
