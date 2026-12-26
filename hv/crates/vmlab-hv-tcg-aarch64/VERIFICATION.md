@@ -2594,12 +2594,13 @@ The measured rows are in J13 of the design.
   helper `CRYPTO` that took the operation as a fourth argument. The lifter
   of `lift::crypto` calls the helper of its operation.
 - `jit::Effect::registers` (`jit::Registers`): a pure helper call whose
-  words go to its function in RDI, RSI, RDX, RCX, R8 and R9 and come back
-  in RAX and RDX, with the registers of the pool that a call does not keep
-  saved around it. The function has the type `jit::RegisterFn`, which
-  gives `jit::Words`. A call whose words do not fit the effect (more than
-  six, more than two results, or results that are not its writes) goes
-  through `direct` or the thunk as before. `exec` gives the crypto helpers
+  words go to its function in RDI, RSI, RDX, RCX, R8 and R9, and a seventh
+  on the stack (card #3430), and come back in RAX and RDX, with the
+  registers of the pool that a call does not keep saved around it. The
+  function has the type `jit::RegisterFn`, or `jit::StackedFn` for seven
+  words, which gives `jit::Words`. A call whose words do not fit the effect
+  (more than seven, more than two results, or results that are not its
+  writes) goes through `direct` or the thunk as before. `exec` gives the crypto helpers
   this form when their arguments and their result are values of 128 bits
   (`helpers::in_registers_of`, `register_call`).
 - `lift::simd`: the integer `ADD`, `SUB`, `CMEQ` (register and zero),
