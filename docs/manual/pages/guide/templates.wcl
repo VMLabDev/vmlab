@@ -387,7 +387,7 @@ SRC
   DOC
 
   p <<DOC
-    The build needs @SPACE@ GB of free space in its work folder, and 30 GB
+    The build needs 45 GB of free space in its work folder, and 30 GB
     for the template store when that is on another file system. It refuses a
     host with less before it writes anything. For 27.3.1 it also needs the
     keys of the two encrypted images in the host configuration
