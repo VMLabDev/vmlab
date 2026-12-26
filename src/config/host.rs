@@ -796,6 +796,18 @@ fn host_resolver() -> Option<std::net::SocketAddr> {
     None
 }
 
+/// The available memory in bytes, from the text of `/proc/meminfo`.
+pub fn available_memory(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    })
+}
+
 /// Percentage of free space on the filesystem holding `path`.
 pub fn free_space_percent(path: &Path) -> Result<u8> {
     let stat = nix::sys::statvfs::statvfs(path)?;

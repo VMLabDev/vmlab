@@ -5283,9 +5283,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 && matches!(node, RenderNode::Render(_))
             {
                 renderer.open().map_err(|why| {
-                    VmmError::Other(format!(
-                        "the Apple M1's GPU needs a host GPU with Vulkan 1.3: {why}"
-                    ))
+                    VmmError::Other(agx::vulkan::no_host_gpu(&why.to_string()))
                 })?;
                 renderer.require_imported_ram().map_err(|why| {
                     VmmError::Other(format!(

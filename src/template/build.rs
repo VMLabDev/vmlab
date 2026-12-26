@@ -1230,10 +1230,18 @@ async fn run_build(
             log.clone(),
         );
         let given = run.macos.clone();
+        let memory = hw.memory.or_else(|| {
+            let profile = profiles.get(crate::config::model::MACOS_M1_PROFILE)?;
+            profile.memory
+        });
+        let target = super::macos::Target {
+            store: store.root().to_path_buf(),
+            memory: memory.unwrap_or(8 << 30),
+        };
         let (prepared, agent_version) = cancelable(&run.control.cancel, async move {
             tokio::task::spawn_blocking(move || match given {
                 Some(prepare) => prepare(&owned, &at, &into, &|line| sink(line)),
-                None => super::macos::prepare(&owned, &at, &into, &|line| sink(line)),
+                None => super::macos::prepare(&owned, &at, &into, &target, &|line| sink(line)),
             })
             .await
             .context("the macOS build step panicked")?

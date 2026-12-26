@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use super::validate::HostContext;
+use crate::config::host::available_memory;
 use crate::config::{self, model::TemplateRef};
 use crate::labd::hypervisor::vmlab_hv;
 use crate::labd::playbook_vars::{
@@ -172,17 +173,6 @@ fn capacity(
     );
 }
 
-fn memory(meminfo: &str) -> Option<u64> {
-    meminfo.lines().find_map(|line| {
-        line.strip_prefix("MemAvailable:")?
-            .split_whitespace()
-            .next()?
-            .parse::<u64>()
-            .ok()?
-            .checked_mul(1024)
-    })
-}
-
 fn disk(path: &Path) -> Option<u64> {
     let parent = path.ancestors().find(|p| p.exists())?;
     let stat = nix::sys::statvfs::statvfs(parent).ok()?;
@@ -338,7 +328,7 @@ pub(super) fn run() -> ExitCode {
     }
     let mem = std::fs::read_to_string("/proc/meminfo")
         .ok()
-        .and_then(|s| memory(&s));
+        .and_then(|s| available_memory(&s));
     capacity(
         &mut report,
         "RAM",
@@ -398,10 +388,10 @@ mod tests {
     #[test]
     fn available_resources_and_exit() {
         assert_eq!(
-            memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"),
+            available_memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"),
             Some(MIB)
         );
-        assert_eq!(memory("MemFree: 1 kB"), None);
+        assert_eq!(available_memory("MemFree: 1 kB"), None);
         for resource in ["RAM", "disk"] {
             for available in [Some(GIB), Some(GIB - 1), None] {
                 let mut r = Report::default();

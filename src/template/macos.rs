@@ -56,6 +56,8 @@ use vmlab_hv_firmware::apple::aea::{self, Aea};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 use vmlab_hv_firmware::apple::apfs::{Source, Window};
 
+pub mod checks;
+
 /// One file of the macOS boot set, as the restore image of the manifest
 /// holds it, and the name it is sealed under beside the template's disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1813,17 +1815,47 @@ pub fn prepare_release(
     }
 }
 
+/// Where a build puts its version, and what its build VM has.
+#[derive(Debug, Clone)]
+pub struct Target {
+    /// The template store.
+    pub store: PathBuf,
+    /// The memory of the build VM in bytes.
+    pub memory: u64,
+}
+
 /// The steps of a macOS template build up to the seal: [`prepare_release`]
 /// on the restore image that the template names, with the agent of MC13 for
-/// the template's arch and the keys of the host configuration. Returns the
-/// boot set and the composed disk, and the agent's version.
+/// the template's arch and the keys of the host configuration. The checks of
+/// the host come first ([`checks`]). Returns the boot set and the composed
+/// disk, and the agent's version.
 pub fn prepare(
     def: &crate::config::model::TemplateDef,
     root: &Path,
     work: &Path,
+    target: &Target,
     log: &dyn Fn(String),
 ) -> Result<(Prepared, String)> {
     let path = restore_image_of(def, root)?;
+    // The keys are in the memory of this process only, until the composer
+    // ends: the build writes them into no file and no log.
+    let host = HostConfig::load_default().context("the host config is unreadable")?;
+    let gpu = def.gpu.as_ref();
+    let boot = gpu.map(|gpu| checks::Boot::of_host(gpu, target.memory, &host));
+    let in_template = || format!("template \"{}\"", def.name);
+    let warnings = checks::Host::of(work, &target.store, boot).check();
+    for warning in warnings.with_context(in_template)? {
+        log(format!("warning: macos-m1: {warning}\n"));
+    }
+    if let Some(login) = def.logins.first() {
+        bail!(
+            "template \"{}\": this vmlab composes the disk of macOS, but does not boot it yet to \
+             make the account of `login \"{}\"` — remove the `login` and the `gpu {{}}` for a \
+             template without a user",
+            def.name,
+            login.label
+        );
+    }
     let release = Version::declared(&def.version).with_context(|| {
         format!(
             "template \"{}\": version = \"{}\" names no macOS release: {}",
@@ -1841,9 +1873,6 @@ pub fn prepare(
         agent.bytes.len(),
         agent.version
     ));
-    // The keys are in the memory of this process only, until the composer
-    // ends: the build writes them into no file and no log.
-    let host = HostConfig::load_default().context("the host config is unreadable")?;
     let image = ReleaseImage {
         release,
         path: &path,
@@ -1853,7 +1882,7 @@ pub fn prepare(
     };
     let size = def.disk.unwrap_or(DEFAULT_DISK);
     let prepared = prepare_release(&image, &agent.bytes, size, work, log)
-        .with_context(|| format!("template \"{}\"", def.name))?;
+        .with_context(in_template)?;
     Ok((prepared, agent.version))
 }
 
@@ -3588,17 +3617,20 @@ pub(crate) mod tests {
         );
         let agent = agent.bytes;
         let started = std::time::Instant::now();
-        let prepared = prepare_from(
-            &image,
-            &BOOT_SET,
-            OS_MEMBER,
-            Some(CRYPTEXES),
+        let prepared = prepare_release(
+            &ReleaseImage {
+                release: version,
+                path: &image,
+                known: &apple_assets::manifest().unwrap(),
+                files: Files::of(version),
+                host: &AppleHost::default(),
+            },
             &agent,
             DEFAULT_DISK,
             &work,
             &|line| print!("{line}"),
         )
-        .unwrap();
+        .unwrap_or_else(|e| panic!("{e:#}"));
         println!("composed in {} s", started.elapsed().as_secs());
         for (name, size) in &prepared.cache {
             println!("  cache file {name}: {size} bytes");
@@ -3765,26 +3797,24 @@ pub(crate) mod tests {
                 return;
             }
         };
-        let asset = apple_assets::entry(name).unwrap();
-        check_image_size(&image, &asset, &[]).unwrap();
         std::fs::create_dir_all(work).unwrap();
         let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
             .unwrap_or_else(|e| panic!("{e:#}"));
         println!("agent of MC13: stamp {}", agent.version);
-        let host = crate::config::host::HostConfig::load_default().unwrap();
-        let keys = archive_key::Keys {
-            release: Version::V27_3_1,
-            host: &host.apple,
-        };
+        let host = HostConfig::load_default().unwrap();
         let size = std::env::var("VMLAB_MACOS_DISK")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(DEFAULT_DISK);
         let started = std::time::Instant::now();
-        let prepared = prepare_by_manifest(
-            &image,
-            Some(&asset),
-            keys,
+        let prepared = prepare_release(
+            &ReleaseImage {
+                release: Version::V27_3_1,
+                path: &image,
+                known: &apple_assets::manifest().unwrap(),
+                files: Files::of(Version::V27_3_1),
+                host: &host.apple,
+            },
             &agent.bytes,
             size,
             work,
