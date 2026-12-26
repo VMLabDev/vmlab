@@ -123,6 +123,44 @@ fn cases(code: &mut Vec<u8>, with: u64, count: u32, times: usize) {
     }
 }
 
+/// G1970 (card #3444, a made-up program): the driver of 27.3.1 writes the low
+/// half of a register and masks the whole with a byte. The upper half that
+/// nothing wrote does not count then, so the run knows the case. An `or` does
+/// not hide that half, and the run goes both ways.
+#[test]
+fn a_mask_hides_the_half_that_nothing_wrote() {
+    let run = |truth: u64| {
+        // ldimm r7l, 0x1c8: half 14. Then r7 = r7 and 255 (or r7 or 255).
+        let set = [("0:6 8", 0b0110_0010), ("7:14 -4:-3", 14 << 2)];
+        let mut code = encode(4, 6, &set);
+        code[2..4].copy_from_slice(&0x1c8u16.to_le_bytes());
+        code.extend(encode(
+            6,
+            6,
+            &[
+                ("0:6", 0b0111_1110),
+                ("7:14 -4:-3", 14 << 2 | 2),
+                ("16:25 -6:-5", reg32(14)),
+                ("26:27 38:39", truth),
+                ("28:37 -8:-7", 0b1100_0011_1111),
+            ],
+        ));
+        cases(&mut code, reg32(14), 300, 1);
+        code.extend([0x88, 0x00]);
+        let program = Program {
+            preamble: None,
+            main: decode_run(&code, "main").unwrap(),
+        };
+        assert!(matches!(program.main[1].op, Op::And | Op::Or));
+        let (case, run) =
+            eot::dispatch(&program, &HashMap::new(), Loads::Values, &mut nothing).unwrap();
+        let stores = case.main.iter().filter(|i| i.op == Op::StTile).count();
+        (stores, run.unknown.is_some())
+    };
+    assert_eq!(run(0b1000), (1, false));
+    assert_eq!(run(0b1110), (300, true));
+}
+
 fn decoded() -> Program {
     Program {
         preamble: None,

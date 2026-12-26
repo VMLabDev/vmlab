@@ -1796,6 +1796,11 @@ impl Virt {
         }
     }
 
+    /// The USB controllers of the Apple machine.
+    pub(crate) fn xhci(&self) -> &[Arc<Mutex<vmlab_hv_devices::usb::XhciController>>] {
+        self.apple.as_ref().map_or(&[], |apple| apple.xhci())
+    }
+
     /// What the events thread of the machine does each millisecond.
     pub(crate) fn poll(&self, shared: &VmShared) -> Result<(), String> {
         if let Some(rtc) = &self.rtc {

@@ -12,7 +12,6 @@ use crate::usb::{SetupPacket, UsbAudio, UsbDevice, UsbTransfer, XhciController};
 use crate::{BusDevice, DeviceError, Snapshot};
 
 const OUT_RING: u64 = 0x8000;
-const FEEDBACK_RING: u64 = 0xc000;
 const SOUND: u64 = 0x1_0000;
 /// Isoch, chain, interrupt on completion, start as soon as possible.
 const ISOCH: u32 = 5 << 10;
@@ -166,18 +165,20 @@ fn the_descriptors_are_one_playback_function_of_the_audio_class() {
         let e = stream.get_endpoint_descriptor(n).unwrap();
         (e.bEndpointAddress, e.bmAttributes, e.bInterval)
     };
-    assert_eq!(endpoint(0), (0x01, 0x05, 4));
-    assert_eq!(endpoint(1), (0x81, 0x11, 4));
+    assert_eq!(endpoint(0), (0x01, 0x09, 4));
+    // No feedback endpoint: macOS restarts the sound when it is late with
+    // the packets of one (card #3430, stop G1943).
+    assert!(stream.get_endpoint_descriptor(1).is_none());
     assert!(config.get_interface_descriptor(1, 0).is_some());
 
-    // The other speed differs in its type and in the two intervals.
+    // The other speed differs in its type and in the interval.
     let here = ask(&mut device, [0x80, 6, 0, 2, 0, 0, 255, 0]);
     let other = ask(&mut device, [0x80, 6, 0, 7, 0, 0, 255, 0]);
     let changed: Vec<_> = (0..here.len())
         .filter(|&i| here[i] != other[i])
         .map(|i| (here[i], other[i]))
         .collect();
-    assert_eq!(changed, [(2, 7), (4, 1), (4, 1)]);
+    assert_eq!(changed, [(2, 7), (4, 1)]);
     for index in 0..4 {
         let string = ask(&mut device, [0x80, 6, index, 3, 9, 4, 255, 0]);
         assert_eq!(usize::from(string[0]), string.len());
@@ -396,32 +397,6 @@ fn a_hub_with_a_stream_that_plays_comes_back_from_a_snapshot() {
 }
 
 #[test]
-fn the_feedback_keeps_the_queue_at_its_fill() {
-    let server = Server::default();
-    let mut device = UsbAudio::new("s", Arc::new(server.clone()));
-    ask(&mut device, CONFIGURE);
-    wait(&mut device, PLAY);
-    let mut feedback = |frames: usize| {
-        server.0.lock().unwrap().queued = frames * 4;
-        for _ in 0..4096 {
-            device.transfer(1, &[0; 192], 192);
-        }
-        let UsbTransfer::Ack(value) = device.transfer(0x81, &[], 4) else {
-            panic!("no feedback")
-        };
-        u32::from_le_bytes(value.try_into().unwrap())
-    };
-    // Six frames in a microframe, 16.16.
-    const NOMINAL: u32 = 6 << 16;
-    let limit = NOMINAL / 1000 + 1;
-    assert!(feedback(384).abs_diff(NOMINAL) <= 5);
-    let low = feedback(300);
-    assert!(low > NOMINAL + 100 && low - NOMINAL <= limit, "{low}");
-    let high = feedback(900);
-    assert!(high < NOMINAL - 100 && NOMINAL - high <= limit, "{high}");
-}
-
-#[test]
 fn a_sound_server_that_stands_still_leaves_no_long_queue_behind() {
     let server = Server::default();
     let mut device = UsbAudio::new("s", Arc::new(server.clone()));
@@ -448,8 +423,7 @@ fn a_sound_server_that_stands_still_leaves_no_long_queue_behind() {
 }
 
 /// A controller with the sound device in root port 6, its stream on. The
-/// endpoints of the sound (context 2) and of the feedback (context 3) have
-/// an interval of 8 microframes.
+/// endpoint of the sound (context 2) has an interval of 8 microframes.
 fn playing(server: &Server) -> Driver {
     let mut d = Driver::new();
     d.hc.attach(6, Box::new(UsbAudio::new("s", Arc::new(server.clone()))))
@@ -467,14 +441,11 @@ fn playing(server: &Server) -> Driver {
     assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 1);
     d.control(CONFIGURE, 0);
     d.mem32(0x6000, 0);
-    d.mem32(0x6004, 1 | 1 << 2 | 1 << 3);
+    d.mem32(0x6004, 1 | 1 << 2);
     d.mem32(0x6020, (3 << 20) | (3 << 27));
     d.mem32(0x6060, 3 << 16);
     d.mem32(0x6064, (1 << 3) | (196 << 16));
     d.mem64(0x6068, OUT_RING | 1);
-    d.mem32(0x6080, 3 << 16);
-    d.mem32(0x6084, (5 << 3) | (4 << 16));
-    d.mem64(0x6088, FEEDBACK_RING | 1);
     assert_eq!(d.command(12, 0x6000, d.slot << 24).status >> 24, 1);
     assert_eq!(d.control(PLAY, 0)[0].status >> 24, 1);
     d
@@ -540,6 +511,62 @@ fn a_late_poll_loses_no_packet_that_was_queued_in_time() {
     std::thread::sleep(Duration::from_millis(12));
     d.hc.poll();
     assert_eq!(played(&server), [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// Card #3430: a machine that polls when the controller says so serves each
+/// packet in the microframe of its time. The times are those of the frame
+/// clock, one millisecond apart, also after a poll that came late.
+#[test]
+fn the_controller_names_the_time_of_the_next_packet() {
+    let server = Server::default();
+    let mut d = playing(&server);
+    assert_eq!(d.hc.iso_due(), None, "no packet waits");
+    // The host can take the thread away between any two lines, so the first
+    // time is compared with the times before and after the doorbell.
+    let before = Instant::now();
+    packets(&mut d, 20, SIA);
+    let first = d.hc.iso_due().expect("the first packet waits");
+    assert!(first > before, "not before the doorbell");
+    assert!(
+        first <= Instant::now() + Duration::from_millis(1),
+        "at the next frame"
+    );
+    for n in 0..20 {
+        let due = d.hc.iso_due().unwrap();
+        assert_eq!(due - first, Duration::from_millis(n));
+        if let Some(early) =
+            (due - Duration::from_micros(300)).checked_duration_since(Instant::now())
+        {
+            std::thread::sleep(early);
+            d.hc.poll();
+            // A loaded host can take the thread away here.
+            if Instant::now() < due {
+                assert_eq!(played(&server).len() as u64, n, "before its time");
+            }
+        }
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+        if n == 7 {
+            std::thread::sleep(Duration::from_micros(700));
+        }
+        d.hc.poll();
+        assert!(played(&server).len() as u64 > n, "at its time");
+        if played(&server).len() as u64 > n + 1 {
+            // The host was away for a whole packet: nothing more to compare.
+            return;
+        }
+    }
+    // The time at which the ring runs dry, and then none. A last poll that
+    // came after that time has seen the dry ring already.
+    let dry = first + Duration::from_millis(20);
+    match d.hc.iso_due() {
+        Some(due) => assert_eq!(due, dry),
+        None => assert!(Instant::now() >= dry, "dry before its time"),
+    }
+    std::thread::sleep(dry.saturating_duration_since(Instant::now()));
+    d.hc.poll();
+    assert_eq!(d.hc.iso_due(), None);
 }
 
 #[test]
@@ -612,19 +639,6 @@ fn a_packet_in_pieces_arrives_whole() {
     ring(&mut d, 2);
     assert_eq!(d.event(32).status, 1 << 24);
     assert_eq!(server.0.lock().unwrap().pcm, sound);
-}
-
-#[test]
-fn the_feedback_endpoint_answers_in_its_frame() {
-    let server = Server::default();
-    let mut d = playing(&server);
-    d.trb(FEEDBACK_RING, 0xd000, 4, ISOCH | IOC | SIA);
-    ring(&mut d, 3);
-    assert_eq!(d.event(32).status, 1 << 24);
-    let mut value = [0; 4];
-    d.mem.read_slice(&mut value, GuestAddress(0xd000)).unwrap();
-    assert_eq!(u32::from_le_bytes(value), 6 << 16);
-    assert_eq!(d.event(32).status >> 24, 15, "Ring Overrun");
 }
 
 /// Sizes that a guest should not send: each packet ends with an answer and
@@ -733,4 +747,69 @@ fn a_snapshot_in_a_stream_goes_on_in_another_controller() {
         assert!(device.restore_state(&bad).is_err(), "{at} {value}");
     }
     assert!(device.restore_state(&good[..20]).is_err());
+}
+
+/// Card #3430, G1902: a player of macOS once waited for ever. A guest that
+/// lets its rings run dry, queues late, and stops in the middle still hears
+/// of each packet that it did not take back itself.
+#[test]
+fn a_stream_that_starves_and_stops_at_any_time_reports_each_packet() {
+    let mut seed = 0x3430_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for _ in 0..12 {
+        let server = Server::default();
+        let mut d = playing(&server);
+        // The TDs queued so far, and those of them with no event yet.
+        let (mut queued, mut waiting) = (0, Vec::new());
+        for _ in 0..16 {
+            for _ in 0..random(6) {
+                let at = OUT_RING + queued * 16;
+                d.trb(at, SOUND, 192, ISOCH | IOC | SIA);
+                waiting.push(at);
+                queued += 1;
+            }
+            ring(&mut d, 2);
+            std::thread::sleep(Duration::from_micros(random(5000)));
+            d.hc.poll();
+            if random(3) != 0 {
+                continue;
+            }
+            // Stop Endpoint and Set TR Dequeue Pointer.
+            for (kind, parameter) in [(15, 0), (16, (OUT_RING + queued * 16) | 1)] {
+                d.trb(
+                    d.command,
+                    parameter,
+                    0,
+                    (kind << 10) | (d.slot << 24) | (2 << 16),
+                );
+                d.command += 16;
+                d.write(0x2000, 0);
+            }
+            let mut answers = 0;
+            while answers < 2 {
+                let event = Trb::read(&d.mem, d.event).unwrap();
+                d.event(event.kind());
+                if event.kind() == 33 {
+                    assert_eq!(event.status >> 24, 1);
+                    answers += 1;
+                }
+            }
+            waiting.clear();
+        }
+        let end = Instant::now() + Duration::from_secs(1);
+        while !waiting.is_empty() {
+            assert!(Instant::now() < end, "no event for {waiting:x?}");
+            d.hc.poll();
+            while Trb::read(&d.mem, d.event).unwrap().control & 1 == 1 {
+                let event = d.event(32);
+                waiting.retain(|at| *at != event.parameter);
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
 }

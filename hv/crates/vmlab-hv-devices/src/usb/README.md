@@ -125,8 +125,8 @@ commands return errors. Host passthrough lives in `usb/host`.
 ## Sound device
 
 `UsbAudio` (`audio.rs`) is a playback device of USB Audio Class 2.0: two
-channels of 16 bits at 48,000 Hz, one packet each millisecond, asynchronous
-with a feedback endpoint. The Apple M1 machine has it behind its USB hub under
+channels of 16 bits at 48,000 Hz, one packet each millisecond, adaptive
+with no feedback endpoint. The Apple M1 machine has it behind its USB hub under
 macOS, with `"device": "usb"` in its `audio`. The reasons and the numbers are
 in section 10 of `hv/docs/plans/phase-macos-m1/SOUND.md`.
 

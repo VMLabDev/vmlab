@@ -716,8 +716,7 @@ impl Machine<'_, '_> {
             | Op::Orn2
             | Op::Nand
             | Op::One => {
-                let v = self.bitop(ins)?;
-                self.write(&ins.dests[0], 0, v)?;
+                self.bitop(ins)?;
             }
             Op::Iadd | Op::Isub | Op::Imul | Op::Imadd | Op::Imsub => self.imad(ins)?,
             Op::Shl | Op::Shr | Op::Bfi | Op::Bfeil | Op::Extr | Op::Shlhi | Op::Shrhi => {
@@ -1106,7 +1105,7 @@ impl Machine<'_, '_> {
     }
 
     /// The two-source bit operations by their truth table.
-    fn bitop(&self, ins: &Instr) -> Step<Option<u32>> {
+    fn bitop(&mut self, ins: &Instr) -> Step<()> {
         let tt: u32 = match ins.op {
             Op::Zero => 0b0000,
             Op::And => 0b1000,
@@ -1121,18 +1120,46 @@ impl Machine<'_, '_> {
             Op::Nand => 0b0111,
             _ => 0b1111,
         };
-        let a = self.read(&ins.srcs[0], 0, false)?;
-        let b = self.read(&ins.srcs[1], 0, false)?;
-        let (Some(a), Some(b)) = (a, b) else {
-            return Ok(None);
+        let of = |a: u32, b: u32| {
+            let mut r = 0;
+            for (bit, (x, y)) in [(!a, !b), (a, !b), (!a, b), (a, b)].into_iter().enumerate() {
+                if tt & (1 << bit) != 0 {
+                    r |= x & y;
+                }
+            }
+            r
         };
-        let mut r = 0;
-        for (bit, (x, y)) in [(!a, !b), (a, !b), (!a, b), (a, b)].into_iter().enumerate() {
-            if tt & (1 << bit) != 0 {
-                r |= x & y;
+        // G1970: a bit of the result is known where each value of the bits
+        // that are not known gives the same.
+        let (a, no_a) = self.read_halves(&ins.srcs[0])?;
+        let (b, no_b) = self.read_halves(&ins.srcs[1])?;
+        let r = of(a, b);
+        let same = !(r ^ of(a | no_a, b)) & !(r ^ of(a, b | no_b)) & !(r ^ of(a | no_a, b | no_b));
+        let d = ins.dests[0];
+        if d.kind != Kind::Reg || !matches!(d.size, 16 | 32) {
+            return self.write(&d, 0, (same == u32::MAX).then_some(r));
+        }
+        for (n, half) in d.halves().enumerate() {
+            let [r, same] = [r, same].map(|v| (v >> (16 * n)) as u16);
+            self.set(half, (same == u16::MAX).then_some(r))?;
+        }
+        Ok(())
+    }
+
+    /// A source as [`Self::read`] gives it, zero-extended, with the bits of the
+    /// halves that are not known: they are 0 in the value and 1 in the mask.
+    fn read_halves(&self, o: &Operand) -> Step<(u32, u32)> {
+        if let Some(v) = self.read(o, 0, false)? {
+            return Ok((v, 0));
+        }
+        let (mut value, mut missing) = (0, 0);
+        for (n, h) in o.halves().enumerate() {
+            match self.half(o.kind == Kind::Reg, h) {
+                Some(v) => value |= u32::from(v) << (16 * n),
+                None => missing |= 0xffff << (16 * n),
             }
         }
-        Ok(Some(r))
+        Ok((value, missing))
     }
 
     /// `iadd`, `isub`, `imul`, `imadd` and `imsub` (the translation's

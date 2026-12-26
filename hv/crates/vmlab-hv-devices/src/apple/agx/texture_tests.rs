@@ -931,6 +931,33 @@ fn a_texture_of_two_planes_names_its_second_in_the_extended_word() {
     }
 }
 
+/// G1975 (card #3444), mark TR: `Channels` 68 has a second plane of the size of
+/// the first, which may be odd. The other rules of two planes hold for it.
+#[test]
+fn a_texture_of_two_planes_of_one_size_has_a_whole_second_plane() {
+    use super::texture::{PLANES_444, second_plane};
+    let mut raw = two_planes(0x15_0000_0040, 0x15_0000_4000);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(6, 7, PLANES_444);
+    set(28, 14, 14);
+    let t = decode_texture(&raw).unwrap();
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!(va, 0x15_0000_4000);
+    assert_eq!((tree.shape.width, tree.shape.height), (15, 6));
+    assert_eq!(tree.shape.element, Element::pixel(2));
+    assert_eq!((tree.shape.linear_stride, tree.size), (48, 48 * 5 + 30));
+    for (start, size, v, why) in [
+        (4, 2, 2, "that is not linear"),
+        (13, 3, 2, "of a type other than unorm"),
+        (184, 1, 1, "with bit 184 set, past its second stride"),
+    ] {
+        let mut b = raw.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        let err = decode_texture(&b).unwrap_err();
+        assert!(err.contains(why), "bit {start}: {err}");
+    }
+}
+
 #[test]
 fn elements_of_every_channels_value() {
     let channels = super::cmdbuf_table::CHANNELS.values;
