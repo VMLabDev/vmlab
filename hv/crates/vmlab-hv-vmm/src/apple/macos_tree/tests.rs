@@ -700,6 +700,33 @@ fn a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept() {
     );
 }
 
+/// Card #3258, G1463: on a boot under the monitors the PCIe hosts of the
+/// type C ports and their DARTs go, and no other boot loses them.
+#[test]
+fn the_type_c_pcie_goes_only_under_the_monitors() {
+    const NODES: [&str; 4] = ["apciec0", "apciec1", "dart-apciec0", "dart-apciec1"];
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    arm_io.children.extend(NODES.map(Node::new));
+    let monitored = Inputs {
+        monitored: true,
+        ..inputs()
+    };
+    let gone = |inputs: &Inputs<'_>| {
+        let filled = fill(&tree, inputs).unwrap();
+        NODES
+            .into_iter()
+            .filter(|node| filled.tree.at(&format!("/arm-io/{node}")).is_none())
+            .filter(|node| {
+                let path = format!("/arm-io/{node}");
+                filled.removed.iter().any(|(removed, _)| *removed == path)
+            })
+            .count()
+    };
+    assert_eq!(gone(&monitored), 4);
+    assert_eq!(gone(&inputs()), 0);
+}
+
 /// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of
 /// [`When::NoGpu`] applies to a machine that declares no `gpu` and not to
 /// one that does; a row of [`When::Always`] applies to both. The node and
@@ -2535,21 +2562,13 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
             ("/arm-io/dart-apciec1", STREAM_IDS_NAME),
         ]
     );
-    // Under the monitors the file's own count and list stay (card #3258,
-    // G1461).
+    // Under the monitors no row writes a count (card #3258, G1461).
     let monitored = Inputs {
         monitored: true,
         ..inputs()
     };
     let filled = fill(&tree, &monitored).unwrap();
     assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
-    for path in ["/arm-io/dart-apciec0", "/arm-io/dart-apciec1"] {
-        assert_eq!(
-            property(&filled.tree, path, "sid-count"),
-            40u32.to_le_bytes()
-        );
-        assert_eq!(property(&filled.tree, path, "sids"), [PLACEHOLDER; 8]);
-    }
 
     // A node without `sids-a0` keeps its list and still gets the count.
     let mut plain = made_up_tree();

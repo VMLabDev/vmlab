@@ -1757,6 +1757,9 @@ pub enum When {
     /// node is `*`, each child of its parent whose `cpu-id` is the
     /// machine's vCPU count ([`Inputs::vcpus`]) or above (card #2886).
     CpuBeyondVcpus,
+    /// On a boot under the monitors ([`Inputs::monitored`]), a kernel of
+    /// macOS 27 (card #3258).
+    Monitored,
 }
 
 impl When {
@@ -1768,6 +1771,7 @@ impl When {
             // The fill takes only the CPUs at or above the count: a tree
             // that names no more CPUs than the machine has loses none.
             When::CpuBeyondVcpus => true,
+            When::Monitored => inputs.monitored,
         }
     }
 }
@@ -1786,6 +1790,13 @@ const AUDIO_REASON: &str = "the machine has no model of the audio DMA controller
      (G363). Each converter has a control node on its I2C bus and a data node below its I2S \
      cluster, and both go: with the data node alone gone the driver of the control node waits \
      for it without end and holds the registry busy";
+
+/// The reason of the four rows of the type C ports' PCIe (G1463, card
+/// #3258).
+const TYPE_C_PCIE_REASON: &str = "the machine has nothing behind the PCIe hosts of its type C \
+     ports, and no model of the 64 streams of their DARTs: the DART driver of macOS 27 holds \
+     them for DARTs of 16 streams and panics on the 64 of the tree, and the driver of the \
+     ports takes no other count (G1463)";
 
 /// The reason of the row of the CPUs that the machine lacks (MS5f, card
 /// #2886, S36 of `MS5-REPORT.md`).
@@ -1846,6 +1857,10 @@ const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, 
 /// the data nodes alone gone, five boots of five ended with the busy
 /// timeout of the registry, held by a converter's control node. The
 /// clusters stay and their drivers start as before.
+///
+/// The rows of [`When::Monitored`] are G1463 of card #3258: the PCIe hosts
+/// of the two type C ports and their DARTs go on a boot under the monitors.
+/// The 13.5 kernel keeps the four, with the fills of V3y.
 ///
 /// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
 /// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
@@ -1963,6 +1978,34 @@ pub const REMOVALS: &[Removal] = &[
         properties: &[],
         reason: AUDIO_REASON,
         when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec0",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "apciec1",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dart-apciec0",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "dart-apciec1",
+        properties: &[],
+        reason: TYPE_C_PCIE_REASON,
+        when: When::Monitored,
     },
     Removal {
         parent: "/cpus",
