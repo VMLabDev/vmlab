@@ -1294,7 +1294,11 @@ lab "l" {
 
         // The lab's rule and the segment's own both refuse at once.
         for name in ["lab.example", "a.seg.example"] {
-            guest.tx.send(udp_frame(true, &question(name))).await.unwrap();
+            guest
+                .tx
+                .send(udp_frame(true, &question(name)))
+                .await
+                .unwrap();
             assert_eq!(rcode(&next(&mut guest).await), RCODE_NXDOMAIN, "{name}");
         }
 
