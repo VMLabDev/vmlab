@@ -5361,11 +5361,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             if matches!(desc.boot, Boot::AppleKernelCollection { .. })
                 && matches!(node, RenderNode::Render(_))
             {
-                renderer.open().map_err(|why| {
-                    VmmError::Other(format!(
-                        "the Apple M1's GPU needs a host GPU with Vulkan 1.3: {why}"
-                    ))
-                })?;
+                renderer
+                    .open()
+                    .map_err(|why| VmmError::Other(agx::vulkan::no_host_gpu(&why.to_string())))?;
                 renderer.require_imported_ram().map_err(|why| {
                     VmmError::Other(format!(
                         "macOS shows no login window without its RAM in the host GPU: {why}"

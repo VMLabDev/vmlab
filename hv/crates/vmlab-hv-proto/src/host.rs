@@ -23,8 +23,12 @@ impl HostFacts {
     }
 }
 
-/// What a host GPU does with a pointer into guest RAM, returned as JSON by
-/// `vmlab-hv --probe-gpu-ram <render node>` (card #3272). A GPU that imports
+/// What `vmlab-hv --probe-gpu-ram <render node>` prints as JSON. `Err` says
+/// why the GPU cannot render the jobs of the M1's GPU at all, by the check
+/// and in the words of a start (card #3274).
+pub type GpuRamAnswer = Result<GpuRamFacts, String>;
+
+/// What a host GPU does with a pointer into guest RAM (card #3272). A GPU that imports
 /// it needs no udmabuf.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuRamFacts {

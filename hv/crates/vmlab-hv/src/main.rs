@@ -226,9 +226,11 @@ fn main() -> ExitCode {
             return print_facts(facts.map(|facts| serde_json::to_string(&facts)));
         }
         Ok(Invocation::ProbeGpuRam(node)) => {
-            use vmlab_hv_devices::apple::agx::vulkan::{Gpu, Node};
-            let facts = Gpu::probe_host_pointer(&Node::Render(node));
-            return print_facts(facts.map(|facts| serde_json::to_string(&facts)));
+            use vmlab_hv_devices::apple::agx::vulkan::{Gpu, Node, no_host_gpu};
+            use vmlab_hv_proto::host::GpuRamAnswer;
+            let answer: GpuRamAnswer =
+                Gpu::probe_host_pointer(&Node::Render(node)).map_err(|why| no_host_gpu(&why));
+            return print_facts(Ok::<_, String>(serde_json::to_string(&answer)));
         }
         Err(message) => {
             log::error!("{message}\n{USAGE}; exit_reason=startup_error exit_code=2");
