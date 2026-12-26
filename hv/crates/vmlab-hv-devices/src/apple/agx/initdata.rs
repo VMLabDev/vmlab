@@ -1,6 +1,7 @@
-//! The init data of the M1's GPU firmware at 13.5 (phase asahi GS1, GP-a
-//! step 3, GF6 and GF7, card GZ2): the one table of offsets of G13 at 13.5
-//! (GD2), written by us, and the reader of the fields the model needs.
+//! The init data of the M1's GPU firmware (phase asahi GS1, GP-a step 3, GF6
+//! and GF7, card GZ2): the table of offsets of G13 at 13.5 (GD2), written by
+//! us, the one of 27.3.1 (card #3261, [`Version`]), and the reader of the
+//! fields the model needs. The text below and the modules are of 13.5.
 //!
 //! Sources: GW1, the Asahi fork's `drivers/gpu/drm/asahi/fw/initdata.rs`
 //! (`InitData`, `RuntimePointers`, `FwStatus`, `ChannelRing` and the fields
