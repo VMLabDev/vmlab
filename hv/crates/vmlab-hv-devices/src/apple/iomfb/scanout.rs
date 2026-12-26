@@ -46,12 +46,80 @@ use crate::apple::iomfb::DmaRead;
 /// The surfaces of one swap (`SWAP_SURFACES`).
 pub const SURFACES: usize = 4;
 
-/// The size of `dcp_swap_submit_req` of 13.5.
-pub const SUBMIT_SIZE: usize = 0x1884;
 /// The size of `dcp_swap_start_req` and of `dcp_swap_start_resp` of 13.5.
 pub const START_SIZE: usize = 24;
-/// Where `dcp_swap_start_resp` has its `ret`.
-pub const START_RET: usize = 20;
+
+/// Where one version of the interface has what the model reads and writes
+/// (card #3267). A surface itself has one layout in every version.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// The size of `dcp_swap_submit_req`.
+    pub submit: usize,
+    // `dcp_swap`, at the start of the request.
+    pub swap_id: usize,
+    pub src_rect: usize,
+    pub dst_rect: usize,
+    pub swap_enabled: usize,
+    /// `None` where no boot has shown it yet: the colour is then 0.
+    pub bg_color: Option<usize>,
+    /// The first of the request's times, and the time of its fence
+    /// ([`waits`]). `None` where no boot has shown them yet: a swap then waits
+    /// for no fence.
+    pub times: Option<[usize; 2]>,
+    /// The surfaces, `SURF_SIZE` bytes each.
+    pub surf: usize,
+    pub surf_iova: usize,
+    /// `None` where no boot has shown it yet: a swap then clears nothing.
+    pub clear: Option<usize>,
+    pub surf_null: usize,
+    /// Where `dcp_swap_start_resp` has its `ret`: what is before it goes back
+    /// as it came, but for the swap ID.
+    pub start_ret: usize,
+    /// How long the name of a client is, which the calls that end one carry in
+    /// and out, with their return after it.
+    pub client: usize,
+    /// The size of what the callback of a completed swap carries.
+    pub complete: usize,
+}
+
+/// The layout of 13.5: `dcp_swap` with its times, the surfaces each with 47
+/// bytes of padding, and the second array of five.
+pub const L13_5: Layout = Layout {
+    submit: 0x1884,
+    swap_id: 0x50,
+    src_rect: 0x64,
+    dst_rect: 0xc4,
+    swap_enabled: 0x104,
+    bg_color: Some(0x10c),
+    times: Some([SWAP_TIME, SWAP_FENCE_TIME]),
+    surf: 0x468,
+    surf_iova: 0xd18,
+    clear: Some(0x186e),
+    surf_null: 0x1877,
+    start_ret: 20,
+    client: 16,
+    complete: COMPLETE_SIZE,
+};
+
+/// The layout of 27.3.1 (card #3267), as the first swap of a guest has it
+/// (mark TR). The bool and the times of a completed swap stay at the places of
+/// 13.5 (mark D): no boot has shown whether this driver reads them there.
+pub const L27_3_1: Layout = Layout {
+    submit: 0x1e80,
+    swap_id: 0xd8,
+    src_rect: 0xec,
+    dst_rect: 0x14c,
+    swap_enabled: 0x18c,
+    bg_color: None,
+    times: None,
+    surf: 0x830,
+    surf_iova: 0x10e0,
+    clear: None,
+    surf_null: 0x1e73,
+    start_ret: 4,
+    client: 8,
+    complete: 0x730,
+};
 /// The size of the input of `D589`, `dc_swap_complete_resp` of 13.5.
 pub const COMPLETE_SIZE: usize = 0x6d7;
 /// Where the input of `D589` has its bool, after the swap ID (`unkbool`
@@ -72,8 +140,8 @@ pub const COMPLETE_TIMES: [usize; 2] = [0x37, 0x3f];
 
 /// The input of the `D589` of swap `id` at `now` nanoseconds of a machine
 /// whose frames take `frame` of them, the times in ticks of 24 MHz.
-pub fn completion(id: u32, now: u64, frame: u64) -> Vec<u8> {
-    let mut input = vec![0; COMPLETE_SIZE];
+pub fn completion(layout: &Layout, id: u32, now: u64, frame: u64) -> Vec<u8> {
+    let mut input = vec![0; layout.complete];
     input[..4].copy_from_slice(&id.to_le_bytes());
     input[COMPLETE_SHOWN] = 1;
     let ticks = |ns: u64| ((u128::from(ns) * 24 / 1000) as u64).to_le_bytes();
@@ -84,12 +152,6 @@ pub fn completion(id: u32, now: u64, frame: u64) -> Vec<u8> {
     input
 }
 
-// `dcp_swap`, at the start of the request.
-const SWAP_ID: usize = 0x50;
-const SRC_RECT: usize = 0x64;
-const DST_RECT: usize = 0xc4;
-const SWAP_ENABLED: usize = 0x104;
-const BG_COLOR: usize = 0x10c;
 /// The first of the request's times, `ts1` in Linux, whose driver leaves it 0,
 /// and the time at which the fence of the swap's surfaces was done, one of
 /// `unk_10`, which no open text names. The 13.5 driver fills in the first of
@@ -102,9 +164,11 @@ pub const SWAP_FENCE_TIME: usize = 0x30;
 
 /// Whether the swap of `request` waits for its fence: an `A460` names it
 /// when the GPU has drawn its surfaces.
-pub fn waits(request: &[u8]) -> bool {
+pub fn waits(layout: &Layout, request: &[u8]) -> bool {
     let set = |at: usize| request[at..at + 8].iter().any(|byte| *byte != 0);
-    set(SWAP_TIME) && !set(SWAP_FENCE_TIME)
+    layout
+        .times
+        .is_some_and(|[swap, fence]| set(swap) && !set(fence))
 }
 
 /// The longest that a swap waits for its fence, from the first tick that sees
@@ -112,8 +176,7 @@ pub fn waits(request: &[u8]) -> bool {
 /// fails or is reset has its fence too, so only a guest that forgets the
 /// call comes here (mark D).
 pub const FENCE_LIMIT_NS: u64 = JOB_DEADLINE_NS;
-// The surfaces, each `dcp_surface` and 47 bytes of padding.
-const SURF: usize = 0x468;
+// A surface, `dcp_surface` and 47 bytes of padding.
 const SURF_SIZE: usize = 0x22c;
 const SURF_PREMULTIPLIED: usize = 2;
 const SURF_FORMAT: usize = 0xb;
@@ -127,9 +190,6 @@ const PLANE_ADDRESS_FORMAT: usize = 0x29;
 const PLANE_BASE: usize = 8;
 const PLANE_SIZE: usize = 0x50;
 const SURF_HAS_PLANES: usize = 0x149;
-const SURF_IOVA: usize = 0xd18;
-const CLEAR: usize = 0x186e;
-const SURF_NULL: usize = 0x1877;
 
 /// The address formats of a plane (`dcp_addr_fmt`).
 pub const ADDRESS_LINEAR: u8 = 0;
@@ -322,25 +382,25 @@ fn rect_at(bytes: &[u8], at: usize) -> Rect {
 }
 
 impl Swap {
-    /// The swap of a `dcp_swap_submit_req` of 13.5, `None` when the input
-    /// is not that size.
-    pub fn parse(input: &[u8]) -> Option<Self> {
-        if input.len() != SUBMIT_SIZE {
+    /// The swap of a `dcp_swap_submit_req` of `layout`, `None` when the
+    /// input is not that size.
+    pub fn parse(layout: &Layout, input: &[u8]) -> Option<Self> {
+        if input.len() != layout.submit {
             return None;
         }
         let layers = std::array::from_fn(|l| {
-            if input[SURF_NULL + l] != 0 {
+            if input[layout.surf_null + l] != 0 {
                 return None;
             }
-            let surface = SURF + l * SURF_SIZE;
+            let surface = layout.surf + l * SURF_SIZE;
             Some(Layer {
-                iova: u64_at(input, SURF_IOVA + l * 8),
+                iova: u64_at(input, layout.surf_iova + l * 8),
                 format: u32_at(input, surface + SURF_FORMAT),
                 stride: u32_at(input, surface + SURF_STRIDE),
                 width: u32_at(input, surface + SURF_WIDTH),
                 height: u32_at(input, surface + SURF_HEIGHT),
-                src: rect_at(input, SRC_RECT + l * 16),
-                dst: rect_at(input, DST_RECT + l * 16),
+                src: rect_at(input, layout.src_rect + l * 16),
+                dst: rect_at(input, layout.dst_rect + l * 16),
                 premultiplied: input[surface + SURF_PREMULTIPLIED] != 0,
                 address_format: if u64_at(input, surface + SURF_HAS_PLANES) != 0 {
                     input[surface + SURF_PLANE0 + PLANE_ADDRESS_FORMAT]
@@ -355,33 +415,37 @@ impl Swap {
             })
         });
         Some(Self {
-            id: u32_at(input, SWAP_ID),
-            mask: u32_at(input, SWAP_ENABLED),
-            background: u32_at(input, BG_COLOR),
+            id: u32_at(input, layout.swap_id),
+            mask: u32_at(input, layout.swap_enabled),
+            background: layout.bg_color.map_or(0, |at| u32_at(input, at)),
             layers,
-            clear: u32_at(input, CLEAR) != 0,
+            clear: layout.clear.is_some_and(|at| u32_at(input, at) != 0),
         })
     }
 
     /// The request of this swap, as the driver writes it: for the tests
     /// of the model, and of the driver's side.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = vec![0; SUBMIT_SIZE];
+    pub fn encode(&self, layout: &Layout) -> Vec<u8> {
+        let mut out = vec![0; layout.submit];
         let put = |out: &mut [u8], at: usize, value: u32| {
             out[at..at + 4].copy_from_slice(&value.to_le_bytes());
         };
-        put(&mut out, SWAP_ID, self.id);
-        put(&mut out, SWAP_ENABLED, self.mask);
+        put(&mut out, layout.swap_id, self.id);
+        put(&mut out, layout.swap_enabled, self.mask);
         // `swap_completed` is set with `swap_enabled`.
-        put(&mut out, SWAP_ENABLED + 4, self.mask);
-        put(&mut out, BG_COLOR, self.background);
-        put(&mut out, CLEAR, u32::from(self.clear));
+        put(&mut out, layout.swap_enabled + 4, self.mask);
+        if let Some(at) = layout.bg_color {
+            put(&mut out, at, self.background);
+        }
+        if let Some(at) = layout.clear {
+            put(&mut out, at, u32::from(self.clear));
+        }
         for (l, layer) in self.layers.iter().enumerate() {
             let Some(layer) = layer else {
-                out[SURF_NULL + l] = 1;
+                out[layout.surf_null + l] = 1;
                 continue;
             };
-            let surface = SURF + l * SURF_SIZE;
+            let surface = layout.surf + l * SURF_SIZE;
             out[surface + SURF_PREMULTIPLIED] = u8::from(layer.premultiplied);
             put(&mut out, surface + SURF_FORMAT, layer.format);
             put(&mut out, surface + SURF_STRIDE, layer.stride);
@@ -395,9 +459,9 @@ impl Swap {
                 let base = surface + SURF_PLANE0 + PLANE_SIZE + PLANE_BASE;
                 put(&mut out, base, layer.second_plane);
             }
-            out[SURF_IOVA + l * 8..SURF_IOVA + l * 8 + 8]
+            out[layout.surf_iova + l * 8..layout.surf_iova + l * 8 + 8]
                 .copy_from_slice(&layer.iova.to_le_bytes());
-            for (base, rect) in [(SRC_RECT, layer.src), (DST_RECT, layer.dst)] {
+            for (base, rect) in [(layout.src_rect, layer.src), (layout.dst_rect, layer.dst)] {
                 let at = base + l * 16;
                 for (n, value) in [rect.x, rect.y, rect.w, rect.h].into_iter().enumerate() {
                     put(&mut out, at + n * 4, value);

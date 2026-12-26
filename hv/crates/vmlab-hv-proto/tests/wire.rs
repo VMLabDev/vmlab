@@ -259,6 +259,40 @@ fn apple_pmp_clpc_name_is_a_secret_of_the_private_wire() {
     }
 }
 
+/// Card #3267: the value of the display firmware is a secret of the private
+/// wire, as the PMP device name is, and its form is checked. The numbers are
+/// placeholders of ours, not the real value, which vmlab never ships.
+#[test]
+fn apple_dcp_interface_is_a_secret_of_the_private_wire() {
+    use vmlab_hv_proto::machine::AppleDcpInterface;
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_dcp_interface").is_none());
+
+    machine.apple_dcp_interface = Some(AppleDcpInterface::new("0x12345678"));
+    assert!(machine.has_secrets());
+    let json = serde_json::to_value(&machine).unwrap();
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, machine);
+    let value = parsed.apple_dcp_interface.as_ref().unwrap();
+    assert_eq!(value.number(), Some(0x1234_5678));
+
+    let redacted = serde_json::to_string(&machine.redacted()).unwrap();
+    assert!(!redacted.contains("12345678"), "{redacted}");
+    assert!(!format!("{machine:?}").contains("12345678"));
+    let mut unset = machine.clone();
+    unset.apple_dcp_interface = None;
+    let mut other = machine.clone();
+    other.apple_dcp_interface = Some(AppleDcpInterface::new("1"));
+    // The digest tells set from unset, and not one value from another.
+    assert_eq!(machine.snapshot_digest(), other.snapshot_digest());
+    assert_ne!(machine.snapshot_digest(), unset.snapshot_digest());
+
+    for bad in ["", "0x", "123456789", "+1", "12 4", "xyz"] {
+        assert_eq!(AppleDcpInterface::new(bad).number(), None, "{bad:?}");
+    }
+}
+
 /// The gate of that port on its USB 2.0 PHY (phase macos-m1 MC6q, card
 /// #2840): off the wire when false.
 #[test]
@@ -354,6 +388,7 @@ fn sample_machine() -> MachineDescription {
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

@@ -320,6 +320,8 @@ pub fn gpu_warnings(
     // bundle's, judged by this process's `RENDER_SERVER_EXEC_PATH`. The lab
     // daemon judges its own environment again at the start and logs it.
     if let Ok(ctx) = HostContext::at(&file.root) {
+        let vms = file.lab.vms.iter().filter(|vm| chosen(vm));
+        out.extend(config::validate::macos_gpu_warnings(vms, &ctx));
         let on_vmlab: Vec<String> = config::validate::vm_hypervisors(&file.lab, &ctx)
             .into_iter()
             .filter(|(_, kind)| *kind == crate::config::hypervisor::HypervisorKind::Vmlab)

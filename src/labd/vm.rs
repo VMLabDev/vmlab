@@ -1235,21 +1235,22 @@ impl VmInstance {
             );
         }
         let (bootsplash, boot_logo) = self.stage_boot_logo(t)?;
+        // Read at each launch, a restore's included (cards #2915, #3267).
+        let macos = model::is_macos_m1(t.resolved.board, t.resolved.profile.as_deref());
+        let (apple_pmp_clpc_name, apple_dcp_interface) = if macos {
+            let apple = (self.host_config)()?.apple;
+            (apple.pmp_clpc_name, apple.dcp_interface)
+        } else {
+            (None, None)
+        };
         Ok(VmPaths {
             apple_smc_osk: if t.resolved.apple_smc {
                 (self.host_config)()?.apple.smc_osk
             } else {
                 None
             },
-            // Read at each launch, a restore's included (card #2915).
-            apple_pmp_clpc_name: if model::is_macos_m1(
-                t.resolved.board,
-                t.resolved.profile.as_deref(),
-            ) {
-                (self.host_config)()?.apple.pmp_clpc_name
-            } else {
-                None
-            },
+            apple_pmp_clpc_name,
+            apple_dcp_interface,
             agent_sock: self.dirs.agent_sock(),
             vnc_sock: self.dirs.vnc_sock(),
             display_sock: self.dirs.display_sock(),

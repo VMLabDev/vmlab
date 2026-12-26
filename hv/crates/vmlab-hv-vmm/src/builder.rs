@@ -52,6 +52,16 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 .into(),
         ));
     }
+    // So is the value that the display driver of 27.3.1 asks for (card #3267).
+    if desc.apple_dcp_interface.is_some()
+        && !(matches!(desc.machine, Machine::Apple(_))
+            && matches!(desc.boot, Boot::AppleKernelCollection { .. }))
+    {
+        return Err(VmmError::InvalidMachine(
+            "apple_dcp_interface is set, and it is a setting of macOS on an apple machine only"
+                .into(),
+        ));
+    }
     if desc.apple_typec_host.is_some() && !matches!(desc.machine, Machine::Apple(_)) {
         return Err(VmmError::InvalidMachine(
             "apple_typec_host names a type C port of an apple machine only".into(),
@@ -2456,6 +2466,7 @@ mod tests {
             apple_usb2_phy_gate: false,
             apple_usb2_repeater_gate: false,
             apple_pmp_clpc_name: None,
+            apple_dcp_interface: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -2498,6 +2509,23 @@ mod tests {
             let error = validate(&machine).unwrap_err().to_string();
             assert!(
                 error.contains("apple_pmp_clpc_name is set") && !error.contains("ZZZ"),
+                "{error}"
+            );
+        }
+    }
+
+    /// Card #3267: so is the value of the display firmware. The number is a
+    /// placeholder of ours.
+    #[test]
+    fn the_dcp_interface_is_refused_off_the_macos_boot_of_an_apple_machine() {
+        use vmlab_hv_proto::machine::{AppleBoard, AppleDcpInterface};
+        let mut machine = desc();
+        machine.apple_dcp_interface = Some(AppleDcpInterface::new("12345678"));
+        for board in [Machine::Microvm, Machine::Apple(AppleBoard::J274)] {
+            machine.machine = board;
+            let error = validate(&machine).unwrap_err().to_string();
+            assert!(
+                error.contains("apple_dcp_interface is set") && !error.contains("12345678"),
                 "{error}"
             );
         }

@@ -1,0 +1,77 @@
+# macOS on the emulated Apple M1 machine, on a segment that keeps it away from
+# the servers of Apple.
+#
+# Build the template "aarch64/macos" from your own restore image first: see
+# "macOS on the Apple M1 machine" in the manual's page on templates.
+#
+# vmlab up
+# vmlab console mac
+# vmlab down
+#
+# vmlab blocks nothing by itself: the sinkhole and block lines below do it, for
+# every machine on this segment. Delete them and nothing is blocked.
+
+import <vmlab.wcl>
+
+lab "macos-m1" {
+
+  segment "lan" {
+    subnet = "10.77.0.0/24"
+    # No nat: the guest reaches this lab and nothing outside it. The names it
+    # asks for would still go to the resolver of the host. With nat = true the
+    # lines below are all that is between macOS and Apple.
+
+    # ANCHOR: apple-servers
+    # The domains of Apple in https://support.apple.com/en-us/101555, "Use
+    # Apple products on enterprise networks", read on 2026-12-26. A "*." pattern
+    # does not match the bare name, so each domain has two lines.
+    sinkhole { pattern = "apple.com" }
+    sinkhole { pattern = "*.apple.com" }
+    sinkhole { pattern = "icloud.com" }
+    sinkhole { pattern = "*.icloud.com" }
+    sinkhole { pattern = "cdn-apple.com" }
+    sinkhole { pattern = "*.cdn-apple.com" }
+    sinkhole { pattern = "mzstatic.com" }
+    sinkhole { pattern = "*.mzstatic.com" }
+    sinkhole { pattern = "itunes.com" }
+    sinkhole { pattern = "*.itunes.com" }
+    sinkhole { pattern = "apple-cloudkit.com" }
+    sinkhole { pattern = "*.apple-cloudkit.com" }
+    sinkhole { pattern = "icloud-content.com" }
+    sinkhole { pattern = "*.icloud-content.com" }
+    sinkhole { pattern = "apple-dns.net" }
+    sinkhole { pattern = "*.apple-dns.net" }
+    sinkhole { pattern = "apple-livephotoskit.com" }
+    sinkhole { pattern = "*.apple-livephotoskit.com" }
+    sinkhole { pattern = "apple-mapkit.com" }
+    sinkhole { pattern = "*.apple-mapkit.com" }
+    sinkhole { pattern = "axm-usercontent-apple.com" }
+    sinkhole { pattern = "*.axm-usercontent-apple.com" }
+    sinkhole { pattern = "appleschoolcontent.com" }
+    sinkhole { pattern = "*.appleschoolcontent.com" }
+    sinkhole { pattern = "apzones.com" }
+    sinkhole { pattern = "*.apzones.com" }
+    sinkhole { pattern = "icloud.com.cn" }
+    sinkhole { pattern = "*.icloud.com.cn" }
+    sinkhole { pattern = "safebrowsing.apple" }
+    sinkhole { pattern = "*.safebrowsing.apple" }
+    sinkhole { pattern = "networking.apple" }
+    sinkhole { pattern = "*.networking.apple" }
+    sinkhole { pattern = "appldnld.apple.com.edgesuite.net" }
+    # The IPv4 addresses that Apple owns, from the same page.
+    block { cidr = "17.0.0.0/8" }
+    # ANCHOR_END: apple-servers
+  }
+
+  vm "mac" {
+    template = "aarch64/macos"
+    arch = "aarch64"
+    # The login window and the desktop need the M1's GPU.
+    gpu {
+      mode = "agx"
+    }
+    nic {
+      segment = "lan"
+    }
+  }
+}

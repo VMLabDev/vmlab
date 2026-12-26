@@ -402,7 +402,9 @@ SRC
   p <<DOC
     A DNS sinkhole. Names matching the pattern get NXDOMAIN, or resolve to
     0.0.0.0 in `zero` mode. Inside a `segment {}` it applies there; inside
-    `lab {}` it applies to every segment.
+    `lab {}` it applies to every segment. On a `global` segment it holds for
+    the machines of this lab only. A `*.` pattern does not match the bare
+    name.
   DOC
   code wcl { source = <<'SRC'
 sinkhole { pattern = "*.telemetry.example.com" mode = "nxdomain" }
