@@ -201,9 +201,9 @@ def run(h):
     routed, stand, done = [], None, []
 
     def tiers():
-        for tier in ("afxdp", "userspace"):
+        for mode, tier in (("afxdp", "afxdp"), ("off", "userspace")):
             h.vmlab("daemon", "stop", check=False)
-            h.run(["vmlab", "daemon", "start"], env={"VMLAB_FASTPATH": tier})
+            h.run(["vmlab", "daemon", "start"], env={"VMLAB_FASTPATH": mode})
             done.append(one_tier(h, tier, lines, patterns, block, stand, host))
 
     try:
