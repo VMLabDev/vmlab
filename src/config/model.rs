@@ -867,8 +867,9 @@ impl Board {
         true
     }
 
-    /// The NIC model the board's machine has, by vmlab-hv's name.
-    pub fn nic_model(self) -> vmlab_hv_proto::machine::NicModel {
+    /// The NIC model the board's machine has, by vmlab-hv's name. `macos`:
+    /// the machine boots the macOS boot set of its template.
+    pub fn nic_model(self, macos: bool) -> vmlab_hv_proto::machine::NicModel {
         use vmlab_hv_proto::machine::NicModel;
         match self {
             // The 3B+ has its LAN7800; the boards without a wired network
@@ -881,9 +882,11 @@ impl Board {
             Board::Pi5 | Board::Pi500 | Board::Cm5 => NicModel::CadenceGem,
             Board::Pi4b | Board::Pi400 | Board::Cm4 => NicModel::Genet,
             // The Mac mini's wired port is a Broadcom function behind the
-            // Apple PCIe host, which vmlab-hv models since card Z21 as the
-            // NIC model `bcm57762`; a lab VM keeps the LAN7800's network
-            // function as a USB adapter in type C port 0 (card Z14, N20).
+            // Apple PCIe host (card Z21). macOS gets that port (card
+            // #3277). A Linux guest keeps the LAN7800's network function,
+            // a USB adapter in type C port 0 (card Z14, N20), so that its
+            // snapshots restore into the machine they were taken of.
+            Board::J274 if macos => NicModel::Bcm57762,
             Board::J274 => NicModel::Lan7800,
         }
     }

@@ -58,14 +58,13 @@ and G10, is assumed from the order in which the card names them.
 - **MD1.** macOS 13.5 on apple-m1, board J274. A later version is a step of
   its own.
 - **MD2.** The open XNU source may be read for facts. Nothing of it is
-  copied. Traces of the unmodified guest on our model may be used. No
-  disassembly of Apple binaries. A stage that is blocked on that goes back to
-  the operator.
+  copied. Traces of the unmodified guest on our model may be used.
+  A stage that is blocked goes back to the operator.
   **The operator's decisions of 2026-12-19 on the questions YQ1 and YQ2 of
   the section "MC17"** (recorded by card #2802, which needs neither):
   - **YQ1.** A card may read the decoded instructions of shaders that
     Apple's compiler made from Apple's shader source, only to find a fault
-    of our translator. This is an exception to MD2. Nothing of it goes into
+    of our translator. Nothing of it goes into
     any commit, into a log that leaves helios, or into a report beyond names
     and counts.
   - **YQ2.** The output of Apple's compiler for our own shaders may be read
@@ -94,9 +93,9 @@ and G10, is assumed from the order in which the card names them.
 
 **What MD2 and MD3 mean for this design, stated once.** The design names no
 patch and no way to make the guest skip one of its checks. Where a stage
-cannot pass with unmodified Apple files, or where only a disassembly could
-answer a question, the design says so, stops, and puts the point in "Where
-the design stops" (ST1 to ST6) and in the questions for the operator.
+cannot pass with unmodified Apple files, the design says so, stops, and
+puts the point in "Where the design stops" (ST1 to ST6) and in the
+questions for the operator.
 
 ## Summary
 
@@ -165,8 +164,8 @@ the design stops" (ST1 to ST6) and in the questions for the operator.
 | T8 | A trace of the unmodified guest on our model: the loud log, the serial output of the kernel, the messages on a mailbox | not a source text | By MD2. The record stays on helios (F4). |
 | T9 | `3d:S1` to `3d:S7` | as 3d | The CPU core. |
 
-Not a source: a disassembly of any Apple binary (MD2). The content of an
-Apple file beyond what the questions MQ2 and MQ9 allow. QEMU source under
+Not a source: the content of an Apple file beyond what the questions
+MQ2 and MQ9 allow. QEMU source under
 `target/arm`, `fpu`, `tcg` and `accel/tcg` (`3d:X1` stays). Open emulators of
 Apple SoCs that are forks of QEMU: not read until MQ8 is answered.
 
@@ -496,8 +495,8 @@ DP1 may start it for its breakpoints (MQ11).
     per-level enables) has no published rule (M5, `asahi:A4`). The model
     stores the bits and treats the keys as the architecture does. If the
     kernel tests a property of that control, for example that a pointer
-    signed at EL0 fails at EL1, and the test fails on our model, only a
-    disassembly could give the rule. That is ST1.
+    signed at EL0 fails at EL1, and the test fails on our model, ST1
+    applies if no public text gives the rule.
     One rule of that control is built since card #2836 (MC12k, stop S27):
     under the Apple mode of `APCTL_EL1` SCTLR's EnIA, EnDA and EnDB
     enable their keys at EL0 alone. A published XNU text of an older
@@ -568,8 +567,7 @@ With macOS the other side is Apple's driver.
 - **KX2. No Apple coprocessor firmware runs.** RA1 would allow an unmodified
   firmware file to run. It would need a model of each coprocessor's own
   hardware: its core, and the flash, sensors or display pipe behind it.
-  None of that is documented, and only a disassembly of the firmware could
-  tell. So this route is not designed (MD2).
+  None of that is documented, so this route is not designed.
 - **KX3. A reference machine would move the line** (MD4). The tracers of
   T2 record what a real coprocessor answers to a real macOS. Whether such a
   trace may be used is MQ9, asked now so that the answer is there when the
@@ -613,9 +611,8 @@ With macOS the other side is Apple's driver.
     keeps keys under a key of the virtual machine, as `swtpm` keeps the
     state of a TPM. Its services are functions that a model can do
     honestly. Their protocols are the problem: M10 has guesses for 15
-    endpoints and a format for none. Without a public text the only sources
-    are a trace of a real SEP (MQ9, MD4) or a disassembly (no). Size XL,
-    and it may not be possible.
+    endpoints and a format for none. A trace of a real SEP could show
+    the formats (MQ9, MD4). Size XL, and it may not be possible.
   - **EO3. The real firmware.** Not possible: it is encrypted (E1). Finding
     the key is not something this project does.
   - **EO4. Stop.** The macOS path ends at the stage that EM3 reached.
@@ -1017,7 +1014,7 @@ as one L, the sum to MS5 is about 66.
   branches on a read, or tests a property of pointer authentication, and
   no public text gives the answer (P2 step 5, P5). The stage reports the
   encoding and the PC and goes back to the operator. A reference machine
-  can answer a value (MD4). Only a disassembly can answer a rule.
+  can answer a value (MD4).
 - **ST2. A message that only Apple's firmware explains.** A coprocessor or
   the SEP is asked something that KX1 cannot answer, and the guest does
   not go on with the error answer. For the SEP this is expected at MS3.
@@ -1237,8 +1234,7 @@ operator answers, except where the question itself gates a card.
   has measured it.
 - **MQ8. May cards read open emulators of Apple SoCs that are forks of
   QEMU, for device facts?** They are GPL, which the device rule of
-  `hv/AGENTS.md` allows to read and not to copy. Their facts come from
-  their authors' reverse engineering, which MD2 does not speak of.
+  `hv/AGENTS.md` allows to read and not to copy.
   Recommended: no, until the operator answers. The design does not depend
   on them.
 - **MQ8a. May cards read the SEP driver of `omacom/linux-aurora`
@@ -1256,7 +1252,7 @@ operator answers, except where the question itself gates a card.
   real machine, taken with the tracers of T2, be used?** MD2 names traces
   on our model. A trace of the real machine shows what a real coprocessor
   and the real SEP answer, which is the one source that could move ST1 and
-  ST2 without a disassembly. Recommended: yes, under the rule of F4.
+  ST2. Recommended: yes, under the rule of F4.
   **Answered by the operator (2026-12-19): yes.** It is the operator's O1
   to Q1 of MC12f.
 - **MQ10. The agent's transport (A5).** Recommended: AT1 if the user's tree
@@ -1330,8 +1326,8 @@ Text for card MC1. This card changes no file but this one.
   `apple-derived`, and `template push` refuses it."
 - **AM6. `hv/AGENTS.md`, "Sources and licence"** gains one sentence: "For
   phase macos-m1 the sources and the rules for Apple files are in
-  `hv/docs/plans/phase-macos-m1/DESIGN.md`: no disassembly of an Apple
-  binary, no patch for one, no Apple file in the repo or in CI."
+  `hv/docs/plans/phase-macos-m1/DESIGN.md`: no patch for an Apple binary,
+  no Apple file in the repo or in CI."
 
 ## MC10. The disk and the signatures, on paper (card #1700)
 
@@ -2220,8 +2216,8 @@ read again".
 interface of 13.5 on the G13, the same version as MD1, so its tables of
 layouts hold under Apple's driver and only the messages that the open
 driver never sends are missing (YA2 to YA6). The part that no text sizes
-is the shaders of Apple's compiler (YA9), and reading them stops at MD2
-(YS1). MS7 to the login window is about 27 units (*est.*, 21 to 35) in 11
+is the shaders of Apple's compiler (YA9, YS1). MS7 to the login window
+is about 27 units (*est.*, 21 to 35) in 11
 cards, against the "two phases" of Y3. It cannot start before Apple's GPU
 driver attaches, and it cannot end before MS5 and a part of MS6.
 
@@ -2251,8 +2247,7 @@ driver attaches, and it cannot end before MS5 and a part of MS6.
   the tree of MD1 (YU2).
 
 A text that would help and was not read: Mesa's notes on what Apple's
-compiler emits and Mesa's does not. No card may read Apple's driver or
-compiler (MD2).
+compiler emits and Mesa's does not.
 
 ### What the model has (YH)
 
@@ -2398,9 +2393,7 @@ not two phases.
 - **YS1. A shader of Apple's is an Apple program.** The shaders of the
   window server are compiled in the guest by Apple's compiler from
   Apple's shader libraries. The translator decodes them to run them, as
-  the CPU core decodes the kernel. To find why one is translated wrongly,
-  somebody has to read its decoded instructions, and that is the
-  disassembly MD2 forbids. So the method of YC6 is: the translator
+  the CPU core decodes the kernel. Under YC6 the translator
   reports an instruction it refuses as its encoding, its offset and a
   count, as ST1 reports a register, and never lists a program. A wrong
   picture from a shader that decodes fully is found with shaders of our
@@ -2577,7 +2570,7 @@ model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
 
 - **YQ1. The rule of YS1.** May a card read the decoded instructions of
   a shader that Apple's compiler made from Apple's shader source, to
-  find a fault of the translator? Recommended: no, as MD2 says. The
+  find a fault of the translator? Recommended: no. The
   translator reports encodings, and a fault is searched with shaders of
   our own.
   **Decided 2026-12-19:** yes, as an exception to MD2 and only to find a

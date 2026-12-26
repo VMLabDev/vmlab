@@ -1,6 +1,7 @@
-//! The init data of the M1's GPU firmware at 13.5 (phase asahi GS1, GP-a
-//! step 3, GF6 and GF7, card GZ2): the one table of offsets of G13 at 13.5
-//! (GD2), written by us, and the reader of the fields the model needs.
+//! The init data of the M1's GPU firmware (phase asahi GS1, GP-a step 3, GF6
+//! and GF7, card GZ2): the table of offsets of G13 at 13.5 (GD2), written by
+//! us, the one of 27.3.1 (card #3261, [`Version`]), and the reader of the
+//! fields the model needs. The text below and the modules are of 13.5.
 //!
 //! Sources: GW1, the Asahi fork's `drivers/gpu/drm/asahi/fw/initdata.rs`
 //! (`InitData`, `RuntimePointers`, `FwStatus`, `ChannelRing` and the fields
@@ -19,6 +20,132 @@ use super::uat::{Fault, KernelVm};
 /// The four version words at the start of the init data of G13 at 13.5:
 /// the driver writes them, and a model of another version refuses.
 pub const VER_INFO: [u16; 4] = [0x6ba0, 0x1f28, 0x601, 0xb0];
+
+/// The interfaces of the GPU firmware that the model speaks. The macOS
+/// release of the boot set chooses one ([`Version::of_release`]). A snapshot
+/// from before card #3261 names none: 13.5.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Version {
+    #[default]
+    V13_5,
+    V27_3,
+}
+
+/// Where one interface has what the model reads of the init data, the
+/// runtime pointers and the channels.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Table {
+    /// The version words that the init data must have. `None` where the model
+    /// does not know them: it takes any and says so.
+    pub ver_info: Option<[u16; 4]>,
+    /// The firmware status in the init data, where the interface has one.
+    pub fw_status: Option<u64>,
+    /// In the runtime pointers: the channels to the firmware, each
+    /// `tx_size` bytes, the twelve pipes and then the device control. The
+    /// address of the messages is at `tx_ring` of each.
+    pub pipes: u64,
+    pub tx_size: u64,
+    pub tx_ring: u64,
+    /// In the runtime pointers: the channels to the driver, a state and the
+    /// messages each ([`RING`]).
+    pub event: u64,
+    pub fw_log: u64,
+    pub ktrace: u64,
+    pub stats: u64,
+    /// The control pointers of the buffer manager, where they are known.
+    pub buffer_mgr_ctl: Option<u64>,
+    /// The type of `Initialize` and the size of an event.
+    pub initialize: u32,
+    pub event_size: u64,
+    /// The size of a device control message.
+    pub device_control_size: u64,
+    /// Whether the model knows the pipe messages, the work queues and the
+    /// jobs of the interface (`queue.rs`).
+    pub jobs: bool,
+    /// The types of the driver's messages on the doorbell endpoint: a
+    /// channel's doorbell, the firmware control channel's and the halt,
+    /// where they are known.
+    pub tx_doorbell: u64,
+    pub fwctl_doorbell: Option<u64>,
+    pub halt: Option<u64>,
+    /// The driver's request to sleep in the globals, where it is known.
+    pub sleep_request: Option<u64>,
+}
+
+/// G13 at 13.5, from the sources above.
+const G13_13_5: Table = Table {
+    ver_info: Some(VER_INFO),
+    fw_status: Some(init::FW_STATUS),
+    pipes: runtime::PIPES,
+    tx_size: RING,
+    tx_ring: 8,
+    event: runtime::EVENT,
+    fw_log: runtime::FW_LOG,
+    ktrace: runtime::KTRACE,
+    stats: runtime::STATS,
+    buffer_mgr_ctl: Some(runtime::BUFFER_MGR_CTL_GPU_ADDR),
+    initialize: device_control::INITIALIZE,
+    event_size: event::SIZE,
+    device_control_size: device_control::SIZE,
+    jobs: true,
+    tx_doorbell: super::MSG_TX_DOORBELL,
+    fwctl_doorbell: Some(super::MSG_FWCTL),
+    halt: Some(super::MSG_HALT),
+    sleep_request: Some(globals::SLEEP_REQUEST),
+};
+
+/// G13 at 27.3.1. No public source: each value is mark TR, read from what
+/// Apple's driver writes to this model in our own boots (card #3261). A
+/// channel to the firmware has three state words, each named by a pointer of
+/// its own and 0x10 apart, where 13.5 names the state once. The space
+/// between the rings gives the size of a message.
+const G13_27_3: Table = Table {
+    ver_info: None,
+    fw_status: None,
+    pipes: 0x20,
+    tx_size: 0x20,
+    tx_ring: 0x18,
+    event: 0x1c0,
+    fw_log: 0x1d0,
+    ktrace: 0x1e0,
+    stats: 0x1f0,
+    buffer_mgr_ctl: None,
+    initialize: 0x15,
+    event_size: 0x48,
+    device_control_size: 0x40,
+    // The rings of the pipes have room for messages of 0x18 bytes, where 13.5
+    // has 0x30. No boot has brought one yet, so nothing says what is in it.
+    jobs: false,
+    tx_doorbell: 0x84,
+    fwctl_doorbell: None,
+    halt: None,
+    sleep_request: None,
+};
+
+impl Version {
+    pub fn table(self) -> &'static Table {
+        match self {
+            Version::V13_5 => &G13_13_5,
+            Version::V27_3 => &G13_27_3,
+        }
+    }
+
+    /// The interface of the macOS release `release`, where the model has it.
+    pub fn of_release(release: &str) -> Option<Version> {
+        match release {
+            "13.5" => Some(Version::V13_5),
+            "27.3.1" => Some(Version::V27_3),
+            _ => None,
+        }
+    }
+}
+
+impl Table {
+    /// The device control channel, after the pipes.
+    pub fn device_control(&self) -> u64 {
+        self.pipes + (runtime::PIPE_SETS * runtime::PIPES_PER_SET) as u64 * self.tx_size
+    }
+}
 
 /// `InitData`, from 13.0 beta 4 on.
 pub mod init {
@@ -167,8 +294,11 @@ pub struct Ring {
 pub struct InitData {
     /// The kernel VA the init message gave.
     pub address: u64,
+    #[serde(default)]
+    pub version: Version,
     pub runtime_pointers: u64,
     pub globals: u64,
+    /// 0 where the interface has none.
     pub fw_status: u64,
     /// The pipes to the firmware, by set: vertex, fragment, compute.
     pub pipes: Vec<[Ring; runtime::PIPES_PER_SET]>,
@@ -177,6 +307,7 @@ pub struct InitData {
     pub fw_log: Ring,
     pub ktrace: Ring,
     pub stats: Ring,
+    /// Empty where the interface has none.
     pub fwctl: Ring,
     pub buffer_mgr_ctl_gpu: u64,
     pub buffer_mgr_ctl_fw: u64,
@@ -213,15 +344,51 @@ fn ring(vm: &KernelVm, what: &'static str, at: u64, count: u32) -> Result<Ring, 
     Ok(Ring { state, ring, count })
 }
 
-/// The init data at the kernel VA `address`, or why the model refuses it.
-pub fn read(vm: &KernelVm, address: u64) -> Result<InitData, Refusal> {
+/// A channel to the firmware at `at` of the runtime pointers. Where the
+/// interface names the three words of the state apart, they must lie as the
+/// model reads them: the firmware's read pointer, a word that the model does
+/// not know, and the driver's write pointer.
+fn tx(
+    vm: &KernelVm,
+    table: &Table,
+    what: &'static str,
+    at: u64,
+    count: u32,
+) -> Result<Ring, Refusal> {
+    let fault = |fault| Refusal::Fault(what, at, fault);
+    let mut fields = [0u64; 2];
+    for (field, offset) in fields.iter_mut().zip([0, table.tx_ring]) {
+        *field = vm.read_u64(at + offset).map_err(fault)?;
+        vm.translate(*field)
+            .map_err(|f| Refusal::Fault(what, *field, f))?;
+    }
+    let [state, ring] = fields;
+    for word in 1..table.tx_ring / 8 {
+        let pointer = vm.read_u64(at + word * 8).map_err(fault)?;
+        if pointer != state.wrapping_add(word * 0x10) {
+            return Err(Refusal::Value(
+                what,
+                format!(
+                    "a channel whose state word {word} is not {:#x} after the first",
+                    word * 0x10
+                ),
+            ));
+        }
+    }
+    Ok(Ring { state, ring, count })
+}
+
+/// The init data of the interface `version` at the kernel VA `address`, or
+/// why the model refuses it.
+pub fn read(vm: &KernelVm, address: u64, version: Version) -> Result<InitData, Refusal> {
     let fault = |what: &'static str, at: u64| move |f| Refusal::Fault(what, at, f);
     let mut ver = [0u16; 4];
     for (n, word) in ver.iter_mut().enumerate() {
         let at = address + init::VER_INFO + 2 * n as u64;
         *word = vm.read_u16(at).map_err(fault("the init data", at))?;
     }
-    if ver != VER_INFO {
+    let table = version.table();
+    if table.ver_info.is_some_and(|known| known != ver) {
         return Err(Refusal::Value(
             "the version of the init data",
             format!("{ver:#x?}, not G13 at 13.5"),
@@ -249,49 +416,55 @@ pub fn read(vm: &KernelVm, address: u64) -> Result<InitData, Refusal> {
     };
     let runtime_pointers = pointer("the runtime pointers", address + init::RUNTIME_POINTERS)?;
     let globals = pointer("the globals", address + init::GLOBALS)?;
-    let fw_status = pointer("the firmware status", address + init::FW_STATUS)?;
+    let fw_status = match table.fw_status {
+        Some(at) => pointer("the firmware status", address + at)?,
+        None => 0,
+    };
     let rp = runtime_pointers;
     let mut pipes = Vec::with_capacity(runtime::PIPE_SETS);
     for set in 0..runtime::PIPE_SETS {
         let mut rings = [Ring::default(); runtime::PIPES_PER_SET];
         for (pipe, slot) in rings.iter_mut().enumerate() {
-            let at = rp + runtime::PIPES + (set * runtime::PIPES_PER_SET + pipe) as u64 * RING;
-            *slot = ring(vm, "a pipe channel", at, PIPE_COUNT)?;
+            let n = (set * runtime::PIPES_PER_SET + pipe) as u64;
+            let at = rp + table.pipes + n * table.tx_size;
+            *slot = tx(vm, table, "a pipe channel", at, PIPE_COUNT)?;
         }
         pipes.push(rings);
     }
+    let control = |offset: u64| match table.buffer_mgr_ctl {
+        Some(at) => vm
+            .read_u64(rp + at + offset)
+            .map_err(fault("the runtime pointers", rp)),
+        None => Ok(0),
+    };
     Ok(InitData {
         address,
+        version,
         runtime_pointers,
         globals,
         fw_status,
         pipes,
-        device_control: ring(
+        device_control: tx(
             vm,
+            table,
             "the device control channel",
-            rp + runtime::DEVICE_CONTROL,
+            rp + table.device_control(),
             device_control::COUNT,
         )?,
-        event: ring(vm, "the event channel", rp + runtime::EVENT, event::COUNT)?,
-        fw_log: ring(vm, "the firmware log", rp + runtime::FW_LOG, FW_LOG_COUNT)?,
-        ktrace: ring(vm, "the trace channel", rp + runtime::KTRACE, KTRACE_COUNT)?,
-        stats: ring(
-            vm,
-            "the statistics channel",
-            rp + runtime::STATS,
-            STATS_COUNT,
-        )?,
-        fwctl: ring(
-            vm,
-            "the firmware control channel",
-            fw_status + fw_status::FWCTL,
-            FWCTL_COUNT,
-        )?,
-        buffer_mgr_ctl_gpu: vm
-            .read_u64(rp + runtime::BUFFER_MGR_CTL_GPU_ADDR)
-            .map_err(fault("the runtime pointers", rp))?,
-        buffer_mgr_ctl_fw: vm
-            .read_u64(rp + runtime::BUFFER_MGR_CTL_FW_ADDR)
-            .map_err(fault("the runtime pointers", rp))?,
+        event: ring(vm, "the event channel", rp + table.event, event::COUNT)?,
+        fw_log: ring(vm, "the firmware log", rp + table.fw_log, FW_LOG_COUNT)?,
+        ktrace: ring(vm, "the trace channel", rp + table.ktrace, KTRACE_COUNT)?,
+        stats: ring(vm, "the statistics channel", rp + table.stats, STATS_COUNT)?,
+        fwctl: match table.fw_status {
+            Some(_) => ring(
+                vm,
+                "the firmware control channel",
+                fw_status + fw_status::FWCTL,
+                FWCTL_COUNT,
+            )?,
+            None => Ring::default(),
+        },
+        buffer_mgr_ctl_gpu: control(0)?,
+        buffer_mgr_ctl_fw: control(8)?,
     })
 }

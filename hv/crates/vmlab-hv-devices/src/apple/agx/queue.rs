@@ -63,7 +63,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::initdata::{Ring, fw_status, globals};
+use super::initdata::{Ring, Table, fw_status, globals};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
 
@@ -866,6 +866,8 @@ pub struct Engine<'a> {
     pub notes: Vec<String>,
     /// The jobs of each pipe that completed through this engine.
     pub jobs: [u64; 3],
+    /// Where the driver's interface has its fields.
+    pub table: &'static Table,
     /// The kernel VAs of the globals and of `FwStatus` (card GZ4).
     pub globals: u64,
     pub fw_status: u64,
@@ -974,6 +976,13 @@ impl Engine<'_> {
             return;
         };
         if rptr == wptr {
+            return;
+        }
+        if !self.table.jobs {
+            // GD8: the message stays, and one line says why.
+            self.note(format!(
+                "a job on a pipe channel of type {kind} is not taken: the model does not know the jobs of this firmware interface"
+            ));
             return;
         }
         while rptr != wptr {
@@ -2235,7 +2244,8 @@ impl Engine<'_> {
         };
         let mut sent = false;
         loop {
-            let mut msg = [0u8; super::initdata::event::SIZE as usize];
+            let size = self.table.event_size;
+            let mut msg = vec![0u8; size as usize];
             let mut put = |offset: u64, value: u32| {
                 msg[offset as usize..offset as usize + 4].copy_from_slice(&value.to_le_bytes())
             };
@@ -2268,7 +2278,7 @@ impl Engine<'_> {
                 // Full: the rest waits for the driver to read.
                 break;
             }
-            let at = ring.ring + u64::from(wptr) * super::initdata::event::SIZE;
+            let at = ring.ring + u64::from(wptr) * size;
             let written = self
                 .vm
                 .write(at, &msg)

@@ -732,7 +732,8 @@ pub const DWC3_MACOS_STREAM: usize = 1;
 /// write.
 pub const ROOT_PORT_RESET: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The DMA of an xHCI core through a DART that the macOS kernel sets up:
+/// The DMA of an xHCI core or of the Broadcom function through a DART that
+/// the macOS kernel sets up:
 /// the tables are walked at each access, because that kernel maps a
 /// buffer and invalidates nothing (MC6y, Y2). A page that does not
 /// translate is in the DART's error register.
@@ -3141,6 +3142,23 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     }
 }
 
+/// The macOS release whose GPU firmware interface the guest speaks (card
+/// #3261): what the boot names. A boot with the monitors that names none is
+/// of no known release, for 13.5 has no monitors. `None` leaves the
+/// interface of 13.5.
+fn gpu_release(boot: &Boot) -> Option<&str> {
+    match boot {
+        Boot::AppleKernelCollection {
+            release: Some(release),
+            ..
+        } => Some(release),
+        Boot::AppleKernelCollection {
+            monitors: Some(_), ..
+        } => Some("with monitors and no `release` in its boot"),
+        _ => None,
+    }
+}
+
 /// The files of a macOS boot set (phase macos-m1, L2, V1).
 #[derive(Clone, Copy)]
 struct BootSet<'a> {
@@ -4225,7 +4243,7 @@ fn apcie_host(
             .lock()
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
-        let tg3 = Tg3::new(
+        let mut tg3 = Tg3::new(
             format!("apple/bcm57762-{mac}"),
             parse_mac(&mac)?,
             memory,
@@ -4236,6 +4254,17 @@ fn apcie_host(
             device: "nic",
             reason: format!("nic {mac}: the Broadcom function: {e}"),
         })?;
+        if macos {
+            // As for the xHCI below: the kernel enables no stream and
+            // invalidates nothing after it maps (card #3277, stop G1700).
+            darts[port]
+                .lock()
+                .set_streams_enabled_at_power_on(1 << pcie::FUNCTION_SID);
+            tg3.set_bus(Arc::new(DartBus {
+                dart: darts[port].clone(),
+                stream: pcie::FUNCTION_SID as usize,
+            }));
+        }
         let tg3 = Arc::new(Mutex::new(tg3));
         match socket {
             Some(socket) => {
@@ -5248,6 +5277,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // coprocessor with the renderer that draws nothing.
         let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
             .with_late_writes(late_writes(counter.clone()));
+        if let Some(release) = gpu_release(&desc.boot) {
+            firmware = firmware.with_release(release);
+        }
         if has_agx(desc) {
             let display = desc.display.as_ref();
             let node = match (

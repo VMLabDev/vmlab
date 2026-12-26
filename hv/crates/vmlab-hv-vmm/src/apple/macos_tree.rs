@@ -201,6 +201,8 @@ pub enum Source {
     /// A MAC address: index 0 is the machine's network function's, the
     /// others are made from the machine's identity.
     Mac(u8),
+    /// The MAC of the description's bcm57762 NIC, and no fill without one.
+    EthernetMac,
     /// The framebuffer of `asahi:N23` in the cells of the root.
     Framebuffer,
     /// The `AAPL,phandle` of `/arm-io/uart0`, the kernel's console (H1).
@@ -598,6 +600,17 @@ pub const FILLS: &[Fill] = &[
         "mac-address-bluetooth0",
         IfPresent,
         Source::Mac(3),
+    ),
+    // The MAC of the Broadcom function, which iBoot fills on a real Mac
+    // (card #3277, stop G1701): with zeros there Apple's driver gives up
+    // before it touches a register. Without a NIC the zeros stay, and the
+    // guest has no Ethernet interface, as before.
+    row(
+        "V3j",
+        "/arm-io/apcie/pci-bridge2/lan-1gb",
+        "local-mac-address",
+        IfPresent,
+        Source::EthernetMac,
     ),
     // V3l: the video record's memory and the display's carveouts
     // (`asahi:I10`). No display coprocessor runs on this path (Y2).
@@ -2316,6 +2329,8 @@ fn value(
             bytes.resize(existing.map_or(6, <[u8]>::len).max(6), 0);
             bytes
         }
+        // The size of a MAC, whatever the size of the placeholder.
+        Source::EthernetMac => inputs.ethernet0?.to_vec(),
         Source::Framebuffer => one_reg(inputs.framebuffer),
         Source::ConsolePhandle => root.at("/arm-io/uart0")?.property("AAPL,phandle")?.to_vec(),
         Source::PanicRegion => one_reg(inputs.panic_region),

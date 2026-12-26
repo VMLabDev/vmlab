@@ -404,6 +404,8 @@ Module map under `src/`:
   sockets;
   `boot_clock.rs` is the guest-clock check every fresh agent handshake runs
   under `clock = "host"` (§7.3, #186): `get_time`, and `set_time` past 2 s;
+  `macos_network.rs` has macOS on the M1 look for its network port at the
+  first handshake of a start, so a disk made without a `nic` gets a lease;
   `start_gate.rs` keeps a start from running behind a stop or a destroy: a
   `down` makes the starts asked for before it stale, a destroy holds the
   machine until its disks are gone, and a lab that is going away takes none;

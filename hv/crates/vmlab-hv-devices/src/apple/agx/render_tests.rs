@@ -708,7 +708,7 @@ pub(super) fn run_kicks(
     want: Option<bool>,
 ) -> (Vec<String>, bool) {
     let vm = KernelVm::new(scene.memory.clone(), fuzzing::TTBS);
-    let init = initdata::read(&vm, fuzzing::INIT).unwrap();
+    let init = initdata::read(&vm, fuzzing::INIT, initdata::Version::V13_5).unwrap();
     // The engine owns its renderer: the caller's goes in and comes back.
     let empty = VulkanRenderer::new(scene.memory.clone(), node());
     let lent = Arc::new(Mutex::new(std::mem::replace(renderer, empty)));
