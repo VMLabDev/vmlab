@@ -303,6 +303,14 @@ pub const CONTROL_ALIVE_2: u8 = 0x29;
 /// parameter 0, and a small word as the data whose meaning no text gives;
 /// the model's data is 0 (mark D).
 pub const CONTROL_REQUEST_14: u8 = 0x14;
+/// The AP's request for random bits (mark TR, card #3260, stop G1513: a
+/// trace of our model, in no text). The kernel of 27.3.1 sends it with
+/// parameter and data 0 and panics after about 16 s without an answer. The
+/// model answers [`CONTROL_ACK`] with the request's tag and 32 random bits of
+/// the host as the data, the form of the boot ROM's "get random" (T2). The
+/// kernel takes that, and asks 12 times in a boot. The trace of 13.7.8
+/// (MC12h) does not have it.
+pub const CONTROL_RANDOM: u8 = 0x36;
 /// The AP's request that the SEP sleeps, at a system sleep (T5 names the
 /// opcode 12 "Sleep the SEP"; mark TR, card #2962, stop G120: a trace of
 /// boots). The answer is [`CONTROL_ACK`] with the request's tag, and parameter
@@ -502,6 +510,7 @@ pub const ENDPOINTS: [Endpoint; 15] = [
                 (CONTROL_ALIVE, "the SEP's system is up"),
                 (CONTROL_FIRST_SET_UP, "the first set up has come"),
                 (CONTROL_REQUEST_14, "the request before the first set up"),
+                (CONTROL_RANDOM, "random bits"),
                 (CONTROL_ALIVE_2, "the second message after the system is up"),
             ],
         ),
@@ -885,6 +894,15 @@ pub const SBIO_TYPES: [u8; 29] = [
     0x48, 0x5b, 0x5c, 0x5d, 0x5f, 0x63, 0x6a, 0x6b, 0x6e, 0x6f, 0x73, 0x79, 0x7c,
 ];
 
+/// 32 random bits of the host. `None`: it has none to give, and then the
+/// guest gets no answer and no made-up word.
+fn random_word() -> Option<u32> {
+    let mut bytes = [0u8; 4];
+    // SAFETY: the buffer is 4 writable bytes.
+    let filled = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    (filled == 4).then(|| u32::from_le_bytes(bytes))
+}
+
 /// A message of the AP in the SEP's system (MC12h items 8 to 19). Each
 /// answer keeps the request's tag (but those of HDCP, which have tag 0)
 /// and carries no data: the trace has the types, the order and the
@@ -928,6 +946,12 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             boot.asleep = true;
             Some(vec![reply(CONTROL_ACK)])
         }
+        CONTROL_ENDPOINT if kind == CONTROL_RANDOM => random_word().map(|data| {
+            vec![SepMessage {
+                data,
+                ..reply(CONTROL_ACK)
+            }]
+        }),
         CONTROL_ENDPOINT if kind == CONTROL_REQUEST_14 => Some(vec![reply(CONTROL_ACK)]),
         STAC_ENDPOINT if [STAC_PING, STAC_REQUEST_0B].contains(&kind) => Some(vec![message]),
         SKDL_ENDPOINT if SKDL_REQUESTS.contains(&kind) => Some(vec![message]),

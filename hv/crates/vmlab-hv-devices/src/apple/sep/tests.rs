@@ -1592,3 +1592,26 @@ fn no_answer_of_the_key_store_has_an_output_that_the_kernel_would_refuse() {
     assert!(sep.refused().is_empty());
     assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
 }
+
+/// Card #3260, stop G1513: each request for random bits gets the ack with
+/// its tag and a word of its own. The tag is that of a trace of our model.
+#[test]
+fn the_control_endpoint_gives_random_bits() {
+    let mut sep = Sep::new("sep");
+    boot(&mut sep);
+    let words: Vec<u32> = (0..8)
+        .map(|_| {
+            let request = message(CONTROL_ENDPOINT, 8, CONTROL_RANDOM, 0, 0);
+            let answers = exchange(&mut sep, request);
+            assert_eq!(answers.len(), 1, "{answers:x?}");
+            let data = answers[0].data;
+            assert_eq!(
+                answers[0],
+                message(CONTROL_ENDPOINT, 8, CONTROL_ACK, 0, data)
+            );
+            data
+        })
+        .collect();
+    let different: std::collections::BTreeSet<u32> = words.iter().copied().collect();
+    assert!(different.len() > 1, "eight words are not all the same");
+}

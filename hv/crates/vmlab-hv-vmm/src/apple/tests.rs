@@ -5373,6 +5373,19 @@ fn the_types_of_the_namespaces_come_from_the_tree() {
     assert_eq!(namespace_types(&Node::new("device-tree")), []);
 }
 
+/// Card #3260, stop G1510: the number is that of the tree, and a tree
+/// without it, as that of 13.5, gives none.
+#[test]
+fn the_entries_of_the_storage_queues_come_from_the_tree() {
+    let tree = |ans: Node| Node::new("device-tree").with(Node::new("arm-io").with(ans));
+    let ans = |entries: u32| tree(Node::new("ans").u32("nvme-queue-entries", entries));
+    assert_eq!(queue_entries(&ans(64)), Some(64));
+    assert_eq!(queue_entries(&ans(0)), None);
+    assert_eq!(queue_entries(&ans(u32::MAX)), None);
+    assert_eq!(queue_entries(&tree(Node::new("ans"))), None);
+    assert_eq!(queue_entries(&Node::new("device-tree")), None);
+}
+
 /// Card #3179: the check of the GPU's late writes is off in a machine under
 /// the logger of vmlab-hv, whose recorder takes every record, with no
 /// filter and with one that asks for the GPU's other lines. It is on with
