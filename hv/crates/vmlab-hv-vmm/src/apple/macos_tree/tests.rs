@@ -703,8 +703,17 @@ fn a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept() {
 /// Card #3258, G1463: on a boot under the monitors the PCIe hosts of the
 /// type C ports and their DARTs go, and no other boot loses them.
 #[test]
-fn the_type_c_pcie_goes_only_under_the_monitors() {
-    const NODES: [&str; 4] = ["apciec0", "apciec1", "dart-apciec0", "dart-apciec1"];
+fn the_type_c_pcie_and_the_dp_audio_go_only_under_the_monitors() {
+    const NODES: [&str; 8] = [
+        "apciec0",
+        "apciec1",
+        "dart-apciec0",
+        "dart-apciec1",
+        "apciec0-piodma",
+        "apciec1-piodma",
+        "dp-audio0",
+        "dp-audio1",
+    ];
     let mut tree = made_up_tree();
     let arm_io = tree.root.at_mut("/arm-io").unwrap();
     arm_io.children.extend(NODES.map(Node::new));
@@ -723,7 +732,7 @@ fn the_type_c_pcie_goes_only_under_the_monitors() {
             })
             .count()
     };
-    assert_eq!(gone(&monitored), 4);
+    assert_eq!(gone(&monitored), 8);
     assert_eq!(gone(&inputs()), 0);
 }
 

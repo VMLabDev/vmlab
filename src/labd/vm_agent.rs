@@ -3462,28 +3462,42 @@ mod tests {
     #[tokio::test]
     async fn legacy_open_survives_slow_uart_but_modern_open_stays_bounded() {
         for legacy in [false, true] {
-            let (_dir, path) = mock_agent(true).await;
-            let handle = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
+            let (_dir, handle, peer) = deaf_agent().await;
+            peer.set_nonblocking(true).unwrap();
+            let mut peer = UnixStream::from_std(peer).unwrap();
             if legacy {
                 let mut info = handle.info();
                 info.agent_version = "agent-legacy=test".into();
                 handle.inner.hello.send_replace(Some(Ok(info)));
             }
-            // Let the real socket handshake finish before Tokio can jump
-            // to a deadline. Only the open and the mock UART delay share
-            // the paused clock.
-            tokio::time::pause();
             let before = tokio::time::Instant::now();
-            let result = handle
-                .open_exec(vec!["mock:slow-open".into()], vec![], None, None)
-                .await;
-            let elapsed = before.elapsed();
+            let open = handle.open_exec(vec!["command".into()], vec![], None, None);
+            tokio::pin!(open);
+            let mut decoder = FrameDecoder::new();
+            let request = tokio::select! {
+                _ = &mut open => panic!("open finished before the request arrived"),
+                request = next_msg(&mut peer, &mut decoder) => request,
+            };
+            let HostMsg::OpenExec { id, .. } = request else {
+                panic!("expected an exec request");
+            };
+            // Only the simulated UART delay races the open deadline.
+            tokio::time::pause();
+            let early = tokio::select! {
+                result = &mut open => Some(result),
+                () = tokio::time::sleep(Duration::from_secs(20)) => None,
+            };
             tokio::time::resume();
+            let elapsed = before.elapsed();
             if legacy {
-                assert!(result.is_ok());
+                assert!(early.is_none());
                 assert!(elapsed >= Duration::from_secs(20));
+                peer.write_all(&encode_ctrl(&AgentMsg::Opened { id }).unwrap())
+                    .await
+                    .unwrap();
+                assert!(open.await.is_ok());
             } else {
-                let Err(error) = result else {
+                let Some(Err(error)) = early else {
                     panic!("modern open outlasted its deadline");
                 };
                 assert!(matches!(
@@ -3985,9 +3999,6 @@ mod tests {
                                     tree,
                                     ..
                                 } => {
-                                    if argv.first().is_some_and(|s| s == "mock:slow-open") {
-                                        tokio::time::sleep(Duration::from_secs(20)).await;
-                                    }
                                     send(AgentMsg::Opened { id }).await;
                                     // `mock:overrun`: a guest that ignores its
                                     // credit, sending past the window with
@@ -4941,20 +4952,20 @@ mod tests {
         (dir, handle, peer)
     }
 
+    async fn next_msg(peer: &mut UnixStream, decoder: &mut FrameDecoder) -> HostMsg {
+        loop {
+            if let Some(frame) = decoder.next_frame() {
+                return serde_json::from_slice(&frame.payload).unwrap();
+            }
+            let mut buf = [0; 4096];
+            let n = peer.read(&mut buf).await.unwrap();
+            assert!(n > 0, "host closed the connection");
+            decoder.push(&buf[..n]);
+        }
+    }
+
     #[tokio::test]
     async fn exec_timeout_queues_close_behind_another_session() {
-        async fn next_msg(peer: &mut UnixStream, decoder: &mut FrameDecoder) -> HostMsg {
-            loop {
-                if let Some(frame) = decoder.next_frame() {
-                    return serde_json::from_slice(&frame.payload).unwrap();
-                }
-                let mut buf = [0; 4096];
-                let n = peer.read(&mut buf).await.unwrap();
-                assert!(n > 0, "host closed the connection");
-                decoder.push(&buf[..n]);
-            }
-        }
-
         let (_dir, handle, peer) = deaf_agent().await;
         peer.set_nonblocking(true).unwrap();
         let mut peer = UnixStream::from_std(peer).unwrap();
@@ -4997,7 +5008,6 @@ mod tests {
             released.await.unwrap();
         });
         acquired.await.unwrap();
-        tokio::time::pause();
         peer.write_all(&encode_ctrl(&AgentMsg::Opened { id }).unwrap())
             .await
             .unwrap();
@@ -5161,7 +5171,7 @@ mod tests {
         assert!(err.to_string().contains("no vmlab-agent answered"), "{err}");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_version_mismatch_is_named_in_the_error() {
         let guest_version = PROTO_VERSION - 1;
         let (_dir, path) = mock_agent_with_version(Some(guest_version), vec![]).await;

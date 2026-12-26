@@ -16,7 +16,8 @@
 //! `hwmon-mini.dtsi` and `hwmon-fan.dtsi` (the sensors of the Mac mini and
 //! their types). Read for facts, nothing copied.
 //!
-//! The keys are those that Linux reads and writes and no more (D7, X2):
+//! The keys are those that Linux reads and writes (D7, X2), and three more
+//! that Linux does not use, for macOS 27.3.1 (the second table):
 //!
 //! | Key | Type | Size | What |
 //! |---|---|---|---|
@@ -30,7 +31,7 @@
 //! | `zVML` | `ui8 ` | 1 | vmlab-hv's own last key, after the GPIOs: the GPIO driver walks the keys by index past `gP0f` until one sorts after `gPff`, and fails its probe at an index the SMC lacks. A real SMC has many keys after its GPIOs. |
 //! | `PSTR`, `PDTR`, `PMVR`, `TH0x`, `VD0R`, `ID0R`, `TW0P` | `flt ` | 4 | The sensors of the Mac mini. |
 //!
-//! Marks: E by Linux for each key above (the RTC, the reboot driver, the
+//! Marks: E by Linux for each key of this table (the RTC, the reboot driver, the
 //! GPIO driver's probe and the sensors of the hwmon driver). D: the type
 //! codes of `CLKM`, `MBSE` and the GPIOs, the values of the sensors, the
 //! GPIOs' count and state, the name of `zVML`, the error code of a refused message (0x84,
@@ -51,6 +52,28 @@
 //! driver sends), the read of the interrupt mode (command 6) and the
 //! interrupt enable (command 4): the SMC acts on none of them, each is
 //! refused with a warning (KX1's third answer).
+//!
+//! **Under the 27.3.1 kernel of macOS** (G1863, card #3408) the SMC has
+//! three more keys. None of them comes from Linux:
+//!
+//! | Key | Type | Size | What |
+//! |---|---|---|---|
+//! | `aDC#` | `ui32` | 4 | The count of measuring channels, little-endian: 1. |
+//! | `aDC?` | `ui32` | 4 | The description of a channel: a message that writes the channel's number and reads the number of the key that holds its value. |
+//! | `TP8d` | `ioft` | 8 | The value of channel 0, a temperature of the PMU. |
+//!
+//! Marks of these three. TR, boots of that kernel on this model: the
+//! client reads `aDC#`, asks `aDC?` for channel 0, asks for the info of the
+//! key that our answer names, and then reads that key again and again.
+//! With these answers the clock service of that release starts, and the
+//! window server, which waits for it, goes on. TR too: the kernel needs the
+//! name `TP8d`. One boot with this name goes on (`c3408f1`), and one boot
+//! with a name of our own in its place stops (`c3408p1`): the guest asks for
+//! the info of that key, never reads it, and its clock service finds no
+//! sensor. No boot shows which channel of a real SMC has this key. D: that
+//! there is one channel, the types of `aDC#` and `aDC?`, and the value of
+//! `TP8d`. The type `ioft` is one of the two types of a sensor that Linux's
+//! hwmon driver knows.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -120,8 +143,9 @@ enum Refusal {
     Access,
     /// The size of the data is not the key's.
     Size,
-    /// A command of a GPIO key that the SMC does not know, or a
-    /// write and read in one message on a key that is no GPIO.
+    /// A command of a GPIO key that the SMC does not know, a measuring
+    /// channel that it lacks, or a write and read in one message on a key
+    /// that takes none.
     Command,
     /// A kind of message that the SMC does not know.
     Message,
@@ -147,6 +171,8 @@ enum Value {
     Clock,
     /// A GPIO.
     Gpio(u8),
+    /// The description of a measuring channel, which `RW_KEY` alone asks.
+    Channel,
     /// Bytes that a write changes, with their first value.
     Stored(&'static [u8]),
 }
@@ -177,6 +203,12 @@ const F0AC: [u8; 4] = float(1700.0);
 const F0MN: [u8; 4] = float(1700.0);
 const F0MX: [u8; 4] = float(4000.0);
 const F0TG: [u8; 4] = float(1700.0);
+/// 35 degrees as `ioft`: little-endian, with 16 bits after the point.
+const TP8D: [u8; 8] = (35u64 << 16).to_le_bytes();
+
+/// The measuring channels: each is the key that holds its value.
+const CHANNELS: [[u8; 4]; 1] = [*b"TP8d"];
+const CHANNEL_COUNT: [u8; 4] = (CHANNELS.len() as u32).to_le_bytes();
 
 /// Every key, in no order: [`keys`] sorts them.
 const KEYS: &[KeyDef] = &[
@@ -207,6 +239,27 @@ const KEYS: &[KeyDef] = &[
         size: 1,
         flags: READABLE | WRITABLE,
         value: Value::Stored(&[0]),
+    },
+    KeyDef {
+        name: *b"aDC#",
+        kind: *b"ui32",
+        size: 4,
+        flags: READABLE,
+        value: Value::Stored(&CHANNEL_COUNT),
+    },
+    KeyDef {
+        name: *b"aDC?",
+        kind: *b"ui32",
+        size: 4,
+        flags: READABLE | WRITABLE,
+        value: Value::Channel,
+    },
+    KeyDef {
+        name: *b"TP8d",
+        kind: *b"ioft",
+        size: 8,
+        flags: READABLE,
+        value: Value::Stored(&TP8D),
     },
     sensor(*b"TW0P", &TW0P, 0),
     sensor(*b"PSTR", &PSTR, 0),
@@ -532,6 +585,7 @@ impl Smc {
                 let gpio = self.state.gpios.get(&n).copied().unwrap_or_default();
                 u32::from(gpio.level).to_le_bytes().to_vec()
             }
+            Value::Channel => vec![0; usize::from(def.size)],
             Value::Stored(first) => self
                 .state
                 .values
@@ -595,7 +649,7 @@ impl Smc {
                     self.mbse(bytes);
                 }
             }
-            Value::Count | Value::Clock => return Err(Refusal::Access),
+            Value::Count | Value::Clock | Value::Channel => return Err(Refusal::Access),
         }
         Ok(())
     }
@@ -620,13 +674,21 @@ impl Smc {
         }
     }
 
-    /// A write and a read in one message: the GPIOs' commands.
+    /// A write and a read in one message: the GPIOs' commands, and the
+    /// description of a measuring channel.
     fn rw_key(&mut self, number: u32, bytes: &[u8], size: usize) -> Result<(usize, u32), Refusal> {
         let def = self.find(number).ok_or(Refusal::NoKey)?;
-        let Value::Gpio(n) = def.value else {
+        if !matches!(def.value, Value::Gpio(_) | Value::Channel) {
             return Err(Refusal::Command);
-        };
+        }
         let word = u32::from_le_bytes(bytes.try_into().map_err(|_| Refusal::Size)?);
+        let Value::Gpio(n) = def.value else {
+            let name = CHANNELS.get(word as usize).ok_or(Refusal::Command)?;
+            return match size {
+                4 => Ok((4, key(name))),
+                _ => Err(Refusal::Size),
+            };
+        };
         let gpio = self.state.gpios.get(&n).copied().unwrap_or_default();
         let value = match word & 0xff00_0000 {
             GPIO_CMD_PINMODE => {

@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap(), CtlEvent::Exited { code: 0 });
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_version_mismatch_is_named_in_the_ctl_error() {
         let guest_version = PROTO_VERSION - 1;
         let (_dir, path) = spawn_mock(move |mut stream| async move {

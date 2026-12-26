@@ -599,6 +599,10 @@ mod p2 {
         assert_eq!(ice.system.regs[at("ID_AA64PFR0_EL1")] >> 8 & 0xf, 1);
         assert_eq!(ice.system.regs[at("ID_AA64MMFR1_EL1")] >> 8 & 0xf, 1);
         assert_eq!(ice.system.regs[at("ID_AA64MMFR0_EL1")] & 0xf, 2);
+        // An ASID has 8 bits (card #3408): Linux prints an ASID allocator of
+        // 256 entries on a Mac mini M1.
+        assert_eq!(ice.system.regs[at("ID_AA64MMFR0_EL1")] >> 4 & 0xf, 0);
+        assert_eq!(fire.system.regs[at("ID_AA64MMFR0_EL1")] >> 4 & 0xf, 0);
         for state in [&ice, &fire] {
             let isar1 = state.system.regs[at("ID_AA64ISAR1_EL1")];
             assert_eq!(isar1 & 0xff00_0ff0, 0x1000_0100);

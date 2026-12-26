@@ -513,23 +513,23 @@ pub fn controls(state: &State) -> Option<Controls> {
 
 /// EnIA, EnIB, EnDA and EnDB of SCTLR.
 const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
-/// EnIA, EnDA and EnDB: the three that are enables of EL0 alone while
-/// `State::pac_el0_enables` is set. EnIB is an enable of every level.
-const EL0_ENABLES: u64 = 1 << 31 | 1 << 27 | 1 << 13;
 
 /// The four enable bits as the level now has them: those of the SCTLR of
-/// its regime, and above EL0 with `State::pac_el0_enables` set EnIA, EnDA
-/// and EnDB on beside them (phase macos-m1, card #2836, S27). XNU
+/// its regime, and above EL0 with `State::pac_el0_enables` set all four on
+/// (phase macos-m1, card #2836, S27). XNU
 /// 6153.141.1 says so for the chips with `APSTS_EL1` (`osfmk/arm64/
 /// start.s`, `locore.s`): the kernel clears the three bits for a user
 /// address space without them and does not set them again when it enters
-/// the kernel, which signs and checks on with the keys A and DB.
+/// the kernel, which signs and checks on with the keys A and DB. EnIB is
+/// the same (card #3408, G1861): the page table monitor of macOS 27.3.1
+/// clears all four bits for a user address space and then returns to an
+/// address that it signed before (TR, a boot on our model). No public text
+/// names EnIB here.
 pub fn enables(state: &State) -> u64 {
-    let sctlr = state.sctlr() & ENABLES;
     if state.pac_el0_enables && state.context.el != 0 {
-        sctlr | EL0_ENABLES
+        ENABLES
     } else {
-        sctlr
+        state.sctlr() & ENABLES
     }
 }
 
