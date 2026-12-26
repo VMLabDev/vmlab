@@ -218,6 +218,9 @@ pub struct Script {
     /// The program that `emulator_binary` names, for a test that needs its
     /// answer to `--probe`. By default a name that no host has.
     pub emulator_binary: Option<PathBuf>,
+    /// What the host GPU does with the RAM of a machine with the M1's GPU;
+    /// by default it imports it.
+    pub gpu_ram: Option<crate::qemu::gpu_ram::Verdict>,
 }
 
 /// A point `start_emulator` stops at until the test lets it go, so a test
@@ -606,6 +609,15 @@ impl Hypervisor for FakeHypervisor {
             Some(binary) => binary.display().to_string(),
             None => format!("fake-emulator-{arch}"),
         }
+    }
+
+    fn gpu_ram(
+        &self,
+        _machine: &crate::qemu::gpu_ram::Machine,
+        _render: Result<crate::qemu::hostgpu::RenderPlan>,
+    ) -> crate::qemu::gpu_ram::Verdict {
+        let scripted = self.script.gpu_ram.clone();
+        scripted.unwrap_or(crate::qemu::gpu_ram::Verdict::Imports)
     }
 
     fn guest_asset(&self, arch: &str) -> Result<GuestAsset> {

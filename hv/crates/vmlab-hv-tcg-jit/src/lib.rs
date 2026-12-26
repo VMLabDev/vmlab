@@ -70,14 +70,14 @@ pub mod tlb;
 
 use asm::{Asm, R12, R13, R14, R15, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Rm};
 pub use emit::{
-    Chain, Defect, Effect, FlagOperation, FlagTest, LazyCondition, Memory, Next, NextPc, Refused,
-    Registers, Shape, Side, StateAccess, ZERO_BYTES, add_flags, sub_flags,
+    Atomic, AtomicOp, Chain, Defect, Effect, FlagOperation, FlagTest, LazyCondition, Memory, Next,
+    NextPc, Refused, Registers, Shape, Side, StateAccess, ZERO_BYTES, add_flags, sub_flags,
 };
 use links::{Link, LinkSet};
 use region::{Pool, Region};
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The block ran to its end.
@@ -129,7 +129,9 @@ pub struct Words {
 pub const MISS: u64 = 1 << 32;
 /// An inlined store wrote its bytes and found the watch word of its page
 /// watched (card S3, `WATCH_BITS`): the owner tells its memory. The address
-/// is in the frame. Nothing else happens, and the block goes on.
+/// is in the frame. Nothing else happens, and the block goes on. After an
+/// inline atomic (`emit::Atomic`) its operands and its result are in the frame
+/// too: the owner sees there whether a compare wrote.
 pub const WATCHED: u64 = 2 << 32;
 /// The bits of a watch word that an inlined store tests after its write:
 /// `vmlab_hv_tcg::WATCHED`, the code watch (card S3) and the GPU model's
@@ -139,7 +141,9 @@ pub const WATCH_BITS: u8 = 3;
 /// An inlined load or store hit, in a block compiled for a CPU that keeps
 /// its accesses (`Memory::Logged`): the address, and the value of a store,
 /// are in the frame, and the value of a load is in its result word. The
-/// owner keeps the access. The block goes on.
+/// owner keeps the access. The block goes on. After an inline atomic
+/// (`emit::Atomic`) its operands and its result are in the frame, and it is a
+/// read and, where it wrote, a write.
 pub const LOGGED: u64 = 4 << 32;
 /// A miss of the jump cache, in a block whose `Chain::serve` is set: the PC
 /// of the state is the target, and every output of the block is written.
@@ -156,6 +160,10 @@ pub const JUMP: u64 = 8 << 32;
 /// when the owner ran the instruction and the run cannot go on; or the
 /// address of the code of the next block, which the run goes on to.
 pub const TERMINAL: u64 = 16 << 32;
+/// An inline atomic (`emit::Atomic`) ran while `Context::waiters` was not 0:
+/// the owner wakes the CPUs that wait. Nothing is in the frame, and the block
+/// goes on. A compare that wrote nothing asks it too.
+pub const WAITED: u64 = 32 << 32;
 
 /// What compiled code reads through R13.
 #[repr(C)]
@@ -207,7 +215,16 @@ pub struct Context {
     /// space of now (`Jit::spread_jump_spaces`, card #3048). It changes
     /// with `jump_generation` (`Jit::tag_context`).
     pub jump_salt: u64,
+    /// The count of the CPUs that wait for a write of another one (`WFE` of
+    /// aarch64), which an inline atomic reads after its write
+    /// (`emit::Atomic`): when it is not 0, the code asks the thunk to wake
+    /// them (`WAITED`). Never null: `NO_WAITERS` for an owner without such
+    /// waits.
+    pub waiters: *const AtomicUsize,
 }
+
+/// The count of an owner whose CPUs never wait (`Context::waiters`).
+pub static NO_WAITERS: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) const CONTEXT_BUDGET: i32 = 0;
 pub(crate) const CONTEXT_THUNK: i32 = 8;
@@ -224,6 +241,7 @@ pub(crate) const CONTEXT_REFUND: i32 = 88;
 pub(crate) const CONTEXT_USER_READS: i32 = 96;
 pub(crate) const CONTEXT_USER_WRITES: i32 = 104;
 pub(crate) const CONTEXT_JUMP_SALT: i32 = 112;
+pub(crate) const CONTEXT_WAITERS: i32 = 120;
 
 const _: () = {
     assert!(std::mem::offset_of!(Context, jump_generation) == CONTEXT_JUMP_GENERATION as usize);
@@ -234,6 +252,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Context, user_reads) == CONTEXT_USER_READS as usize);
     assert!(std::mem::offset_of!(Context, user_writes) == CONTEXT_USER_WRITES as usize);
     assert!(std::mem::offset_of!(Context, jump_salt) == CONTEXT_JUMP_SALT as usize);
+    assert!(std::mem::offset_of!(Context, waiters) == CONTEXT_WAITERS as usize);
 };
 
 /// One entry of the jump cache (H6): the key is that of the context plus
@@ -1120,6 +1139,7 @@ impl Jit {
             user_reads: tlb::EMPTY_TABLE.as_ptr(),
             user_writes: tlb::EMPTY_TABLE.as_ptr(),
             jump_salt: self.jump_salt.get(),
+            waiters: &NO_WAITERS,
         }
     }
 

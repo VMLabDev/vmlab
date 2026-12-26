@@ -465,6 +465,47 @@ impl Asm {
         }
     }
 
+    /// One instruction that reads and writes the memory `dst` and the register
+    /// `src`, of `bytes` (1, 2, 4 or 8). `opcode` is that of its form of one
+    /// byte, and the next one is that of the others.
+    fn exchange(&mut self, lock: bool, opcode: &[u8], dst: Rm, src: Reg, bytes: u8) {
+        debug_assert!(!matches!(dst, Rm::Reg(_)), "an atomic is on memory");
+        if lock {
+            self.byte(0xf0);
+        }
+        if bytes == 2 {
+            self.byte(0x66);
+        }
+        self.rex(bytes == 8, src.0, dst, bytes == 1 && src.0 >= 4);
+        if let Some((last, escape)) = opcode.split_last() {
+            self.bytes(escape);
+            self.byte(last | u8::from(bytes > 1));
+        }
+        self.modrm(src.0, dst);
+    }
+
+    /// `lock xadd dst, src`: the memory gets the sum, and `src` what the
+    /// memory held.
+    pub fn lock_xadd(&mut self, dst: Rm, src: Reg, bytes: u8) {
+        self.exchange(true, &[0x0f, 0xc0], dst, src, bytes);
+    }
+
+    /// `xchg dst, src`, which locks without a prefix.
+    pub fn xchg(&mut self, dst: Rm, src: Reg, bytes: u8) {
+        self.exchange(false, &[0x86], dst, src, bytes);
+    }
+
+    /// `lock cmpxchg dst, src`: where the memory holds RAX it gets `src`, else
+    /// RAX gets what it holds. The zero flag says which.
+    pub fn lock_cmpxchg(&mut self, dst: Rm, src: Reg, bytes: u8) {
+        self.exchange(true, &[0x0f, 0xb0], dst, src, bytes);
+    }
+
+    /// `lock <alu> dst, src`.
+    pub fn lock_alu(&mut self, alu: Alu, dst: Rm, src: Reg, bytes: u8) {
+        self.exchange(true, &[(alu as u8) << 3], dst, src, bytes);
+    }
+
     /// `test byte dst, value`.
     pub fn test_byte_imm(&mut self, dst: Rm, value: u8) {
         self.op(None, false, &[0xf6], 0, dst);
@@ -958,6 +999,29 @@ mod tests {
                 add(format!("mov {text}, {name}"), &|a| {
                     a.store_sized(*mem, dst, 8)
                 });
+                for (bytes, size, name) in [
+                    (1, "byte", NAMES8[d]),
+                    (2, "word", NAMES16[d]),
+                    (4, "dword", name32),
+                    (8, "qword", name),
+                ] {
+                    let text = sized(size);
+                    add(format!("lock xadd {text}, {name}"), &|a| {
+                        a.lock_xadd(*mem, dst, bytes)
+                    });
+                    add(format!("xchg {text}, {name}"), &|a| {
+                        a.xchg(*mem, dst, bytes)
+                    });
+                    add(format!("lock cmpxchg {text}, {name}"), &|a| {
+                        a.lock_cmpxchg(*mem, dst, bytes)
+                    });
+                    for (alu, operation) in [(Alu::And, "and"), (Alu::Or, "or"), (Alu::Xor, "xor")]
+                    {
+                        add(format!("lock {operation} {text}, {name}"), &|a| {
+                            a.lock_alu(alu, *mem, dst, bytes)
+                        });
+                    }
+                }
             }
             for value in [
                 1u64,
@@ -1109,14 +1173,22 @@ mod tests {
     }
 
     /// The instructions of a listing of llvm-mc, one per line, without the
-    /// directives and the comments.
+    /// directives and the comments. llvm-mc prints a `lock` prefix on a line of
+    /// its own.
     fn instructions(listing: &str) -> Vec<String> {
-        listing
-            .lines()
-            .map(|line| line.split('#').next().unwrap_or("").trim())
-            .filter(|line| !line.is_empty() && !line.starts_with('.'))
-            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-            .collect()
+        let mut prefix = "";
+        let mut instructions = Vec::new();
+        for line in listing.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line == "lock" {
+                prefix = "lock ";
+            } else if !line.is_empty() && !line.starts_with('.') {
+                let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                instructions.push(format!("{prefix}{words}"));
+                prefix = "";
+            }
+        }
+        instructions
     }
 
     /// Each form of the assembler, disassembled by llvm-mc, is the

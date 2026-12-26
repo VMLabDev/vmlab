@@ -438,7 +438,12 @@ SRC
     On the `macos-m1` profile the same block brings the login window and the
     desktop of macOS: the jobs are those of Apple's own GPU driver, and vmlab
     adds what Apple's display driver needs. A host GPU without Vulkan 1.3
-    ends the start before the guest runs. [Templates](guide_templates) says
+    ends the start before the guest runs. So does one that cannot import the
+    VM's RAM, which `vmlab validate` refuses too: the driver takes no host
+    pointer, and `/dev/udmabuf` is missing, closed to you, or limited to less
+    than the VM's RAM (`udmabuf.size_limit_mb`, 64 MiB by default). On other
+    profiles that is a warning. [Host configuration](guide_host) has the
+    commands that raise the limit. [Templates](guide_templates) says
     what works on that machine and what does not.
   DOC
   code wcl { source = <<'SRC'

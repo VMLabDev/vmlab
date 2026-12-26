@@ -3,6 +3,8 @@
 //! thunk calls, guards, and loads and stores over the fast TLB between the
 //! operations.
 
+mod atomics;
+
 use super::*;
 use crate::asm::Cond;
 use emit::{THUNK_ACCESS, USER_ACCESS};
@@ -1039,6 +1041,7 @@ fn random_block_with(random: &mut Random, count: usize, memory: Memory) -> Block
                     registers,
                     fence: false,
                     state: None,
+                    atomic: None,
                 });
             }
             1 => {
@@ -1376,6 +1379,7 @@ fn lazy_conditions_run_their_forms_inline_and_call_for_other_kinds() {
                     registers: None,
                     fence: false,
                     state: None,
+                    atomic: None,
                 }];
                 let block = Block {
                     generics: Vec::new(),
@@ -1444,6 +1448,7 @@ fn a_lazy_condition_for_another_code_is_a_call() {
             registers: None,
             fence: false,
             state: None,
+            atomic: None,
         }],
         leaves: Vec::new(),
         inputs: vec![(word(1), 0), (word(2), 1), (word(3), 2)],
@@ -3157,6 +3162,7 @@ fn a_direct_call_runs_its_function_and_not_the_thunk() {
         registers: None,
         fence: false,
         state: None,
+        atomic: None,
     };
     let block = Block {
         ops: vec![Op {
@@ -3367,6 +3373,7 @@ fn a_register_call_takes_its_words_in_registers() {
             }),
             fence: false,
             state: None,
+            atomic: None,
         };
         // Words 1 to 6 are read again after the call, from the registers
         // that the allocator gave them.
