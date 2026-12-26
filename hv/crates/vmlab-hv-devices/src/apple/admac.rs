@@ -23,15 +23,8 @@
 //!   channel. The T8103 wires the output [`OUTPUT`].
 //! - The counter runs at 24 MHz and its top bit is always set.
 //!
-//! *Measured* on the 13.5 kernel (card #3283): before the first sound its
-//! driver clears bit 0 of [`CONTROL`] and sets the field in the bits 4 to 6
-//! to 0. Then it compares the counter with the time of the kernel.
-//!
 //! What the model decides, because no source says it:
 //!
-//! - With bit 0 of [`CONTROL`] clear the counter, and the time in a report,
-//!   run [`FAST`] times as fast. The driver takes the rate from what it
-//!   measures.
 //! - A descriptor leaves its ring when it is done, not when it starts.
 //! - The channel goes on when the ring of reports is full. The report is
 //!   lost and counted, and the ring has its error.
@@ -77,13 +70,8 @@ pub const TX_EN: u64 = 0x00;
 pub const TX_EN_CLR: u64 = 0x04;
 pub const RX_EN: u64 = 0x08;
 pub const RX_EN_CLR: u64 = 0x0c;
-/// The control of the counter. It has no public name. Only bit 0 has a
-/// meaning here, the rest is kept as written.
+/// A control register with no public name. Kept as written.
 pub const CONTROL: u64 = 0x10;
-/// The counter runs at 24 MHz, as at power-on.
-pub const CONTROL_REFERENCE: u32 = 1 << 0;
-/// The counts of the fast counter in one of the 24 MHz counter.
-pub const FAST: u64 = 64;
 /// The pairs of channels that raise each output.
 pub const TX_INTSTATE: u64 = 0x30;
 pub const RX_INTSTATE: u64 = 0x40;
@@ -314,9 +302,8 @@ impl Channel {
     }
 
     /// Play up to the count `now`. `silence` writes that many bytes of
-    /// silence at an address, for a channel that records. `scale` is the
-    /// counts of the engine's counter in one of the machine's.
-    fn advance(&mut self, now: u64, scale: u64, mut silence: Option<&mut dyn FnMut(u64, u64)>) {
+    /// silence at an address, for a channel that records.
+    fn advance(&mut self, now: u64, mut silence: Option<&mut dyn FnMut(u64, u64)>) {
         while self.running && !self.dry {
             let (Some(&first), Some(end)) = (self.descriptors.front(), self.end()) else {
                 self.dry = true;
@@ -344,11 +331,11 @@ impl Channel {
             if to < end {
                 return;
             }
-            self.finish(first, self.count_of(end).wrapping_mul(scale));
+            self.finish(first, self.count_of(end));
         }
     }
 
-    /// The first descriptor ended at the count `at` of the engine's counter.
+    /// The first descriptor ended at the count `at`.
     fn finish(&mut self, first: Descriptor, at: u64) {
         self.done = 0;
         // One of no bytes would repeat for ever at one position.
@@ -451,22 +438,9 @@ struct State {
 }
 
 impl State {
-    /// The counter of the engine at the count `at` of the machine.
-    fn counter(&self, at: u64) -> u64 {
-        at.wrapping_mul(self.scale()) | COUNTER_TOP
-    }
-
-    fn scale(&self) -> u64 {
-        if self.control & CONTROL_REFERENCE != 0 {
-            1
-        } else {
-            FAST
-        }
-    }
-
     fn power_on() -> Self {
         Self {
-            control: CONTROL_REFERENCE,
+            control: 0,
             channels: vec![Channel::default(); CHANNELS],
         }
     }
@@ -591,7 +565,6 @@ impl Admac {
     /// Bring every channel to the count now.
     fn advance(&mut self) -> u64 {
         let now = (self.counter)();
-        let scale = self.state.scale();
         let (name, write) = (&self.name, &self.write);
         let mut silence = |mut address: u64, mut bytes: u64| {
             while bytes != 0 {
@@ -604,7 +577,7 @@ impl Admac {
             }
         };
         for (index, channel) in self.state.channels.iter_mut().enumerate() {
-            channel.advance(now, scale, recording(index).then_some(&mut silence as _));
+            channel.advance(now, recording(index).then_some(&mut silence as _));
         }
         now
     }
@@ -642,8 +615,8 @@ impl Admac {
             CONTROL => self.state.control,
             TX_INTSTATE..RX_INTSTATE => self.pairs(0, |channel| channel.raises(output)),
             0x40..0x50 => self.pairs(1, |channel| channel.raises(output)),
-            COUNTER_LOW => self.state.counter(now) as u32,
-            COUNTER_HIGH => (self.state.counter(now) >> 32) as u32,
+            COUNTER_LOW => now as u32,
+            COUNTER_HIGH => ((now | COUNTER_TOP) >> 32) as u32,
             TX_SRAM_SIZE | RX_SRAM_SIZE => SRAM_SIZE,
             CHANNEL..TX_DESCRIPTOR => self.read_channel(offset - CHANNEL),
             _ => {
