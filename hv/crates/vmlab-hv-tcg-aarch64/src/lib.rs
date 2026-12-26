@@ -33,6 +33,7 @@ pub mod stored;
 pub mod sysreg;
 pub mod timer;
 pub mod trace;
+pub mod wkdm;
 
 pub use exec::{Conduit, Cpu, Stop, Taken};
 pub use generated::decode::{Decoded, Features, Fields, FormatClass, Record, decode, decode_for};

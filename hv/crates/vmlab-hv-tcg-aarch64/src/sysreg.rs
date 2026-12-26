@@ -1140,6 +1140,9 @@ impl Extensions {
     /// A5f of phase asahi (card #2974): AMX, the matrix instructions of the
     /// Apple cores, their state and their control registers (`crate::amx`).
     pub const AMX: Self = Self(1 << 17);
+    /// A5d of phase asahi (card #3485): `wkdmc` and `wkdmd`, the page
+    /// compression of the Apple cores (`crate::wkdm`).
+    pub const WKDM: Self = Self(1 << 18);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -1471,6 +1474,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::AMX)
+        .with(Extensions::WKDM)
         .with(Extensions::GICV3_VCPU),
     pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
@@ -1485,6 +1489,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::AMX)
+        .with(Extensions::WKDM)
         .with(Extensions::GICV3_VCPU),
     pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };

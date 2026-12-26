@@ -311,3 +311,10 @@ path = "fuzz_targets/apple_sep.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_wkdm"
+path = "fuzz_targets/apple_wkdm.rs"
+test = false
+doc = false
+bench = false
