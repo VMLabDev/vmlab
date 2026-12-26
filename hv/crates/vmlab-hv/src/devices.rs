@@ -301,6 +301,7 @@ mod tests {
             format: vmlab_hv_proto::machine::DiskFormat::Qcow2,
             read_only: false,
             vmstate: false,
+            synced_by_maker: false,
         }
     }
 

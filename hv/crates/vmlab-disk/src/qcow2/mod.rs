@@ -176,6 +176,7 @@ pub struct Qcow2Image {
     // A failed sync can lose even uncached guest data. A stepped flush
     // reports failure from its job without calling flush_continue.
     sync_failed: Arc<AtomicBool>,
+    pub(crate) syncs: crate::Syncs,
     snapshot_mutating: bool,
 
     version: u32,
@@ -596,6 +597,7 @@ impl Qcow2Image {
             read_only,
             poisoned: false,
             sync_failed: Arc::default(),
+            syncs: crate::Syncs::default(),
             snapshot_mutating: false,
             version,
             cluster_bits,
@@ -756,8 +758,8 @@ impl Qcow2Image {
         Ok(())
     }
 
-    fn sync_data(file: &File, failed: &AtomicBool) -> std::io::Result<()> {
-        file.sync_data().inspect_err(|_| {
+    fn sync_data(syncs: &crate::Syncs, file: &File, failed: &AtomicBool) -> std::io::Result<()> {
+        syncs.run(file).inspect_err(|_| {
             failed.store(true, Ordering::Relaxed);
         })
     }
@@ -766,7 +768,7 @@ impl Qcow2Image {
     /// which is what the image needs (`fdatasync`, as QEMU syncs an image;
     /// card #1625). A full `fsync` writes the inode's times too.
     fn sync_file(&mut self) -> Result<()> {
-        Self::sync_data(&self.file, &self.sync_failed)?;
+        Self::sync_data(&self.syncs, &self.file, &self.sync_failed)?;
         self.synced_writes = self.writes;
         #[cfg(test)]
         {
@@ -781,7 +783,10 @@ impl Qcow2Image {
         self.sync_mark = self.writes;
         let file = self.file.try_clone()?;
         let failed = Arc::clone(&self.sync_failed);
-        Ok(crate::SyncJob::new(move || Self::sync_data(&file, &failed)))
+        let syncs = self.syncs.clone();
+        Ok(crate::SyncJob::new(move || {
+            Self::sync_data(&syncs, &file, &failed)
+        }))
     }
 
     /// The caller ran the last `sync_job` without an error.
@@ -1494,6 +1499,7 @@ impl Qcow2Image {
             read_only: false,
             poisoned: false,
             sync_failed: Arc::default(),
+            syncs: crate::Syncs::default(),
             snapshot_mutating: false,
             version: 3,
             cluster_bits,
@@ -2109,6 +2115,47 @@ pub fn probe_format(path: &Path) -> Result<Format> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase macos-m1, TB7: an image whose syncs are left to its maker
+    /// makes none while it is open, neither for a flush nor by itself when
+    /// its table cache evicts, and the image is whole once it is closed.
+    #[test]
+    fn an_image_that_its_maker_syncs_makes_no_sync() {
+        use std::sync::atomic::AtomicUsize;
+        const DATA: u64 = 512 << 20;
+        // One table maps 512 MiB at 64 KiB clusters, so each write needs a
+        // table of its own and the last ones evict the first ones.
+        const TABLES: u64 = 80;
+        for by_maker in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("disk.qcow2");
+            drop(Qcow2Image::create(&path, TABLES * DATA, 16, None).unwrap());
+            let made = Arc::new(AtomicUsize::new(0));
+            let count = made.clone();
+            let mut syncs = crate::Syncs::by(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+            if by_maker {
+                syncs = syncs.left_to_the_maker();
+            }
+            let mut img = crate::open_with(&path, crate::Format::Qcow2, false, syncs).unwrap();
+            for table in 0..TABLES {
+                img.write_at(table * DATA, &[table as u8 + 1; 512]).unwrap();
+            }
+            let by_itself = made.load(Ordering::SeqCst);
+            img.flush().unwrap();
+            let all = made.load(Ordering::SeqCst);
+            assert_eq!((by_itself > 0, all > by_itself), (!by_maker, !by_maker));
+            drop(img);
+            let mut img = crate::open(&path, crate::Format::Qcow2, true).unwrap();
+            let mut back = [0; 512];
+            for table in 0..TABLES {
+                img.read_at(table * DATA, &mut back).unwrap();
+                assert_eq!(back, [table as u8 + 1; 512]);
+            }
+        }
+    }
 
     /// A flush in steps (card #1625) hands out its syncs: the refcounts'
     /// first, and the mappings are written only after the caller ran it.

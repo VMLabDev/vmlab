@@ -40,7 +40,11 @@ pub fn open_image(disk: &Disk) -> Result<SharedImage, DeviceUnavailable> {
         vmlab_hv_proto::machine::DiskFormat::Raw => vmlab_disk::Format::Raw,
         vmlab_hv_proto::machine::DiskFormat::Qcow2 => vmlab_disk::Format::Qcow2,
     };
-    vmlab_disk::open(path, format, disk.read_only)
+    let mut syncs = vmlab_disk::Syncs::default();
+    if disk.synced_by_maker {
+        syncs = syncs.left_to_the_maker();
+    }
+    vmlab_disk::open_with(path, format, disk.read_only, syncs)
         .map(|image| Arc::new(Mutex::new(image)))
         .map_err(|e| {
             DeviceUnavailable::new(

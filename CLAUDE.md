@@ -139,7 +139,10 @@ callbacks and endpoints with the GPU, and nothing without it): a
 set (`template/macos.rs`), its build takes that set out of the user's
 restore image and composes the disk with the disk composer of B6b
 (`apfs::write::disk`) from the image's UDIF `OS` member, read through the
-UDIF reader (`apple::udif`, MC12-u),
+UDIF reader (`apple::udif`, MC12-u). With a `login` and that `gpu` on the
+template the build boots macOS (`template/macos_setup.rs`, card #3275): the
+first-boot work and the account, then the first login, each boot on an
+overlay that a failed try throws away,
 and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
 push, export and release.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the

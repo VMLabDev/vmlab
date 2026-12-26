@@ -421,6 +421,7 @@ fn sample_machine() -> MachineDescription {
                 format: DiskFormat::Raw,
                 read_only: true,
                 vmstate: false,
+                synced_by_maker: false,
             },
             Disk {
                 channel: None,
@@ -434,6 +435,7 @@ fn sample_machine() -> MachineDescription {
                 format: DiskFormat::Qcow2,
                 read_only: false,
                 vmstate: true,
+                synced_by_maker: false,
             },
         ],
         nics: vec![Nic {
@@ -742,6 +744,7 @@ fn q35_devices_and_policy_wire_contract() {
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         },
         r#"{"bus":"ahci","port":2,"cdrom":true,"id":"cdrom0","format":"raw","read_only":true,"vmstate":false}"#,
     );
@@ -767,6 +770,7 @@ fn q35_devices_and_policy_wire_contract() {
             format: DiskFormat::Raw,
             read_only: true,
             vmstate: false,
+            synced_by_maker: false,
         },
         r#"{"bus":"ahci","port":3,"cdrom":true,"id":"installer","path":"/install.iso","format":"raw","read_only":true,"vmstate":false}"#,
     );
