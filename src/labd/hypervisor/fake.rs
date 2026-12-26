@@ -178,9 +178,32 @@ impl Run {
     }
 }
 
+/// A guest that a test plays, for what a [`Run`] cannot say.
+pub trait Guest: Send + Sync {
+    /// The machine of `spec` came up.
+    fn boot(&self, spec: &LaunchSpec);
+    /// The exit code and the output of one command, with all of its
+    /// standard input; `None` when the agent gives no answer.
+    fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)>;
+    /// Keys pressed together.
+    fn keys(&self, _keys: &[&str]) {}
+}
+
+/// The guest of a script.
+#[derive(Clone)]
+pub struct Played(pub Arc<dyn Guest>);
+
+impl std::fmt::Debug for Played {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Played")
+    }
+}
+
 /// A scenario, declaratively.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
+    /// Who answers the commands and gets the keys.
+    pub guest: Option<Played>,
     /// `start_tpm` fails with this message.
     pub tpm_fails: Option<String>,
     /// `start_virtiofsd` fails with this message.
@@ -542,9 +565,13 @@ impl Hypervisor for FakeHypervisor {
             agent_journal: run.agent_journal,
             agent_exec_fails: run.agent_exec_fails.clone(),
             agent_first_exec_late: AtomicBool::new(run.agent_first_exec_late),
+            guest: self.script.guest.clone(),
             ..FakeProc::new(spec.label.clone())
         });
         serve_guest(&spec.channels, &machine, &run, self.script.agent)?;
+        if let Some(Played(guest)) = &self.script.guest {
+            guest.boot(&spec);
+        }
 
         if let Some(after) = run.agent_answers_after {
             machine.agent.lock().expect("fake agent lock").down = true;
@@ -678,6 +705,11 @@ pub(crate) struct FakeProc {
     agent_journal: bool,
     agent_exec_fails: Option<String>,
     agent_first_exec_late: AtomicBool,
+    guest: Option<Played>,
+    /// How a vmlab-hv machine hears that its guest powers off: the event
+    /// comes before the exit.
+    power_off:
+        std::sync::OnceLock<std::sync::mpsc::SyncSender<vmlab_hv_proto::control::ShutdownReason>>,
 }
 
 /// Which agent process answers, and what it calls itself.
@@ -713,6 +745,8 @@ impl FakeProc {
             agent_journal: false,
             agent_exec_fails: None,
             agent_first_exec_late: AtomicBool::new(false),
+            guest: None,
+            power_off: std::sync::OnceLock::new(),
         }
     }
 
@@ -758,6 +792,10 @@ impl FakeProc {
 
     /// The guest powered itself off — a clean exit nobody has to explain.
     fn guest_powers_off(&self) {
+        if let Some(events) = self.power_off.get() {
+            let _ = events.try_send(vmlab_hv_proto::control::ShutdownReason::GuestShutdown);
+            return;
+        }
         self.guest_shutdown.store(true, Ordering::SeqCst);
         self.end("exit status: 0");
     }
@@ -934,7 +972,10 @@ impl Snapshots for FakeCapabilities {
 
 #[async_trait::async_trait]
 impl Input for FakeCapabilities {
-    async fn send_keys(&self, _keys: &[&str]) -> Result<()> {
+    async fn send_keys(&self, keys: &[&str]) -> Result<()> {
+        if let Some(Played(guest)) = &self.0.guest {
+            guest.keys(keys);
+        }
         Ok(())
     }
 
@@ -1045,7 +1086,8 @@ fn serve_vmlab_hv(
     let listener = std::os::unix::net::UnixListener::bind(socket)?;
     // A guest power-off is an event and then an exit, from outside the
     // handler, which cannot broadcast through the server that owns it.
-    let (power_off, powered_off) = std::sync::mpsc::channel::<ShutdownReason>();
+    let (power_off, powered_off) = std::sync::mpsc::sync_channel::<ShutdownReason>(4);
+    let _ = machine.power_off.set(power_off.clone());
     let capabilities = if script.capabilities.snapshots {
         vec![Capability::Snapshots]
     } else {
@@ -1312,13 +1354,30 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
     let mut dec = FrameDecoder::new();
     let mut buf = [0u8; 8192];
     let mut late_exec = None;
+    // On a UART the agent speaks first, with a NUL (`AgentHandle`'s
+    // `Greeting::GuestFirst`). A played guest can have one.
+    if machine.guest.is_some() && !machine.agent_down() && tx.write_all(&[0]).await.is_err() {
+        return;
+    }
+    // The commands of a played guest that wait for the end of their input.
+    let mut commands = std::collections::HashMap::<u32, (Vec<String>, Vec<u8>)>::new();
     loop {
         let n = match rx.read(&mut buf).await {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
         dec.push(&buf[..n]);
-        while let Some(Frame { kind, payload, .. }) = dec.next_frame() {
+        while let Some(Frame {
+            kind,
+            payload,
+            channel,
+        }) = dec.next_frame()
+        {
+            if kind == FrameKind::Data
+                && let Some((_, stdin)) = commands.get_mut(&channel)
+            {
+                stdin.extend_from_slice(&payload);
+            }
             if kind != FrameKind::Ctrl {
                 continue;
             }
@@ -1355,6 +1414,10 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                     if machine.agent_journal {
                         machine.note(format!("agent exec {}", argv.join(" ")));
                     }
+                    if machine.guest.is_some() {
+                        commands.insert(id, (argv, Vec::new()));
+                        continue;
+                    }
                     if machine.agent_first_exec_late.swap(false, Ordering::Relaxed) {
                         late_exec = Some(id);
                         continue;
@@ -1367,6 +1430,21 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                         id,
                         code: i32::from(fails),
                     }
+                }
+                HostMsg::Eof { id } if commands.contains_key(&id) => {
+                    let (argv, stdin) = commands.remove(&id).expect("a waiting command");
+                    let Some(Played(guest)) = &machine.guest else {
+                        continue;
+                    };
+                    let Some((code, output)) = guest.exec(&argv, &stdin) else {
+                        continue;
+                    };
+                    let output =
+                        vmlab_agent_proto::encode_frame(FrameKind::Data, id, output.as_bytes());
+                    if tx.write_all(&output).await.is_err() {
+                        return;
+                    }
+                    AgentMsg::Exited { id, code }
                 }
                 HostMsg::Eof { id } if late_exec == Some(id) => {
                     machine.note("agent late exec stdin closed".into());

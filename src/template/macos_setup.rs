@@ -1,0 +1,651 @@
+//! The boots of the build of a macOS template (phase macos-m1, steps TS4 to
+//! TS7 of "The finished template" in
+//! `hv/docs/plans/phase-macos-m1/DESIGN.md`).
+//!
+//! The composer makes a disk that no macOS ran from. The build boots it: a
+//! first boot, a first login, and a boot for the steps of the template when
+//! it has some. Each boot runs on an overlay of its own over the disk of the
+//! last good one, `stage-0`, `stage-1` and so on. A boot counts when the
+//! build ordered the shutdown, the guest powered itself off, vmlab-hv ended
+//! with 0 and the console has no panic (TB6). Any other end removes the
+//! overlay, so no boot starts from the disk of a guest that was cut off.
+
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use tokio::sync::{broadcast, watch};
+use tokio::time::Instant;
+use vmlab_agent_proto::ShutdownMode;
+
+use super::build::{
+    BuildBoot, BuildControl, BuildSpec, EffectiveHardware, Inspection, bridge_playbook_events,
+    build_lab_name, cancelable, log_build_gpu, prepare_build_lab, shutdown_for_seal,
+    synth_spec_lab,
+};
+use super::macos::BootSet;
+use crate::config::model::TemplateDef;
+use crate::labd::events::EventLog;
+use crate::labd::lab::LabRuntime;
+use crate::labd::machine::Machine;
+use crate::labd::vm::{PowerState, TemplateParts, VmInstance};
+use crate::proto::Event;
+use crate::scripting::OutputSink;
+
+/// The name of the build VM, as every build has it.
+const BUILD_VM: &str = "build";
+/// The boots of one stage: a panic from load on the host ends one of them
+/// (S30, `reports/card-3064.md`).
+const TRIES: usize = 3;
+/// The free space below which the build ends: a guest that writes to a full
+/// file system fails in ways that no message names.
+const LEAST_FREE: u64 = 5 << 30;
+/// How a panic starts on the console of macOS.
+const PANIC: &[u8] = b"panic(cpu";
+/// The lines of vmlab-hv's own log that the error of a build repeats.
+const LOG_LINES: usize = 12;
+
+/// The times of a boot. A test has short ones.
+#[derive(Debug, Clone)]
+pub(super) struct Times {
+    /// Between two looks at the console and at the free space.
+    pub look: Duration,
+    /// The most a boot takes up to the order to shut down.
+    pub limit: Duration,
+    /// The most the guest takes to power off.
+    pub shutdown: Duration,
+    /// Between two questions to an agent that did not answer.
+    pub ask: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            look: Duration::from_secs(1),
+            limit: Duration::from_secs(3000),
+            shutdown: Duration::from_secs(240),
+            ask: Duration::from_secs(2),
+        }
+    }
+}
+
+/// The free bytes of a folder's file system, `None` when the host does not
+/// say.
+type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+
+/// What a test puts in the place of the clock and of the host.
+#[derive(Clone)]
+pub(super) struct Rig {
+    pub times: Times,
+    pub free: FreeSpace,
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Self {
+            times: Times::default(),
+            free: Arc::new(super::artefact::free_space),
+        }
+    }
+}
+
+/// One of the three boots (TB5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// B1: the work that macOS does in its first boot, and the account.
+    FirstBoot,
+    /// B2: the first login of that account.
+    FirstLogin,
+    /// B3: the `provision` and `playbook` of the template.
+    Steps,
+}
+
+impl Stage {
+    fn name(self) -> &'static str {
+        match self {
+            Stage::FirstBoot => "the first boot",
+            Stage::FirstLogin => "the first login",
+            Stage::Steps => "the boot for the steps of the template",
+        }
+    }
+}
+
+/// Why a boot does not count.
+#[derive(Debug)]
+enum Fault {
+    /// The machine ended: the reason and the exit status of `vm.stopped`.
+    Ended { reason: String, status: String },
+    /// The time of the boot, or of its shutdown, is over.
+    Hung,
+    /// Another try can go better.
+    Again(String),
+    /// No other try can: the build ends.
+    Fatal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Fault {
+    fn from(why: anyhow::Error) -> Self {
+        Fault::Fatal(why)
+    }
+}
+
+/// The build that boots.
+pub(super) struct Setup<'a> {
+    pub def: &'a TemplateDef,
+    pub hw: &'a EffectiveHardware,
+    pub root: &'a Path,
+    pub work: &'a Path,
+    pub profiles: &'a crate::profiles::ProfileSet,
+    pub log: &'a OutputSink,
+    pub control: &'a BuildControl,
+    pub boot_set: BootSet,
+    pub agent_version: &'a str,
+    pub rig: Rig,
+}
+
+impl Setup<'_> {
+    /// Boot the composed `disk` until the template is finished. Returns the
+    /// disk of the last boot, which the seal makes into one image.
+    pub(super) async fn run(&self, disk: &Path) -> Result<PathBuf> {
+        let cancel = &self.control.cancel;
+        let mut stage = self.stage(0);
+        (self.log)("macos-m1: making the disk of the build VM\n".into());
+        super::qimg::convert_build_disk(disk, &stage, cancel).await?;
+        // The overlays stand on the qcow2, and the composed disk is large.
+        std::fs::remove_file(disk).with_context(|| format!("removing {}", disk.display()))?;
+        let mut boots = vec![Stage::FirstBoot, Stage::FirstLogin];
+        if !self.def.provisions.is_empty() || !self.def.playbooks.is_empty() {
+            boots.push(Stage::Steps);
+        }
+        for (number, boot) in boots.into_iter().enumerate() {
+            let made = self.stage(number + 1);
+            self.until_good(boot, &stage, &made).await?;
+            stage = made;
+        }
+        Ok(stage)
+    }
+
+    fn stage(&self, number: usize) -> PathBuf {
+        self.work.join(format!("stage-{number}.qcow2"))
+    }
+
+    /// Run `boot` on overlays over `from` until one counts, which becomes
+    /// `made`.
+    async fn until_good(&self, boot: Stage, from: &Path, made: &Path) -> Result<()> {
+        let name = boot.name();
+        let mut tries = Vec::new();
+        for number in 1..=TRIES {
+            (self.log)(format!("macos-m1: {name}, try {number} of {TRIES}\n"));
+            let began = Instant::now();
+            let vm_dir = self.work.join(".vmlab/vms").join(BUILD_VM);
+            // Nothing of the last boot stays: no disk and no console.
+            remove_dir(&vm_dir)?;
+            // The cause of a bad end came at that time. To end the VM after it
+            // takes a while.
+            let mut took = Duration::ZERO;
+            let end = self.boot(boot, from, made, began, &mut took).await;
+            let hv_log = vm_dir.join("logs/vmlab-hv.log");
+            let hv_log = crate::labd::vm::tail_file(&hv_log, LOG_LINES).unwrap_or_default();
+            let after = took.as_secs();
+            remove_dir(&vm_dir)?;
+            let why = match end {
+                Ok(()) => {
+                    (self.log)(format!("macos-m1: {name} is good after {after} s\n"));
+                    return Ok(());
+                }
+                Err(Fault::Fatal(why)) => {
+                    if self.control.cancel.is_cancelled() {
+                        bail!("build cancelled");
+                    }
+                    bail!("macOS: {name}: {why:#}{}", tail(&hv_log));
+                }
+                Err(Fault::Again(why)) => why,
+                Err(Fault::Hung) => "the guest hung: the boot did not end in time".into(),
+                Err(Fault::Ended { reason, status }) => {
+                    format!("the build VM ended by itself ({reason}, {status})")
+                }
+            };
+            (self.log)(format!(
+                "macos-m1: {name}, try {number}: {why} after {after} s; its disk is removed\n"
+            ));
+            tries.push(format!("try {number}, after {after} s: {why}"));
+            // A guest can end because its writes failed.
+            self.enough_space()
+                .with_context(|| format!("macOS: {name}"))?;
+            if number == TRIES {
+                bail!(
+                    "macOS did not get through {name}: {}{}",
+                    tries.join("; "),
+                    tail(&hv_log)
+                );
+            }
+        }
+        unreachable!("the last try returns")
+    }
+
+    /// Refuse a file system that is about to be full.
+    fn enough_space(&self) -> Result<()> {
+        match (self.rig.free)(self.work) {
+            Some(free) if free < LEAST_FREE => bail!(
+                "less than {} GiB are free on the file system {}, which holds the build ({})",
+                LEAST_FREE >> 30,
+                mount_point(self.work).display(),
+                self.work.display()
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// One try: `Ok` when the boot counts, with its disk at `made`.
+    async fn boot(
+        &self,
+        boot: Stage,
+        from: &Path,
+        made: &Path,
+        began: Instant,
+        took: &mut Duration,
+    ) -> Result<(), Fault> {
+        let cancel = &self.control.cancel;
+        let spec = self.spec(boot).await?;
+        let lab_name = build_lab_name(&self.def.arch, &self.def.name);
+        let attached = match boot {
+            Stage::Steps => BuildBoot::Install {
+                cdrom: None,
+                guest_iso: None,
+            },
+            Stage::FirstBoot | Stage::FirstLogin => BuildBoot::Bare,
+        };
+        let lab = synth_spec_lab(&spec, self.hw, &lab_name, BUILD_VM, self.root, attached)?;
+        let labfile = prepare_build_lab(self.work, &lab, "<build>")?;
+        let (events, _) = broadcast::channel::<Event>(256);
+        bridge_playbook_events(&events, self.control.on_event.clone());
+        let stopped = events.subscribe();
+        let event_log = Arc::new(EventLog::for_build(&lab_name, events));
+        let runtime = cancelable(cancel, LabRuntime::build(labfile, event_log, self.profiles));
+        let runtime = runtime.await?;
+        // As in every build: the steps do not wait for the readiness of the
+        // machine, the agent stays the one on the disk, and the host does
+        // not speak first.
+        for flag in [
+            &runtime.provisions_wait_ready,
+            &runtime.agent_updates,
+            &runtime.fallback_hello,
+        ] {
+            flag.store(false, Ordering::Relaxed);
+        }
+        let vm = runtime.vm(BUILD_VM)?;
+        self.dress(&vm);
+        let disk = vm.dirs.primary_disk();
+        std::fs::create_dir_all(disk.parent().expect("the disk has a folder"))
+            .context("making the folder of the build VM")?;
+        super::qimg::create_linked_clone(from, &disk)
+            .await
+            .context("making the overlay of the boot")?;
+
+        log_build_gpu(&spec, &self.def.arch, vm.hypervisor(), self.log);
+        let inspectable = self.control.inspectable.clone();
+        let inspection =
+            Inspection::open(&runtime, &vm, self.def.gui, inspectable, self.log).await?;
+        let mut watch = Watch {
+            setup: self,
+            stopped,
+            resets: None,
+            console: Console::new(vm.dirs.logs.join("serial.log")),
+            deadline: Some(began + self.rig.times.limit),
+            answered: Arc::new(AtomicBool::new(false)),
+            steps: boot == Stage::Steps,
+        };
+        let end = self.play(boot, &runtime, &vm, &mut watch).await;
+        *took = began.elapsed();
+        if end.is_err() {
+            let _ = runtime.down(&[], true).await;
+        }
+        drop(inspection);
+        end?;
+        if cancel.is_cancelled() {
+            return Err(anyhow!("build cancelled").into());
+        }
+        std::fs::rename(&disk, made)
+            .with_context(|| format!("keeping the disk as {}", made.display()))?;
+        Ok(())
+    }
+
+    /// Start the machine, do the work of `boot` in it and judge its end
+    /// (TB6).
+    async fn play(
+        &self,
+        boot: Stage,
+        runtime: &Arc<LabRuntime>,
+        vm: &Arc<VmInstance>,
+        watch: &mut Watch<'_>,
+    ) -> Result<(), Fault> {
+        if boot == Stage::Steps {
+            return self.steps(runtime, vm, watch).await;
+        }
+        let up = cancelable(&self.control.cancel, runtime.up(&[], self.log.clone()));
+        up.await.context("the build VM did not start")?;
+        watch.resets = vm.reset_watch().await;
+        let guest = Guest {
+            vm: vm.clone(),
+            times: self.rig.times.clone(),
+        };
+        watch.during(guest.answers()).await?;
+        self.shut_down(&guest, watch).await
+    }
+
+    /// The order to shut down, and the end that makes the boot count.
+    async fn shut_down(&self, guest: &Guest, watch: &mut Watch<'_>) -> Result<(), Fault> {
+        (self.log)("macos-m1: the guest shuts down\n".into());
+        watch.deadline = Some(Instant::now() + self.rig.times.shutdown);
+        let off = async {
+            guest.power_off().await;
+            std::future::pending::<Result<(), Fault>>().await
+        };
+        match watch.during(off).await {
+            Err(Fault::Ended { reason, status })
+                if reason == "guest_initiated" && status == "exit status: 0" => {}
+            Err(Fault::Hung) => {
+                return Err(Fault::Again("the guest did not power off in time".into()));
+            }
+            Err(other) => return Err(other),
+            Ok(()) => unreachable!("only the end of the machine ends the shutdown"),
+        }
+        let stopped = guest.vm.wait_state(PowerState::Stopped, SETTLE).await;
+        Ok(stopped?)
+    }
+
+    /// B3: the build boot of every other template, with its steps. A step
+    /// that fails ends the build, and a panic is one more try.
+    async fn steps(
+        &self,
+        runtime: &Arc<LabRuntime>,
+        vm: &Arc<VmInstance>,
+        watch: &mut Watch<'_>,
+    ) -> Result<(), Fault> {
+        let guest = Guest {
+            vm: vm.clone(),
+            times: self.rig.times.clone(),
+        };
+        let answered = watch.answered.clone();
+        *runtime.pre_provision.write().expect("pre_provision lock") =
+            Some(Arc::new(move |_, _| {
+                let (guest, answered) = (guest.clone(), answered.clone());
+                Box::pin(async move {
+                    let _ = guest.answers().await;
+                    answered.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+            }));
+        let log = self.log.clone();
+        let work = async {
+            let up = runtime.up(&[], log.clone()).await;
+            up.context("a step of the template failed")?;
+            log("macos-m1: the guest shuts down\n".into());
+            let off = shutdown_for_seal(vm).await;
+            Ok(off.context("the build VM did not shut down")?)
+        };
+        match watch.during(work).await {
+            // A step fails too when the guest panics under it. The console
+            // says which it was.
+            Err(Fault::Fatal(why)) => {
+                tokio::time::sleep(self.rig.times.look).await;
+                Err(match watch.console.panicked() {
+                    true => panicked(),
+                    false => Fault::Fatal(why),
+                })
+            }
+            Ok(()) if watch.console.panicked() => Err(panicked()),
+            end => end,
+        }
+    }
+
+    /// The machine of `boot`: the template's own, without a network card
+    /// unless it is the boot of the steps and the template has one (TB8).
+    async fn spec(&self, boot: Stage) -> Result<BuildSpec<'_>> {
+        let info = super::qimg::image_info(&self.stage(0)).await?;
+        let mut spec = BuildSpec::base(self.def);
+        spec.disk = info.virtual_size;
+        spec.nat_by_default = false;
+        if boot != Stage::Steps {
+            spec.nics = &[];
+        }
+        Ok(spec)
+    }
+
+    /// Give the build VM what a clone gets from its template: the boot set
+    /// and the stamp of the agent.
+    fn dress(&self, vm: &VmInstance) {
+        let parts = vm.template();
+        vm.set_template(TemplateParts {
+            resolved: parts.resolved.clone(),
+            backing: None,
+            disk_size: parts.disk_size,
+            first_boot: None,
+            agent_version: Some(self.agent_version.to_string()),
+            logins: Vec::new(),
+            variant: None,
+            template_vars: None,
+            template_m1n1: None,
+            template_macos: Some(self.boot_set.clone()),
+            template_boot_logo: None,
+        });
+    }
+}
+
+/// The most the daemon takes to close a machine that has ended.
+const SETTLE: Duration = Duration::from_secs(120);
+
+/// The cause of a panic. S30 comes from load on the host, so the load is a
+/// part of it.
+fn panicked() -> Fault {
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let load = load.split(' ').next().unwrap_or_default().to_string();
+    let cpus = std::thread::available_parallelism().map_or(0, usize::from);
+    Fault::Again(format!(
+        "the guest panicked, with a load of {load} on the {cpus} CPUs of the host (a busy host \
+         can bring this: build when it has less to do)"
+    ))
+}
+
+/// What ends a boot from outside of the guest's work: looked at beside it.
+struct Watch<'a> {
+    setup: &'a Setup<'a>,
+    stopped: broadcast::Receiver<Event>,
+    resets: Option<watch::Receiver<u64>>,
+    console: Console,
+    /// When the boot has hung.
+    deadline: Option<Instant>,
+    /// In B3: the agent answered, and the steps take what they take.
+    answered: Arc<AtomicBool>,
+    /// The boot runs the steps of the template, which may restart the guest
+    /// and turn it off.
+    steps: bool,
+}
+
+impl Watch<'_> {
+    /// Do `work`, unless something ends the boot before.
+    async fn during<T>(
+        &mut self,
+        work: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        tokio::select! {
+            biased;
+            fault = self.fault() => Err(fault),
+            done = work => done,
+        }
+    }
+
+    /// Resolves with what ended the boot.
+    async fn fault(&mut self) -> Fault {
+        let mut look = tokio::time::interval(self.setup.rig.times.look);
+        loop {
+            tokio::select! {
+                () = self.setup.control.cancel.cancelled() => {
+                    return Fault::Fatal(anyhow!("build cancelled"));
+                }
+                event = self.stopped.recv() => {
+                    if let Ok(event) = event
+                        && let Some(fault) = self.ended(&event)
+                    {
+                        return fault;
+                    }
+                }
+                _ = look.tick() => {
+                    if let Some(fault) = self.look() {
+                        return fault;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `event` is the end of the machine.
+    fn ended(&mut self, event: &Event) -> Option<Fault> {
+        if event.event != "vm.stopped" {
+            return None;
+        }
+        let field = |name: &str| event.data[name].as_str().unwrap_or_default().to_string();
+        let (reason, status) = (field("reason"), field("status"));
+        if self.console.panicked() {
+            return Some(panicked());
+        }
+        // A step may stop its machine, and start it again.
+        (!self.steps || reason == "crashed").then_some(Fault::Ended { reason, status })
+    }
+
+    fn look(&mut self) -> Option<Fault> {
+        if self.console.panicked() {
+            return Some(panicked());
+        }
+        let reset = |resets: &watch::Receiver<u64>| resets.has_changed().unwrap_or(false);
+        if !self.steps && self.resets.as_ref().is_some_and(reset) {
+            return Some(Fault::Again("the guest reset itself".into()));
+        }
+        if let Err(why) = self.setup.enough_space() {
+            return Some(Fault::Fatal(why));
+        }
+        let hung = self.deadline.is_some_and(|end| Instant::now() >= end);
+        let answered = self.answered.load(Ordering::SeqCst);
+        (hung && !answered).then_some(Fault::Hung)
+    }
+}
+
+/// The console of the guest, looked at for a panic only. Its text is that of
+/// Apple's kernel and goes into no message (C2).
+struct Console {
+    path: PathBuf,
+    seen: u64,
+    /// The end of what was read, for a mark that two reads share.
+    end: Vec<u8>,
+    panicked: bool,
+}
+
+impl Console {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: 0,
+            end: Vec::new(),
+            panicked: false,
+        }
+    }
+
+    /// Whether the console has a panic, by what it gained since the last
+    /// call. vmlab-hv cuts a console at its size limit, and it is then read
+    /// from its start.
+    fn panicked(&mut self) -> bool {
+        let Ok(mut file) = std::fs::File::open(&self.path) else {
+            return self.panicked;
+        };
+        if file.metadata().is_ok_and(|m| m.len() < self.seen) {
+            self.seen = 0;
+            self.end.clear();
+        }
+        let mut chunk = vec![0; 64 << 10];
+        while !self.panicked && file.seek(SeekFrom::Start(self.seen)).is_ok() {
+            let Ok(n @ 1..) = file.read(&mut chunk) else {
+                break;
+            };
+            self.seen += n as u64;
+            self.end.extend_from_slice(&chunk[..n]);
+            self.panicked = self.end.windows(PANIC.len()).any(|w| w == PANIC);
+            let keep = self.end.len().saturating_sub(PANIC.len() - 1);
+            self.end.drain(..keep);
+        }
+        self.panicked
+    }
+}
+
+/// The guest as the steps of the build use it: over its agent.
+#[derive(Clone)]
+struct Guest {
+    vm: Arc<VmInstance>,
+    times: Times,
+}
+
+impl Guest {
+    /// Wait for the agent. Silence is no failure: the limit of the boot ends
+    /// the wait.
+    async fn answers(&self) -> Result<(), Fault> {
+        loop {
+            // The daemon remembers a failed handshake for 30 s.
+            self.vm.clear_agent_failure().await;
+            if self.vm.agent().await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(self.times.ask).await;
+        }
+    }
+
+    /// Give the order to shut down, again while the agent is silent.
+    async fn power_off(&self) {
+        loop {
+            if let Ok(agent) = self.vm.agent().await
+                && agent
+                    .shutdown_guest(ShutdownMode::Powerdown, self.times.ask)
+                    .await
+                    .is_ok()
+            {
+                return;
+            }
+            self.vm.clear_agent_failure().await;
+            tokio::time::sleep(self.times.ask).await;
+        }
+    }
+}
+
+/// The end of vmlab-hv's own log, for an error. The folder that holds it
+/// goes away with the build.
+fn tail(log: &str) -> String {
+    if log.is_empty() {
+        return String::new();
+    }
+    format!("\nthe last lines of the log of vmlab-hv:\n{log}")
+}
+
+fn remove_dir(path: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(why).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The folder at which the file system that holds `path` is mounted.
+fn mount_point(path: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    let device = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
+    let own = device(path);
+    path.ancestors()
+        .take_while(|p| device(p) == own)
+        .last()
+        .unwrap_or(path)
+        .to_path_buf()
+}
+
+#[cfg(test)]
+pub(super) mod tests;

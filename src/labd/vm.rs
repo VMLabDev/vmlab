@@ -3513,7 +3513,7 @@ impl super::machine::Machine for VmInstance {
 /// The guest writes this file, so it is read as hostile input: from the end,
 /// within the bound of [`crate::logs::tail_with_len`] whatever the file's
 /// size, and with a byte that is not UTF-8 replaced rather than refused.
-pub(super) fn tail_file(path: &Path, lines: usize) -> Result<String> {
+pub(crate) fn tail_file(path: &Path, lines: usize) -> Result<String> {
     Ok(tail_file_with_len(path, lines)?.0)
 }
 
