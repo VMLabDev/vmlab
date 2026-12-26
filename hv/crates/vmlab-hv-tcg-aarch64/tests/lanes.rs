@@ -149,3 +149,96 @@ fn ext_takes_the_bytes_of_two_registers() {
         }
     }
 }
+
+/// How often `filter` runs its section on a vector: the load and the store
+/// of a vector cost more than an operation on it.
+const SECTIONS: usize = 8;
+
+/// A filter as the sound path of macOS runs one (card #3430): five
+/// multiply-adds of four singles for each vector, the state of the filter
+/// in registers, and a gain at the end.
+fn filter() -> Vec<u32> {
+    let mut words = vec![op(0x3cc1_0400, 0, 1, 0)]; //    ldr q0, [x1], #16
+    let section = [
+        op(0x6e20_dc00, 5, 0, 16), //                     fmul v5.4s, v0.4s, v16.4s
+        op(0x4e20_cc00, 5, 1, 17), //                     fmla v5.4s, v1.4s, v17.4s
+        op(0x4e20_cc00, 5, 2, 18), //                     fmla v5.4s, v2.4s, v18.4s
+        op(0x4ea0_cc00, 5, 3, 19), //                     fmls v5.4s, v3.4s, v19.4s
+        op(0x4ea0_cc00, 5, 4, 20), //                     fmls v5.4s, v4.4s, v20.4s
+        op(0x4ea0_1c00, 2, 1, 1),  //                     mov v2.16b, v1.16b
+        op(0x4ea0_1c00, 1, 0, 0),  //                     mov v1.16b, v0.16b
+        op(0x4ea0_1c00, 4, 3, 3),  //                     mov v4.16b, v3.16b
+        op(0x4ea0_1c00, 3, 5, 5),  //                     mov v3.16b, v5.16b
+        op(0x4e20_d400, 6, 5, 0),  //                     fadd v6.4s, v5.4s, v0.4s
+    ];
+    for _ in 0..SECTIONS {
+        words.extend(section);
+    }
+    words.extend([
+        op(0x3c81_0400, 6, 2, 0), //                      str q6, [x2], #16
+        0xf100_0400,              //                      subs x0, x0, #1
+    ]);
+    let back = -(words.len() as i32) as u32 & 0x7_ffff;
+    words.extend([0x5400_0001 | back << 5, HVC]); // b.ne, hvc
+    words
+}
+
+/// `filter` over a tone of 440 Hz, and FPSR at its end.
+fn filtered(jit: bool, rounds: u32) -> (Vec<u8>, u32, std::time::Duration) {
+    let mut data = vec![0u8; 0x3_0000];
+    let words = asm::bytes(&filter());
+    data[..words.len()].copy_from_slice(&words);
+    for (n, sample) in data[(SOURCE - BASE) as usize..][..16 * BLOCKS as usize]
+        .chunks_mut(4)
+        .enumerate()
+    {
+        let value = (n as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.244;
+        sample.copy_from_slice(&value.to_le_bytes());
+    }
+    let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
+    cpu.set_jit(jit).expect("a code region");
+    cpu.state.enable_fp();
+    for (register, value) in [(16, 0.52f32), (17, 0.31), (18, 0.12), (19, 0.4), (20, 0.2)] {
+        let lane = u128::from(value.to_bits());
+        cpu.state
+            .set_v(register, lane | lane << 32 | lane << 64 | lane << 96);
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        cpu.state.set_pc(BASE);
+        cpu.state.set_x(0, BLOCKS);
+        cpu.state.set_x(1, SOURCE);
+        cpu.state.set_x(2, TARGET);
+        assert!(matches!(cpu.run(1_000_000), Stop::Hypercall { .. }));
+    }
+    let time = started.elapsed();
+    let mut written = vec![0u8; 16 * BLOCKS as usize];
+    cpu.memory.read(TARGET, &mut written).expect("RAM");
+    (written, cpu.state.fpsr(), time)
+}
+
+#[test]
+fn a_sound_filter_leaves_what_the_interpreter_leaves() {
+    let (expected, flags, _) = filtered(false, 2);
+    let (written, compiled, _) = filtered(true, 2);
+    assert!(written == expected, "the samples that the filter wrote");
+    assert_eq!(compiled, flags);
+    assert_eq!(flags & 0x9f, 0x10, "inexact, and nothing else");
+}
+
+/// As `the_time_of_an_unpacking_loop`, for the filter.
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_a_sound_filter() {
+    let mut times: Vec<f64> = (0..7)
+        .map(|_| {
+            filtered(true, 100).2.as_nanos() as f64
+                / f64::from(100 * BLOCKS as u32 * 6 * SECTIONS as u32)
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "{:.1} ns for a vector operation (median of {times:.1?})",
+        times[3]
+    );
+}

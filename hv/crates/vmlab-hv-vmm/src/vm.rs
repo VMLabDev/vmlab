@@ -1722,6 +1722,42 @@ impl VmShared {
         }
     }
 
+    /// The pause of the events thread between two turns: a millisecond, in
+    /// which it serves the packets of a USB sound stream at their times.
+    fn wait_for_events(&self) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(1);
+        loop {
+            let due = self.serve_iso().filter(|due| *due < end);
+            let mut state = self.state.lock();
+            let woken = self.state_cv.wait_until(&mut state, due.unwrap_or(end));
+            if due.is_none() || !woken.timed_out() {
+                return;
+            }
+        }
+    }
+
+    /// Serve the timed isochronous packets whose time has come, and give the
+    /// time of the next one.
+    fn serve_iso(&self) -> Option<std::time::Instant> {
+        if self.status() != RunState::Running || self.snapshot_busy() {
+            return None;
+        }
+        let serve = |xhci: &Arc<Mutex<vmlab_hv_devices::usb::XhciController>>| {
+            let mut xhci = xhci.lock();
+            let due = xhci.iso_due()?;
+            if due > std::time::Instant::now() {
+                return Some(due);
+            }
+            xhci.poll();
+            // One that this poll left waits for the turn of the thread.
+            xhci.iso_due()
+                .filter(|due| *due > std::time::Instant::now())
+        };
+        let own = self.xhci.lock().as_ref().and_then(serve);
+        let virt = self.virt.get().map_or(&[][..], |virt| virt.xhci());
+        virt.iter().filter_map(serve).chain(own).min()
+    }
+
     fn poll_chipset(&self) {
         self.drain_coalesced_vga();
         self.advance_serials(None);
@@ -1950,10 +1986,7 @@ impl Vm {
                             }
                             shared.poll_chipset();
                             shared.service_reset();
-                            let mut state = shared.state.lock();
-                            shared
-                                .state_cv
-                                .wait_for(&mut state, std::time::Duration::from_millis(1));
+                            shared.wait_for_events();
                         }
                     })
                     .map_err(|e| VmmError::Other(format!("spawning chipset timer: {e}")))?,
@@ -2049,10 +2082,7 @@ impl Vm {
                         }
                         shared.poll_chipset();
                         shared.service_reset();
-                        let mut state = shared.state.lock();
-                        shared
-                            .state_cv
-                            .wait_for(&mut state, std::time::Duration::from_millis(1));
+                        shared.wait_for_events();
                     }
                 })
                 .map_err(|e| VmmError::Other(format!("spawning machine events: {e}")))?,
