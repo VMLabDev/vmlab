@@ -202,17 +202,19 @@ const ROWS: [Row; CALLS + CALLBACKS] = [
 
 /// The methods of 13.5, the calls first, each half in the order of its
 /// tags.
-pub static METHODS: [Method; CALLS + CALLBACKS] = {
+pub static METHODS: [Method; CALLS + CALLBACKS] = methods(ROWS);
+
+const fn methods<const N: usize>(rows: [Row; N]) -> [Method; N] {
     let mut methods = [Method {
         tag: "",
         name: "",
         object: PipeAp,
         input: 0,
         output: 0,
-    }; CALLS + CALLBACKS];
+    }; N];
     let mut n = 0;
-    while n < methods.len() {
-        let (tag, name, object, input, output) = ROWS[n];
+    while n < N {
+        let (tag, name, object, input, output) = rows[n];
         methods[n] = Method {
             tag,
             name,
@@ -223,17 +225,69 @@ pub static METHODS: [Method; CALLS + CALLBACKS] = {
         n += 1;
     }
     methods
-};
-
-/// The method of a tag.
-pub fn method(tag: &str) -> Option<&'static Method> {
-    METHODS
-        .binary_search_by(|method| method.tag.cmp(tag))
-        .ok()
-        .map(|at| &METHODS[at])
 }
 
-/// The name of a tag, for a log line: `?` outside the table.
-pub fn name(tag: &str) -> &'static str {
-    method(tag).map_or("?", |method| method.name)
-}
+/// The methods of 27.3.1 (card #3267), by the names of 13.5: those that our
+/// boots have shown (mark TR), a call by the lengths that the driver sent and a
+/// callback by the driver's answer to it. A call that is not here is answered
+/// with zeros, and a warning names it.
+#[rustfmt::skip]
+pub static METHODS_27_3_1: [Method; 57] = methods([
+    ("A000", "late_init_signal", PipeAp, 0x4, 0x4),
+    ("A027", "setup_video_limits", PipeAp, 0x0, 0x0),
+    ("A103", "get_config_frame_size", Pipe2, 0xc, 0x8),
+    ("A104", "set_config_frame_size", Pipe2, 0x8, 0x0),
+    ("A105", "program_config_frame_size", Pipe2, 0x0, 0x0),
+    ("A136", "pmu_service_matched", Pipe2, 0x0, 0x4),
+    ("A390", "set_create_DFB", Up2, 0x0, 0x0),
+    ("A451", "start_signal", Fb, 0x0, 0x4),
+    ("A456", "swap_start", Fb, 0x10, 0x8),
+    ("A457", "swap_submit_dcp", Fb, 0x1e80, 0xc),
+    ("A461", "set_display_device", Fb, 0x4, 0x4),
+    ("A462", "is_main_display", Fb, 0x0, 0x4),
+    ("A463", "set_digital_out_mode", Fb, 0x8, 0x4),
+    ("A464", "get_digital_out_state", Fb, 0x8, 0x8),
+    ("A503", "get_display_size", Fb, 0x4, 0x8),
+    ("A504", "do_create_default_frame_buffer", Fb, 0x0, 0x4),
+    ("A516", "first_client_open", Fb, 0x0, 0x0),
+    ("A517", "last_client_close_dcp", Fb, 0x4, 0x4),
+    ("A526", "setDisplayRefreshProperties", Fb, 0x0, 0x4),
+    ("A529", "flush_supportsPower", Fb, 0x4, 0x0),
+    ("A531", "abort_swaps_dcp", Fb, 0xc, 0xc),
+    ("A532", "remove_gain_maps", Fb, 0xc, 0xc),
+    ("A535", "setPowerState", Fb, 0x10, 0x8),
+    ("A536", "isKeepOnScreen", Fb, 0x0, 0x4),
+    ("D100", "match_pmu_service", Up2, 0x0, 0x4),
+    ("D102", "set_number_property", Up2, 0x44, 0x0),
+    ("D104", "set_boolean_property", Up2, 0x44, 0x0),
+    ("D106", "removeProperty", Up2, 0x40, 0x0),
+    ("D107", "create_provider_service", Up2, 0x0, 0x4),
+    ("D108", "create_product_service", Up2, 0x0, 0x4),
+    ("D109", "create_PMU_service", Up2, 0x0, 0x4),
+    ("D110", "create_iomfb_service", Up2, 0x0, 0x4),
+    ("D111", "create_backlight_service", Up2, 0x0, 0x4),
+    ("D112", "create_nvram_service", Up2, 0x0, 0x4),
+    ("D120", "start_hardware_boot", Up2, 0x0, 0x4),
+    ("D121", "is_dark_boot", Up2, 0x0, 0x4),
+    ("D122", "is_waking_from_hibernate", Up2, 0x0, 0x4),
+    ("D126", "setDCPAVPropStart", Up2, 0x4, 0x4),
+    ("D127", "setDCPAVPropChunk", Up2, 0x1008, 0x4),
+    ("D128", "setDCPAVPropEnd", Up2, 0x40, 0x4),
+    ("D206", "match_pmu_service_2", Pipe2, 0x0, 0x4),
+    ("D207", "match_backlight_service", Pipe2, 0x0, 0x4),
+    ("D300", "pr_publish", Prop, 0x10, 0x0),
+    ("D404", "sr_set_uint_prop", Srv, 0x48, 0x0),
+    ("D406", "set_fx_prop", Srv, 0x48, 0x0),
+    ("D413", "sr_setProperty_dict", Srv, 0x1048, 0x4),
+    ("D414", "sr_setProperty_int", Srv, 0x50, 0x4),
+    ("D415", "sr_setProperty_bool", Srv, 0x4c, 0x4),
+    ("D552", "setProperty_dict", Fb, 0x1044, 0x4),
+    ("D561", "setProperty_dict", Fb, 0x1044, 0x4),
+    ("D563", "setProperty_int", Fb, 0x4c, 0x4),
+    ("D565", "setProperty_bool", Fb, 0x48, 0x4),
+    ("D567", "setProperty_str", Fb, 0x80, 0x4),
+    ("D572", "powerUpDART", Fb, 0x4, 0x4),
+    ("D575", "hotPlug_notify_gated", Fb, 0x58, 0x4c),
+    ("D576", "powerstate_notify", Fb, 0x4, 0x0),
+    ("D594", "swap_complete_ap_gated", Fb, 0x730, 0x0),
+]);

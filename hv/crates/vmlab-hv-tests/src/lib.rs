@@ -494,6 +494,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

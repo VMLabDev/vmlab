@@ -1630,7 +1630,14 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
         layers: [None; iomfb::scanout::SURFACES],
         clear: false,
     };
-    for (tag, input, out) in [("A408", black.encode(), 12u32), ("A500", vec![0; 4], 0)] {
+    for (tag, input, out) in [
+        (
+            "A408",
+            black.encode(&crate::apple::iomfb::scanout::L13_5),
+            12u32,
+        ),
+        ("A500", vec![0; 4], 0),
+    ] {
         let mut packet = iomfb::wire_tag(tag).to_vec();
         packet.extend((input.len() as u32).to_le_bytes());
         packet.extend(out.to_le_bytes());

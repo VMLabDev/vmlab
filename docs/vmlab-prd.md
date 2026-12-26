@@ -181,7 +181,9 @@ and both at once are an error. `pmp_clpc_name` is the PMP device name that
 macOS's CLPC asks for on the M1 machine, exactly 3 printable ASCII characters:
 every `macos-m1` VM on the host gets it, and unset the second CPU cluster stays
 idle, which vmlab-hv logs once at boot. A snapshot records only whether it was
-set; a restore takes it from the host config again. A block
+set; a restore takes it from the host config again. `dcp_interface` is a value
+of the display firmware of macOS 27.3.1; it may stay empty, and 27.3.1 then has
+no display. A block
 `image_key "<release>" "<image>" { key = "…" }`, any number of them, holds the
 key of one encrypted image of a macOS restore image (32 bytes in base64; the
 same labels twice are an error, unknown ones are not). Only a macOS template
@@ -4128,12 +4130,10 @@ m1n1, U-Boot and Linux.
   is, where the user gets it, the path under `hv/apple-assets/` where the
   user puts it, the stage that reads it, and its size and sha256 as facts
   when known. Its entries today are two restore images for the Macmini9,1,
-  which the user downloads from Apple: macOS 13.5, the version of a
-  template build, at `hv/apple-assets/macos/13.5/restore.ipsw` (MD1), and
-  macOS 27.3.1, which no template build takes yet, at
+  which the user downloads from Apple: macOS 13.5 at
+  `hv/apple-assets/macos/13.5/restore.ipsw` (MD1), and macOS 27.3.1 at
   `hv/apple-assets/macos/27.3.1/restore.ipsw` (a later version is a new
-  entry). macOS 13.5 on this machine is a goal (phase macos-m1) and does
-  not boot yet (below). A template made from a user's Apple file is local:
+  entry). A template build takes both (below). A template made from a user's Apple file is local:
   it carries the mark `apple-derived`, and `template push` refuses it. git ignores the directory except `README.md`,
   `MANIFEST.toml` and `.gitignore` (C3). vmlab reads such a file at
   template build or boot into the lab's `.vmlab` cache, never into the
@@ -4183,32 +4183,55 @@ m1n1, U-Boot and Linux.
   agent serves on the callout node Apple's serial driver gives that port.
   A template on it starts from the user's restore image by path,
   `source "image" { path = "hv/apple-assets/macos/13.5/restore.ipsw" }`;
-  vmlab downloads no Apple file, so a `url` is refused (C2). The build (A2)
-  checks the file against the manifest entry by size and SHA-256, takes
-  the J274's boot set out of it as the image holds it (the kernel file
+  vmlab downloads no Apple file, so a `url` is refused (C2). For this one
+  source the path may be absolute or a link out of the template folder
+  (TB15). The template's `version` names the macOS release, exactly `13.5`
+  or `27.3.1`, and the build counter adds its number to it (TB14). The
+  build refuses a host without enough free space before it writes anything.
+  It then (A2) checks the file against the manifest entry of that release,
+  first by size and then by the SHA-256 of the whole file. An image of the
+  other release is refused by the names of both. It takes the J274's boot
+  set out of the image as the image holds it, for sealing beside the disk.
+  Of 13.5 these are four files: the kernel file
   `kernelcache.release.mac13g`, `DeviceTree.j274ap.im4p`, the static trust
   cache and the SEP firmware, each checked by the size and SHA-256 of
-  `MC2-REPORT.md`) for sealing beside the disk, and then composes the disk
+  `MC2-REPORT.md`. Of 27.3.1 they are six, these four and the two monitors
+  (SPTM and TXM), which the build manifest in the image names with a digest
+  for each. The encrypted images of 27.3.1 need their keys in the host
+  config, which the build checks before the SHA-256. It then composes the
+  disk
   with the disk composer of B6b (MN20): the system volume of the image's
   `OS` member kept in place, the data volume with the firmlink targets and
-  the agent with its launch description, the Preboot volume with the four
+  the agent with its launch description, the Preboot volume with the
   files of the boot set under `restore/`, and an empty VM volume, behind a
   GPT. The composed disk is the template's disk; no build VM boots. The
   `OS` member is a UDIF disk image (MU18), which the composer reads through
   its UDIF reader, decoding chunks as it reads, and refuses by name a chunk
   kind it does not read. A part of the composer that is not built is
-  refused by its code and its card. The seal step puts the four files of the
+  refused by its code and its card. The seal step puts the files of the
   boot set beside the disk, and the store refuses to install a macOS
-  version whose staging lacks one, by its name. The sealed record carries
+  version whose staging lacks one of its release, by its name. The sealed record carries
   the mark `apple-derived` (A3), also as a file `apple-derived` beside the
   record that every read of the record honours, so no rewrite clears it; a
   template layered on a marked one inherits it. `template push` and
   `template export` refuse a marked template, and the release refuses an
   asset that holds the mark file. The refusals of A7 are by name: an
   `m1n1`, a `display`, a `gpu {}` of another mode than `agx`, a registry
-  template or a `scratch` disk on a macOS VM, a `gpu {}` on a macOS
-  template, and an online snapshot, until what the GPU's renderer holds
-  between jobs is in it and a restore of such a VM is proven. A test that needs the restore image skips,
+  template or a `scratch` disk on a macOS VM, and an online snapshot, until
+  what the GPU's renderer holds between jobs is in it and a restore of such
+  a VM is proven. On a template also: a `gpu {}` without a `login` or a
+  `login` without a `gpu {}`, more than one `login`, a `login` whose user or
+  password the build could not make or type, a `provision`, a `playbook` or
+  a `nic` without a `login`, a `variant`, a layered source, and a `version`
+  that names no release. The build applies the same rules as validation.
+  **A `login` with `gpu { mode = "agx" }` is for a build that boots macOS
+  and makes the account. This vmlab does not have that build yet:** it
+  accepts the two blocks, asks the host for a GPU that can draw the login
+  window, for the space and, with a warning, for the memory, and then
+  refuses, naming the `login`. A clone inherits no `gpu {}`, and a VM
+  without one on a template with a `login` gets a warning. macOS 27.3.1 does
+  not reach its login window on this machine yet: the kernel mounts its
+  disk and stops at the key store of the SEP (`reports/card-3260.md`). A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).
 - **The network of a macOS machine (phase macos-m1, card #3277).** The one
   `nic` of a `macos-m1` machine is the Mac mini's own wired port, vmlab-hv's

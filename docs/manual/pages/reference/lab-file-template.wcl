@@ -73,7 +73,7 @@ SRC
       | "Field" | "Type" | "Default" | "Meaning" |
       | "`name`" | "utf8 (label)" | "required" | "Template name, for example `linux-modern`; the inline block label." |
       | "`arch`" | "utf8" | "required" | "Architecture. Selects the QEMU system emulator." |
-      | "`version`" | "utf8" | "required" | "Version string, non-empty. Name, arch and version together are unique." |
+      | "`version`" | "utf8" | "required" | "Version string, non-empty. Name, arch and version together are unique. On the `macos-m1` profile it is the macOS release, `13.5` or `27.3.1`." |
       | "`registry`" | "utf8" | "none" | "Full OCI repository to publish to and to version-bump against." |
       | "`profile`" | "utf8" | "none" | "Guest OS profile supplying hardware defaults for the build VM." |
       | "`cpus`" | "i64" | "from profile" | "vCPU count for the build VM. Inherited by clones." |
@@ -100,8 +100,8 @@ SRC
       | "`first_boot`" | "utf8" | "none" | "wscript run on the first instantiation of a clone, before it turns ready." |
       | "`agent`" | "bool" | "`true`" | "Bake the vmlab-agent service into the image." |
       | "`source {}`" | "child" | "required" | "What the build starts from. Exactly one of five forms." |
-      | "`login {}`" | "children" | "none" | "Accounts the build creates, recorded in template.wcl. Machines with no declared logins inherit these for explicit selection, never as their default identity. Same fields as a machine login; requires surface 6." |
-      | "`gpu {}`" | "child" | "none" | "GPU acceleration for the build VM only: passthrough, virgl or vulkan, with an optional `host_gpu`. Never recorded for clones." |
+      | "`login {}`" | "children" | "none" | "Accounts the build creates, recorded in template.wcl. Machines with no declared logins inherit these for explicit selection, never as their default identity. Same fields as a machine login; requires surface 6. On the `macos-m1` profile at most one, together with a `gpu {}`; see [Templates](guide_templates)." |
+      | "`gpu {}`" | "child" | "none" | "GPU acceleration for the build VM only: passthrough, virgl or vulkan, with an optional `host_gpu`. Never recorded for clones. On the `macos-m1` profile only `mode = \"agx\"`, together with a `login`." |
       | "`media {}`" | "children" | "none" | "ISO or floppy images attached to the build." |
       | "`provision {}`" | "children" | "none" | "Provision scripts that drive the build." |
       | "`playbook {}`" | "children" | "none" | "config-weave playbooks applied to the build VM, interleaved with provisions in declaration order. Steps stream as structured build progress." |

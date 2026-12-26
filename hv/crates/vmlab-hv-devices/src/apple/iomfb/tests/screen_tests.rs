@@ -97,7 +97,7 @@ fn show_fenced(ap: &mut Ap, n: usize) -> u32 {
         layers,
         clear: false,
     }
-    .encode();
+    .encode(&scanout::L13_5);
     request[scanout::SWAP_TIME] = 1;
     let out = ap.call("A408", &request, 12);
     assert_eq!(le32(&out, 5), 0, "the swap is taken");
@@ -354,10 +354,10 @@ fn a_swap_comes_on_the_display_when_its_surface_is_drawn() {
 #[test]
 fn a_swap_waits_only_while_its_request_has_no_time_of_its_fence() {
     let request = |time: u8, fence: u8| {
-        let mut request = vec![0; scanout::SUBMIT_SIZE];
+        let mut request = vec![0; scanout::L13_5.submit];
         request[scanout::SWAP_TIME] = time;
         request[scanout::SWAP_FENCE_TIME] = fence;
-        scanout::waits(&request)
+        scanout::waits(&scanout::L13_5, &request)
     };
     assert!(request(1, 0), "the GPU still draws");
     assert!(!request(1, 1), "the GPU was done before the submit");

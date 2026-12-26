@@ -24,6 +24,7 @@ use crate::{BusDevice, Snapshot};
 
 mod element_tests;
 mod lead_tests;
+mod release_tests;
 mod screen_tests;
 
 /// The guest memory the DCP's DART shows it: bus addresses from 0.
@@ -616,7 +617,7 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
             ),
         ])
     );
-    let long = transfer("k", &[7; 5000]);
+    let long = transfer(&V13_5, "k", &[7; 5000]);
     let tags: Vec<&str> = long.iter().map(|cb| cb.tag.as_str()).collect();
     assert_eq!(tags, ["D126", "D127", "D127", "D128"]);
     assert_eq!(long[0].input, 5000u32.to_le_bytes());
@@ -874,12 +875,12 @@ fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
     );
     let id = u32::from_le_bytes(start[..4].try_into().unwrap());
     assert_eq!(
-        &start[scanout::START_RET..],
+        &start[scanout::L13_5.start_ret..],
         &[0; 4],
         "swap_start returns 0"
     );
     swap.id = id;
-    let out = ap.call("A408", &swap.encode(), 12);
+    let out = ap.call("A408", &swap.encode(&scanout::L13_5), 12);
     assert_eq!(
         u32::from_le_bytes(out[5..9].try_into().unwrap()),
         0,
@@ -1258,7 +1259,7 @@ fn a_surface_of_two_planes_shows_its_colours_and_its_alpha() {
         clear: false,
     };
     request.layers[0] = Some(planes);
-    let parsed = scanout::Swap::parse(&request.encode()).unwrap();
+    let parsed = scanout::Swap::parse(&scanout::L13_5, &request.encode(&scanout::L13_5)).unwrap();
     assert_eq!(parsed, request);
     let mut scene = scanout::Scene::new(18, 2);
     scene.background = 0xff10_2030;
@@ -1929,8 +1930,8 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
             "{}",
             method.tag
         );
-        assert_eq!(table::method(method.tag), Some(method));
-        assert_eq!(table::name(method.tag), method.name);
+        assert_eq!(V13_5.method(method.tag), Some(method));
+        assert_eq!(V13_5.name(method.tag), method.name);
     }
     let sum = |methods: &[&table::Method]| {
         methods
@@ -1955,8 +1956,8 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
         .sum::<usize>(),
         CALLS + CALLBACKS
     );
-    assert_eq!(table::method("A999"), None);
-    assert_eq!(table::name("A999"), "?");
+    assert_eq!(V13_5.method("A999"), None);
+    assert_eq!(V13_5.name("A999"), "?");
 }
 
 /// The model's own table lies inside the whole one: every call it answers
@@ -1967,21 +1968,31 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
 #[test]
 fn the_models_table_lies_inside_the_whole_one_with_t2s_sizes() {
     for (tag, call) in V13_5.calls.iter().filter(|(tag, _)| *tag != "A500") {
-        let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {call:?}"));
+        let method = V13_5
+            .method(tag)
+            .unwrap_or_else(|| panic!("{tag} {call:?}"));
         assert!(method.is_call());
     }
     for (tag, callback) in V13_5.callbacks {
-        let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {callback:?}"));
+        let method = V13_5
+            .method(tag)
+            .unwrap_or_else(|| panic!("{tag} {callback:?}"));
         assert!(!method.is_call());
     }
     let size = |tag: &str| {
-        let method = table::method(tag).unwrap();
+        let method = V13_5.method(tag).unwrap();
         (method.input as usize, method.output as usize)
     };
-    assert_eq!(size("A408").0, scanout::SUBMIT_SIZE);
-    assert_eq!(size("A407"), (scanout::START_SIZE, scanout::START_RET + 4));
+    assert_eq!(size("A408").0, scanout::L13_5.submit);
+    assert_eq!(
+        size("A407"),
+        (scanout::START_SIZE, scanout::L13_5.start_ret + 4)
+    );
     assert_eq!(size("A422").0, scanout::SET_MATRIX_SIZE);
-    assert_eq!(size("A467"), (ABORT_CLIENT + 4, ABORT_CLIENT + 4));
+    assert_eq!(
+        size("A467"),
+        (scanout::L13_5.client + 4, scanout::L13_5.client + 4)
+    );
     assert_eq!(size("A419"), (GAMMA_TABLE + 4, GAMMA_TABLE + 4));
     assert_eq!(size("D126").0, 4);
     assert_eq!(size("D127").0, CHUNK + 8);
@@ -1998,7 +2009,7 @@ fn the_models_table_lies_inside_the_whole_one_with_t2s_sizes() {
 /// A call with T2's lengths: its input, and an output of the table's
 /// length.
 fn t2_call(ap: &mut Ap, tag: &str, input: &[u8]) -> Vec<u8> {
-    let method = table::method(tag).unwrap();
+    let method = V13_5.method(tag).unwrap();
     assert_eq!(input.len(), method.input as usize, "{tag}'s input");
     ap.call(tag, input, method.output)
 }
@@ -2099,7 +2110,7 @@ fn the_getters_with_no_fact_answer_zeros_without_a_warning() {
     let mut ap = Ap::new();
     ap.set_shmem();
     for tag in ["A353", "A473", "A037", "A038"] {
-        let method = table::method(tag).unwrap();
+        let method = V13_5.method(tag).unwrap();
         let out = t2_call(&mut ap, tag, &vec![0xff; method.input as usize]);
         assert_eq!(out, vec![0; method.output as usize], "{tag}");
     }
@@ -2238,7 +2249,7 @@ fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
         layers: [None; scanout::SURFACES],
         clear: false,
     };
-    let out = ap.call("A408", &request.encode(), 12);
+    let out = ap.call("A408", &request.encode(&scanout::L13_5), 12);
     assert_eq!(
         u32::from_le_bytes(out[5..9].try_into().unwrap()),
         1,
@@ -2307,7 +2318,7 @@ fn a_tiled_surface_is_scanned_out_in_the_gpu_models_layout() {
             layers: [Some(surface), None, None, None],
             clear: false,
         };
-        let parsed = scanout::Swap::parse(&swap.encode()).unwrap();
+        let parsed = scanout::Swap::parse(&scanout::L13_5, &swap.encode(&scanout::L13_5)).unwrap();
         assert_eq!(parsed, swap, "address format {format} there and back");
         let mut scene = scanout::Scene::new(96, 70);
         scene.apply(&parsed);

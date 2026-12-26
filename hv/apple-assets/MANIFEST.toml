@@ -42,8 +42,7 @@ sha256 = "a42a5ba126a4a35bae9f3dcd64565abc2232e9f3954c658cf5cab5bd92f9d191"
 url = "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/032-69606/D3E05CDF-E105-434C-A4A1-4E3DC7668DD0/UniversalMac_13.5_22G74_Restore.ipsw"
 sha1 = "bb9eac118d987b43ac0f5b5fcbe496822a2e033a"
 
-# macOS 27.3.1 (26C91), the newest release when card #3258 added it. No
-# template build takes it yet: 13.5 stays the version of a build. The size,
+# macOS 27.3.1 (26C91), the newest release when card #3258 added it. The size,
 # the SHA-1 and the SHA-256 come from api.ipsw.me, not from Apple directly,
 # and card #3258 checked all three on a download.
 [[asset]]

@@ -4109,6 +4109,13 @@ pub(crate) fn host_module(
     Ok(module)
 }
 
+/// The refusal of a host whose GPU cannot render the jobs of the M1's GPU,
+/// for the reason `why` that [`Gpu::open`] gave: of a start, and of the
+/// probe before one.
+pub fn no_host_gpu(why: &str) -> String {
+    format!("the Apple M1's GPU needs a host GPU with Vulkan 1.3: {why}")
+}
+
 impl Gpu {
     /// A translated module as this host takes it ([`host_module`]).
     pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> VkResult<Cow<'a, [u32]>> {

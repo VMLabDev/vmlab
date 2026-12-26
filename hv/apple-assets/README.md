@@ -31,7 +31,7 @@ recipe downloads it from.
 
 The version is 13.5 (MD1). A later version is a new entry: the restore image
 of 27.3.1 is `restore-image-27.3.1`, and each recipe below takes it by that
-name. No template build takes it yet.
+name. A template build takes both, by the `version` of the template.
 
 ## The keys of encrypted images
 
