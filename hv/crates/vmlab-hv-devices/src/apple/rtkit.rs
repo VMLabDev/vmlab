@@ -271,6 +271,9 @@ pub struct Rtkit {
     /// What the system log calls the coprocessor.
     label: String,
     buffers: Buffers,
+    /// Whether the system log says its shape before it asks for its
+    /// buffer ([`Rtkit::say_syslog_shape_first`]).
+    syslog_shape_first: bool,
 }
 
 /// The service endpoints the coprocessor has, each of which asks for a
@@ -304,6 +307,7 @@ impl Rtkit {
             name: name.into(),
             label: DEFAULT_LABEL.into(),
             buffers: Buffers::Ap,
+            syslog_shape_first: false,
         }
     }
 
@@ -320,6 +324,16 @@ impl Rtkit {
         self.label = label.into();
         self.buffers = buffers;
         self
+    }
+
+    /// The system log sends `SYSLOG_INIT`, the number and the size of its
+    /// entries, before it asks for its buffer. Without it the request goes
+    /// first. The driver of the macOS 27.3.1 kernel computes the size of
+    /// the entries when the request comes and panics when it does not know
+    /// their number yet (card #3258, G1457). Linux and U-Boot take both
+    /// orders, and the 13.5 kernel gets the one it always got.
+    pub fn say_syslog_shape_first(&mut self, first: bool) {
+        self.syslog_shape_first = first;
     }
 
     /// The CPU of the coprocessor runs and its IOP is parked in
@@ -558,11 +572,15 @@ impl Rtkit {
                 match ep {
                     EP_CRASHLOG => self.request_buffer(ep, CRASHLOG_CRASH),
                     EP_SYSLOG => {
+                        let shape =
+                            with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24));
+                        if self.syslog_shape_first {
+                            self.send(ep, shape);
+                        }
                         self.request_buffer(ep, BUFFER_REQUEST);
-                        self.send(
-                            ep,
-                            with_kind(SYSLOG_INIT, SYSLOG_ENTRIES | (SYSLOG_MSG_SIZE << 24)),
-                        );
+                        if !self.syslog_shape_first {
+                            self.send(ep, shape);
+                        }
                     }
                     EP_IOREPORT => self.request_buffer(ep, BUFFER_REQUEST),
                     _ => {}

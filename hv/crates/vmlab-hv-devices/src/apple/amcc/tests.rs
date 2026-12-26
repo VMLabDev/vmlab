@@ -485,3 +485,28 @@ fn the_sixteen_reads_of_the_m1_give_the_default_values_of_m1n1() {
     assert_eq!(word(&mut registers[0].1), 0x0813_057f);
     assert_eq!(word(&mut registers[1].1), 0x0180_0180);
 }
+
+/// G1453 (card #3258): the limits that the boot stage sets are there at
+/// each reset, in pages from the start of RAM, on every plane, and the
+/// guest still writes them until it locks.
+#[test]
+fn the_boot_stage_sets_the_limits_of_the_read_only_region() {
+    let ram = 0x8_0000_0000;
+    let layout = LAYOUT.with_region(ram, ram + 0x20_0000, ram + 0x34_5000);
+    let mut block = AmccLock::new(layout);
+    for round in 0..2 {
+        for plane in 0..3u64 {
+            let base = plane * 0x1000;
+            assert_eq!(read32(&mut block, base + 0x100), 0x200, "{round}");
+            // The last page of the region, not the one after it.
+            assert_eq!(read32(&mut block, base + 0x104), 0x344, "{round}");
+            assert_eq!(read32(&mut block, base + 0x108), 0);
+            assert!(!block.locked(plane as usize));
+            write32(&mut block, base + 0x100, 0x7);
+            assert_eq!(read32(&mut block, base + 0x100), 0x7);
+        }
+        block.reset().unwrap();
+    }
+    // Without a region the limits are 0, as 13.5 finds them.
+    assert_eq!(read32(&mut AmccLock::new(LAYOUT), 0x104), 0);
+}

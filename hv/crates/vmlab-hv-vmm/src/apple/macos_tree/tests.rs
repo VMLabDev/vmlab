@@ -38,12 +38,14 @@ fn inputs() -> Inputs<'static> {
         gpu_firmware: GPU_FIRMWARE,
         ans_firmware: None,
         dcp_firmware: None,
+        pmp_firmware: None,
         boot_uuid: None,
         root_auth: None,
         cryptex_ticket: None,
         // A machine with `gpu`, so that the rows of `When::NoGpu` leave the
         // GPU's nodes of the made-up tree to the tests of their fills.
         gpu: true,
+        monitored: false,
         // The M1's eight: the made-up tree names two CPUs, and no row
         // takes one out.
         vcpus: 8,
@@ -698,6 +700,33 @@ fn a_tree_that_cannot_be_trimmed_is_refused_and_a_foreign_count_kept() {
     );
 }
 
+/// Card #3258, G1463: on a boot under the monitors the PCIe hosts of the
+/// type C ports and their DARTs go, and no other boot loses them.
+#[test]
+fn the_type_c_pcie_goes_only_under_the_monitors() {
+    const NODES: [&str; 4] = ["apciec0", "apciec1", "dart-apciec0", "dart-apciec1"];
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    arm_io.children.extend(NODES.map(Node::new));
+    let monitored = Inputs {
+        monitored: true,
+        ..inputs()
+    };
+    let gone = |inputs: &Inputs<'_>| {
+        let filled = fill(&tree, inputs).unwrap();
+        NODES
+            .into_iter()
+            .filter(|node| filled.tree.at(&format!("/arm-io/{node}")).is_none())
+            .filter(|node| {
+                let path = format!("/arm-io/{node}");
+                filled.removed.iter().any(|(removed, _)| *removed == path)
+            })
+            .count()
+    };
+    assert_eq!(gone(&monitored), 4);
+    assert_eq!(gone(&inputs()), 0);
+}
+
 /// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of
 /// [`When::NoGpu`] applies to a machine that declares no `gpu` and not to
 /// one that does; a row of [`When::Always`] applies to both. The node and
@@ -1161,7 +1190,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
-        "V3ac", "V3ad", "V3ae", "V3af",
+        "V3ac", "V3ad", "V3ae", "V3af", "V3ag",
     ]
     .into_iter()
     .collect();
@@ -2533,6 +2562,13 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
             ("/arm-io/dart-apciec1", STREAM_IDS_NAME),
         ]
     );
+    // Under the monitors no row writes a count (card #3258, G1461).
+    let monitored = Inputs {
+        monitored: true,
+        ..inputs()
+    };
+    let filled = fill(&tree, &monitored).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
 
     // A node without `sids-a0` keeps its list and still gets the count.
     let mut plain = made_up_tree();
@@ -2823,6 +2859,28 @@ fn the_nub_of_the_pmp_says_that_its_firmware_is_loaded() {
     // A tree without the nub gets no node.
     let filled = fill(&made_up_tree(), &inputs()).unwrap();
     assert!(filled.tree.at(PMP_NUB).is_none());
+
+    // V3ag (card #3258, G1458): on a boot under the monitors it runs too,
+    // and names the two segments. The addresses are made up.
+    let firmware = LoadedFirmware {
+        code: (0x9_f0ff_4000, 0x4000),
+        data: (0x9_f0ff_8000, 0x8000),
+        region: (0, 0),
+    };
+    let with = Inputs {
+        pmp_firmware: Some(firmware),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    let get = |name: &str| property(&filled.tree, PMP_NUB, name).to_vec();
+    assert_eq!(get("pre-loaded"), 1u32.to_le_bytes());
+    assert_eq!(get("running"), 1u32.to_le_bytes());
+    assert_eq!(get(SEGMENT_NAMES_NAME), b"__TEXT;__DATA\0");
+    let ranges = get(SEGMENT_RANGES_NAME);
+    assert_eq!(ranges.len(), 2 * SEGMENT_RANGE_SIZE);
+    let word = |at: usize| u64::from_le_bytes(ranges[at..at + 8].try_into().unwrap());
+    assert_eq!((word(0), word(32)), (firmware.code.0, firmware.data.0));
+    assert_eq!(get("region-size"), [0x22; 8]);
 }
 
 #[test]

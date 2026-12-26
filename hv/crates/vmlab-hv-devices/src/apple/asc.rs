@@ -52,7 +52,7 @@
 
 use std::sync::Arc;
 
-use crate::apple::afk::{Afk, AfkState, Service};
+use crate::apple::afk::{Afk, AfkState, RingLayout, Service};
 use crate::apple::agx::thread::{RenderThread, WAKE_WAIT};
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
@@ -348,6 +348,19 @@ impl Asc {
             afk,
             ..Self::new(id, rtkit)
         }
+    }
+
+    /// The conversation that a kernel under the monitors, one of macOS 27,
+    /// takes, where `monitored`: the system log says its shape before it
+    /// asks for its buffer ([`Rtkit::say_syslog_shape_first`], G1457), and
+    /// the rings of AFK have the layout [`RingLayout::LINES`] (G1459, card
+    /// #3258). Without it the ones that every other guest takes.
+    pub fn under_monitors(mut self, monitored: bool) -> Self {
+        self.rtkit.say_syslog_shape_first(monitored);
+        for afk in self.afk.iter_mut().filter(|_| monitored) {
+            afk.set_layout(RingLayout::LINES);
+        }
+        self
     }
 
     /// The coprocessor runs when the boot hands over (card #2804, YC7 of
