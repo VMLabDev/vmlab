@@ -269,7 +269,8 @@ pub enum Source {
     SegmentNames,
     /// V3x: the two entries of `segment-ranges`, [`segment_ranges`].
     SegmentRanges,
-    /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
+    /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer. Nothing under the
+    /// monitors.
     StreamIdCount,
     /// V3ae: 1 as a 32-bit integer, where the machine has the GPU and so
     /// the segments of V3x.
@@ -297,7 +298,8 @@ pub enum Source {
     /// template that no row names.
     LoadedRegion(bool),
     /// V3y: the bytes of another property of the same node, by its name.
-    /// A node without that property gets nothing.
+    /// A node without that property gets nothing, and none does under the
+    /// monitors.
     Sibling(&'static str),
     /// V3aa: 1 as a 32-bit integer, on a coprocessor that every machine
     /// has and that runs when the boot hands over.
@@ -1702,6 +1704,9 @@ pub struct Inputs<'a> {
     /// without one is headless, and the rows of [`REMOVALS`] of
     /// [`When::NoGpu`] apply to it (card #2859).
     pub gpu: bool,
+    /// Whether the kernel runs under the monitors, as one of macOS 27 does
+    /// (card #3258).
+    pub monitored: bool,
     /// The machine's vCPUs: CPU `n` of the machine is the tree's CPU of
     /// `cpu-id` `n`, and the row of [`When::CpuBeyondVcpus`] takes the
     /// CPUs at or above this count out (card #2886).
@@ -2361,7 +2366,14 @@ fn value(
             inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
             cstring(SEGMENT_NAMES)
         }
-        Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::StreamIdCount => {
+            // The driver of the 27.3.1 kernel takes the 64 of the file and
+            // no other count (card #3258, G1461).
+            if inputs.monitored {
+                return None;
+            }
+            STREAM_ID_COUNT.to_le_bytes().to_vec()
+        }
         Source::GpuLoaded => {
             inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
             1u32.to_le_bytes().to_vec()
@@ -2403,7 +2415,13 @@ fn value(
             let (base, length) = inputs.ans_firmware.map_or((0, 0), |f| f.region);
             (if size { length } else { base }).to_le_bytes().to_vec()
         }
-        Source::Sibling(name) => root.at(path)?.property(name)?.to_vec(),
+        Source::Sibling(name) => {
+            // The list goes with the count (V3y).
+            if inputs.monitored {
+                return None;
+            }
+            root.at(path)?.property(name)?.to_vec()
+        }
         Source::Running => 1u32.to_le_bytes().to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,

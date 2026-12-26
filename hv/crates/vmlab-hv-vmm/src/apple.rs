@@ -3666,6 +3666,7 @@ fn user_tree(
         root_auth,
         cryptex_ticket,
         gpu: has_agx(desc),
+        monitored,
         vcpus: desc.vcpus,
         seed,
     };

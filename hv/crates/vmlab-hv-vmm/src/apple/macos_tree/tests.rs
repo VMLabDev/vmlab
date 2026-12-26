@@ -45,6 +45,7 @@ fn inputs() -> Inputs<'static> {
         // A machine with `gpu`, so that the rows of `When::NoGpu` leave the
         // GPU's nodes of the made-up tree to the tests of their fills.
         gpu: true,
+        monitored: false,
         // The M1's eight: the made-up tree names two CPUs, and no row
         // takes one out.
         vcpus: 8,
@@ -2534,6 +2535,21 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
             ("/arm-io/dart-apciec1", STREAM_IDS_NAME),
         ]
     );
+    // Under the monitors the file's own count and list stay (card #3258,
+    // G1461).
+    let monitored = Inputs {
+        monitored: true,
+        ..inputs()
+    };
+    let filled = fill(&tree, &monitored).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
+    for path in ["/arm-io/dart-apciec0", "/arm-io/dart-apciec1"] {
+        assert_eq!(
+            property(&filled.tree, path, "sid-count"),
+            40u32.to_le_bytes()
+        );
+        assert_eq!(property(&filled.tree, path, "sids"), [PLACEHOLDER; 8]);
+    }
 
     // A node without `sids-a0` keeps its list and still gets the count.
     let mut plain = made_up_tree();
