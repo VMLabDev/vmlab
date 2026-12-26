@@ -15,7 +15,9 @@
 //! copied.
 //!
 //! The list. The machine names the callbacks by tag, in the order in which
-//! the model makes them inside `A401`. With no list the model makes the
+//! the model makes them inside `A401`. The tags of a list are those of 13.5 on
+//! every machine: a table of another release has the same callbacks under its
+//! own tags, and what it does not have is left out (card #3267). With no list the model makes the
 //! five of card Z25 and Z26, with the packets it always had ([`DEFAULT`]).
 //! A list is a firmware's side of the conversation, so with one every
 //! callback has T2's lengths, the five too (`MS6-REPORT.md`, Y2F2).
@@ -54,7 +56,7 @@
 
 use crate::apple::afk::edid;
 
-use super::{CHUNK, Callback, KEY, Outgoing, V13_5, dict, elements, table, wire_tag};
+use super::{CHUNK, Callback, KEY, Outgoing, Table, V13_5, dict, elements, wire_tag};
 
 /// The callbacks of today: `D120`, the transfer of the dictionaries and
 /// `D589`.
@@ -156,8 +158,6 @@ pub const KEY_REMOVED: &str = "vmlab,removed";
 pub const OBJECT: &str = "IOMF";
 /// The size of the dictionary of a property callback.
 pub const DICTIONARY: usize = CHUNK;
-/// The size of the block of `D576` at 13.5, which no text describes.
-pub const HOTPLUG_BLOCK: usize = 0x4c;
 
 /// Which callbacks the model makes, and in what order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,24 +229,34 @@ impl Lead {
         self.callbacks.contains(&callback)
     }
 
+    /// Leave out what the interface of `table` does not have, and say which
+    /// callbacks went, by their tags of 13.5.
+    pub fn keep(&mut self, table: &Table) -> Vec<&'static str> {
+        let gone = |callback: &Callback| !table.has(*callback);
+        let missing = self.callbacks.iter().filter(|callback| gone(callback));
+        let missing = missing.map(|c| V13_5.callback_tag(*c)).collect();
+        self.callbacks.retain(|callback| !gone(callback));
+        missing
+    }
+
     /// Whether the machine gave the list.
     pub fn given(&self) -> bool {
         self.given
     }
 
     /// The tags, in order.
-    pub fn tags(&self) -> Vec<&'static str> {
+    pub fn tags(&self, table: &Table) -> Vec<&'static str> {
         self.callbacks
             .iter()
-            .map(|callback| V13_5.callback_tag(*callback))
+            .map(|callback| table.callback_tag(*callback))
             .collect()
     }
 }
 
 /// `outgoing` with T2's lengths: its input padded to the table's, and the
 /// table's output.
-pub fn sized(mut outgoing: Outgoing) -> Outgoing {
-    if let Some(method) = table::method(&outgoing.tag) {
+pub fn sized(table: &Table, mut outgoing: Outgoing) -> Outgoing {
+    if let Some(method) = table.method(&outgoing.tag) {
         debug_assert!(outgoing.input.len() <= method.input as usize);
         outgoing.input.resize(method.input as usize, 0);
         outgoing.out_len = method.output;
@@ -285,7 +295,7 @@ pub struct Facts {
 
 /// The packet of `callback` with T2's lengths. `None` for the five of
 /// [`DEFAULT`], which the model builds where it always did.
-pub fn packet(callback: Callback, facts: Facts) -> Option<Outgoing> {
+pub fn packet(table: &Table, callback: Callback, facts: Facts) -> Option<Outgoing> {
     use Callback::*;
     let object = wire_tag(OBJECT).to_vec();
     let image = || dictionary(&elements::image_size());
@@ -338,14 +348,15 @@ pub fn packet(callback: Callback, facts: Facts) -> Option<Outgoing> {
         .concat(),
         SetPropertyBool => [key(KEY_CONNECTED), 1u32.to_le_bytes().to_vec()].concat(),
         SetPropertyStr => [key(KEY_UUID), key(&edid::uuid())].concat(),
-        // Connected, and the block of 13.5 as zeros (mark D): T4 reads the
+        // Connected, and the block behind it as zeros (mark D): T4 reads the
         // first eight bytes as one number, connected or not.
-        HotPlug => [1u32.to_le_bytes().to_vec(), vec![0; HOTPLUG_BLOCK]].concat(),
+        HotPlug => 1u32.to_le_bytes().to_vec(),
     };
-    Some(sized(Outgoing {
-        tag: V13_5.callback_tag(callback).to_owned(),
+    let outgoing = Outgoing {
+        tag: table.callback_tag(callback).to_owned(),
         input,
         out_len: 0,
         offset: 0,
-    }))
+    };
+    Some(sized(table, outgoing))
 }

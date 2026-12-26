@@ -10,6 +10,9 @@ use super::*;
 use crate::apple::afk::edid;
 use lead::{Group, Lead};
 
+/// The size of the block of `D576` at 13.5, which no text describes.
+const HOTPLUG_BLOCK: usize = 0x4c;
+
 /// Every callback that the model can make, in an order of ours (mark D).
 const FULL: [&str; 36] = [
     "D108", "D109", "D110", "D111", "D112", "D113", "D100", "D206", "D207", "D121", "D122", "D574",
@@ -129,7 +132,7 @@ fn key_at(input: &[u8], at: usize) -> String {
 /// Every callback of `callbacks` has T2's lengths.
 fn has_t2s_lengths(callbacks: &[Got]) {
     for got in callbacks {
-        let method = table::method(&got.tag).unwrap();
+        let method = V13_5.method(&got.tag).unwrap();
         assert!(
             method.agrees(got.input.len() as u64, got.out_len),
             "{}: in {:#x} out {:#x}",
@@ -184,12 +187,15 @@ fn a_list_names_the_callbacks_of_the_model_and_their_order() {
     let default = Lead::parse::<&str>(&[]).unwrap();
     assert_eq!(default, Lead::default());
     assert!(!default.given());
-    assert_eq!(default.tags(), ["D120", "D126", "D127", "D128", "D589"]);
+    assert_eq!(
+        default.tags(&V13_5),
+        ["D120", "D126", "D127", "D128", "D589"]
+    );
     assert_eq!(default.callbacks(), lead::DEFAULT);
 
     let full = Lead::parse(&FULL).unwrap();
     assert!(full.given());
-    assert_eq!(full.tags(), FULL);
+    assert_eq!(full.tags(&V13_5), FULL);
     // The full list is every callback of the model's table, each once.
     assert_eq!(V13_5.callbacks.len(), FULL.len());
     for (tag, callback) in V13_5.callbacks {
@@ -213,7 +219,7 @@ fn a_list_names_the_callbacks_of_the_model_and_their_order() {
     assert_eq!(count(Group::Swap), 1);
 
     let order = Lead::parse(&["D111", "D120", "D000"]).unwrap();
-    assert_eq!(order.tags(), ["D111", "D120", "D000"]);
+    assert_eq!(order.tags(&V13_5), ["D111", "D120", "D000"]);
     assert!(!order.has(Callback::SwapComplete));
 
     let refused = |tags: &[&str], words: &str| {
@@ -276,23 +282,19 @@ fn the_packets_of_the_card_have_t2s_layouts() {
         ("D565", key + 4 + 1, 1),
         ("D567", key + key, 1),
         ("D574", 1, 4),
-        (
-            "D576",
-            4 + lead::HOTPLUG_BLOCK as u32 + 1,
-            lead::HOTPLUG_BLOCK as u32,
-        ),
+        ("D576", 4 + HOTPLUG_BLOCK as u32 + 1, HOTPLUG_BLOCK as u32),
         ("D577", 2, 0),
     ];
     let padded = |n: u32| n.div_ceil(4) * 4;
     for (tag, input, output) in layouts {
-        let method = table::method(tag).unwrap();
+        let method = V13_5.method(tag).unwrap();
         assert_eq!(
             (padded(input), padded(output)),
             (method.input, method.output),
             "{tag}"
         );
         let callback = V13_5.callback(tag).unwrap();
-        let packet = lead::packet(callback, facts).unwrap_or_else(|| panic!("{tag}"));
+        let packet = lead::packet(&V13_5, callback, facts).unwrap_or_else(|| panic!("{tag}"));
         assert_eq!(packet.tag, tag);
         assert_eq!(packet.input.len() as u32, method.input, "{tag}");
         assert_eq!(packet.out_len, method.output, "{tag}");
@@ -300,7 +302,7 @@ fn the_packets_of_the_card_have_t2s_layouts() {
     // The five of today are built where they always were.
     assert_eq!(layouts.len() + lead::DEFAULT.len(), V13_5.callbacks.len());
     for callback in lead::DEFAULT {
-        assert!(lead::packet(callback, facts).is_none());
+        assert!(lead::packet(&V13_5, callback, facts).is_none());
     }
     // The dictionary fits the 0x1000 bytes of a property callback.
     assert!(dict::letters(&elements::image_size()).unwrap().len() <= lead::DICTIONARY);
@@ -351,7 +353,7 @@ fn the_dictionary_of_a_property_callback_is_in_letters() {
         (Callback::SetPropertyDict, KEY),
         (Callback::SrSetPropertyDict, 4 + KEY),
     ] {
-        let packet = lead::packet(callback, facts).unwrap();
+        let packet = lead::packet(&V13_5, callback, facts).unwrap();
         let dictionary = &packet.input[at..at + lead::DICTIONARY];
         assert_eq!(dictionary[0], dict::LETTER_DICTIONARY, "{}", packet.tag);
         assert_eq!(&dictionary[..letters.len()], letters, "{}", packet.tag);
@@ -450,7 +452,7 @@ fn linux_answers_every_callback_of_the_full_list() {
         1
     );
     assert!(hotplug.input[4..].iter().all(|b| *b == 0));
-    assert_eq!(hotplug.out_len as usize, lead::HOTPLUG_BLOCK);
+    assert_eq!(hotplug.out_len as usize, HOTPLUG_BLOCK);
 
     // What is published on the framebuffer object.
     for tag in ["D552", "D561"] {
@@ -556,7 +558,7 @@ fn linux_answers_every_callback_of_the_full_list() {
 
     // A swap completes with a `D589` of T2's length.
     let (id, input) = swap_and_blank(&mut ap, 1).expect("a D589");
-    assert_eq!(input.len() as u32, table::method("D589").unwrap().input);
+    assert_eq!(input.len() as u32, V13_5.method("D589").unwrap().input);
     assert_eq!(le32(&input, 0), id);
     assert_eq!(input[scanout::COMPLETE_SHOWN], 1, "the swap was shown");
     no_more_than_the_times(&input);
