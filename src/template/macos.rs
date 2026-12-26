@@ -46,7 +46,8 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256, Sha384};
 
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
-use super::{archive_key, build_manifest};
+use super::archive_key::{self, APP_CRYPTEX, OS_CRYPTEX, SYSTEM};
+use super::build_manifest;
 use vmlab_hv_firmware::apple::aea::{self, Aea};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 use vmlab_hv_firmware::apple::apfs::{Source, Window};
@@ -1107,7 +1108,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
     let what = "the root hash file of the system volume";
     let bytes = small_member(&mut file, &dir, &name, what, plan.work)?;
     let root_hash = (name, bytes);
-    let image = os.open(plan.keys.as_ref())?;
+    let image = os.open(SYSTEM, plan.keys.as_ref())?;
     let container =
         disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", os.name))?;
     let members = plan.cryptexes.as_ref();
@@ -1170,8 +1171,9 @@ impl MemberImage {
     }
 
     /// The image inside: the member itself, or what an Apple Encrypted
-    /// Archive holds, read through its key of `keys` (card #3259).
-    fn open(&self, keys: Option<&archive_key::Keys<'_>>) -> Result<OpenImage<'_>> {
+    /// Archive holds, read through the key of `keys` for `image`, its name
+    /// in the host configuration (card #3259).
+    fn open(&self, image: &str, keys: Option<&archive_key::Keys<'_>>) -> Result<OpenImage<'_>> {
         let named = |e: String| anyhow::anyhow!("{}: {e}", self.name);
         if !aea::is_aea(self).map_err(named)? {
             return Ok(OpenImage::Plain(self));
@@ -1182,8 +1184,7 @@ impl MemberImage {
                 self.name
             )
         })?;
-        let key = keys.of(&self.name, self)?;
-        let archive = Aea::open(self, &key).map_err(named)?;
+        let archive = keys.open(image, self)?;
         Ok(OpenImage::Archive(&self.name, Box::new(archive)))
     }
 }
@@ -1280,10 +1281,10 @@ fn take_cryptexes<'a>(
     plan: &DiskPlan<'_>,
 ) -> Result<TakenCryptexes<'a>> {
     let work = plan.work;
-    let open = |image: &'a MemberImage| -> Result<Box<dyn Source + 'a>> {
-        Ok(Box::new(image.open(plan.keys.as_ref())?))
+    let open = |image: &'a MemberImage, name: &str| -> Result<Box<dyn Source + 'a>> {
+        Ok(Box::new(image.open(name, plan.keys.as_ref())?))
     };
-    let os = (members.os, open(&images.os)?);
+    let os = (members.os, open(&images.os, OS_CRYPTEX)?);
     let Some(app) = &images.app else {
         return Ok(TakenCryptexes {
             os,
@@ -1294,7 +1295,7 @@ fn take_cryptexes<'a>(
             )),
         });
     };
-    let app = open(app)?;
+    let app = open(app, APP_CRYPTEX)?;
     let mut part = |name: String| small_member(file, dir, &name, "a part of the cryptexes", work);
     let mut parts = |name: &str| -> Result<[Vec<u8>; 2]> {
         Ok([
@@ -1472,11 +1473,46 @@ fn board_of(ipsw: &Path, work: &Path) -> Result<build_manifest::Board> {
     build_manifest::Board::read(&xml, DEVICE_CLASS)
 }
 
+/// Refuse the restore image `ipsw`, whose build manifest says `board`, when
+/// `keys` does not open each encrypted image that the disk needs
+/// ([`archive_key::Keys::check`]). An image that is not in the zip is left to
+/// the composer, which refuses it by its name.
+fn check_keys(
+    ipsw: &Path,
+    board: &build_manifest::Board,
+    keys: &archive_key::Keys<'_>,
+    work: &Path,
+) -> Result<()> {
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?
+        .with_context(|| format!("{} is not a zip archive", ipsw.display()))?;
+    let dir = members(&dir)?;
+    let mut images = Vec::new();
+    for (key, name) in archive_key::IMAGES {
+        let member = &board.file(key)?.member;
+        if dir.iter().any(|m| m.name == *member) {
+            let what = "an image of the disk";
+            images.push((
+                name,
+                MemberImage::take(&mut file, &dir, member, what, work)?,
+            ));
+        }
+    }
+    let images: Vec<(&str, &dyn Source)> = images
+        .iter()
+        .map(|(name, image)| (*name, image as &dyn Source))
+        .collect();
+    keys.check(&images)
+}
+
 /// The steps of a macOS build up to the seal, as [`prepare_from`] runs them,
 /// on a restore image whose own build manifest names its files (card #3259):
 /// the boot set with its monitors, the system image and the two cryptexes of
 /// the J274. Images that are encrypted are read in place through their keys
-/// of `keys`; no decrypted copy of one is written.
+/// of `keys`, which are checked before anything is written; no decrypted copy
+/// of one is written.
 pub fn prepare_by_manifest(
     image: &Path,
     keys: archive_key::Keys<'_>,
@@ -1485,6 +1521,8 @@ pub fn prepare_by_manifest(
     work: &Path,
     log: &dyn Fn(String),
 ) -> Result<Prepared> {
+    let board = board_of(image, work)?;
+    check_keys(image, &board, &keys, work)?;
     let dest = work.join("boot-set");
     log(format!(
         "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
@@ -1506,7 +1544,6 @@ pub fn prepare_by_manifest(
             sha256: "",
         })
         .collect();
-    let board = board_of(image, work)?;
     let disk = work.join("macos-disk.img");
     log(format!(
         "macos-m1: composing the disk ({size} bytes) into {}\n",
@@ -2335,22 +2372,28 @@ pub(crate) mod tests {
     }
 
     /// Card #3259: from a restore image whose build manifest names an
-    /// encrypted system image and an encrypted OS cryptex, the build makes
-    /// one request for the key of each, and a second build none; the disk
-    /// is accepted and holds the OS cryptex decrypted. Without the key
-    /// server's answer, and with a changed image, the build is refused by
+    /// encrypted system image and an encrypted OS cryptex, the build reads
+    /// both through the keys of the host configuration; the disk is accepted
+    /// and holds the OS cryptex decrypted. Without a key the build is refused
+    /// before it writes anything (card #3264), and with a changed image by
     /// the name of the image. Everything is made up.
     #[test]
     fn the_build_reads_the_encrypted_images_that_the_build_manifest_names() {
-        use super::super::archive_key::tests::{URL, wrapped};
+        use super::super::archive_key::tests::host;
+        use vmlab_hv_firmware::apple::aea::testing::{Plan, seal};
         use vmlab_hv_firmware::apple::apfs::volume as rvolume;
         use vmlab_hv_firmware::apple::apfs::write::gpt;
         use vmlab_hv_firmware::apple::apfs::{check, container::Container};
 
         let bodies = bodies();
         let cryptex = cryptex_image(&[7; 70_000]);
-        let (os, os_pem) = wrapped(&os_image(), &format!("{URL}-os"));
-        let (sys, sys_pem) = wrapped(&cryptex, &format!("{URL}-sys"));
+        let (os_key, sys_key) = ([0x21; aea::KEY], [0x43; aea::KEY]);
+        let plan = Plan {
+            segment: 1 << 16,
+            ..Plan::default()
+        };
+        let os = seal(&os_image(), &os_key, &plan);
+        let sys = seal(&cryptex, &sys_key, &plan);
         let app = b"a made-up App image ".repeat(4000);
         let small: [(&str, Vec<u8>); 6] = [
             ("Firmware/os.dmg.aea.root_hash", root_hash()),
@@ -2378,31 +2421,25 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ipsw = dir.path().join("restore.ipsw");
         std::fs::write(&ipsw, image(&os)).unwrap();
-        let requests = std::cell::RefCell::new(Vec::new());
-        let fetch = |url: &str| {
-            requests.borrow_mut().push(url.to_string());
-            Ok(if url.ends_with("-os") {
-                &os_pem
-            } else {
-                &sys_pem
-            }
-            .clone())
-        };
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
-        let build = |fetch: &dyn Fn(&str) -> Result<Vec<u8>>, keys: &str| {
+        let build = |keys: &[(&str, [u8; aea::KEY])]| {
             let keys = archive_key::Keys {
-                dir: &dir.path().join(keys),
-                fetch,
+                release: "27.3.1",
+                host: &host("27.3.1", keys),
             };
             prepare_by_manifest(&ipsw, keys, b"agent", 3 << 30, &work, &|_| {})
         };
-        build(&fetch, "keys").unwrap();
-        let prepared = build(&fetch, "keys").unwrap();
-        assert_eq!(
-            *requests.borrow(),
-            [format!("{URL}-os"), format!("{URL}-sys")]
+        let err = format!("{:#}", build(&[(SYSTEM, os_key)]).unwrap_err());
+        assert!(
+            err.contains("the image \"os-cryptex\" is encrypted")
+                && err.contains(archive_key::SCRIPT),
+            "{err}"
         );
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+
+        let keys = [(SYSTEM, os_key), (OS_CRYPTEX, sys_key)];
+        let prepared = build(&keys).unwrap();
         // The boot set and the disk, and nothing else.
         let mut left: Vec<_> = std::fs::read_dir(&work)
             .unwrap()
@@ -2438,17 +2475,11 @@ pub(crate) mod tests {
         }
         assert!(disk::boot_volume(&file).unwrap().ticket.unwrap().is_ok());
 
-        let none = |_: &str| bail!("no answer");
-        let err = format!("{:#}", build(&none, "none").unwrap_err());
-        assert!(
-            err.contains("os.dmg.aea") && err.contains("no answer"),
-            "{err}"
-        );
         let mut changed = os.clone();
         let middle = changed.len() / 2;
         changed[middle] ^= 1;
         std::fs::write(&ipsw, image(&changed)).unwrap();
-        let err = format!("{:#}", build(&fetch, "keys").unwrap_err());
+        let err = format!("{:#}", build(&keys).unwrap_err());
         assert!(
             err.contains("os.dmg.aea") && err.contains("it was changed"),
             "{err}"
@@ -2521,7 +2552,7 @@ pub(crate) mod tests {
     /// A made-up restore image whose build manifest selects `files` for the
     /// J274, each by its key, its path, its bytes in the image and the
     /// bytes that its digest is of.
-    fn manifest_ipsw(files: &[(&str, &str, &[u8], &[u8])]) -> Vec<u8> {
+    pub(crate) fn manifest_ipsw(files: &[(&str, &str, &[u8], &[u8])]) -> Vec<u8> {
         let identity = files
             .iter()
             .map(|(key, path, _, named)| (*key, *path, Sha384::digest(named).to_vec()))
@@ -3322,9 +3353,9 @@ pub(crate) mod tests {
 
     /// Card #3259 on the user's files: with `VMLAB_MACOS_VERSION=27.3.1` the
     /// test above composes the restore image of that version, whose system
-    /// image and OS cryptex are encrypted. Their keys are kept in the folder
-    /// `keys` beside the image; without one the test makes the one request
-    /// for it that a build makes. It prints names, counts and sizes only.
+    /// image and OS cryptex are encrypted. Their keys come from the host
+    /// configuration of the user (`XDG_CONFIG_HOME`), as in a build. It
+    /// prints names, counts and sizes only.
     fn the_users_encrypted_images_compose(work: &Path) {
         let name = Version::V27_3_1.restore_image().unwrap();
         let image = match apple_assets::require(name) {
@@ -3339,22 +3370,10 @@ pub(crate) mod tests {
         let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
             .unwrap_or_else(|e| panic!("{e:#}"));
         println!("agent of MC13: stamp {}", agent.version);
-        let keys_dir = image.with_file_name(archive_key::DIR);
-        // An answer is kept until its key is, in the same private folder: a
-        // failure behind it then needs no second request.
-        let answer = keys_dir.join("answer.part");
-        assert!(!answer.exists(), "{} is there", answer.display());
-        let fetch = |url: &str| {
-            use std::os::unix::fs::OpenOptionsExt;
-            let bytes = archive_key::fetch(url, &|line| println!("{line}"))?;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true).mode(0o600);
-            options.open(&answer)?.write_all(&bytes)?;
-            Ok(bytes)
-        };
+        let host = crate::config::host::HostConfig::load_default().unwrap();
         let keys = archive_key::Keys {
-            dir: &keys_dir,
-            fetch: &fetch,
+            release: Version::V27_3_1.name(),
+            host: &host.apple,
         };
         let size = std::env::var("VMLAB_MACOS_DISK")
             .ok()
@@ -3366,7 +3385,6 @@ pub(crate) mod tests {
         })
         .unwrap_or_else(|e| panic!("{e:#}"));
         println!("composed in {} s", started.elapsed().as_secs());
-        std::fs::remove_file(&answer).ok();
         composed_disk_report(&prepared, &agent.bytes, work);
     }
 

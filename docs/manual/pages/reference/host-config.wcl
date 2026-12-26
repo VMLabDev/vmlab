@@ -91,7 +91,7 @@ SRC
       | "`dns_upstream`" | "utf8" | "host resolver" | "Upstream resolver as `ip[:port]` for queries the lab DNS cannot answer." |
       | "`disk_low_percent`" | "i64" | "`10`" | "Free-space percentage, 0 to 100, below which the `host.disk_low` watchdog fires." |
       | "`psk`" | "utf8" | "none" | "Pre-shared key for cross-host segment links, at least 32 characters. Set the same value on both hosts. Generate it with `openssl rand -base64 32`: a peer can test guesses at it offline. A shorter key is a validation error." |
-      | "`apple {}`" | "child" | "none" | "Apple's values that a macOS guest needs and vmlab cannot ship: `smc_osk` and `pmp_clpc_name`. See `apple {}` below." |
+      | "`apple {}`" | "child" | "none" | "Apple's values that a macOS guest needs and vmlab cannot ship: `smc_osk`, `pmp_clpc_name` and the keys of encrypted images. See `apple {}` below." |
       | "`apple_smc_osk`" | "utf8" | "none" | "Deprecated: the old place of `smc_osk` in `apple {}`. Still read, with a warning; an error when both are set." |
       | "`trunk_port`" | "i64" | "`13947`" | "TCP port the supervisor listens on for inbound cross-host segment trunks, 1 to 65535." |
       | "`viewer`" | "utf8" | "none" | "VNC viewer command; `{}` is replaced by the target." |
@@ -169,6 +169,7 @@ SRC
       | "Field" | "Type" | "Default" | "Meaning" |
       | "`smc_osk`" | "utf8" | "none" | "Apple SMC OSK from your own Apple hardware, exactly 64 printable ASCII characters. Required for any machine resolving `apple_smc = true`. Inline only; no file-path key." |
       | "`pmp_clpc_name`" | "utf8" | "none" | "The PMP device name that macOS's CLPC, its performance controller, asks the power manager for on the Apple M1 machine. Exactly 3 printable ASCII characters. Every VM on the `macos-m1` profile on this host gets it." |
+      | "`image_key`" | "blocks" | "none" | "The key of one encrypted image of a macOS restore image. Any number of blocks, one for each release and image. See below." |
   }
   p <<DOC
     The values are for the whole host, so a lab file carries none of them and
@@ -186,6 +187,24 @@ SRC
     warn about it. To migrate, move the line into the block and rename it to
     `smc_osk`. The move alone does not count as a changed host config, so a
     running lab keeps running. Setting both is an error.
+  DOC
+
+  h3 "Keys of encrypted images"
+  p <<DOC
+    One block `image_key "<release>" "<image>" { key = "..." }` holds the key
+    of one encrypted image. The first label is the macOS release, for example
+    `27.3.1`. The second is vmlab's name for the image: `system`,
+    `os-cryptex` or `app-cryptex`. `key` is required: 32 bytes in base64, 44
+    characters. The same two labels twice are an error. A release or an image
+    that this vmlab does not know is none, so a file from a newer script still
+    loads.
+  DOC
+  p <<DOC
+    Only a build of a macOS template reads the keys. It asks no server for a
+    key: without one it refuses and names the image. No key goes to vmlab-hv,
+    into a template or into a snapshot. The script
+    `scripts/macos-image-keys.pl` gets the keys on a Mac and writes these
+    blocks: see [macOS image keys](guide_macos_image_keys).
   DOC
 
   h3 "The PMP device name for the CLPC"
