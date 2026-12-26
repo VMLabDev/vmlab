@@ -7017,6 +7017,32 @@ lab "l" { vm "other" { template = "x86_64/t"
             es.iter().any(|e| e.contains("set mode = \"agx\"")),
             "{es:#?}"
         );
+        // Card #3429: a sound card that plays, off by default, and no
+        // microphone. Linux on the same board and a Raspberry Pi have none.
+        let es = vm("aarch64/macos", "audio = true");
+        assert!(es.is_empty(), "{es:#?}");
+        let es = vm("aarch64/macos", "audio = true microphone = true");
+        assert_eq!(es.len(), 1, "{es:#?}");
+        assert!(
+            es[0].contains("a microphone") && es[0].contains("plays only"),
+            "{es:#?}"
+        );
+        for (body, words) in [
+            (
+                r#"board = "j274" profile = "asahi""#,
+                "only the `macos-m1` profile",
+            ),
+            (r#"board = "pi4b" profile = "raspios""#, "a sound card"),
+        ] {
+            let es = hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "v" {{ template = "aarch64/t" arch = "aarch64" {body} audio = true }}"#
+                ),
+            );
+            let said = es.iter().filter(|e| e.contains("a sound card")).count();
+            assert!(said == 1 && es.iter().any(|e| e.contains(words)), "{es:#?}");
+        }
         // Card #3277: the machine has one Ethernet port, so one `nic`.
         let es = vm(
             "aarch64/macos",

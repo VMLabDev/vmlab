@@ -396,7 +396,9 @@ _Avoid_: the new backend, vmm (for the product)
 **Audio node**:
 The host audio-session node a VM with `audio = true` plays into, named
 `vmlab.<lab>.<machine>` and fed by vmlab-hv's own process — PipeWire, else
-PulseAudio — so a mixer sets its volume like an application's. vmlab-hv only;
+PulseAudio — so a mixer sets its volume like an application's. The guest's
+side is an HDA, a virtio-snd or, for macOS on the M1, a USB sound device.
+vmlab-hv only;
 a QEMU VM has no sound card (PRD §11).
 _Avoid_: sink, audio device (for the host side)
 

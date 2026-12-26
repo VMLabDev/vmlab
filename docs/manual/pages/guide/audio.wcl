@@ -39,11 +39,27 @@ SRC
   }
 
   p <<'DOC'
-The guest sees an Intel HDA controller, which Windows and Linux drive with the
+An x86 guest sees an Intel HDA controller, which Windows and Linux drive with the
 drivers they ship; nothing is installed in the guest. `vmlab validate` refuses
 `audio` or `microphone` on a QEMU VM, naming vmlab-hv, and refuses
 `microphone` without `audio`.
 DOC
+
+  h2 "macOS on the M1 machine"
+
+  p <<'DOC'
+A VM on the `macos-m1` profile with `audio = true` gets a USB sound device,
+"vmlab USB Audio", behind the machine's USB hub. macOS drives it with its own
+driver and takes it as its output; nothing is installed in the guest. It
+plays two channels at 48 kHz and has no microphone, so `microphone = true` is
+refused. Linux on `board = "j274"` and the Raspberry Pi boards have no sound
+card, and `audio = true` is refused there.
+DOC
+
+  callout "A sound can still have breaks" {
+    kind = :warning
+    body = "This is tested with macOS 13.5. A sound can still have short breaks: many tones of 20 seconds arrived with some, and once a player in the guest hung. The work on it goes on."
+  }
 
   h2 "Where the sound goes"
 
@@ -75,5 +91,8 @@ DOC
 An online snapshot of an audio VM restores with its sound resuming; at most
 one period glitches as the host stream reopens. [Console recordings](guide_recording)
 carry no audio.
+
+macOS on the M1 takes no online snapshot, with sound or without. Stop the VM
+and take an offline one, which works with the sound device too.
 DOC
 }
