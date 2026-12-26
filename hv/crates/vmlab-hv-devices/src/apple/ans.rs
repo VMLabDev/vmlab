@@ -56,6 +56,11 @@
 //!   A tag whose completion queue is full waits and runs when the host
 //!   consumes an entry. The ring doorbells of the standard queues do
 //!   nothing; ANS2 without linear queues (the T8015's) is not built.
+//! - **CoastGuard** (0x13c8 bit 0, card #3260, stop G1511; the name is the
+//!   driver's own): a kernel under the page table monitor writes 1 there,
+//!   never touches 0x24908, and uses the linear doorbells. So the bit turns
+//!   the linear queues on as 0x24908 does (mark TR). No open text names it,
+//!   and the model does nothing else for it.
 //! - **The NVMMU's invalidation** (0x28118) is stored and its status
 //!   (0x28120) reads 0: the model reads a TCB at the doorbell and keeps no
 //!   copy (mark D).
@@ -118,6 +123,10 @@ pub const UNKNOWN_CTRL: u64 = 0x2_4008;
 pub const PRP_NULL_CHECK: u32 = 1 << 11;
 pub const LINEAR_SQ_CTRL: u64 = 0x2_4908;
 pub const LINEAR_SQ_EN: u32 = 1;
+/// The switch that the driver of macOS 27 writes in place of
+/// [`LINEAR_SQ_CTRL`], bit 0 (card #3260, stop G1511).
+pub const COAST_GUARD: u64 = 0x13c8;
+pub const COAST_GUARD_EN: u32 = 1;
 pub const LINEAR_ASQ_DB: u64 = 0x2_490c;
 pub const LINEAR_IOSQ_DB: u64 = 0x2_4910;
 /// The core's interrupt mask registers, set and clear.
@@ -173,6 +182,14 @@ struct Registers {
     tcb_inval: u32,
     /// Every other word that was written.
     words: BTreeMap<u64, u32>,
+}
+
+impl Registers {
+    /// Whether one of the two switches has the linear queues on.
+    fn linear(&self) -> bool {
+        let coast_guard = self.words.get(&COAST_GUARD).copied().unwrap_or(0);
+        self.linear_sq_ctrl & LINEAR_SQ_EN != 0 || coast_guard & COAST_GUARD_EN != 0
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -387,7 +404,11 @@ impl Ans {
             UNKNOWN_CTRL => r.unknown_ctrl = value,
             LINEAR_SQ_CTRL => {
                 r.linear_sq_ctrl = value;
-                self.nvme.set_linear(value & LINEAR_SQ_EN != 0);
+                self.nvme.set_linear(r.linear());
+            }
+            COAST_GUARD => {
+                r.words.insert(offset, value);
+                self.nvme.set_linear(r.linear());
             }
             LINEAR_ASQ_DB => self.submit(0, value),
             LINEAR_IOSQ_DB => self.submit(1, value),
@@ -425,7 +446,7 @@ impl Ans {
 
     /// A tag written to the linear doorbell of queue `qid`.
     fn submit(&mut self, qid: usize, tag: u32) {
-        if self.registers.linear_sq_ctrl & LINEAR_SQ_EN == 0 {
+        if !self.registers.linear() {
             log::warn!("{}: a linear doorbell while linear queues are off", self.id);
             if let Some(recorder) = &self.recorder {
                 recorder.ignored(qid, tag);
@@ -882,8 +903,7 @@ impl Snapshot for Ans {
         self.nvme
             .restore_ended(state.ended_flush.into_iter().chain(state.ended).collect());
         self.nvme.restore_sync_lost(state.sync_lost);
-        self.nvme
-            .set_linear(state.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0);
+        self.nvme.set_linear(state.registers.linear());
         self.registers = state.registers;
         self.held = state.held;
         self.after_flush = state.after_flush;

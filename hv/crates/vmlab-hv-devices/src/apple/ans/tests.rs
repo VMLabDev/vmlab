@@ -2275,3 +2275,28 @@ fn the_controller_offers_the_queue_entries_it_was_given() {
     );
     rig.io_queues(65);
 }
+
+/// Card #3260, stop G1511: the driver of 27.3.1 turns the linear queues on
+/// at 0x13c8 and never writes 0x24908 (a trace of our model). A snapshot
+/// keeps that.
+#[test]
+fn the_second_switch_turns_the_linear_queues_on() {
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.set(LINEAR_SQ_CTRL, 0);
+    let identify = |rig: &mut Rig| {
+        rig.submit(0, 0, 0x06, 0, (DATA, 0), [1, 0, 0, 0, 0, 0]);
+        rig.complete(0, 2)
+    };
+    assert_eq!(identify(&mut rig), None, "both switches are off");
+    rig.set(COAST_GUARD, COAST_GUARD_EN);
+    assert_eq!(rig.reg(COAST_GUARD), COAST_GUARD_EN);
+    assert_eq!(rig.reg(LINEAR_SQ_CTRL), 0);
+    assert_eq!(identify(&mut rig), Some((0, 0)));
+    let saved = rig.ans.save_state().unwrap();
+    rig.ans.restore_state(&saved).unwrap();
+    assert_eq!(identify(&mut rig), Some((0, 0)), "after a restore");
+    rig.set(COAST_GUARD, 0);
+    assert_eq!(identify(&mut rig), None, "off again");
+}
