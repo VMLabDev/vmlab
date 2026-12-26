@@ -196,9 +196,9 @@ pub const JOBS_13_5: Jobs = Jobs {
 /// beside those of 13.5. The parameter blocks that the start operations name
 /// have the fields of 13.5 at the same places, so they are not here.
 ///
-/// Not known, and refused or left out: a compute job (no boot brought one), the
-/// place of the attachment list and of the sampler heap (they were empty), and
-/// what the firmware says of a job that failed.
+/// Not known, and left out: the place of the attachment list of a render and of
+/// the sampler heap (they were empty), and what the firmware says of a job that
+/// failed.
 pub const JOBS_27_3: Jobs = Jobs {
     message: Message {
         size: 0x18,
@@ -225,7 +225,13 @@ pub const JOBS_27_3: Jobs = Jobs {
             meta: 0x8e4,
             samplers: None,
         }),
-        None,
+        Some(Command {
+            vm_slot: 0x0c,
+            microsequence: 0x1e8,
+            microsequence_size: 0x1f0,
+            meta: 0x294,
+            samplers: None,
+        }),
     ],
     // G1972: behind a barrier on the fragment queue of the window server. Its
     // one operation (0x0e) has the firmware's stamp, and an address beside it
@@ -278,6 +284,24 @@ pub const JOBS_27_3: Jobs = Jobs {
             Does::Finalize {
                 fw_stamp: 0x0c,
                 stamp_value: 0x14,
+            },
+        ),
+        known(
+            0x0b,
+            0x16c,
+            Does::Start {
+                pipe: pipe::COMPUTE,
+                params1: 0x0c,
+                vm_slot: 0x24,
+                attachments: Some(0x50),
+            },
+        ),
+        known(
+            0x0c,
+            0x84,
+            Does::Finalize {
+                fw_stamp: 0x2c,
+                stamp_value: 0x34,
             },
         ),
         known(

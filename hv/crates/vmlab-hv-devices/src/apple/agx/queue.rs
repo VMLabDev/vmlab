@@ -9,6 +9,10 @@
 //! seam ([`Renderer`]): this card's draws nothing ([`NullRenderer`]), and
 //! GZ5 brings one that does.
 //!
+//! What differs from release to release is in the table of the jobs
+//! (`jobs.rs`): the places in a message, a command and an operation. The
+//! text and the names here are those of 13.5.
+//!
 //! Sources: GW1, the Asahi fork at `asahi-7.3.4-2`: `fw/channels.rs` (the
 //! pipe message, `FwCtlMsg`, the event messages and their tags),
 //! `channel.rs` (which side moves which pointer), `fw/workqueue.rs` (the

@@ -323,14 +323,58 @@ fn the_magic_number_of_the_handoff_is_that_of_the_release() {
     }
 }
 
-/// No boot brought a compute job yet: it is refused by name.
+/// G1974: a compute job with one attachment reaches the renderer, and more
+/// attachments than the list has room for are refused.
 #[test]
-fn a_compute_job_of_27_3_1_is_refused_by_name() {
-    let (mut asc, scene, seen) = gpu_with_render();
-    scene.kwrite32(fuzzing::RUN_VERTEX, 3);
-    scene.kwrite64(fuzzing::VTX_RING, fuzzing::RUN_VERTEX);
-    kick(&scene, pipe::COMPUTE, fuzzing::VTX_INFO, fuzzing::VTX_SLOT);
-    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
-    assert_eq!(logged(&mut asc, "does not know the jobs of this pipe"), 1);
-    assert!(seen.0.lock().unwrap().is_empty());
+fn a_compute_job_of_27_3_1_runs_and_completes_its_stamps() {
+    for count in [1u32, 17] {
+        let (mut asc, scene, seen) = gpu_with_render();
+        let at = fuzzing::RUN_VERTEX;
+        let (slot, value) = (fuzzing::VTX_SLOT, u64::from(fuzzing::VTX_VALUE));
+        let (stamp, fw_stamp) = stamps(slot);
+        let context = u64::from(fuzzing::VM_SLOT);
+        let start = [
+            (0, 0x0b),
+            (0x0c, at + 0x68),
+            (0x24, context),
+            (0x50, 0x15_0010_0000),
+            (0x58, 0x300),
+            (0x150, u64::from(count)),
+        ];
+        let end = [(0, 0x0c), (0x2c, fw_stamp), (0x34, value)];
+        let (start, end) = (words(0x16c, &start), words(0x84, &end));
+        let ops = microsequence(start, end, pipe::COMPUTE, fuzzing::TIMESTAMPS + 0x20);
+        scene.kwrite(fuzzing::VTX_MICROSEQ, &ops);
+        let command = [
+            (0, 3),
+            (0x0c, context),
+            (0x68 + 0x08, fuzzing::VDM_STREAM),
+            (0x68 + 0x30, USC_BASE),
+            (0x1e8, fuzzing::VTX_MICROSEQ),
+            (0x1f0, ops.len() as u64),
+            (0x298, stamp),
+            (0x2a0, fw_stamp),
+            (0x2a8, value | u64::from(slot) << 32),
+        ];
+        scene.kwrite(at, &words(0x340, &command));
+        scene.kwrite64(fuzzing::VTX_RING, at);
+        scene.kwrite32(fuzzing::VTX_RING_STATE + 0x40, 1);
+        kick(&scene, pipe::COMPUTE, fuzzing::VTX_INFO, slot);
+        send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
+        poll(&mut asc);
+        let jobs = seen.0.lock().unwrap().clone();
+        if count == 17 {
+            assert_eq!(logged(&mut asc, "with 17 attachments"), 1);
+            assert!(jobs.is_empty());
+            continue;
+        }
+        let job = &jobs[0];
+        assert_eq!((jobs.len(), job.pipe), (1, pipe::COMPUTE));
+        assert_eq!((job.stream, job.usc_base), (fuzzing::VDM_STREAM, USC_BASE));
+        assert_eq!(job.vm_slot, fuzzing::VM_SLOT);
+        assert_eq!(job.attachments, [(0x15_0010_0000, 0x300)]);
+        assert_eq!(scene.kread32(stamp), fuzzing::VTX_VALUE);
+        assert_eq!(scene.kread32(fw_stamp), fuzzing::VTX_VALUE);
+        assert_eq!(event(&scene, 0), (1, [1 << slot, 0, 0, 0]));
+    }
 }
