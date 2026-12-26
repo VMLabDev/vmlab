@@ -1341,6 +1341,55 @@ fn a_vcpu_in_wfe_sleeps_until_a_kick_an_event_or_a_store_of_another_vcpu() {
     assert_eq!(first.cpu().state.x(1), 1);
 }
 
+/// Stop G1441 (macos-m1 card #3222): a slice ends at the last whole block that
+/// fits, and one that ends at a count that the machine asked for ends there.
+#[test]
+fn a_slice_ends_at_a_whole_block_but_at_the_exact_count_that_a_watch_asks_for() {
+    const CODE: u64 = RAM + 0x10_0000;
+    const SLICE: u64 = 1 << 20;
+    /// Asks for the end of a slice at the first count, and keeps the count
+    /// after each slice.
+    struct Watch(u64, Mutex<Vec<u64>>);
+    impl super::emulated::InstructionWatch for Watch {
+        fn deadline(&self) -> Option<u64> {
+            let last = self.1.lock().last().copied().unwrap_or(0);
+            (last < self.0).then_some(self.0)
+        }
+        fn ran(&self, instructions: u64) {
+            self.1.lock().push(instructions);
+        }
+    }
+    let memory = ram();
+    // Four times `add x0, x0, #1`, then `b` back: a block of five.
+    let program = [
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x9100_0400,
+        0x17ff_fffc,
+    ];
+    memory
+        .write_slice(&asm::bytes(&program), GuestAddress(CODE))
+        .unwrap();
+    let bus = GuestBus::new(memory, host_with_latch(), 1).unwrap();
+    let mut vcpu = EmulatedVcpu::new(0, bus, State::reset(CODE), Clock::host(0, 62_500_000));
+    // In the second slice, and no multiple of the block.
+    let asked = SLICE + 100_001;
+    let watch = Arc::new(Watch(asked, Mutex::new(Vec::new())));
+    vcpu.set_instruction_watch(watch.clone());
+    for _ in 0..3 {
+        assert!(matches!(vcpu.run(true), Exit::Again));
+    }
+    let ran = watch.1.lock().clone();
+    // The first and the third slice end at a block head, up to 63
+    // instructions before 2^20 of them.
+    let whole = |count: u64| (SLICE - 63..=SLICE).contains(&count);
+    assert!(whole(ran[0]) && ran[0].is_multiple_of(5), "{ran:?}");
+    assert_eq!(ran[1], asked, "{ran:?}");
+    assert!(whole(ran[2] - ran[1]), "{ran:?}");
+    assert_eq!(vcpu.cpu().state.pc(), CODE + ran[2] % 5 * 4, "{ran:?}");
+}
+
 /// Two CPUs on two threads (card S3): each takes a spinlock with
 /// `LDAXR`/`STXR`, adds one to a counter with plain loads and stores, and
 /// gives the lock back with a plain `STLR`, which writes straight; then adds
