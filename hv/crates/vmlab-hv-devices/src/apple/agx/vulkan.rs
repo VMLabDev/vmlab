@@ -1655,7 +1655,9 @@ fn patch_texture(
         None => plane.is_none(),
         Some(Decoded::PlanesXr10A8) => plane.is_some(),
         Some(Decoded::Rgb10a2Sint | Decoded::Unorm8(_) | Decoded::Xr10Wide) => plane.is_none(),
-        Some(Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_)) => false,
+        Some(
+            Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_) | Decoded::Planes444(_),
+        ) => false,
     };
     let element = tree.shape.element;
     if !by_pixel
