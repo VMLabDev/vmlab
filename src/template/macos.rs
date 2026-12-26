@@ -562,6 +562,15 @@ pub fn extract_manifest_boot_set(
     Ok(taken)
 }
 
+/// Why the template `name` cannot be macOS on another template.
+pub fn layered_refusal(name: &str) -> String {
+    format!(
+        "template \"{name}\": a macOS template is not built on another template — start it from \
+         the user's restore image, `source \"image\" {{ path = \"{}\" }}` (phase macos-m1, A7)",
+        apple_assets::restore_image_path()
+    )
+}
+
 /// The restore image a macOS template definition names: a local path,
 /// relative to the template root. Validation refuses every other source.
 pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) -> Result<PathBuf> {
@@ -575,11 +584,7 @@ pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) ->
              (phase macos-m1, C2)",
             def.name
         ),
-        TemplateSource::Template { .. } => bail!(
-            "template \"{}\": a layered macOS build boots macOS to run its steps, which waits for \
-             stage MS5 of phase macos-m1 — build from the restore image",
-            def.name
-        ),
+        TemplateSource::Template { .. } => bail!(layered_refusal(&def.name)),
         _ => bail!(
             "template \"{}\": a macOS build starts from the user's restore image — `source \
              \"image\" {{ path = \"{image}\" }}` (phase macos-m1, A2)",
@@ -668,6 +673,40 @@ impl Version {
                     Version::ALL.map(Version::name).join(" or ")
                 )
             })
+    }
+
+    /// The releases that a template is built of: those with a restore image.
+    fn templates() -> impl Iterator<Item = Version> {
+        Version::ALL
+            .into_iter()
+            .filter(|v| v.restore_image().is_some())
+    }
+
+    /// The names of the releases of a template, for a refusal.
+    pub fn template_names() -> String {
+        let names: Vec<_> = Version::templates().map(Version::name).collect();
+        names.join(" or ")
+    }
+
+    /// The release that the declared `version` of a template names: exactly
+    /// its name (TB14). The build counter adds its number to that, so
+    /// `13.5.2` as a declared version would read like another release.
+    pub fn declared(version: &str) -> Option<Version> {
+        Version::templates().find(|v| v.name() == version)
+    }
+
+    /// The release of a built template: its name, alone or with the number
+    /// of the build counter behind it (`27.3.1.2`).
+    pub fn built(version: &str) -> Option<Version> {
+        Version::templates().find(|v| {
+            let Some(rest) = version.strip_prefix(v.name()) else {
+                return false;
+            };
+            rest.is_empty()
+                || rest
+                    .strip_prefix('.')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
     }
 
     /// The version [`VERSION_ENV`] selects: the default when it is unset
@@ -2546,6 +2585,25 @@ pub(crate) mod tests {
                 asset.repo_path(),
                 format!("hv/apple-assets/{}/restore.ipsw", version.folder())
             );
+        }
+    }
+
+    /// TB14: a template declares exactly a release with a restore image, and
+    /// a built one may have the number of the build counter behind it.
+    #[test]
+    fn the_version_of_a_template_names_a_release() {
+        for version in [Version::V13_5, Version::V27_3_1] {
+            let name = version.name();
+            assert_eq!(Version::declared(name), Some(version));
+            let first = super::super::store::next_subbuild(name, &[]).unwrap();
+            assert_eq!(Version::declared(&first), None, "{first}");
+            for built in [name, first.as_str(), &format!("{name}.12")] {
+                assert_eq!(Version::built(built), Some(version), "{built}");
+            }
+        }
+        for other in ["", "1", "13", "13.7.8", "13.50", "13.5.", "13.5.x", "27.3.1.2.3"] {
+            assert_eq!(Version::declared(other), None, "{other}");
+            assert_eq!(Version::built(other), None, "{other}");
         }
     }
 

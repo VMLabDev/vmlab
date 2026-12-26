@@ -143,6 +143,7 @@ pub async fn build_template(
     // base that builds for an hour and then has no default to install its
     // variants under helps nobody.
     check_build_names(def, version_override)?;
+    check_macos(def, root, version_override)?;
     let order = plan_variants(def, only_variants)?;
     assets::check(def, root, only_variants.is_none(), &order).await?;
     if only_variants.is_some() {
@@ -236,6 +237,30 @@ fn check_build_names(def: &TemplateDef, pinned: Option<&str>) -> Result<()> {
     check_store_name(def, "version", &def.version)?;
     if let Some(version) = pinned {
         check_store_name(def, "version", version)?;
+    }
+    Ok(())
+}
+
+/// Refuse a macOS template that [`crate::config::validate`] refuses: the
+/// build reads its file without it, and would leave a block out without a
+/// word (TF1 of the design of phase macos-m1). A pinned version is one of
+/// the declared release.
+fn check_macos(def: &TemplateDef, root: &Path, pinned: Option<&str>) -> Result<()> {
+    use super::macos::Version;
+    let why = crate::config::validate::macos_template_refusals(def, root);
+    anyhow::ensure!(why.is_empty(), why.join("\n"));
+    if let (true, Some(pinned), Some(release)) = (
+        crate::config::model::is_macos_m1(def.board, def.profile.as_deref()),
+        pinned,
+        Version::declared(&def.version),
+    ) {
+        anyhow::ensure!(
+            Version::built(pinned) == Some(release),
+            "template \"{}\" is macOS {r}, and the version {pinned} does not name it: use {r}, or \
+             {r} with a number behind it (phase macos-m1, TB14)",
+            def.name,
+            r = release.name()
+        );
     }
     Ok(())
 }
@@ -2926,7 +2951,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         std::fs::create_dir_all(&work).unwrap();
         let (set, bodies) = macos::tests::made_up_restore_image(&root.join("restore.ipsw"));
         let def = def(r#"import <vmlab.wcl>
-            template "mac" { arch = "aarch64" version = "1" board = "j274" profile = "macos-m1"
+            template "mac" { arch = "aarch64" version = "13.5" board = "j274" profile = "macos-m1"
               disk = 3074MiB source "image" { path = "restore.ipsw" } }"#);
         let store = TemplateStore::new(tmp.path().join("templates"));
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
@@ -2955,7 +2980,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             &profiles,
             &log,
             super::BuildRun {
-                version: "1",
+                version: "13.5.0",
                 control: &control,
                 macos: Some(prepare),
             },
@@ -2965,7 +2990,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         assert_eq!(meta.agent_version.as_deref(), Some("made-up"));
         assert_eq!(meta.disk, Some(3074 << 20));
 
-        let installed = store.installed("aarch64", "mac", "1").unwrap().unwrap();
+        let installed = store.installed("aarch64", "mac", "13.5.0").unwrap().unwrap();
         assert!(installed.disk_path.exists());
         assert!(installed.dir.join(APPLE_DERIVED_FILE).exists());
         let sealed = BootSet::in_dir(&installed.dir);
@@ -3230,6 +3255,30 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         .await
         .expect_err("the build must be refused");
         format!("{err:#}")
+    }
+
+    /// TF1 of phase macos-m1: the build refuses the blocks that it would
+    /// leave out, and a pinned version of another release, before it looks
+    /// at the restore image.
+    #[tokio::test]
+    async fn a_macos_build_refuses_what_validation_refuses() {
+        let mac = |body: &str| {
+            def(&format!(
+                r#"import <vmlab.wcl>
+                template "mac" {{ arch = "aarch64" version = "13.5" board = "j274" profile = "macos-m1"
+                  source "image" {{ path = "restore.ipsw" }} {body} }}"#
+            ))
+        };
+        let nic = refused_build(&mac("nic { nat = true }"), None).await;
+        assert!(nic.contains("a `nic` has no use"), "{nic}");
+        let media = refused_build(&mac(r#"media "iso" { from = "m" }"#), None).await;
+        assert!(media.contains("no drive for media"), "{media}");
+        for pinned in ["27.3.1", "1"] {
+            let err = refused_build(&mac(""), Some(pinned)).await;
+            assert!(err.contains("is macOS 13.5"), "{err}");
+        }
+        let err = refused_build(&mac(""), Some("13.5.7")).await;
+        assert!(err.contains("restore.ipsw"), "{err}");
     }
 
     #[tokio::test]

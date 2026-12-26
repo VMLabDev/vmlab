@@ -2578,28 +2578,99 @@ fn macos_display_refusal(who: &str, display: &str) -> String {
     )
 }
 
+/// Why a template on the `macos-m1` profile cannot be built, for the build,
+/// which reads its file without [`validate`]: the rules of its board and
+/// those of macOS. Empty for every other template.
+pub(crate) fn macos_template_refusals(t: &TemplateDef, root: &Path) -> Vec<String> {
+    if t.profile.as_deref() != Some(crate::config::model::MACOS_M1_PROFILE) {
+        return Vec::new();
+    }
+    let board = t.board.map(|b| board_template_refusals(t, b, root));
+    let mut why = board.unwrap_or_default();
+    why.extend(macos_template_issues(t));
+    why
+}
+
+/// The names that macOS has for itself: its accounts without the leading
+/// `_` that no user of a template can have, the guest account, and the
+/// folder `/Users/Shared`, which the home of a `shared` would be.
+const MACOS_ACCOUNTS: [&str; 5] = ["root", "daemon", "nobody", "guest", "shared"];
+
+/// What is wrong with the one `login` of a macOS template, whose account the
+/// build makes (TB9 of `hv/docs/plans/phase-macos-m1/DESIGN.md`).
+fn macos_login_issues(login: &Login) -> Vec<String> {
+    let label = &login.label;
+    let mut why = Vec::new();
+    let user = login.user.as_str();
+    let plain = user.starts_with(|c: char| c.is_ascii_lowercase())
+        && user.len() <= 31
+        && user
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'));
+    if !plain {
+        why.push(format!(
+            "login \"{label}\": `user` is the short name of a macOS account — 1 to 31 characters, \
+             a lower-case letter first, then lower-case letters, digits, `_` or `-`"
+        ));
+    } else if MACOS_ACCOUNTS.contains(&user) {
+        why.push(format!(
+            "login \"{label}\": user = \"{user}\" is a name that macOS has for itself — choose \
+             another one"
+        ));
+    }
+    // The build types it into the login window. The words never hold it.
+    let typed = |c: char| !c.is_control() && crate::labd::display::keymap::char_keys(c).is_ok();
+    match login.password.as_deref() {
+        None => why.push(format!(
+            "login \"{label}\": a macOS account needs a `password`"
+        )),
+        Some(p) if !(1..=64).contains(&p.chars().count()) || !p.chars().all(typed) => {
+            why.push(format!(
+                "login \"{label}\": `password` must be 1 to 64 characters that a US keyboard has, \
+                 because the build types it into the login window"
+            ));
+        }
+        Some(_) => {}
+    }
+    why
+}
+
 /// What a template on the `macos-m1` profile declares that the build of
-/// macOS on the Apple M1 machine cannot do (phase macos-m1, A1, A2, A7):
-/// the profile without the board; on that machine an m1n1 Mach-O, a `gpu
-/// {}` (no build VM boots, so it is the VM's), a `display`, and every source but the user's restore image as a local file (or
-/// a local template made from one). vmlab downloads no Apple file (C2).
+/// macOS on the Apple M1 machine cannot do (phase macos-m1, A1, A2, A7 and
+/// "The finished template" of the design): the profile without the board;
+/// on that machine an m1n1 Mach-O, a `display`, a `variant`, a `version`
+/// that names no release, and every source but the user's restore image as a
+/// local file. vmlab downloads no Apple file (C2). A `login` and a
+/// `gpu { mode = "agx" }` go together, since macOS makes the account and
+/// logs it in at the screen, and without them no build VM boots, so a step
+/// or a `nic` would have no use.
 fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
     use crate::config::model::{MACOS_M1_PROFILE, is_macos_m1};
+    use crate::template::macos::Version;
     let name = &t.name;
     let mut why = Vec::new();
     if t.profile.as_deref() != Some(MACOS_M1_PROFILE) {
         return why;
     }
-    let layered = matches!(t.source, TemplateSource::Template { .. });
+    if matches!(t.source, TemplateSource::Template { .. }) {
+        // It inherits its board from its source, so this is said first.
+        why.push(crate::template::macos::layered_refusal(name));
+        return why;
+    }
     if !is_macos_m1(t.board, t.profile.as_deref()) {
-        // A layered build inherits its board from its source.
-        if !(layered && t.board.is_none()) {
-            why.push(format!(
-                "template \"{name}\": the profile \"{MACOS_M1_PROFILE}\" is macOS on the Apple M1 \
-                 machine — set board = \"j274\" (phase macos-m1, A1)"
-            ));
-            return why;
-        }
+        why.push(format!(
+            "template \"{name}\": the profile \"{MACOS_M1_PROFILE}\" is macOS on the Apple M1 \
+             machine — set board = \"j274\" (phase macos-m1, A1)"
+        ));
+        return why;
+    }
+    if Version::declared(&t.version).is_none() {
+        why.push(format!(
+            "template \"{name}\": version = \"{}\" names no macOS release that the build knows — \
+             set {}. The build adds a number of its own to it (phase macos-m1, TB14)",
+            t.version,
+            Version::template_names()
+        ));
     }
     if let Some(path) = &t.m1n1 {
         why.push(format!(
@@ -2608,25 +2679,63 @@ fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
             path.display()
         ));
     }
-    if t.gpu.is_some() || t.variants.iter().any(|v| v.gpu.is_some()) {
+    if !t.variants.is_empty() {
         why.push(format!(
-            "template \"{name}\": a macOS build composes the disk and boots no VM, so a `gpu {{}}` \
-             has no use in it, and a clone does not inherit one — remove it, and set \
-             `gpu {{ mode = \"agx\" }}` on the VM (phase macos-m1, A7)"
+            "template \"{name}\": a macOS template has no variants — remove each `variant` block \
+             (phase macos-m1, A7)"
         ));
     }
-    let displays = std::iter::once((String::new(), &t.display)).chain(
-        t.variants
-            .iter()
-            .map(|v| (format!(" variant \"{}\"", v.name), &v.display)),
-    );
-    for (variant, display) in displays {
-        if let Some(display) = display {
-            why.push(macos_display_refusal(
-                &format!("template \"{name}\"{variant}"),
-                display,
-            ));
+    match &t.gpu {
+        Some(gpu) if gpu.mode != GpuMode::Agx => why.push(format!(
+            "template \"{name}\": gpu mode = \"{}\" — macOS on the Apple M1 has the M1's own GPU \
+             and no other: set mode = \"agx\" (phase macos-m1, A7)",
+            gpu.mode.as_str()
+        )),
+        Some(_) if t.logins.is_empty() => why.push(format!(
+            "template \"{name}\": a `gpu {{}}` is for the login of the account that the build \
+             makes, and there is no `login` — add one, or remove the `gpu {{}}`. A clone does not \
+             inherit it: set `gpu {{ mode = \"agx\" }}` on the VM (phase macos-m1, TB1)"
+        )),
+        None if !t.logins.is_empty() => why.push(format!(
+            "template \"{name}\": a `login` makes the build boot macOS and log the account in at \
+             the screen, which needs the M1's GPU — add `gpu {{ mode = \"agx\" }}`, or remove the \
+             `login` (phase macos-m1, TB1)"
+        )),
+        _ => {}
+    }
+    match t.logins.as_slice() {
+        // Without a `login` no build VM boots, so nothing would run these.
+        [] => {
+            for (block, there) in [
+                ("provision", !t.provisions.is_empty()),
+                ("playbook", !t.playbooks.is_empty()),
+                ("nic", !t.nics.is_empty()),
+            ] {
+                if there {
+                    why.push(format!(
+                        "template \"{name}\": a macOS build without a `login` composes the disk and \
+                         boots no VM, so a `{block}` has no use in it — remove it, or add a \
+                         `login` and `gpu {{ mode = \"agx\" }}` (phase macos-m1, A7)"
+                    ));
+                }
+            }
         }
+        [login] => why.extend(
+            macos_login_issues(login)
+                .into_iter()
+                .map(|w| format!("template \"{name}\": {w} (phase macos-m1, TB9)")),
+        ),
+        several => why.push(format!(
+            "template \"{name}\": {} logins — a macOS build makes one account: keep one `login` \
+             (phase macos-m1, TB9)",
+            several.len()
+        )),
+    }
+    if let Some(display) = &t.display {
+        why.push(macos_display_refusal(
+            &format!("template \"{name}\""),
+            display,
+        ));
     }
     let image = crate::template::apple_assets::restore_image_path();
     match &t.source {
@@ -2636,15 +2745,39 @@ fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
              `just apple-assets::fetch` and name it by path, `source \"image\" {{ path = \
              \"{image}\" }}` (phase macos-m1, C2)"
         )),
-        // A layered build takes a local store reference only, which the
-        // schema says.
-        TemplateSource::Template { .. } => {}
         _ => why.push(format!(
             "template \"{name}\": a macOS build starts from the user's restore image — \
              `source \"image\" {{ path = \"{image}\" }}` (phase macos-m1, A2)"
         )),
     }
     why
+}
+
+/// The warning of each VM of `vms` that clones a macOS template with a user
+/// and has no `gpu {}` (TB2 of the design of phase macos-m1). A clone does
+/// not inherit the block of the template. It is no refusal: such a VM runs
+/// and its agent answers (`reports/card-3050.md`).
+pub(crate) fn macos_gpu_warnings<'a>(
+    vms: impl Iterator<Item = &'a Vm>,
+    ctx: &dyn ValidationContext,
+) -> Vec<String> {
+    vms.filter(|vm| vm.gpu.is_none())
+        .filter_map(|vm| {
+            let layer = TemplateLayer::of(vm, ctx);
+            let meta = layer.meta()?;
+            let profile = effective_profile_name(vm, Some(meta));
+            let macos =
+                crate::config::model::is_macos_m1(vm.board.or(meta.board), profile.as_deref());
+            (macos && !meta.logins.is_empty()).then(|| {
+                format!(
+                    "vm \"{}\": its template has a user, and without the M1's GPU macOS shows no \
+                     login window: its window server ends and starts again about every 36 s. Add \
+                     `gpu {{ mode = \"agx\" }}` to the VM",
+                    vm.name
+                )
+            })
+        })
+        .collect()
 }
 
 /// A template's `m1n1` without `board = "j274"`: the boot file of the M1
@@ -7018,8 +7151,8 @@ lab "l" { vm "other" { template = "x86_64/t"
     }
 
     /// Phase macos-m1, A1, A2, A7, C2: a template on the `macos-m1` profile
-    /// starts from the user's restore image by path. A URL, a blank disk,
-    /// an m1n1 and a `gpu {}` are refused by name; the
+    /// starts from the user's restore image by path. A URL, a blank disk
+    /// and an m1n1 are refused by name; the
     /// profile needs the board; and the asahi rules of a j274 build (the
     /// m1n1 it needs) do not apply.
     #[test]
@@ -7047,12 +7180,6 @@ lab "l" { vm "other" { template = "x86_64/t"
         let es = mac(&format!(r#"m1n1 = "{}""#, m1n1.display()), &image);
         assert!(
             es.iter().any(|e| e.contains("not an m1n1 Mach-O")),
-            "{es:#?}"
-        );
-        let es = mac("", &format!(r#"{image} gpu {{ mode = "agx" }}"#));
-        assert!(
-            es.iter()
-                .any(|e| e.contains("boots no VM") && e.contains("on the VM")),
             "{es:#?}"
         );
         let es = mac(r#"display = "virtio-vga""#, &image);
@@ -7084,6 +7211,173 @@ lab "l" { vm "other" { template = "x86_64/t"
             es.iter().any(|e| e.contains("set board = \"j274\"")),
             "{es:#?}"
         );
+    }
+
+    /// TS1 of phase macos-m1 (A7, TB1, TB9, TB14): what the template file of
+    /// macOS may say, one row for each refusal with its words. The build
+    /// refuses with the same words, since it reads its file without the
+    /// validator. A refused password is in no message.
+    #[test]
+    fn a_macos_m1_template_is_refused_by_name_for_each_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["restore.ipsw", "p.ws"] {
+            std::fs::write(dir.path().join(file), b"").unwrap();
+        }
+        let image = r#"source "image" { path = "restore.ipsw" }"#;
+        let gpu = r#"gpu { mode = "agx" }"#;
+        let login = r#"login "user" { user = "lab" password = "vmlab123!" }"#;
+        let errs = |version: &str, body: &str| -> Vec<String> {
+            let src = format!(
+                r#"import <vmlab.wcl>
+                template "macos" {{ version = "{version}" arch = "aarch64" board = "j274" profile = "macos-m1" {body} }}
+                lab "l" {{ }}"#
+            );
+            let mut file = lab(&src);
+            file.root = dir.path().to_path_buf();
+            let said: Vec<String> = validate(&file, &HvHost::kvm())
+                .into_iter()
+                .map(|i| i.message)
+                .collect();
+            for why in macos_template_refusals(&file.templates[0], &file.root) {
+                assert!(said.contains(&why), "only the build says: {why}");
+            }
+            said
+        };
+        for (version, body) in [
+            ("13.5", image.to_string()),
+            ("27.3.1", image.to_string()),
+            ("27.3.1", format!("{image} {login} {gpu}")),
+            (
+                "13.5",
+                format!(r#"{image} {login} {gpu} provision "p.ws" {{ }} nic {{ nat = true }}"#),
+            ),
+        ] {
+            let es = errs(version, &body);
+            assert!(es.is_empty(), "{version} {body}: {es:#?}");
+        }
+
+        let user = |user: &str, password: &str| {
+            format!(r#"{image} {gpu} login "u" {{ user = "{user}" password = "{password}" }}"#)
+        };
+        let secret = "sécret";
+        let mut rows: Vec<(&str, String, Vec<&str>)> = vec![
+            ("13.7.8", image.into(), vec!["version = \"13.7.8\"", "13.5 or 27.3.1"]),
+            ("13.5.2", image.into(), vec!["version = \"13.5.2\"", "13.5 or 27.3.1"]),
+            ("27.3.1.2", image.into(), vec!["version = \"27.3.1.2\""]),
+            ("1", image.into(), vec!["version = \"1\"", "TB14"]),
+            ("13.5", format!("{image} {login}"), vec!["add `gpu { mode = \"agx\" }`"]),
+            ("13.5", format!("{image} {gpu}"), vec!["there is no `login`"]),
+            (
+                "13.5",
+                format!(r#"{image} {login} gpu {{ mode = "vulkan" }}"#),
+                vec!["gpu mode = \"vulkan\"", "set mode = \"agx\""],
+            ),
+            (
+                "13.5",
+                format!(r#"{image} {gpu} {login} login "b" {{ user = "b" password = "b" }}"#),
+                vec!["2 logins", "keep one `login`"],
+            ),
+            (
+                "13.5",
+                format!(r#"{image} provision "p.ws" {{ }}"#),
+                vec!["a `provision` has no use"],
+            ),
+            (
+                "13.5",
+                format!(r#"{image} playbook "." {{ play = "p" }}"#),
+                vec!["a `playbook` has no use"],
+            ),
+            (
+                "13.5",
+                format!("{image} nic {{ nat = true }}"),
+                vec!["a `nic` has no use"],
+            ),
+            (
+                "13.5",
+                format!(r#"{image} variant "v" {{ }}"#),
+                vec!["has no variants"],
+            ),
+            (
+                "13.5",
+                r#"source "template" { from = "aarch64/t" }"#.into(),
+                vec!["not built on another template"],
+            ),
+            (
+                "13.5",
+                format!(r#"{image} {gpu} login "u" {{ user = "lab" }}"#),
+                vec!["login \"u\"", "needs a `password`"],
+            ),
+        ];
+        for name in ["root", "daemon", "nobody", "guest", "shared"] {
+            rows.push(("13.5", user(name, "x"), vec!["a name that macOS has"]));
+        }
+        let long = "a".repeat(32);
+        for name in ["Lab", "1ab", "_www", "a b", "a.b", long.as_str()] {
+            rows.push(("13.5", user(name, "x"), vec!["short name of a macOS account"]));
+        }
+        let many = "p".repeat(65);
+        for password in ["", secret, "a\\tb", many.as_str()] {
+            rows.push(("13.5", user("lab", password), vec!["1 to 64 characters"]));
+        }
+        for (version, body, wants) in rows {
+            let es = errs(version, &body);
+            for want in wants {
+                assert!(es.iter().any(|e| e.contains(want)), "{want}: {es:#?}");
+            }
+            assert!(es.iter().all(|e| !e.contains(secret) && !e.contains(&many)));
+        }
+        let limits = [("a", "p"), (&long[1..], &many[1..])];
+        for (name, password) in limits {
+            let es = errs("13.5", &user(name, password));
+            assert!(es.is_empty(), "{es:#?}");
+        }
+    }
+
+    /// TB2 of phase macos-m1: a VM without a `gpu {}` on a macOS template
+    /// with a `login` gets one warning with the line to add, and no refusal.
+    #[test]
+    fn a_clone_of_a_macos_template_with_a_user_is_warned_without_a_gpu() {
+        struct Host(Vec<Login>);
+        impl ValidationContext for Host {
+            fn template_meta(&self, a: &str, n: &str, v: Option<&str>) -> Option<TemplateMeta> {
+                let mut meta = HvHost::kvm().template_meta(a, n, v)?;
+                meta.board = Some(crate::config::model::Board::J274);
+                meta.profile = Some("macos-m1".into());
+                meta.logins = self.0.clone();
+                Some(meta)
+            }
+            fn profile(&self, name: &str) -> Option<Profile> {
+                HvHost::kvm().profile(name)
+            }
+            fn check_container_hardware(&self, _: &Container) -> Result<(), String> {
+                Ok(())
+            }
+            fn check_script(&self, _: &Path, _: ScriptEntry) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let user = lab(
+            r#"import <vmlab.wcl>
+            lab "l" { vm "a" { template = "x86_64/t" login "u" { user = "lab" password = "p" } } }"#,
+        );
+        let user = user.lab.vms[0].logins.clone();
+        let warned = |logins: &[Login], gpu: &str| {
+            let file = lab(&format!(
+                r#"import <vmlab.wcl>
+                lab "l" {{ vm "mac" {{ template = "aarch64/macos" arch = "aarch64" {gpu} }} }}"#
+            ));
+            let host = Host(logins.to_vec());
+            let es = validate(&file, &host);
+            assert!(es.is_empty(), "{es:#?}");
+            macos_gpu_warnings(file.lab.vms.iter(), &host)
+        };
+        let said = warned(&user, "");
+        assert_eq!(said.len(), 1, "{said:#?}");
+        for want in ["vm \"mac\"", "Add `gpu { mode = \"agx\" }`"] {
+            assert!(said[0].contains(want), "{want}: {said:#?}");
+        }
+        assert!(warned(&user, r#"gpu { mode = "agx" }"#).is_empty());
+        assert!(warned(&[], "").is_empty());
     }
 
     /// A microphone with no sound card is refused (hv-audio D7).
