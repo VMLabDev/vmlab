@@ -273,9 +273,12 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// A file of a made-up build manifest: its key, path and digest.
+    type MadeUpFile<'a> = (&'a str, &'a str, Vec<u8>);
+
     /// A made-up build manifest: each identity by its device class and its
-    /// files, a key with a path and a digest.
-    pub(crate) fn made_up(identities: &[(&str, Vec<(&str, &str, Vec<u8>)>)]) -> String {
+    /// files.
+    pub(crate) fn made_up(identities: &[(&str, Vec<MadeUpFile>)]) -> String {
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD \
              PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist \
