@@ -225,6 +225,7 @@ pub(crate) fn container(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -917,6 +918,7 @@ pub(crate) fn vm(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1177,6 +1179,7 @@ fn virt(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1388,6 +1391,7 @@ fn riscv_virt(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
+        apple_dcp_interface: None,
     })
 }
 
@@ -1645,6 +1649,8 @@ fn board_machine(
     // macOS alone: a secret of the user's, which the launch hands over
     // through the private pipe (`MachineDescription::has_secrets`).
     let apple_pmp_clpc_name = macos.then(|| paths.apple_pmp_clpc_name.clone()).flatten();
+    // The value that the display driver of 27.3.1 asks for (card #3267).
+    let apple_dcp_interface = macos.then(|| paths.apple_dcp_interface.clone()).flatten();
     // Card #3019: with the GPU, Apple's display driver runs, and it needs
     // the two lists of the display coprocessor. Without it the machine is
     // the one it was: the boot framebuffer with the kernel's console.
@@ -1729,6 +1735,7 @@ fn board_machine(
         apple_usb2_phy_gate: false,
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name,
+        apple_dcp_interface,
     })
 }
 
@@ -2599,19 +2606,28 @@ mod tests {
         // not hold it. "ZZZ" is a placeholder of ours, not the real name.
         let named = VmPaths {
             apple_pmp_clpc_name: Some(vmlab_hv_proto::machine::ApplePmpName::new("ZZZ")),
+            // Card #3267: so does the value of the display firmware.
+            apple_dcp_interface: Some(vmlab_hv_proto::machine::AppleDcpInterface::new("12345678")),
             ..paths.clone()
         };
         assert!(!format!("{named:?}").contains("ZZZ"));
+        assert!(!format!("{named:?}").contains("12345678"));
         let d = vm("l", &r, &named, QemuAccel::Tcg, &roms()).unwrap();
         assert_eq!(
             d.apple_pmp_clpc_name.as_ref().map(|n| n.expose()),
             Some("ZZZ")
         );
+        assert_eq!(d.apple_dcp_interface, named.apple_dcp_interface);
         assert!(d.has_secrets());
         assert!(
             !serde_json::to_string(&d.redacted())
                 .unwrap()
                 .contains("ZZZ")
+        );
+        assert!(
+            !serde_json::to_string(&d.redacted())
+                .unwrap()
+                .contains("12345678")
         );
 
         let both = VmPaths {

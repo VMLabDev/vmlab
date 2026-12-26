@@ -305,7 +305,7 @@ pub struct FakeHypervisor {
     launched_cdroms: std::sync::Mutex<Vec<Vec<PathBuf>>>,
     launched_floppies: std::sync::Mutex<Vec<Option<PathBuf>>>,
     launched_boot_logos: std::sync::Mutex<Vec<(Option<PathBuf>, Option<PathBuf>)>>,
-    launched_clpc_names: std::sync::Mutex<Vec<Option<vmlab_hv_proto::machine::ApplePmpName>>>,
+    launched_apple_values: std::sync::Mutex<Vec<AppleValues>>,
     /// What happened to every machine's hot-plugged devices and to the
     /// machine itself, in order: `attach <id>`, `detach <id>`, `kill`.
     journal: Journal,
@@ -322,6 +322,11 @@ pub struct FakeHypervisor {
 type SavedSnapshots = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
 
 /// The ordered record a test reads through [`FakeHypervisor::journal`].
+/// The PMP device name and the value of the display firmware of one launch.
+pub type AppleValues = (
+    Option<vmlab_hv_proto::machine::ApplePmpName>,
+    Option<vmlab_hv_proto::machine::AppleDcpInterface>,
+);
 type Journal = Arc<std::sync::Mutex<Vec<String>>>;
 
 impl FakeHypervisor {
@@ -336,7 +341,7 @@ impl FakeHypervisor {
             launched_cdroms: std::sync::Mutex::new(Vec::new()),
             launched_floppies: std::sync::Mutex::new(Vec::new()),
             launched_boot_logos: std::sync::Mutex::new(Vec::new()),
-            launched_clpc_names: std::sync::Mutex::new(Vec::new()),
+            launched_apple_values: std::sync::Mutex::new(Vec::new()),
             journal: Journal::default(),
             cpu_log: Journal::default(),
             saved: Default::default(),
@@ -370,9 +375,9 @@ impl FakeHypervisor {
             .clone()
     }
 
-    /// The PMP device name for macOS's CLPC of each VM launch so far.
-    pub fn launched_clpc_names(&self) -> Vec<Option<vmlab_hv_proto::machine::ApplePmpName>> {
-        self.launched_clpc_names
+    /// Apple's values in the host config that each VM launch so far got.
+    pub fn launched_apple_values(&self) -> Vec<AppleValues> {
+        self.launched_apple_values
             .lock()
             .expect("fake launch lock")
             .clone()
@@ -500,10 +505,13 @@ impl Hypervisor for FakeHypervisor {
                 .lock()
                 .expect("fake launch lock")
                 .push((paths.bootsplash.clone(), paths.boot_logo.clone()));
-            self.launched_clpc_names
+            self.launched_apple_values
                 .lock()
                 .expect("fake launch lock")
-                .push(paths.apple_pmp_clpc_name.clone());
+                .push((
+                    paths.apple_pmp_clpc_name.clone(),
+                    paths.apple_dcp_interface.clone(),
+                ));
         }
         let run = self.next_run();
         if let Some(hold) = &self.script.start_hold {

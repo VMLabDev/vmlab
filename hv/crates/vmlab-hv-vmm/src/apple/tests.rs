@@ -5431,6 +5431,63 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
     }
 }
 
+/// Card #3267: the release of the boot set chooses the interface of the display
+/// coprocessors. 13.5 needs no value, 27.3.1 has a display with the value alone,
+/// and an unknown release is refused by its name. The number is a placeholder
+/// of ours, not the real value, which vmlab never ships.
+#[test]
+fn the_release_of_the_boot_set_chooses_the_interface_of_the_display() {
+    use vmlab_hv_proto::machine::{AppleDcpInterface, AppleMonitors};
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    let boot = |release: Option<&str>, monitors: bool| Boot::AppleKernelCollection {
+        kernelcache: "kernelcache".into(),
+        trust_cache: "trustcache".into(),
+        sep_firmware: "sep".into(),
+        device_tree: None,
+        stop_at_unknown: false,
+        root_ramdisk: None,
+        monitors: monitors.then(|| AppleMonitors {
+            sptm: "sptm".into(),
+            txm: "txm".into(),
+        }),
+        release: release.map(str::to_owned),
+        cmdline: String::new(),
+    };
+    let chosen = |desc: &MachineDescription| {
+        dcp_interface(desc)
+            .map(|chosen| chosen.map(|(table, value)| (table.version, value)))
+            .map_err(|error| error.to_string())
+    };
+    // A boot by m1n1 names no release.
+    assert_eq!(chosen(&desc), Ok(Some(("13.5", 0))));
+    for value in [None, Some(AppleDcpInterface::new("0x12345678"))] {
+        desc.apple_dcp_interface = value.clone();
+        for release in [None, Some("13.5"), Some("13.7.8")] {
+            desc.boot = boot(release, false);
+            assert_eq!(chosen(&desc), Ok(Some(("13.5", 0))), "{release:?}");
+        }
+        desc.boot = boot(None, true);
+        assert_eq!(chosen(&desc), Ok(None), "a release that nobody named");
+        desc.boot = boot(Some("27.3.1"), true);
+        assert_eq!(chosen(&desc), Ok(value.map(|_| ("27.3.1", 0x1234_5678))));
+        desc.boot = boot(Some("99.1"), true);
+        let error = chosen(&desc).unwrap_err();
+        assert!(error.contains("macOS 99.1"), "{error}");
+        for (release, monitors) in [("27.3.1", false), ("13.5", true)] {
+            desc.boot = boot(Some(release), monitors);
+            let error = chosen(&desc).unwrap_err();
+            assert!(error.contains("another release"), "{error}");
+        }
+    }
+    desc.apple_dcp_interface = Some(AppleDcpInterface::new("not hex"));
+    let error = chosen(&desc).unwrap_err();
+    assert!(
+        error.contains("apple_dcp_interface is set") && !error.contains("not hex"),
+        "{error}"
+    );
+}
+
 /// Card #3104, stop G660: the storage driver of macOS publishes the
 /// namespace of the panic log only when identify has its type, which the
 /// property `namespaces` of the user's tree gives. The numbers here are
