@@ -506,6 +506,14 @@ impl LabNetwork {
                 // tells the supervisor which of its NICs sit there so the
                 // shared DNS can name them (§9.2).
                 seg.global_members = global_members(lab, &seg.name, macs_by_vm);
+                super::netservices::install_global_rules(
+                    &seg.switch,
+                    gateway_mac("__global", &seg.global_name),
+                    lab.sinkholes
+                        .iter()
+                        .chain(seg.config.iter().flat_map(|c| c.sinkholes.iter())),
+                    seg.config.as_ref().map_or(&[], |c| &c.block_rules),
+                );
                 continue;
             }
             let gw_mac = gateway_mac(&lab.name, &seg.name);
@@ -1208,6 +1216,140 @@ lab "l" {
         assert!(e.contains("\"g\" is global"), "{e}");
         let e = net.set_route("a", "nope", true).unwrap_err();
         assert!(e.contains("\"nope\""), "{e}");
+    }
+
+    /// A lab's `sinkhole` and `block` rules hold on a global segment (§9.9),
+    /// which another daemon serves: the lab's own switch answers, and the
+    /// refused query or packet never reaches the trunk.
+    #[tokio::test]
+    async fn sinkholes_and_blocks_hold_on_a_global_segment() {
+        use crate::net::dns::{RCODE_NXDOMAIN, encode_qname};
+        use crate::net::frame::{
+            ETHERTYPE_IPV4, EthView, IPPROTO_TCP, IPPROTO_UDP, Ipv4View, TCP_RST, TCP_SYN,
+            TcpFields, TcpView, UdpView, eth_build, ipv4_build, tcp_build, udp_build,
+        };
+        use crate::net::switch::{ChannelPort, PortClass};
+
+        async fn next(port: &mut ChannelPort) -> bytes::Bytes {
+            tokio::time::timeout(std::time::Duration::from_secs(5), port.rx.recv())
+                .await
+                .expect("a frame")
+                .unwrap()
+        }
+        fn question(name: &str) -> Vec<u8> {
+            let mut q = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+            q.extend_from_slice(&encode_qname(name));
+            q.extend_from_slice(&[0, 1, 0, 1]);
+            q
+        }
+
+        let l = lab(r#"import <vmlab.wcl>
+lab "l" {
+  sinkhole { pattern = "lab.example" }
+  segment "wan" {
+    global = true
+    subnet = "10.60.9.0/24"
+    sinkhole { pattern = "*.seg.example" }
+    block { cidr = "198.51.100.0/24" }
+  }
+  vm "x" { template = "x86_64/t" nic { segment = "wan" } }
+}"#);
+        let mut net = build(&l).unwrap();
+        net.wire_gateways(
+            &l,
+            &HashMap::new(),
+            &crate::config::host::HostConfig::default(),
+        );
+        let switch = &net.segments["wan"].switch;
+        let mut guest = switch.add_channel_port(PortClass::Guest { isolated: false });
+        // Stands for the trunk to whoever serves the segment.
+        let mut trunk = switch.add_channel_port(PortClass::Service);
+
+        let guest_mac = MacAddr([2, 0, 0, 0, 0, 1]);
+        let guest_ip = Ipv4Addr::new(10, 60, 9, 20);
+        let gw_ip = Ipv4Addr::new(10, 60, 9, 1);
+        let gw_mac = gateway_mac("__global", "wan");
+        let udp_frame = |up: bool, payload: &[u8]| {
+            let (src, dst, sport, dport) = if up {
+                (guest_ip, gw_ip, 4000, 53)
+            } else {
+                (gw_ip, guest_ip, 53, 4000)
+            };
+            let udp = udp_build(src, dst, sport, dport, payload).unwrap();
+            let ip = ipv4_build(src, dst, IPPROTO_UDP, 64, &udp, 1).unwrap();
+            let (to, from) = if up {
+                (gw_mac, guest_mac)
+            } else {
+                (guest_mac, gw_mac)
+            };
+            bytes::Bytes::from(eth_build(to, from, ETHERTYPE_IPV4, &ip))
+        };
+        let rcode = |frame: &[u8]| {
+            let eth = EthView::parse(frame).unwrap();
+            let ip = Ipv4View::parse(eth.payload()).unwrap();
+            let udp = UdpView::parse(ip.payload()).unwrap();
+            assert_eq!((ip.src(), udp.dst_port()), (gw_ip, 4000));
+            udp.payload()[3] & 0x0F
+        };
+
+        // The lab's rule and the segment's own both refuse at once.
+        for name in ["lab.example", "a.seg.example"] {
+            guest.tx.send(udp_frame(true, &question(name))).await.unwrap();
+            assert_eq!(rcode(&next(&mut guest).await), RCODE_NXDOMAIN, "{name}");
+        }
+
+        // So does the block rule, with a reset.
+        let blocked = Ipv4Addr::new(198, 51, 100, 7);
+        let tcp = |dst| {
+            let syn = tcp_build(
+                guest_ip,
+                dst,
+                TcpFields {
+                    src_port: 4001,
+                    dst_port: 443,
+                    seq: 1,
+                    ack: 0,
+                    flags: TCP_SYN,
+                    window: 1000,
+                    options: &[],
+                },
+                &[],
+            )
+            .unwrap();
+            let ip = ipv4_build(guest_ip, dst, IPPROTO_TCP, 64, &syn, 2).unwrap();
+            bytes::Bytes::from(eth_build(gw_mac, guest_mac, ETHERTYPE_IPV4, &ip))
+        };
+        guest.tx.send(tcp(blocked)).await.unwrap();
+        let reset = next(&mut guest).await;
+        let ip = Ipv4View::parse(EthView::parse(&reset).unwrap().payload()).unwrap();
+        assert_eq!(ip.src(), blocked);
+        assert_ne!(TcpView::parse(ip.payload()).unwrap().flags() & TCP_RST, 0);
+
+        // What no rule holds crosses, and it is the first the trunk sees:
+        // the bare name beside a `*.` pattern, and another address.
+        for frame in [
+            udp_frame(true, &question("seg.example")),
+            tcp(Ipv4Addr::new(203, 0, 113, 7)),
+        ] {
+            guest.tx.send(frame.clone()).await.unwrap();
+            assert_eq!(next(&mut trunk).await, frame);
+        }
+
+        // An alias that leads into a sinkhole is refused on the way back; an
+        // answer that does not is untouched.
+        let answer = |target: &str| {
+            let mut a = question("free.example");
+            (a[2], a[3], a[7]) = (0x81, 0x80, 1);
+            let target = encode_qname(target);
+            a.extend_from_slice(&[0xC0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, target.len() as u8]);
+            a.extend_from_slice(&target);
+            udp_frame(false, &a)
+        };
+        trunk.tx.send(answer("b.seg.example")).await.unwrap();
+        assert_eq!(rcode(&next(&mut guest).await), RCODE_NXDOMAIN);
+        let free = answer("other.example");
+        trunk.tx.send(free.clone()).await.unwrap();
+        assert_eq!(next(&mut guest).await, free);
     }
 
     #[test]
