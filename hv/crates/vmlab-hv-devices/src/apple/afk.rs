@@ -176,7 +176,9 @@ pub const TYPE_NOTIFY_ACK: u32 = 8;
 /// each has one answer. The kernel sends `POWER_SLEEP` to an endpoint
 /// of a DCP that no client holds, about a minute after its start, and holds
 /// the DCP driver until `POWER_SLEEP_ACK` comes. `POWER_WAKE` takes the
-/// endpoint up again and has its own answer.
+/// endpoint up again and has its own answer. The two answers are values
+/// with which the kernel goes on (mark TR). No boot shows what a real DCP
+/// sends.
 pub const POWER_SLEEP: u32 = 2;
 pub const POWER_SLEEP_ACK: u32 = 3;
 pub const POWER_WAKE: u32 = 4;

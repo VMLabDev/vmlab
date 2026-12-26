@@ -16,7 +16,8 @@
 //! `hwmon-mini.dtsi` and `hwmon-fan.dtsi` (the sensors of the Mac mini and
 //! their types). Read for facts, nothing copied.
 //!
-//! The keys are those that Linux reads and writes and no more (D7, X2):
+//! The keys are those that Linux reads and writes (D7, X2), and three more
+//! that Linux does not use, for macOS 27.3.1 (the second table):
 //!
 //! | Key | Type | Size | What |
 //! |---|---|---|---|
@@ -28,12 +29,9 @@
 //! | `F0Ac`, `F0Mn`, `F0Mx`, `F0Tg` | `flt ` | 4 | The fan: its speed, minimum, maximum and target. |
 //! | `F0Md` | `ui8 ` | 1 | The fan's mode. |
 //! | `zVML` | `ui8 ` | 1 | vmlab-hv's own last key, after the GPIOs: the GPIO driver walks the keys by index past `gP0f` until one sorts after `gPff`, and fails its probe at an index the SMC lacks. A real SMC has many keys after its GPIOs. |
-//! | `aDC#` | `ui32` | 4 | The count of measuring channels, little-endian: 1. |
-//! | `aDC?` | `ui32` | 4 | The description of a channel: a message that writes the channel's number and reads the number of the key that holds its value. |
-//! | `TP8d` | `ioft` | 8 | The value of channel 0, a temperature of the PMU. |
 //! | `PSTR`, `PDTR`, `PMVR`, `TH0x`, `VD0R`, `ID0R`, `TW0P` | `flt ` | 4 | The sensors of the Mac mini. |
 //!
-//! Marks: E by Linux for each key above (the RTC, the reboot driver, the
+//! Marks: E by Linux for each key of this table (the RTC, the reboot driver, the
 //! GPIO driver's probe and the sensors of the hwmon driver). D: the type
 //! codes of `CLKM`, `MBSE` and the GPIOs, the values of the sensors, the
 //! GPIOs' count and state, the name of `zVML`, the error code of a refused message (0x84,
@@ -55,15 +53,22 @@
 //! interrupt enable (command 4): the SMC acts on none of them, each is
 //! refused with a warning (KX1's third answer).
 //!
-//! **Under the 27.3.1 kernel of macOS** (G1863, card #3408): the client
-//! reads `aDC#`, asks `aDC?` for each channel below that count, asks for
-//! the info of the key that the answer names, makes a sensor of it and
-//! reads its value again and again.
-//! The clock service of that release does not start without the
-//! sensor of `TP8d`, and the window server waits for that service. A real
-//! SMC has more channels: this one has the channel that the guest needs.
-//! The type `ioft` is one of the two types of a sensor that Linux's hwmon
-//! driver knows. The value is vmlab-hv's own (mark D).
+//! **Under the 27.3.1 kernel of macOS** (G1863, card #3408) the SMC has
+//! three more keys. None of them comes from Linux:
+//!
+//! | `aDC#` | `ui32` | 4 | The count of measuring channels, little-endian: 1. |
+//! | `aDC?` | `ui32` | 4 | The description of a channel: a message that writes the channel's number and reads the number of the key that holds its value. |
+//! | `TP8d` | `ioft` | 8 | The value of channel 0, a temperature of the PMU. |
+//!
+//! Marks of these three. TR, a boot of that kernel on this model: the
+//! client reads `aDC#`, asks `aDC?` for channel 0, asks for the info of the
+//! key that our answer names, and then reads that key again and again.
+//! With these answers the clock service of that release starts, and the
+//! window server, which waits for it, goes on. D: that there is one
+//! channel, and the value of `TP8d`. The guest asks for `TP8d` because our
+//! answer names it: the boot shows that the guest goes on with this name,
+//! and not that a real SMC gives it to channel 0. The type `ioft` is one of
+//! the two types of a sensor that Linux's hwmon driver knows.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
