@@ -407,7 +407,7 @@ enum Index {
 /// A `load` or `store` of the elements of `mask`, of `size` bytes, with the
 /// registers from half `value` and the 64-bit base at half `base`.
 fn access(store: bool, size: u64, mask: u8, value: u8, base: u8, index: Index) -> [u8; 8] {
-    let mut bytes = store_of(size);
+    let mut bytes = if size == 4 { STORE } else { store_of(size) };
     if !store {
         bytes[0] &= !0x40;
     }
