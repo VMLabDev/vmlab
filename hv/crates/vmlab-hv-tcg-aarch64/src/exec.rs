@@ -6640,7 +6640,7 @@ pub struct Cpu<M> {
     pub gxf_exits: u64,
     pub gxf_flushes: u64,
     /// The `wkdmc` and `wkdmd` that ran to their end since the CPU was made
-    /// (card #3485), and those of them that gave no page.
+    /// (card #3485), and those of them that gave neither data nor a page.
     pub pages_compressed: u64,
     pub pages_expanded: u64,
     pub pages_refused: u64,
@@ -7826,7 +7826,7 @@ impl<M: Memory> Cpu<M> {
     /// written, and nothing is written before every page of the destination
     /// is found to take it: a call that faults can run again.
     fn page_compression(&mut self, form: crate::wkdm::Form) -> Result<Result<(), Exception>, Stop> {
-        use crate::wkdm::{self, Form, PAGE};
+        use crate::wkdm::{self, Form, PAGE, Packed};
         let register = |n: u8| match n {
             31 => 0,
             n => self.state.x(n.into()),
@@ -7839,10 +7839,10 @@ impl<M: Memory> Cpu<M> {
             Form::Compress { from, to } => {
                 let (page, data) = (page_of(register(from)), data_of(register(to)));
                 let mut done = self.copy_in(page, &mut source);
-                let mut packed = None;
+                let mut packed = Packed::Wrong;
                 if done.is_ok() {
                     packed = wkdm::compress(&source, &mut out);
-                    done = self.copy_out(data, &out[..packed.unwrap_or(0)]);
+                    done = self.copy_out(data, &out[..packed.bytes()]);
                 }
                 (packed, from, done)
             }
@@ -7851,18 +7851,18 @@ impl<M: Memory> Cpu<M> {
                 // The header says how much more there is to read.
                 let fixed = wkdm::FIXED_BYTES;
                 let mut done = self.copy_in(data, &mut source[..fixed]);
-                let mut packed = None;
+                let mut packed = Packed::Wrong;
                 if done.is_ok()
                     && let Some(length) = wkdm::length(&source)
                 {
                     let rest = &mut source[fixed..length];
                     done = self.copy_in(data.wrapping_add(fixed as u64), rest);
-                    if done.is_ok() {
-                        packed = wkdm::expand(&source, &mut out);
+                    if done.is_ok()
+                        && let Some(length) = wkdm::expand(&source, &mut out)
+                    {
+                        packed = Packed::Data(length);
+                        done = self.copy_out(page, &out);
                     }
-                }
-                if done.is_ok() && packed.is_some() {
-                    done = self.copy_out(page, &out);
                 }
                 (packed, from, done)
             }
@@ -7881,9 +7881,9 @@ impl<M: Memory> Cpu<M> {
             Form::Compress { .. } => self.pages_compressed += 1,
             Form::Expand { .. } => self.pages_expanded += 1,
         }
-        self.pages_refused += u64::from(result.is_none());
+        self.pages_refused += u64::from(matches!(result, Packed::Full | Packed::Wrong));
         if from != 31 {
-            self.state.set_x(from.into(), wkdm::status(result));
+            self.state.set_x(from.into(), result.status());
         }
         Ok(Ok(()))
     }

@@ -19,6 +19,10 @@
 //!   Then the new words. Then the places of the tags 1 and 3, four bits
 //!   each. Then the lower ten bits of the words of tag 1, three in a word.
 //!   In a word of tags or of places the entry `i` is in the byte `i % 4`.
+//!   Zeros fill the last block of 64 bytes.
+//! - **The result in rS** ([`Packed::status`]). Bits 7 to 0: the size in
+//!   blocks of 64 bytes, less one. Bit 8: every word of the page has one
+//!   value, and there is no data. From bit 12 on: the code of an error.
 //!
 //! Sources read:
 //! - W1: the Asahi page "Apple Proprietary Instructions": the words, the
@@ -28,12 +32,20 @@
 //!   the form of the data and the table of places, no code taken). They
 //!   have the method in software for a page of 16 KiB.
 //!
-//! Marks: D (ours, no source). That the instructions use the form of the
-//! software is D, and so are the size of the page, the results in rS, and
-//! that both are undefined at EL0. The software has a second form for a page
-//! that is mostly zero, and an answer without data for a page of one value.
-//! They are not here: `wkdmd` is given no length, and the second form does
-//! not say where it ends.
+//! - TR: one boot of macOS 13.5 (card #3485, start 3) with a result that was
+//!   the length in bytes. The kernel put the next page behind the last one,
+//!   (bits 7 to 0, plus 1) times 64 bytes on, at once behind it when bit 8
+//!   was set, and stopped with the code of the bits from 12 on.
+//!
+//! Marks: D (ours, no source). That bit 8 stands for a page of one value is
+//! inferred from the kernel's published `vm_compressor.c`, where such a page
+//! alone takes no space. That the instructions use the form of the software
+//! is D, and so are the size of the page, the result of `wkdmd`, the number
+//! of the code, and that both are undefined at EL0. A page that does not get
+//! smaller says 256 blocks and has no data: the same source keeps a page
+//! whose size is not below that of a page as it is. The software has a second
+//! form for a page that is mostly zero. It is not here: `wkdmd` is given no
+//! length, and that form does not say where it ends.
 
 // The path is spelled out for the fuzz target, which compiles this file by
 // its path, where a module's children are looked up beside the file.
@@ -102,11 +114,37 @@ pub fn form(word: u32) -> Option<Form> {
     }
 }
 
-/// What rS holds after the instruction (D): the length of the compressed
-/// data in bytes, for both; all ones for a page whose compressed form is not
-/// smaller than the page, and for data that is no compressed page.
-pub fn status(length: Option<usize>) -> u64 {
-    length.map_or(u64::MAX, |length| length as u64)
+/// What became of a page or of its data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packed {
+    /// Data of so many bytes, whole blocks of [`ALIGN`].
+    Data(usize),
+    /// Every word of the page has the same value: no data.
+    Value,
+    /// The data would not be smaller than the page: no data.
+    Full,
+    /// The data is no compressed page.
+    Wrong,
+}
+
+impl Packed {
+    /// The bytes of the data.
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Data(bytes) => bytes,
+            _ => 0,
+        }
+    }
+
+    /// What rS holds after the instruction (the module comment).
+    pub fn status(self) -> u64 {
+        match self {
+            Self::Data(bytes) => (bytes as u64).div_ceil(ALIGN).saturating_sub(1) & 0xff,
+            Self::Value => 1 << 8,
+            Self::Full => 0xff,
+            Self::Wrong => 1 << 12,
+        }
+    }
 }
 
 fn word_at(bytes: &[u8], index: usize) -> u32 {
@@ -137,9 +175,13 @@ const fn words_of(count: usize, each: usize) -> usize {
     count.div_ceil(each)
 }
 
-/// Compress `page` into `out`: the length of the data in bytes. `None`: it
-/// is not smaller than the page, and `out` holds nothing of use.
-pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Option<usize> {
+/// Compress `page` into `out`, which holds nothing of use when there is no
+/// data.
+pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Packed {
+    let value = word_at(page, 0);
+    if (1..WORDS).all(|index| word_at(page, index) == value) {
+        return Packed::Value;
+    }
     let mut dictionary = [0u32; 16];
     let mut places = [0u8; WORDS];
     let mut lows = [0u16; WORDS];
@@ -172,8 +214,9 @@ pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Option<usize> {
     }
     let places_end = new + words_of(hits, 8);
     let end = places_end + words_of(partial, 3);
-    if end >= WORDS {
-        return None;
+    let bytes = (end * 4).next_multiple_of(ALIGN as usize);
+    if bytes >= PAGE {
+        return Packed::Full;
     }
     for (index, word) in [new, places_end, end].into_iter().enumerate() {
         put(out, index, word as u32);
@@ -193,7 +236,8 @@ pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Option<usize> {
         });
         put(out, places_end + index, word);
     }
-    Some(end * 4)
+    out[end * 4..bytes].fill(0);
+    Packed::Data(bytes)
 }
 
 /// The length in bytes that the header at the start of `data` gives. `None`:
