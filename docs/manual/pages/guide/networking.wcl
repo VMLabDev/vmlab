@@ -99,7 +99,10 @@ page guide_networking {
     wildcards allowed in the name. The segment DNS server returns NXDOMAIN
     for unknown names at or below `dns_suffix`. It forwards unresolved
     queries outside that suffix to the host's resolver unless `dns_upstream`
-    names another. A segment's `dns` child hands out a different server over DHCP,
+    names another. It does so on a segment without `nat` as well: such a
+    guest reaches no address outside, but the names it asks for leave the
+    host. To keep them in, point `dns_upstream` of the
+    [host configuration](guide_host) at a resolver that knows no names. A segment's `dns` child hands out a different server over DHCP,
     which an Active Directory lab needs so the DC owns resolution, or sets
     `enabled = false` to suppress the DHCP option entirely. `vmlab dns`
     prints the zones the lab's segments currently serve.

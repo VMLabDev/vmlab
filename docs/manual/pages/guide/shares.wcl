@@ -269,7 +269,7 @@ SRC
   list {
     li "**Linux, virtiofs:** `mkdir -p <guest_path>`, then `mount -t virtiofs <tag> <guest_path>`."
     li "**Linux, SMB:** the agent runs `mkdir -p <guest_path>`, then `mount.cifs //<gateway>/<share> <guest_path>` with the password on a private file descriptor. A guest without `cifs-utils` is mounted by the agent itself through the kernel, so the password is never on a command line either way."
-    li "**macOS, SMB:** `mkdir -p <guest_path>`, then `/sbin/mount_smbfs //<user>@<gateway>/<share> <guest_path>`, adding `-o rdonly` for a read-only share. `/usr/bin/expect` answers the password prompt over a private terminal. macOS has no virtiofs client: a share declared `transport = \"virtiofs\"` on a macOS guest is reported unmountable, naming SMB as the transport to use, and an `auto` share always rides SMB."
+    li "**macOS, SMB:** `mkdir -p <guest_path>`, then `/sbin/mount_smbfs //<user>@<gateway>/<share> <guest_path>`, adding `-o rdonly` for a read-only share. `/usr/bin/expect` answers the password prompt over a private terminal. The mount runs as the account of the machine's user, because macOS serves an SMB mount only to the account that made it and to root: the account at the screen, or else the first one that is not a system account. That account becomes the owner of an empty mount point. A mount point with files of another owner is left as it is, and its share is mounted as root, for root alone. macOS has no virtiofs client: a share declared `transport = \"virtiofs\"` on a macOS guest is reported unmountable, naming SMB as the transport to use, and an `auto` share always rides SMB."
     li "**Windows:** SYSTEM’s private Credential Manager entries survive guest reboots. A drive-letter target such as `S:` is mapped with `net use`. A folder-path target becomes a directory symbolic link to the UNC path with `mklink /D`, because a junction cannot target a UNC path. Each `up` keeps a link that already points at the current gateway and replaces one that points at the same share through an old gateway, for example after the machine moved to a segment with another subnet. If the folder path holds anything else, such as a real folder, vmlab leaves it untouched and reports the share as `share.unmountable`."
   }
 
@@ -291,6 +291,11 @@ SRC
     On macOS the guest needs `/usr/bin/expect` and a password prompt
     containing the word `password` followed by a colon, ignoring case.
   DOC
+
+  callout "macOS asks before a program reads a share" {
+    kind = :info
+    body = "macOS protects network volumes by its privacy settings. The first program of the desktop that opens a share, for example Terminal, brings up a dialog of macOS, and the share works in that program once the user allows it. macOS keeps the answer. On `macos-m1` the guest agent has no such permission, so `vmlab exec`, `vmlab cp` and provisions are refused with `Operation not permitted` on a mounted share. `vmlab cp` to and from the guest's own disk works."
+  }
 
   callout "XP-era guests require a drive letter" {
     kind = :info
