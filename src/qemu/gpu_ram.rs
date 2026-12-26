@@ -156,8 +156,12 @@ fn probe(binary: &Path, node: &Path, env: &ChildEnv) -> Result<GpuRamFacts, Stri
     }
     // The one line fits the pipe, so the child never waited for a reader.
     let stdout = child.stdout.take().expect("piped");
-    serde_json::from_reader(stdout)
-        .map_err(|e| format!("{} --probe-gpu-ram answered no facts: {e}", binary.display()))
+    serde_json::from_reader(stdout).map_err(|e| {
+        format!(
+            "{} --probe-gpu-ram answered no facts: {e}",
+            binary.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -248,8 +252,7 @@ mod tests {
     /// A Linux guest lives with the copies: a warning, with the commands.
     #[test]
     fn a_linux_guest_is_warned_and_not_refused() {
-        let Verdict::Warned(text) =
-            judge(&machine(false), &host(Device::Opens, 64), || gpu(false))
+        let Verdict::Warned(text) = judge(&machine(false), &host(Device::Opens, 64), || gpu(false))
         else {
             panic!("no warning");
         };
@@ -261,14 +264,15 @@ mod tests {
     #[test]
     fn an_unanswered_probe_leaves_it_to_the_start() {
         for macos in [true, false] {
-            let Verdict::Warned(text) =
-                judge(&machine(macos), &host(Device::Opens, 64), || {
-                    Err("no vmlab-hv".into())
-                })
-            else {
+            let Verdict::Warned(text) = judge(&machine(macos), &host(Device::Opens, 64), || {
+                Err("no vmlab-hv".into())
+            }) else {
                 panic!("no warning");
             };
-            assert!(text.contains("(no vmlab-hv), so the start decides"), "{text}");
+            assert!(
+                text.contains("(no vmlab-hv), so the start decides"),
+                "{text}"
+            );
         }
     }
 

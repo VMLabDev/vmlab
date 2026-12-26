@@ -5662,7 +5662,12 @@ async fn a_gpu_that_cannot_import_the_ram_refuses_macos_and_warns_linux() {
     const ASAHI: &str = r#"vm "mac" { template = "scratch" arch = "aarch64" profile = "asahi" board = "j274" m1n1 = "m1n1.macho" disk = 10GiB gpu { mode = "agx" } }"#;
     for (decl, verdict, refused, warnings) in [
         (MAC, Verdict::Refused("the limit is 64 MiB".into()), true, 0),
-        (ASAHI, Verdict::Warned("the limit is 64 MiB".into()), false, 1),
+        (
+            ASAHI,
+            Verdict::Warned("the limit is 64 MiB".into()),
+            false,
+            1,
+        ),
         (ASAHI, Verdict::Imports, false, 0),
     ] {
         let dirs = Dirs::new();

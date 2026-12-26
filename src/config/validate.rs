@@ -6993,7 +6993,10 @@ lab "l" { vm "other" { template = "x86_64/t"
             assert!(es[0].contains(says), "{says}: {es:#?}");
         }
         let es = errs(8192, false, &mac(&format!("memory = 16GiB {gpu}")));
-        assert!(es.len() == 1 && es[0].contains("needs 16384 MiB"), "{es:#?}");
+        assert!(
+            es.len() == 1 && es[0].contains("needs 16384 MiB"),
+            "{es:#?}"
+        );
         assert_eq!(errs(8192, false, &mac(gpu)), [] as [String; 0]);
         assert_eq!(errs(64, true, &mac(gpu)), [] as [String; 0]);
         assert_eq!(errs(64, false, &mac("")), [] as [String; 0]);

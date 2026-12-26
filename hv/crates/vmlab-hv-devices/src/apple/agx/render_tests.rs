@@ -857,8 +857,7 @@ fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
         (host(Device::Missing, needs), "no /dev/udmabuf"),
         (host(Device::Denied, needs), "may not open /dev/udmabuf"),
     ] {
-        let mut renderer =
-            VulkanRenderer::new(memfd_memory(), node()).with_udmabuf(facts.clone());
+        let mut renderer = VulkanRenderer::new(memfd_memory(), node()).with_udmabuf(facts.clone());
         let Some(imported) = open(&mut renderer) else {
             return;
         };
