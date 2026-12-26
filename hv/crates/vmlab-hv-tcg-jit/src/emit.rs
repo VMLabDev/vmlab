@@ -197,11 +197,11 @@ pub enum StateAccess {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Registers {
     /// The address of an `extern "sysv64"` function of the type
-    /// `crate::RegisterFn`.
+    /// `crate::RegisterFn`, or `crate::StackedFn` for seven arguments.
     pub function: u64,
-    /// The words of its arguments, in the order RDI, RSI, RDX, RCX, R8 and
-    /// R9: at most six, each one that the effect reads. The registers past
-    /// them hold no value that the function may read.
+    /// The words of its arguments, in the order RDI, RSI, RDX, RCX, R8, R9
+    /// and the stack: at most seven, each one that the effect reads. The
+    /// registers past them hold no value that the function may read.
     pub args: Vec<Slot>,
     /// The words that RAX and then RDX fill: at most two, and the words that
     /// the effect writes, in that order.
@@ -211,7 +211,7 @@ pub struct Registers {
 impl Registers {
     /// Whether the call fits the effect that holds it.
     fn fits(&self, reads: &[Slot], writes: &[Slot]) -> bool {
-        self.args.len() <= ARGUMENT_REGISTERS.len()
+        self.args.len() <= ARGUMENT_REGISTERS.len() + 1
             && self.results.len() <= 2
             && self.args.iter().all(|word| reads.contains(word))
             && self.results == writes
@@ -1492,17 +1492,19 @@ impl Emitter<'_> {
 
     /// Call the pure helper of `registers` with the words of its arguments
     /// in the argument registers, straight from where they are (3e DESIGN.md
-    /// J13, card #3170), as the operation at `at`. What it gives stays in RAX
+    /// J13, card #3170), and a seventh on the stack, as the operation at `at`. What it gives stays in RAX
     /// and RDX. The words that are read after the call and that are in RBX,
     /// RBP or R12 stay there, as the function keeps these, and those in RSI,
     /// RDI and R8 to R11 are pushed. R13, R14 and R15 are kept by the
     /// function too.
     fn call_registers(&mut self, registers: &Registers, reads: &[Slot], at: u32) {
-        let mut sources = [Val::Imm(0); ARGUMENT_REGISTERS.len()];
+        let mut sources = [Val::Imm(0); ARGUMENT_REGISTERS.len() + 1];
         let sources = &mut sources[..registers.args.len()];
         for (source, word) in sources.iter_mut().zip(&registers.args) {
             *source = self.place(*word);
         }
+        let in_registers = sources.len().min(ARGUMENT_REGISTERS.len());
+        let (sources, stacked) = sources.split_at(in_registers);
         // No code between here and the moves writes a register of the pool.
         self.release(reads, at);
         let saved = self.live_caller_saved();
@@ -1511,15 +1513,30 @@ impl Emitter<'_> {
         for reg in saved {
             asm.push(*reg);
         }
-        let pad = saved.len() % 2 == 1;
+        let pad = (saved.len() + stacked.len()) % 2 == 1;
         if pad {
             asm.alu_imm(Alu::Sub, Rm::Reg(RSP), 8);
+        }
+        for source in stacked {
+            let reg = match *source {
+                Val::Reg(reg) => reg,
+                Val::Mem(memory) => {
+                    asm.mov(RAX, memory);
+                    RAX
+                }
+                Val::Imm(value) => {
+                    asm.mov_imm(RAX, value);
+                    RAX
+                }
+            };
+            asm.push(reg);
         }
         Self::move_arguments(asm, sources);
         asm.mov_imm(RAX, registers.function);
         asm.call_indirect(Rm::Reg(RAX));
-        if pad {
-            asm.alu_imm(Alu::Add, Rm::Reg(RSP), 8);
+        let own = 8 * (stacked.len() + usize::from(pad)) as i32;
+        if own != 0 {
+            asm.alu_imm(Alu::Add, Rm::Reg(RSP), own);
         }
         for reg in saved.iter().rev() {
             asm.pop(*reg);

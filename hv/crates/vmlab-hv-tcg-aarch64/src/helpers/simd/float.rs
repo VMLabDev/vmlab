@@ -14,11 +14,20 @@
 //! smallest normal number, which A64 calls tiny before it rounds and x86
 //! after.
 //!
+//! `functions_of` gives two functions that compiled code calls directly for
+//! 128 bits, one for the value and one for the bits (card #3430, G1941). For
+//! four singles they compute the inexact flag in doubles and never touch
+//! MXCSR: a block computes its values in a chain, and a read of that register
+//! holds the chain up. A vector operation in a filter takes half of the time.
+//!
 //! Sources read: Intel's SDM, volume 1, 11.5 (the SIMD floating-point
-//! exceptions) and the documentation of `std::arch`.
+//! exceptions), the documentation of `std::arch`, and for the exact sum of
+//! two doubles Knuth, "The Art of Computer Programming", volume 2, 4.2.2.
 
 use std::arch::asm;
 use std::arch::x86_64::*;
+
+use vmlab_hv_tcg_jit::{StackedFn, Words};
 
 use super::{Code, Op};
 use crate::helpers::fp::{fpcr, fpsr};
@@ -32,7 +41,7 @@ fn host_has() -> bool {
 }
 
 /// MXCSR with every exception masked, no flag, rounding to nearest, and no
-/// flush of denormals.
+/// flush of denormals: what Rust code runs with, but for the flags.
 const CONTROL: u32 = 0x1f80;
 /// The flag of MXCSR for an inexact result, and all six.
 const INEXACT: u32 = 1 << 5;
@@ -75,27 +84,25 @@ fn lanes(op: Op, double: bool, a: u128, b: u128, c: u128) -> Option<(u128, u8)> 
     }
     let mut result = z;
     let mut flags = 0u32;
-    // The flags of MXCSR are read and put back in the same block, so that
-    // no other operation of the compiler comes between.
+    // The flags of MXCSR are cleared and read in the same block, so that no
+    // other operation of the compiler comes between. They stay set after it,
+    // which a block without `preserves_flags` may do.
     macro_rules! compute {
         ($name:literal) => {{
-            let mut kept = 0u32;
-            // SAFETY: the block reads and writes the three words named, and
-            // leaves MXCSR as it was. The caller has the features.
+            // SAFETY: the block reads and writes the two words named, and
+            // leaves the control bits of MXCSR as Rust has them. The caller
+            // has the features.
             unsafe {
                 asm!(
-                    "stmxcsr [{kept}]",
                     "ldmxcsr [{control}]",
                     $name,
                     "stmxcsr [{flags}]",
-                    "ldmxcsr [{kept}]",
-                    kept = in(reg) &raw mut kept,
                     control = in(reg) &raw const CONTROL_WORD,
                     flags = in(reg) &raw mut flags,
                     z = inout(xmm_reg) result,
                     x = in(xmm_reg) x,
                     y = in(xmm_reg) y,
-                    options(nostack, preserves_flags),
+                    options(nostack),
                 );
             }
         }};
@@ -123,6 +130,180 @@ fn lanes(op: Op, double: bool, a: u128, b: u128, c: u128) -> Option<(u128, u8)> 
 }
 
 static CONTROL_WORD: u32 = CONTROL;
+
+/// The value of `op` on four singles, or `None` where only `run` or
+/// `super::eval` can tell. It asks nothing of MXCSR, so that a chain of
+/// operations does not wait for that register.
+#[target_feature(enable = "avx2,fma")]
+fn singles(op: Op, x: __m128i, y: __m128i, z: __m128i) -> Option<__m128i> {
+    let third = matches!(op, Op::FMla | Op::FMls);
+    let mut small = _mm_or_si128(denormal(false, x), denormal(false, y));
+    if third {
+        small = _mm_or_si128(small, denormal(false, z));
+    }
+    let [a, b, c] = [x, y, z].map(|v| _mm_castsi128_ps(v));
+    let result = _mm_castps_si128(match op {
+        Op::FAdd => _mm_add_ps(a, b),
+        Op::FSub => _mm_sub_ps(a, b),
+        Op::FMul => _mm_mul_ps(a, b),
+        Op::FMla => _mm_fmadd_ps(a, b, c),
+        Op::FMls => _mm_fnmadd_ps(a, b, c),
+        _ => return None,
+    });
+    if any(_mm_or_si128(small, unsure(false, result))) {
+        return None;
+    }
+    Some(result)
+}
+
+/// Whether the result `singles` of the same operands is inexact in a lane.
+/// `None`: a lane is too small for a normal number and became zero, which is
+/// more than inexact.
+///
+/// The product of two singles is exact in a double. The sum of two doubles is
+/// `sum` and the rest that Knuth's TwoSum gives, exactly. The result is exact
+/// when the rest is zero and the sum is the result.
+#[target_feature(enable = "avx2,fma")]
+fn inexact(op: Op, x: __m128i, y: __m128i, z: __m128i, result: __m128i) -> Option<bool> {
+    let wide = |v: __m128i| _mm256_cvtps_pd(_mm_castsi128_ps(v));
+    let (x, y, z, result) = (wide(x), wide(y), wide(z), wide(result));
+    let zero = _mm256_setzero_pd();
+    let (a, b) = match op {
+        Op::FAdd => (x, y),
+        Op::FSub => (x, _mm256_sub_pd(zero, y)),
+        Op::FMul => (_mm256_mul_pd(x, y), zero),
+        Op::FMla => (_mm256_mul_pd(x, y), z),
+        _ => (_mm256_sub_pd(zero, _mm256_mul_pd(x, y)), z),
+    };
+    let sum = _mm256_add_pd(a, b);
+    let part = _mm256_sub_pd(sum, a);
+    let rest = _mm256_add_pd(
+        _mm256_sub_pd(a, _mm256_sub_pd(sum, part)),
+        _mm256_sub_pd(b, part),
+    );
+    let other = _mm256_or_pd(
+        _mm256_cmp_pd::<_CMP_NEQ_UQ>(sum, result),
+        _mm256_cmp_pd::<_CMP_NEQ_UQ>(rest, zero),
+    );
+    let lost = _mm256_and_pd(other, _mm256_cmp_pd::<_CMP_EQ_OQ>(result, zero));
+    if _mm256_movemask_pd(lost) != 0 {
+        return None;
+    }
+    Some(_mm256_movemask_pd(other) != 0)
+}
+
+/// Whether FPCR asks for the rounding of the host.
+fn to_nearest(control: u64) -> bool {
+    (control >> fpcr::RMODE_SHIFT) & 3 == 0
+}
+
+/// The operation with both answers, as `super::eval` runs it, on the host
+/// where `run` answers.
+#[inline(never)]
+fn compute(op: Op, double: bool, words: [u64; 6], control: u64) -> (u128, u8) {
+    let [a, b, c] = [0, 2, 4].map(|at| u128::from(words[at]) | u128::from(words[at + 1]) << 64);
+    let code = if double {
+        Code::new(op, 3, 2)
+    } else {
+        Code::new(op, 2, 4)
+    };
+    let control = control as u32;
+    run(code, a, b, c, control).unwrap_or_else(|| super::eval(code, a, b, c, control))
+}
+
+#[target_feature(enable = "avx2")]
+fn vectors(words: [u64; 6]) -> [__m128i; 3] {
+    [0, 2, 4].map(|at| _mm_set_epi64x(words[at + 1] as i64, words[at] as i64))
+}
+
+/// The value of the operation `OP` for `StackedFn`: the words of the three
+/// operands, and FPCR.
+extern "sysv64" fn value<const OP: u16, const DOUBLE: bool>(
+    a: u64,
+    a_high: u64,
+    b: u64,
+    b_high: u64,
+    c: u64,
+    c_high: u64,
+    control: u64,
+) -> Words {
+    #[target_feature(enable = "avx2,fma")]
+    fn fast(op: Op, words: [u64; 6]) -> Option<Words> {
+        let [x, y, z] = vectors(words);
+        let result = singles(op, x, y, z)?;
+        Some(Words {
+            low: _mm_cvtsi128_si64(result) as u64,
+            high: _mm_extract_epi64::<1>(result) as u64,
+        })
+    }
+    let op = const { Op::ALL[OP as usize] };
+    let words = [a, a_high, b, b_high, c, c_high];
+    if !DOUBLE
+        && to_nearest(control)
+        // SAFETY: `functions_of` hands this function out only when
+        // `host_has` found AVX2 and FMA on this host.
+        && let Some(words) = unsafe { fast(op, words) }
+    {
+        return words;
+    }
+    let (value, _) = compute(op, DOUBLE, words, control);
+    Words {
+        low: value as u64,
+        high: (value >> 64) as u64,
+    }
+}
+
+/// The bits for FPSR of the same operation.
+extern "sysv64" fn flags<const OP: u16, const DOUBLE: bool>(
+    a: u64,
+    a_high: u64,
+    b: u64,
+    b_high: u64,
+    c: u64,
+    c_high: u64,
+    control: u64,
+) -> Words {
+    #[target_feature(enable = "avx2,fma")]
+    fn fast(op: Op, words: [u64; 6]) -> Option<bool> {
+        let [x, y, z] = vectors(words);
+        inexact(op, x, y, z, singles(op, x, y, z)?)
+    }
+    let op = const { Op::ALL[OP as usize] };
+    let words = [a, a_high, b, b_high, c, c_high];
+    if !DOUBLE
+        && to_nearest(control)
+        // SAFETY: as in `value`.
+        && let Some(inexact) = unsafe { fast(op, words) }
+    {
+        return Words {
+            low: if inexact { fpsr::IXC.into() } else { 0 },
+            high: 0,
+        };
+    }
+    Words {
+        low: compute(op, DOUBLE, words, control).1.into(),
+        high: 0,
+    }
+}
+
+/// The functions for the value and for the bits for FPSR of `code`, which
+/// compiled code calls with the words of the three operands and FPCR, or
+/// `None`: not one of the operations of `run`, or not 128 bits.
+pub fn functions_of(code: Code) -> Option<[StackedFn; 2]> {
+    if code.pairwise || code.size < 2 || code.result_bits() != 128 || !host_has() {
+        return None;
+    }
+    macro_rules! table {
+        ($($op:ident),*) => {
+            match (code.op, code.size) {
+                $((Op::$op, 2) => Some([value::<{ Op::$op as u16 }, false>, flags::<{ Op::$op as u16 }, false>]),
+                (Op::$op, 3) => Some([value::<{ Op::$op as u16 }, true>, flags::<{ Op::$op as u16 }, true>]),)*
+                _ => None,
+            }
+        };
+    }
+    table!(FAdd, FSub, FMul, FMla, FMls)
+}
 
 #[target_feature(enable = "avx2")]
 fn any(mask: __m128i) -> bool {
@@ -285,5 +466,71 @@ mod tests {
         let mut pairs = Code::new(Op::FAdd, 2, 4);
         pairs.pairwise = true;
         assert_eq!(run(pairs, one, one, 0, 0), None);
+    }
+
+    /// The functions that compiled code calls give what SoftFloat gives, the
+    /// value and the bits: any numbers and the ends of the formats, products
+    /// that are too small for a normal number, sums that cancel, and every
+    /// kind of FPCR. For plain numbers the values need no other path.
+    #[test]
+    fn the_functions_of_compiled_code_give_what_softfloat_gives() {
+        if !host_has() {
+            eprintln!("this host has no AVX2 and FMA: nothing to check");
+            return;
+        }
+        let mut seed = 0x3430_u64;
+        let words =
+            |[a, b, c]: [u128; 3]| [a, a >> 64, b, b >> 64, c, c >> 64].map(|word| word as u64);
+        let ask = |function: StackedFn, operands, control: u32| {
+            let [a, b, c, d, e, f] = words(operands);
+            let words = function(a, b, c, d, e, f, control.into());
+            u128::from(words.low) | u128::from(words.high) << 64
+        };
+        let mut found = 0;
+        let mut exact = 0;
+        for round in 0..20_000 {
+            for op in Op::ALL {
+                for (size, lanes) in [(2, 4), (3, 2)] {
+                    let code = Code::new(*op, size, lanes);
+                    let Some([value, bits]) = functions_of(code) else {
+                        continue;
+                    };
+                    found += 1;
+                    let plain = round % 2 == 0;
+                    let mut operands = [(); 3].map(|()| operand(&mut seed, size == 3, plain));
+                    if round % 5 == 0 {
+                        // The sums cancel, or nearly.
+                        operands[1] = operands[0] ^ u128::from(random(&mut seed) & 1);
+                    }
+                    if round % 7 == 0 {
+                        // Few bits, so that many results are exact.
+                        let few = if size == 2 {
+                            0xfff0_0000
+                        } else {
+                            0xffff_ff00_0000_0000
+                        };
+                        let mask = (0..lanes).fold(0, |m, _| m << (8 << size) | few);
+                        operands = operands.map(|operand| operand & mask);
+                    }
+                    let control = [0, 0, fpcr::FZ, fpcr::DN, 1 << 22, 3 << 22]
+                        [(random(&mut seed) % 6) as usize];
+                    let [a, b, c] = operands;
+                    let expected = eval(code, a, b, c, control);
+                    exact += usize::from(expected.1 == 0);
+                    assert_eq!(
+                        ask(value, operands, control),
+                        expected.0,
+                        "{code:?} {control:#x} of {operands:x?}"
+                    );
+                    assert_eq!(
+                        ask(bits, operands, control),
+                        expected.1.into(),
+                        "{code:?} {control:#x} of {operands:x?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(found, 20_000 * 10);
+        assert!(exact > found / 20 && exact < found / 2, "{exact} exact");
     }
 }

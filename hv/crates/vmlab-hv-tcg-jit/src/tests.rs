@@ -3445,6 +3445,29 @@ extern "sysv64" fn fold_and_clobber(a: u64, b: u64, c: u64, d: u64, e: u64, f: u
     words
 }
 
+/// The same with a seventh word, on the stack, which it changes there too:
+/// the function owns that place.
+extern "sysv64" fn fold_seven_and_clobber(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: u64,
+    mut g: u64,
+) -> Words {
+    // What `fold` makes of six words before it multiplies.
+    let six = fold_and_clobber(a, b, c, d, e, f)
+        .low
+        .wrapping_mul(0xaaaa_aaaa_aaaa_aaab);
+    let value = six.rotate_left(7) ^ std::hint::black_box(&mut g).to_owned();
+    *std::hint::black_box(&mut g) = !g;
+    Words {
+        low: value.wrapping_mul(3),
+        high: value.wrapping_mul(4),
+    }
+}
+
 /// Card #3170: a register call with one result while nine words live in the
 /// nine registers of the pool, all of them read after it. Its arguments are
 /// any of these words in any order, so that they move between the argument
@@ -3480,7 +3503,9 @@ fn the_words_in_registers_live_across_a_register_call() {
             let mut ops: Vec<Op> = (0..LIVE)
                 .map(|n| op(Code::Add, 10 + n, 1 + n, 1 + (n + 1) % LIVE))
                 .collect();
-            let reads: Vec<Slot> = (0..6)
+            // Each second call has a seventh word, on the stack.
+            let stacked = round % 2 == 1;
+            let reads: Vec<Slot> = (0..6 + usize::from(stacked))
                 .map(|_| match random.below(6) {
                     0 => 19 + random.below(4) as Slot,
                     _ => 10 + random.below(LIVE.into()) as Slot,
@@ -3499,7 +3524,11 @@ fn the_words_in_registers_live_across_a_register_call() {
                     reads: reads.clone(),
                     writes: vec![23],
                     registers: Some(Registers {
-                        function: fold_and_clobber as RegisterFn as usize as u64,
+                        function: if stacked {
+                            fold_seven_and_clobber as StackedFn as usize as u64
+                        } else {
+                            fold_and_clobber as RegisterFn as usize as u64
+                        },
                         args: reads,
                         results: vec![23],
                     }),

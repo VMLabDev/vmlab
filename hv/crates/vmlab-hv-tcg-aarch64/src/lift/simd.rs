@@ -351,7 +351,9 @@ fn apply(b: &mut Builder, code: Code, x: ScalarId, y: ScalarId, z: ScalarId) -> 
         return b.zero_extend(value, 128);
     }
     let value = b.call(128, &SIMD, &args);
-    let flags = b.call(8, &SIMD_FLAGS, &args);
+    // A whole word: compiled code takes it from a register as it is.
+    let flags = b.call(64, &SIMD_FLAGS, &args);
+    let flags = b.slice(flags, 0, 8);
     raise(b, flags);
     value
 }
