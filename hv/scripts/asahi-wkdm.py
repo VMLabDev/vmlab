@@ -78,14 +78,22 @@ class Machine:
         self.off = GUARD.OFF
         # A free range far above m1n1 and its heap in the 8 GiB of memory.
         self.base = 0x9_0000_0000
+        self.there = None
 
     def begin(self):
         if hasattr(self.device, "begin_request"):
             self.device.begin_request("page compression")
 
-    def write(self, at, data):
+    def source(self, data):
+        """Put `data` at the base, unless it is there: a serial line is slow, and no case writes there."""
+        if data != self.there:
+            self.begin()
+            self.iface.writemem(self.base, data)
+            self.there = data
+
+    def fill(self, at):
         self.begin()
-        self.iface.writemem(at, data)
+        self.proxy.memset8(at, FILL, AREA)
 
     def read(self, at, size):
         self.begin()
@@ -118,8 +126,8 @@ def measure(machine, save):
     fill = bytes([FILL]) * AREA
 
     def call(name, word, source, x0=base, x1=target, **more):
-        machine.write(base, source)
-        machine.write(target, fill)
+        machine.source(source)
+        machine.fill(target)
         result, exceptions = machine.run(word, x0, x1, **more)
         after = machine.read(target, AREA)
         save(name, result=result, exceptions=exceptions, changed=changed(fill, after))
