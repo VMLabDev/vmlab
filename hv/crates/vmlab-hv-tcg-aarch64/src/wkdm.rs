@@ -42,6 +42,10 @@ pub mod fuzzing;
 #[cfg(test)]
 mod tests;
 
+/// The bit of `AIDR_EL1` that says that the CPU has the instructions (the
+/// Asahi page "System Registers", m1n1's `AIDR_EL1_WKDM`).
+pub const AIDR_WKDM: u64 = 1 << 1;
+
 /// The size of the page (D).
 pub const PAGE: usize = 0x4000;
 /// The alignment of the compressed data.
