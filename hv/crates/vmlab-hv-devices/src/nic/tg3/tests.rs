@@ -587,6 +587,39 @@ fn a_link_change_is_reported_in_the_status_block_and_mac_status() {
     assert_eq!(nic.status()[4] >> 16, 1, "but consumed");
 }
 
+/// Card #3277, stop G1705: macOS leaves the checksum of the IPv4 header to
+/// the chip (`TXD_FLAG_IP_CSUM`), also of a frame that is no TCP or UDP. A
+/// frame without the flag and an IPv6 frame go out as they are.
+#[test]
+fn the_ip_header_checksum_is_filled_when_the_descriptor_asks_for_it() {
+    let mut nic = Nic::new();
+    nic.rings();
+    let tcp = tcp_frame(MAC, PEER, b"to the peer", 0x18);
+    let mut icmp = tcp.clone();
+    icmp[14 + 9] = 1;
+    let mut v6 = tcp.clone();
+    v6[12..14].copy_from_slice(&[0x86, 0xdd]);
+    let both = TXD_FLAG_IP_CSUM | TXD_FLAG_TCPUDP_CSUM;
+    let cases = [
+        (&tcp, both),
+        (&icmp, TXD_FLAG_IP_CSUM),
+        (&icmp, 0),
+        (&v6, TXD_FLAG_IP_CSUM),
+    ];
+    for (i, (frame, flags)) in cases.iter().enumerate() {
+        let at = BUFFERS + 0x800 * i as u64;
+        nic.mem.write_slice(frame, GuestAddress(at)).unwrap();
+        nic.put_tx(i as u64, at, frame.len(), TXD_FLAG_END | flags, 0);
+    }
+    nic.write(SND_PROD_MBOX_0, cases.len() as u32);
+    let sent = nic.dev.link().take_sent();
+    assert_eq!(sent.len(), cases.len());
+    assert!(checksums_verify(&sent[0]));
+    assert_eq!(fold(ones_sum(0, &sent[1][14..34])), 0xffff);
+    assert_eq!(sent[1][34..], icmp[34..], "nothing but the header");
+    assert_eq!((&sent[2], &sent[3]), (&icmp, &v6));
+}
+
 /// Card #3277, stop G1704: the driver of macOS restarts the negotiation of
 /// the PHY and waits for the link event that ends it, and polls nothing.
 /// The event also comes after a restore that falls between the two.

@@ -58,7 +58,8 @@
 //!   after a transmit doorbell, after a batch of received frames, on
 //!   `HOSTCC_MODE`'s "now" and on a change of the link.
 //! - Transmit: a frame is the buffers up to the descriptor with END. Its
-//!   first descriptor's flags ask for the TCP or UDP checksum, a VLAN tag
+//!   first descriptor's flags ask for the checksum of the IPv4 header, which
+//!   macOS does and Linux does not, for the TCP or UDP checksum, a VLAN tag
 //!   to insert, or (an MSS in the upper half of the tag word) TCP
 //!   segmentation, which the model does from the frame's own headers: each
 //!   segment gets its IP length and identifier, its sequence number, its
@@ -202,6 +203,7 @@ const BDINFO_FLAGS_DISABLED: u32 = 1 << 1;
 
 // Descriptor flags.
 pub const TXD_FLAG_TCPUDP_CSUM: u32 = 0x0001;
+pub const TXD_FLAG_IP_CSUM: u32 = 0x0002;
 pub const TXD_FLAG_END: u32 = 0x0004;
 pub const TXD_FLAG_VLAN: u32 = 0x0040;
 pub const RXD_FLAG_END: u32 = 0x0004;
@@ -889,6 +891,11 @@ impl Tg3 {
         let mut frames = if mss != 0 {
             segment(&data, mss)
         } else {
+            // Of every IPv4 frame, ICMP and fragments among them: without it
+            // no TCP and no ping of macOS is answered (card #3277, G1705).
+            if flags & TXD_FLAG_IP_CSUM != 0 {
+                ipv4_header_checksum(&mut data);
+            }
             if flags & TXD_FLAG_TCPUDP_CSUM != 0 {
                 l4_checksum(&mut data);
             }
@@ -1128,14 +1135,19 @@ fn l4_checksum(frame: &mut [u8]) {
     frame[field..field + 2].copy_from_slice(&sum.to_be_bytes());
 }
 
-/// Fill in the header checksum of an IPv4 frame.
-fn ip_checksum(frame: &mut [u8], l: &Layers) {
-    if l.v6 {
+/// Fill in the header checksum of an IPv4 frame, whatever it carries.
+fn ipv4_header_checksum(frame: &mut [u8]) {
+    const L3: usize = 14;
+    if frame.len() < L3 + 20 || frame[12..14] != [0x08, 0x00] || frame[L3] >> 4 != 4 {
         return;
     }
-    frame[l.l3 + 10..l.l3 + 12].fill(0);
-    let sum = !fold(ones_sum(0, &frame[l.l3..l.l4]));
-    frame[l.l3 + 10..l.l3 + 12].copy_from_slice(&sum.to_be_bytes());
+    let l4 = L3 + usize::from(frame[L3] & 0xf) * 4;
+    if l4 < L3 + 20 || l4 > frame.len() {
+        return;
+    }
+    frame[L3 + 10..L3 + 12].fill(0);
+    let sum = !fold(ones_sum(0, &frame[L3..l4]));
+    frame[L3 + 10..L3 + 12].copy_from_slice(&sum.to_be_bytes());
 }
 
 /// TCP segmentation from the frame's own headers: each segment carries at
@@ -1158,7 +1170,7 @@ fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
             ..l
         };
         fix_lengths(&mut only, &l);
-        ip_checksum(&mut only, &l);
+        ipv4_header_checksum(&mut only);
         l4_checksum(&mut only);
         return vec![only];
     }
@@ -1191,7 +1203,7 @@ fn segment(frame: &[u8], mss: usize) -> Vec<Vec<u8>> {
             // CWR only on the first.
             segment[seg.l4 + 13] &= !0x80;
         }
-        ip_checksum(&mut segment, &seg);
+        ipv4_header_checksum(&mut segment);
         l4_checksum(&mut segment);
         offset = offset.wrapping_add(chunk.len() as u32);
         out.push(segment);
