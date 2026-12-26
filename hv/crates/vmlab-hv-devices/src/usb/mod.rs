@@ -14,7 +14,7 @@ mod host;
 mod hub;
 mod keyboard;
 pub mod net;
-mod ring;
+pub(crate) mod ring;
 mod state;
 mod tablet;
 mod uhci;

@@ -82,7 +82,9 @@
 //!
 //! Every descriptor and buffer access goes through [`GuestMemory`], which
 //! on the Apple machine is a DART window: an address that the window does
-//! not reach fails that access and is skipped.
+//! not reach fails that access and is skipped. Under macOS the machine
+//! gives the function a [`BusMemory`] in its place ([`Tg3::set_bus`]),
+//! which walks the DART's tables at each access (card #3277, stop G1700).
 
 #[cfg(test)]
 mod tests;
@@ -91,10 +93,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use vm_memory::{Address, Bytes, GuestAddress};
 
 use super::phy::Phy;
 use super::{Link, LinkClient, fcs, fold, ones_sum};
+use crate::usb::BusMemory;
+use crate::usb::ring::{Dma, DmaMemory};
 use crate::{
     BarInfo, BarKind, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
     PciSnapshot, Resettable, Snapshot,
@@ -347,7 +350,7 @@ struct TxFrame {
 /// The BCM57762 function.
 pub struct Tg3 {
     id: String,
-    memory: GuestMemory,
+    memory: Dma,
     irq: Arc<dyn IrqLine>,
     msi: Arc<dyn MsiSink>,
     link: Link,
@@ -390,7 +393,7 @@ impl Tg3 {
     ) -> std::io::Result<Self> {
         let mut device = Self {
             id: id.into(),
-            memory,
+            memory: Dma { memory, bus: None },
             irq,
             msi,
             link: Link::new()?,
@@ -425,6 +428,12 @@ impl Tg3 {
         );
         link.start(device, socket);
         device.lock().link = link;
+    }
+
+    /// Reach the rings, the status block and the buffers through `bus` in
+    /// place of the memory that the function was made with.
+    pub fn set_bus(&mut self, bus: Arc<dyn BusMemory>) {
+        self.memory.bus = Some(bus);
     }
 
     /// The link this model sends through (tests read frames off it).
@@ -571,10 +580,8 @@ impl Tg3 {
         head[..4].copy_from_slice(&status.to_le_bytes());
         head[4..].copy_from_slice(&u32::from(self.status_tag).to_le_bytes());
         // The indices land before the tag that announces them.
-        let _ = self
-            .memory
-            .write_slice(&indices, GuestAddress(address).unchecked_add(8));
-        let _ = self.memory.write_slice(&head, GuestAddress(address));
+        let _ = self.memory.dma_write(address.wrapping_add(8), &indices);
+        let _ = self.memory.dma_write(address, &head);
         self.unacked = true;
         self.drive();
     }
@@ -796,10 +803,10 @@ impl Tg3 {
         while self.tx_cons % entries != producer {
             let index = self.tx_cons % entries;
             let mut desc = [0u8; 16];
-            let Some(address) = GuestAddress(base).checked_add(u64::from(index) * 16) else {
+            let Some(address) = base.checked_add(u64::from(index) * 16) else {
                 break;
             };
-            if self.memory.read_slice(&mut desc, address).is_err() {
+            if self.memory.dma_read(address, &mut desc).is_err() {
                 break;
             }
             let word = |i: usize| u32::from_le_bytes(desc[i * 4..i * 4 + 4].try_into().unwrap());
@@ -814,7 +821,7 @@ impl Tg3 {
                 self.tx.data.resize(start + length, 0);
                 if self
                     .memory
-                    .read_slice(&mut self.tx.data[start..], GuestAddress(buffer))
+                    .dma_read(buffer, &mut self.tx.data[start..])
                     .is_err()
                 {
                     self.tx.data.truncate(start);
@@ -952,11 +959,10 @@ impl Tg3 {
         frame.extend_from_slice(&fcs);
         let std_index = self.std_cons % std_entries;
         let mut desc = [0u8; 32];
-        let Some(std_address) = GuestAddress(std_base).checked_add(u64::from(std_index) * 32)
-        else {
+        let Some(std_address) = std_base.checked_add(u64::from(std_index) * 32) else {
             return true;
         };
-        if self.memory.read_slice(&mut desc, std_address).is_err() {
+        if self.memory.dma_read(std_address, &mut desc).is_err() {
             return true;
         }
         self.std_cons = (std_index + 1) % std_entries;
@@ -970,7 +976,7 @@ impl Tg3 {
             // Too big for the buffer: returned with an error.
             err_vlan |= 0x0100_0000;
         } else {
-            let _ = self.memory.write_slice(&frame, GuestAddress(buffer));
+            let _ = self.memory.dma_write(buffer, &frame);
             type_flags |= csum_flags;
         }
         if let Some(tag) = vlan {
@@ -988,8 +994,8 @@ impl Tg3 {
         put(5, err_vlan);
         put(7, opaque);
         let ret_index = self.ret_prod % ret_entries;
-        if let Some(address) = GuestAddress(ret_base).checked_add(u64::from(ret_index) * 32) {
-            let _ = self.memory.write_slice(&ret, address);
+        if let Some(address) = ret_base.checked_add(u64::from(ret_index) * 32) {
+            let _ = self.memory.dma_write(address, &ret);
         }
         self.ret_prod = (ret_index + 1) % ret_entries;
         self.rx_dirty = true;

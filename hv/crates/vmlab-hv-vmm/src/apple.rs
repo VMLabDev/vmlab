@@ -732,7 +732,8 @@ pub const DWC3_MACOS_STREAM: usize = 1;
 /// write.
 pub const ROOT_PORT_RESET: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// The DMA of an xHCI core through a DART that the macOS kernel sets up:
+/// The DMA of an xHCI core or of the Broadcom function through a DART that
+/// the macOS kernel sets up:
 /// the tables are walked at each access, because that kernel maps a
 /// buffer and invalidates nothing (MC6y, Y2). A page that does not
 /// translate is in the DART's error register.
@@ -4210,7 +4211,7 @@ fn apcie_host(
             .lock()
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
-        let tg3 = Tg3::new(
+        let mut tg3 = Tg3::new(
             format!("apple/bcm57762-{mac}"),
             parse_mac(&mac)?,
             memory,
@@ -4221,6 +4222,17 @@ fn apcie_host(
             device: "nic",
             reason: format!("nic {mac}: the Broadcom function: {e}"),
         })?;
+        if macos {
+            // As for the xHCI below: the kernel enables no stream and
+            // invalidates nothing after it maps (card #3277, stop G1700).
+            darts[port]
+                .lock()
+                .set_streams_enabled_at_power_on(1 << pcie::FUNCTION_SID);
+            tg3.set_bus(Arc::new(DartBus {
+                dart: darts[port].clone(),
+                stream: pcie::FUNCTION_SID as usize,
+            }));
+        }
         let tg3 = Arc::new(Mutex::new(tg3));
         match socket {
             Some(socket) => {
