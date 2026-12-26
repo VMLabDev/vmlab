@@ -279,6 +279,12 @@ impl Scene {
     /// `JobSubmission::run`: the pipe message that names the queue at
     /// `info`, on the channel of its type at [`PRIORITY`]. The doorbell.
     pub fn kick(&self, pipe_type: u32, info: u64, wptr: u32, event_slot: u32) -> u64 {
+        self.kick_at(PRIORITY, pipe_type, info, wptr, event_slot);
+        pipe_doorbell(pipe_type)
+    }
+
+    /// [`Self::kick`]'s message on the channel of its type at `priority`.
+    pub fn kick_at(&self, priority: usize, pipe_type: u32, info: u64, wptr: u32, event_slot: u32) {
         let mut msg = [0u8; queue::pipe::SIZE as usize];
         msg[0..4].copy_from_slice(&pipe_type.to_le_bytes());
         msg[4..12].copy_from_slice(&info.to_le_bytes());
@@ -286,12 +292,11 @@ impl Scene {
         msg[16..20].copy_from_slice(&event_slot.to_le_bytes());
         msg[20] = 1;
         self.put(
-            pipe_ring(pipe_type, PRIORITY),
+            pipe_ring(pipe_type, priority),
             &msg,
             initdata::PIPE_COUNT,
             0x20,
         );
-        pipe_doorbell(pipe_type)
     }
 
     /// The driver's `FwCtlMsg` of a flush of `pages` at `va` in handoff

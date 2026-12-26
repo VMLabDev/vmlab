@@ -966,7 +966,9 @@ impl Firmware {
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);
                 engine.run(&mut state.queues)
             }),
-            0..=0xb => self.with_engine(|engine, state, init| {
+            // The four sets of pipes, by priority: 0xe is the compute pipe of
+            // the last, which the driver of macOS 13.5 rings (card #3220).
+            0..=0xf => self.with_engine(|engine, state, init| {
                 engine.wake(&mut state.queues);
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
                 engine.run(&mut state.queues);
