@@ -2730,7 +2730,7 @@ steps).
 
 | Event | How the build sees it | What it does |
 |---|---|---|
-| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
+| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv. As built it is the reset: vmlab gives the kernel no `serial=3`, so the console is empty (`reports/card-3275.md`) | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
 | the guest hangs | no end after 3,000 s of a boot, the limit of the script | as a panic |
 | the agent is silent for minutes (F2 of `card-3059.md`) | a single `exec` ends with no answer | asks again until the limit of the boot. Silence alone is no failure |
 | `vmlab template stop` | the cancel token, which each wait listens to | ends the VM by force, removes the work folder, installs nothing |
@@ -2885,8 +2885,9 @@ then TS9. The first two parts need no boot of 27.3.1, so they can start as
 soon as #3264, #3258 and #3259 are in `next`. Only TS9 waits for #3262.
 
 `hv/scripts/macos-m1-base.py` stays for the test disks of the cards. Its
-steps and those of the module are then two copies. TS5 takes the scripts
-that run in the guest out of the Python file into files that both read.
+steps and those of the module are then two copies. The scripts that run in
+the guest are files in `src/template/macos_setup/guest`, which both read
+(TS5, card #3275).
 
 ### 7. The version
 
@@ -2998,7 +2999,7 @@ host {
 | TU2 | the display coprocessor of 27.3.1 (G1462) and the login window | #3267, #3260 | the times of B2.1 |
 | TU3 | the GPU driver of 27.3.1 | #3261 | without it there is no first login |
 | TU4 | the steps for the account and the first login on 27.3.1: the form of the hash that `dsimport` takes, the flags of the setup assistant, other windows after the login, the keys of B2.3, the process list of B1.2 | #3262 | each difference is a row for the release in the module, and 13.5 keeps its own |
-| TU5 | the account in the same boot as the settling | #3172 | two boots or three |
+| TU5 | the account in the same boot as the settling. Answered for 13.5: it works, at the first try (`reports/card-3275.md`) | #3172 | two boots or three |
 | TU6 | the time, the memory and the disk space of a build of 27.3.1 | #3262, #3172 | the numbers of section 4 |
 | TU7 | 27.3.1 without `pmp_clpc_name` | #3262, #3172 | the warning of TB11 |
 | TU8 | G1003, a panic while a program animates. Its cause is not known. B1 and B2 start no such program | a card of its own | the new try is the only answer |
