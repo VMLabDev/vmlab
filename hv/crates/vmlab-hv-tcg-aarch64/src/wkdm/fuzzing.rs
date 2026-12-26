@@ -17,7 +17,7 @@ pub fn page() -> [u8; PAGE] {
         let value = match index % 7 {
             0 | 3 => 0,
             1 => 0x1234_5400 + index % 512,
-            2 | 4 => 0xcafe_0000 | index / 64 << 10,
+            2 | 4 => 0xcafe_0000 | (index / 64) << 10,
             _ => index.wrapping_mul(0x9e37_79b1),
         };
         // Some whole runs, so that the page gets smaller.
