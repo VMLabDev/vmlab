@@ -178,12 +178,11 @@ fn murmur(bytes: &[u8]) -> u64 {
     const M: u64 = 0xc6a4_a793_5bd1_e995;
     const SEED: u64 = 0xe223_6fdc_26a5_f6d2;
     let mut h = SEED ^ (bytes.len() as u64).wrapping_mul(M);
-    let mut words = bytes.chunks_exact(8);
-    for w in &mut words {
-        let k = u64::from_le_bytes(w.try_into().unwrap()).wrapping_mul(M);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        let k = u64::from_le_bytes(*w).wrapping_mul(M);
         h = (h ^ (k ^ (k >> 47)).wrapping_mul(M)).wrapping_mul(M);
     }
-    let rest = words.remainder();
     if !rest.is_empty() {
         for (i, b) in rest.iter().enumerate() {
             h ^= u64::from(*b) << (8 * i);
@@ -384,15 +383,6 @@ impl Root {
             compression: Compression::of(bytes[24])?,
             checksum: Checksum::of(bytes[25])?,
         };
-        if size < root.archive {
-            return Err(cut(size, root.archive, "the archive"));
-        }
-        if size > root.archive {
-            return Err(format!(
-                "the file has {size} bytes, and the archive in it {}",
-                root.archive
-            ));
-        }
         if root.segment == 0 || root.segment > MAX_SEGMENT {
             return Err(format!(
                 "a segment has {} bytes, and the reader takes 1 to {MAX_SEGMENT}",
@@ -409,6 +399,15 @@ impl Root {
         if segments > MAX_SEGMENTS {
             return Err(format!(
                 "the archive has {segments} segments, more than {MAX_SEGMENTS}"
+            ));
+        }
+        if size < root.archive {
+            return Err(cut(size, root.archive, "the archive"));
+        }
+        if size > root.archive {
+            return Err(format!(
+                "the file has {size} bytes, and the archive in it {}",
+                root.archive
             ));
         }
         Ok(root)
@@ -485,7 +484,7 @@ impl<'a> Aea<'a> {
             at = body;
             for (i, (e, mac)) in table
                 .chunks_exact(entry)
-                .zip(macs[KEY..].chunks_exact(KEY))
+                .zip(macs[KEY..].as_chunks::<KEY>().0)
                 .enumerate()
             {
                 let (size, stored) = (u32_at(e, 0), u32_at(e, 4));
@@ -506,14 +505,16 @@ impl<'a> Aea<'a> {
                 let offset = at;
                 at += u64::from(stored);
                 if at > root.archive {
-                    return Err(name(&format!("segment {i} runs past the end of the archive")));
+                    return Err(name(&format!(
+                        "segment {i} runs past the end of the archive"
+                    )));
                 }
                 left -= want;
                 segments.push(Segment {
                     offset,
                     stored,
                     size,
-                    mac: mac.try_into().unwrap(),
+                    mac: *mac,
                     checksum: e[8..].to_vec(),
                 });
             }
@@ -545,7 +546,9 @@ impl<'a> Aea<'a> {
         let want = s.size as usize;
         if s.stored != s.size {
             bytes = match self.root.compression {
-                Compression::None => Err("it is shorter, and the archive has no compression".into()),
+                Compression::None => {
+                    Err("it is shorter, and the archive has no compression".into())
+                }
                 Compression::Lzbitmap => lzbitmap::decode(&bytes, want),
                 Compression::Lzfse => lzfse::decode(&bytes, want),
                 Compression::Lzvn => lzfse::lzvn(&bytes, want),

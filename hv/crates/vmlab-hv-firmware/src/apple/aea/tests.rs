@@ -106,6 +106,7 @@ fn a_changed_byte_is_refused_by_the_part_it_is_in() {
         let part = [
             "no Apple Encrypted Archive",
             "of the profile",
+            "bytes of authenticated data",
             "its prologue",
             "the header of cluster",
             "segment",
@@ -125,7 +126,10 @@ fn a_changed_byte_is_refused_by_the_part_it_is_in() {
     let last = bytes.len() - 101;
     changed[last] ^= 1;
     let err = refusal(&changed, &SEED_KEY);
-    assert!(err.starts_with("segment 1 of cluster 2: it was changed"), "{err}");
+    assert!(
+        err.starts_with("segment 1 of cluster 2: it was changed"),
+        "{err}"
+    );
 }
 
 #[test]

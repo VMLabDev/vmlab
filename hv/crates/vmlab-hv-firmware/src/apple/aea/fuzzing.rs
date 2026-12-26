@@ -22,8 +22,9 @@ pub const SEED_KEY: [u8; KEY] = [7; KEY];
 /// The made-up file: runs of one byte, which compress, and a pattern, which
 /// does not.
 pub fn file() -> Vec<u8> {
-    (0..9500usize)
-        .map(|i| if i / 1000 % 3 == 1 { i * 7 + i / 13 } else { 3 } as u8)
+    let pattern = |i: u32| (i.wrapping_mul(0x9e37_79b1) >> 24) as u8;
+    (0..9500)
+        .map(|i| if i / 1000 % 3 == 1 { pattern(i) } else { 3 })
         .collect()
 }
 
