@@ -17,8 +17,11 @@
 //! `Concat`, `BitNot`, `Truncate`, `Select`), each value as two words in two
 //! registers; and the loads and stores of 1 to 16 bytes over the fast TLB.
 //!
-//! The thunk runs the rest: the exclusive accesses and those of `Access`,
-//! the other generic operations, a guard that fails, and a load or a store
+//! An atomic read-modify-write is one locked instruction of the host where its
+//! page hits (`Atomic`, card #3217).
+//!
+//! The thunk runs the rest: the exclusive accesses, the other accesses of
+//! `Access`, the other generic operations, a guard that fails, and a load or a store
 //! that misses the fast TLB (H7) or that its block may not inline. A helper
 //! call whose `Effect` names a function of its own is a System V call of
 //! that function (H12), with the same arguments as the thunk's, so that it
@@ -79,9 +82,9 @@ use crate::tlb::{ADDEND, ENTRIES, ENTRY_BITS, TAG, WATCH};
 use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_JUMP_SALT, CONTEXT_READS,
-    CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WRITES,
-    Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP, LOWEST_CODE, MISS, SITES,
-    TERMINAL, VERIFY, WATCH_BITS, WATCHED,
+    CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WAITERS,
+    CONTEXT_WRITES, Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP,
+    LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY, WAITED, WATCH_BITS, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
 use vmlab_hv_tcg_ir::native::{Binary, ScalarType, Unary};
@@ -114,6 +117,59 @@ pub struct Effect {
     pub fence: bool,
     /// An access of the state of the CPU in place of the call (card #3123).
     pub state: Option<StateAccess>,
+    /// An access of `Code::Access` that is an atomic read-modify-write, which
+    /// the code makes inline where its page hits (card #3217).
+    pub atomic: Option<Atomic>,
+}
+
+/// An atomic read-modify-write that compiled code makes itself where the
+/// fast TLB holds its page for a write (card #3217): one locked instruction of
+/// the host, then the look at the watch word of the page that a store has, then
+/// one at `Context::waiters`. A miss runs the access in the thunk (`MISS`).
+///
+/// A locked instruction of x86-64 is a full barrier: no load or store of the
+/// CPU before it in the program is seen after it, and none after it before
+/// it, also when a compare finds another value. So it is as strong as every
+/// form of a guest's atomic: with acquire, with release, with both and with
+/// neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Atomic {
+    pub op: AtomicOp,
+    /// 1, 2, 4 or 8. The owner has checked that the address is a multiple.
+    pub bytes: u8,
+    /// Made with the rights of the lower level (`USER_ACCESS`).
+    pub user: bool,
+    /// The words of the address, of the operand, of the value that `Compare`
+    /// expects (another operation does not read it) and of the result: what the
+    /// memory held, zero-extended. The operands can have any bits above
+    /// `bytes`.
+    pub address: Slot,
+    pub operand: Slot,
+    pub expected: Slot,
+    pub result: Slot,
+}
+
+/// What an `Atomic` makes of the value in the memory and its operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtomicOp {
+    Add,
+    /// The operand, whatever the memory held.
+    Swap,
+    /// The operand where the memory holds the expected value, else no write.
+    Compare,
+    /// `old & !operand`, `old ^ operand` and `old | operand`. The host has one
+    /// instruction for each that does not give the old value: they are inline
+    /// where nothing reads the result, and in the thunk elsewhere.
+    Clear,
+    Xor,
+    Set,
+}
+
+impl AtomicOp {
+    /// Whether the instruction of the host gives what the memory held.
+    fn gives_old(self) -> bool {
+        matches!(self, Self::Add | Self::Swap | Self::Compare)
+    }
 }
 
 /// An access of the state of the CPU that compiled code makes in place of a
@@ -2380,6 +2436,138 @@ impl Emitter<'_> {
         self.all = all;
     }
 
+    /// The atomic that the operation `op` is, when the code makes it inline.
+    fn inline_atomic(&self, op: &Op) -> Option<Atomic> {
+        if op.code != Code::Access || self.shape.memory == Memory::Thunk {
+            return None;
+        }
+        let atomic = self.shape.accesses.get(op.imm as usize)?.atomic?;
+        // An owner that keeps the accesses reads the result of each.
+        let unread =
+            self.shape.memory == Memory::Inline && self.uses[usize::from(atomic.result)].is_empty();
+        (unread || atomic.op.gives_old()).then_some(atomic)
+    }
+
+    /// An atomic read-modify-write over the fast TLB (`Atomic`). The lookup is
+    /// that of a store (`access`). `reads` are the words of the access and of its
+    /// leave.
+    fn atomic(&mut self, index: usize, atomic: Atomic, reads: &[Slot]) {
+        let at = index as u32;
+        let bytes = atomic.bytes;
+        let compare = atomic.op == AtomicOp::Compare;
+        // The words that the thunk reads.
+        let own = [atomic.address, atomic.operand, atomic.expected];
+        let own = &own[..if compare { 3 } else { 2 }];
+        let address = self.value(atomic.address, at);
+        let operand = self.value(atomic.operand, at);
+        let expected = compare.then(|| self.value(atomic.expected, at));
+        // RAX holds the expected value of a compare, so the new one is in a
+        // register of the pool. The last register that is taken here.
+        let new = match operand {
+            Val::Reg(reg) => reg,
+            _ if compare => self.allocate(at),
+            _ => RAX,
+        };
+        let miss = self.asm.label();
+        let join = self.asm.label();
+        let base = self.reg(address, RAX);
+        self.asm.mov32(RCX, base);
+        self.asm
+            .shift_imm32(Shift::Shr, RCX, (12 - ENTRY_BITS) as u8);
+        self.asm
+            .alu_imm32(Alu::And, Rm::Reg(RCX), ((ENTRIES - 1) << ENTRY_BITS) as u32);
+        let table = if atomic.user {
+            CONTEXT_USER_WRITES
+        } else {
+            CONTEXT_WRITES
+        };
+        self.asm.alu(Alu::Add, RCX, Rm::Mem(R13, table));
+        self.asm.lea(RDX, base, i32::from(bytes) - 1);
+        self.asm.shift_imm(Shift::Shr, RDX, 12);
+        self.asm.alu(Alu::Cmp, RDX, Rm::Mem(RCX, TAG));
+        self.asm.jcc(Cond::Ne, miss);
+        // The host address, with RAX free for the value.
+        self.asm.mov(RDX, Rm::Mem(RCX, ADDEND));
+        let host = if base == RAX {
+            self.asm.alu(Alu::Add, RDX, Rm::Reg(RAX));
+            Rm::Mem(RDX, 0)
+        } else {
+            Rm::Index(base, RDX, 0)
+        };
+        match expected {
+            Some(expected) => {
+                if !matches!(operand, Val::Reg(_)) {
+                    self.load(new, operand);
+                }
+                self.load(RAX, expected);
+                self.asm.lock_cmpxchg(host, new, bytes);
+            }
+            None => {
+                self.load(RAX, operand);
+                match atomic.op {
+                    AtomicOp::Add => self.asm.lock_xadd(host, RAX, bytes),
+                    AtomicOp::Clear => {
+                        self.asm.not(RAX);
+                        self.asm.lock_alu(Alu::And, host, RAX, bytes);
+                    }
+                    AtomicOp::Xor => self.asm.lock_alu(Alu::Xor, host, RAX, bytes),
+                    AtomicOp::Set => self.asm.lock_alu(Alu::Or, host, RAX, bytes),
+                    _ => self.asm.xchg(host, RAX, bytes),
+                }
+            }
+        }
+        // The bits above the access can be those of the operand, and of 4 bytes
+        // only a compare leaves them.
+        if atomic.op.gives_old() && (bytes < 4 || bytes == 4 && compare) {
+            self.asm.load_sized(RAX, Rm::Reg(RAX), bytes);
+        }
+        // The watch word, as after a store, and the CPUs that wait.
+        let watched = self.asm.label();
+        let unwatched = self.asm.label();
+        let waited = self.asm.label();
+        let done = self.asm.label();
+        self.asm.mov(RCX, Rm::Mem(RCX, WATCH));
+        self.asm.test_byte_imm(Rm::Mem(RCX, 0), WATCH_BITS);
+        self.asm.jcc(Cond::Ne, watched);
+        self.asm.bind(unwatched);
+        self.asm.mov(RCX, Rm::Mem(R13, CONTEXT_WAITERS));
+        self.asm.alu_imm(Alu::Cmp, Rm::Mem(RCX, 0), 0);
+        self.asm.jcc(Cond::Ne, waited);
+        self.asm.bind(done);
+        if self.shape.memory == Memory::Logged {
+            self.atomic_done(index, own, atomic.result, LOGGED);
+        }
+        self.asm.bind(join);
+        self.asm.cold(true);
+        self.asm.bind(watched);
+        self.atomic_done(index, own, atomic.result, WATCHED);
+        self.asm.jmp(unwatched);
+        // The thunk does not keep RAX.
+        self.asm.bind(waited);
+        self.asm.store(Self::frame(atomic.result), RAX);
+        self.thunk(index, WAITED, false);
+        self.asm.mov(RAX, Self::frame(atomic.result));
+        self.asm.jmp(done);
+        self.asm.bind(miss);
+        self.home_all(reads);
+        self.home_constants(own);
+        self.thunk(index, MISS, true);
+        self.asm.mov(RAX, Self::frame(atomic.result));
+        self.asm.jmp(join);
+        self.asm.cold(false);
+        self.define(atomic.result, reads, at);
+    }
+
+    /// Ask the thunk for `request` after the atomic `index`, whose result is in
+    /// RAX and stays there: its words `own` and its result are in the frame.
+    fn atomic_done(&mut self, index: usize, own: &[Slot], result: Slot, request: u64) {
+        self.home_all(own);
+        self.home_constants(own);
+        self.asm.store(Self::frame(result), RAX);
+        self.thunk(index, request, false);
+        self.asm.mov(RAX, Self::frame(result));
+    }
+
     /// One pure operation of one word, inline. The result is computed in
     /// the register that its word gets (`target`), and the comparisons,
     /// which write AL, in RAX.
@@ -3582,7 +3770,9 @@ impl Emitter<'_> {
         let inlined = shape
             .ops
             .iter()
-            .filter(|op| inline_access(op, shape.memory).is_some())
+            .filter(|op| {
+                inline_access(op, shape.memory).is_some() || self.inline_atomic(op).is_some()
+            })
             .count();
         if inlined != 0 && self.counting {
             let inlined = i32::try_from(inlined).map_err(|_| Refused::Size)?;
@@ -3607,6 +3797,9 @@ impl Emitter<'_> {
             if let Some((bytes, store)) = inline_access(op, shape.memory) {
                 self.access(index, op, reads, bytes, store, folded[index]);
                 self.part(if store { Part::Stores } else { Part::Loads });
+            } else if let Some(atomic) = self.inline_atomic(op) {
+                self.atomic(index, atomic, reads);
+                self.part(Part::Stores);
             } else if let Some(lazy) = lazy {
                 self.lazy_condition(index, lazy, reads);
                 self.part(Part::Calls);

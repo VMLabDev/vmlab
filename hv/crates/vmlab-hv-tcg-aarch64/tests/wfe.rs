@@ -290,6 +290,39 @@ fn an_exclusive_store_of_another_cpu_wakes_a_cpu_that_sleeps_in_wfe() {
     }
 }
 
+/// Card #3217: an atomic of compiled code wakes the CPUs that wait in `WFE`
+/// with a mark, as one of the thunk does, and calls nothing while none waits.
+#[test]
+fn an_inline_atomic_wakes_the_cpus_that_wait_with_a_mark() {
+    // `LDADD x3, x4, [x2]`, `B .`
+    const LDADD: u32 = 0xf823_0044;
+    let shootdown = Arc::new(Shootdown::new(2));
+    let mut waiter = alone(&[NOP]);
+    waiter.shootdown = Some((shootdown.clone(), 0));
+    let state = State::reset_as(BASE, &vmlab_hv_tcg_aarch64::sysreg::V8_5);
+    let mut cpu = Cpu::new(ram(&[(BASE, &[LDADD, LDADD, LDADD, SPIN])]), state);
+    cpu.set_jit(true).unwrap();
+    cpu.shootdown = Some((shootdown.clone(), 1));
+    cpu.state.set_x(2, DATA);
+    cpu.state.set_x(3, 1);
+    let woken = Arc::new(AtomicU32::new(0));
+    shootdown.set_wake(0, {
+        let woken = woken.clone();
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    for (waits, wakes) in [(false, 0), (true, 3), (false, 3)] {
+        waiter.watch_mark(waits);
+        cpu.state.set_pc(BASE);
+        assert_eq!(cpu.run(3), Stop::Budget);
+        assert_eq!(woken.load(Ordering::SeqCst), wakes, "waits: {waits}");
+    }
+    assert_eq!(cpu.state.x(4), 8);
+    // Only the first of the nine ran in the thunk.
+    assert_eq!(cpu.jit_counts().machine.atomics, 1);
+}
+
 /// A CPU that waits in `WFE` is outside its run loop: a `TLBI ... IS` of
 /// another CPU finds no CPU to wait for. Were the waiter counted as
 /// running, the broadcast would wait for it to take its mail, which it
