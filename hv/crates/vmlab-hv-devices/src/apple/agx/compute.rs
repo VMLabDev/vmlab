@@ -91,6 +91,7 @@ use super::background;
 use super::cdm::{self, Grid, Launch, Size};
 use super::draw::{self, Sampled};
 use super::image::{self, Compressed, WrittenImage};
+use super::prepared::Prepared;
 use super::queue::Job;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
@@ -103,7 +104,7 @@ pub struct Kernel {
     pub grid: Grid,
     pub list: UscList,
     /// Shared with the cache of translated kernels (GZ19b).
-    pub program: Arc<Program>,
+    pub program: Arc<Prepared>,
 }
 
 /// An image a kernel stores into or loads through a storage image of the
@@ -308,7 +309,7 @@ pub struct KernelCounts {
 /// One translated kernel: what it was translated from, and the translation.
 #[derive(Debug)]
 struct CachedKernel {
-    program: Arc<Program>,
+    program: Arc<Prepared>,
     bindings: Bindings,
     translation: Translation,
 }
@@ -324,7 +325,7 @@ struct CachedKernel {
 pub struct KernelCache {
     /// The programs decoded, by the addresses of their code, with the bytes
     /// they were decoded from.
-    programs: HashMap<CodeAddress, (background::Code, Arc<Program>)>,
+    programs: HashMap<CodeAddress, (background::Code, Arc<Prepared>)>,
     by_code: HashMap<CodeAddress, Vec<CachedKernel>>,
     len: usize,
     counts: KernelCounts,
@@ -340,7 +341,7 @@ impl KernelCache {
         job: &Job,
         list: &UscList,
         what: &str,
-    ) -> Result<Arc<Program>, String> {
+    ) -> Result<Arc<Prepared>, String> {
         let at = code_address(job.usc_base, list);
         if list.shader.is_some()
             && let Some((code, program)) = self.programs.get(&at)
@@ -355,7 +356,7 @@ impl KernelCache {
         let (program, code) =
             background::program_code(users, job.vm_slot, job.usc_base, list, what)?;
         self.counts.decoded += 1;
-        let program = Arc::new(program);
+        let program = Arc::new(Prepared::from(program));
         if self.programs.len() >= MAX_CACHED_KERNELS {
             self.programs.clear();
         }
@@ -369,11 +370,12 @@ impl KernelCache {
     pub fn translate(
         &mut self,
         code: CodeAddress,
-        program: &Arc<Program>,
+        program: &Arc<Prepared>,
         bindings: &Bindings,
     ) -> Result<Translation, translate::TranslateError> {
         let same = |c: &CachedKernel| {
-            &c.bindings == bindings && (Arc::ptr_eq(&c.program, program) || *c.program == **program)
+            &c.bindings == bindings
+                && (Arc::ptr_eq(&c.program, program) || **c.program == ***program)
         };
         if let Some(c) = self
             .by_code
@@ -567,7 +569,10 @@ fn translate_kernel(
     table: Option<(&draw::Table, &[u64])>,
 ) -> Result<Dispatch, String> {
     let what = what.to_string();
-    let (written, loaded) = image_slots(&kernel.program).map_err(|e| format!("{what}: {e}"))?;
+    let (written, loaded) = kernel
+        .program
+        .image_slots()
+        .map_err(|e| format!("{what}: {e}"))?;
     let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
     let imageblock = imageblock(kernel).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
@@ -595,12 +600,15 @@ fn translate_kernel(
         // where the view asks for it, as a draw's shader does.
         pixel_samplers: draw::pixel_samplers(&samplers),
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
+        mark_writes: true,
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
     // table of the descriptors it found.
     bindings.computed = match table {
-        None if translate::computed_samples(&kernel.program)
+        None if kernel
+            .program
+            .computed_samples()
             .map_err(|e| format!("{what}: {e}"))?
             != 0 =>
         {
@@ -635,7 +643,7 @@ fn translate_kernel(
     let mut decompress = Vec::new();
     // GZ31r: the elements of each texel buffer among them, by slot.
     let mut buffers = HashMap::new();
-    for &ts in &written {
+    for &ts in written {
         let bytes = descriptor(&slots, ts, &what)?;
         let (image, compressed) =
             image::decode_written(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
@@ -645,7 +653,7 @@ fn translate_kernel(
         }
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
-    for &ts in &loaded {
+    for &ts in loaded {
         let bytes = descriptor(&slots, ts, &what)?;
         let t = texture::decode_texture(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         if t.shape.samples > 1 {
@@ -877,7 +885,9 @@ fn translate_kernel(
             // A kernel's load of an image it writes reads the table's copy,
             // as before GZ31z (GZ31t T5): no address is checked.
             parts: draw::table_parts(i, t, &[], &[], &what)?,
-            dependence: translate::dependent_keys(&kernel.program)
+            dependence: kernel
+                .program
+                .dependent_keys()
                 .map_err(|e| format!("{what}: {e}"))?,
         },
         None => KernelComputed::None,
@@ -1214,7 +1224,9 @@ pub fn run(
             let at = dispatch.at;
             // GD38 (GZ33w): every refusal of the table of a dependent
             // kernel names rung 3 and its places.
-            let dependence = translate::dependent_keys(&kernel.program)
+            let dependence = kernel
+                .program
+                .dependent_keys()
                 .map_err(|e| format!("the kernel of the launch at {at:#x}: {e}"))?;
             let what = |e: String| {
                 draw::dependent_refusal(

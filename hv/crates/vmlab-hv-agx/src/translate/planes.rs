@@ -358,7 +358,7 @@ impl Tx<'_> {
         }
         let from = self.place(b, i);
         // After every location that the vertex shader can write.
-        let used = self.bindings.uvs_outputs + self.bindings.uvs_halves.map_or(0, |(_, n)| n);
+        let used = self.bindings.uvs_outputs + self.bindings.uvs_halves.map_or(0, |h| h.count());
         let base = match &self.bindings.places {
             Some(places) => places.end(),
             None => used.div_ceil(4),

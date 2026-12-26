@@ -365,15 +365,17 @@ fn the_address_table_maps_each_page_to_its_device_address() {
         (0x1_0000_0000, 0x8_0040_0000),
         (0x1_0000_4000, 0x8_0090_0000),
         (0x1_0200_0000, 0x8_0041_0000),
-        (0x7f_ffff_c000, 0x8_0042_0000),
         (0x2_0000_0000, 0x9_0000_0000),
+        (0x7f_ffff_c000, 0x8_0042_0000),
     ];
     let base = 0xdead_0000;
-    let table = vulkan::address_table(&pages, base, |_, pa| {
+    let table = vulkan::address_table(&pages, base, 0xfeed_0000, |_, pa| {
         (pa < 0x9_0000_0000).then_some(pa - 0x8_0000_0000 + 0x40_0000_0000)
     });
     // Three chunks have a page with a device address.
-    assert_eq!(table.len(), vulkan::TABLE_TOP + 3 * vulkan::TABLE_SECOND);
+    let first = vulkan::TABLE_TOP + vulkan::TABLE_HEAD;
+    assert_eq!(table.len(), first + 3 * vulkan::TABLE_SECOND);
+    assert_eq!(table[vulkan::TABLE_TOP], 0xfeed_0000, "where the marks are");
     assert_eq!(
         vulkan::look_up(&table, base, 0x1_0000_0123),
         Some(0x40_0040_0123)
@@ -393,6 +395,21 @@ fn the_address_table_maps_each_page_to_its_device_address() {
     assert_eq!(vulkan::look_up(&table, base, 0x1_0000_8000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x2_0000_0000), None);
     assert_eq!(vulkan::look_up(&table, base, 0x3_0000_0000), None);
+    // Card #3215: the marks of the entries that a shader set, as its pages.
+    let mut marks = vec![0u32; 3 * vulkan::TABLE_SECOND / 32];
+    let stored = |marks: &[u32]| vulkan::marked_pages(&table, base, &pages, marks);
+    assert!(stored(&marks).is_empty());
+    for (va, pa) in [
+        (0x1_0000_4000, 0x8_0090_0000),
+        (0x1_0200_0000, 0x8_0041_0000),
+        (0x7f_ffff_c000u64, 0x8_0042_0000u64),
+    ] {
+        let second = table[(va >> 25) as usize];
+        let entry = (second - base) as usize / 8 - first + (va >> 14 & 0x7ff) as usize;
+        marks[entry / 32] |= 1 << (entry % 32);
+        assert_eq!(stored(&marks).last(), Some(&pa));
+    }
+    assert_eq!(stored(&marks).len(), 3);
 }
 
 /// The walk behind the table reads every page of a context that maps,
@@ -1663,7 +1680,7 @@ const STALE_MODES: u64 = 0xff00_0000_ff00_0000;
 fn a_background_that_overwrites_a_target_does_not_read_its_metadata() {
     let t = target::decode_pbe(0, &gl_window_pbe(values::R8G8B8A8, BGRA, Some(GL_META))).unwrap();
     let clear = background::Background {
-        spirv: Vec::new(),
+        spirv: Arc::default(),
         uniforms: Vec::new(),
         outputs: vec![0],
         textures: Vec::new(),
@@ -3832,6 +3849,81 @@ fn a_flat_varying_beside_a_smooth_one_is_the_last_vertexs_in_a_strip() {
 #[test]
 fn flat_and_smooth_varyings_of_the_same_four_words_keep_their_kinds() {
     let scene = flat_and_smooth_scene(&[(2, 2)]);
+    check_flat_and_smooth(&scene, |t, weights| {
+        [2, 3].map(|c| (0..3).map(|k| weights[k] * t[k].1[c]).sum())
+    });
+}
+
+/// The bits of `v`, 0 or from 2^-14 to below 2, as a half float, cut off.
+fn half_bits(v: f32) -> u32 {
+    assert!(v == 0.0 || (2.0f32.powi(-14)..2.0).contains(&v), "{v}");
+    (v.to_bits() >> 13).saturating_sub(112 << 10)
+}
+
+/// G1241 (card #3207): three smooth 16-bit values take two words of a vertex, and
+/// the two flat ones start on the third. The high half of the second word is
+/// a value that no pixel may show.
+#[test]
+fn an_odd_count_of_16_bit_varyings_leaves_half_a_word_before_the_next_kind() {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, header, pack};
+    const NOBODYS: f32 = 0.5;
+    let scene = flat_and_smooth_scene(&[(2, 1)]);
+    let bytes: Vec<u8> = (0..6)
+        .map(strip_vertex)
+        .flat_map(|([x, y], [red, green, blue, alpha])| {
+            let word = |low, high| half_bits(low) | half_bits(high) << 16;
+            [
+                x.to_bits(),
+                y.to_bits(),
+                word(NOBODYS, blue),
+                word(alpha, NOBODYS),
+                word(red, green),
+                0,
+            ]
+        })
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    write(&scene, COLOURED, &bytes);
+    // One 32-bit slot, the position's w. The smooth values are of the slots 1
+    // to 3, of which the program reads the last two, and the flat ones 4 and 5.
+    let table = pack(
+        "CF binding header",
+        &[
+            ("Number of 32-bit slots", 1),
+            ("Number of coefficient registers", 5),
+        ],
+    );
+    write(&scene, CF_TABLE, &table);
+    let flat = read(&scene, CF_TABLE + 8, 4);
+    let flat = by_name("CF binding").unpack(&flat).unwrap();
+    let entry = [
+        ("Components", 2),
+        ("Shade model", flat.get("Shade model")),
+        ("Base slot", 4),
+        (
+            "Base coefficient register",
+            flat.get("Base coefficient register"),
+        ),
+    ];
+    write(&scene, CF_TABLE + 8, &pack("CF binding", &entry));
+    // The scene's own record, then one of the counts.
+    let counts = RECORDS + 0x200;
+    let record = [
+        header(&[("Varying counts 16", 1)]),
+        pack("Varying Counts", &[("Smooth", 3), ("Flat", 2)]),
+    ]
+    .concat();
+    write(&scene, counts, &record);
+    let words = 1 + 1 + 1 + 1 + 1 + 6 + 1 + 4;
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+        .ppp((RECORDS, words))
+        .ppp((counts, record.len() as u64 / 4))
+        .draw(9, 6, 0)
+        .terminate();
+    write(&scene, STREAM, &s.words);
     check_flat_and_smooth(&scene, |t, weights| {
         [2, 3].map(|c| (0..3).map(|k| weights[k] * t[k].1[c]).sum())
     });

@@ -75,6 +75,13 @@ pub const PUSH_BYTES: u32 = 16;
 pub const TABLE_TOP: u64 = 1 << (39 - 25);
 /// Entries of a second level: the 16 KiB pages of 32 MiB.
 pub const TABLE_SECOND: u64 = 2048;
+/// The words between the two levels in a table of the renderer, whose second
+/// levels follow them. The one at [`TABLE_MARKS`] is the device address of the
+/// marks of the pages that a store by address wrote
+/// ([`super::Bindings::mark_writes`]): a bit for each entry of the second
+/// levels, one behind the other.
+pub const TABLE_HEAD: u64 = 2;
+pub const TABLE_MARKS: u64 = TABLE_TOP;
 /// The page of the table.
 pub const PAGE: u64 = 1 << 14;
 /// The places an access in a loop keeps its page in, shared by the accesses
@@ -96,6 +103,8 @@ const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
 const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
 const MEMORY_ACCESS_ALIGNED: u32 = 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
+const OP_ATOMIC_OR: u16 = 241;
+const SCOPE_DEVICE: u32 = 1;
 
 /// The UVS indices a module may place: four components to a location, in
 /// the 32 locations of `maxVertexOutputComponents` 128.
@@ -134,6 +143,9 @@ pub(super) struct VertexState {
     /// accesses that took one so far.
     kept: Vec<(Id, Id)>,
     sites: usize,
+    /// The page that the thread marked last (card #3215), a `Private`
+    /// variable.
+    marked: Option<Id>,
 }
 
 impl Tx<'_> {
@@ -359,9 +371,8 @@ impl Tx<'_> {
     /// varyings that the word at UVS index `at` holds (G464,
     /// [`super::Bindings::uvs_halves`]).
     fn half_varyings(&self, at: u32) -> Option<(u32, u32)> {
-        let (first, count) = self.bindings.uvs_halves?;
-        let k = 2 * at.checked_sub(first)?;
-        (k < count).then(|| (self.bindings.uvs_outputs + k, (count - k).min(2)))
+        let (k, count) = self.bindings.uvs_halves?.of_word(at)?;
+        Some((self.bindings.uvs_outputs + k, count))
     }
 
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
@@ -858,6 +869,75 @@ impl Tx<'_> {
         let zero_page = self.push_word(PUSH_ZERO);
         let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
         (at, present)
+    }
+
+    /// Mark the page of the GPU address `va`, which maps and which the thread
+    /// writes ([`super::Bindings::mark_writes`]). The mark is a bit that only
+    /// an atomic OR sets, and only when a load does not show it yet: a load
+    /// of an old word costs an OR more and loses nothing.
+    pub(super) fn mark_written(&mut self, va: Id) {
+        if !self.mark_writes {
+            return;
+        }
+        let (w, u, b) = (u64_type(), u32_type(), Type::Bool);
+        let marked = match self.vs.marked {
+            Some(marked) => marked,
+            None => {
+                let never = self.m.constant_u64(u64::MAX);
+                let marked = self.m.variable_init(num::SC_PRIVATE, &w, never);
+                self.vs.marked = Some(marked);
+                marked
+            }
+        };
+        let k14 = self.m.constant_u64(14);
+        let page = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
+        let last = self.m.emit(op::LOAD, &w, &[marked]);
+        let other = self.m.emit(op::I_NOT_EQUAL, &b, &[page, last]);
+        let after = self.when(other);
+        self.m.emit_void(op::STORE, &[marked, page]);
+        // The place of the page's entry among those of the second levels.
+        let table = self.push_word(PUSH_TABLE);
+        let c8 = self.m.constant_u64(8);
+        let k25 = self.m.constant_u64(25);
+        let top_mask = self.m.constant_u64(TABLE_TOP - 1);
+        let top = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k25]);
+        let top = self.m.emit(op::BITWISE_AND, &w, &[top, top_mask]);
+        let top = self.m.emit(op::I_MUL, &w, &[top, c8]);
+        let first = self.m.emit(op::I_ADD, &w, &[table, top]);
+        let second = self.device_load(first, &w, 8);
+        let start = self.m.constant_u64(8 * (TABLE_TOP + TABLE_HEAD));
+        let start = self.m.emit(op::I_ADD, &w, &[table, start]);
+        let before = self.m.emit(op::I_SUB, &w, &[second, start]);
+        let k3 = self.m.constant_u64(3);
+        let before = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[before, k3]);
+        let second_mask = self.m.constant_u64(TABLE_SECOND - 1);
+        let entry = self.m.emit(op::BITWISE_AND, &w, &[page, second_mask]);
+        let entry = self.m.emit(op::I_ADD, &w, &[before, entry]);
+        // Its bit.
+        let at = self.m.constant_u64(8 * TABLE_MARKS);
+        let at = self.m.emit(op::I_ADD, &w, &[table, at]);
+        let marks = self.device_load(at, &w, 8);
+        let k5 = self.m.constant_u64(5);
+        let word = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[entry, k5]);
+        let c4 = self.m.constant_u64(4);
+        let word = self.m.emit(op::I_MUL, &w, &[word, c4]);
+        let word = self.m.emit(op::I_ADD, &w, &[marks, word]);
+        let bit = self.m.emit(op::U_CONVERT, &u, &[entry]);
+        let c31 = self.m.constant_u32(31);
+        let bit = self.m.emit(op::BITWISE_AND, &u, &[bit, c31]);
+        let one = self.m.constant_u32(1);
+        let bit = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[one, bit]);
+        let had = self.device_load(word, &u, 4);
+        let had = self.m.emit(op::BITWISE_AND, &u, &[had, bit]);
+        let zero = self.m.constant_u32(0);
+        let new = self.m.emit(op::I_EQUAL, &b, &[had, zero]);
+        let set = self.when(new);
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[word]);
+        let scope = self.m.constant_u32(SCOPE_DEVICE);
+        self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, zero, bit]);
+        self.close(set);
+        self.close(after);
     }
 
     /// [`Tx::device_address`] by the two levels of the table.

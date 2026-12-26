@@ -575,6 +575,28 @@ fn a_gpu_watch_logs_the_first_write_into_each_armed_page() {
     }
 }
 
+/// Card #3215: one call arms every page of each range, as a call for each
+/// range does: a write into any of them is logged, one beside them is not, and
+/// a range outside RAM is refused wherever it stands in the list.
+#[test]
+fn a_gpu_watch_arms_many_ranges_with_one_call() {
+    let memory = ram();
+    let mut bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+    let watch = bus.page_watch();
+    assert!(watch.arm_all(&[]));
+    assert!(watch.arm_all(&[(RAM + 0x3000, 0x1000), (RAM, 0), (RAM + 0x7800, 0x1000)]));
+    for page in [0x2000, 0x3000, 0x4000, 0x7000, 0x8000, 0x9000] {
+        bus.write(RAM + page + 0x10, &[1; 8]).unwrap();
+    }
+    let mut pages = watch.take();
+    pages.sort_unstable();
+    assert_eq!(pages, [RAM + 0x3000, RAM + 0x7000, RAM + 0x8000]);
+    for out in [0x1000, RAM + RAM_SIZE as u64 - 8] {
+        assert!(!watch.arm_all(&[(RAM + 0x3000, 8), (out, 16)]));
+        assert!(!watch.arm_all(&[(out, 16), (RAM + 0x3000, 8)]));
+    }
+}
+
 /// Phase asahi GZ10b (GU2): compiled code stores into a page that the GPU
 /// model armed after the store's fast TLB entry was filled. The inlined
 /// store tests the GPU bit as it tests the code bit, so the page is logged

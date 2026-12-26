@@ -7,7 +7,7 @@ use crate::exec::{self, Effects, Env};
 use crate::isa::{DecodeError, decode_one};
 use crate::program::from_parts;
 use crate::translate::{
-    Bindings, ChannelKind, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, PUSH_DRAW_STATUS,
+    Bindings, ChannelKind, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, Halves, PUSH_DRAW_STATUS,
     STEPS_PUSH_BYTES, Stage, TexelFormat, translate,
 };
 
@@ -918,7 +918,10 @@ fn st_var_of_a_word_of_two_16_bit_varyings_writes_an_output_for_each() {
     for (count, want) in [(2, vec![0.0f32, 1.875]), (1, vec![0.0])] {
         let b = Bindings {
             uvs_outputs: 10,
-            uvs_halves: Some((9, count)),
+            uvs_halves: Some(Halves {
+                first: 9,
+                counts: [count, 0, 0],
+            }),
             ..bindings()
         };
         let t = translate(&program, Stage::Vertex, &b).unwrap();

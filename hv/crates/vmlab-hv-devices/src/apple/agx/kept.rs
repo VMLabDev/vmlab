@@ -21,10 +21,13 @@
 //!   that of a kernel's image, a query's result, the copies of GD4. The watch
 //!   logs them as a device's.
 //! - **A kernel or a shader that stores by address**: the host GPU writes
-//!   guest memory itself, and no watch sees it. After such a job every target
-//!   is under suspicion ([`KeptTargets::suspect`]), of each context, as two
-//!   contexts can map one page: the next job that takes it reads all its
-//!   bytes and compares them.
+//!   guest memory itself, and no watch sees it. The shader marks each page
+//!   that it stores into (card #3215, `translate::Bindings::mark_writes`), and
+//!   after the job these pages are in the log for each reader
+//!   ([`PageLog::stored`]), as those that a CPU wrote. After a job that failed
+//!   the marks are not read, and every target is under suspicion
+//!   ([`KeptTargets::suspect`]), of each context, as two contexts can map one
+//!   page: the next job that takes it reads all its bytes and compares them.
 //! - **The page tables**: a job takes a target only where its address gives
 //!   the pages that it gave before.
 //! - **A reset, the power domain going off, a restore of a snapshot**: the
@@ -89,6 +92,19 @@ impl PageLog {
         LogOf { log: self, reader }
     }
 
+    /// A shader stored into `pages`, the GPU's, by address, which the watch does
+    /// not see (card #3215): each reader finds them in its log.
+    pub fn stored(&self, pages: &[u64]) {
+        let mut pending = self.pending.lock().unwrap();
+        for of in pending.iter_mut() {
+            of.extend(
+                pages
+                    .iter()
+                    .flat_map(|page| (*page..page + super::uat::PAGE).step_by(WATCH_PAGE as usize)),
+            );
+        }
+    }
+
     /// The pages that wait for `reader`.
     #[cfg(test)]
     pub(super) fn waiting(&self, reader: Reader) -> usize {
@@ -105,6 +121,10 @@ pub struct LogOf<'a> {
 impl PageWatch for LogOf<'_> {
     fn arm(&self, address: u64, len: u64) -> bool {
         self.log.watch.arm(address, len)
+    }
+
+    fn arm_all(&self, ranges: &[(u64, u64)]) -> bool {
+        self.log.watch.arm_all(ranges)
     }
 
     fn take(&self) -> Vec<u64> {
@@ -238,7 +258,7 @@ impl Kept {
         let mut read = |users: &mut UserVm, va: u64, bytes: &mut [u8]| {
             // A page that does not map is named by the read.
             let at = ranges(users, slot, va, bytes.len() as u64).unwrap_or_default();
-            armed &= !at.is_empty() && at.iter().all(|&(at, len)| watch.arm(at, len));
+            armed &= !at.is_empty() && watch.arm_all(&at);
             counts.read += bytes.len() as u64;
             users.read(slot, va, bytes).map(|()| at)
         };
@@ -399,7 +419,7 @@ impl Kept {
                 _ => runs.push((p.at, p.bytes.len() as u64)),
             }
         }
-        if !runs.iter().all(|&(at, len)| watch.arm(at, len)) {
+        if !watch.arm_all(&runs) {
             return None;
         }
         let mut changed: Vec<Vec<Range<usize>>> = vec![Vec::new(); self.parts.len()];

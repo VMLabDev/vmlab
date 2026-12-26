@@ -13,6 +13,42 @@
 use super::frag::{CfBinding, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 use super::{UVS_LIMIT, uvs_place};
 
+/// The 16-bit varyings of a draw (G464, card #3027). A word of the UVS holds
+/// two, the first in its low half. Each kind of interpolation starts on a new
+/// word (G1241, card #3207), so an odd count of a kind leaves the high half of
+/// its last word empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Halves {
+    /// The UVS index of the first word that holds them.
+    pub first: u32,
+    /// The count of each kind, in the order of the words: smooth, flat and
+    /// linear.
+    pub counts: [u32; 3],
+}
+
+impl Halves {
+    /// The count of every kind.
+    pub fn count(&self) -> u32 {
+        self.counts.iter().sum()
+    }
+
+    /// The varyings that the word at UVS index `at` holds: the number of the
+    /// first among all, without the empty halves, and how many they are.
+    pub fn of_word(&self, at: u32) -> Option<(u32, u32)> {
+        let mut word = at.checked_sub(self.first)?;
+        let mut before = 0;
+        for count in self.counts {
+            let words = count.div_ceil(2);
+            if word < words {
+                return Some((before + 2 * word, (count - 2 * word).min(2)));
+            }
+            word -= words;
+            before += count;
+        }
+        None
+    }
+}
+
 /// A place that holds no word.
 const NONE: u8 = u8::MAX;
 
@@ -28,7 +64,8 @@ impl Places {
     /// ([`super::Bindings::uvs_halves`]). `layer` is the index of the layer
     /// and viewport word, which a geometry shader reads as a varying. `None`
     /// where each location is of one kind already. An error where the kinds
-    /// apart need more locations than the host has.
+    /// apart need more locations than the host has, or where a word is bound
+    /// with two kinds.
     pub fn of(
         varyings: &[CfBinding],
         words: u32,
@@ -53,9 +90,19 @@ impl Places {
                     break;
                 }
                 let at = &mut kind_at[index as usize];
-                if at.is_none() {
-                    *at = Some(kind);
-                    kinds[kind].push(index as u8);
+                match *at {
+                    None => {
+                        *at = Some(kind);
+                        kinds[kind].push(index as u8);
+                    }
+                    // Both programs have one place for a word, and a place is
+                    // of one kind.
+                    Some(other) if other != kind => {
+                        return Err(format!(
+                            "UVS index {index} bound with two kinds of interpolation (G1320)"
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
         }

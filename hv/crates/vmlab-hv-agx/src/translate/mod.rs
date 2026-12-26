@@ -102,7 +102,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
-pub use places::Places;
+pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
 pub use residency::{
@@ -118,7 +118,7 @@ pub use texel::{
 };
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
-    TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
+    TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, UVS_LIMIT, VERTEX_ID_HALF, uvs_place,
 };
 pub use written::{
     PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
@@ -312,12 +312,11 @@ pub struct Bindings {
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
     pub uvs_outputs: u32,
-    /// G464 (card #3027): the 16-bit varyings of the draw, as the UVS index
-    /// of the first word that holds them and their count. A word of the UVS
-    /// holds two, the first in its low half. Varying `k` is the host's output
+    /// G464 (card #3027): the 16-bit varyings of the draw, two in a word of
+    /// the UVS. Varying `k` of them is the host's output
     /// and input at [`uvs_place`]`(uvs_outputs + k)`, after every word of the
     /// UVS, because the host interpolates each as a float of its own.
-    pub uvs_halves: Option<(u32, u32)>,
+    pub uvs_halves: Option<Halves>,
     /// G1181 (card #3195): the places of the words of a draw whose locations
     /// would hold two kinds of interpolation, the same in both programs;
     /// `None` for [`uvs_place`]. A word with no place here is not an output
@@ -392,6 +391,10 @@ pub struct Bindings {
     /// writes nothing more and sets the status word. Off for a background
     /// or end-of-tile program, whose push constants are the renderer's own.
     pub count_steps: bool,
+    /// Card #3215: a store by address marks the page that it writes in the
+    /// words that the address table names ([`TABLE_MARKS`]), so that the
+    /// renderer knows which pages the module wrote.
+    pub mark_writes: bool,
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
@@ -799,6 +802,7 @@ pub fn translate(
         && matches!(stage, Stage::Vertex | Stage::Fragment)
         && flow::has_loop(program);
     t.iface.counts_steps = t.draw_steps;
+    t.mark_writes = bindings.mark_writes;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
         // instructions compute from `r0l`.
@@ -1016,6 +1020,8 @@ struct Tx<'a> {
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
     draw_steps: bool,
+    /// [`Bindings::mark_writes`].
+    mark_writes: bool,
     /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
     /// checks it ([`Interface::checks_point_size`]).
     point_check: bool,
@@ -1168,6 +1174,7 @@ impl<'a> Tx<'a> {
             ifs: Some(0),
             counts: Vec::new(),
             draw_steps: false,
+            mark_writes: false,
             point_check: false,
             hoisted: None,
             fs: frag::FragState::default(),

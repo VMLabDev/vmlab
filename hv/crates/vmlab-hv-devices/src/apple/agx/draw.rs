@@ -159,12 +159,14 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
 use super::image::{self, WrittenImage};
+use super::prepared::Prepared;
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
@@ -213,7 +215,7 @@ pub struct SamplerUse {
 /// A translated program of a job and the uniform buffer its USC words fill.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shader {
-    pub spirv: Vec<u32>,
+    pub spirv: Arc<Vec<u32>>,
     pub uniforms: Vec<u8>,
     /// The textures and samplers the program samples, by binding.
     pub textures: Vec<TextureUse>,
@@ -344,7 +346,7 @@ impl Shader {
     /// in a set that no stage reads.
     pub fn none() -> Shader {
         Shader {
-            spirv: Vec::new(),
+            spirv: Arc::default(),
             uniforms: vec![0; 16],
             textures: Vec::new(),
             samplers: Vec::new(),
@@ -1595,7 +1597,7 @@ fn read_cf_bindings(
     va: u64,
     count: u32,
     outputs: u32,
-    halves: Option<(u32, u32)>,
+    halves: Option<translate::Halves>,
 ) -> Result<(Vec<translate::CfBinding>, bool), String> {
     if count > MAX_CF_BINDINGS {
         return Err(format!("{count} coefficient bindings"));
@@ -1605,11 +1607,11 @@ fn read_cf_bindings(
         .read(slot, va, &mut raw)
         .map_err(|f| format!("the coefficient bindings at {va:#x}: {f}"))?;
     let (mut bindings, last) = cf_bindings_of(&raw)?;
-    if let Some((first, count)) = halves {
+    if let Some(halves) = halves {
         let words = cmdbuf::by_name("CF binding header")
             .unpack(&raw[..4])?
             .get("Number of 32-bit slots") as u32;
-        place_half_varyings(&mut bindings, reads_z(&raw)?, words, outputs, first, count)?;
+        place_half_varyings(&mut bindings, reads_z(&raw)?, words, outputs, halves)?;
     }
     Ok((bindings, last))
 }
@@ -1627,9 +1629,8 @@ fn reads_z(raw: &[u8]) -> Result<bool, String> {
 
 /// G464 (card #3027): the 16-bit varyings among `bindings`, moved to the
 /// indices where the vertex module has them (`Bindings::uvs_halves`): after
-/// the `outputs` words of the UVS. `first` is the UVS index of the first word
-/// that holds 16-bit varyings and `count` their number, from the counts of the
-/// draw. A slot is one component, 32-bit ones first, so the header's number of
+/// the `outputs` words of the UVS. `halves` is from the counts of the draw.
+/// A slot is one component, 32-bit ones first, so the header's number of
 /// 32-bit slots `words` says the same. A draw whose two sources differ is
 /// refused, because its colours would be wrong.
 pub fn place_half_varyings(
@@ -1637,9 +1638,9 @@ pub fn place_half_varyings(
     reads_z: bool,
     words: u32,
     outputs: u32,
-    first: u32,
-    count: u32,
+    halves: translate::Halves,
 ) -> Result<(), String> {
+    let (first, count) = (halves.first, halves.count());
     let user_base = 1 + u32::from(reads_z);
     if words + 4 != first + user_base {
         return Err(format!(
@@ -1670,16 +1671,18 @@ pub fn place_half_varyings(
     Ok(())
 }
 
-/// The 16-bit varyings of a draw (G464): the UVS index of the first word that
-/// holds them, after the position and the 32-bit ones, and their count.
-fn half_varyings(ppp: &vdm::PppState) -> Option<(u32, u32)> {
-    let sum = |part| {
-        ppp.part(part).map_or(0, |c| {
-            (c.get("Smooth") + c.get("Flat") + c.get("Linear")) as u32
-        })
+/// The 16-bit varyings of a draw (G464), after the position and the 32-bit
+/// ones.
+fn half_varyings(ppp: &vdm::PppState) -> Option<translate::Halves> {
+    let counts = |part| {
+        let counts = ppp.part(part);
+        ["Smooth", "Flat", "Linear"].map(|kind| counts.map_or(0, |c| c.get(kind) as u32))
     };
-    let count = sum(Part::VaryingCounts16);
-    (count != 0).then(|| (4 + sum(Part::VaryingCounts32), count))
+    let halves = translate::Halves {
+        first: 4 + counts(Part::VaryingCounts32).iter().sum::<u32>(),
+        counts: counts(Part::VaryingCounts16),
+    };
+    (halves.count() != 0).then_some(halves)
 }
 
 /// The bindings by UVS index of a coefficient binding table, its header
@@ -1901,7 +1904,7 @@ type ShaderKey = (
     u64,
     u64,
     (u32, bool),
-    Option<(u32, u32)>,
+    Option<translate::Halves>,
     Option<translate::ZsTests>,
     translate::PositionForm,
     Option<translate::Places>,
@@ -2095,7 +2098,7 @@ fn one(
             let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
             let (bindings, _) =
                 read_cf_bindings(users, slot, at, fs.cf_binding_count, outputs, halves)?;
-            let words = outputs + halves.map_or(0, |(_, count)| count);
+            let words = outputs + halves.map_or(0, |h| h.count());
             translate::Places::of(&bindings, words, layer)?
         }
         _ => None,
@@ -2576,7 +2579,7 @@ enum Link {
         clip: Option<(u32, u32)>,
         outputs: u32,
         /// G464: the 16-bit varyings ([`half_varyings`]).
-        halves: Option<(u32, u32)>,
+        halves: Option<translate::Halves>,
         /// G51: what the draw's `Cull` word makes of the position.
         position: translate::PositionForm,
         /// G1181: where the draw's varyings are ([`translate::Places`]).
@@ -2592,7 +2595,7 @@ enum Link {
         point_coord: translate::PointCoord,
         outputs: u32,
         /// G464: the 16-bit varyings ([`half_varyings`]).
-        halves: Option<(u32, u32)>,
+        halves: Option<translate::Halves>,
         /// GZ33c: the draw's depth and stencil tests ([`zs_tests`]).
         zs_tests: Option<translate::ZsTests>,
         /// G1180: a draw of triangles, whose varyings are planes
@@ -2680,19 +2683,17 @@ pub fn program_samplers(
     words: &UscList,
     found: &SlotDescriptors,
     extended: bool,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
 ) -> Vec<(u32, texture::Sampler)> {
     let stride = if extended {
         (SAMPLER_SIZE + BORDER_SIZE) as u64
     } else {
         SAMPLER_SIZE as u64
     };
-    let mut slots = program_slots(program, vmlab_hv_agx::isa::Kind::Ss);
-    slots.sort_unstable();
-    slots.dedup();
-    slots
-        .into_iter()
-        .filter_map(|ss| {
+    program
+        .sampler_slots()
+        .iter()
+        .filter_map(|&ss| {
             let mut bytes = [0u8; SAMPLER_SIZE];
             match found.samplers.get(&ss) {
                 Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
@@ -2703,22 +2704,6 @@ pub fn program_samplers(
             }
             Some((ss, texture::decode_sampler(&bytes).ok()?))
         })
-        .collect()
-}
-
-/// The state slots of `kind` that the instructions of `program` name.
-fn program_slots(
-    program: &vmlab_hv_agx::program::Program,
-    kind: vmlab_hv_agx::isa::Kind,
-) -> Vec<u32> {
-    program
-        .preamble
-        .iter()
-        .flatten()
-        .chain(&program.main)
-        .flat_map(|i| i.srcs.iter())
-        .filter(|o| o.kind == kind)
-        .map(|o| o.value as u32)
         .collect()
 }
 
@@ -2736,7 +2721,7 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
 pub fn nearest(
     samplers: &[(u32, texture::Sampler)],
     found: &SlotDescriptors,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
 ) -> translate::Nearest {
     use texture::{Filter, Wrap};
     let samplers: Vec<_> = samplers
@@ -2757,7 +2742,7 @@ pub fn nearest(
     if samplers.is_empty() {
         return translate::Nearest::default();
     }
-    let used = program_slots(program, vmlab_hv_agx::isa::Kind::Ts);
+    let used = program.texture_slots();
     let mut textures: Vec<_> = found
         .textures
         .iter()
@@ -3043,7 +3028,7 @@ fn build(
     // the draw's uniforms reach. Its loads stay loads, so what it reads for
     // a pixel is what memory holds when the draw runs; what decided a branch
     // is what memory held when the draw was translated, as its uniforms are.
-    let mut program = if stage == Stage::Fragment {
+    let program = if stage == Stage::Fragment {
         let (program, _) = background::program_or_case(
             users,
             slot,
@@ -3057,42 +3042,9 @@ fn build(
         program
     } else {
         let base = fragment.usc_base;
-        vmlab_hv_agx::program::Program::clone(&*background::cached_program(
-            users, slot, base, &words, what, cache,
-        )?)
+        background::cached_program(users, slot, base, &words, what, cache)?
     };
-    if stage == Stage::Fragment {
-        let killed = iterproj_kill_unread(&mut program);
-        if killed > 0 {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}: {killed} iterproj with kill taken without it (G25, TR)"
-            );
-        }
-        let iterated = iter_kill_unread(&mut program);
-        if iterated > 0 {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}: {iterated} iter with kill taken without it (G469, TR)"
-            );
-        }
-        let derived = derivative_kill_unread(&mut program);
-        if derived > 0 {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}: {derived} dfdx or dfdy with kill taken without it (G370, TR)"
-            );
-        }
-        let sampled = background::smpf_kill_unread(&mut program);
-        if sampled > 0 {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}: {sampled} smpf with kill taken without it (G33, TR)"
-            );
-        }
-        let elided = elide_unread(&mut program);
-        if elided > 0 {
-            log::debug!(
-                "apple/agx: {what} at {va:#x}: {elided} iter or iterproj with elide taken without it (G28, G80, TR)"
-            );
-        }
-    }
+    program.log_edits(&format!("{what} at {va:#x}"));
     let found = slot_descriptors(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
     let heap_samplers = if fragment.sampler_heap == 0 {
         0
@@ -3129,10 +3081,12 @@ fn build(
     // GZ24: a texture at a computed offset is the probe form until the
     // draw's probe has run, then the table of the descriptors it found.
     // GD38 (GZ33w): the name a refusal of its table takes.
-    let dependence =
-        translate::dependent_keys(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    let dependence = program
+        .dependent_keys()
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let computed = match table {
-        None if translate::computed_samples(&program)
+        None if program
+            .computed_samples()
             .map_err(|e| format!("{what} at {va:#x}: {e}"))?
             != 0 =>
         {
@@ -3254,6 +3208,7 @@ fn build(
     bindings.nearest = nearest(&samplers, &found, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
+    bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
     if stage == Stage::Fragment {
@@ -3471,10 +3426,10 @@ pub fn heap_pbes(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
     what: &str,
 ) -> Result<Vec<(u32, WrittenImage)>, String> {
-    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
+    let heap = program.heap_images().map_err(|e| format!("{what}: {e}"))?;
     let Some(top) = heap.iter().map(|h| u32::from(h.base) + 4).max() else {
         return Ok(Vec::new());
     };
@@ -3500,7 +3455,7 @@ pub fn heap_pbes(
         }
     }
     let mut out = Vec::new();
-    for h in &heap {
+    for h in heap {
         let at = usize::from(h.base) * 2;
         let base = u64::from_le_bytes(table[at..at + 8].try_into().expect("8 bytes"));
         let va = base.wrapping_add(u64::from(h.offset));
@@ -3546,11 +3501,11 @@ pub fn spilled_images(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    let heap = translate::heap_images(program).map_err(|e| format!("{what}: {e}"))?;
-    let samples = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
+    let heap = program.heap_images().map_err(|e| format!("{what}: {e}"))?;
+    let samples = program.descriptors().map_err(|e| format!("{what}: {e}"))?;
     let pbes = heap_pbes(users, slot, words, program, what)?;
     let mut out = Vec::new();
     for (h, (ts, image)) in heap.iter().zip(pbes) {
@@ -3603,14 +3558,17 @@ pub fn spilled_images(
 /// `descriptor_copy.graphics`).
 pub fn storage_images(
     found: &SlotDescriptors,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
     what: &str,
 ) -> Result<(Vec<translate::AddressImage>, Vec<image::Compressed>), String> {
-    let (written, mut loaded) =
-        super::compute::image_slots(program).map_err(|e| format!("{what}: {e}"))?;
-    for ts in translate::memory_image_loads(program).map_err(|e| format!("{what}: {e}"))? {
-        if !loaded.contains(&ts) {
-            loaded.push(ts);
+    let (written, loaded) = program.image_slots().map_err(|e| format!("{what}: {e}"))?;
+    let mut loaded = loaded.clone();
+    for ts in program
+        .memory_image_loads()
+        .map_err(|e| format!("{what}: {e}"))?
+    {
+        if !loaded.contains(ts) {
+            loaded.push(*ts);
         }
     }
     let bytes = |ts: u32| {
@@ -3626,7 +3584,7 @@ pub fn storage_images(
         })
     };
     let mut out = Vec::new();
-    for ts in written {
+    for &ts in written {
         let (image, compressed) = image::decode_written(bytes(ts)?)
             .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?;
         if compressed.is_some() {
@@ -3697,12 +3655,9 @@ fn decompress_loaded(
 /// storage images of its `imgw`s, so a load at a computed offset of one of
 /// them is refused ([`table_parts`]). GZ32e: each range is
 /// [`written_span`]'s, not the base alone.
-pub fn written_images(
-    bindings: &Bindings,
-    program: &vmlab_hv_agx::program::Program,
-) -> Result<Vec<Range<u64>>, String> {
-    let (written, _) = super::compute::image_slots(program)?;
-    let heap = translate::heap_images(program).unwrap_or_default();
+pub fn written_images(bindings: &Bindings, program: &Prepared) -> Result<Vec<Range<u64>>, String> {
+    let (written, _) = program.image_slots()?;
+    let heap = program.heap_images().unwrap_or_default();
     Ok(bindings
         .address_images
         .iter()
@@ -3749,7 +3704,7 @@ pub fn slot_descriptors(
     users: &mut UserVm,
     slot: u32,
     words: &UscList,
-    program: &vmlab_hv_agx::program::Program,
+    program: &Prepared,
     what: &str,
 ) -> Result<SlotDescriptors, String> {
     // Each texture slot the words name, with the class its `Type` gives the
@@ -3777,7 +3732,7 @@ pub fn slot_descriptors(
     // GZ23: the descriptors the program takes from memory, at a base the
     // word list loads plus an offset the translation knows. A state store
     // runs after the word list, so its descriptor replaces a word's.
-    let in_memory = translate::descriptors(program).map_err(|e| format!("{what}: {e}"))?;
+    let in_memory = program.descriptors().map_err(|e| format!("{what}: {e}"))?;
     let mut memory_samplers: HashMap<u32, [u8; SAMPLER_SIZE]> = HashMap::new();
     if !in_memory.is_empty() {
         let halves = in_memory
@@ -3786,7 +3741,7 @@ pub fn slot_descriptors(
             .max()
             .unwrap_or(0);
         let uniforms = background::uniforms(users, slot, words, halves)?;
-        for d in &in_memory {
+        for d in in_memory {
             let at = usize::from(d.base) * 2;
             let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
             let at = base.wrapping_add(u64::from(d.offset));

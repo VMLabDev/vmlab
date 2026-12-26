@@ -1584,10 +1584,11 @@ fn the_cache_of_translated_kernels_starts_again_past_its_limit() {
     use vmlab_hv_agx::program::{Program, decode_part};
     use vmlab_hv_agx::translate::Bindings;
 
-    let program = Arc::new(Program {
+    let program = Program {
         preamble: None,
         main: decode_part(&[0x88, 0x00], "main").unwrap(),
-    });
+    };
+    let program = Arc::new(super::prepared::Prepared::from(program));
     let mut cache = KernelCache::default();
     let bindings = |n: usize| Bindings {
         local_size: [n as u32 + 1, 1, 1],

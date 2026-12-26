@@ -92,7 +92,7 @@ impl Tx<'_> {
     }
 
     /// Open a selection on `cond`; [`Tx::close`] ends it.
-    fn open(&mut self, cond: Id) -> Id {
+    pub(super) fn when(&mut self, cond: Id) -> Id {
         let then = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
@@ -102,7 +102,7 @@ impl Tx<'_> {
         merge
     }
 
-    fn close(&mut self, merge: Id) {
+    pub(super) fn close(&mut self, merge: Id) {
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
     }
@@ -153,7 +153,7 @@ impl Tx<'_> {
         let has = self.m.emit(op::I_NOT_EQUAL, &b, &[save, c0]);
         let go = self.m.emit(op::LOGICAL_AND, &b, &[asked, has]);
         self.m.emit_void(op::STORE, &[resuming, go]);
-        let merge = self.open(go);
+        let merge = self.when(go);
         let first = self.record_word(r, 0);
         let state = self.load_word(first);
         let saved = self.m.constant_u32(SAVED);
@@ -180,7 +180,7 @@ impl Tx<'_> {
         let r = self.ks.resume?;
         let resuming = self.m.emit(op::LOAD, &Type::Bool, &[r.resuming]);
         let run = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[resuming]);
-        Some(self.open(run))
+        Some(self.when(run))
     }
 
     pub(super) fn end_unless(&mut self, merge: Option<Id>) {
@@ -204,7 +204,7 @@ impl Tx<'_> {
         let below = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[target, hi]);
         let inside = self.m.emit(op::LOGICAL_AND, &b, &[above, below]);
         let go = self.m.emit(op::LOGICAL_OR, &b, &[not, inside]);
-        Some(self.open(go))
+        Some(self.when(go))
     }
 
     /// The words of a record that a thread saved in the `k`th loop needs:
@@ -240,7 +240,7 @@ impl Tx<'_> {
         let kc = self.m.constant_u32(k);
         let is = self.m.emit(op::I_EQUAL, &b, &[target, kc]);
         let here = self.m.emit(op::LOGICAL_AND, &b, &[resuming, is]);
-        let merge = self.open(here);
+        let merge = self.when(here);
         for (word, reg, halves) in self.record_halves(k) {
             let at = self.record_word(r, RECORD_HEADER_WORDS + word);
             let v = self.load_word(at);
@@ -289,7 +289,7 @@ impl Tx<'_> {
         let status = self.push_word(PUSH_STATUS);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[status, c0]);
-        let merge = self.open(named);
+        let merge = self.when(named);
         let off = self.m.constant_u64(STATUS_SAVED);
         let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
         let one = self.m.constant_u32(1);
