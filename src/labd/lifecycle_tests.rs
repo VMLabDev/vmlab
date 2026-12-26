@@ -5698,10 +5698,10 @@ async fn a_gpu_that_cannot_import_the_ram_refuses_macos_and_warns_linux() {
         } else if let Err(error) = started {
             assert!(!format!("{error:#}").contains(limit), "{error:#}");
         }
+        vm.stop(true).await.expect("stop");
         let said = said.lock().unwrap();
         let found = said.iter().filter(|line| line.contains(limit)).count();
         assert_eq!(found, warnings, "{said:?}");
-        vm.stop(true).await.expect("stop");
     }
 }
 
