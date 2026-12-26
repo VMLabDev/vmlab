@@ -239,7 +239,9 @@ fn starts_that_the_guest_gives_up_open_one_stream_at_a_time() {
     let mut rounds = 0;
     while began.elapsed() < Duration::from_millis(400) {
         ask(&mut device, CONFIGURE);
-        assert_eq!(device.control(setup(PLAY), &[]), UsbTransfer::Nak);
+        // An open that ends right now serves this start at once.
+        let answer = device.control(setup(PLAY), &[]);
+        assert!(matches!(answer, UsbTransfer::Nak | UsbTransfer::Ack(_)));
         match rounds % 3 {
             0 => drop(ask(&mut device, STOP)),
             1 => drop(ask(&mut device, CONFIGURE)),
@@ -249,6 +251,7 @@ fn starts_that_the_guest_gives_up_open_one_stream_at_a_time() {
     }
     let state = server.0.lock().unwrap();
     assert_eq!(state.most_opening, 1);
+    assert!(state.most <= 2, "{} streams", state.most);
     assert!(state.opened <= 9, "{} opens", state.opened);
     assert!(rounds > 100, "{rounds}");
     drop(state);
