@@ -161,7 +161,8 @@ ci_test hv-gate binary: fixture-second / jit-second
                     self.assertEqual(ci_test.main(), 0)
                     execute.assert_not_called()
 
-    def test_fast_partition_runs_doctests_and_slow_skips_them(self):
+    @patch.object(ci_test, "check_hv_revision_inputs")
+    def test_fast_partition_runs_doctests_and_slow_skips_them(self, check_inputs):
         runner_key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
 
         def build(command, text):
@@ -196,6 +197,7 @@ ci_test hv-gate binary: fixture-second / jit-second
                 runner = popen.call_args_list[0].kwargs["env"][runner_key]
                 self.assertEqual(shlex.split(runner)[-2:], ["--run", partition])
                 if partition == "fast":
+                    check_inputs.assert_called_once()
                     self.assertEqual(popen.call_count, 2)
                     self.assertEqual(popen.call_args.args[0], [
                         "cargo", "test", "--no-fail-fast", "--workspace", "--exclude", "vmlab", "--doc"])

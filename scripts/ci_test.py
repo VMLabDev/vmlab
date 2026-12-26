@@ -23,6 +23,30 @@ SLOW_HV_BINARIES = {
 HV_BINARY_PREFIX = "ci_test hv-gate binary: "
 
 
+def check_hv_revision_inputs(messages, executable):
+    """Compare the VMM's actual rerun directives with the production build."""
+    root = Path(__file__).resolve().parents[1]
+    vmm = root / "hv/crates/vmlab-hv-vmm"
+    output, = (Path(item["out_dir"]).parent / "output" for item in messages
+               if item["reason"] == "build-script-executed"
+               and "VMLAB_HV_GIT_REV" in dict(item["env"]))
+    prefix = "cargo:rerun-if-changed="
+    watched = {(vmm / line.removeprefix(prefix)).resolve()
+               for line in output.read_text().splitlines() if line.startswith(prefix)}
+    crates = {Path(item["manifest_path"]).parent for item in messages
+              if item["reason"] == "compiler-artifact" and item["package_id"].startswith("path+")}
+    required = {crate / name for crate in crates for name in ("Cargo.toml", "src")}
+    # Cargo's Make dep-info includes transitive include_bytes! and include_str!
+    # inputs, even when their paths were constructed by macros.
+    dep_info = Path(executable).with_suffix(".d").read_text()
+    captures = {Path(path).resolve() for path in shlex.split(dep_info) if "/hwref/" in path}
+    if not captures:
+        raise SystemExit("No hwref inputs in vmlab-hv dep-info")
+    missing = sorted((required | captures) - watched)
+    if missing:
+        raise SystemExit("vmlab-hv-vmm/build.rs does not watch:\n" + "\n".join(map(str, missing)))
+
+
 def build_hv_binaries(directory):
     # Ask Cargo on every run, even with a warm target directory. Both builds
     # and cargo test publish to the same path, so snapshot each result first.
@@ -31,8 +55,11 @@ def build_hv_binaries(directory):
         artifacts = subprocess.check_output(
             ["cargo", "build", "-p", "vmlab-hv", *features, "--message-format=json-render-diagnostics"],
             text=True)
-        executable, = (item["executable"] for item in map(json.loads, artifacts.splitlines())
+        messages = list(map(json.loads, artifacts.splitlines()))
+        executable, = (item["executable"] for item in messages
                        if item.get("executable") and item["target"]["name"] == "vmlab-hv")
+        if not features:
+            check_hv_revision_inputs(messages, executable)
         binaries[key] = shutil.copy(executable, str(Path(directory) / key))
     return binaries
 
