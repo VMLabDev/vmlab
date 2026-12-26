@@ -2340,6 +2340,78 @@ fn destroy_context_drops_the_queues_of_its_context() {
     );
 }
 
+/// A `DestroyContext` with the context byte `ctx` and `context`, taken.
+fn destroy_context(asc: &mut Asc, scene: &Scene, ctx: u8, context: u64) {
+    put_device_control_with(
+        &scene.memory,
+        device_control::DESTROY_CONTEXT,
+        &[
+            (device_control_fields::DESTROY_CTX_0, &[ctx]),
+            (device_control_fields::DESTROY_CTX_1, &[1]),
+            (
+                device_control_fields::DESTROY_GPU_CONTEXT,
+                &context.to_le_bytes(),
+            ),
+        ],
+    );
+    doorbell(asc, DOORBELL_DEVCTRL);
+}
+
+/// The vertex streams and the passed barriers that wait.
+fn left(asc: &mut Asc) -> (usize, usize) {
+    let queues = &asc.agx_function().unwrap().state().queues;
+    (queues.streams.len(), queues.passed.len())
+}
+
+/// The vertex job of the scene runs and its fragment queue goes past the
+/// barrier, with no fragment job behind it, both queues of `context`.
+fn render_without_its_fragment_job(asc: &mut Asc, scene: &Scene, context: u64) {
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        scene.kwrite64(info + queue_info::GPU_CONTEXT, context);
+    }
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(asc, vtx);
+    scene.kwrite32(fuzzing::FRAG_RING_STATE + queue_info::CPU_WPTR, 1);
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 1, fuzzing::FRAG_SLOT);
+    doorbell(asc, frag);
+    assert_eq!(left(asc), (1, 1));
+}
+
+/// The fragment job behind the barrier runs: the stream it got, 0 for none.
+fn stream_of_the_fragment_job(asc: &mut Asc, scene: &Scene, seen: &Seen) -> u64 {
+    scene.kwrite32(fuzzing::FRAG_RING_STATE + queue_info::CPU_WPTR, 2);
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    doorbell(asc, frag);
+    let jobs = seen.0.lock().unwrap();
+    let job = jobs.last().unwrap();
+    assert_eq!((job.pipe, job.vm_slot), (pipe::FRAGMENT, fuzzing::VM_SLOT));
+    job.stream
+}
+
+/// Card #3456: `DestroyContext` drops the vertex streams and the passed
+/// barriers of its context, so a later context in the same slot gets none of
+/// them. The guest has freed the queues of the old context by then, and the
+/// new one has its queues at the same addresses. A cache flush and a
+/// `DestroyContext` of another context drop nothing.
+#[test]
+fn destroy_context_drops_what_the_vertex_jobs_of_its_context_left() {
+    const OLD: u64 = KVA + 0xe_0000;
+    const NEW: u64 = KVA + 0xe_4000;
+    let (mut asc, scene, seen) = gpu_with_job();
+    render_without_its_fragment_job(&mut asc, &scene, OLD);
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        scene.kwrite64(info + queue_info::GPU_CONTEXT, NEW);
+    }
+    for (ctx, context) in [(0xff, OLD), (0, 0), (0, NEW)] {
+        destroy_context(&mut asc, &scene, ctx, context);
+        assert_eq!(left(&mut asc), (1, 1), "{ctx:#x} {context:#x}");
+    }
+    destroy_context(&mut asc, &scene, 0, OLD);
+    let after = left(&mut asc);
+    assert_eq!(stream_of_the_fragment_job(&mut asc, &scene, &seen), 0);
+    assert_eq!(after, (0, 0));
+}
+
 /// Reviewer note N2 of #1711: after a restore in a new process, whose
 /// clock starts again near 0, the next job's timestamps are not before
 /// the last ones of the snapshot.
