@@ -3,9 +3,11 @@
 //! shared-app clients), read from `~/.config/vmlab/config.wcl`. Every field
 //! optional; defaults apply.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
+use vmlab_hv_firmware::apple::{aea, udif};
 use vmlab_hv_proto::machine::ApplePmpName;
 use wcl_lang::Value;
 
@@ -45,6 +47,46 @@ pub struct AppleHost {
     /// (phase macos-m1, MS5j): every macos-m1 VM on this host gets it.
     /// `None` = the CLPC stays off.
     pub pmp_clpc_name: Option<ApplePmpName>,
+    /// The keys of the encrypted images of macOS restore images (card
+    /// #3264), each by its release and its image. A template build alone
+    /// reads them ([`crate::template::archive_key`]), and vmlab-hv gets none.
+    pub image_keys: BTreeMap<(String, String), AppleImageKey>,
+}
+
+/// The key of one encrypted image. Debug output must never expose it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppleImageKey([u8; aea::KEY]);
+
+impl std::fmt::Debug for AppleImageKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+impl AppleImageKey {
+    /// The key that `text` is, else the rule it breaks. The message never
+    /// quotes it.
+    pub fn parse(text: &str) -> Result<Self> {
+        udif::base64(text)
+            .ok()
+            .filter(|_| text.len() == Self::CHARS && !text.contains(char::is_whitespace))
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or_else(|| {
+                anyhow!(
+                    "`key` must be {} bytes in base64, {} characters",
+                    aea::KEY,
+                    Self::CHARS
+                )
+            })
+    }
+
+    /// The characters of a key in base64 with its padding.
+    const CHARS: usize = aea::KEY.div_ceil(3) * 4;
+
+    pub fn expose(&self) -> &[u8; aea::KEY] {
+        &self.0
+    }
 }
 
 /// The PMP device name `value` is, else the rule it breaks. The message
@@ -488,6 +530,26 @@ impl HostConfig {
                         Err(why) => a.issue_at(v.span, why.to_string()),
                     }
                 }
+                for block in a.children().filter(|c| c.kind() == "image_key") {
+                    let mut k = Reader::new(&block, a.issues());
+                    let release = k.label_at(0, "the macOS release as its first label");
+                    let image = k.label_at(1, "the name of the image as its second label");
+                    let key = k.string("key");
+                    let (Some(release), Some(image)) = (release, image) else {
+                        continue;
+                    };
+                    let name = format!("host.apple.image_key {release:?} {image:?}");
+                    if let Some(v) = key {
+                        match AppleImageKey::parse(&v.value) {
+                            Ok(key) => {
+                                if cfg.apple.image_keys.insert((release, image), key).is_some() {
+                                    k.issue(format!("{name} is there twice"));
+                                }
+                            }
+                            Err(why) => k.issue_at(v.span, format!("{name}: {why}")),
+                        }
+                    }
+                }
             }
             if let Some(v) = r.port("trunk_port").unspan() {
                 cfg.trunk_port = v;
@@ -845,6 +907,72 @@ mod tests {
         // Not a string: refused, and the value is not quoted either.
         let error = parse("987").unwrap_err();
         assert!(!format!("{error:?}").contains("987"), "{error:?}");
+    }
+
+    /// Card #3264: the keys of encrypted images are optional, one for each
+    /// release and image, also for a release and an image that this vmlab
+    /// does not know. An error names the labels and the rule, never the
+    /// text, and `Debug` hides a key. The keys are made up.
+    #[test]
+    fn the_apple_block_validates_and_hides_the_image_keys() {
+        use base64::Engine as _;
+        let base64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let parse = |blocks: &str| {
+            let source = format!("import <vmlab-host.wcl>\nhost {{ apple {{\n{blocks}\n}} }}");
+            HostConfig::parse(&source, "<test>")
+        };
+        let block = |release: &str, image: &str, key: &str| {
+            format!("image_key \"{release}\" \"{image}\" {{ key = \"{key}\" }}\n")
+        };
+        assert!(HostConfig::default().apple.image_keys.is_empty());
+
+        let keys = [
+            ("27.3.1", "system", [0x11; 32]),
+            ("27.3.1", "os-cryptex", [0x22; 32]),
+            ("99.9", "system", [0x33; 32]),
+            ("27.3.1", "made-up", [0x44; 32]),
+        ];
+        let blocks: String = keys.iter().map(|k| block(k.0, k.1, &base64(&k.2))).collect();
+        let host = parse(&blocks).unwrap();
+        assert_eq!(host.apple.image_keys.len(), keys.len());
+        for (release, image, key) in &keys {
+            let name = (release.to_string(), image.to_string());
+            assert_eq!(host.apple.image_keys[&name].expose(), key);
+            assert!(!format!("{host:?}").contains(&base64(key)));
+        }
+        assert!(!format!("{host:?}").contains("17, 17"), "{host:?}");
+
+        let good = base64(&[0x55; 32]);
+        for bad in [
+            String::new(),
+            base64(&[0x55; 31]),
+            base64(&[0x55; 33]),
+            good.trim_end_matches('=').to_string(),
+            good.replacen('V', "-", 1),
+            format!("{} {}", &good[..20], &good[20..]),
+            hex::encode([0x55; 32]),
+        ] {
+            let error = format!("{:?}", parse(&block("27.3.1", "system", &bad)).unwrap_err());
+            assert!(
+                error.contains("host.apple.image_key \"27.3.1\" \"system\": `key` must be 32 bytes"),
+                "{error}"
+            );
+            assert!(bad.is_empty() || !error.contains(&bad), "{error}");
+        }
+
+        let twice = block("27.3.1", "system", &good).repeat(2);
+        let error = format!("{:?}", parse(&twice).unwrap_err());
+        assert!(error.contains("\"27.3.1\" \"system\" is there twice"), "{error}");
+        assert!(!error.contains(&good));
+        for bad in [
+            format!("image_key \"27.3.1\" {{ key = \"{good}\" }}"),
+            format!("image_key {{ key = \"{good}\" }}"),
+            "image_key \"27.3.1\" \"system\" { }".to_string(),
+            "image_key \"27.3.1\" \"system\" { key = 987 }".to_string(),
+        ] {
+            let error = format!("{:?}", parse(&bad).unwrap_err());
+            assert!(!error.contains(&good) && !error.contains("987"), "{error}");
+        }
     }
 
     /// Card #2915: the SMC key's old place still works and earns a warning

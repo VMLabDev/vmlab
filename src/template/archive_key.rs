@@ -1,362 +1,203 @@
-//! The keys of the encrypted images of a macOS restore image (card #3259).
+//! The keys of the encrypted images of a macOS restore image (cards #3259
+//! and #3264).
 //!
 //! The restore image of macOS 27.3.1 holds its system image and its OS
 //! cryptex as Apple Encrypted Archives (`vmlab_hv_firmware::apple::aea`).
-//! Apple gives the key of such an image to anyone: the archive names, in
-//! data that is not encrypted, a key file on a public server of Apple and
-//! the archive's own key, wrapped for that key file. The build makes one
-//! request for the key file of each image that it needs, by HTTPS, and
-//! unwraps the key itself. The server sends it on to a download server of
-//! Apple ([`fetch`]).
+//! The user gets their keys on a Mac with [`SCRIPT`] and puts them into the
+//! host configuration, one block `host { apple { image_key … } }` for each
+//! image ([`AppleHost::image_keys`]). A build asks no server for a key: one
+//! that lacks a key refuses, names the image and names the script.
 //!
-//! The request is a GET of the address in the archive with no account, no
-//! cookie, no name of a program and nothing about the machine. The key of
-//! the archive stays in a private folder beside the user's restore image,
-//! so a later build makes no request. It is in no log and no message.
-//!
-//! The wrapping is HPKE (RFC 9180) in the base mode with DHKEM(P-256,
-//! HKDF-SHA256), HKDF-SHA256 and AES-256-GCM. The names of the two fields
-//! and the empty `info` come from the public descriptions that
-//! `aea.rs` names.
+//! The labels of a block say where to look. The image itself decides: the
+//! header of an archive has a MAC that only its own key gives, so a key
+//! under the wrong label, or of another build of the same release, is found
+//! before a byte of the image is used. A key is in no log and no message,
+//! and the build writes it into no file.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use anyhow::{Result, anyhow, ensure};
+use vmlab_hv_firmware::apple::{
+    aea::{self, Aea},
+    apfs::Source,
+};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use aws_lc_rs::{aead, agreement};
-use hkdf::Hkdf;
-use sha2_10::Sha256;
-use vmlab_hv_firmware::apple::{aea, apfs::Source, udif::base64};
+use crate::config::host::{AppleHost, AppleImageKey};
 
-/// The server of the key files.
-pub const HOST: &str = "wkms-public.apple.com";
-/// The field with the address of the key file, and the one with the wrapped
-/// key.
-pub const URL_FIELD: &str = "com.apple.wkms.fcs-key-url";
-pub const RESPONSE_FIELD: &str = "com.apple.wkms.fcs-response";
-/// The folder of the keys, beside the restore image.
-pub const DIR: &str = "keys";
-/// The most bytes of a key file that are read.
-const MAX_KEY_FILE: usize = 1 << 16;
+/// The script that gets the keys, and the restore image, on a Mac.
+pub const SCRIPT: &str = "scripts/macos-image-keys.pl";
+/// The page of the manual about it.
+pub const MANUAL: &str = "docs/manual/pages/guide/macos-image-keys.wcl";
 
-/// Where the keys of a restore image are kept, and how a key file is got.
+/// The system image, the OS cryptex and the App cryptex as an `image_key`
+/// names them.
+pub const SYSTEM: &str = "system";
+pub const OS_CRYPTEX: &str = "os-cryptex";
+pub const APP_CRYPTEX: &str = "app-cryptex";
+
+/// The images that a disk needs: the key of the build manifest and the name
+/// of an `image_key`. [`SCRIPT`] has the same table.
+pub const IMAGES: [(&str, &str); 3] = [
+    ("OS", SYSTEM),
+    ("Cryptex1,SystemOS", OS_CRYPTEX),
+    ("Cryptex1,AppOS", APP_CRYPTEX),
+];
+
+/// The keys of the images of one release, in the host configuration.
 #[derive(Clone, Copy)]
 pub struct Keys<'a> {
-    pub dir: &'a Path,
-    pub fetch: &'a dyn Fn(&str) -> Result<Vec<u8>>,
+    /// The release, as the first label names it.
+    pub release: &'a str,
+    pub host: &'a AppleHost,
 }
 
 impl Keys<'_> {
-    /// The key of the archive `src`, the member `member` of the restore
-    /// image: the one that is kept, or one request for it.
-    pub fn of(&self, member: &str, src: &dyn Source) -> Result<[u8; aea::KEY]> {
-        let base = member.rsplit('/').next().unwrap_or(member);
-        let path = self.dir.join(format!("{base}.key"));
-        if let Some(key) = kept(&path)? {
-            return Ok(key);
-        }
-        let fields = aea::fields(src).map_err(|e| anyhow!("{member}: {e}"))?;
-        let field = |name: &str| {
-            let mut found = fields.iter().filter(|f| f.0 == name);
-            match (found.next(), found.next()) {
-                (Some(f), None) => Ok(f.1.as_slice()),
-                _ => bail!("{member} does not name {name} once, so there is no way to its key"),
+    /// The block of the key of `image`, for the words.
+    fn field(&self, image: &str) -> String {
+        format!("host.apple.image_key {:?} {image:?}", self.release)
+    }
+
+    fn of(&self, image: &str) -> Option<&AppleImageKey> {
+        let name = (self.release.to_string(), image.to_string());
+        self.host.image_keys.get(&name)
+    }
+
+    /// Refuse the encrypted ones of `images`, each by its name, that have no
+    /// key or another one's. One refusal names every key that is missing.
+    pub fn check(&self, images: &[(&str, &dyn Source)]) -> Result<()> {
+        let mut encrypted = Vec::new();
+        for (image, src) in images {
+            if aea::is_aea(*src).map_err(|e| anyhow!("the image {image:?}: {e}"))? {
+                encrypted.push((*image, *src));
             }
+        }
+        let missing: Vec<&str> = encrypted
+            .iter()
+            .map(|e| e.0)
+            .filter(|image| self.of(image).is_none())
+            .collect();
+        ensure!(missing.is_empty(), self.missing(&missing));
+        for (image, src) in encrypted {
+            self.open(image, src)?;
+        }
+        Ok(())
+    }
+
+    /// The words for the encrypted images `images` without a key.
+    fn missing(&self, images: &[&str]) -> String {
+        let names: Vec<String> = images.iter().map(|i| format!("{i:?}")).collect();
+        let fields: Vec<String> = images.iter().map(|i| self.field(i)).collect();
+        let (image, is, key) = match images {
+            [_] => ("image", "is", "no key for it"),
+            _ => ("images", "are", "no keys for them"),
         };
-        let response = field(RESPONSE_FIELD)?;
-        let url = std::str::from_utf8(field(URL_FIELD)?).unwrap_or_default();
-        check_url(url).with_context(|| format!("{member}: the address of its key"))?;
-        // The place for the key first: no request for one that cannot be
-        // kept.
-        let part = Part::create(self.dir, &path)?;
-        let file = (self.fetch)(url).with_context(|| format!("the key of {member}"))?;
-        let key = unwrap(&file, response).with_context(|| format!("the key of {member}"))?;
-        part.keep(&key, &path)?;
-        Ok(key)
-    }
-}
-
-/// The key in the file `path`, `None` without one. A file that others can
-/// read is refused.
-fn kept(path: &Path) -> Result<Option<[u8; aea::KEY]>> {
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-    };
-    let meta = file.metadata()?;
-    ensure!(
-        meta.mode() & 0o077 == 0,
-        "{} can be read by others: give it the mode 600",
-        path.display()
-    );
-    let mut key = [0; aea::KEY];
-    ensure!(
-        meta.len() == key.len() as u64,
-        "{} is no key: it has {} bytes, not {}",
-        path.display(),
-        meta.len(),
-        key.len()
-    );
-    file.read_exact(&mut key)?;
-    Ok(Some(key))
-}
-
-/// A key file in the making: removed unless it is kept.
-struct Part {
-    path: PathBuf,
-    file: File,
-}
-
-impl Part {
-    fn create(dir: &Path, path: &Path) -> Result<Part> {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .with_context(|| format!("cannot create the folder of the keys {}", dir.display()))?;
-        let path = path.with_extension(format!("part{}", std::process::id()));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .with_context(|| format!("cannot create {}", path.display()))?;
-        Ok(Part { path, file })
+        format!(
+            "macOS {}: the {image} {} {is} encrypted, and the host configuration has {key} ({}). \
+             Run {SCRIPT} on a Mac, and see {MANUAL}",
+            self.release,
+            names.join(" and "),
+            fields.join(", ")
+        )
     }
 
-    fn keep(mut self, key: &[u8], path: &Path) -> Result<()> {
-        self.file.write_all(key)?;
-        self.file.sync_all()?;
-        std::fs::rename(&self.path, path)
-            .with_context(|| format!("cannot write {}", path.display()))
-    }
-}
-
-impl Drop for Part {
-    fn drop(&mut self) {
-        std::fs::remove_file(&self.path).ok();
-    }
-}
-
-/// Refuse an address that is not a plain HTTPS one of [`HOST`]. It comes
-/// out of a file that nothing has authenticated yet.
-fn check_url(url: &str) -> Result<()> {
-    let parsed = reqwest::Url::parse(url).map_err(|_| anyhow!("it is no address"))?;
-    ensure!(
-        parsed.scheme() == "https"
-            && parsed.host_str() == Some(HOST)
-            && parsed.port().is_none()
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.query().is_none()
-            && parsed.fragment().is_none(),
-        "it is no plain https address of {HOST}"
-    );
-    Ok(())
-}
-
-/// The domains whose hosts a redirect may lead to: the key server sends a
-/// request on to Apple's download servers.
-const DOMAINS: [&str; 2] = ["apple.com", "cdn-apple.com"];
-/// The most redirects that are followed for one key file.
-const MAX_REDIRECTS: usize = 5;
-
-/// Get the key file at `url` with one GET and no retry. A redirect is
-/// followed to an https address on a host of [`DOMAINS`] and to no other
-/// ([`next_address`]). `log` gets the host and the status of each answer,
-/// and nothing of the address or the answer beside them.
-pub fn fetch(url: &str, log: &dyn Fn(String)) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder().https_only(true);
-    fetch_through(client, |url| url.clone(), url, log)
-}
-
-/// [`fetch`] with the client `client`, which asks `route(address)` for each
-/// address: a test sends the requests to a server of its own.
-fn fetch_through(
-    client: reqwest::ClientBuilder,
-    route: impl Fn(&reqwest::Url) -> reqwest::Url,
-    url: &str,
-    log: &dyn Fn(String),
-) -> Result<Vec<u8>> {
-    use futures::StreamExt;
-    let get = async {
-        let client = client
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
-        let mut at = reqwest::Url::parse(url).map_err(|_| anyhow!("it is no address"))?;
-        for _ in 0..=MAX_REDIRECTS {
-            let host = at.host_str().unwrap_or("?").to_string();
-            let answer = client
-                .get(route(&at))
-                .send()
-                .await
-                .with_context(|| format!("no answer of {host}"))?;
-            let status = answer.status();
-            log(format!("the key server {host} answered {status}"));
-            if status.is_redirection() {
-                let to = answer.headers().get(reqwest::header::LOCATION);
-                at = next_address(&at, to.and_then(|l| l.to_str().ok()))
-                    .with_context(|| format!("{host} answered {status}"))?;
-                continue;
-            }
-            ensure!(
-                status == reqwest::StatusCode::OK,
-                "{host} answered {status}"
-            );
-            let mut body = Vec::new();
-            let mut stream = answer.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                body.extend_from_slice(&chunk?);
-                ensure!(body.len() <= MAX_KEY_FILE, "the answer is no key file");
-            }
-            log(format!("the answer has {} bytes", body.len()));
-            return Ok(body);
-        }
-        bail!("more than {MAX_REDIRECTS} redirects")
-    };
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(get)
-        // The address names the key, so the words leave it out.
-        .map_err(|e: anyhow::Error| match e.downcast::<reqwest::Error>() {
-            Ok(e) => e.without_url().into(),
-            Err(e) => e,
+    /// What the archive `src`, the image `image`, holds, read through its
+    /// key.
+    pub fn open<'s>(&self, image: &str, src: &'s dyn Source) -> Result<Aea<'s>> {
+        let key = self.of(image).ok_or_else(|| anyhow!(self.missing(&[image])))?;
+        Aea::open(src, key.expose()).map_err(|e| {
+            anyhow!(
+                "macOS {}: the key in {} does not open the image {image:?}: {e}. It is the key of \
+                 another image, or the file is damaged: check it with just apple-assets::verify, \
+                 then run {SCRIPT} on a Mac",
+                self.release,
+                self.field(image)
+            )
         })
-}
-
-/// The address that the `location` of an answer from `at` names, refused
-/// unless it is an https one on a host of [`DOMAINS`]. The words name its
-/// scheme and host only.
-fn next_address(at: &reqwest::Url, location: Option<&str>) -> Result<reqwest::Url> {
-    let to = location
-        .and_then(|l| at.join(l).ok())
-        .context("a redirect without an address")?;
-    let host = to.host_str().unwrap_or("?");
-    let ours = |domain: &str| {
-        host.strip_suffix(domain)
-            .is_some_and(|h| h.is_empty() || h.ends_with('.'))
-    };
-    ensure!(
-        to.scheme() == "https"
-            && DOMAINS.into_iter().any(ours)
-            && to.port().is_none()
-            && to.username().is_empty()
-            && to.password().is_none(),
-        "a redirect to {}://{host} is refused: only an https address on a host of {} is \
-         followed",
-        to.scheme(),
-        DOMAINS.join(" or ")
-    );
-    Ok(to)
-}
-
-/// The key that `response` holds, wrapped for the private key in the PEM
-/// file `key_file`.
-fn unwrap(key_file: &[u8], response: &[u8]) -> Result<[u8; aea::KEY]> {
-    let text = std::str::from_utf8(key_file).map_err(|_| anyhow!("the key file is no PEM file"))?;
-    let body: String = text
-        .lines()
-        .skip_while(|l| !l.starts_with("-----BEGIN "))
-        .skip(1)
-        .take_while(|l| !l.starts_with("-----END "))
-        .collect();
-    ensure!(!body.is_empty(), "the key file is no PEM file");
-    let der = base64(&body).map_err(|e| anyhow!("the key file: {e}"))?;
-    let response: serde_json::Value = serde_json::from_slice(response)
-        .map_err(|_| anyhow!("the wrapped key is not in the form that is read"))?;
-    let part = |name: &str| {
-        let text = response.get(name).and_then(|v| v.as_str());
-        base64(text.with_context(|| format!("the wrapped key has no {name}"))?)
-            .map_err(|e| anyhow!("{name} of the wrapped key: {e}"))
-    };
-    let key = open(&der, &part("enc-request")?, &part("wrapped-key")?, b"", b"")?;
-    key.try_into()
-        .map_err(|k: Vec<u8>| anyhow!("the key has {} bytes, not {}", k.len(), aea::KEY))
-}
-
-/// One label of RFC 9180, section 4, for the suite `suite`.
-struct Labels<'a> {
-    suite: &'a [u8],
-}
-
-impl Labels<'_> {
-    fn extract(&self, salt: &[u8], label: &[u8], from: &[u8]) -> Vec<u8> {
-        let from = [b"HPKE-v1", self.suite, label, from].concat();
-        Hkdf::<Sha256>::extract(Some(salt), &from).0.to_vec()
-    }
-
-    fn expand(&self, secret: &[u8], label: &[u8], info: &[u8], len: u16) -> Vec<u8> {
-        let info = [&len.to_be_bytes()[..], b"HPKE-v1", self.suite, label, info].concat();
-        let mut out = vec![0; usize::from(len)];
-        Hkdf::<Sha256>::from_prk(secret)
-            .expect("a secret of one hash")
-            .expand(&info, &mut out)
-            .expect("a length that HKDF gives");
-        out
     }
 }
 
-/// The key and the nonce of the first message, from the shared secret `dh`
-/// of the curve, the sender's public key `enc` and the receiver's `public`.
-fn schedule(
-    dh: &[u8],
-    enc: &[u8],
-    public: &[u8],
-    info: &[u8],
-) -> Result<(aead::LessSafeKey, aead::Nonce)> {
-    let kem = Labels {
-        suite: b"KEM\x00\x10",
-    };
-    let secret = kem.extract(b"", b"eae_prk", dh);
-    let shared = kem.expand(&secret, b"shared_secret", &[enc, public].concat(), 32);
-    let hpke = Labels {
-        suite: b"HPKE\x00\x10\x00\x01\x00\x02",
-    };
-    let context = [
-        &[0][..],
-        &hpke.extract(b"", b"psk_id_hash", b""),
-        &hpke.extract(b"", b"info_hash", info),
-    ]
-    .concat();
-    let secret = hpke.extract(&shared, b"secret", b"");
-    let key = hpke.expand(&secret, b"key", &context, 32);
-    let nonce = hpke.expand(&secret, b"base_nonce", &context, aead::NONCE_LEN as u16);
-    Ok((
-        aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key)?),
-        aead::Nonce::try_assume_unique_for_key(&nonce)?,
-    ))
-}
-
-/// The first message `sealed` of an HPKE sender in the base mode, whose
-/// encapsulated key is `enc`, opened with the private key `der`.
-fn open(der: &[u8], enc: &[u8], sealed: &[u8], info: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-    let private = agreement::PrivateKey::from_private_key_der(&agreement::ECDH_P256, der)
-        .map_err(|_| anyhow!("the key file holds no private key of the curve P-256"))?;
-    let public = private.compute_public_key()?;
-    let (key, nonce) = agreement::agree(
-        &private,
-        agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, enc),
-        anyhow!("the wrapped key holds no public key of the curve P-256"),
-        |dh| schedule(dh, enc, public.as_ref(), info),
-    )?;
-    let mut bytes = sealed.to_vec();
-    let plain = key
-        .open_in_place(nonce, aead::Aad::from(aad), &mut bytes)
-        .map_err(|_| anyhow!("the key file does not open the wrapped key"))?;
-    Ok(plain.to_vec())
-}
+#[cfg(test)]
+mod script_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::cell::Cell;
+    use aws_lc_rs::{aead, agreement};
+    use hkdf::Hkdf;
+    use sha2_10::Sha256;
     use vmlab_hv_firmware::apple::aea::testing::{Plan, seal};
     use vmlab_hv_firmware::apple::udif::testing::base64 as encode;
+
+    /// The fields of an archive with the address of its key file and with
+    /// its wrapped key, as [`SCRIPT`] reads them.
+    const URL_FIELD: &str = "com.apple.wkms.fcs-key-url";
+    const RESPONSE_FIELD: &str = "com.apple.wkms.fcs-response";
+
+    /// The host configuration with the made-up `keys` of the release
+    /// `release`, each by its image.
+    pub(crate) fn host(release: &str, keys: &[(&str, [u8; aea::KEY])]) -> AppleHost {
+        use base64::Engine as _;
+        let mut host = AppleHost::default();
+        for (image, key) in keys {
+            let text = base64::engine::general_purpose::STANDARD.encode(key);
+            host.image_keys.insert(
+                (release.to_string(), image.to_string()),
+                AppleImageKey::parse(&text).unwrap(),
+            );
+        }
+        host
+    }
+
+    /// One label of RFC 9180, section 4, for the suite `suite`.
+    struct Labels<'a> {
+        suite: &'a [u8],
+    }
+
+    impl Labels<'_> {
+        fn extract(&self, salt: &[u8], label: &[u8], from: &[u8]) -> Vec<u8> {
+            let from = [b"HPKE-v1", self.suite, label, from].concat();
+            Hkdf::<Sha256>::extract(Some(salt), &from).0.to_vec()
+        }
+
+        fn expand(&self, secret: &[u8], label: &[u8], info: &[u8], len: u16) -> Vec<u8> {
+            let info = [&len.to_be_bytes()[..], b"HPKE-v1", self.suite, label, info].concat();
+            let mut out = vec![0; usize::from(len)];
+            Hkdf::<Sha256>::from_prk(secret)
+                .expect("a secret of one hash")
+                .expand(&info, &mut out)
+                .expect("a length that HKDF gives");
+            out
+        }
+    }
+
+    /// The key and the nonce of the first message, from the shared secret `dh`
+    /// of the curve, the sender's public key `enc` and the receiver's `public`.
+    fn schedule(
+        dh: &[u8],
+        enc: &[u8],
+        public: &[u8],
+        info: &[u8],
+    ) -> Result<(aead::LessSafeKey, aead::Nonce)> {
+        let kem = Labels {
+            suite: b"KEM\x00\x10",
+        };
+        let secret = kem.extract(b"", b"eae_prk", dh);
+        let shared = kem.expand(&secret, b"shared_secret", &[enc, public].concat(), 32);
+        let hpke = Labels {
+            suite: b"HPKE\x00\x10\x00\x01\x00\x02",
+        };
+        let context = [
+            &[0][..],
+            &hpke.extract(b"", b"psk_id_hash", b""),
+            &hpke.extract(b"", b"info_hash", info),
+        ]
+        .concat();
+        let secret = hpke.extract(&shared, b"secret", b"");
+        let key = hpke.expand(&secret, b"key", &context, 32);
+        let nonce = hpke.expand(&secret, b"base_nonce", &context, aead::NONCE_LEN as u16);
+        Ok((
+            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key)?),
+            aead::Nonce::try_assume_unique_for_key(&nonce)?,
+        ))
+    }
 
     /// A SEC1 private key of the curve P-256 (RFC 5915) as DER.
     fn sec1(secret: &[u8], public: &[u8]) -> Vec<u8> {
@@ -367,9 +208,9 @@ pub(crate) mod tests {
         [&head, &curve[..], public].concat()
     }
 
-    /// The first message of the vector for the base mode with
-    /// DHKEM(P-256), HKDF-SHA256 and AES-256-GCM in the test vectors of
-    /// RFC 9180 (github.com/cfrg/draft-irtf-cfrg-hpke, `test-vectors.json`).
+    /// What [`wrapped`] seals with is HPKE: it opens the first message of
+    /// the vector for the base mode with DHKEM(P-256), HKDF-SHA256 and
+    /// AES-256-GCM in the test vectors of RFC 9180 (github.com/cfrg/draft-irtf-cfrg-hpke, `test-vectors.json`).
     #[test]
     fn the_vector_of_rfc_9180_opens() {
         let hex = |s: &str| hex::decode(s).unwrap();
@@ -389,14 +230,26 @@ pub(crate) mod tests {
              f96f",
         );
         let info = b"Ode on a Grecian Urn";
-        let plain = open(&der, &enc, &sealed, info, b"Count-0").unwrap();
+        let private =
+            agreement::PrivateKey::from_private_key_der(&agreement::ECDH_P256, &der).unwrap();
+        let public = private.compute_public_key().unwrap();
+        let (key, nonce) = agreement::agree(
+            &private,
+            agreement::UnparsedPublicKey::new(&agreement::ECDH_P256, &enc),
+            anyhow!("the keys of the vector"),
+            |dh| schedule(dh, &enc, public.as_ref(), info),
+        )
+        .unwrap();
+        let mut bytes = sealed;
+        let plain = key
+            .open_in_place(nonce, aead::Aad::from(b"Count-0"), &mut bytes)
+            .unwrap();
         assert_eq!(plain, b"Beauty is truth, truth beauty");
-        assert!(open(&der, &enc, &sealed, b"", b"Count-0").is_err());
     }
 
-    /// A made-up archive of `file` that names a key file, and that file.
-    pub(crate) fn wrapped(file: &[u8], url: &str) -> (Vec<u8>, Vec<u8>) {
-        let key = [0x21; aea::KEY];
+    /// A made-up archive of `file` with the key `key` that names the key file
+    /// `url`, and that key file.
+    pub(crate) fn wrapped(file: &[u8], key: [u8; aea::KEY], url: &str) -> (Vec<u8>, Vec<u8>) {
         let make = || agreement::PrivateKey::generate(&agreement::ECDH_P256).unwrap();
         let (receiver, sender) = (make(), make());
         let public = receiver.compute_public_key().unwrap();
@@ -434,205 +287,62 @@ pub(crate) mod tests {
         (seal(file, &key, &plan), pem.into_bytes())
     }
 
-    pub(crate) const URL: &str = "https://wkms-public.apple.com/fcs-keys/made-up";
-
+    /// Card #3264, both refusals: a missing key names the image, the field,
+    /// the script and the page, and one refusal names all that are missing.
+    /// A key of another image is refused by the field. No refusal shows a
+    /// key, and an image that is not encrypted needs none.
     #[test]
-    fn one_request_gives_the_key_and_it_stays_private() {
-        let (archive, pem) = wrapped(b"made-up file", URL);
-        let dir = tempfile::tempdir().unwrap();
-        let keys_dir = dir.path().join(DIR);
-        let requests = Cell::new(0);
-        let fetch = |url: &str| {
-            assert_eq!(url, URL);
-            requests.set(requests.get() + 1);
-            Ok(pem.clone())
+    fn a_missing_key_and_a_wrong_one_are_refused_by_the_name_of_the_image() {
+        let archive = |key| seal(b"made-up file", &key, &Plan::default());
+        let (one, two) = ([0x21; aea::KEY], [0x43; aea::KEY]);
+        let (system, os) = (archive(one), archive(two));
+        let plain = b"a made-up plain image".to_vec();
+        let images: [(&str, &dyn Source); 3] =
+            [(SYSTEM, &system), (OS_CRYPTEX, &os), (APP_CRYPTEX, &plain)];
+        let check = |host: &AppleHost| {
+            let release = "27.3.1";
+            Keys { release, host }.check(&images)
         };
-        let keys = Keys {
-            dir: &keys_dir,
-            fetch: &fetch,
-        };
-        for _ in 0..2 {
-            let key = keys.of("a/image.dmg.aea", &archive).unwrap();
-            assert_eq!(aea::Aea::open(&archive, &key).unwrap().size(), 12);
-        }
-        assert_eq!(requests.get(), 1);
-        let path = keys_dir.join("image.dmg.aea.key");
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
-        assert_eq!((mode(&keys_dir), mode(&path)), (0o700, 0o600));
-        assert_eq!(std::fs::read_dir(&keys_dir).unwrap().count(), 1);
+        check(&host("27.3.1", &[(SYSTEM, one), (OS_CRYPTEX, two)])).unwrap();
 
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
-        assert!(err.contains("mode 600"), "{err}");
-        assert_eq!(requests.get(), 1);
-    }
-
-    #[test]
-    fn an_address_that_is_not_the_key_servers_gets_no_request() {
-        let dir = tempfile::tempdir().unwrap();
-        let fetch = |_: &str| panic!("a request was made");
-        let keys = Keys {
-            dir: dir.path(),
-            fetch: &fetch,
-        };
-        for url in [
-            "",
-            "http://wkms-public.apple.com/fcs-keys/x",
-            "https://wkms-public.apple.com.example/x",
-            "https://example.com/wkms-public.apple.com",
-            "https://user@wkms-public.apple.com/x",
-            "https://wkms-public.apple.com:444/x",
-            "https://wkms-public.apple.com/x?id=1",
-        ] {
-            let (archive, _) = wrapped(b"x", url);
-            let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
-            assert!(err.contains("the address of its key"), "{url}: {err}");
-        }
-        let archive = seal(b"x", &[1; aea::KEY], &Plan::default());
-        let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
-        assert!(err.contains(RESPONSE_FIELD), "{err}");
-    }
-
-    /// Ask a made-up server for [`URL`]: it gives `answers` in turn, each a
-    /// status and an address or a body. What came of it, the paths that were
-    /// asked for with their headers, and the log.
-    fn ask(answers: &[(u16, &str)]) -> (Result<Vec<u8>>, Vec<String>, Vec<String>) {
-        use std::io::{BufRead, BufReader};
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = server.local_addr().unwrap().port();
-        let asked = std::sync::Mutex::new(Vec::new());
-        let log = std::cell::RefCell::new(Vec::new());
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let got = std::thread::scope(|s| {
-            s.spawn(|| {
-                let mut answers = answers.iter();
-                for stream in server.incoming() {
-                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                        break;
-                    }
-                    let mut stream = stream.unwrap();
-                    let head: Vec<String> = BufReader::new(&stream)
-                        .lines()
-                        .map(Result::unwrap)
-                        .take_while(|l| !l.is_empty())
-                        .collect();
-                    asked.lock().unwrap().push(head.join("\n").to_lowercase());
-                    let (status, text) = answers.next().expect("a request too many");
-                    let (location, body) = match status / 100 {
-                        3 => (format!("Location: {text}\r\n"), ""),
-                        _ => (String::new(), *text),
-                    };
-                    write!(
-                        stream,
-                        "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: \
-                         close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .unwrap();
-                }
-            });
-            let route = |url: &reqwest::Url| {
-                let mut to = url.clone();
-                to.set_scheme("http").unwrap();
-                to.set_host(Some("127.0.0.1")).unwrap();
-                to.set_port(Some(port)).unwrap();
-                to
-            };
-            let client = reqwest::Client::builder().no_proxy();
-            let got = fetch_through(client, route, URL, &|l| log.borrow_mut().push(l));
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            drop(std::net::TcpStream::connect(("127.0.0.1", port)));
-            got
-        });
-        (got, asked.into_inner().unwrap(), log.into_inner())
-    }
-
-    #[test]
-    fn a_redirect_is_followed_to_https_hosts_of_apple_only() {
-        let (got, asked, log) = ask(&[
-            (301, "https://a.b.apple.com/other"),
-            (302, "/third"),
-            (301, "https://x.cdn-apple.com/fourth"),
-            (200, "body"),
-        ]);
-        assert_eq!(got.unwrap(), b"body");
-        let first: Vec<_> = asked.iter().map(|a| a.lines().next().unwrap()).collect();
+        let err = check(&host("27.3.1", &[(SYSTEM, one)])).unwrap_err();
         assert_eq!(
-            first,
-            [
-                "get /fcs-keys/made-up http/1.1",
-                "get /other http/1.1",
-                "get /third http/1.1",
-                "get /fourth http/1.1"
-            ]
+            err.to_string(),
+            "macOS 27.3.1: the image \"os-cryptex\" is encrypted, and the host configuration has \
+             no key for it (host.apple.image_key \"27.3.1\" \"os-cryptex\"). Run \
+             scripts/macos-image-keys.pl on a Mac, and see \
+             docs/manual/pages/guide/macos-image-keys.wcl"
         );
-        for a in &asked {
-            for header in ["cookie", "authorization", "user-agent", "referer"] {
-                assert!(!a.contains(header), "{a}");
-            }
-        }
-        assert_eq!(log.len(), 5);
-        assert!(log[0].contains(HOST) && log[0].contains("301"), "{log:?}");
-        assert!(log[1].contains("a.b.apple.com") && log[1].contains("302"));
-
-        for (to, host) in [
-            ("http://wkms-public.apple.com/secret", "http://wkms-public"),
-            ("https://example.com/secret", "https://example.com"),
-            ("https://notapple.com/secret", "https://notapple.com"),
-            ("https://x-cdn-apple.com/secret", "https://x-cdn-apple.com"),
-            ("http://x.cdn-apple.com/secret", "http://x.cdn-apple.com"),
-            (
-                "https://apple.com.example/secret",
-                "https://apple.com.example",
-            ),
-            ("https://user@x.apple.com/secret", "https://x.apple.com"),
-            ("https://x.apple.com:444/secret", "https://x.apple.com"),
+        // The keys of another release are no keys of this one.
+        let err = check(&host("13.5", &[(SYSTEM, one), (OS_CRYPTEX, two)])).unwrap_err();
+        let err = err.to_string();
+        for want in [
+            "the images \"system\" and \"os-cryptex\" are encrypted",
+            "host.apple.image_key \"27.3.1\" \"system\", host.apple.image_key",
         ] {
-            let (got, asked, log) = ask(&[(301, to)]);
-            let err = format!("{:#}", got.unwrap_err());
-            assert!(err.contains(host) && err.contains("refused"), "{err}");
-            assert_eq!((asked.len(), log.len()), (1, 1), "{to}");
-            assert!(!err.contains("secret") && !log[0].contains("secret"));
-        }
-    }
-
-    #[test]
-    fn an_error_and_a_redirect_without_end_give_no_key_file() {
-        let (got, asked, log) = ask(&[(404, "secret")]);
-        let err = format!("{:#}", got.unwrap_err());
-        assert!(err.contains("404") && err.contains(HOST), "{err}");
-        assert!(!err.contains("secret") && log[0].contains("404"));
-        assert_eq!(asked.len(), 1);
-        let (got, asked, _) = ask(&[(301, "/again"); MAX_REDIRECTS + 1]);
-        assert!(got.unwrap_err().to_string().contains("redirects"));
-        assert_eq!(asked.len(), MAX_REDIRECTS + 1);
-    }
-
-    /// An answer that gives no key is refused, nothing is kept, and the
-    /// words hold neither the address nor the answer.
-    #[test]
-    fn an_answer_without_the_key_is_refused_and_not_kept() {
-        let (archive, _) = wrapped(b"x", URL);
-        let (_, other) = wrapped(b"x", URL);
-        let dir = tempfile::tempdir().unwrap();
-        for (answer, want) in [
-            (Ok(other), "does not open the wrapped key"),
-            (Ok(b"<html>secret</html>".to_vec()), "no PEM file"),
-            (Err(()), "no answer"),
-        ] {
-            let fetch = |_: &str| answer.clone().map_err(|()| anyhow!("no answer"));
-            let keys = Keys {
-                dir: dir.path(),
-                fetch: &fetch,
-            };
-            let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
             assert!(err.contains(want), "{err}");
-            assert!(
-                !err.contains("fcs-keys") && !err.contains("secret"),
-                "{err}"
-            );
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+
+        let err = check(&host("27.3.1", &[(SYSTEM, two), (OS_CRYPTEX, one)])).unwrap_err();
+        let err = format!("{err:?}");
+        for want in [
+            "the key in host.apple.image_key \"27.3.1\" \"system\" does not open",
+            "just apple-assets::verify",
+            SCRIPT,
+        ] {
+            assert!(err.contains(want), "{err}");
+        }
+        for key in [one, two] {
+            assert!(!err.contains(&hex::encode(key)) && !err.contains(&encode(&key)));
+        }
+    }
+
+    /// The refusals send the user to files that are there.
+    #[test]
+    fn the_script_and_its_page_are_there() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for file in [SCRIPT, MANUAL] {
+            assert!(root.join(file).is_file(), "{file}");
         }
     }
 }
