@@ -3077,7 +3077,8 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
     /// export of a worktree has its own test (`labd::worktree::export`).
     #[tokio::test]
     async fn the_mark_of_a_built_macos_template_stops_export_and_push() {
-        use crate::template::store::{APPLE_DERIVED_FILE, META_FILE, read_meta};
+        use crate::template::meta::META_FILE;
+        use crate::template::store::{APPLE_DERIVED_FILE, read_meta};
         let tmp = tempfile::tempdir().unwrap();
         let store = made_up_macos_version(tmp.path()).await;
         let installed = store
