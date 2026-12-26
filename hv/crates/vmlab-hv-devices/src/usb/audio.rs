@@ -15,8 +15,7 @@
 //! for Audio Devices" 2.0 (UAC2 below), its "Audio Data Formats" and
 //! "Terminal Types" 2.0, and USB 2.0.
 
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -96,16 +95,107 @@ const CONFIGURATION: [u8; CONFIGURATION_BYTES as usize] = [
 /// Where the packets go.
 enum Output {
     Closed,
-    /// A thread waits for the sound server, which can take seconds.
-    Opening(Receiver<Result<Box<dyn PlaybackSink>, DeviceError>>),
+    /// A thread waits for the sound server, which can take seconds
+    /// ([`Streams`]).
+    Opening,
     Open(Box<dyn PlaybackSink>),
     /// The sound server gave no stream: the sound is lost, and the guest
     /// goes on.
     Silent,
 }
 
+/// How many streams may still play their end while another one opens.
+const DRAINS: usize = 1;
+
+type Opened = Result<Box<dyn PlaybackSink>, DeviceError>;
+
+/// The threads of a device, which a guest that starts and stops without end
+/// must not multiply: one that opens a stream, and at most `DRAINS + 1` that
+/// end one. A stream opens only while no more than `DRAINS` end, so there are
+/// never more than `DRAINS + 1` streams of the sound server.
+#[derive(Default)]
+struct Streams {
+    state: Mutex<StreamState>,
+    drained: Condvar,
+}
+
+#[derive(Default)]
+struct StreamState {
+    /// The opening thread runs. It stays the only one when the guest gives
+    /// the start up and starts again.
+    opening: bool,
+    /// The guest waits for the stream.
+    wanted: bool,
+    answer: Option<Opened>,
+    draining: usize,
+}
+
+impl Streams {
+    /// The opening thread: open streams until one is wanted when it is there,
+    /// or none is wanted.
+    fn open(&self, host: &dyn HostAudio) {
+        loop {
+            let mut state = self.state.lock().unwrap();
+            while state.wanted && state.draining > DRAINS {
+                state = self.drained.wait(state).unwrap();
+            }
+            if !state.wanted {
+                state.opening = false;
+                return;
+            }
+            drop(state);
+            let answer = host.open_playback(FORMAT);
+            let mut state = self.state.lock().unwrap();
+            if state.wanted {
+                state.answer = Some(answer);
+                state.opening = false;
+                return;
+            }
+            // The guest gave this one up. It ends without the lock, which
+            // the controller takes.
+            drop(state);
+            drop(answer);
+        }
+    }
+}
+
+/// The opening thread, for the case that the backend panics: the guest then
+/// plays to nothing and does not wait for ever.
+struct OpenThread(Arc<Streams>);
+
+impl Drop for OpenThread {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.opening = false;
+            if state.wanted {
+                let e = DeviceError::Other("the sound backend panicked".into());
+                state.answer = Some(Err(e));
+            }
+        }
+    }
+}
+
+/// A stream that plays its end. The fields drop in this order: the count
+/// falls when the stream is gone.
+struct Drain {
+    sink: Box<dyn PlaybackSink>,
+    _count: DrainCount,
+}
+
+struct DrainCount(Arc<Streams>);
+
+impl Drop for DrainCount {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.draining -= 1;
+        self.0.drained.notify_all();
+    }
+}
+
 pub struct UsbAudio {
     host: Arc<dyn HostAudio>,
+    streams: Arc<Streams>,
     serial: String,
     configuration: u8,
     /// The AudioStreaming interface is on its setting 1.
@@ -129,6 +219,7 @@ impl UsbAudio {
     pub fn new(serial: impl Into<String>, host: Arc<dyn HostAudio>) -> Self {
         Self {
             host,
+            streams: Arc::default(),
             serial: serial.into(),
             configuration: 0,
             streaming: false,
@@ -143,33 +234,40 @@ impl UsbAudio {
         self.fill = None;
         self.feedback = NOMINAL as u32;
         self.skipping = false;
-        let (tx, rx) = channel();
-        let host = self.host.clone();
+        self.output = Output::Opening;
+        let mut state = self.streams.state.lock().unwrap();
+        state.wanted = true;
+        if state.opening {
+            // The thread of a start that the guest gave up serves this one.
+            return;
+        }
+        state.opening = true;
+        drop(state);
+        let (host, thread) = (self.host.clone(), OpenThread(self.streams.clone()));
         let started = thread::Builder::new()
             .name("usb-audio-open".into())
-            .spawn(move || {
-                let _ = tx.send(host.open_playback(FORMAT));
-            });
-        self.output = match started {
-            Ok(_) => Output::Opening(rx),
-            Err(e) => {
-                log::warn!("USB sound: no thread to open the stream: {e}");
-                Output::Silent
-            }
-        };
+            .spawn(move || thread.0.open(&*host));
+        if let Err(e) = started {
+            log::warn!("USB sound: no thread to open the stream: {e}");
+            let mut state = self.streams.state.lock().unwrap();
+            state.opening = false;
+            state.wanted = false;
+            self.output = Output::Silent;
+        }
     }
 
     /// Whether the sound server has answered.
     fn settled(&mut self) -> bool {
-        if let Output::Opening(answer) = &self.output {
-            self.output = match answer.try_recv() {
-                Err(TryRecvError::Empty) => return false,
-                Ok(Ok(sink)) => Output::Open(sink),
-                Ok(Err(e)) => {
+        if matches!(self.output, Output::Opening) {
+            let Some(answer) = self.streams.state.lock().unwrap().answer.take() else {
+                return false;
+            };
+            self.output = match answer {
+                Ok(sink) => Output::Open(sink),
+                Err(e) => {
                     log::warn!("USB sound: the guest plays to nothing: {e}");
                     Output::Silent
                 }
-                Err(TryRecvError::Disconnected) => Output::Silent,
             };
         }
         true
@@ -179,15 +277,28 @@ impl UsbAudio {
     /// ends with it: the end of a short sound is not cut.
     fn close(&mut self) {
         self.streaming = false;
-        let Output::Open(sink) = std::mem::replace(&mut self.output, Output::Closed) else {
-            return;
+        let output = std::mem::replace(&mut self.output, Output::Closed);
+        let mut state = self.streams.state.lock().unwrap();
+        state.wanted = false;
+        self.streams.drained.notify_all();
+        let sink = match (output, state.answer.take()) {
+            (Output::Open(sink), _) | (_, Some(Ok(sink))) => sink,
+            _ => return,
+        };
+        state.draining += 1;
+        drop(state);
+        let drain = Drain {
+            sink,
+            _count: DrainCount(self.streams.clone()),
         };
         // Without a thread the closure is dropped here, and the sink with it.
         let _ = thread::Builder::new()
             .name("usb-audio-drain".into())
             .spawn(move || {
+                // The whole of it: a closure takes only the fields it names.
+                let drain = drain;
                 let end = Instant::now() + DRAIN;
-                while sink.queued_bytes() != 0 && Instant::now() < end {
+                while drain.sink.queued_bytes() != 0 && Instant::now() < end {
                     thread::sleep(Duration::from_millis(2));
                 }
                 thread::sleep(DRAIN_SERVER);

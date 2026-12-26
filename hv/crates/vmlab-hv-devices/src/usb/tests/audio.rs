@@ -34,9 +34,21 @@ struct State {
     opened: usize,
     refuses: bool,
     wait: Duration,
+    /// The calls of `open_playback` that run, the sinks that exist, and the
+    /// most of both together at any time.
+    opening: usize,
+    sinks: usize,
+    most_opening: usize,
+    most: usize,
 }
 
 struct Sink(Server);
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().sinks -= 1;
+    }
+}
 
 impl HostAudio for Server {
     fn name(&self) -> &'static str {
@@ -51,13 +63,20 @@ impl HostAudio for Server {
                 rate: 48_000
             }
         );
-        let wait = self.0.lock().unwrap().wait;
+        let mut state = self.0.lock().unwrap();
+        state.opening += 1;
+        state.most_opening = state.most_opening.max(state.opening);
+        state.most = state.most.max(state.opening + state.sinks);
+        let wait = state.wait;
+        drop(state);
         std::thread::sleep(wait);
         let mut state = self.0.lock().unwrap();
+        state.opening -= 1;
         state.opened += 1;
         if state.refuses {
             return Err(DeviceError::Other("no server".into()));
         }
+        state.sinks += 1;
         Ok(Box::new(Sink(self.clone())))
     }
     fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
@@ -207,6 +226,84 @@ fn a_start_waits_for_the_sound_server_without_holding_the_controller() {
     assert_eq!(ask(&mut device, [0x81, 10, 0, 0, 1, 0, 1, 0]), [0]);
     assert_eq!(device.transfer(1, &[0; 192], 192), UsbTransfer::Stall);
     assert_eq!(device.transfer(0x81, &[], 4), UsbTransfer::Stall);
+}
+
+/// Review of card #3409, F1: a guest that starts and gives the start up, as
+/// fast as it can, by each of its three ways.
+#[test]
+fn starts_that_the_guest_gives_up_open_one_stream_at_a_time() {
+    let server = Server::default();
+    server.0.lock().unwrap().wait = Duration::from_millis(50);
+    let mut device = UsbAudio::new("s", Arc::new(server.clone()));
+    let began = Instant::now();
+    let mut rounds = 0;
+    while began.elapsed() < Duration::from_millis(400) {
+        ask(&mut device, CONFIGURE);
+        assert_eq!(device.control(setup(PLAY), &[]), UsbTransfer::Nak);
+        match rounds % 3 {
+            0 => drop(ask(&mut device, STOP)),
+            1 => drop(ask(&mut device, CONFIGURE)),
+            _ => device.reset(),
+        }
+        rounds += 1;
+    }
+    let state = server.0.lock().unwrap();
+    assert_eq!(state.most_opening, 1);
+    assert!(state.opened <= 9, "{} opens", state.opened);
+    assert!(rounds > 100, "{rounds}");
+    drop(state);
+    // The last start of a guest is served, by the thread that runs already.
+    ask(&mut device, CONFIGURE);
+    wait(&mut device, PLAY);
+    assert_eq!(device.transfer(1, &[7; 192], 192), UsbTransfer::Out(192));
+    assert_eq!(server.0.lock().unwrap().pcm, [7; 192]);
+}
+
+/// The same with a server that answers at once, whose streams each have
+/// sound left at the stop. The third waits until the first has ended.
+#[test]
+fn streams_that_play_their_end_are_two_at_most() {
+    let server = Server::default();
+    server.0.lock().unwrap().queued = 4;
+    let mut device = UsbAudio::new("s", Arc::new(server.clone()));
+    ask(&mut device, CONFIGURE);
+    let began = Instant::now();
+    for _ in 0..5 {
+        wait(&mut device, PLAY);
+        ask(&mut device, STOP);
+    }
+    assert!(began.elapsed() > Duration::from_millis(400), "none waited");
+    assert_eq!(server.0.lock().unwrap().most, 2);
+    drop(device);
+    let end = Instant::now() + Duration::from_secs(5);
+    while server.0.lock().unwrap().sinks != 0 {
+        assert!(Instant::now() < end, "a stream stayed open");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A backend that panics leaves a guest that plays to nothing.
+#[test]
+fn a_guest_does_not_wait_for_a_sound_backend_that_panicked() {
+    struct Broken;
+    impl HostAudio for Broken {
+        fn name(&self) -> &'static str {
+            "broken"
+        }
+        fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+            panic!("a test of the backend's panic")
+        }
+        fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+            unreachable!()
+        }
+    }
+    let mut device = UsbAudio::new("s", Arc::new(Broken));
+    ask(&mut device, CONFIGURE);
+    for _ in 0..2 {
+        wait(&mut device, PLAY);
+        assert_eq!(device.transfer(1, &[7; 192], 192), UsbTransfer::Out(192));
+        ask(&mut device, STOP);
+    }
 }
 
 #[test]
