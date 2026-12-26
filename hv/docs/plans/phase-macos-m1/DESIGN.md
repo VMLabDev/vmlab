@@ -2730,7 +2730,7 @@ steps).
 
 | Event | How the build sees it | What it does |
 |---|---|---|
-| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv. As built it is the reset: vmlab gives the kernel no `serial=3`, so the console is empty (`reports/card-3275.md`) | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
+| a panic (S30, S40, G1003) | the text of a panic on the console, a reset of the guest, or the end of vmlab-hv. As built it is the reset: vmlab gives the kernel no `serial=3`, so the console is empty (`reports/card-3275.md`). In B3 a step may restart the guest, so a reset counts as a panic when vmlab did not ask for it and no step waited for it with `wait_rebooted` | removes the overlay and runs that boot again, three times at most. Then it fails, and names the boot, and the time and the cause of each try |
 | the guest hangs | no end after 3,000 s of a boot, the limit of the script | as a panic |
 | the agent is silent for minutes (F2 of `card-3059.md`) | a single `exec` ends with no answer | asks again until the limit of the boot. Silence alone is no failure |
 | `vmlab template stop` | the cancel token, which each wait listens to | ends the VM by force, removes the work folder, installs nothing |

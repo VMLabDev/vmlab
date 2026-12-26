@@ -40,6 +40,10 @@ pub(crate) struct Mac {
     rounds_lost: usize,
 }
 
+/// From the end of the agent to the reset of a guest that panicked, and from
+/// the reset to its next answer.
+const RESET: Duration = Duration::from_millis(150);
+
 /// Something that never comes.
 const NEVER: usize = usize::MAX;
 
@@ -57,6 +61,8 @@ struct State {
     /// The keys of each boot, those pressed together with a `+`.
     keys: Vec<Vec<String>>,
     window_looks: usize,
+    /// How often a step had the guest reset itself.
+    resets: usize,
 }
 
 impl State {
@@ -104,7 +110,19 @@ impl fake::Guest for Mac {
         if argv[0].starts_with("/bin/sh") {
             return self.script(argv, stdin);
         }
+        if argv[0] == "cat" {
+            // The identity of this boot, as the agent of the fake is asked.
+            let resets = self.state().resets;
+            return Some((0, format!("00000000-0000-0000-0000-{resets:012}\n")));
+        }
         Some((i32::from(argv.iter().any(|a| a == "/fail")), String::new()))
+    }
+
+    fn resets_after(&self, argv: &[String]) -> Option<Duration> {
+        (argv[0] == "/reset").then(|| {
+            self.state().resets += 1;
+            RESET
+        })
     }
 
     fn keys(&self, keys: &[&str]) {
@@ -199,6 +217,7 @@ fn times() -> Times {
         window_draws: Duration::from_millis(20),
         window_page: Duration::ZERO,
         kept: Duration::from_secs(19),
+        reset: Duration::from_secs(10),
     }
 }
 
@@ -272,8 +291,8 @@ struct Case {
     mac: Mac,
     runs: Vec<Run>,
     agent: bool,
-    /// The machine speaks the control protocol of vmlab-hv, which alone
-    /// tells of a reset. It takes no keys.
+    /// The machine speaks the control protocol of vmlab-hv. It takes no
+    /// keys.
     vmlab_hv: bool,
     /// The blocks of the template beside the `login`.
     blocks: String,
@@ -313,6 +332,24 @@ impl Build {
              if r.exit_code != 0 { bad().unwrap() }\n}\n",
         )
         .unwrap();
+        // Steps under which the guest resets itself: one that fails, one
+        // that does not notice, and one that waits for it.
+        let reset = "let m = lab.vm(\"build\").unwrap()\n  let before = m.boot_id().unwrap()\n  \
+                     let r = m.exec(\"/reset\", []).unwrap()\n  ";
+        for (name, rest) in [
+            ("reset-fails.ws", "bad().unwrap()"),
+            (
+                "reset-unseen.ws",
+                "while m.boot_id().unwrap_or(before) == before { vmlab::sleep_ms(20) }",
+            ),
+            ("reset-waited.ws", "m.wait_rebooted(before, 20).unwrap()"),
+        ] {
+            let text = format!(
+                "use vmlab\nfn bad() -> Result[unit, string] {{ Err(\"the step is bad\") }}\n\
+                 fn main(lab: Lab) {{\n  {reset}{rest}\n}}\n"
+            );
+            std::fs::write(root.join(name), text).unwrap();
+        }
         // The runtime folder of a build has the name of its template.
         let number = NEXT.fetch_add(1, Ordering::SeqCst);
         let source = format!(
@@ -654,6 +691,72 @@ async fn a_bad_step_ends_the_build_and_a_panic_under_the_steps_does_not() {
     let error = build.end.clone().unwrap_err();
     assert_eq!(error.matches("the guest panicked").count(), 3, "{error}");
     assert_eq!(build.hv.starts(), 5);
+}
+
+/// TB6 in the boot of the steps, where a panic shows as a reset only: before
+/// the agent answered, under a step that fails, also when it fails before the
+/// watchdog resets the guest, and under steps that go well. Each is one more
+/// try, and no disk of a guest that was cut off gets into the store.
+#[tokio::test]
+async fn a_reset_in_the_boot_of_the_steps_is_one_more_try() {
+    let soon = Duration::from_millis(100);
+    let early = Run {
+        agent_answers_after: Some(Duration::from_secs(20)),
+        ..Run::guest_resets(soon, soon)
+    };
+    let good = Run::forever;
+    let cases = [
+        ("good.ws", vec![good(), good(), early]),
+        ("reset-fails.ws", vec![]),
+        ("reset-unseen.ws", vec![]),
+    ];
+    for (step, runs) in cases {
+        let build = Build::of(Case {
+            blocks: format!(r#"provision "{step}" {{}}"#),
+            runs,
+            ..Case::default()
+        })
+        .await;
+        let error = build.end.clone().unwrap_err();
+        assert_eq!(
+            error.matches("the guest reset itself").count(),
+            3,
+            "{step}: {error}"
+        );
+        assert!(!error.contains("the step is bad"), "{step}: {error}");
+        assert_eq!(build.hv.starts(), 5, "{step}");
+        assert_eq!(build.stages().len(), 3, "{step}");
+        assert!(build.left().is_empty() && !build.installed(), "{step}");
+    }
+
+    // One bad boot does not cost the build.
+    let early = Run {
+        agent_answers_after: Some(Duration::from_secs(20)),
+        ..Run::guest_resets(soon, soon)
+    };
+    let build = Build::of(Case {
+        blocks: r#"provision "good.ws" {}"#.into(),
+        runs: vec![good(), good(), early, good()],
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+    assert_eq!(build.hv.starts(), 4);
+    assert!(build.installed());
+}
+
+/// A step may restart the guest when it waits for it: the build goes on in
+/// the same boot.
+#[tokio::test]
+async fn a_restart_that_a_step_waits_for_is_no_panic() {
+    let build = Build::of(Case {
+        blocks: r#"provision "reset-waited.ws" {}"#.into(),
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+    assert_eq!((build.hv.starts(), build.mac.state().resets), (3, 1));
+    assert!(build.installed());
 }
 
 /// The mark of a panic is found also when two looks share it, and the

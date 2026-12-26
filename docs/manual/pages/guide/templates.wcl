@@ -464,8 +464,12 @@ SRC
     or a `playbook` runs in a third boot, with the `nic` that the template
     declares. All three need the `login`. A boot that panics, ends too early
     or takes more than 50 minutes is thrown away and tried again, three
-    times at most, and the log says why. A failed step of yours ends the
-    build. A `variant` and a layered source are refused.
+    times at most, and the log says why. In the third boot the 50 minutes end
+    when the agent answers, and your steps have no limit. A failed step of
+    yours ends the build. macOS restarts after a panic, so a restart that
+    nobody asked for also throws the boot away. A script that restarts macOS
+    must wait for it with `wait_rebooted`. A `variant` and a layered source
+    are refused.
   DOC
 
   p <<DOC

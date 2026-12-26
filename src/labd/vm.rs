@@ -345,6 +345,31 @@ pub enum Floppy {
     Built(PathBuf),
 }
 
+/// See [`VmInstance::unexplained_resets`].
+#[derive(Default)]
+struct ResetTally {
+    /// Of the runs before this one.
+    past: u64,
+    run: Option<tokio::sync::watch::Receiver<u64>>,
+    explained: u64,
+}
+
+impl ResetTally {
+    fn new_run(&mut self, resets: Option<tokio::sync::watch::Receiver<u64>>) {
+        self.past += self.run.take().map_or(0, |run| *run.borrow());
+        self.run = resets;
+    }
+
+    fn unexplained(&self) -> u64 {
+        let run = self.run.as_ref().map_or(0, |run| *run.borrow());
+        self.past + run - self.explained
+    }
+
+    fn explain_one(&mut self) {
+        self.explained += u64::from(self.unexplained() > 0);
+    }
+}
+
 pub struct VmInstance {
     pub lab: String,
     pub cfg: model::Vm,
@@ -364,6 +389,8 @@ pub struct VmInstance {
     template: std::sync::RwLock<Arc<TemplateParts>>,
     /// See [`Self::sync_disk_by_the_build`].
     synced_by_build: std::sync::atomic::AtomicBool,
+    /// See [`Self::unexplained_resets`].
+    resets: std::sync::Mutex<ResetTally>,
 
     /// Per-NIC segment attachments for the current run, set by `start_vm`
     /// before [`Self::start`]. Cleared in teardown — tap attachments are
@@ -505,6 +532,7 @@ impl VmInstance {
             agent: super::machine::AgentSlot::for_transport(template.resolved.agent_transport),
             template: std::sync::RwLock::new(Arc::new(template)),
             synced_by_build: std::sync::atomic::AtomicBool::new(false),
+            resets: Default::default(),
             nic_attachments: Mutex::new(Vec::new()),
             state: RwLock::new(PowerState::Stopped),
             snapshot_gate: Arc::default(),
@@ -706,6 +734,13 @@ impl VmInstance {
     pub(crate) fn sync_disk_by_the_build(&self) {
         self.synced_by_build
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How often the guest reset itself in all runs of this instance, without
+    /// the resets that vmlab asked for and those that a script waited for
+    /// with `wait_rebooted`. What is left has no known cause, such as a panic.
+    pub(crate) fn unexplained_resets(&self) -> u64 {
+        self.resets.lock_recover().unexplained()
     }
 
     /// Bind the template parts resolved by a deferred pull.
@@ -1946,6 +1981,9 @@ impl VmInstance {
                 })
                 .await?;
             *self.qemu.lock().await = Some(proc.clone());
+            self.resets
+                .lock_recover()
+                .new_run(control.guest_resets().map(|resets| resets.subscribe()));
 
             // The paused window (D20): QEMU is up, its VNC socket answers,
             // and no guest instruction has run. Whatever must catch the
@@ -3370,6 +3408,14 @@ impl super::machine::Machine for VmInstance {
 
     fn can_reboot(&self) -> bool {
         true
+    }
+
+    async fn wait_rebooted(&self, since: &str, timeout: Duration) -> Result<String> {
+        let (name, poll) = (&self.cfg.name, super::boot_id::POLL);
+        let id =
+            super::boot_id::wait_changed(name, since, timeout, poll, || self.boot_id()).await?;
+        self.resets.lock_recover().explain_one();
+        Ok(id)
     }
 
     async fn reboot_guest(&self) -> Result<Option<Arc<super::hypervisor::RebootRequest>>> {

@@ -4236,7 +4236,10 @@ m1n1, U-Boot and Linux.
   that it declares. Each boot runs on an overlay of the disk of the last good
   boot and ends with an ordered shutdown. One that panics, ends too early or
   exceeds its limit of 50 minutes is thrown away and tried again, three tries
-  for each boot; a failed step of the user ends the build. A clone starts at
+  for each boot; a failed step of the user ends the build. The limit of the
+  third boot ends when the agent answers. A panic shows as a reset of the
+  guest that vmlab did not ask for and that no script waited for with
+  `wait_rebooted`; under the steps of the user it is one more try too. A clone starts at
   the login window. The user of the template cannot change the password in
   the guest, and the setup assistant cannot be used. In these boots alone
   vmlab-hv answers a flush of the guest before the host has synced the disk:

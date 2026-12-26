@@ -7,8 +7,11 @@
 //! it has some. Each boot runs on an overlay of its own over the disk of the
 //! last good one, `stage-0`, `stage-1` and so on. A boot counts when the
 //! build ordered the shutdown, the guest powered itself off, vmlab-hv ended
-//! with 0 and the console has no panic (TB6). Any other end removes the
+//! with 0 and the guest did not panic (TB6). Any other end removes the
 //! overlay, so no boot starts from the disk of a guest that was cut off.
+//!
+//! macOS restarts after a panic, and vmlab gives its kernel no serial
+//! console, so a panic shows as a reset that nobody asked for.
 
 mod guest;
 
@@ -18,8 +21,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use tokio::sync::{broadcast, watch};
+use anyhow::{Context as _, Error, Result, anyhow, bail};
+use tokio::sync::broadcast;
 use tokio::time::Instant;
 use vmlab_agent_proto::ShutdownMode;
 
@@ -87,6 +90,9 @@ pub(super) struct Times {
     pub window_page: Duration,
     /// The part of the limit of a boot that is kept for its shutdown.
     pub kept: Duration,
+    /// From a panic to the reset by the guest's watchdog: 60 to 70 s
+    /// (`reports/card-2923.md`), and more on a busy host.
+    pub reset: Duration,
 }
 
 impl Default for Times {
@@ -106,6 +112,7 @@ impl Default for Times {
             window_draws: Duration::from_secs(20),
             window_page: Duration::from_secs(5),
             kept: Duration::from_secs(60),
+            reset: Duration::from_secs(180),
         }
     }
 }
@@ -373,7 +380,7 @@ impl Setup<'_> {
         let mut watch = Watch {
             setup: self,
             stopped,
-            resets: None,
+            vm: vm.clone(),
             console: Console::new(vm.dirs.logs.join("serial.log")),
             deadline: Some(began + self.rig.times.limit),
             answered: Arc::new(AtomicBool::new(false)),
@@ -417,7 +424,6 @@ impl Setup<'_> {
         }
         let up = cancelable(&self.control.cancel, runtime.up(&[], self.log.clone()));
         up.await.context("the build VM did not start")?;
-        watch.resets = vm.reset_watch().await;
         let guest = Guest {
             vm: vm.clone(),
             times: self.rig.times.clone(),
@@ -650,6 +656,11 @@ impl Setup<'_> {
                 let (guest, answered) = (guest.clone(), answered.clone());
                 Box::pin(async move {
                     let _ = guest.answers().await;
+                    if guest.vm.unexplained_resets() > 0 {
+                        // No step runs in the boot after a panic. The watch
+                        // ends this one.
+                        std::future::pending::<()>().await;
+                    }
                     answered.store(true, Ordering::SeqCst);
                     Ok(())
                 })
@@ -663,17 +674,36 @@ impl Setup<'_> {
             Ok(off.context("the build VM did not shut down")?)
         };
         match watch.during(work).await {
-            // A step fails too when the guest panics under it. The console
-            // says which it was.
-            Err(Fault::Fatal(why)) => {
-                tokio::time::sleep(self.rig.times.look).await;
-                Err(match watch.console.panicked() {
-                    true => panicked(),
-                    false => Fault::Fatal(why),
-                })
-            }
+            Err(Fault::Fatal(why)) => Err(self.failed_step(vm, watch, why).await),
             Ok(()) if watch.console.panicked() => Err(panicked()),
+            Ok(()) if vm.unexplained_resets() > 0 => Err(reset_itself()),
             end => end,
+        }
+    }
+
+    /// Whether a step failed by itself, for `why`, or because the guest
+    /// panicked under it. A guest that panicked is silent until its watchdog
+    /// resets it.
+    async fn failed_step(&self, vm: &VmInstance, watch: &mut Watch<'_>, why: Error) -> Fault {
+        let (cancel, times) = (&self.control.cancel, &self.rig.times);
+        let until = Instant::now() + times.reset;
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => return Fault::Fatal(why),
+                () = tokio::time::sleep(times.look) => {}
+            }
+            if watch.console.panicked() {
+                return panicked();
+            }
+            if vm.unexplained_resets() > 0 {
+                return reset_itself();
+            }
+            if vm.state().await != PowerState::Running
+                || vm.agent_answering().await
+                || Instant::now() >= until
+            {
+                return Fault::Fatal(why);
+            }
         }
     }
 
@@ -725,11 +755,20 @@ fn panicked() -> Fault {
     ))
 }
 
+/// A reset that vmlab did not ask for and that no step waited for.
+fn reset_itself() -> Fault {
+    Fault::Again(
+        "the guest reset itself, as macOS does after a panic (a step that restarts the guest \
+         must wait for it with `wait_rebooted`)"
+            .into(),
+    )
+}
+
 /// What ends a boot from outside of the guest's work: looked at beside it.
 struct Watch<'a> {
     setup: &'a Setup<'a>,
     stopped: broadcast::Receiver<Event>,
-    resets: Option<watch::Receiver<u64>>,
+    vm: Arc<VmInstance>,
     console: Console,
     /// When the boot has hung.
     deadline: Option<Instant>,
@@ -795,15 +834,16 @@ impl Watch<'_> {
         if self.console.panicked() {
             return Some(panicked());
         }
-        let reset = |resets: &watch::Receiver<u64>| resets.has_changed().unwrap_or(false);
-        if !self.steps && self.resets.as_ref().is_some_and(reset) {
-            return Some(Fault::Again("the guest reset itself".into()));
+        let answered = self.answered.load(Ordering::SeqCst);
+        // A step may restart the guest, and waits for it after that. So the
+        // resets under the steps are judged when the steps are over.
+        if !(self.steps && answered) && self.vm.unexplained_resets() > 0 {
+            return Some(reset_itself());
         }
         if let Err(why) = self.setup.enough_space() {
             return Some(Fault::Fatal(why));
         }
         let hung = self.deadline.is_some_and(|end| Instant::now() >= end);
-        let answered = self.answered.load(Ordering::SeqCst);
         (hung && !answered).then_some(Fault::Hung)
     }
 }

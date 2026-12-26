@@ -149,8 +149,8 @@ impl Run {
 
     /// Comes up, then the guest resets itself in place after `after`: its
     /// agent goes away, the `reset` event is sent, and a new agent instance
-    /// answers `gap` later on the same channel. Only a vmlab-hv script
-    /// reports the event (PRD §22).
+    /// answers `gap` later on the same channel. The in-memory control sends
+    /// the event `gap` after the agent went.
     pub fn guest_resets(after: Duration, gap: Duration) -> Self {
         Self {
             resets: Some((after, gap)),
@@ -187,6 +187,12 @@ pub trait Guest: Send + Sync {
     fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)>;
     /// Keys pressed together.
     fn keys(&self, _keys: &[&str]) {}
+    /// Whether the guest resets itself in place after this command: its
+    /// agent goes at once, the event comes after the time, and the agent of
+    /// the next boot answers after the same time again.
+    fn resets_after(&self, _argv: &[String]) -> Option<Duration> {
+        None
+    }
 }
 
 /// The guest of a script.
@@ -635,6 +641,14 @@ impl Hypervisor for FakeHypervisor {
             });
         }
 
+        if let Some((after, gap)) = run.resets.filter(|_| !self.script.vmlab_hv) {
+            let machine = machine.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                machine.reset_itself(gap);
+            });
+        }
+
         if self.script.vmlab_hv {
             let control = serve_vmlab_hv(&spec.control_sock, &machine, &run, &self.script)?;
             return Ok(Running {
@@ -722,6 +736,9 @@ pub(crate) struct FakeProc {
     agent_exec_fails: Option<String>,
     agent_first_exec_late: AtomicBool,
     guest: Option<Played>,
+    /// The in-place resets that the in-memory control tells of.
+    resets: watch::Sender<u64>,
+    guest_resets: super::GuestResets,
     /// How a vmlab-hv machine hears that its guest powers off: the event
     /// comes before the exit.
     power_off:
@@ -762,6 +779,8 @@ impl FakeProc {
             agent_exec_fails: None,
             agent_first_exec_late: AtomicBool::new(false),
             guest: None,
+            resets: watch::Sender::new(0),
+            guest_resets: Default::default(),
             power_off: std::sync::OnceLock::new(),
         }
     }
@@ -781,6 +800,20 @@ impl FakeProc {
             _ = rx.wait_for(|released| *released) => {}
             () = self.ended() => {}
         }
+    }
+
+    /// The guest resets in place, as [`Guest::resets_after`] says.
+    fn reset_itself(self: Arc<Self>, gap: Duration) {
+        self.agent.lock().expect("fake agent lock").down = true;
+        tokio::spawn(async move {
+            tokio::time::sleep(gap).await;
+            self.guest_resets.observe();
+            self.resets.send_modify(|n| *n += 1);
+            tokio::time::sleep(gap).await;
+            let mut agent = self.agent.lock().expect("fake agent lock");
+            agent.instance += 1;
+            agent.down = false;
+        });
     }
 
     /// Whether the agent is mid-restart, with nothing answering.
@@ -908,6 +941,14 @@ impl Control for FakeControl {
 
     fn guest_shutdown(&self) -> bool {
         self.machine.guest_shutdown.load(Ordering::SeqCst)
+    }
+
+    fn guest_resets(&self) -> Option<&super::GuestResets> {
+        Some(&self.machine.guest_resets)
+    }
+
+    fn reset_watch(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.machine.resets.subscribe())
     }
 
     fn sleep_watch(&self) -> Option<watch::Receiver<bool>> {
@@ -1455,6 +1496,9 @@ async fn agent_session(stream: UnixStream, machine: Arc<FakeProc>) {
                     let Some((code, output)) = guest.exec(&argv, &stdin) else {
                         continue;
                     };
+                    if let Some(gap) = guest.resets_after(&argv) {
+                        machine.clone().reset_itself(gap);
+                    }
                     let output =
                         vmlab_agent_proto::encode_frame(FrameKind::Data, id, output.as_bytes());
                     if tx.write_all(&output).await.is_err() {
