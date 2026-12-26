@@ -1,0 +1,114 @@
+page guide_macos_image_keys {
+  title = "macOS image keys"
+  chapter_header "macOS image keys" {
+    kicker       = "The guide · how-to"
+    reading_time = "4 min read"
+    updated      = "2026-12-26"
+    version      = "vmlab 0.9"
+  }
+
+  p <<'DOC'
+A macOS template for the Apple M1 machine is built from Apple's restore image,
+which you supply (see [Templates](guide_templates)). In macOS 27.3.1 the system
+image and one more disk image inside it are encrypted. vmlab needs their keys,
+and a build asks no server for one. You get the image and the keys on a Mac
+with the script `scripts/macos-image-keys.pl` and put the keys into the host
+configuration.
+DOC
+
+  h2 "What you need"
+
+  list {
+    li "A Mac with an internet connection. The script uses only what macOS brings along, and it stops on any other system. It needs no `sudo`."
+    li "Free space for the restore image and 1 GiB more: 25.7 GB for 27.3.1, 12.9 GB for 13.5. The keys alone need no space."
+    li "The file `scripts/macos-image-keys.pl` of the vmlab repository, copied to the Mac."
+  }
+
+  h2 "Run the script"
+
+  code sh { source = <<'SRC'
+perl macos-image-keys.pl 27.3.1
+SRC
+  }
+
+  p <<'DOC'
+The script downloads the restore image from Apple into the current folder and
+checks its size and SHA-256. A download that was cut goes on where it stopped
+when you run the script again. Then it gets the key of each encrypted image
+that vmlab needs and writes them all to one file.
+DOC
+
+  table {
+    rows:
+      | "Argument" | "Meaning" |
+      | "`RELEASE`" | "The macOS release: `13.5` or `27.3.1`. 13.5 has no encrypted image, so its run gets the image and writes no file with keys." |
+      | "`--keys-only`" | "Write the keys and do not download the image. The script reads the small parts of the image that it needs from Apple's server, a few MB." |
+      | "`--image FILE`" | "The restore image; default `macos-RELEASE-restore.ipsw`. A file that is there already is used after the same check." |
+      | "`--out FILE`" | "The file with the keys; default `vmlab-image-keys-RELEASE.wcl`. The script never overwrites it." |
+  }
+
+  p <<'DOC'
+The keys come from Apple's public key server, `wkms-public.apple.com`: one
+request for each image, which the server sends on to a download server of
+Apple. The script follows such a redirect only to an `https` address on a host
+of `apple.com` or `cdn-apple.com`. Apple sees the address of your network and
+which image the key is for. The script sends no account, no serial number and
+nothing else about the Mac.
+DOC
+
+  p <<'DOC'
+The script checks each key against its image before it writes the file, and
+prints no key. The file has the mode 600 from the start, and a run that fails
+leaves none. Nothing else on the Mac changes.
+DOC
+
+  h2 "Take the files to the vmlab host"
+
+  list {
+    li "Copy the restore image. Put it where the template's `source \"image\"` names it, for example `hv/apple-assets/macos/27.3.1/restore.ipsw` in a checkout."
+    li "Copy the file with the keys. Use a connection that you trust, such as `scp`, and remove the file from the Mac."
+    li "Join it with the host configuration. See below."
+  }
+
+  p <<'DOC'
+Without a `~/.config/vmlab/config.wcl` on the host, the file can become that
+file as it is, with the mode 600. With one, add the `image_key` lines to the
+`apple {}` block inside its `host {}` block. A host configuration has one
+`host {}` and one `apple {}`. The result has this form:
+DOC
+
+  code wcl { filename = "~/.config/vmlab/config.wcl" source = <<'SRC'
+import <vmlab-host.wcl>
+
+host {
+  apple {
+    image_key "27.3.1" "system"     { key = "<44 characters>" }
+    image_key "27.3.1" "os-cryptex" { key = "<44 characters>" }
+  }
+}
+SRC
+  }
+
+  p <<'DOC'
+The file may hold the keys of several releases at a time. The fields are in
+[Host configuration](ref_host).
+DOC
+
+  h2 "What a build says about the keys"
+
+  p <<'DOC'
+A build checks the keys before it writes anything. When one is missing it
+refuses, names each image that lacks its key, and names the script. A key that
+does not open its image is refused by the field that holds it: it is the key
+of another image, or the restore image is damaged. Neither message shows a
+key.
+DOC
+
+  h2 "The other values of the apple block"
+
+  p <<'DOC'
+The script writes the image keys only. `pmp_clpc_name` may stay empty: macOS
+then starts and works, but it uses only the first four of the eight virtual
+CPUs.
+DOC
+}
