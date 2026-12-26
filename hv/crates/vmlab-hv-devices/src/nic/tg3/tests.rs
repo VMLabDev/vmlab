@@ -247,6 +247,12 @@ fn a_core_reset_runs_the_boot_code_and_the_nvram_is_absent() {
     assert_eq!(nic.read(GRC_MISC_CFG) & GRC_MISC_CFG_CORECLK_RESET, 0);
     assert_eq!(nic.read(MAC_ADDR_0_HIGH), 0x5254);
     assert_eq!(nic.read(MAC_ADDR_0_HIGH + 4), 0x0021_8401);
+    // tg3_power_down_prepare waits for it in the ASF status word too (card
+    // #3277, G1703).
+    assert_eq!(
+        nic.read_mem(SRAM_ASF_STATUS_MBOX as u32),
+        !FIRMWARE_MBOX_MAGIC1
+    );
     // tg3_nvram_lock: the arbiter grants at once, and lets go.
     nic.write(NVRAM_SWARB, SWARB_REQ_SET1);
     assert_ne!(nic.read(NVRAM_SWARB) & SWARB_GNT1, 0);

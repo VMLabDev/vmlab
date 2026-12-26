@@ -194,6 +194,9 @@ pub const SRAM_WINDOW: u64 = 0x8000;
 pub const SRAM_SEND_RCB: usize = 0x100;
 pub const SRAM_RCV_RET_RCB: usize = 0x200;
 pub const SRAM_FIRMWARE_MBOX: usize = 0x0b50;
+/// `NIC_SRAM_FW_ASF_STATUS_MBOX`: where the boot code without management
+/// firmware says, with the same inverted magic, that it is done.
+pub const SRAM_ASF_STATUS_MBOX: usize = 0x0c00;
 pub const FIRMWARE_MBOX_MAGIC1: u32 = 0x4b65_7654;
 const BDINFO_FLAGS_DISABLED: u32 = 1 << 1;
 
@@ -493,6 +496,9 @@ impl Tg3 {
             u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]),
         );
         self.sram_write(SRAM_FIRMWARE_MBOX as u32, !FIRMWARE_MBOX_MAGIC1);
+        // macOS waits for this one after a reset, for 13 s (card #3277,
+        // stop G1703), Linux when it powers the port down.
+        self.sram_write(SRAM_ASF_STATUS_MBOX as u32, !FIRMWARE_MBOX_MAGIC1);
         self.tx = TxFrame::default();
         self.tx_cons = 0;
         self.std_cons = 0;
