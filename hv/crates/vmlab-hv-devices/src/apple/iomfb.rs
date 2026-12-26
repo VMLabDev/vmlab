@@ -190,6 +190,15 @@ pub const TYPE_INITIALIZED: u64 = 1;
 /// G1650, card #3267, mark TR). The driver of 13.5 reads nothing there.
 pub const CHECKSUM_SHIFT: u32 = 16;
 pub const TYPE_MSG: u64 = 2;
+/// A message to the AP as a log line may show it: without the checksum of the
+/// interface, which is a value of the user's (card #3267).
+pub fn loggable(ep: u8, msg: u64) -> u64 {
+    if ep == ENDPOINT && msg & 0xf == TYPE_INITIALIZED {
+        TYPE_INITIALIZED
+    } else {
+        msg
+    }
+}
 /// The flag of `SET_SHMEM` in bits 7 to 4.
 pub const SHMEM_FLAG: u64 = 4;
 /// The ack bit of a message.

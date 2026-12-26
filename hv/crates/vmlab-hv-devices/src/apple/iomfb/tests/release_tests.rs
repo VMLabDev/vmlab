@@ -25,6 +25,8 @@ fn ap(tags: &[&str]) -> Ap {
     send(&mut ap.asc, ENDPOINT, set_shmem(SHMEM));
     let shared = TYPE_INITIALIZED | (u64::from(CHECKSUM) << CHECKSUM_SHIFT);
     assert_eq!(ap.answer(), shared, "the answer has the checksum");
+    assert_eq!(loggable(ENDPOINT, shared), TYPE_INITIALIZED, "and no log");
+    assert_eq!(loggable(ENDPOINT, TYPE_MSG | MSG_ACK), TYPE_MSG | MSG_ACK);
     ap
 }
 

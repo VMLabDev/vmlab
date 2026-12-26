@@ -637,7 +637,11 @@ impl Asc {
             let Some((ep, msg0)) = self.rtkit.take() else {
                 break;
             };
-            log::trace!("{}: to the AP on endpoint {ep:#x}: {msg0:#x}", self.id);
+            log::trace!(
+                "{}: to the AP on endpoint {ep:#x}: {:#x}",
+                self.id,
+                iomfb::loggable(ep, msg0)
+            );
             self.mailbox.iop_send(Message {
                 msg0,
                 msg1: u32::from(ep),
