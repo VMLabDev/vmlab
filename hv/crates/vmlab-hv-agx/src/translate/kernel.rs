@@ -784,6 +784,8 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[write, then, done]);
         self.m.label(then);
+        // All its words are in the page of the first.
+        self.mark_written(start);
         let mask = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
         let words: Vec<Id> = values
             .chunks((4 / size) as usize)
