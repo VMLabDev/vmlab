@@ -518,6 +518,29 @@ fn the_sep_firmware_region_holds_the_whole_image4_of_the_payload_file() {
     assert!(images.loads.iter().all(|(_, bytes)| *bytes != member));
 }
 
+/// Card #3261: the GPU's interface follows the release that the boot names.
+/// No name is 13.5, but not with the monitors, which 13.5 does not have.
+#[test]
+fn the_boot_names_the_release_of_the_gpu_interface() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = |more: serde_json::Value| -> Boot {
+        let mut boot = serde_json::json!({
+            "kind": "apple_kernel_collection", "kernelcache": dir.path(),
+            "trust_cache": dir.path(), "sep_firmware": dir.path(),
+        });
+        let fields = boot.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        serde_json::from_value(boot).unwrap()
+    };
+    let monitors = serde_json::json!({ "sptm": dir.path(), "txm": dir.path() });
+    let release = super::super::gpu_release;
+    assert_eq!(release(&boot(serde_json::json!({}))), None);
+    let named = boot(serde_json::json!({ "release": "27.3.1", "monitors": monitors }));
+    assert_eq!(release(&named), Some("27.3.1"));
+    let unnamed = boot(serde_json::json!({ "monitors": monitors }));
+    assert!(release(&unnamed).unwrap().contains("no `release`"));
+}
+
 #[test]
 fn a_description_of_the_boot_set_is_checked() {
     let dir = tempfile::tempdir().unwrap();
