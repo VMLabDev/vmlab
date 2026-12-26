@@ -1394,6 +1394,28 @@ impl XhciController {
         endpoint.iso_next = Some(at.wrapping_add(interval));
         IsoTime::Now
     }
+    /// When the next packet of a timed isochronous endpoint is due, or when
+    /// its ring runs dry: the time for the next `poll`. The guest takes the
+    /// time of a completion for the time of the packet. macOS makes the
+    /// clock of its sound from that of one packet in each 0.68 s, and a
+    /// poll that comes at its own times completes one up to a period late
+    /// (card #3430, stop G1940).
+    pub fn iso_due(&self) -> Option<Instant> {
+        if !self.running() {
+            return None;
+        }
+        let microframes = self
+            .state
+            .slots
+            .iter()
+            .filter(|slot| slot.enabled)
+            .flat_map(|slot| &slot.endpoints)
+            .filter(|endpoint| endpoint.kicked && matches!(endpoint.context[0] & 7, 1 | 3))
+            .filter_map(|endpoint| endpoint.iso_next)
+            .map(|at| at.wrapping_sub(self.state.mfindex) as i32)
+            .min()?;
+        Some(self.clock + Duration::from_micros(125) * microframes.max(0) as u32)
+    }
     /// The ring of a timed isochronous endpoint had no TD at its time: the
     /// guest is told, and the endpoint waits for a doorbell (xHCI 4.10.3.1).
     fn iso_ran_dry(&mut self, slot: usize, ep: usize) {

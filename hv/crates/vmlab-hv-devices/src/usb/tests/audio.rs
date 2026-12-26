@@ -467,6 +467,51 @@ fn a_late_poll_loses_no_packet_that_was_queued_in_time() {
     assert_eq!(played(&server), [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
+/// Card #3430: a machine that polls when the controller says so serves each
+/// packet in the microframe of its time. The times are those of the frame
+/// clock, one millisecond apart, also after a poll that came late.
+#[test]
+fn the_controller_names_the_time_of_the_next_packet() {
+    let server = Server::default();
+    let mut d = playing(&server);
+    assert_eq!(d.hc.iso_due(), None, "no packet waits");
+    packets(&mut d, 20, SIA);
+    let first = d.hc.iso_due().expect("the first packet waits");
+    assert!(first > Instant::now() - Duration::from_millis(1));
+    for n in 0..20 {
+        let due = d.hc.iso_due().unwrap();
+        assert_eq!(due - first, Duration::from_millis(n));
+        if let Some(early) =
+            (due - Duration::from_micros(300)).checked_duration_since(Instant::now())
+        {
+            std::thread::sleep(early);
+            d.hc.poll();
+            // A loaded host can take the thread away here.
+            if Instant::now() < due {
+                assert_eq!(played(&server).len() as u64, n, "before its time");
+            }
+        }
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+        if n == 7 {
+            std::thread::sleep(Duration::from_micros(700));
+        }
+        d.hc.poll();
+        assert!(played(&server).len() as u64 > n, "at its time");
+        if played(&server).len() as u64 > n + 1 {
+            // The host was away for a whole packet: nothing more to compare.
+            return;
+        }
+    }
+    // The time at which the ring runs dry, and then none.
+    let dry = d.hc.iso_due().unwrap();
+    assert_eq!(dry - first, Duration::from_millis(20));
+    std::thread::sleep(dry.saturating_duration_since(Instant::now()));
+    d.hc.poll();
+    assert_eq!(d.hc.iso_due(), None);
+}
+
 #[test]
 fn a_packet_that_names_its_frame_waits_for_it_and_a_late_one_is_missed() {
     let server = Server::default();

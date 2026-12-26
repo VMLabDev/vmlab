@@ -1850,6 +1850,10 @@ impl Peripherals {
         self.cpu_impl[0].lock().read_u64(0) & RVBAR_ADDRESS
     }
 
+    pub(crate) fn xhci(&self) -> &[Arc<Mutex<XhciController>>] {
+        &self.xhci
+    }
+
     /// Feed the serial ports from their sockets and send what waits in
     /// their transmit FIFOs, deliver the deferred fast IPIs, check the
     /// watchdog, and take the CPUs that the CPU start block started.
