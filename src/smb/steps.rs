@@ -296,6 +296,7 @@ mod tests {
         assert_eq!(hint(Some("windows-9x")), OsHint::Windows9x);
         assert_eq!(hint(Some("linux-modern")), OsHint::Linux);
         assert_eq!(hint(Some("macos")), OsHint::Macos);
+        assert_eq!(hint(Some("macos-m1")), OsHint::Macos);
         assert_eq!(hint(None), OsHint::Linux);
     }
 
