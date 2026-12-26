@@ -1283,7 +1283,7 @@ host text on focus gain and sends changes while focused. When receiving,
 it takes the first guest sample after focus or a host write as a baseline
 on a separate pass. Only subsequent changes replace host text.
 
-**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. A Linux guest moves to virtio-snd once vmlab-hv ships it. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) carries no audio either way.
+**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. macOS on the M1 (profile `macos-m1`) gets a USB sound device in place of the HDA, on the same kind of node, and no microphone (§22.9). A Linux guest moves to virtio-snd once vmlab-hv ships it. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) carries no audio either way.
 
 ### 11.1 Console recording
 
@@ -3871,7 +3871,8 @@ Raspberry Pi board rather than a generic machine.
 - **Validation.** A board VM is refused, one line per reason naming the
   board: a RAM size the board is not made with (the revision code holds no
   other), more than four vCPUs (fewer are allowed), a second disk, a CD-ROM,
-  a floppy or `media`, more than one NIC, a `gpu {}`, audio, `usb`, a TPM, a
+  a floppy or `media`, more than one NIC, a `gpu {}`, audio (macOS on the M1
+  has it, §22.9), `usb`, a TPM, a
   `cpu_model`, any firmware setting, a fixed `clock`, and an agent channel
   other than the board's UART. Unset `cpus` and `memory` take the profile's where the board
   has that size, else four and the board's largest size up to 2 GiB. A board
@@ -4265,6 +4266,17 @@ m1n1, U-Boot and Linux.
   volumes by its privacy settings: the user allows each program once in a
   dialog, and the agent, so `vmlab exec` and provisions, is refused. vmlab
   does not change that setting.
+- **The sound of a macOS machine (phase macos-m1, card #3429).**
+  `audio = true` on a `macos-m1` VM puts vmlab-hv's USB sound device
+  (`AudioDevice::Usb`, USB Audio Class 2.0, output only, 48 kHz, two
+  channels of 16 bits) into port 4 of the USB hub that holds the keyboard
+  and the tablet, and macOS drives it with its own driver. Its stream is the
+  host node `vmlab.<lab>.<machine>` of §11. It is off by default, and the
+  machine without it is the one it was. A `microphone` is refused, and so
+  is `audio` on Linux on this board and on every Raspberry Pi. With no sound
+  server the machine runs and the sound is lost, which vmlab-hv's log says
+  once. macOS 13.5 is tested, and a sound can still have breaks
+  (`hv/docs/plans/phase-macos-m1/SOUND.md`, section 10.5).
 - **The display of a macOS machine (phase macos-m1, MS6, card YC9).** The
   description's display is the board's boot framebuffer (`apple-boot-fb`),
   1024 by 768, as on every `j274` machine: the kernel writes its console
@@ -4292,7 +4304,7 @@ m1n1, U-Boot and Linux.
   system ends at its third screen, since the SEP model keeps no keys, so a
   user is made through the agent; a login takes about ten minutes; the
   wallpaper and the user's picture at the login window are not drawn; there
-  is no sound. The rest of this paragraph is the machine as MS6 left it, the
+  is no sound without `audio = true`. The rest of this paragraph is the machine as MS6 left it, the
   RAM disk of the restore image. vmlab-hv's model of the display coprocessor
   serves Apple's display driver of 13.5 as far as a first picture (the
   pass line of MS6, `hv/docs/plans/phase-macos-m1/MS6-REPORT.md`): the

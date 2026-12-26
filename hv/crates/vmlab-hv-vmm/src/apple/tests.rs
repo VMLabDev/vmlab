@@ -162,6 +162,17 @@ fn a_description_of_the_j274_passes_and_what_the_machine_lacks_is_refused() {
         },
         "`balloon` is not a part of the Apple M1",
     );
+    refused(
+        &|d| {
+            d.audio = Some(
+                serde_json::from_value(serde_json::json!({
+                    "device": "usb", "node_name": "n", "node_description": "d",
+                }))
+                .unwrap(),
+            )
+        },
+        "only when it boots a macOS kernel collection",
+    );
     refused(&|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm, "tcg");
     refused(
         &|d| d.cpu_model = Some("vmlab-v8.5".into()),
@@ -2110,6 +2121,7 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
     let both = UsbInput {
         keyboard: true,
         tablet: true,
+        audio: None,
     };
     let port = |nic, input, macos| {
         usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos, None).unwrap()
@@ -2124,7 +2136,7 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
     let connected = |parts: &UsbPort, root: u8| read(parts, 0x440 + 16 * (u64::from(root) - 1)) & 1;
 
     assert_eq!(RootPorts::of(true), RootPorts { adapter: 1, hub: 1 });
-    let macos = port(nic, both, true);
+    let macos = port(nic, both.clone(), true);
     assert_eq!(read(&macos, 4) >> 24, 2, "two root ports");
     assert_eq!(
         (read(&macos, 4) >> 8) & 0x7ff,
@@ -2153,6 +2165,56 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
     assert_eq!(connected(&m1n1, 1), 0);
 }
 
+/// The hub of a macOS machine without the sound device is the one of before
+/// card #3429, put together here by hand, and so is the saved state of its
+/// controller. The sound device takes port 4 and changes no other port. It
+/// is behind the hub also when the machine has no keyboard and no tablet.
+#[test]
+fn the_sound_device_takes_port_4_of_the_hub_and_without_it_the_port_is_the_same() {
+    use vmlab_hv_devices::audio::null::NullHost;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let aic = &virt.apple.as_ref().unwrap().aic;
+    let port = |input| usb_port(&assembled.ram, aic, 0, None, input, true, None).unwrap();
+    let input = UsbInput {
+        keyboard: true,
+        tablet: true,
+        audio: None,
+    };
+    let state = |parts: &UsbPort| parts.xhci.lock().save_state().unwrap();
+    let by_hand = |sound: bool| {
+        let mut hub = Hub::new(crate::raspi::USB2514_HUB);
+        let keyboard = Keyboard::new("68284-apple-typec0-6.1").quiet_at_rest();
+        hub.attach(1, Box::new(keyboard)).unwrap();
+        hub.attach(2, Box::new(Tablet::new("28754-apple-typec0-6.2")))
+            .unwrap();
+        if sound {
+            hub.attach(4, Box::new(UsbAudio::new("s", Arc::new(NullHost))))
+                .unwrap();
+        }
+        let parts = port(UsbInput::default());
+        parts.xhci.lock().attach(1, Box::new(hub)).unwrap();
+        state(&parts)
+    };
+    let without = state(&port(input.clone()));
+    assert!(without == by_hand(false), "the machine without the device");
+    let with = state(&port(UsbInput {
+        audio: Some(Arc::new(NullHost)),
+        ..input
+    }));
+    assert!(with == by_hand(true), "the machine with the device");
+    assert!(with != without);
+
+    let alone = port(UsbInput {
+        audio: Some(Arc::new(NullHost)),
+        ..UsbInput::default()
+    });
+    let mut word = [0u8; 4];
+    alone.dwc3.lock().read(0x440, &mut word);
+    assert_eq!(word[0] & 1, 1, "the hub");
+}
+
 /// A root port of a type C port made for a macOS kernel collection
 /// drives its reset for the time of a root port (MC7e, Y22): after the
 /// write of Port Reset (bit 4 of the port status register, xHCI 5.4.8)
@@ -2167,8 +2229,12 @@ fn a_root_port_under_macos_holds_its_reset_and_the_m1n1_path_does_not() {
     let both = UsbInput {
         keyboard: true,
         tablet: true,
+        audio: None,
     };
-    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos, None).unwrap();
+    let port = |macos| {
+        let input = both.clone();
+        usb_port(&assembled.ram, &apple.aic, 0, None, input, macos, None).unwrap()
+    };
     let reset = |parts: &UsbPort, root: u8| {
         let offset = 0x440 + 16 * (u64::from(root) - 1);
         // Port power (bit 9) and Port Reset.
@@ -3154,6 +3220,14 @@ fn a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port() {
     let mut input = macos.clone();
     input.usb_keyboard = true;
     assert!(typec_occupied(&input, 0) && !typec_occupied(&input, 1));
+    let mut sound = macos.clone();
+    sound.audio = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "usb", "node_name": "n", "node_description": "d",
+        }))
+        .unwrap(),
+    );
+    assert!(typec_occupied(&sound, 0) && !typec_occupied(&sound, 1));
 }
 
 /// A machine that armed its sleep (card #3105), with a keyboard that may

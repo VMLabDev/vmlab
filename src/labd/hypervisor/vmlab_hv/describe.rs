@@ -1670,6 +1670,15 @@ fn board_machine(
     } else {
         (Vec::new(), Vec::new())
     };
+    // Card #3429: the USB sound device behind the hub of the keyboard and
+    // the tablet. The refusals above leave `audio` to macOS alone.
+    let audio = resolved.audio.then(|| Audio {
+        pci: None,
+        device: AudioDevice::Usb,
+        microphone: resolved.microphone,
+        node_name: audio_node_name(lab, name),
+        node_description: format!("vmlab {lab}/{name}"),
+    });
     Ok(MachineDescription {
         fw_cfg: Vec::new(),
         exit_on_reset: false,
@@ -1734,7 +1743,7 @@ fn board_machine(
         serial_log_port: ComPort::Com1,
         ports,
         shares: Vec::new(),
-        audio: None,
+        audio,
         rtc_base: None,
         floppy: None,
         balloon: None,
@@ -2742,6 +2751,31 @@ mod tests {
         let display = same.display.as_mut().unwrap();
         (display.gpu, display.render_node) = (None, None);
         assert_eq!(same, without);
+
+        // Card #3429: `audio = true` adds the USB sound device on the VM's
+        // own host node, and changes nothing else. Without it no `audio` is
+        // in the description that vmlab-hv reads.
+        let sound = describe("audio = true", &paths).unwrap();
+        assert_eq!(
+            sound.audio,
+            Some(Audio {
+                pci: None,
+                device: AudioDevice::Usb,
+                microphone: false,
+                node_name: "vmlab.l.t".into(),
+                node_description: "vmlab l/t".into(),
+            })
+        );
+        let quiet = MachineDescription {
+            audio: None,
+            ..sound
+        };
+        assert_eq!(quiet, without);
+        let err = describe("audio = true microphone = true", &paths).unwrap_err();
+        assert!(err.to_string().contains("a microphone"), "{err}");
+        let linux = aarch64(r#"profile = "asahi" board = "j274" audio = true"#);
+        let err = vm("l", &linux, &vm_paths(), QemuAccel::Tcg, &roms()).unwrap_err();
+        assert!(err.to_string().contains("only the `macos-m1`"), "{err}");
 
         let unresolved = VmPaths {
             gpu_render_node: None,
