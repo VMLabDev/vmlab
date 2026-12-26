@@ -3152,11 +3152,14 @@ fn store<M: Memory, const N: usize>(
     if side.log.is_none() {
         // RAM that the host reaches straight, which no CPU holds code of:
         // the store needs no stamp (card S3), and an exclusive mark nothing
-        // to carry over it.
+        // to carry over it. The set of the pages is asked and not its filter
+        // alone (macos-m1 card #3218): a page that shares a bit with a page
+        // of code would go on to the memory below, which fills no entry, and
+        // each of its stores would miss the fast TLB.
         if let Some(&entry) = side.mmu.hit_host(at, N as u64, need)
             && aligned(entry.flags as u8)
             && let Some(watch) = entry_watch(&entry)
-            && !side.maybe_code(entry.phys)
+            && !side.holds_code(entry.phys)
             && watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED == 0
         {
             let offset = at & 0xfff;

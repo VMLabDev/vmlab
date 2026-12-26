@@ -809,7 +809,12 @@ fn an_inline_atomic_into_a_watched_page_moves_its_stamp_only_where_it_wrote() {
 /// A CPU with the MMU off and the JIT on, with `words` at `RAM` and the
 /// end word after them.
 fn flat(words: &[u32]) -> Cpu<FlatMemory> {
-    let mut data = vec![0u8; 0x4000];
+    flat_of(0x4000, words)
+}
+
+/// `flat` with `bytes` bytes of memory.
+fn flat_of(bytes: usize, words: &[u32]) -> Cpu<FlatMemory> {
+    let mut data = vec![0u8; bytes];
     for index in 0..0x2000 / 4 {
         let word = words.get(index).copied().unwrap_or(HVC);
         data[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
@@ -855,6 +860,25 @@ fn k6_a_loop_of_stores_into_data_keeps_its_blocks_with_the_jit_on() {
     cpu.state.set_x(1, 1);
     assert!(matches!(cpu.run(u64::MAX), Stop::Hypercall { .. }));
     assert_eq!(cpu.translations, 4);
+}
+
+/// macos-m1 card #3218: a data page 65,536 pages after a page of code has the
+/// same bit in the filter of the pages of code. Its first store fills the write
+/// table all the same, and the others hit.
+#[test]
+fn a_store_into_a_page_that_shares_a_filter_bit_with_code_fills_its_entry() {
+    const FILTER: u64 = 1 << (16 + 12);
+    // str x1, [x0], #8 ; subs x1, x1, #1 ; b.ne -8
+    let mut cpu = flat_of(FILTER as usize + 0x1000, &[0xf800_8401, 0xf100_0421, 0x54ff_ffc1]);
+    cpu.state.set_x(0, RAM + FILTER);
+    cpu.state.set_x(1, 100);
+    assert!(matches!(cpu.run(u64::MAX), Stop::Hypercall { .. }));
+    assert_eq!(cpu.taken, None);
+    let mut bytes = [0u8; 8];
+    cpu.memory.read(RAM + FILTER + 99 * 8, &mut bytes).unwrap();
+    assert_eq!(u64::from_le_bytes(bytes), 1);
+    let counts = cpu.jit_counts();
+    assert_eq!((counts.tlb_accesses, counts.tlb_misses), (100, 1));
 }
 
 /// H7a and H7b at 14 bits (phase-aarch64-v8x K3, card Y7): on `vmlab-v8.5`
