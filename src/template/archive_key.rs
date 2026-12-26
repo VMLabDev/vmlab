@@ -570,7 +570,10 @@ pub(crate) mod tests {
             ("http://wkms-public.apple.com/secret", "http://wkms-public"),
             ("https://example.com/secret", "https://example.com"),
             ("https://notapple.com/secret", "https://notapple.com"),
-            ("https://apple.com.example/secret", "https://apple.com.example"),
+            (
+                "https://apple.com.example/secret",
+                "https://apple.com.example",
+            ),
             ("https://user@x.apple.com/secret", "https://x.apple.com"),
             ("https://x.apple.com:444/secret", "https://x.apple.com"),
         ] {

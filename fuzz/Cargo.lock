@@ -2802,13 +2802,9 @@ dependencies = [
 name = "vmlab-fuzz"
 version = "0.0.0"
 dependencies = [
- "aes",
  "arc-swap",
  "bitflags 2.13.2",
- "ctr",
  "flate2",
- "hkdf",
- "hmac",
  "libc",
  "libfuzzer-sys",
  "log",
@@ -2826,6 +2822,7 @@ dependencies = [
  "vmlab-disk",
  "vmlab-hv-agx",
  "vmlab-hv-devices",
+ "vmlab-hv-firmware",
  "vmlab-hv-proto",
  "vmm-sys-util",
 ]
