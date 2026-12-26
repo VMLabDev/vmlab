@@ -113,7 +113,9 @@ impl Later {
     fn any(&self, counts: std::ops::RangeInclusive<usize>) -> Halves {
         let last = COUNTS - 1;
         let counts = *counts.start().min(&last)..=*counts.end().min(&last);
-        self.0[counts].iter().fold(Halves::default(), |a, b| a.or(*b))
+        self.0[counts]
+            .iter()
+            .fold(Halves::default(), |a, b| a.or(*b))
     }
 
     fn at(&self, count: usize) -> Halves {
@@ -146,9 +148,7 @@ impl Later {
             }
             // The last count stands for all those that the pop leaves there
             // or takes to a lower one.
-            Op::PopExec if count == COUNTS - 1 => {
-                self.any(count.saturating_sub(nest)..=count)
-            }
+            Op::PopExec if count == COUNTS - 1 => self.any(count.saturating_sub(nest)..=count),
             Op::PopExec => self.at(count.saturating_sub(nest)),
             Op::ElseIcmp | Op::ElseFcmp | Op::WhileIcmp | Op::WhileFcmp | Op::UpdateExec => {
                 self.at(count)

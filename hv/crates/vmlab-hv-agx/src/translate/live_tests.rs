@@ -239,7 +239,11 @@ struct Thread<'a> {
 
 impl Thread<'_> {
     fn reads(&self, i: &Instr) {
-        assert!(self.kept.holds(reads(i)), "{:?} reads a lost register", i.op);
+        assert!(
+            self.kept.holds(reads(i)),
+            "{:?} reads a lost register",
+            i.op
+        );
     }
 
     fn run(&mut self, nodes: &[Node], first: usize) {
@@ -307,7 +311,7 @@ impl Thread<'_> {
 fn a_saved_thread_never_reads_a_register_that_it_did_not_take_along() {
     let mut saves = 0;
     for seed in 1..=3000u64 {
-        let mut n = Numbers(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut n = Numbers(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut code = Vec::new();
         random_body(&mut n, 4, None, &mut code);
         let nodes = tree(&mut code.iter());
