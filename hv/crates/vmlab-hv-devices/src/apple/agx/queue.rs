@@ -74,7 +74,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::initdata::{Ring, Table, fw_status, globals};
-use super::jobs::{Does, Op};
+use super::jobs::{Command, Does, Op};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
 
@@ -100,6 +100,9 @@ pub mod pipe {
     pub const FRAGMENT: u32 = 1;
     pub const COMPUTE: u32 = 2;
 }
+
+/// The pipe of a job that gives the hardware nothing ([`super::jobs::Jobs::signal`]).
+const NO_PIPE: u32 = u32::MAX;
 
 /// `QueueInfo` of G13 at 13.5, and the `RingState` it points to.
 pub mod queue_info {
@@ -1256,9 +1259,20 @@ impl Engine<'_> {
             // model does not tile (GD3, GX3).
             command::INIT_BUFFER if fits => Step::Done,
             command::RUN_VERTEX | command::RUN_FRAGMENT | command::RUN_COMPUTE if fits => {
-                let step = self.job(queue, command, state);
+                let Some(fields) = self.table.jobs.commands[queue.pipe as usize] else {
+                    return Step::Refused(format!(
+                        "a job at {command:#x} on pipe {}: the model does not know the jobs of this pipe in this firmware interface",
+                        queue.pipe
+                    ));
+                };
+                let step = self.job(queue, queue.pipe, command, fields, state);
                 self.count(queue, &step);
                 step
+            }
+            tag if let Some((signal, fields)) = self.table.jobs.signal
+                && tag == signal =>
+            {
+                self.job(queue, NO_PIPE, command, fields, state)
             }
             command::RUN_BLITTER => Step::Refused(format!(
                 "a RunBlitter at {command:#x}, which the driver never queues"
@@ -1386,13 +1400,14 @@ impl Engine<'_> {
     /// A run command: its microsequence, operation by operation, with the
     /// handoff lock held and its context bound for the whole job (GP-a
     /// step 5).
-    fn job(&mut self, queue: &Queue, command: u64, state: &mut QueueState) -> Step {
-        let pipe_type = queue.pipe;
-        let Some(fields) = self.table.jobs.commands[pipe_type as usize] else {
-            return Step::Refused(format!(
-                "a job at {command:#x} on pipe {pipe_type}: the model does not know the jobs of this pipe in this firmware interface"
-            ));
-        };
+    fn job(
+        &mut self,
+        queue: &Queue,
+        pipe_type: u32,
+        command: u64,
+        fields: Command,
+        state: &mut QueueState,
+    ) -> Step {
         let header = || -> Result<(u32, u64, u32), Fault> {
             Ok((
                 self.vm.read_u32(command + fields.vm_slot)?,
@@ -1500,7 +1515,8 @@ impl Engine<'_> {
         }
         let result = result.and_then(|()| self.apply(run.effects, &mut state.fired));
         if let (Some(late), Ok(())) = (&self.vm.late, &result) {
-            let kind = ["vertex", "fragment", "compute"][run.pipe_type as usize % 3];
+            let kinds = ["vertex", "fragment", "compute"];
+            let kind = kinds.get(run.pipe_type as usize).unwrap_or(&"signal");
             late.ends(format!("the {kind} job at {:#x}", run.command));
         }
         match result {
@@ -1600,7 +1616,11 @@ impl Engine<'_> {
         };
         if want != pipe_type {
             return Err(refused(format!(
-                "a start operation of pipe {want} at {at:#x} in a job of pipe {pipe_type}"
+                "a start operation of pipe {want} at {at:#x} in a job of {}",
+                match pipe_type {
+                    NO_PIPE => "no pipe".into(),
+                    pipe_type => format!("pipe {pipe_type}"),
+                }
             )));
         }
         let read = || -> Result<(u32, u64, u32), Fault> {

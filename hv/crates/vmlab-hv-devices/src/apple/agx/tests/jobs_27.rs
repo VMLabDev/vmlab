@@ -261,6 +261,68 @@ fn a_job_of_27_3_1_that_does_not_fit_is_refused_by_name() {
     }
 }
 
+/// G1972: a command that gives the hardware nothing waits behind its barrier,
+/// writes its stamps and fires its slot. A start operation in it is refused.
+#[test]
+fn a_signal_waits_writes_its_stamps_and_starts_nothing() {
+    for start in [false, true] {
+        let (mut asc, scene, seen) = gpu_with_render();
+        let (stamp, fw_stamp) = stamps(fuzzing::FRAG_SLOT);
+        let value = u64::from(fuzzing::FRAG_VALUE);
+        let mut ops = words(0x4c, &[(0, 0x0e), (0x30, fw_stamp), (0x38, value)]);
+        if start {
+            ops = words(0x1b4, &[(0, 7), (0x0c, FRAGMENT_PARAMS), (0x54, 1)]);
+        }
+        ops.extend_from_slice(&0x4000_0002u32.to_le_bytes());
+        scene.kwrite(fuzzing::FRAG_MICROSEQ, &ops);
+        let signal = [
+            (0, 9),
+            (0x14, u64::from(fuzzing::VM_SLOT)),
+            (0x1c, fuzzing::FRAG_MICROSEQ),
+            (0x24, ops.len() as u64),
+            (0x30, stamp),
+            (0x38, fw_stamp),
+            (0x40, value | u64::from(fuzzing::FRAG_SLOT) << 32),
+        ];
+        scene.kwrite(fuzzing::RUN_FRAGMENT, &words(0x100, &signal));
+
+        kick(
+            &scene,
+            pipe::FRAGMENT,
+            fuzzing::FRAG_INFO,
+            fuzzing::FRAG_SLOT,
+        );
+        send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+        assert_eq!(poll(&mut asc), vec![]);
+        assert_eq!(scene.kread32(fw_stamp), 0, "it waits for the vertex job");
+        kick(&scene, pipe::VERTEX, fuzzing::VTX_INFO, fuzzing::VTX_SLOT);
+        send(&mut asc, EP_DOORBELL, PIPE_DOORBELL);
+        assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+        let jobs: Vec<_> = seen.0.lock().unwrap().iter().map(|j| j.pipe).collect();
+        assert_eq!(jobs, [pipe::VERTEX]);
+        let refused = logged(&mut asc, "in a job of no pipe");
+        let ended = scene.kread32(stamp) == value as u32 && scene.kread32(fw_stamp) == value as u32;
+        assert_eq!((refused, ended), (usize::from(start), !start));
+        let fired = 1 << fuzzing::VTX_SLOT | u32::from(!start) << fuzzing::FRAG_SLOT;
+        assert_eq!(event(&scene, 0), (1, [fired, 0, 0, 0]));
+        // Only the renders count as jobs of a pipe.
+        assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 0, 0]);
+    }
+}
+
+/// G1971: the number of the firmware in the handoff is that of its release.
+#[test]
+fn the_magic_number_of_the_handoff_is_that_of_the_release() {
+    for (release, magic) in [("13.5", MAGIC), ("27.3.1", 0x4b1d_0000_0000_0003)] {
+        let memory = memory();
+        let firmware = Firmware::new("apple/agx-test", memory.clone(), REGIONS);
+        let mut asc = gpu_of(&memory, firmware.with_release(release));
+        start_cpu(&mut asc);
+        let handoff = Handoff::new(&memory, REGIONS.handoff);
+        assert_eq!(handoff.read_u64(handoff::MAGIC_FW), magic, "{release}");
+    }
+}
+
 /// No boot brought a compute job yet: it is refused by name.
 #[test]
 fn a_compute_job_of_27_3_1_is_refused_by_name() {

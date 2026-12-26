@@ -15,6 +15,9 @@ pub struct Jobs {
     pub wait_value: u64,
     /// The run commands by pipe, where the model knows them.
     pub commands: [Option<Command>; 3],
+    /// The command of a job that gives the hardware nothing and only writes its
+    /// stamps, on a queue of any pipe: its type and its fields.
+    pub signal: Option<(u32, Command)>,
     pub ops: &'static [Op],
     /// Whether the model knows how the firmware tells the driver of a job that
     /// failed: the halt flags, the pending stamps and the events beside `Flag`.
@@ -124,6 +127,7 @@ pub const JOBS_13_5: Jobs = Jobs {
             )),
         }),
     ],
+    signal: None,
     ops: &[
         known(op::WAIT_FOR_IDLE, 4, Does::Wait),
         known(op::WAIT_FOR_IDLE2, 4, Does::Wait),
@@ -223,6 +227,19 @@ pub const JOBS_27_3: Jobs = Jobs {
         }),
         None,
     ],
+    // G1972: behind a barrier on the fragment queue of the window server. Its
+    // one operation (0x0e) has the firmware's stamp, and an address beside it
+    // that the model does not know and leaves alone.
+    signal: Some((
+        9,
+        Command {
+            vm_slot: 0x14,
+            microsequence: 0x1c,
+            microsequence_size: 0x24,
+            meta: 0x2c,
+            samplers: None,
+        },
+    )),
     ops: &[
         known(0, 4, Does::Wait),
         known(2, 4, Does::Retire),
@@ -261,6 +278,14 @@ pub const JOBS_27_3: Jobs = Jobs {
             Does::Finalize {
                 fw_stamp: 0x0c,
                 stamp_value: 0x14,
+            },
+        ),
+        known(
+            0x0e,
+            0x4c,
+            Does::Finalize {
+                fw_stamp: 0x30,
+                stamp_value: 0x38,
             },
         ),
     ],
