@@ -118,6 +118,32 @@ fn write_init_data(memory: &GuestMemory, ver: [u16; 4]) {
     kwrite(memory, FW_STATUS, &ring(RING_FIELDS - 1));
 }
 
+/// What Apple's driver of 27.3.1 leaves (card #3261, G1560), with addresses
+/// of ours: no firmware status, and each channel to the firmware as three
+/// state words, 0x10 apart, and the messages.
+fn write_init_data_27(memory: &GuestMemory) {
+    let table = initdata::Version::V27_3.table();
+    write_init_data(memory, table.ver_info);
+    kwrite(memory, INIT + 0x28, &[0; 8]);
+    let mut rp = vec![0u8; 0x300];
+    let mut put = |at: u64, value: u64| {
+        rp[at as usize..at as usize + 8].copy_from_slice(&value.to_le_bytes())
+    };
+    for n in 0..=DEVICE_CONTROL as u64 {
+        let at = table.pipes + n * table.tx_size;
+        for word in 0..3 {
+            put(at + word * 8, ring_state(n as usize) + word * 0x10);
+        }
+        put(at + table.tx_ring, ring_messages(n as usize));
+    }
+    let to_driver = [table.event, table.fw_log, table.ktrace, table.stats];
+    for (n, at) in to_driver.into_iter().enumerate() {
+        put(at, ring_state(DEVICE_CONTROL + 1 + n));
+        put(at + 8, ring_messages(DEVICE_CONTROL + 1 + n));
+    }
+    kwrite(memory, RUNTIME, &rp);
+}
+
 /// The index of the device control channel among the test's rings.
 const DEVICE_CONTROL: usize = runtime::PIPE_SETS * runtime::PIPES_PER_SET;
 
@@ -802,6 +828,64 @@ fn a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware() {
     assert_eq!(
         asc.agx_function().unwrap().state(),
         &FirmwareState::default()
+    );
+}
+
+/// Card #3261, G1560 (P3, a made-up init data): the version words choose the
+/// interface. The init data of 27.3.1 gives its channels, its `Initialize`
+/// has another number, and the number of 13.5 initializes nothing there.
+#[test]
+fn the_version_words_choose_the_interface_of_27_3_1() {
+    let memory = memory();
+    let mut asc = gpu(&memory);
+    start_cpu(&mut asc);
+    map_kernel(&memory);
+    write_init_data_27(&memory);
+    boot_rtkit(&mut asc);
+    for ep in [EP_FIRMWARE, EP_DOORBELL] {
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    let table = initdata::Version::V27_3.table();
+    assert_ne!(table.initialize, device_control::INITIALIZE);
+    put_device_control(&memory, device_control::INITIALIZE);
+    send(
+        &mut asc,
+        EP_FIRMWARE,
+        (MSG_INIT << MSG_SHIFT) | (INIT & ((1 << INIT_DATA_BITS) - 1)),
+    );
+    let state = asc.agx_function().unwrap().state().clone();
+    assert!(!state.initialized);
+    let init = state.init.unwrap();
+    assert_eq!(init.version, initdata::Version::V27_3);
+    assert_eq!((init.fw_status, init.fwctl.state), (0, 0));
+    assert_eq!(init.pipes[3][2].state, ring_state(11));
+    assert_eq!(init.pipes[3][2].ring, ring_messages(11));
+    assert_eq!(init.device_control.ring, ring_messages(DEVICE_CONTROL));
+    assert_eq!(init.event.ring, ring_messages(DEVICE_CONTROL + 1));
+    assert_eq!(init.stats.state, ring_state(DEVICE_CONTROL + 4));
+
+    let wptr = put_device_control(&memory, table.initialize);
+    send(
+        &mut asc,
+        EP_DOORBELL,
+        (MSG_TX_DOORBELL << MSG_SHIFT) | DOORBELL_DEVCTRL,
+    );
+    assert!(asc.agx_function().unwrap().state().initialized);
+    let read = ring_state(DEVICE_CONTROL) + state::READ_PTR;
+    assert_eq!(kread32(&memory, read), wptr);
+
+    // State words that lie apart are not what the model reads.
+    let at = RUNTIME + table.pipes + 8;
+    kwrite(&memory, at, &(ring_state(0) + 0x18).to_le_bytes());
+    let vm = KernelVm::new(memory.clone(), REGIONS.ttbs);
+    let refusal = initdata::read(&vm, INIT).unwrap_err().to_string();
+    assert!(
+        refusal.starts_with("a pipe channel is a channel whose"),
+        "{refusal}"
     );
 }
 
@@ -1848,6 +1932,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
         clock: &clock,
         notes: Vec::new(),
         jobs: [0; 3],
+        table: init.version.table(),
         globals: init.globals,
         fw_status: init.fw_status,
         fault_info: &fault_info,

@@ -554,6 +554,7 @@ impl EngineParts {
             clock: &|| 7,
             notes: Vec::new(),
             jobs: [0; 3],
+            table: init.version.table(),
             globals: init.globals,
             fw_status: init.fw_status,
             fault_info: &self.fault_info,

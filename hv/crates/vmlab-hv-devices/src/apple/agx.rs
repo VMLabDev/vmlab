@@ -657,7 +657,10 @@ impl Firmware {
         let Some(init) = &self.state.init else {
             return ring;
         };
-        let request = init.globals + initdata::globals::SLEEP_REQUEST;
+        let Some(request) = init.version.table().sleep_request else {
+            return ring;
+        };
+        let request = init.globals + request;
         if self.vm.read_u32(request).is_ok_and(|word| word != 0) {
             let done = self.vm.write_u32(request, 0).is_ok();
             log::info!(
@@ -755,6 +758,7 @@ impl Firmware {
             clock: &now,
             notes: Vec::new(),
             jobs: [0; 3],
+            table: init.version.table(),
             globals: init.globals,
             fw_status: init.fw_status,
             fault_info: &self.fault,
@@ -841,8 +845,9 @@ impl Firmware {
         match initdata::read(&self.vm, address) {
             Ok(init) => {
                 log::info!(
-                    "{}: the init data at {address:#x}: device control at {:#x}, events at {:#x}",
+                    "{}: the init data of {:?} at {address:#x}: device control at {:#x}, events at {:#x}",
                     self.id,
+                    init.version,
                     init.device_control.ring,
                     init.event.ring
                 );
@@ -888,7 +893,12 @@ impl Firmware {
     /// pointer in its state, which only the firmware writes, to the write
     /// pointer. `true` when the driver is to get the receive doorbell.
     fn device_control(&mut self) -> bool {
-        let Some(ring) = self.state.init.as_ref().map(|init| init.device_control) else {
+        let Some((ring, version)) = self
+            .state
+            .init
+            .as_ref()
+            .map(|init| (init.device_control, init.version))
+        else {
             return false;
         };
         let mut ring_ap = false;
@@ -913,7 +923,7 @@ impl Firmware {
         while rptr != wptr {
             let at = ring.ring + u64::from(rptr) * device_control::SIZE;
             match self.vm.read_u32(at) {
-                Ok(device_control::INITIALIZE) => {
+                Ok(kind) if kind == version.table().initialize => {
                     log::info!("{}: Initialize", self.id);
                     self.state.initialized = true;
                     // The renderer in a job is prepared.
@@ -921,6 +931,10 @@ impl Firmware {
                         hardware.renderer.prepare();
                     }
                 }
+                // The numbers below are those of 13.5.
+                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
+                    "device control {kind:#x} is taken with no effect: its meaning is not known"
+                )),
                 Ok(device_control::DESTROY_CONTEXT) => {
                     // A cache flush for the driver when either context
                     // byte is 0xff, and for the model: its translations go
