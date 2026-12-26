@@ -120,7 +120,13 @@ fn an_instruction_that_uses_other_registers_than_its_operands_is_refused() {
     // names no destination.
     assert_eq!(checked(&add, of(&[]), of(&[10, 0])), Ok(()));
     let e = checked(&add, of(&[12, 13]), of(&[10])).unwrap_err();
-    assert!(e.starts_with("reads a register") && e.contains("G1430"), "{e}");
+    assert!(
+        e.starts_with("reads a register") && e.contains("G1430"),
+        "{e}"
+    );
     let e = checked(&add, of(&[12]), of(&[])).unwrap_err();
-    assert!(e.starts_with("leaves a register") && e.contains("G1430"), "{e}");
+    assert!(
+        e.starts_with("leaves a register") && e.contains("G1430"),
+        "{e}"
+    );
 }

@@ -442,8 +442,7 @@ impl KernelCache {
         self.counts.misses += 1;
         let t = translate::translate(program, Stage::Kernel, bindings)?;
         let record = t.interface.resume_bytes;
-        let resuming =
-            (record != 0).then(|| Arc::new(Resuming::new(program, bindings, record)));
+        let resuming = (record != 0).then(|| Arc::new(Resuming::new(program, bindings, record)));
         if self.len >= MAX_CACHED_KERNELS {
             self.by_code.clear();
             self.len = 0;

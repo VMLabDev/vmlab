@@ -747,9 +747,7 @@ impl Tx<'_> {
         for (n, var) in out.iter().enumerate() {
             let v = match count {
                 1 => read,
-                _ => self
-                    .m
-                    .emit(op::COMPOSITE_EXTRACT, &u, &[read, n as u32]),
+                _ => self.m.emit(op::COMPOSITE_EXTRACT, &u, &[read, n as u32]),
             };
             self.m.emit_void(op::STORE, &[*var, v]);
         }
