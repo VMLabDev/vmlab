@@ -657,6 +657,8 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(p.acpi_shutdown, Some(false));
+        // Card #3277: no virtiofs, so `transport = "auto"` is SMB.
+        assert!(!p.virtiofs);
     }
 
     /// `input` and `tsc` read their keywords and refuse others.

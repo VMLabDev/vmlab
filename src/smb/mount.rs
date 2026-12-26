@@ -71,6 +71,13 @@ pub fn linux_mount_cmd(
 /// mount_smbfs prompts on its controlling terminal. Expect supplies a
 /// private pty and sends stdin only after the prompt. Keep guest paths
 /// out of both interpreters' source and suppress terminal echoes.
+///
+/// macOS serves an SMB mount to the account that mounted it and to root, and
+/// refuses every other account whatever the modes say. So the agent, which is
+/// root, mounts as the user of the machine: who is at the screen, or else the
+/// first account that is not one of the system's. That account must own the
+/// mount point. A folder with files of another owner is not given away: the
+/// share is then mounted as root, for root alone.
 pub fn macos_mount_cmd(
     gateway: Ipv4Addr,
     share: &str,
@@ -79,14 +86,27 @@ pub fn macos_mount_cmd(
     readonly: bool,
 ) -> (String, Vec<String>) {
     let script = r#"set -eu
-export VMLAB_URL="$1" VMLAB_PATH="$2" VMLAB_RO="$3"
+export VMLAB_URL="$1" VMLAB_PATH="$2" VMLAB_RO="$3" VMLAB_ACCOUNT=root
+user=$(/usr/bin/stat -f %Su /dev/console)
+if [ "$(/usr/bin/id -u "$user")" -lt 501 ]; then
+    user=$(/usr/bin/dscl . -list /Users UniqueID | /usr/bin/sort -n -k 2 |
+        /usr/bin/awk '$2 >= 501 { print $1; exit }')
+fi
+if [ -n "$user" ]; then
+    if [ "$(/usr/bin/stat -f %Su "$2")" = "$user" ]; then
+        VMLAB_ACCOUNT=$user
+    elif [ -z "$(/bin/ls -A "$2")" ]; then
+        /usr/sbin/chown "$user" "$2"
+        VMLAB_ACCOUNT=$user
+    fi
+fi
 exec /usr/bin/expect -c '
     log_user 0
     set timeout 25
     if {[gets stdin password] <= 0} { exit 1 }
     set options {}
     if {$env(VMLAB_RO) == 1} { set options {-o rdonly} }
-    spawn -noecho /sbin/mount_smbfs {*}$options $env(VMLAB_URL) $env(VMLAB_PATH)
+    spawn -noecho /usr/bin/sudo -n -u $env(VMLAB_ACCOUNT) /sbin/mount_smbfs {*}$options $env(VMLAB_URL) $env(VMLAB_PATH)
     expect {
         -nocase -re {password[^:]*:} { send -- "$password\r"; unset password }
         timeout { exit 1 }
@@ -603,7 +623,7 @@ mod tests {
             let (cmd, args) = macos_mount_cmd(gw(), "s c", "/Volumes/$x", "a@b", ro);
             assert_eq!(cmd, "/bin/sh");
             assert!(args[1].contains("gets stdin password"));
-            assert!(args[1].contains("spawn -noecho /sbin/mount_smbfs"));
+            assert!(args[1].contains("$env(VMLAB_ACCOUNT) /sbin/mount_smbfs"));
             assert!(args[1].contains("-o rdonly"));
             assert_eq!(args[3], "//a%40b@10.0.0.1/s%20c");
             assert_eq!(args[4], "/Volumes/$x");

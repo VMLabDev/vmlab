@@ -6884,6 +6884,16 @@ lab "l" { vm "other" { template = "x86_64/t"
             es.iter().any(|e| e.contains("set mode = \"agx\"")),
             "{es:#?}"
         );
+        // Card #3277: the machine has one Ethernet port, so one `nic`.
+        let es = vm(
+            "aarch64/macos",
+            r#"nic { segment = "lan" } nic { segment = "lan" }"#,
+        );
+        assert!(
+            es.iter()
+                .any(|e| e.contains("vm \"mac\": 2 NICs") && e.contains("keep one `nic {}`")),
+            "{es:#?}"
+        );
         let es = vm("aarch64/macos", r#"display = "virtio-vga""#);
         assert!(
             es.iter().any(|e| e.contains("display = \"virtio-vga\"")
