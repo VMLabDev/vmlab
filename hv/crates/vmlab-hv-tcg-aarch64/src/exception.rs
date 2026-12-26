@@ -554,18 +554,26 @@ pub fn exception_return_to(state: &mut State, target: u64) {
 /// does not mask it. A pending SError goes first (card Z22, ours), then
 /// FIQ. On a model with EL2 an interrupt that goes to a higher level than
 /// the current one is not masked by PSTATE, and one that goes to a lower
-/// level is not taken (E5 of phase asahi).
+/// level is not taken (E5 of phase asahi). With HCR_EL2.E2H and TGE both
+/// set, PSTATE masks an interrupt at EL0 too, as QEMU's
+/// `arm_excp_unmasked` has it from the Arm manual (G1456 of phase
+/// macos-m1: the trusted execution monitor runs at EL0 with all masked,
+/// and the page table monitor refuses an interrupt from there).
 pub fn pending(state: &State, irq: bool, fiq: bool) -> Option<Interrupt> {
     const A: u8 = 4;
     const I: u8 = 2;
     const F: u8 = 1;
+    let host = sysreg::HCR_E2H | sysreg::HCR_TGE;
+    let hosted = state.system.regs[reg::HCR_EL2] & host == host;
     let taken = |interrupt: Interrupt, mask: u8| {
         if !state.has_el2() {
             return state.daif & mask == 0;
         }
         let target = target_el(Cause::Interrupt(interrupt), state);
         let el = state.context.el;
-        target > el || (target == el && state.daif & mask == 0)
+        // EL0 of the regime EL2&0 masks what goes to EL2.
+        let masks = target == el || (el == 0 && hosted);
+        target >= el && (!masks || state.daif & mask == 0)
     };
     if state.serror && taken(Interrupt::SError, A) {
         Some(Interrupt::SError)
@@ -794,5 +802,27 @@ mod tests {
         assert_eq!(pending(&state, true, true), Some(Interrupt::Fiq));
         assert_eq!(pending(&state, false, false), None);
         assert_eq!(target_el(Cause::Interrupt(Interrupt::Irq), &state), 1);
+    }
+
+    /// G1456 (phase macos-m1, card #3258): PSTATE masks an interrupt that
+    /// goes from EL0 to EL2 in the regime EL2&0, and not one from EL1&0.
+    #[test]
+    fn el0_of_the_host_regime_masks_the_interrupts_of_el2() {
+        use crate::sysreg::{APPLE_M1_ICESTORM, HCR_E2H, HCR_FMO, HCR_IMO, HCR_TGE};
+        let mut state = State::reset_at_el2(0, &APPLE_M1_ICESTORM);
+        for (hcr, el, masked) in [
+            (HCR_E2H | HCR_TGE, 0, None),
+            (HCR_E2H | HCR_TGE, 2, None),
+            (HCR_E2H | HCR_IMO | HCR_FMO, 0, Some(Interrupt::Fiq)),
+            (HCR_E2H | HCR_IMO | HCR_FMO, 1, Some(Interrupt::Fiq)),
+        ] {
+            state.system.regs[reg::HCR_EL2] = hcr;
+            state.context.el = el;
+            state.daif = 0xf;
+            assert_eq!(pending(&state, true, true), masked, "{hcr:#x} EL{el}");
+            state.daif = 0;
+            assert_eq!(pending(&state, true, true), Some(Interrupt::Fiq));
+            assert_eq!(pending(&state, false, false), None);
+        }
     }
 }

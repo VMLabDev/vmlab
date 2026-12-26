@@ -277,6 +277,13 @@ impl Ans {
         })
     }
 
+    /// The same ANS2 with the conversation that a kernel under the monitors
+    /// takes ([`Asc::under_monitors`], card #3258).
+    pub fn under_monitors(mut self, monitored: bool) -> Self {
+        self.asc = self.asc.under_monitors(monitored);
+        self
+    }
+
     /// The same ANS2 with each command noted in `recorder` (card #2927).
     pub fn with_recorder(mut self, recorder: Option<Arc<Recorder>>) -> Self {
         self.nvme

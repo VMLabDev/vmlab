@@ -22,6 +22,10 @@
 //! value is the moment of the dump, which the kernel of macOS 13.5 took as
 //! a time.
 //!
+//! One row's access is not the page's: `S3_6_C15_C15_1` is written by the
+//! page table monitor of 27.3.1 at its guarded level (card #3258, G1452),
+//! where the page's reading outside of it found it read-only.
+//!
 //! The rows of `AMX_STATE_T` and of the three `AMX_CTL` names stay for the
 //! log and the snapshots, and the core answers them since card #2974
 //! (`vmlab_hv_tcg_aarch64::amx`).
@@ -348,7 +352,7 @@ pub static M1_ROWS: [AppleRow; 364] = [
     m1("ACTLR_EL12", 6, 15, 14, 6, Rw, Some(0xc00), Some(0xc00)),
     m1("APSTS_EL12", 6, 15, 14, 7, Rw, Some(0x0), Some(0x0)),
     m1("APCTL_EL12", 6, 15, 15, 0, Rw, Some(0xc), Some(0xc)),
-    m1("S3_6_C15_C15_1", 6, 15, 15, 1, Ro, Some(0x0), Some(0x0)),
+    m1("S3_6_C15_C15_1", 6, 15, 15, 1, Rw, Some(0x0), Some(0x0)),
     m1("S3_6_C15_C15_4", 6, 15, 15, 4, Ro, Some(0x0), Some(0x0)),
     m1("S3_7_C15_C0_0", 7, 15, 0, 0, Rw, Some(0x0), Some(0x0)),
     m1("S3_7_C15_C0_1", 7, 15, 0, 1, Rw, Some(0x0), Some(0x0)),

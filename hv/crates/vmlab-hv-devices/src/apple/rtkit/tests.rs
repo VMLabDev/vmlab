@@ -160,6 +160,25 @@ fn started_and_echoes(rtkit: &mut Rtkit) {
     assert_eq!(rtkit.receive(EP_APP, 0x1234), Some((EP_APP, 0x1234)));
 }
 
+/// Card #3258, G1457: the shape of the system log goes before the request
+/// for its buffer when the boot asks for it, and after it when not. The
+/// rest of the conversation is the same.
+#[test]
+fn the_system_log_says_its_shape_first_when_asked() {
+    let (mut rtkit, _memory) = coprocessor();
+    rtkit.say_syslog_shape_first(true);
+    rtkit.start();
+    let mut script = boot_after_hello(0);
+    let init = script
+        .iter()
+        .position(|step| matches!(step, Iop(EP_SYSLOG, msg) if kind(*msg) == SYSLOG_INIT))
+        .expect("the script has the shape");
+    script.swap(init - 1, init);
+    script.insert(0, hello());
+    run(&mut rtkit, &script);
+    assert_eq!(rtkit.phase(), Phase::Running);
+}
+
 #[test]
 fn the_coprocessor_boots_as_linux_holds_the_conversation() {
     let (mut rtkit, memory) = coprocessor();
