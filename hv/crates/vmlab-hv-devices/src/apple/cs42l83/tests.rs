@@ -221,6 +221,26 @@ fn a_plug_without_a_microphone_is_a_short() {
     assert_eq!(bus.read(DET_INT_STATUS2), SHORT_DETECTED);
 }
 
+/// Bit 7 of 0x1b74 and bits 3 and 4 of the second detect status are reserved
+/// in the public sources. That the driver waits for them is a trace of ours.
+#[test]
+fn the_measurement_of_the_contact_ends_with_an_event_each_time() {
+    let mut bus = Bus::new();
+    bus.linux_init();
+    bus.write(DET_INT2_MASK, !CONTACT_DONE);
+    bus.write(MISC_DET_CTL, 0x80);
+    assert!(!bus.irq(), "the short detector does not run");
+    for _ in 0..2 {
+        bus.write(MISC_DET_CTL, 0x1e);
+        assert!(!bus.irq());
+        bus.write(MISC_DET_CTL, 0x9e);
+        assert!(bus.irq());
+        assert_eq!(bus.read(VP_INT_STATUS2) & CONTACT_DONE, CONTACT_DONE);
+        assert!(!bus.irq());
+        bus.write(MISC_DET_CTL, 0x03);
+    }
+}
+
 #[test]
 fn a_power_down_is_a_condition_and_ends_the_senses() {
     let mut bus = Bus::new();

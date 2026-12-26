@@ -36,6 +36,11 @@
 //!     "below the level" while that detector has power and "short" in the
 //!     normal detection mode, and each one's start is an event of the second
 //!     detect status.
+//!   - The macOS 13.5 driver then sets bit 7 of 0x1b74, unmasks bits 3 and 4
+//!     of the second detect status and waits (TR). All three are reserved in
+//!     DS. The model takes bit 7 as the start of a measurement of the
+//!     microphone contact and raises bit 3 at its end, at once (mark TR for
+//!     bit 3, mark D for the meaning). Without it macOS lists no headphones.
 //! - An event stays until its status register is read. The interrupt is high
 //!   while an event or condition is not masked. The two detect statuses are
 //!   at 0x1309 and 0x130a (W4), and at 0x1b7b and 0x1b7c beside their masks
@@ -114,6 +119,10 @@ const HSDET_AUTO_DONE: u8 = 1 << 1;
 const TIP_SENSE_PLUG: u8 = 1 << 6;
 const SHORT_DETECTED: u8 = 1 << 0;
 const DETECT_FALSE_TRUE: u8 = 1 << 6;
+/// The start of the contact measurement in 0x1b74, and its end in the second
+/// detect status: bits that the data sheet calls reserved (TR).
+const CONTACT_START: u8 = 1 << 7;
+const CONTACT_DONE: u8 = 1 << 3;
 const TIP_SENSE: u8 = 1 << 7;
 const SHORT_TRUE: u8 = 1 << 0;
 const HS_TRUE: u8 = 1 << 1;
@@ -372,6 +381,11 @@ impl Cs42l83 {
         level | short
     }
 
+    /// Whether bit 7 of 0x1b74 is set with the short detector running.
+    fn measures_contact(&self) -> bool {
+        self.state.vp_detect & CONTACT_START != 0 && self.detect_level() & SHORT_TRUE != 0
+    }
+
     fn update_irq(&mut self) {
         let level = self.interrupt();
         if level != self.level {
@@ -387,9 +401,7 @@ impl Cs42l83 {
         let now = (self.counter)();
         let next = |on: bool, control: u8, sense: Sense| match sense {
             _ if !on => Sense::Off,
-            Sense::Off => {
-                Sense::Until(now + DEBOUNCE_MS[usize::from(control & 7)] * TICKS_PER_MS)
-            }
+            Sense::Off => Sense::Until(now + DEBOUNCE_MS[usize::from(control & 7)] * TICKS_PER_MS),
             other => other,
         };
         let powered = self.powered();
@@ -457,12 +469,16 @@ impl Cs42l83 {
         }
         if self.reg(MIC_DET_CTL1) & LATCH_TO_VP != 0 {
             let (tip, level) = (self.tip_sensed(), self.detect_level());
+            let started = self.measures_contact();
             self.state.vp_tip = self.reg(TIPSENSE_CTL);
             self.state.vp_detect = self.reg(MISC_DET_CTL);
             match (tip, self.tip_sensed()) {
                 (false, true) => self.state.detect1 |= TIP_SENSE_PLUG,
                 (true, false) => self.state.detect1 &= !TIP_SENSE_PLUG,
                 _ => {}
+            }
+            if self.measures_contact() && !started {
+                self.state.detect2 |= CONTACT_DONE;
             }
             let new = self.detect_level() & !level;
             if new & SHORT_TRUE != 0 {
