@@ -296,6 +296,12 @@ SRC
     **DNS rules** are `sinkhole` blocks, per segment or lab-wide. A sinkhole
     answers a name pattern with NXDOMAIN, or with `0.0.0.0` when its mode is
     `zero`, and wildcards such as `*.telemetry.example.com` are supported.
+    A wildcard matches every name below `telemetry.example.com`, at any
+    depth, and not `telemetry.example.com` itself, which needs a rule of its
+    own. The rules of the lab and of the segment count together: the most
+    specific pattern wins, and of two equal ones the lab's. A sinkhole also
+    wins over a `record`, and it holds for an alias in the answer of the
+    upstream resolver that leads to the name.
     A `record` overrides a name to an address of your choosing. Both are
     only effective for guests using the segment's DNS.
   DOC
@@ -318,6 +324,18 @@ SRC
     Remaining ties go to declaration order. Removing a redirect stops new
     rewrites at once, while established return-path entries linger until
     they idle out.
+  DOC
+
+  p <<DOC
+    On a `global` segment the `sinkhole` and `block` rules of a lab file hold
+    for the machines of that lab, and not for those of the other labs on the
+    segment. The lab daemon applies them before a frame leaves for the shared
+    segment. `record` and `redirect` have no effect there.
+  DOC
+
+  p <<DOC
+    [Keeping macOS away from the servers of Apple](guide_profiles) is a
+    worked example of both layers, and says what they do not reach.
   DOC
 
   p <<DOC

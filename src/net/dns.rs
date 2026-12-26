@@ -445,8 +445,7 @@ pub struct DnsServer {
 }
 
 impl DnsServer {
-    /// Own a fresh zone (tests; production wraps the gateway's shared zone).
-    #[allow(dead_code)]
+    /// Own a fresh zone. A gateway wraps its shared zone instead.
     pub fn new(zone: DnsZone) -> Self {
         Self {
             zone: Arc::new(Mutex::new(zone)),
@@ -577,6 +576,21 @@ impl DnsServer {
 }
 
 impl DnsServer {
+    /// The answer to the query in `eth_frame` when a sinkhole holds its
+    /// name, else `None`: for a segment another daemon serves, where only
+    /// the sinkholes of this zone count.
+    pub fn sinkhole_reply(&self, eth_frame: &[u8], server_mac: MacAddr) -> Option<Vec<u8>> {
+        let eth = EthView::parse(eth_frame).filter(|e| e.ethertype() == ETHERTYPE_IPV4)?;
+        let ip = Ipv4View::parse(eth.payload()).filter(|ip| ip.proto() == IPPROTO_UDP)?;
+        let udp = UdpView::parse(ip.payload()).filter(|udp| udp.dst_port() == DNS_PORT)?;
+        let (name, _) = parse_qname(udp.payload(), 12)?;
+        self.zone.lock_recover().sinkhole(&name)?;
+        match self.handle(eth_frame, server_mac) {
+            DnsAction::Reply(frame) => Some(frame),
+            DnsAction::ForwardUpstream { .. } | DnsAction::Ignore => None,
+        }
+    }
+
     /// What reaches the guest of `resp`, the upstream's answer to `query`
     /// (review networking-2 F33). The sinkhole holds for every name of the
     /// answer section, the owner of each record and the target of a CNAME
