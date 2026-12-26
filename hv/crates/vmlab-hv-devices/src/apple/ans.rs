@@ -277,10 +277,10 @@ impl Ans {
         })
     }
 
-    /// The same ANS2 whose system log says its shape first (card #3258,
-    /// G1457; [`Rtkit::say_syslog_shape_first`]).
-    pub fn saying_syslog_shape_first(mut self, first: bool) -> Self {
-        self.asc = self.asc.saying_syslog_shape_first(first);
+    /// The same ANS2 with the conversation that a kernel under the monitors
+    /// takes ([`Asc::under_monitors`], card #3258).
+    pub fn under_monitors(mut self, monitored: bool) -> Self {
+        self.asc = self.asc.under_monitors(monitored);
         self
     }
 

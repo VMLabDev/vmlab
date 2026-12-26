@@ -3804,7 +3804,7 @@ fn display_parts(
     remaps: &[(u64, usize)],
     lead: &Lead,
     unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
-    syslog_shape_first: bool,
+    monitored: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
@@ -3902,7 +3902,7 @@ fn display_parts(
     let unserved = &unserved[..];
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone())
-        .saying_syslog_shape_first(syslog_shape_first);
+        .under_monitors(monitored);
     if let Some(fetch) = fetch {
         dcp = dcp.fetching_with(fetch);
     }
@@ -3934,15 +3934,7 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(
-        aic,
-        second,
-        lead,
-        iboot.is_some(),
-        syslog_shape_first,
-        place,
-        files,
-    )?;
+    second_dcp(aic, second, lead, iboot.is_some(), monitored, place, files)?;
     Ok((dcp, surfaces))
 }
 
@@ -3959,14 +3951,14 @@ fn second_dcp(
     bus: DisplayDma,
     lead: &Lead,
     handover: bool,
-    syslog_shape_first: bool,
+    monitored: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
     let (dma, read) = (bus.write(), bus.read());
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
         .leading_with(lead.clone())
-        .saying_syslog_shape_first(syslog_shape_first);
+        .under_monitors(monitored);
     if handover {
         dcpext = dcpext.running_at_handover();
     }
@@ -4529,10 +4521,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     }
     let (images, node_names, dock_irq, remaps, pmp_device_info, namespace_types, read_only) =
         images(desc)?;
-    // A kernel under the monitors, which is one of macOS 27, wants the
-    // shape of a coprocessor's system log before the request for its
-    // buffer (card #3258, G1457).
-    let syslog_shape_first = read_only.is_some();
+    // A kernel under the monitors, which is one of macOS 27, takes another
+    // form of the coprocessors' conversations (card #3258, G1457, G1459).
+    let monitored = read_only.is_some();
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4932,7 +4923,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &remaps,
         &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &desc.apple_dcp_endpoints,
-        syslog_shape_first,
+        monitored,
         &mut place,
         &mut display_files,
     )?;
@@ -5196,7 +5187,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             Arc::new(Mutex::new(Sgx::with_fault(firmware.fault_register()))),
         )?;
         let mut gpu = Asc::agx(id, firmware, Firmware::dma(ram.device_mem.clone(), regions))
-            .saying_syslog_shape_first(syslog_shape_first);
+            .under_monitors(monitored);
         gpu.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::GPU_MBOX_IRQ + n)
         }));
@@ -5272,7 +5263,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         Smc::new(sram, map::SMC_SRAM, pmic.clone()),
         smc_dma,
     )
-    .saying_syslog_shape_first(syslog_shape_first);
+    .under_monitors(monitored);
     smc.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(&aic, map::SMC_IRQ + n)
     }));
@@ -5295,7 +5286,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             map::PMP_SRAM + pmp::INFO_PAGE,
             pmp_device_info,
         )
-        .saying_syslog_shape_first(syslog_shape_first);
+        .under_monitors(monitored);
         pmp.mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
         }));
@@ -5345,7 +5336,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         .map_err(|e| VmmError::Other(format!("disk `{}`: {e}", disk.id)))?
         .with_recorder(Some(ans::recorder::Recorder::from_env()))
         .with_namespace_types(namespace_types)
-        .saying_syslog_shape_first(syslog_shape_first);
+        .under_monitors(monitored);
         ans.asc().mailbox().set_irqs(std::array::from_fn(|n| {
             Aic::irq_line(&aic, map::ANS_MBOX_IRQ + n)
         }));
