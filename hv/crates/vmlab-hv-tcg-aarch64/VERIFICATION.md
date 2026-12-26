@@ -3198,7 +3198,10 @@ card Y5 take as their input.
   it runs on the Rust path of `exec.rs` (`Access16::Atomic`), which compiled
   code calls as it calls that path for the exclusives. That is the helper of
   the design. The acquire and release forms are the plain ones, because
-  every access of a CPU is in order already. An atomic asks for the
+  each atomic is a locked instruction of the host, a full barrier. The plain
+  accesses of a CPU are not all in order: an x86 host lets a load go ahead of
+  an earlier store of another address, so `STLR`, `DMB` and `DSB` need a fence
+  of the host (cards #1522, #3288 and #3410). An atomic asks for the
   alignment of its whole size on every memory, the pair of `CASP` too (no
   LSE2, N10). Its permission and its faults are those of a store, also for a
   compare that fails and writes nothing. It keeps the exclusive mark of its
@@ -4705,7 +4708,8 @@ exceptions agreed, the same with `VMLAB_HV_JIT=1`. Logs on helios under
   block goes on: no block end and no trap. The load-only and store-only
   kinds (`ishld`, `ishst`, ...), `NSH`, `SSBB`, `PSSBB` and `ISB` stay free
   (`system::orders_store_load`, test
-  `only_the_barriers_of_both_kinds_beyond_this_cpu_fence_the_host`).
+  `only_the_barriers_that_order_a_store_before_a_load_fence_the_host`). Card
+  #3410 gave the store-only `DSB` its fence.
 - **The test.** `tests/litmus.rs`: the store-buffering test (SB) on two
   CPUs on two host threads, 20,000 rounds with a turn handshake before
   each, over a test RAM that hands its data pages out as host pages, so
@@ -5201,3 +5205,40 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   CPU, and the process ended with "a block lifted again is not the block that
   was compiled". The test is
   `a_cpu_that_translated_nothing_leaves_a_shared_block_through_a_fault`.
+
+## A store-only `DSB` before a load (card #3410)
+
+- **The fault.** `DSB ST` and its forms `OSHST`, `NSHST` and `ISHST` had no
+  fence of the host, so an x86 host let a later load go ahead of the store
+  before the barrier.
+- **What the manual says** (Arm Architecture Reference Manual, DDI 0487 issue
+  N.a). B2.3.7, "DSB-ordered-before": an explicit write before a `DSB ST` is
+  ordered before every later effect but the implicit ones of a table walk and
+  of an instruction fetch. B2.6.9: no later instruction does any part of its
+  work until the `DSB` completes. C6.2.152: the three other forms behave as
+  `ST`. `DMB ST` is weaker: B2.3.7, "Barrier-ordered-before", names later
+  writes only. So `DMB ISHST` stays without a fence.
+- **The fix.** `system::orders_store_load` gives each store-only `DSB` the
+  `FULL_FENCE` of the other barriers, in the interpreter and in compiled code.
+- **The tests.** In `vmlab-hv-vmm`, `vcpu::emulated_tests`:
+  `a_store_before_a_store_only_dsb_is_seen_before_a_later_load` has two CPUs
+  store a flag each, run the barrier and load the flag of the other. Without
+  the fix each of the four forms gave the forbidden outcome, in 22 to 738 of
+  20,000 rounds, compiled and interpreted. With it there are none.
+  `tests/litmus.rs` has `dsb ishst` too, and
+  `only_the_barriers_that_order_a_store_before_a_load_fence_the_host` lists the
+  options of both instructions.
+- **The cost.** A Debian 13 boot at one vCPU runs 211,735 and 221,431 such
+  barriers in its first 10 s (two boots). In a loop of a store, the barrier and
+  a load in compiled code, one takes about 11 ns more than before (62 ns
+  against 51 ns a loop), so those of the 10 s take about 2.4 ms.
+  The time of that boot to agent ready does not show it. Two sets of 5 boots
+  before and 5 after, in turn, on a host with other work, in s:
+
+  | Set | Before | Median | After | Median |
+  |---|---|---|---|---|
+  | 1 | 22.4, 24.3, 22.5, 24.6, 23.1 | 23.1 | 22.7, 32.2, 24.6, 27.1, 24.6 | 24.6 |
+  | 2 | 36.4, 28.4, 32.3, 41.9, 40.2 | 36.4 | 33.0, 28.5, 40.7, 32.3, 36.4 | 33.0 |
+
+  The medians of the two sets move in opposite directions, and one build
+  spreads over more than they differ.

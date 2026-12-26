@@ -3,7 +3,7 @@
 //!
 //! Each CPU stores 1 to its own flag of a round, runs a barrier, and loads
 //! the flag of the other CPU in the same round. A barrier that orders a
-//! store before a later load (`DMB ISH`, `DMB SY`, `DSB ISH`, `DSB SY`)
+//! store before a later load (`DMB ISH`, `DMB SY`, `DSB ISH`, `DSB SY`, `DSB ISHST`)
 //! forbids the outcome where both loads read 0. An x86 host gives that
 //! outcome when the barrier is not a fence of the host: each store waits in
 //! the store buffer of its host CPU while the load goes ahead.
@@ -36,6 +36,7 @@ const DMB_ISH: u32 = 0xd503_3bbf;
 const DMB_SY: u32 = 0xd503_3fbf;
 const DSB_ISH: u32 = 0xd503_3b9f;
 const DSB_SY: u32 = 0xd503_3f9f;
+const DSB_ISHST: u32 = 0xd503_3a9f;
 const DMB_ISHST: u32 = 0xd503_3abf;
 const NOP: u32 = 0xd503_201f;
 
@@ -272,6 +273,7 @@ fn a_barrier_of_stores_before_loads_forbids_both_loads_reading_zero() {
             ("dmb sy", DMB_SY),
             ("dsb ish", DSB_ISH),
             ("dsb sy", DSB_SY),
+            ("dsb ishst", DSB_ISHST),
         ] {
             assert_eq!(both_read_zero(barrier, runner), 0, "{name} on {runner:?}");
         }

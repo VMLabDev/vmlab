@@ -758,7 +758,7 @@ pub(crate) fn kill_build_orphans(lab: &str, runtime: &Path) -> bool {
 /// Send `signal` to every process of the lab. Returns those it reached, and
 /// whether it reached every one.
 fn signal_lab_orphans(identity: &LabIdentity, signal: Signal) -> (Vec<Orphan>, bool) {
-    let pids = lab_orphans(&process_table(), identity);
+    let pids = crate::supervisor::blocking_lab_io(|| lab_orphans(&process_table(), identity));
     let mut processes = Vec::new();
     let mut all_signalled = true;
     for pid in pids {

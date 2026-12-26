@@ -391,6 +391,21 @@ Every `vmlab` verb that needs the supervisor connects to `$XDG_RUNTIME_DIR/vmlab
 
 Related messages from the same code path are `spawning vmlabd`, when the binary itself cannot be executed, and `opening {log_path}`, when the state directory is not writable.
 
+## Waiting for vmlabd to answer ping or version
+
+After 10 seconds, `waiting for vmlabd to answer ping` (or `version`)
+means the CLI connected to a running supervisor and is still waiting
+for a reply. It prints this notice once on stderr. The two requests
+share a 60-second limit, including during `down` and `destroy`.
+If the wait expires, check the last entries in the `vmlabd.log` file
+named in the error.
+
+On Linux, run `ps -o cls,pid,cmd -p <pid>` with the supervisor's PID.
+A class of `IDL` (`SCHED_IDLE`) gives ordinary work priority, so a busy
+host can delay replies even when the supervisor is healthy.
+During normal shutdown the supervisor reports that it is stopping and
+the CLI waits for it to exit.
+
 ## The daemon is another build of vmlab
 
 ```
