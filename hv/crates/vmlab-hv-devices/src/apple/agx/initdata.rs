@@ -58,6 +58,14 @@ pub struct Table {
     /// The type of `Initialize` and the size of an event.
     pub initialize: u32,
     pub event_size: u64,
+    /// The size of a device control message.
+    pub device_control_size: u64,
+    /// The types of the driver's messages on the doorbell endpoint: a
+    /// channel's doorbell, the firmware control channel's and the halt,
+    /// where they are known.
+    pub tx_doorbell: u64,
+    pub fwctl_doorbell: Option<u64>,
+    pub halt: Option<u64>,
     /// The driver's request to sleep in the globals, where it is known.
     pub sleep_request: Option<u64>,
 }
@@ -76,6 +84,10 @@ const G13_13_5: Table = Table {
     buffer_mgr_ctl: Some(runtime::BUFFER_MGR_CTL_GPU_ADDR),
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
+    device_control_size: device_control::SIZE,
+    tx_doorbell: super::MSG_TX_DOORBELL,
+    fwctl_doorbell: Some(super::MSG_FWCTL),
+    halt: Some(super::MSG_HALT),
     sleep_request: Some(globals::SLEEP_REQUEST),
 };
 
@@ -97,6 +109,10 @@ const G13_27_3: Table = Table {
     buffer_mgr_ctl: None,
     initialize: 0x15,
     event_size: 0x48,
+    device_control_size: 0x40,
+    tx_doorbell: 0x84,
+    fwctl_doorbell: None,
+    halt: None,
     sleep_request: None,
 };
 

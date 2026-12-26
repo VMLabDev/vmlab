@@ -805,6 +805,9 @@ impl Firmware {
     /// [`Self::receive`], inside a call that is timed already.
     fn take(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
         let mut ring = self.look();
+        // Before the init data the interface is not known: 13.5.
+        let init = self.state.init.as_ref();
+        let table = init.map(|init| init.version).unwrap_or_default().table();
         match (ep, msg_type(msg)) {
             (EP_FIRMWARE, MSG_INIT) => {
                 // Card YC4, stop G5: Apple's driver of 13.5 puts
@@ -817,14 +820,16 @@ impl Firmware {
                 self.init(msg);
                 ring |= self.device_control();
             }
-            (EP_DOORBELL, MSG_TX_DOORBELL) => ring |= self.doorbell(msg & 0xffff_ffff_ffff),
-            (EP_DOORBELL, MSG_FWCTL) => {
+            (EP_DOORBELL, kind) if kind == table.tx_doorbell => {
+                ring |= self.doorbell(msg & 0xffff_ffff_ffff)
+            }
+            (EP_DOORBELL, kind) if Some(kind) == table.fwctl_doorbell => {
                 ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))
             }
-            (EP_DOORBELL, MSG_HALT) if self.state.init.is_none() => {
+            (EP_DOORBELL, kind) if Some(kind) == table.halt && self.state.init.is_none() => {
                 self.once("a halt before the init message".into());
             }
-            (EP_DOORBELL, MSG_HALT) => {
+            (EP_DOORBELL, kind) if Some(kind) == table.halt => {
                 // The driver finds the halt after its write.
                 ring |= self.drain();
                 ring |=
@@ -921,7 +926,7 @@ impl Firmware {
             return false;
         }
         while rptr != wptr {
-            let at = ring.ring + u64::from(rptr) * device_control::SIZE;
+            let at = ring.ring + u64::from(rptr) * version.table().device_control_size;
             match self.vm.read_u32(at) {
                 Ok(kind) if kind == version.table().initialize => {
                     log::info!("{}: Initialize", self.id);

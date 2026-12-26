@@ -144,6 +144,18 @@ fn write_init_data_27(memory: &GuestMemory) {
     kwrite(memory, RUNTIME, &rp);
 }
 
+/// `TxChannel::put` of the driver of 27.3.1 on its device control channel.
+fn put_device_control_27(memory: &GuestMemory, words: [u32; 3]) -> u32 {
+    let st = ring_state(DEVICE_CONTROL);
+    let wptr = kread32(memory, st + state::WRITE_PTR);
+    let at = ring_messages(DEVICE_CONTROL) + u64::from(wptr) * 0x40;
+    for (n, word) in words.into_iter().enumerate() {
+        kwrite(memory, at + 4 * n as u64, &word.to_le_bytes());
+    }
+    kwrite(memory, st + state::WRITE_PTR, &(wptr + 1).to_le_bytes());
+    wptr + 1
+}
+
 /// The index of the device control channel among the test's rings.
 const DEVICE_CONTROL: usize = runtime::PIPE_SETS * runtime::PIPES_PER_SET;
 
@@ -851,7 +863,7 @@ fn the_version_words_choose_the_interface_of_27_3_1() {
     }
     let table = initdata::Version::V27_3.table();
     assert_ne!(table.initialize, device_control::INITIALIZE);
-    put_device_control(&memory, device_control::INITIALIZE);
+    put_device_control_27(&memory, [device_control::INITIALIZE, 0, 0]);
     send(
         &mut asc,
         EP_FIRMWARE,
@@ -868,14 +880,18 @@ fn the_version_words_choose_the_interface_of_27_3_1() {
     assert_eq!(init.event.ring, ring_messages(DEVICE_CONTROL + 1));
     assert_eq!(init.stats.state, ring_state(DEVICE_CONTROL + 4));
 
-    let wptr = put_device_control(&memory, table.initialize);
-    send(
-        &mut asc,
-        EP_DOORBELL,
-        (MSG_TX_DOORBELL << MSG_SHIFT) | DOORBELL_DEVCTRL,
-    );
-    assert!(asc.agx_function().unwrap().state().initialized);
+    // G1562: the doorbell of a channel has another type, the messages lie
+    // 0x40 apart, and the firmware takes the one that 60 s without work
+    // bring, for the driver waits for that.
     let read = ring_state(DEVICE_CONTROL) + state::READ_PTR;
+    assert_eq!(kread32(&memory, read), 1);
+    put_device_control_27(&memory, [table.initialize, 0, 0]);
+    let wptr = put_device_control_27(&memory, [0x1a, 0, 1]);
+    let doorbell = |kind: u64| (kind << MSG_SHIFT) | DOORBELL_DEVCTRL;
+    send(&mut asc, EP_DOORBELL, doorbell(MSG_TX_DOORBELL));
+    assert_eq!(kread32(&memory, read), 1);
+    send(&mut asc, EP_DOORBELL, doorbell(0x84));
+    assert!(asc.agx_function().unwrap().state().initialized);
     assert_eq!(kread32(&memory, read), wptr);
 
     // State words that lie apart are not what the model reads.
