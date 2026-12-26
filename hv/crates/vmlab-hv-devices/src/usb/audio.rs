@@ -204,6 +204,9 @@ pub struct UsbAudio {
     /// The mean fill of the sink's queue, in 1/256 frames.
     fill: Option<i64>,
     feedback: u32,
+    /// The log says that the sound server gives no stream. It says it once,
+    /// until a stream opens again: macOS starts the stream often.
+    refusal_said: bool,
     /// The sound server fell behind, and packets are left out until the
     /// queue is at its fill again.
     skipping: bool,
@@ -226,8 +229,15 @@ impl UsbAudio {
             output: Output::Closed,
             fill: None,
             feedback: NOMINAL as u32,
+            refusal_said: false,
             skipping: false,
         }
+    }
+
+    /// Whether the log has to say that a start of the stream ended so.
+    pub(super) fn says(&mut self, refused: bool) -> bool {
+        let said = std::mem::replace(&mut self.refusal_said, refused);
+        refused && !said
     }
 
     fn open(&mut self) {
@@ -262,10 +272,13 @@ impl UsbAudio {
             let Some(answer) = self.streams.state.lock().unwrap().answer.take() else {
                 return false;
             };
+            let say = self.says(answer.is_err());
             self.output = match answer {
                 Ok(sink) => Output::Open(sink),
                 Err(e) => {
-                    log::warn!("USB sound: the guest plays to nothing: {e}");
+                    if say {
+                        log::warn!("USB sound: the guest plays to nothing: {e}");
+                    }
                     Output::Silent
                 }
             };
