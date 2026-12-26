@@ -56,8 +56,7 @@ fn compress(bytes: &[u8], how: Compression) -> Vec<u8> {
         Compression::None => return bytes.to_vec(),
         Compression::Zlib => {
             use std::io::Write;
-            let mut e =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
             e.write_all(bytes).unwrap();
             e.finish().unwrap()
         }

@@ -452,7 +452,10 @@ pub(crate) mod tests {
             };
             let err = format!("{:#}", keys.of("image.dmg.aea", &archive).unwrap_err());
             assert!(err.contains(want), "{err}");
-            assert!(!err.contains("fcs-keys") && !err.contains("secret"), "{err}");
+            assert!(
+                !err.contains("fcs-keys") && !err.contains("secret"),
+                "{err}"
+            );
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         }
     }

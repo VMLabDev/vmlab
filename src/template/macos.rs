@@ -48,8 +48,8 @@ use sha2::{Digest, Sha256, Sha384};
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
 use super::{archive_key, build_manifest};
 use vmlab_hv_firmware::apple::aea::{self, Aea};
-use vmlab_hv_firmware::apple::apfs::{Source, Window};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
+use vmlab_hv_firmware::apple::apfs::{Source, Window};
 
 /// One file of the macOS boot set, as the restore image of the manifest
 /// holds it, and the name it is sealed under beside the template's disk.
@@ -1184,7 +1184,7 @@ impl MemberImage {
         })?;
         let key = keys.of(&self.name, self)?;
         let archive = Aea::open(self, &key).map_err(named)?;
-        Ok(OpenImage::Archive(Box::new(archive)))
+        Ok(OpenImage::Archive(&self.name, Box::new(archive)))
     }
 }
 
@@ -1206,25 +1206,24 @@ impl Source for MemberImage {
 /// What [`MemberImage::open`] gives.
 enum OpenImage<'a> {
     Plain(&'a MemberImage),
-    Archive(Box<Aea<'a>>),
-}
-
-impl OpenImage<'_> {
-    fn source(&self) -> &dyn Source {
-        match self {
-            OpenImage::Plain(image) => *image,
-            OpenImage::Archive(archive) => archive.as_ref(),
-        }
-    }
+    Archive(&'a str, Box<Aea<'a>>),
 }
 
 impl Source for OpenImage<'_> {
     fn size(&self) -> u64 {
-        self.source().size()
+        match self {
+            OpenImage::Plain(image) => image.size(),
+            OpenImage::Archive(_, archive) => archive.size(),
+        }
     }
 
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::result::Result<(), String> {
-        self.source().read_at(offset, buf)
+        match self {
+            OpenImage::Plain(image) => image.read_at(offset, buf),
+            OpenImage::Archive(name, archive) => archive
+                .read_at(offset, buf)
+                .map_err(|e| format!("{name}: {e}")),
+        }
     }
 }
 
@@ -1355,9 +1354,7 @@ fn compose_container(
         firmlinks: None,
         boot_objects: boot_objects(plan.set, plan.os_member),
         agent: plan.agent,
-        cryptex: cryptex
-            .as_ref()
-            .map(|c| c as &dyn Source),
+        cryptex: cryptex.as_ref().map(|c| c as &dyn Source),
         cryptexes,
         // The SEP firmware of the boot set, which the guest loads from
         // the iSCPreboot volume (card MC12g, stop S17).
@@ -2384,7 +2381,12 @@ pub(crate) mod tests {
         let requests = std::cell::RefCell::new(Vec::new());
         let fetch = |url: &str| {
             requests.borrow_mut().push(url.to_string());
-            Ok(if url.ends_with("-os") { &os_pem } else { &sys_pem }.clone())
+            Ok(if url.ends_with("-os") {
+                &os_pem
+            } else {
+                &sys_pem
+            }
+            .clone())
         };
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -2561,7 +2563,11 @@ pub(crate) mod tests {
             extract_manifest_boot_set(&ipsw, DEVICE_CLASS, &dir.path().join(to))
         };
         assert_eq!(take(&files, "four").unwrap().len(), 4);
-        assert!(BootSet::in_dir(&dir.path().join("four")).missing().is_empty());
+        assert!(
+            BootSet::in_dir(&dir.path().join("four"))
+                .missing()
+                .is_empty()
+        );
 
         files.push((MONITORS[0].0, "Firmware/m1", b"monitor", b"monitor"));
         files.push((MONITORS[1].0, "Firmware/m2", b"second", b"second"));
@@ -2569,7 +2575,10 @@ pub(crate) mod tests {
         assert_eq!(taken[4], (MONITORS[0].1, "Firmware/m1".to_string(), 7));
         let six = dir.path().join("six");
         assert_eq!(std::fs::read(six.join(MONITORS[1].1)).unwrap(), b"second");
-        assert_eq!(std::fs::read(six.join(BOOT_SET[0].file)).unwrap(), bodies[0]);
+        assert_eq!(
+            std::fs::read(six.join(BOOT_SET[0].file)).unwrap(),
+            bodies[0]
+        );
         assert!(!six.join(build_manifest::MEMBER).exists());
 
         let mut changed = files.clone();
@@ -2606,10 +2615,7 @@ pub(crate) mod tests {
                 }
             };
             check_restore_image(&image, &apple_assets::entry(name).unwrap(), false).unwrap();
-            let dest = keep
-                .as_deref()
-                .unwrap_or(out.path())
-                .join(version.name());
+            let dest = keep.as_deref().unwrap_or(out.path()).join(version.name());
             let taken = extract_manifest_boot_set(&image, DEVICE_CLASS, &dest).unwrap();
             for (file, member, size) in &taken {
                 println!("{}: {file} is {member}, {size} bytes", version.name());
